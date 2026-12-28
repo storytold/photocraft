@@ -50,16 +50,40 @@ fn layer_is_enabled_on_a_video_layer() {
 #[test]
 fn layer_gives_the_pixels_of_rasterize_video_in_one_undoable_step() {
     let (mut by_video, id) = with_video();
+    by_video.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     by_video.execute("layer.rasterize.video", json!({})).unwrap();
     let (mut by_layer, id2) = with_video();
+    by_layer.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
+    let frames_before = frame_count(&by_layer, id2).unwrap();
+    assert!(frames_before > 1, "a several-frame video layer");
     let before = steps(&by_layer);
     by_layer.execute("layer.rasterize.layer", json!({})).unwrap();
     assert!(layer(&by_layer, id2).video.is_none(), "now a pixel layer");
     assert_eq!(pixels(&by_layer, id2), pixels(&by_video, id));
     assert_eq!(steps(&by_layer), before + 1, "one history state");
     by_layer.execute("edit.undo", json!({})).unwrap();
-    let l = layer(&by_layer, id2);
-    assert!(l.video.as_ref().is_some_and(|v| !v.frames.is_empty()), "Undo restores the video layer with its frames");
+    assert_eq!(frame_count(&by_layer, id2), Some(frames_before), "Undo restores every frame");
+}
+
+fn frame_count(s: &Session, id: LayerId) -> Option<usize> {
+    layer(s, id).video.as_ref().map(|v| v.frames.len())
+}
+
+/// A video layer with a vector mask next to a pixel layer: the command still rasterizes the mask, as before, and the
+/// video layer keeps its frames.
+#[test]
+fn a_video_layer_with_a_vector_mask_among_several_layers_still_has_its_mask_rasterized() {
+    let (mut s, video) = with_video();
+    s.execute("layer.vectorMask.revealAll", json!({})).unwrap();
+    assert!(layer(&s, video).vector_mask.is_some());
+    let frames_before = frame_count(&s, video);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let pixel = s.active().unwrap().active_layer.unwrap();
+    select(&mut s, &[video, pixel]);
+    s.execute("layer.rasterize.layer", json!({})).unwrap();
+    let l = layer(&s, video);
+    assert!(l.vector_mask.is_none(), "the vector mask is rasterized");
+    assert_eq!(frame_count(&s, video), frames_before, "the frames stay");
 }
 
 #[test]

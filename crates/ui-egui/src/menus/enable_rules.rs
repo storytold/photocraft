@@ -365,10 +365,11 @@ pub fn disabled_for_selection(doc: &Document, selected: &[LayerId], active: Opti
         return disabled_for(doc, active, id) || active.is_some_and(|l| would_replace_mask(id, l));
     };
     let layers = selected.iter().filter_map(|l| doc.layer(*l));
-    // A video layer only takes Rasterize › Layer alone (#30592): among several layers it is left as it was.
+    // A video layer only takes Rasterize › Layer alone (#30592): among several layers it is left as it was, apart from
+    // the vector mask it may carry, which the command still rasterizes.
     let can = |l: &Layer| {
         !disabled_for(doc, Some(l), id)
-            && !(id == "layer.rasterize.layer" && l.video.is_some())
+            && !(id == "layer.rasterize.layer" && l.video.is_some() && l.vector_mask.is_none())
             && (!matches!(rule, Targets::WithoutMask) || (l.mask.is_none() && !doc.is_background(l.id)))
     };
     let any = match rule {
