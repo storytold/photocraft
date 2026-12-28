@@ -228,9 +228,12 @@ fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f3
         hash01((x + phase).div_euclid(len), y, c, seed)
     };
     let strokes = |len: i32| {
-        let d = x - y;
-        let phase = (hash01(d, 0, c + 50, seed) * len as f32) as i32;
-        hash01((x + y + phase).div_euclid(len), d, c + 60, seed)
+        let by = y.div_euclid(3);
+        let phase = (hash01(0, by, c + 50, seed) * len as f32) as i32;
+        let bx = (x + phase).div_euclid(len);
+        let cell = hash01(bx, by, c + 60, seed);
+        let row = hash01(bx, y, c + 70, seed);
+        0.6 * cell + 0.4 * row
     };
     match kind {
         MezzotintType::FineDots => hash01(x, y, c, seed),
@@ -240,9 +243,9 @@ fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f3
         MezzotintType::ShortLines => lines(6),
         MezzotintType::MediumLines => lines(14),
         MezzotintType::LongLines => lines(32),
-        MezzotintType::ShortStrokes => strokes(5),
-        MezzotintType::MediumStrokes => strokes(10),
-        MezzotintType::LongStrokes => strokes(20),
+        MezzotintType::ShortStrokes => strokes(3),
+        MezzotintType::MediumStrokes => strokes(5),
+        MezzotintType::LongStrokes => strokes(9),
     }
 }
 
