@@ -69,11 +69,11 @@ fn centres(size: f32, xs: &[f64]) -> Vec<f64> {
 /// next does not take the held one's place.
 #[test]
 fn a_trembling_pointer_does_not_lose_the_held_dab() {
-    let mut xs = vec![19.5, 20.0];
-    xs.extend((0..84).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
+    let mut xs = vec![19.0, 20.0];
+    xs.extend((0..168).map(|i| if i % 2 == 0 { 20.003 } else { 19.997 }));
     xs.push(21.0);
     let dabs = centres(1.0, &xs);
-    assert!(dabs.iter().any(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid: {dabs:?}");
+    assert!(dabs.get(1).is_some_and(|x| (x - 20.0).abs() < 1e-6), "the dab due at 20 is laid next: {dabs:?}");
 }
 
 /// The held dab keeps its own place: a sample a hair past it does not pull it onto the next pixel,
@@ -93,4 +93,17 @@ fn a_partly_replaced_area_shows_the_dabs() {
     let blue: Vec<f32> = (650..700).map(|x| s.rgba(x, 40)[2] * 255.0).collect();
     let turns = blue.windows(2).map(|w| w[1] - w[0]).filter(|d| d.abs() > 1.0).map(f32::signum).collect::<Vec<_>>();
     assert!(turns.windows(2).filter(|w| w[0] != w[1]).count() >= 8, "one scallop per 10 px dab step: {blue:?}");
+}
+
+/// A dab held back at a pointer sample keeps the path length it was due at, not the pointer's when it is laid.
+#[test]
+fn a_held_dab_keeps_its_own_path_length() {
+    let brush = BrushSettings { size: 20.0, spacing: 0.5, smoothing: crate::Smoothing { enabled: false, ..Default::default() }, ..Default::default() };
+    let mut g = crate::dynamics::DabGenerator::new(&brush, 1.0).for_color_replacement();
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    // The pointer trembles on the dab due at 30, then goes on.
+    let xs = [20.0, 30.0, 30.003, 29.997, 30.003, 29.997, 55.0];
+    g.push(&xs.map(|x| StrokePoint::new(x, 5.0, 1.0)), &mut dabs, &mut dual);
+    let held = dabs.iter().find(|d| (d.center.x - 30.0).abs() < 1e-6).expect("the held dab is laid");
+    assert!((held.path - 10.0).abs() < 1e-3, "{}", held.path);
 }

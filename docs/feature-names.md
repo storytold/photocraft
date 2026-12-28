@@ -50,6 +50,12 @@ Layer › New Adjustment Layer › Clarity and dehaze… (#3470, #22746) and its
 
 No trademark list or register was searched for these words. This is a naming record, not a legal determination.
 
+## Light (layer.newAdjustmentLayer.light)
+
+Layer › New Adjustment Layer › Light… (#6543) and its Properties rows (Exposure, Contrast, Highlights, Shadows, Whites, Blacks) use plain descriptive words for how bright a picture and its parts are. RAW Develop already names the same six controls so, under the same heading.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
 ## Grain (layer.newAdjustmentLayer.grain)
 
 Layer › New Adjustment Layer › Grain… (#1748) and its Properties rows (Amount, Size, Roughness) use plain descriptive words for the film grain the layer adds.
@@ -81,3 +87,33 @@ Check of 2026-12-22 (standards/naming.md rule 4): the names list marks "AI Fill"
 2026-11-16 (the owner's trademark list and a US register search). The WIPO Global Brand Database
 search the list still asks for was not run: its result page could not be read without a browser. This
 is a naming record, not a legal determination.
+
+## Compare with Original (view.compareWithOriginal)
+
+View › Compare with Original (#28252) shows the image as it was opened beside the current one, with a
+line between them that can be moved. The words say what it does. The line is the **Comparison Line**
+and the options bar's button that ends the mode is **Close Comparison**.
+
+Check of 2026-12-24 (standards/naming.md rule 4):
+
+- *Web search:* no product was found that uses the exact words as a feature name. Many photo tools use
+  "compare", "original" and "before and after" as plain words for the same kind of view.
+- *Decision:* the reference application's own name for its mode is not used.
+- *Registers:* the owner's trademark list, USPTO, TMview and the WIPO Global Brand Database were not
+  searched.
+
+This is a naming record, not a legal determination.
+
+## Plugins Panel and Manage Plugins (window.panel.plugins, plugin.manage)
+
+The Plugins menu's **Plugins Panel** and **Manage Plugins…** are plain descriptions: a panel of the installed plug-ins, and
+a window to manage them.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
+
+## Performance Report (help.performanceReport)
+
+Help › Performance Report… times PhotoCraft on the user's computer and writes the result to a file. The name is a plain
+description of what it makes.
+
+No trademark list or register was searched for these words. This is a naming record, not a legal determination.
