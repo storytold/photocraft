@@ -90,9 +90,7 @@ pub(crate) fn param(key: String, label: Label, min: f64, max: f64, default: f64)
             ctx.data_mut(|d| d.remove::<egui::Id>(focus_now_id()));
             ctx.memory_mut(|m| m.request_focus(now));
         }
-        if let Some(alert) = shown.out_of_range.clone()
-            && let Some(field) = field
-        {
+        if let Some(alert) = shown.out_of_range.clone() {
             ctx.data_mut(|d| d.insert_temp(alert_id(), Some((alert, Env::of(ui), field))));
             // The Enter that left the field raises the alert and does not also confirm: the dialog stays open with
             // the closest value, as Edit › Fade's Opacity does (#13815).
@@ -139,11 +137,14 @@ pub(crate) fn show_alert(app: &mut PhotocraftApp, ctx: &egui::Context) {
         });
         ctx.request_repaint();
     }
-    let Some((mut alert, env, field)) = ctx.data_mut(|d| d.remove_temp::<Option<(RangeAlert, Env, egui::Id)>>(alert_id())).flatten() else { return };
+    let Some((mut alert, env, field)) = ctx.data_mut(|d| d.remove_temp::<Option<(RangeAlert, Env, Option<egui::Id>)>>(alert_id())).flatten() else { return };
     alert.whole = true;
     alert.unit = None;
     alert.unit_kind = None;
     alert.decimals = 0..=0;
     let open = crate::dialogs::alerts::show(app, Alert::range(tl!("Match Color"), &alert, &env));
-    ctx.data_mut(|d| d.insert_temp(pending_id(), (open, field)));
+    // Without a field the alert still shows; there is just none to hand the focus back to.
+    if let Some(field) = field {
+        ctx.data_mut(|d| d.insert_temp(pending_id(), (open, field)));
+    }
 }
