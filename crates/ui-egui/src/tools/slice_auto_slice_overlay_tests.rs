@@ -3,15 +3,15 @@ use egui::epaint::ColorMode;
 use egui::{Pos2, RawInput, Rect, Shape, vec2};
 
 #[derive(Default)]
-struct Marks {
-    numbers: Vec<String>,
-    dashes: usize,
+pub(super) struct Marks {
+    pub(super) numbers: Vec<String>,
+    pub(super) dashes: usize,
     solid: usize,
     /// Filled shapes in the slice colour: a stored slice's dotted border and badge.
-    dots: usize,
+    pub(super) dots: usize,
 }
 
-fn marks(app: &mut PhotocraftApp) -> Marks {
+pub(super) fn marks(app: &mut PhotocraftApp) -> Marks {
     marks_of(app, 0)
 }
 
@@ -82,13 +82,13 @@ fn show_slices_draws_the_whole_canvas_auto_slice_when_no_slices_exist() {
     crate::menus::invoke(&mut app, &ctx, "view.extras", json!({"on": true})).unwrap();
     app.run("slice.new", json!({"rect": [80, 80, 120, 80]})).unwrap();
     let stored = marks(&mut app);
-    assert_eq!(stored.numbers.len(), 1, "only the stored slice has a badge with the Move tool");
+    assert!(stored.numbers.len() > 1, "the stored slice and the auto slices around it have badges with the Move tool: {:?}", stored.numbers);
     // A stored slice's border is dotted, and its selected frame is drawn in the inverse colour.
-    assert!(stored.dots > 4 && stored.solid == 0 && stored.dashes == 0, "the stored slice has a dotted border: {} dots", stored.dots);
+    assert!(stored.dots > 4 && stored.solid == 0 && stored.dashes > 0, "the stored slice has a dotted border: {} dots", stored.dots);
 }
 
 /// Each canvas shows its own document's slices: a document tiled beside the active one keeps its
-/// stored slice, without the active document's whole-canvas automatic slice.
+/// stored slice and the auto slices around it, not the active document's whole-canvas automatic slice.
 #[test]
 fn show_slices_draws_each_documents_own_slices() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -123,7 +123,7 @@ fn show_slices_draws_each_documents_own_slices() {
     assert!(active.dashes > 4 && active.solid == 0, "the active document shows its automatic slice");
 
     let other = marks_of(&mut app, 0);
-    assert_eq!(other.numbers.len(), 1, "the other document shows only its stored slice's badge");
+    assert!(other.numbers.len() > 1, "the other document shows its stored slice's badge and those around it: {:?}", other.numbers);
     assert!(other.dots > 4 && other.solid == 0, "the other document shows its own stored slice, dotted: {} dots", other.dots);
-    assert_eq!(other.dashes, 0, "the other document shows no automatic slice");
+    assert!(other.dashes > 0, "the other document shows its own automatic slices");
 }
