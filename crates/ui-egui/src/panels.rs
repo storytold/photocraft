@@ -49,6 +49,7 @@ pub mod comps_ui;
 pub mod doc_props_ui;
 #[cfg(test)]
 mod histogram_luminosity_tests;
+#[cfg(test)]
 mod histogram_menu_shortcut_tests;
 pub mod histogram_panel;
 pub(crate) mod history;
