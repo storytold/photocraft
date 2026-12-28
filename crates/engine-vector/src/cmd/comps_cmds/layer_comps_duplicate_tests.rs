@@ -138,6 +138,47 @@ fn updating_the_marked_copy_for_the_properties_it_restores_keeps_the_last_docume
 }
 
 #[test]
+fn a_marked_copy_that_records_less_than_the_source_does_not_take_its_place() {
+    // "One" restores the position; the copy restores only the visibility, so an update of its
+    // visibility cannot make it stand for a layout in which the layer was moved.
+    let (mut s, layer, _) = applied_over_an_edit();
+    s.execute("layerComp.setOptions", json!({"comp": "Two", "position": false, "appearance": false})).unwrap();
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    s.execute("layerComp.update", json!({"what": "visibility"})).unwrap();
+    let edited = layout(&s);
+    s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+    // The same when the copy restores the appearance but records none, as an imported comp may.
+    let (mut s, layer, _) = applied_over_an_edit();
+    let copy = s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap()["comp"].as_u64().unwrap() as u32;
+    s.edit("setup", |doc, _| {
+        doc.layer_comps.iter_mut().find(|c| c.id == copy).unwrap().states.iter_mut().for_each(|st| st.appearance = None);
+        doc.layer_mut(photocraft_doc::LayerId(layer)).unwrap().opacity = 0.4;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("layerComp.update", json!({"what": "visibility"})).unwrap();
+    let edited = layout(&s);
+    s.execute("layerComp.apply", json!({"comp": "One"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+}
+
+#[test]
+fn a_marked_copy_updated_to_an_edited_layout_gives_the_marker_back_when_deleted() {
+    let (mut s, layer, _) = applied_over_an_edit();
+    let one = s.active().unwrap().doc.last_applied_comp;
+    s.execute("layerComp.duplicate", json!({"comp": "Two"})).unwrap();
+    s.execute("layer.translate", json!({"layer": layer, "dx": 1, "dy": 1})).unwrap();
+    s.execute("layerComp.update", json!({})).unwrap();
+    let edited = layout(&s);
+    s.execute("layerComp.delete", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.last_applied_comp, one);
+    s.execute("layerComp.apply", json!({"comp": "Two"})).unwrap();
+    assert_eq!(restored(&mut s), edited);
+}
+
+#[test]
 fn updating_the_marked_copy_to_a_layout_the_source_still_holds_keeps_the_marker_recoverable() {
     // The copy is updated from the unchanged layout, which "One" records too. Deleting the copy gives
     // the marker back to "One", and the next apply keeps the backup.
