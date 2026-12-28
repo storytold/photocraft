@@ -321,13 +321,36 @@ fn export_to_file(app: &mut PhotocraftApp, pattern: String) -> Result<Value, Str
         {
             app.save_dirs.insert(doc, dir.to_path_buf());
         }
+        let journaled = app.session.journal.len();
         let exported = app.run("pattern.export", json!({"patterns": [pattern]}))?;
-        let bytes = exported["data"]
-            .as_str()
-            .and_then(photocraft_engine::paint::tile::b64_decode)
-            .ok_or_else(|| tl!("The exported pattern data could not be read.").to_string())?;
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
-        Ok(json!({"path": path, "count": exported["count"], "bytes": bytes.len()}))
+        let written = write_exported(app, &exported, &path);
+        record_destination(app, journaled, &path, written.is_ok());
+        let bytes = written?;
+        Ok(json!({"path": path, "count": exported["count"], "bytes": bytes}))
     })
+}
+
+/// Stores the bytes `pattern.export` returned at `path` through the app's writer; how many it wrote.
+fn write_exported(app: &mut PhotocraftApp, exported: &Value, path: &str) -> Result<usize, String> {
+    let bytes = exported["data"]
+        .as_str()
+        .and_then(photocraft_engine::paint::tile::b64_decode)
+        .ok_or_else(|| tl!("The exported pattern data could not be read.").to_string())?;
+    let write = app.services.write.as_mut().ok_or("no writer configured")?;
+    write(path, &bytes)?;
+    Ok(bytes.len())
+}
+
+/// The step `pattern.export` journaled at `at` is the file's export: an action recorded with it must write `path` again
+/// when it plays, not return the bytes to nobody. An export that wrote nothing is no step of the recording.
+fn record_destination(app: &mut PhotocraftApp, at: usize, path: &str, written: bool) {
+    let journal = &mut app.session.journal;
+    if !journal.get(at).is_some_and(|(id, _)| id == "pattern.export") {
+        return;
+    }
+    if !written {
+        journal.remove(at);
+    } else if let Some(params) = journal[at].1.as_object_mut() {
+        params.insert("path".into(), json!(path));
+    }
 }

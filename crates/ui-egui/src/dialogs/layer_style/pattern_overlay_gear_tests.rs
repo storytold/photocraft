@@ -212,7 +212,7 @@ fn deleting_a_library_only_pattern_moves_the_field_off_it() {
 /// Brushes panels suggest their own default names, whatever the field's pattern is called.
 #[test]
 fn export_selected_patterns_suggests_untitled_patterns() {
-    let (mut h, files, _) = export_harness(Some("/proj/poster.psd"));
+    let (mut h, files, _) = export_harness(Some("/proj/poster.psd"), false);
     gear_row(&mut h, "Export Selected Patterns…");
     let request = files.requests().pop().expect("the save picker is open");
     assert_eq!(request.kind, craft::host::PickKind::Save);
@@ -225,14 +225,17 @@ fn export_selected_patterns_suggests_untitled_patterns() {
 type Written = std::rc::Rc<std::cell::RefCell<Vec<(String, Vec<u8>)>>>;
 
 /// The Pattern Overlay page over an app whose file service is scripted and whose writer logs what it is given; the
-/// active document is saved at `document` when that is given.
-fn export_harness(document: Option<&str>) -> (H, std::sync::Arc<craft::host::ScriptedFiles>, Written) {
+/// active document is saved at `document` when that is given. A writer that `reject`s fails every write.
+fn export_harness(document: Option<&str>, reject: bool) -> (H, std::sync::Arc<craft::host::ScriptedFiles>, Written) {
     let files = std::sync::Arc::new(craft::host::ScriptedFiles::held());
     let written = Written::default();
     let log = written.clone();
     let services = crate::Services {
         files: Some(files.clone()),
         write: Some(Box::new(move |path, bytes| {
+            if reject {
+                return Err("disk full".into());
+            }
             log.borrow_mut().push((path.to_owned(), bytes.to_vec()));
             Ok(())
         })),
@@ -250,7 +253,7 @@ fn export_harness(document: Option<&str>) -> (H, std::sync::Arc<craft::host::Scr
 /// chosen folder is where the document's next save dialog starts.
 #[test]
 fn export_selected_patterns_writes_the_pattern_through_the_writer() {
-    let (mut h, files, written) = export_harness(Some("/proj/poster.psd"));
+    let (mut h, files, written) = export_harness(Some("/proj/poster.psd"), false);
     gear_row(&mut h, "Export Selected Patterns…");
     files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("/patterns/chosen.pat")])).unwrap();
     h.state_mut().poll_file_dialog();
@@ -267,7 +270,7 @@ fn export_selected_patterns_writes_the_pattern_through_the_writer() {
 /// The web answers a download name with no folder: the file is written under that name and no folder is remembered.
 #[test]
 fn export_selected_patterns_downloads_under_the_suggested_name() {
-    let (mut h, files, written) = export_harness(None);
+    let (mut h, files, written) = export_harness(None, false);
     gear_row(&mut h, "Export Selected Patterns…");
     assert_eq!(files.requests().pop().expect("the save picker is open").directory, None);
     files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("Untitled Patterns.pat")])).unwrap();
@@ -279,11 +282,46 @@ fn export_selected_patterns_downloads_under_the_suggested_name() {
 /// A control client can't reach the person's save dialog or its writer through the row.
 #[test]
 fn automation_cannot_export_through_the_save_dialog() {
-    let (mut h, files, written) = export_harness(None);
+    let (mut h, files, written) = export_harness(None, false);
     gear_row(&mut h, "Export Selected Patterns…");
     files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("chosen.pat")])).unwrap();
     h.state_mut().automation_input = true;
     h.state_mut().poll_file_dialog();
     h.state_mut().automation_input = false;
     assert!(written.borrow().is_empty());
+}
+
+/// An action recorded with Export Selected Patterns… plays back into the file that was picked: the step keeps the
+/// destination, so playing it writes the file again.
+#[test]
+fn a_recorded_export_selected_patterns_step_rewrites_the_file() {
+    let (mut h, files, _) = export_harness(None, false);
+    let dir = std::env::temp_dir().join(format!("pc-pattern-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let chosen = dir.join("chosen.pat");
+    gear_row(&mut h, "Export Selected Patterns…");
+    files.answer(craft::host::Picked::Paths(vec![chosen.clone()])).unwrap();
+    h.state_mut().poll_file_dialog();
+    let step = {
+        let steps: Vec<_> = h.state().session.journal.iter().filter(|(id, _)| id == "pattern.export").collect();
+        let [(_, params)] = steps.as_slice() else { panic!("{} export steps", steps.len()) };
+        params.clone()
+    };
+    assert_eq!(step["path"], chosen.to_string_lossy().as_ref());
+    assert!(!chosen.exists(), "the app's writer stored the file, not the command");
+    h.state_mut().session.execute("pattern.export", step).expect("the recorded step plays");
+    let patterns = photocraft_io::pattern_map::read_pat(&std::fs::read(&chosen).expect("playback wrote the file")).expect("a .pat file");
+    assert_eq!(patterns.iter().map(|pattern| pattern.id.as_str()).collect::<Vec<_>>(), ["tile-5"]);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// An export the writer refused wrote no file, so it is no step of a recording either.
+#[test]
+fn a_failed_export_selected_patterns_is_not_recorded() {
+    let (mut h, files, _) = export_harness(None, true);
+    gear_row(&mut h, "Export Selected Patterns…");
+    files.answer(craft::host::Picked::Paths(vec![std::path::PathBuf::from("/patterns/chosen.pat")])).unwrap();
+    h.state_mut().poll_file_dialog();
+    assert!(h.state().ui.status_error, "the refusal is reported");
+    assert!(!h.state().session.journal.iter().any(|(id, _)| id == "pattern.export"), "{:?}", h.state().session.journal);
 }

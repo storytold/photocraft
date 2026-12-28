@@ -896,7 +896,7 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: r##"{"path":".pat file"? (without one the bytes come back as base64 `data`),"patterns":[id|name]? (default: the whole library)} → {path?,data?,count,bytes}"##,
             enabled: has_pattern,
-            journal: false,
+            journal: true,
             run: export,
         },
         CommandSpec {
