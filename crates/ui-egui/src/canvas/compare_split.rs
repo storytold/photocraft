@@ -36,6 +36,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::{self, KeyUse};
 use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
+use egui::accesskit::Action;
 use egui::{Color32, ColorImage, Pos2, Rect, UiBuilder, Vec2};
 use photocraft_engine::display_color::CanvasDisplay;
 use serde::{Deserialize, Serialize};
@@ -302,8 +303,8 @@ pub(crate) fn end(app: &mut PhotocraftApp) {
         remember_tool(app);
     }
     let Some(compare) = app.ui.compare_split.take() else { return };
-    // The document made for a Duotone's inks goes with the mode, and the opened one it was made from with it.
-    app.ctx().data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(duotone_id()));
+    // The Duotone copy of the opened image would else stay held after the mode, also past its document's close.
+    forget_duotone(app.ctx());
     if matches!(app.ui.tool, Tool::Hand | Tool::Zoom) {
         crate::tool_memory::select(app, compare.tool_before);
     } else if let Some(spring) = app.ui.spring.as_mut().filter(|spring| matches!(spring.previous, Tool::Hand | Tool::Zoom)) {
@@ -626,17 +627,22 @@ impl RasterSource for BeforePicture {
     }
 }
 
-/// Where egui's memory keeps the pair [`displayed`] made, until [`end`].
-fn duotone_id() -> egui::Id {
+/// Where [`displayed`] keeps the opened Duotone image and the copy made to show its inks.
+fn duotone_slot() -> egui::Id {
     egui::Id::unique("pc-compare-duotone")
+}
+
+/// Lets go of the kept Duotone pair, and with it the pixels of both documents.
+fn forget_duotone(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(duotone_slot()));
 }
 
 /// `before` as the canvas draws a document: a Duotone one through its inks, as the current image is, else as it is. The
 /// document made for the inks is kept while `before` is the same one.
 pub(crate) fn displayed(ctx: &egui::Context, before: Arc<Document>) -> Arc<Document> {
-    let id = duotone_id();
+    let id = duotone_slot();
     if before.mode != photocraft_color::ColorMode::Duotone {
-        ctx.data_mut(|data| data.remove::<(Arc<Document>, Arc<Document>)>(id));
+        forget_duotone(ctx);
         return before;
     }
     // Holding `before` keeps its address its own, so the pointer comparison cannot mistake a new document for it.
@@ -913,6 +919,14 @@ impl Component for CompareLine<'_> {
         }
         if let Some(set) = cx.intents().take_set_value_at(LINE) {
             cx.set(set.clamp(0.0, 1.0));
+        } else if let Some(request) = cx.intents().take_access() {
+            // Before the moves, which would read Increment as Forward: no move of a level line, and the way back of an
+            // upright one in a right-to-left interface.
+            match request.action {
+                Action::Increment => cx.set((self.given + Self::STEPS.0).min(1.0)),
+                Action::Decrement => cx.set((self.given - Self::STEPS.0).max(0.0)),
+                _ => {}
+            }
         } else if cx.active_part().is_some_and(|part| part.key == LINE)
             && let Some((step, mods)) = cx.intents().take_move()
         {

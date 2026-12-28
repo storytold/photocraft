@@ -40,7 +40,7 @@ impl BeforeDocument {
             sampler_ids: st.sampler_ids_held(),
             coalesce: st.coalesce.clone(),
             saved_revision: st.saved_revision,
-            clean: !st.is_dirty(),
+            clean: st.at_saved_revision(),
             symmetry: st.symmetry.clone(),
             channel_view: st.channel_view.clone(),
             undo_channel_views: st.undo_channel_views.clone(),
@@ -235,7 +235,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.add_current_visibility(&visibility);
             st.coalesce = None;
         }
-        history.set_stroke_end(st.history.stroke_end());
+        history.set_stroke_ends(st.history.stroke_ends());
         history.preserve_action_clear(&st.history);
         if let Some(source) = history.preserve_action_brush_source(&st.history) {
             let (source, restore_on_clear_undo) = match source {

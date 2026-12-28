@@ -3,8 +3,12 @@ use super::*;
 const SIDE: usize = 64;
 
 fn flat(gray: u8) -> Vec<f32> {
+    flat_with(gray, BitmapMethod::GrainDiffusion)
+}
+
+fn flat_with(gray: u8, method: BitmapMethod) -> Vec<f32> {
     let mut plane = vec![f32::from(gray) / 255.0; SIDE * SIDE];
-    to_bitmap(&mut plane, SIDE, BitmapMethod::GrainDiffusion);
+    to_bitmap(&mut plane, SIDE, method);
     plane
 }
 
@@ -30,12 +34,14 @@ fn grain_diffusion_breaks_up_the_mid_gray_checkerboard() {
 
 #[test]
 fn grain_diffusion_keeps_the_tone_and_solid_black_and_white() {
-    for gray in [16u8, 48, 80, 112, 144, 176, 208, 240] {
-        let mean = flat(gray).iter().sum::<f32>() / (SIDE * SIDE) as f32 * 255.0;
-        assert!((mean - f32::from(gray)).abs() <= 3.0, "gray {gray}: mean {mean}");
+    for method in [BitmapMethod::GrainDiffusion, BitmapMethod::SeededGrainDiffusion(0), BitmapMethod::SeededGrainDiffusion(u32::MAX)] {
+        for gray in [16u8, 48, 80, 112, 144, 176, 208, 240] {
+            let mean = flat_with(gray, method).iter().sum::<f32>() / (SIDE * SIDE) as f32 * 255.0;
+            assert!((mean - f32::from(gray)).abs() <= 3.0, "{method:?}, gray {gray}: mean {mean}");
+        }
+        assert!(flat_with(0, method).iter().all(|v| *v == 0.0), "{method:?}");
+        assert!(flat_with(255, method).iter().all(|v| *v == 1.0), "{method:?}");
     }
-    assert!(flat(0).iter().all(|v| *v == 0.0));
-    assert!(flat(255).iter().all(|v| *v == 1.0));
     let mut near_white = vec![1.0 - 1e-6; SIDE * SIDE];
     to_bitmap(&mut near_white, SIDE, BitmapMethod::GrainDiffusion);
     assert!(near_white.iter().all(|v| *v == 1.0));

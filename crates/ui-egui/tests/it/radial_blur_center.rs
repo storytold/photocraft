@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 const COMMAND: &str = "filter.blur.radialBlur";
 
 fn harness() -> Harness<'static, Box<PhotocraftApp>> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 32, "height": 32})).unwrap();
     app.run("paint.stroke", json!({"points": [[8, 8, 1]], "size": 4, "color": "#ff8000"})).unwrap();

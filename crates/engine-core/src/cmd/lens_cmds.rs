@@ -43,15 +43,29 @@ fn flag(p: &Value, k: &str, d: bool) -> bool {
 
 // ---------- params ----------
 
-/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`.
-pub fn lens_params(cmd: &str, p: &Value, frame: Rect, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
-    lens_params_with_profile(cmd, p, frame, info, None)
+/// The largest Lens Correction Scale (percent) a user sets.
+const MAX_USER_SCALE: f64 = 150.0;
+
+/// Private Smart Filter key: a Scale Auto Scale resolved past what a user sets. The filter's
+/// re-renders and edits take a Scale up to it.
+pub const RESOLVED_SCALE: &str = "_resolvedScale";
+
+/// The largest Scale Lens Correction takes, given the [`RESOLVED_SCALE`] its params record.
+pub fn scale_limit(resolved: Option<&Value>) -> f64 {
+    resolved.and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(MAX_USER_SCALE).clamp(MAX_USER_SCALE, lens::MAX_SCALE)
+}
+
+/// Lens Correction settings from params; `exif` resolves `"profile":"auto"`. `mode` is the colour
+/// mode of the pixels to correct (Auto Scale depends on it).
+pub fn lens_params(cmd: &str, p: &Value, frame: Rect, mode: ColorMode, info: Option<&exif::CameraInfo>) -> Result<LensCorrection> {
+    lens_params_with_profile(cmd, p, frame, mode, info, None)
 }
 
 fn lens_params_with_profile(
     cmd: &str,
     p: &Value,
     frame: Rect,
+    mode: ColorMode,
     info: Option<&exif::CameraInfo>,
     resolved: Option<&lens::LensProfile>,
 ) -> Result<LensCorrection> {
@@ -67,7 +81,7 @@ fn lens_params_with_profile(
         vertical: num(p, "vertical", 0.0).clamp(-100.0, 100.0),
         horizontal: num(p, "horizontal", 0.0).clamp(-100.0, 100.0),
         angle: num(p, "angle", 0.0),
-        scale: num(p, "scale", 100.0).clamp(50.0, 150.0),
+        scale: num(p, "scale", 100.0).clamp(50.0, scale_limit(p.get(RESOLVED_SCALE))),
         ..Default::default()
     };
     lc.edge = match p.get("edge").and_then(Value::as_str).unwrap_or("transparency") {
@@ -90,7 +104,7 @@ fn lens_params_with_profile(
         lc.angle += lens::straighten_angle(a, b);
     }
     if flag(p, "autoScale", false) {
-        lc.scale = lens::auto_scale(&lc, frame);
+        lc.scale = lens::auto_scale(&lc, frame, mode);
     }
     Ok(lc)
 }
@@ -158,6 +172,20 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         (Value::Object(old), Value::Object(new)) => old.extend(new.clone()),
         (slot, value) => *slot = value.clone(),
     }
+    // Only Auto Scale raises the Scale limit: an edit keeps the filter's record of it, whatever the caller sends.
+    if let Value::Object(map) = &mut params {
+        match previous.get(RESOLVED_SCALE) {
+            Some(resolved) => map.insert(RESOLVED_SCALE.into(), resolved.clone()),
+            None => map.remove(RESOLVED_SCALE),
+        };
+    }
+    // A Scale an edit gives ends at what a user sets; only Auto Scale goes past it (#30697).
+    let scale = |params: &Value| params.get("scale").and_then(Value::as_f64);
+    if let Some(typed) = scale(patch)
+        && scale(previous) != Some(typed)
+    {
+        params["scale"] = json!(typed.min(MAX_USER_SCALE));
+    }
     let new_source = ["profilePath", "profileXml"].iter().any(|key| patch.get(*key).is_some());
     let new_mode = [("matchBestProfile", json!(false)), ("profile", json!("none"))]
         .iter()
@@ -174,7 +202,7 @@ pub(crate) fn edited_lens_params(s: &Session, previous: &Value, patch: &Value, r
         }
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
         let info = camera_info(doc);
-        let lc = lens_params(LENS, &params, doc.bounds(), info.as_ref())?;
+        let lc = lens_params(LENS, &params, doc.bounds(), doc.pixel_format().mode, info.as_ref())?;
         let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, &params, info.as_ref())? };
         params = resolved_lens_params(&params, &lc, focal);
     }
@@ -219,6 +247,11 @@ fn resolved_lens_params(p: &Value, lc: &LensCorrection, focal: Option<f64>) -> V
         m.remove("layer");
         m.insert("angle".into(), json!(lc.angle));
         m.insert("scale".into(), json!(lc.scale));
+        if lc.scale > MAX_USER_SCALE {
+            m.insert(RESOLVED_SCALE.into(), json!(lc.scale));
+        } else {
+            m.remove(RESOLVED_SCALE);
+        }
         match lc.profile.as_ref().and(focal) {
             Some(f) => {
                 m.insert("profile".into(), json!("generic"));
@@ -499,7 +532,7 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
 /// Smart-filter hook: re-applies a stored filter of this module (`None` for other ids).
 pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) -> Option<Surface> {
     match id {
-        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, None).ok()?)),
+        LENS => Some(lens::correct(surf, canvas, &lens_params(id, params, canvas, surf.format().mode, None).ok()?)),
         WIDE => Some(wideangle::apply(surf, canvas, &wide_params(id, params, None).ok()?, Interp::Bicubic)),
         RAW => Some(camera_raw_surface(surf, canvas, &raw_params(id, params).ok()?, &camera_raw::DevelopInputs::default())),
         _ => None,
@@ -541,6 +574,22 @@ fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
         return Err("not available in 32-bit documents".into());
+    }
+    lens_enabled(s)
+}
+
+/// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
+/// were not measured and keep it. Adaptive Wide Angle has its own check.
+fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
+    // First the mode: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    if let Some(d) = s.active() {
+        match (d.doc.mode, d.doc.depth) {
+            (ColorMode::Rgb, SampleType::F32) => return Err("not available in 32-bit documents".into()),
+            (ColorMode::Cmyk, _) => return Err("not available in CMYK mode".into()),
+            (ColorMode::Lab, _) => return Err("not available in Lab mode".into()),
+            (ColorMode::Multichannel, _) => return Err("not available in Multichannel mode".into()),
+            _ => {}
+        }
     }
     lens_enabled(s)
 }
@@ -684,8 +733,9 @@ fn lens_correction(s: &mut Session, p: &Value) -> Result<Value> {
 fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&lens::LensProfile>) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let frame = st.doc.bounds();
+    let mode = st.doc.pixel_format().mode;
     let info = camera_info(&st.doc);
-    let lc = lens_params_with_profile(LENS, p, frame, info.as_ref(), resolved)?;
+    let lc = lens_params_with_profile(LENS, p, frame, mode, info.as_ref(), resolved)?;
     let focal = if lc.profile.as_ref().is_some_and(|profile| profile.lcp.is_some()) { None } else { profile_focal(LENS, p, info.as_ref())? };
     let stored = resolved_lens_params(p, &lc, focal);
     let (profile, angle, scale) = (lc.profile.as_ref().map(|p| p.name.clone()), lc.angle, lc.scale);
@@ -883,7 +933,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Filter"],
             shortcut: Some("Cmd+Shift+R"),
             params: LENS_DOC,
-            enabled: lens_enabled,
+            enabled: lens_correction_enabled,
             run: lens_correction,
             journal: true,
         },
@@ -912,7 +962,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Lens Correction…",
             menu: &["File", "Automate"],
             shortcut: None,
-            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto")}"##,
+            params: r##"{"input":folder|[files],"output":folder,"format":"same|jpg|png|tif|psd","quality":0..12?,"closeSources":bool=true (true closes a listed file that is open and unmodified in the app after its correction; false keeps it open as a folder input does), …Filter › Lens Correction params ("profile" defaults to "auto"); a file in a mode or depth that command refuses (32-bit RGB, CMYK, Lab, Multichannel) is reported as an error and not written}"##,
             enabled: crate::file_cmds::native,
             run: lens_batch,
             journal: true,
@@ -926,6 +976,9 @@ mod lens_background_tests;
 #[cfg(test)]
 #[path = "lens_batch_gray_tests.rs"]
 mod lens_batch_gray_tests;
+#[cfg(test)]
+#[path = "lens_modes_tests.rs"]
+mod lens_modes_tests;
 #[cfg(test)]
 #[path = "wide_angle_depth_tests.rs"]
 mod wide_angle_depth_tests;
@@ -967,7 +1020,7 @@ mod tests {
     #[test]
     fn lcp_profiles_apply_and_smart_filters_keep_the_calibration() {
         let xml = r#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" ImageXCenter="0.5" ImageYCenter="0.3333333333333333" RadialDistortParam1="0.5"/></CameraProfiles>"#;
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             let before = active_px(&s, 1, 1);
             s.execute(LENS, json!({"profileXml": xml})).unwrap();
@@ -980,7 +1033,7 @@ mod tests {
             s.precheck(LENS, &result["params"]).unwrap();
             let mut malformed = result["params"].clone();
             malformed["_lcpProfile"]["distortion"]["focal"] = json!([0, 1]);
-            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), None).is_err());
+            assert!(lens_params(LENS, &malformed, Rect::new(0, 0, 120, 80), ColorMode::Rgb, None).is_err());
             assert!(result["params"].get("profileXml").is_none());
             let st = s.active().unwrap();
             let src = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
@@ -994,9 +1047,9 @@ mod tests {
             json!({"matchBestProfile": false}),
             json!({"matchBestProfile": "yes"}),
         ] {
-            assert!(lens_params(LENS, &p, frame, None).is_err(), "{p}");
+            assert!(lens_params(LENS, &p, frame, ColorMode::Rgb, None).is_err(), "{p}");
         }
-        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, None).unwrap();
+        let auto = lens_params(LENS, &json!({"matchBestProfile": true, "profileXml": xml}), frame, ColorMode::Rgb, None).unwrap();
         assert!(auto.profile.is_none(), "no lens metadata leaves the image unchanged");
     }
 
@@ -1167,7 +1220,7 @@ mod tests {
             let mut names = Vec::new();
             for focal in [24.0, 85.0] {
                 let info = exif::CameraInfo { focal_length_35mm: Some(focal), ..Default::default() };
-                let lc = lens_params(LENS, &params, frame, Some(&info)).unwrap();
+                let lc = lens_params(LENS, &params, frame, ColorMode::Rgb, Some(&info)).unwrap();
                 assert_eq!(profile_focal(LENS, &params, Some(&info)).unwrap(), Some(focal));
                 names.push(lc.profile.unwrap().name);
             }
@@ -1245,16 +1298,16 @@ mod tests {
 
     #[test]
     fn lens_correction_runs_undoes_and_resolves_profiles() {
-        for depth in [8, 16, 32] {
+        for depth in [8, 16] {
             let mut s = session(depth);
             assert!(s.is_enabled(LENS));
-            let before = active_px(&s, 1, 1);
-            let r = s.execute(LENS, json!({"distortion": -40, "vignetteAmount": -50})).unwrap();
+            let before = active_px(&s, 1, 40);
+            let r = s.execute(LENS, json!({"distortion": 40, "vignetteAmount": -50})).unwrap();
             assert!(r["ms"].as_f64().is_some());
-            let after = active_px(&s, 1, 1);
-            assert!(after[3] < 0.5, "depth {depth}: corner cleared by transparency edge: {after:?}");
+            let after = active_px(&s, 1, 40);
+            assert!(after[3] < 0.5, "depth {depth}: middle of the side cleared by transparency edge: {after:?}");
             s.undo();
-            assert_eq!(active_px(&s, 1, 1), before);
+            assert_eq!(active_px(&s, 1, 40), before);
         }
         // EXIF-driven auto profile.
         let mut s = session(8);
@@ -1274,6 +1327,32 @@ mod tests {
         assert!(s.execute(LENS, json!({"profile": "zeiss"})).is_err());
     }
 
+    /// Strong distortion needs more than the 150 % the Scale field goes to.
+    #[test]
+    fn a_smart_filter_keeps_the_scale_that_auto_scale_found() {
+        let mut s = session(8);
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, json!({"distortion": 100, "autoScale": true})).unwrap();
+        let found = r["scale"].as_f64().unwrap();
+        assert!(found > 150.0, "{r}");
+        // Without the white Background under it.
+        let uncovered = |s: &Session| {
+            let mut doc = photocraft_doc::Document::clone(&s.active().unwrap().doc);
+            doc.layers[0].visible = false;
+            photocraft_compose::flatten(&doc).into_px().iter().filter(|px| px[3] < 0.99).count()
+        };
+        assert_eq!(uncovered(&s), 0);
+
+        // An edit of something else keeps it. A scale that is given ends at 150; a new call refuses more.
+        let layer = r["layer"].clone();
+        let edit = |s: &mut Session, params: Value| s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": params})).unwrap();
+        edit(&mut s, json!({"vignetteAmount": -10}));
+        assert_eq!(uncovered(&s), 0);
+        edit(&mut s, json!({"scale": 300}));
+        assert!(uncovered(&s) > 0, "150 % leaves the edges uncovered");
+        assert!(session(8).execute(LENS, json!({"scale": 200})).is_err());
+    }
+
     #[test]
     fn lens_correction_as_smart_filter() {
         let mut s = session(8);
@@ -1286,6 +1365,64 @@ mod tests {
         assert_eq!(sm.smart_filters[0].command, LENS);
         let corner = active_px(&s, 3, 3);
         assert!(corner[0] > 0.4, "{corner:?}");
+    }
+
+    #[test]
+    fn lens_smart_filter_keeps_an_auto_scale_past_the_users_limit() {
+        // Turned 45 degrees, the document needs far more than the 150% a user can set.
+        let p = json!({"angle": 45, "autoScale": true, "edge": "transparency"});
+        let mut s = session(8);
+        let d = s.active().unwrap();
+        let src = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let frame = d.doc.bounds();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let r = s.execute(LENS, p.clone()).unwrap();
+        let scale = r["scale"].as_f64().unwrap();
+        assert!(scale > 150.0, "{r}");
+        let layer = r["layer"].clone();
+        let stored = |s: &Session| {
+            let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+            sm.smart_filters[0].params.clone()
+        };
+        let applied = |params: &Value| lens_params(LENS, params, frame, ColorMode::Rgb, None).unwrap().scale;
+        let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, None).unwrap());
+        assert!(original == apply_to_surface(LENS, &stored(&s), &src, frame).unwrap(), "re-render differs");
+
+        // An edit of another setting keeps it, and it limits what the edit can ask for.
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": {"redCyan": 10}})).unwrap();
+        assert_eq!(applied(&stored(&s)), scale);
+        let raise = json!({"scale": scale, RESOLVED_SCALE: 1999});
+        for replace in [false, true] {
+            s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": raise, "replace": replace})).unwrap();
+            assert_eq!(applied(&stored(&s)), scale, "replace: {replace}");
+            assert_eq!(stored(&s)[RESOLVED_SCALE], json!(scale), "replace: {replace}");
+        }
+        // A Scale an edit gives is capped, and the record stays.
+        let typed = json!({"scale": 1999, RESOLVED_SCALE: 1999});
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 0, "params": typed})).unwrap();
+        assert_eq!(applied(&stored(&s)), 150.0);
+        assert_eq!(stored(&s)[RESOLVED_SCALE], json!(scale));
+        // Without a resolved scale the user's limit holds, for a new command and for an edit.
+        assert_eq!(applied(&json!({"scale": 1999})), 150.0);
+        assert!(s.execute(LENS, json!({"scale": 1999})).is_err());
+        assert!(s.execute(LENS, json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 1999})).is_err());
+        // The params the command returned are valid when sent again, up to their record.
+        assert!(crate::filters::validate_params(LENS, &r["params"]).is_ok(), "{r}");
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": scale + 1.0, RESOLVED_SCALE: scale})).is_err());
+        assert!(crate::filters::validate_params(LENS, &json!({"scale": 10, RESOLVED_SCALE: scale})).is_err());
+        s.execute(LENS, json!({"distortion": 10})).unwrap();
+        s.execute("layer.smartFilter.setParams", json!({"layer": layer, "index": 1, "params": raise})).unwrap();
+        let LayerContent::Smart(sm) = &s.active().unwrap().doc.layer(LayerId(layer.as_u64().unwrap())).unwrap().content else { panic!("smart") };
+        assert_eq!(applied(&sm.smart_filters[1].params), 150.0);
+    }
+
+    #[test]
+    fn lens_correction_accepts_the_params_it_returned() {
+        let first = session(8).execute(LENS, json!({"angle": 45, "autoScale": true, "edge": "transparency"})).unwrap();
+        assert!(first["scale"].as_f64().unwrap() > 150.0, "{first}");
+        let again = session(8).execute(LENS, first["params"].clone()).unwrap();
+        assert_eq!(again["scale"], first["scale"], "{again}");
     }
 
     #[test]
@@ -1309,7 +1446,7 @@ mod tests {
             // Re-rendering from the stored params gives the pixels the command rendered.
             let d = s.active().unwrap();
             let LayerContent::Smart(sm) = &d.doc.layer(LayerId(r["layer"].as_u64().unwrap())).unwrap().content else { panic!("smart") };
-            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, info.as_ref()).unwrap());
+            let original = lens::correct(&src, frame, &lens_params(LENS, &p, frame, ColorMode::Rgb, info.as_ref()).unwrap());
             let rerender = apply_to_surface(LENS, &sm.smart_filters[0].params, &src, frame).unwrap();
             assert!(original == rerender, "re-render differs for {p}");
         }
@@ -1484,3 +1621,7 @@ mod lens_batch_overlap_tests;
 #[cfg(test)]
 #[path = "wide_angle_selection_tests.rs"]
 mod wide_angle_selection_tests;
+
+#[cfg(test)]
+#[path = "lens_last_filter_tests.rs"]
+mod lens_last_filter_tests;

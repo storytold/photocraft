@@ -391,6 +391,26 @@ fn the_opened_image_of_a_duotone_document_is_drawn_through_its_inks_as_the_curre
 }
 
 #[test]
+fn ending_the_mode_lets_go_of_the_duotone_copy_of_the_opened_image() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+    app.run("image.mode.grayscale", json!({})).unwrap();
+    let ink = json!({"name": "Red", "color": "#ff0000", "curve": [[0, 0], [100, 100]]});
+    app.run("image.mode.duotone", json!({"type": "monotone", "inks": [ink]})).unwrap();
+    // The opened image of this document is not Duotone: a Duotone one stands in for it.
+    let duotone = Arc::new(photocraft_doc::Document::clone(&h.state().session.active().unwrap().doc));
+    invoke(&mut h, COMMAND, json!({"on": true})).unwrap();
+
+    let ctx = h.ctx.clone();
+    crate::canvas::compare_split::displayed(&ctx, duotone.clone());
+    assert_eq!(Arc::strong_count(&duotone), 2, "kept for the next pass, with the copy made from it");
+
+    invoke(&mut h, COMMAND, json!({"on": false})).unwrap();
+    assert_eq!(Arc::strong_count(&duotone), 1, "let go of when the mode ends");
+}
+
+#[test]
 fn picking_hand_again_does_not_bring_it_back() {
     let mut h = compared();
     for tool in [Tool::Eraser, Tool::Hand] {

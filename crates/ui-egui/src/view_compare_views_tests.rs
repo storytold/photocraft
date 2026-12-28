@@ -160,7 +160,17 @@ fn the_level_line_drags_up_and_down_and_starts_at_the_centre_again() {
         press(&mut h, key);
         assert!(if down { position(&h) > before } else { position(&h) < before }, "{key:?}");
     }
-    compare(&mut h, json!({"on": false})).unwrap();
+    // So do the steps assistive technology asks for, in both splits.
+    for view in ["topBottom", "leftRight"] {
+        compare(&mut h, json!({"view": view, "position": 0.5})).unwrap();
+        for (action, more) in [(Action::Increment, true), (Action::Decrement, false)] {
+            let before = position(&h);
+            h.event(Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: id, data: None }));
+            h.run_steps(3);
+            assert!(if more { position(&h) > before } else { position(&h) < before }, "{view} {action:?}");
+        }
+    }
+    compare(&mut h, json!({"on": false, "view": "topBottom"})).unwrap();
     compare(&mut h, json!({})).unwrap();
     assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "starting again puts it back at the centre");
 }
@@ -272,6 +282,33 @@ fn a_view_set_through_the_preferences_starts_its_line_at_the_centre() {
     set(&mut h, "single");
     set(&mut h, "topBottom");
     assert!((line_y(&h) - centre(&h).y).abs() < 1.0, "also after the view without a line");
+}
+
+#[test]
+fn inspection_reports_no_task_bar_while_comparing() {
+    // No bar of the edit tools: the comparison's own bar is the only one reported.
+    let mut h = harness(None);
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [100, 100, 120, 80], "fill": "#0000ff"})).unwrap();
+    h.state_mut().ui.panels.context_task_bar = true;
+    h.state_mut().ui.tool = Tool::Hand;
+    h.run_steps(8);
+    let task_bar = |h: &mut H| {
+        let ctx = h.ctx.clone();
+        let (request, _reply) = crate::control::ControlRequest::new("ui.inspect", json!({}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.inspect replies at once") };
+        reply["result"]["taskBar"].clone()
+    };
+    assert_eq!(task_bar(&mut h)["visible"], true, "the shape's bar shows before the comparison");
+    compare(&mut h, json!({})).unwrap();
+    assert!(on(h.state()));
+    h.run_steps(4);
+    let bar = task_bar(&mut h);
+    assert_eq!(bar["visible"], true, "the comparison's own bar is the one reported: {bar}");
+    assert!(matches!(h.state().ui.task_bar_track.context, crate::state::TaskBarContext::Compare { .. }), "not the shape's bar");
+    compare(&mut h, json!({})).unwrap();
+    assert!(!on(h.state()));
+    h.run_steps(6);
+    assert_eq!(task_bar(&mut h)["visible"], true, "and the bar comes back with the end of it");
 }
 
 /// What the canvas draws, on a device of its own.

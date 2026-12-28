@@ -39,12 +39,13 @@ use super::fields::{
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
-use photocraft_engine::prefs::{BrushTipOutlineWeight, RawSharpen, RawSharpenAmount};
+use photocraft_engine::prefs::{BrushTipOutlineWeight, RawIntent, RawSharpen, RawSharpenAmount};
 
 pub(super) mod artboard_guides;
 #[path = "path_control_color_rows.rs"]
 pub(super) mod path_control_color_rows;
 mod scratch_drives;
+pub(super) mod screen_mode_canvas;
 
 /// File Handling › Recent File List Contains, the length of File › Open Recent.
 pub(super) const RECENT_FILE_COUNT: &str = "fileHandling.recentFileCount";
@@ -69,6 +70,8 @@ const RAW_IGNORE_XMP_SIDECARS: &str = "rawDefaults.ignoreXmpSidecars";
 const RAW_RESOLUTION: &str = "rawDefaults.resolution";
 const RAW_RESOLUTION_UNIT: &str = "rawDefaults.resolutionUnit";
 const RAW_COLOR_SPACE: &str = "rawDefaults.colorSpace";
+pub(super) const RAW_INTENT: &str = "rawDefaults.intent";
+pub(super) const RAW_SIMULATE_PAPER_INK: &str = "rawDefaults.simulatePaperInk";
 pub(super) const SPRING_TIMING: &str = "tools.springLoadedTimingMs";
 pub(super) const GAMUT_OPACITY: &str = "transparencyAndGamut.gamutWarningOpacity";
 const RAW_SHARPEN_FOR: &str = "rawDefaults.sharpenFor";
@@ -94,9 +97,8 @@ pub(super) const GRID_CUSTOM_DARK: &str = "transparencyAndGamut.customDark";
 /// A picker request for the first color of Custom…, followed by the second on OK.
 pub(super) const GRID_PICK_PAIR: &str = "transparencyAndGamut.pickCustomPair";
 pub(super) const GAMUT_COLOR: &str = "transparencyAndGamut.gamutWarningColor";
-/// Interface › Canvas Color, and the colour its Custom entry applies.
+/// The Interface setting whose row is the Color / Border grid of the screen modes ([`screen_mode_canvas`]).
 pub(super) const CANVAS_COLOR: &str = "interface.canvasColor";
-pub(super) const CANVAS_CUSTOM: &str = "interface.canvasCustomColor";
 /// The page agents' settings live on, drawn whole by [`craft::automation::ui::agents::AgentsPage`].
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) const AGENTS_PAGE: &str = "integrations";
@@ -283,6 +285,8 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             RECENT_FONTS => recent_fonts_row(ui, draft),
             RECENT_FILE_COUNT => recent_file_count_row(ui, draft),
             RAW_COLOR_SPACE => raw_color_space_row(ui, draft),
+            RAW_INTENT => raw_intent_row(ui, draft),
+            RAW_SIMULATE_PAPER_INK => raw_simulate_paper_ink_row(ui, draft),
             RAW_SHARPEN_FOR => raw_sharpen_for_row(ui, draft),
             RAW_SHARPEN_AMOUNT => raw_sharpen_amount_row(ui, draft),
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
@@ -295,7 +299,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             PRINT_RESOLUTION | SCREEN_RESOLUTION => preset_resolution_row(ui, draft, key),
             POINT_SIZE => point_size_rows(ui, draft),
             HOVER_LINE => hover_line_row(ui, draft, &self.pending_color),
-            CANVAS_COLOR => canvas_color_row(ui, draft, &self.pending_color),
+            CANVAS_COLOR => screen_mode_canvas::grid(ui, draft, &self.pending_color),
             HOVER_WIDTH => hover_width_row(ui, draft, self.lang),
             HOVER_PANEL => hover_panel_row(ui, draft),
             GRID_COLORS => grid_colors_row(ui, draft, &self.pending_color),
@@ -552,40 +556,16 @@ fn export_location_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     }
 }
 
-/// The reference offers embedded DNG XMP, sidecars, or ignoring sidecars. Embedded DNG writing
-/// is not supported here, so the selector exposes the two implemented choices and keeps the
-/// legacy choice to write only when Done is requested.
+/// The two supported XMP sidecar policies.
 fn raw_xmp_sidecars_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     let ignore: bool = draft.get(RAW_IGNORE_XMP_SIDECARS).unwrap_or(false);
     let write: bool = draft.get(RAW_XMP_SIDECARS).unwrap_or(true);
-    let current = if ignore {
-        "ignore"
-    } else if write {
-        "sidecars"
-    } else {
-        "readOnly"
-    };
-    let options = [
-        ("sidecars".into(), tl!("Always use sidecar XMP files").to_string()),
-        ("ignore".into(), tl!("Ignore sidecar XMP files").to_string()),
-        ("readOnly".into(), tl!("Use sidecars, write only on Done").to_string()),
-    ];
+    let current = if ignore || !write { "ignore" } else { "sidecars" };
+    let options = [("sidecars".into(), tl!("Always use sidecar XMP files").to_string()), ("ignore".into(), tl!("Ignore sidecar XMP files").to_string())];
     if let Some(selected) = choose(ui, tl!("Sidecars"), "raw-xmp-sidecars", current.to_string(), &options) {
-        match selected.as_str() {
-            "sidecars" => {
-                draft.set(RAW_XMP_SIDECARS, &true);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            "ignore" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &true);
-            }
-            "readOnly" => {
-                draft.set(RAW_XMP_SIDECARS, &false);
-                draft.set(RAW_IGNORE_XMP_SIDECARS, &false);
-            }
-            _ => {}
-        }
+        let ignore = selected == "ignore";
+        draft.set(RAW_XMP_SIDECARS, &!ignore);
+        draft.set(RAW_IGNORE_XMP_SIDECARS, &ignore);
     }
 }
 
@@ -888,13 +868,23 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     choices.push(Entry::separator());
     choices.push(Entry::new(RawColorSpace::Lab.name().into_owned(), tl!("Lab Color").to_string()));
     let installed = RawColorSpace::installed_rgb();
-    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path)) if !installed.iter().any(|p| p.path == path));
-    if !installed.is_empty() || missing {
+    let installed_cmyk = RawColorSpace::installed_cmyk();
+    let missing = matches!(RawColorSpace::parse(&current), Some(RawColorSpace::Installed(path))
+        if !installed.iter().chain(&installed_cmyk).any(|p| p.path == path));
+    let entry = |profile: photocraft_engine::installed_profiles::InstalledProfile| {
+        Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)
+    };
+    if !installed.is_empty() {
         choices.push(Entry::separator());
     }
-    choices.extend(installed.into_iter().map(|profile| Entry::new(RawColorSpace::Installed(profile.path).name().into_owned(), profile.description)));
+    choices.extend(installed.into_iter().map(entry));
+    // The CMYK spaces follow the RGB and Lab groups: the built-in one, then the installed ones A-Z (#17772).
+    choices.push(Entry::separator());
+    choices.push(Entry::new(RawColorSpace::CoatedCmyk.name().into_owned(), tl!("Coated CMYK").to_string()));
+    choices.extend(installed_cmyk.into_iter().map(entry));
     if missing {
-        choices.push(Entry::new(current.clone(), tl!("Saved RGB profile unavailable").to_string()).enabled(false));
+        choices.push(Entry::separator());
+        choices.push(Entry::new(current.clone(), tl!("Saved color profile unavailable").to_string()).enabled(false));
     }
     let label = tl!("Color space");
     Field::new(label.to_string()).show(ui, |ui, _| {
@@ -902,6 +892,48 @@ fn raw_color_space_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
     });
     if picked != current {
         draft.set(RAW_COLOR_SPACE, &picked);
+    }
+}
+
+/// Whether the draft's Color space is a CMYK one, which Intent and Simulate Paper & Ink apply to.
+fn raw_space_is_cmyk(draft: &SettingsDraft) -> bool {
+    let space: String = draft.get(RAW_COLOR_SPACE).unwrap_or_default();
+    prefs::RawColorSpace::parse(&space).is_some_and(|space| space.is_cmyk())
+}
+
+/// Intent applies to a CMYK Color space only. With another space it is greyed and shows no intent, as the stored one
+/// does not apply.
+fn raw_intent_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: RawIntent = draft.get(RAW_INTENT).unwrap_or_default();
+    // No entry names `None`, so for another space the face shows the empty placeholder.
+    let options = [
+        Entry::new(Some(RawIntent::Perceptual), tl!("Perceptual").to_string()),
+        Entry::new(Some(RawIntent::Relative), tl!("Relative Colorimetric").to_string()),
+    ];
+    let mut shown = cmyk.then_some(stored);
+    let label = tl!("Intent");
+    Field::new(label.to_string()).show(ui, |ui, _| {
+        Select::new(label.to_string(), Bind::bound(&mut shown), &options).placeholder("").enabled(cmyk).show(ui);
+    });
+    if let Some(next) = shown.filter(|next| cmyk && *next != stored) {
+        draft.set(RAW_INTENT, &next);
+    }
+}
+
+/// Simulate Paper & Ink applies to a CMYK Color space only. It is kept with the defaults, but the conversion is the same
+/// with it on or off, which its tooltip says.
+fn raw_simulate_paper_ink_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
+    let cmyk = raw_space_is_cmyk(draft);
+    let stored: bool = draft.get(RAW_SIMULATE_PAPER_INK).unwrap_or(false);
+    let mut on = stored;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Simulate Paper & Ink"))
+        .tooltip(tl!("Saved with the RAW defaults; it does not yet change how a raw is converted.").to_owned())
+        .enabled(cmyk)
+        .show(ui);
+    if on != stored {
+        draft.set(RAW_SIMULATE_PAPER_INK, &on);
     }
 }
 
@@ -1202,33 +1234,6 @@ fn hover_line_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<
             if let Some(request) = request {
                 *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
             }
-        }
-    });
-}
-
-/// The Canvas Color dropdown's colour entries, in order (#25946).
-const CANVAS_COLORS: [(&str, &str); 6] =
-    [("default", "Default"), ("black", "Black"), ("darkGray", "Dark Gray"), ("mediumGray", "Medium Gray"), ("lightGray", "Light Gray"), ("custom", "Custom")];
-
-/// Interface › Canvas Color (#25946): the colour entries, a separator and Select Custom Color…, which opens the
-/// window's Color Picker at the remembered custom colour. Its OK sets Custom with the picked colour (`dialogs::take`);
-/// Custom applies the remembered colour without opening the picker.
-fn canvas_color_row(ui: &mut egui::Ui, draft: &mut SettingsDraft, pending: &Mutex<Option<ColorRequest>>) {
-    let current: String = draft.get(CANVAS_COLOR).unwrap_or_default();
-    let selected = CANVAS_COLORS.iter().find(|(value, _)| *value == current).map(|(value, _)| *value);
-    let mut entries: Vec<Entry<Option<&'static str>>> = CANVAS_COLORS.iter().map(|(value, label)| Entry::new(Some(*value), tl!(label))).collect();
-    entries.push(Entry::separator());
-    entries.push(Entry::new(None, tl!("Select Custom Color…")));
-    Row::new().show(ui, |ui, _| {
-        match Select::new(tl!("Canvas Color"), Bind::given(selected), &entries).id_salt(CANVAS_COLOR).show(ui).events.committed().cloned() {
-            Some(Some(value)) => draft.set(CANVAS_COLOR, &value),
-            Some(None) => {
-                let hex: String = draft.get(CANVAS_CUSTOM).unwrap_or_default();
-                let [r, g, b] = prefs::parse_hex(&hex).unwrap_or([0x60, 0x90, 0xc0]);
-                let request = ColorRequest::new(CANVAS_CUSTOM, craft::theme::Srgba::from(craft::theme::Rgba::rgb(r, g, b))).title(tl!("Custom Canvas Color"));
-                *pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(request);
-            }
-            None => {}
         }
     });
 }
@@ -2586,6 +2591,10 @@ mod performance_range_alert_tests;
 #[cfg(test)]
 #[path = "select_custom_canvas_color_tests.rs"]
 mod select_custom_canvas_color_tests;
+
+#[cfg(test)]
+#[path = "screen_mode_canvas_tests.rs"]
+mod screen_mode_canvas_tests;
 
 #[cfg(test)]
 #[path = "transparency_gamut_page_tests.rs"]

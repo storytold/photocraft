@@ -107,7 +107,7 @@ pub(crate) use display::cache_key;
 use display::sync_display_lut;
 use display::texture_key;
 pub(crate) use display::{TYPE_MASK_PREVIEW, type_mask_base_key};
-pub(crate) use display::{canvas_display, display_doc, display_image};
+pub(crate) use display::{canvas_display, display_doc, display_doc_previews, display_image};
 pub(crate) use document_area::arranged_cells;
 pub use document_area::document_area;
 pub use document_display::{CanvasHost, active_view};
@@ -271,6 +271,9 @@ mod tab_profile_mismatch_mark_tests;
 
 #[cfg(test)]
 mod tabs_tests;
+
+#[cfg(test)]
+mod document_tab_credentials_entry_tests;
 
 #[cfg(test)]
 mod document_tab_empty_bar_menu_tests;
@@ -724,6 +727,9 @@ mod zoom_animation_tests {
 mod display_memo_tests;
 
 #[cfg(test)]
+mod active_layer_only_tests;
+
+#[cfg(test)]
 mod cpu_background_gpu_tests;
 
 #[cfg(test)]
@@ -924,3 +930,7 @@ mod define_brush_preset_eraser_block_tests;
 #[cfg(test)]
 #[path = "canvas/delete_anchor_cursor_tests.rs"]
 mod delete_anchor_cursor_tests;
+
+#[cfg(test)]
+#[path = "canvas/slice_select_cursor_tests.rs"]
+mod slice_select_cursor_tests;

@@ -55,6 +55,9 @@ pub struct DocState {
     /// revision the session holds the state in, which also moves with view state.
     pub revision: u64,
     pub saved_revision: u64,
+    /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
+    /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
+    pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -88,6 +91,11 @@ pub struct DocState {
     /// Select › Isolate Layers and the Layers panel filter's Selected type (#10882): the layers selected when it was
     /// turned on and those made since (#27799), which that type lists (empty = off; view state).
     pub isolated_layers: Vec<LayerId>,
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer, the groups
+    /// that hold it and its clipping base ([`crate::select_extra_cmds::active_layer_only`]). View
+    /// state: no layer's visibility changes, no history, not saved, and the Layers panel lists
+    /// every layer.
+    pub active_layer_only: bool,
     /// Painting symmetry preset or sampled path (tool state, not document pixels).
     pub symmetry: Option<symmetry_cmds::PaintingSymmetry>,
     /// The layers that left [`Self::isolated_layers`] because the document no longer held them: an undo or redo that
@@ -106,6 +114,9 @@ pub struct DocState {
     /// ⌥-click on a layer's eye (`layer.showOnly`): the layer shown alone and every layer's
     /// visibility before, so the next ⌥-click restores it (view state, not history).
     pub show_only: Option<ShowOnly>,
+    /// The Layer Comps panel's trash button left no comp selected; applying or selecting one ends it (#30484).
+    /// View state, not history.
+    pub no_comp_selected: bool,
     /// The saved solo state undo and redo bring back across a conversion that renames the layer it names
     /// (`extra_cmds::retarget_show_only_in_step`): the ids of the history states the step started from and made, the
     /// state before it and the one it left, and the layer id it renamed. View state, not history.
@@ -235,19 +246,29 @@ impl DocState {
         }
         let multichannel = mode == ColorMode::Multichannel;
         let named_layer = self.active_layer.and_then(|id| self.doc.layer(id)).is_some_and(|layer| !self.doc.is_background(layer.id));
-        // A composite Multichannel title names the first ink. Outside Multichannel, a Background
-        // title names the document mode. Several selected colour components are named by the first one
-        // in panel order, followed by dots: "a/8..." (#28561).
+        // A Multichannel title with every ink targeted, which the composite target also means, names the
+        // first ink, followed by dots when there are several: "Cyan/8..." (#28473). Outside Multichannel, a Background
+        // title names the document mode, except for a spot channel targeted in a flat RGB document
+        // (#28473; an alpha channel and the other modes were not measured). Several selected colour
+        // components are named by the first one in panel order, followed by dots: "a/8..." (#28561).
         let colors = self.channel_view.color_selection(channel_cmds::color_count(&self.doc)).filter(|_| named_layer);
+        let flat_rgb = mode == ColorMode::Rgb && matches!(self.doc.layers.as_slice(), [layer] if self.doc.is_background(layer.id));
+        let every_ink = multichannel && (self.channel_view.all_inks || self.channel_view.target == ChannelTarget::Composite);
+        let mut inks = self.doc.channels.iter().filter(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str());
         let channel = match self.channel_view.target {
-            ChannelTarget::Composite if multichannel => self.doc.channels.iter().find(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str()),
+            _ if every_ink => inks.next(),
+            ChannelTarget::Alpha(index) if flat_rgb => {
+                self.doc.channels.get(index).filter(|channel| channel.spot.is_some()).map(|channel| channel.name.as_str())
+            }
             _ if !named_layer && !multichannel => None,
             ChannelTarget::Alpha(index) => self.doc.channels.get(index).map(|channel| channel.name.as_str()),
             ChannelTarget::Color(_) => colors.and_then(|colors| colors.indices().next()).and_then(|first| channel_cmds::color_names(mode).get(first).copied()),
             _ => None,
         };
-        let dots = if colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
-        format!("{}/{}{dots}", channel.unwrap_or(mode.short_name()), self.doc.depth.bits())
+        // In Quick Mask the composite is the mask, not the inks.
+        let several_inks = every_ink && !self.channel_view.quick_mask_targeted(&self.doc) && inks.next().is_some();
+        let dots = if several_inks || colors.is_some_and(|colors| colors.len() > 1) { "..." } else { "" };
+        format!("{}/{}{dots}", channel.filter(|name| !name.is_empty()).unwrap_or(mode.short_name()), self.doc.depth.bits())
     }
 
     /// Trim the history to its budget, counting the tiles only History panel snapshots and an open type edit's steps
@@ -279,6 +300,19 @@ impl DocState {
             }
         }
         dropped
+    }
+
+    /// After a step that [`History::record`] recorded in non-linear history with later states in front of it, adds the
+    /// state [`History::stand_in_for_current`] describes for the current document. The state keeps the symmetry in
+    /// force, as every state does, and the history is trimmed to its limits. Returns whether it added the state.
+    pub fn add_stand_in_state(&mut self) -> bool {
+        if !self.history.stand_in_for_current(self.doc.clone()) {
+            return false;
+        }
+        let stand_in = self.history.past_len().checked_sub(1).and_then(|i| self.history.row_id(i));
+        symmetry_cmds::state_made(self, stand_in, self.symmetry.clone());
+        self.trim_history();
+        true
     }
 
     /// Pixel bytes of the document, the tiles only its history holds and the tiles only its
@@ -332,6 +366,7 @@ impl DocState {
             source_read_only: false,
             revision: 1,
             saved_revision: 1,
+            file_in_question: false,
             view_revision: 0,
             last_damage: None,
             damage_span: None,
@@ -343,12 +378,14 @@ impl DocState {
             state_symmetry: Vec::new(),
             edit_from: None,
             isolated_layers: Vec::new(),
+            active_layer_only: false,
             isolated_removed: Vec::new(),
             symmetry,
             last_symmetry: None,
             symmetry_hidden: false,
             fx_collapsed: Vec::new(),
             show_only: None,
+            no_comp_selected: false,
             undo_show_only: Vec::new(),
             floating: None,
             color_samplers: Vec::new(),
@@ -434,14 +471,22 @@ impl DocState {
         self.active_layer == Some(id) || (self.active_layer.is_some_and(|a| self.selected_layers.contains(&a)) && self.selected_layers.contains(&id))
     }
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision
+        self.file_in_question || !self.at_saved_revision()
+    }
+    /// The file a Save that names none may write.
+    pub fn file_to_save(&self) -> Option<&str> {
+        self.path.as_deref().filter(|_| !self.file_in_question)
+    }
+    /// Whether nothing was edited since the last save, also while the file is in question.
+    pub fn at_saved_revision(&self) -> bool {
+        self.revision == self.saved_revision
     }
     /// Whether the step from `before` to the current document leaves a clean document clean:
     /// it changed nothing but the selection (#6865). Making, changing or dropping a selection
     /// (marquee, lasso, Magic Wand, Quick / Object Selection, Select › …) is a history step but
     /// not an edit, so it neither marks the file modified nor makes closing ask to save.
     pub(crate) fn keeps_clean(&self, before: &Document) -> bool {
-        self.saved_revision == self.revision && crate::damage::selection_only_change(before, &self.doc)
+        self.at_saved_revision() && crate::damage::selection_only_change(before, &self.doc)
     }
     /// Damage since `revision`, or `None` when a revision is missing or has unknown damage.
     pub fn damage_since(&self, revision: u64) -> Option<photocraft_geom::Rect> {
@@ -532,7 +577,7 @@ impl DocState {
     /// readers keyed on the revision follow it, a clean document stays clean, and no pixels need
     /// drawing again.
     pub(crate) fn bump_selection_revision(&mut self) {
-        self.bump_revision(!self.is_dirty());
+        self.bump_revision(self.at_saved_revision());
         self.last_damage = Some(photocraft_geom::Rect::EMPTY);
         self.record_damage();
     }
@@ -550,7 +595,7 @@ impl DocState {
     /// one document (a step that edited only the Color Samplers), so only the view moved.
     pub(crate) fn finish_history_move(&mut self, view_only: bool, keep_clean: bool, damage: Option<photocraft_geom::Rect>) {
         if view_only {
-            self.bump_view_revision(!self.is_dirty());
+            self.bump_view_revision(self.at_saved_revision());
         } else {
             self.bump_revision(keep_clean);
             self.last_damage = damage;
@@ -605,7 +650,8 @@ pub struct ToolState {
     /// preset's name and which of the presets of that name it is, as `current_preset_occurrence`.
     pub tool_presets: Vec<(String, String, usize)>,
     /// The presets of the shell's recently used brushes: library edits keep the ones that share a name on their own
-    /// preset, as `tool_presets`, and the shell takes the result over.
+    /// preset, as `tool_presets`, and the shell takes the result over. A rename adds the preset when it is not here, and
+    /// so does a deletion that leaves no preset of its name, so a view's selection of it ends.
     pub followed_presets: Vec<FollowedPreset>,
     /// The pattern of the preset picked last, when it was saved with Include Pattern: the shell takes it after the
     /// command and gives it to the Pattern Stamp if that is the active tool (#28230). A later pick of a preset without
@@ -790,12 +836,32 @@ impl ToolState {
         }
     }
 
+    /// The only preset called `old` is now called `new`: the shell learns the new name whether it followed the preset
+    /// or not, because a view may have it selected. [`preserve_selection`](crate::brush_preset_cmds::preserve_selection)
+    /// follows the presets that share a name.
+    pub(crate) fn follow_rename(&mut self, old: &str, new: &str) {
+        let mut known = false;
+        for followed in &mut self.followed_presets {
+            if let Some((name, _)) = followed.now.as_mut().filter(|(name, _)| name.eq_ignore_ascii_case(old)) {
+                *name = new.to_owned();
+                known = true;
+            }
+            known |= followed.noted.0 == old;
+        }
+        if !known {
+            self.followed_presets.push(FollowedPreset { noted: (old.to_owned(), 0), now: Some((new.to_owned(), 0)) });
+        }
+    }
+
     /// After presets were deleted: a brush picked from one no longer comes from a preset, so a
     /// later preset of the same name is not taken for it.
     pub fn forget_missing_presets(&mut self) {
         let presets = &self.presets;
         let exists = |n: &str| presets.iter().any(|p| p.name.eq_ignore_ascii_case(n));
         self.tool_presets.retain(|(_, n, _)| exists(n));
+        for followed in self.followed_presets.iter_mut().filter(|f| f.now.as_ref().is_some_and(|(n, _)| !exists(n))) {
+            followed.now = None;
+        }
         if self.current_preset.as_deref().is_some_and(|c| !exists(c)) {
             self.current_preset = None;
             // The remembered brush names the preset it was picked from: the name went away.

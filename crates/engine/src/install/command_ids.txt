@@ -34,6 +34,7 @@ layer.newFillLayer.gradient
 layer.setAdjustment
 layer.setFilterLayer
 layer.replaceAdjustment
+layer.resetAdjustment
 layer.moveTo
 layer.translate
 layer.setPosition
@@ -300,6 +301,7 @@ layer.vectorMask.fromPath
 layer.vectorMask.edit
 layer.vectorMask.moveTo
 layer.vectorMask.delete
+layer.vectorMask.apply
 layer.rasterize.vectorMask
 layer.vectorMask.revealAll
 layer.vectorMask.hideAll
@@ -483,6 +485,7 @@ select.lasso
 select.magneticLasso
 select.sky
 select.isolateLayers
+view.showActiveLayerOnly
 select.transformSelection
 paint.bucket
 paint.outlineFill
@@ -521,6 +524,7 @@ layer.new.backgroundFromLayer
 file.closeAll
 file.closeOthers
 file.revealInFinder
+file.setContentCredentials
 file.revert
 file.saveACopy
 file.openAs
@@ -641,6 +645,7 @@ type.paragraphStyle.apply
 type.paragraphStyle.redefine
 type.paragraphStyle.clearOverride
 type.paragraphStyle.list
+type.paragraphStyle.load
 edit.checkSpelling
 type.insertText
 type.hitTest
@@ -666,6 +671,7 @@ layer.smartObjects.convertToEmbedded
 layer.smartObjects.embedAllLinked
 layer.smartObjects.convertToLinked
 layer.smartFilter.disableSmartFilters
+layer.smartFilter.addFilterMask
 layer.smartFilter.deleteFilterMask
 layer.smartFilter.disableFilterMask
 layer.smartFilter.blendingOptions
