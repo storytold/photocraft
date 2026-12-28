@@ -328,7 +328,50 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Swatch for the Styles panel: the style on a rounded square, `size`² RGBA8 (straight alpha,
 /// transparent around the square).
+///
+/// A style that adds nothing (Default Style (None), or one saved with blending options only) draws
+/// the "none" picture, whatever its blend mode and Fill; see [`sample_thumbnail`] for the sample
+/// tile the blending options do act on.
 pub fn thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> {
+    if style.effects.is_empty() {
+        return none_thumbnail(size);
+    }
+    sample_thumbnail(s, style, size)
+}
+
+/// The "none" swatch: a white tile crossed by a red line from its bottom-left to its top-right
+/// corner, so it reads as "no style" by its shape. A thin grey edge keeps the tile visible on light
+/// panels. `size`² RGBA8, like [`thumbnail`].
+fn none_thumbnail(size: u32) -> Vec<u8> {
+    let size = size.clamp(8, 256);
+    let m = (size as f32 * 0.2).round();
+    let (x0, x1) = (m, size as f32 - m);
+    let r = size as f32 * 0.12;
+    let half_line = (size as f32 * 0.03).max(0.75);
+    let mut px = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let qx = (cx - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+            let qy = (cy - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
+            let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)) - r;
+            let a = (0.5 - d).clamp(0.0, 1.0);
+            let edge = (1.5 + d).clamp(0.0, 1.0);
+            let line = (half_line + 0.5 - (cx + cy - (x0 + x1)).abs() / std::f32::consts::SQRT_2).clamp(0.0, 1.0);
+            let mix = |white: f32, grey: f32, red: f32| {
+                let v = white + (grey - white) * edge;
+                ((v + (red - v) * line) * 255.0).round().clamp(0.0, 255.0) as u8
+            };
+            px.extend_from_slice(&[mix(1.0, 0.6, 0.85), mix(1.0, 0.6, 0.1), mix(1.0, 0.6, 0.1), (a * 255.0).round() as u8]);
+        }
+    }
+    px
+}
+
+/// The style's effects, blend mode and Fill on the grey sample tile: `thumbnail` for a style with
+/// effects, and the Layer Style dialog's live preview for any draft, so a draft without effects
+/// still shows its Fill. `size`² RGBA8, like [`thumbnail`].
+pub fn sample_thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> {
     let size = size.clamp(8, 256);
     let mut doc = Document::new("style", Size::new(size, size), ColorMode::Rgb, SampleType::U8);
     let fmt = doc.pixel_format();
@@ -336,30 +379,6 @@ pub fn thumbnail(s: &Session, style: &StylePreset, size: u32) -> Vec<u8> {
     let m = (size as f32 * 0.2).round();
     let (x0, x1) = (m, size as f32 - m);
     let r = size as f32 * 0.12;
-    if style.effects.is_empty() {
-        // A style that adds nothing (Default Style (None), or one saved with blending options only):
-        // a white tile crossed by a red line from its bottom-left to its top-right corner, so it
-        // reads as "no style" by its shape. A thin grey edge keeps the tile visible on light panels.
-        let half_line = (size as f32 * 0.03).max(0.75);
-        let mut px = Vec::with_capacity((size * size * 4) as usize);
-        for y in 0..size {
-            for x in 0..size {
-                let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let qx = (cx - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
-                let qy = (cy - (x0 + x1) / 2.0).abs() - ((x1 - x0) / 2.0 - r);
-                let d = (qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0)) - r;
-                let a = (0.5 - d).clamp(0.0, 1.0);
-                let edge = (1.5 + d).clamp(0.0, 1.0);
-                let line = (half_line + 0.5 - (cx + cy - (x0 + x1)).abs() / std::f32::consts::SQRT_2).clamp(0.0, 1.0);
-                let mix = |white: f32, grey: f32, red: f32| {
-                    let v = white + (grey - white) * edge;
-                    ((v + (red - v) * line) * 255.0).round().clamp(0.0, 255.0) as u8
-                };
-                px.extend_from_slice(&[mix(1.0, 0.6, 0.85), mix(1.0, 0.6, 0.1), mix(1.0, 0.6, 0.1), (a * 255.0).round() as u8]);
-            }
-        }
-        return px;
-    }
     if let Some(surf) = l.surface_mut() {
         let mut px = Vec::with_capacity((size * size * 4) as usize);
         for y in 0..size {

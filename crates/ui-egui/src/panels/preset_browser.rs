@@ -764,6 +764,13 @@ pub(crate) fn style_image(session: &photocraft_engine::Session, preset: &photocr
     ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
 }
 
+/// [`style_image`] on the grey sample tile for any style, effects or not (the Layer Style dialog's preview).
+fn sample_image(session: &photocraft_engine::Session, preset: &photocraft_engine::presets::styles::StylePreset) -> ColorImage {
+    const S: u32 = 64;
+    let px = photocraft_engine::presets::styles::sample_thumbnail(session, preset, S);
+    ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
+}
+
 /// A copy of `patterns` whose stored large patterns resolve from their in-memory previews instead of
 /// needing a preset store, for 64×64 style thumbnails painted inside `'static` closures.
 pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
@@ -776,6 +783,20 @@ pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
 /// larger than 128 px draw from the preview the library already holds, scaled by the ratio of their
 /// full size to the preview size so the pattern tiles at the same visual scale.
 pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let (scratch, adjusted) = preview_scratch(patterns, preset);
+    style_image(&scratch, &adjusted)
+}
+
+/// [`preview_style_image`] for the Layer Style dialog's live preview: the draft on the grey sample tile, so a
+/// draft without effects still shows its blend mode and Fill instead of the saved style's "none" picture.
+pub(crate) fn preview_sample_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let (scratch, adjusted) = preview_scratch(patterns, preset);
+    sample_image(&scratch, &adjusted)
+}
+
+/// The scratch session holding `patterns` and `preset` with its pattern scales adjusted, as
+/// [`preview_style_image`] describes.
+fn preview_scratch(patterns: &PatternLibrary, preset: &StylePreset) -> (photocraft_engine::Session, StylePreset) {
     let mut scratch = photocraft_engine::Session::new();
     scratch.patterns = preview_patterns(patterns);
     let mut adjusted = preset.clone();
@@ -799,7 +820,7 @@ pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePrese
             }
         }
     }
-    style_image(&scratch, &adjusted)
+    (scratch, adjusted)
 }
 
 /// What the style thumbnails draw from: every style with its picture's key, and the patterns their effects use, as the
