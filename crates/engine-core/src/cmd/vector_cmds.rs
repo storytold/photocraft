@@ -79,6 +79,7 @@ pub use params::pt;
 pub use params::{parse_path, parse_stroke, path_json};
 pub use paths::PEN_STEP_NAMES;
 pub use paths::STROKE_PATH_TOOLS;
+pub(crate) use paths::admit_stroke_tool;
 pub(crate) use paths::check_params;
 pub use paths::is_work;
 pub(crate) use paths::make_selection_subpaths_refusal;
@@ -468,6 +469,9 @@ mod polygon_history_names_tests;
 
 #[cfg(test)]
 mod round_corners_tests;
+
+#[cfg(test)]
+mod stroke_path_color_mode_tests;
 
 #[cfg(test)]
 mod make_selection_script_values_tests;

@@ -433,7 +433,7 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     {
         return Some(command);
     }
-    // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
+    // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
     {
@@ -690,6 +690,19 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Yes on the replace question was judged above (`command_of`), so its answer is not judged again as synthetic input.
     let judged_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace;
     super::run_waiting_command(app, wait_param(p), |app| {
+        // An Image › Mode question converts before it closes, so a conversion refused before it starts is the reply's error
+        // with the question still open (one that fails inside its background job is reported after the question closed),
+        // and Grayscale's next question is named by the reply.
+        let fields = fields_of(app, id);
+        if let Some(answered) = crate::dialogs::mode_change_vibrance::control_answer(app, id, &fields) {
+            if let Some(result) = answered? {
+                app.framework.dialogs.cancel_by_id(ctx, id);
+                crate::dialogs::take_results(app, ctx);
+                return Ok(result);
+            }
+            crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
+            return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
+        }
         if asks_styles {
             app.ui.status_error = false;
         }
@@ -801,7 +814,11 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
                 committed = Some(workspace_reply(app, key, id));
                 crate::dialogs::confirm(app, ctx, id)
             }
-            "cancel" if value.as_bool() != Some(false) => crate::dialogs::cancel(app, ctx, id),
+            "cancel" if value.as_bool() != Some(false) => {
+                // The edits of this request reach their family while the workspace is open; a cancel removes it.
+                crate::dialogs::take_results(app, ctx);
+                crate::dialogs::cancel(app, ctx, id)
+            }
             "waitPreview" => {
                 wait_preview(app, ctx);
                 Ok(())
