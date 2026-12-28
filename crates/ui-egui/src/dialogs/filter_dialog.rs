@@ -850,6 +850,10 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == "select.convertToShape" {
         list.retain(|p| p.key == "tolerance");
     }
+    // Trim: the Based on radios and the Trim away sides in two rows (#26682).
+    if command == trim_dialog::COMMAND {
+        list = trim_dialog::rows(list);
+    }
     // Rotate Canvas: one row of its own, without the Interpolation row (#14462).
     if command == super::rotate_canvas_ui::COMMAND {
         list = super::rotate_canvas_ui::params();
@@ -1590,7 +1594,7 @@ fn builder(
         if key == "edit.defineCustomShape" {
             dialog = dialog.opens_on_field(true);
         }
-        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND) {
+        if matches!(key.as_str(), "edit.definePattern" | super::define_brush_dialog::COMMAND | trim_dialog::COMMAND) {
             dialog = dialog.shaped(|dialog| dialog.button_place(craft::ui::dialog::ButtonPlace::Side));
         }
         if let Some(canvas) = canvas {
@@ -3693,6 +3697,11 @@ mod trim_alt_reset_tests;
 #[cfg(test)]
 #[path = "trim_background_tests.rs"]
 mod trim_background_tests;
+#[path = "trim_dialog.rs"]
+pub(crate) mod trim_dialog;
+#[cfg(test)]
+#[path = "trim_dialog_layout_tests.rs"]
+mod trim_dialog_layout_tests;
 
 #[cfg(test)]
 #[path = "duotone_reopen_tests.rs"]
