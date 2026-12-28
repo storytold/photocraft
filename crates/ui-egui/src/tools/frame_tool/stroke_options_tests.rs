@@ -126,3 +126,21 @@ fn a_stored_width_past_the_range_is_kept_unless_the_field_is_edited() {
     type_width(&mut h, "400");
     assert_eq!(h.state().ui.frame_tool.stroke_style.width, 288.0);
 }
+
+/// #33951: Solid turns the stroke on in its own colour, kept while it is off (black until one is picked), not the
+/// background colour.
+#[test]
+fn solid_turns_the_stroke_on_in_its_kept_colour() {
+    let mut app = app();
+    let red = photocraft_doc::Fill::Solid(photocraft_doc::Color::rgba(1.0, 0.0, 0.0, 1.0));
+    app.ui.frame_tool.stroke_style.paint = red.clone();
+    let mut h = bar(app);
+    // The popup needs more room than the bar.
+    h.set_size(egui::vec2(1400.0, 720.0));
+    h.run_steps(2);
+    h.get_by_label("Stroke Color").click();
+    h.run_steps(3);
+    h.get_by_label("Solid").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.frame_tool.stroke.as_ref().map(|s| &s.paint), Some(&red));
+}

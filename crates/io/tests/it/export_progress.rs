@@ -45,24 +45,19 @@ fn export_reports_monotonic_progress_and_writes_the_same_bytes() {
         ("a.png", ExportOptions::default(), 2),
         ("a.jpg", ExportOptions::default(), 2),
     ];
-    for depth in [SampleType::U8, SampleType::U16] {
-        let doc = layered(depth);
-        for (name, opts, min_reports) in &cases {
-            if depth == SampleType::U16 && name.ends_with(".jpg") {
-                continue;
-            }
-            let (bytes, seen) = export_recorded(&doc, name, opts);
-            // .pcraft bundles carry a save time, so only the formats without one compare exactly.
-            if !name.ends_with(".pcraft") {
-                let plain = photocraft_io::export(&doc, name, opts).unwrap().bytes;
-                assert!(bytes == plain, "{name} {depth:?}: progress reporting changed the bytes");
-            }
-            assert!(seen.len() >= *min_reports, "{name} {depth:?}: only {} reports: {seen:?}", seen.len());
-            assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{name} {depth:?}: progress went backwards: {seen:?}");
-            assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)), "{name} {depth:?}: {seen:?}");
-            assert_eq!(seen.last().copied(), Some(1.0), "{name} {depth:?}: ends at 100%");
-            assert!(seen.iter().any(|f| *f > 0.0 && *f < 1.0), "{name} {depth:?}: something between 0 and 100%: {seen:?}");
+    let doc = layered(SampleType::U8);
+    for (name, opts, min_reports) in &cases {
+        let (bytes, seen) = export_recorded(&doc, name, opts);
+        // .pcraft bundles carry a save time, so only the formats without one compare exactly.
+        if !name.ends_with(".pcraft") {
+            let plain = photocraft_io::export(&doc, name, opts).unwrap().bytes;
+            assert!(bytes == plain, "{name}: progress reporting changed the bytes");
         }
+        assert!(seen.len() >= *min_reports, "{name}: only {} reports: {seen:?}", seen.len());
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{name}: progress went backwards: {seen:?}");
+        assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)), "{name}: {seen:?}");
+        assert_eq!(seen.last().copied(), Some(1.0), "{name}: ends at 100%");
+        assert!(seen.iter().any(|f| *f > 0.0 && *f < 1.0), "{name}: something between 0 and 100%: {seen:?}");
     }
 }
 

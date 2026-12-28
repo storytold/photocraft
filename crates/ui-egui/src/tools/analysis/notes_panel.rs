@@ -23,7 +23,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(d) => (d.doc.notes.len(), Some(&d.doc.notes)),
         None => (0, None),
     };
-    let shown = app.ui.analysis.note_selected.filter(|i| *i < n);
+    let shown = super::selected_note(app);
     // The shown note's author and text, owned so the edits below may run commands.
     let current = shown.and_then(|i| note.and_then(|notes| notes.get(i)).map(|note| (i, note.author.clone(), note.text.clone())));
     let (author, text) = current.as_ref().map_or((String::new(), String::new()), |(_, author, text)| (author.clone(), text.clone()));
@@ -32,6 +32,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .lines(6)
         .placeholder(Label::from(tl!("Click a note to view or edit")))
         .doc_key(NOTE_TEXT)
+        .escape_keeps()
         .enabled(current.is_some());
     let events = field.show(ui).events;
     if current.is_some() && app.ui.analysis.focus_note_text && crate::panel_docking::focus_panel_body(app, ui, NOTES, NOTE_TEXT) {
@@ -53,17 +54,17 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let step = |ui: &mut egui::Ui, icon: &'static str, name: &str| {
             IconButton::new(IconId::new(icon)).label(Label::from(name.to_owned())).enabled(n > 1 && shown.is_some()).show(ui).clicked()
         };
-        if step(ui, "chevrons_left", tl!("Previous note")) {
+        if step(ui, "chevrons_left", tl!("Select previous note")) {
             moved = shown.map(|i| (i + n - 1) % n);
         }
-        if step(ui, "chevrons_right", tl!("Next note")) {
+        if step(ui, "chevrons_right", tl!("Select next note")) {
             moved = shown.map(|i| (i + 1) % n);
         }
         Text::new(Label::from(note_counter(shown, n))).show(ui);
         delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete note"))).enabled(shown.is_some()).show(ui).clicked();
     });
     if let Some(i) = moved {
-        app.ui.analysis.note_selected = Some(i);
+        super::select_note(app, Some(i));
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {
