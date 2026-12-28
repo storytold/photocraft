@@ -26,10 +26,11 @@ pub(crate) fn has_pending(app: &PhotocraftApp) -> bool {
     pending(app).is_some_and(|held| app.session.owns_image_processor_raw_preview(held.document))
 }
 
-/// Only this captured automation run skips implicit XMP. Keep the real source path for
-/// titles, sensor access and explicitly requested operations; never change global RAW defaults.
-pub(crate) fn skips_implicit_sidecar(app: &PhotocraftApp, path: &str) -> bool {
-    pending(app).is_some_and(|held| app.session.owns_image_processor_raw_preview(held.document) && !held.implicit_sidecars && held.path == path)
+/// Only this captured automation run's preview document skips implicit XMP. Another document of the
+/// same file, such as the user's own open of it, still reads and keeps its sidecar. Keep the real source
+/// path for titles, sensor access and explicitly requested operations; never change global RAW defaults.
+pub(crate) fn skips_implicit_sidecar(app: &PhotocraftApp, document: DocId) -> bool {
+    pending(app).is_some_and(|held| app.session.owns_image_processor_raw_preview(held.document) && !held.implicit_sidecars && held.document == document)
 }
 
 fn take(app: &PhotocraftApp) -> Option<Pending> {
@@ -40,7 +41,19 @@ fn take(app: &PhotocraftApp) -> Option<Pending> {
     })
 }
 
-pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Result<Value, String> {
+/// Opens the first RAW's preview when `reply` asks for settings. The pending call and the preview's open are
+/// a handshake, not steps of a recording: `journal_from` is the journal's length before the call, and both
+/// leave the journal again, so only the final run with `rawSettings` can be recorded and played back.
+pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value, journal_from: usize) -> Result<Value, String> {
+    let requested = reply.pointer("/rawSettingsRequired/path").is_some();
+    let result = open_preview(app, params, reply);
+    if requested {
+        app.session.journal.truncate(journal_from);
+    }
+    result
+}
+
+fn open_preview(app: &mut PhotocraftApp, params: Value, reply: Value) -> Result<Value, String> {
     let Some(path) = reply.pointer("/rawSettingsRequired/path").and_then(Value::as_str) else { return Ok(reply) };
     if let Some(held) = pending(app)
         && !app.session.owns_image_processor_raw_preview(held.document)
@@ -72,7 +85,7 @@ pub(crate) fn start(app: &mut PhotocraftApp, params: Value, reply: Value) -> Res
         document,
         previous,
         path: path.into(),
-        gate: app.session.authorize,
+        gate: app.session.authorize.or(if app.automation_input { app.services.automation_authorize } else { None }),
         implicit_sidecars: !app.automation_input && app.session.authorize.is_none(),
         workspace: None,
     };

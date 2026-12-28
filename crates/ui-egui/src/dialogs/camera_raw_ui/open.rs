@@ -83,7 +83,7 @@ pub fn queue_open_dialog(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -129,7 +129,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
     let mut params = CameraRaw::default();
-    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         params = loaded;
         raw.crop = report.crop;
         raw.marks = report.marks.clone();
@@ -461,7 +461,7 @@ pub fn opened_without_dialog(app: &mut PhotocraftApp, index: usize, name: &str, 
         original_from_sidecar: false,
     };
     let mut params = CameraRaw::default();
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, path)).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
         raw.marks = report.marks;
         raw.original_from_sidecar = true;

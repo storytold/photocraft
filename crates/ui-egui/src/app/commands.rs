@@ -473,6 +473,7 @@ impl PhotocraftApp {
         };
         let before_paste = self.active_layer_before_paste(id);
         let processor_params = (id == crate::dialogs::image_processor_ui::COMMAND).then(|| params.clone());
+        let journal_before = self.session.journal.len();
         let mut r = if id == "actions.play" {
             actions::play(self, &params)
         } else if photocraft_engine::actions_cmds::shell_view_command(id) {
@@ -483,7 +484,7 @@ impl PhotocraftApp {
             self.run_job(target, id, params)
         };
         if let (Some(params), Ok(reply)) = (processor_params, &r) {
-            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone()).map_err(EngineError::Other);
+            r = crate::dialogs::image_processor_ui::first_raw::start(self, params, reply.clone(), journal_before).map_err(EngineError::Other);
         }
         self.target_pasted_layer(before_paste, &r);
         if r.is_ok() && bucket_background.is_some_and(|closed| self.session.documents().iter().all(|st| st.doc.id != closed)) {

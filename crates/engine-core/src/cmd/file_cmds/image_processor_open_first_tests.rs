@@ -401,3 +401,41 @@ fn preview_ownership_is_session_local_and_liveness_checked_after_close() {
     assert!(s.release_image_processor_raw_preview(live));
     assert!(!s.release_image_processor_raw_preview(live), "ownership can only be taken once");
 }
+
+#[test]
+fn raw_settings_null_is_unset_and_only_a_raw_first_folder_input_accepts_them() {
+    let root = tempfile::tempdir().unwrap();
+    let ppm = root.path().join("first.ppm");
+    fs::write(&ppm, b"P6\n2 1\n255\n\xff\0\0\0\xff\0").unwrap();
+    let dng = root.path().join("second.dng");
+    raw(&dng).unwrap();
+    let mut s = session().unwrap();
+    // A null key is omitted, so a RAW first input still asks for its settings.
+    let mut p = params(std::slice::from_ref(&dng), &root.path().join("null"));
+    p["openFirstImage"] = json!(true);
+    p["rawSettings"] = Value::Null;
+    assert_eq!(s.execute(IMAGE_PROCESSOR, p).unwrap()["pending"], true);
+    // Settings for a non-RAW first input would still reach every later RAW, so they are refused.
+    let out = root.path().join("non-raw");
+    let mut p = params(&[ppm.clone(), dng], &out);
+    p["openFirstImage"] = json!(true);
+    p["rawSettings"] = chosen(&s, &ppm);
+    assert!(s.execute(IMAGE_PROCESSOR, p.clone()).is_err());
+    p.as_object_mut().unwrap().remove("format");
+    p["jpeg"] = json!({});
+    assert!(s.execute(IMAGE_PROCESSOR, p).is_err());
+    assert!(!out.exists());
+    // The document sources never read the settings, so they refuse them rather than ignore them.
+    s.execute("file.new", json!({"width":8,"height":6,"background":"#806040"})).unwrap();
+    for source in ["current", "open"] {
+        let out = root.path().join(source);
+        let mut p = json!({"source":source,"output":out,"format":"png","openFirstImage":true});
+        p["rawSettings"] = chosen(&s, &ppm);
+        let error = s.execute(IMAGE_PROCESSOR, p.clone()).unwrap_err();
+        assert!(error.to_string().contains("folder source"), "{error}");
+        p.as_object_mut().unwrap().remove("format");
+        p["jpeg"] = json!({});
+        assert!(s.execute(IMAGE_PROCESSOR, p).is_err());
+        assert!(!out.exists());
+    }
+}

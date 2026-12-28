@@ -590,3 +590,52 @@ fn actions_panel_play_reports_raw_profile_fallback_once_and_quiet_success_stays_
         assert_eq!(app.session.documents().len(), 1);
     }
 }
+
+#[test]
+fn recording_across_a_first_raw_run_keeps_only_the_final_run_and_plays_back() {
+    use photocraft_engine::actions_cmds::ActionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    raw(&first).unwrap();
+    let mut app = app().unwrap();
+    app.run("actions.record", json!({"name":"Develop first"})).unwrap();
+    assert_eq!(app.run(COMMAND, params(std::slice::from_ref(&first), &root.path().join("out"))).unwrap()["pending"], true);
+    assert!(app.session.journal.iter().all(|(id, _)| id != COMMAND && id != "file.openAs"), "the handshake stays out of the journal");
+    let result = ui(&mut app, json!({"commit":true})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    app.run("actions.stop", json!({})).unwrap();
+    let action = app.session.actions().list.actions().iter().find(|action| action.name == "Develop first").unwrap().clone();
+    assert_eq!(action.steps.len(), 1, "{:?}", action.steps);
+    assert_eq!(action.steps[0].command, COMMAND);
+    assert!(action.steps[0].params.get("rawSettings").is_some());
+    let played = crate::actions::play(&mut app, &json!({"action":"Develop first"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+#[test]
+fn gated_preview_hides_the_sidecar_from_its_own_document_only() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().join("a.dng");
+    raw(&a).unwrap();
+    let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let sidecar = photocraft_io::camera_raw_xmp::save_sidecar(&photocraft_algo::camera_raw::CameraRaw::default(), Some(crop), &Default::default());
+    fs::write(a.with_extension("xmp"), &sidecar).unwrap();
+    let mut app = app().unwrap();
+    app.automation_input = true;
+    app.run(COMMAND, params(std::slice::from_ref(&a), &root.path().join("out"))).unwrap();
+    app.automation_input = false;
+    let preview = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().document;
+    assert!(app.raw.as_ref().unwrap().raw_open.as_ref().unwrap().crop.is_none(), "the gated preview skips the sidecar");
+    // The user's own open of the same file is another document and keeps reading its sidecar.
+    let other = app.session.execute("file.openAs", json!({"path":a})).unwrap();
+    let other = app.session.documents()[other["document"].as_u64().unwrap() as usize].doc.id;
+    assert_ne!(other, preview);
+    let warnings = vec![photocraft_io::raw::DEVELOPED_NOTE.to_string()];
+    camera_raw_ui::queue_open_dialog(&mut app, other, "a.dng", a.to_str(), None, &warnings).unwrap();
+    let held = app.raw_shelf.iter().find(|held| held.raw.document == other).unwrap();
+    assert!(held.raw.crop.is_some(), "another document of the file reads its sidecar");
+    app.raw_shelf.retain(|held| held.raw.document != other);
+    assert_eq!(ui(&mut app, json!({"cancel":true})).unwrap()["cancelled"], true);
+    assert_eq!(fs::read_to_string(a.with_extension("xmp")).unwrap(), sidecar);
+}

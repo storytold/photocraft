@@ -126,6 +126,10 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
+    // Only a folder run develops RAW inputs from the chosen settings; the document sources never read them.
+    if source != "folder" && raw.selected.is_some() {
+        return Err(image_processor_param("rawSettings requires a folder source"));
+    }
     let output = str_param(p, "output", cmd)?.to_string();
     let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {

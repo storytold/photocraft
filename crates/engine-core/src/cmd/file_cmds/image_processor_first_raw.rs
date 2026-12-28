@@ -46,8 +46,10 @@ pub(super) struct Options {
 
 pub(super) fn options(p: &Value) -> Result<Options> {
     let enabled = processor_bool(p, "openFirstImage", false)?;
+    // A null key is an omitted one, as for the other optional Image Processor keys.
     let selected = p
         .get("rawSettings")
+        .filter(|value| !value.is_null())
         .map(|value| {
             let selected: Settings = serde_json::from_value(value.clone()).map_err(|error| image_processor_param(format!("invalid rawSettings: {error}")))?;
             if selected.first_path.is_empty() {
@@ -76,6 +78,11 @@ pub(super) fn request(options: &Options, inputs: &[BatchInput]) -> Result<Option
     if let Some(selected) = &options.selected {
         if selected.first_path != first.path {
             return Err(image_processor_param("the first Image Processor input changed; choose its RAW settings again"));
+        }
+        // The settings are for a RAW first input. Applying them to every later RAW of a folder that
+        // starts with another file would change how that folder develops without being asked.
+        if !photocraft_io::raw::is_raw(&read_file(&first.path)?) {
+            return Err(image_processor_param("rawSettings need a RAW first input; the first Image Processor input is not a RAW"));
         }
         return Ok(None);
     }
