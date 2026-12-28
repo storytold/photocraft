@@ -7,12 +7,12 @@
 //! `"comp": id | name` and default to the comp applied (or created) last.
 
 use photocraft_doc::comps::{capture_states, layer_position, next_comp_id};
-use photocraft_doc::{CompAppearance, CompLayerState, Document, LayerComp, LayerId};
+use photocraft_doc::{ColorMode, CompAppearance, CompLayerState, Document, LayerComp, LayerId};
 use photocraft_engine_core::artboard_cmds;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
-use crate::file_cmds::{SaveOpts, join, native_doc, sanitize, save_doc, stem, str_param};
+use crate::file_cmds::{join, native_doc, sanitize, save_doc, stem, str_param};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -66,15 +66,24 @@ fn flag(p: &Value, key: &str, default: bool) -> bool {
 }
 
 /// Restores `comp`'s recorded state (only what its options select; `all` forces everything).
-/// Layers deleted since the capture are skipped. Position-locked layers still move, as in
-/// Photoshop, because the comp is not a user drag.
+/// Applying a comp that records visibility hides layers added since capture. Restoring the
+/// last document state only updates recorded layers. Layers deleted since capture are skipped.
+/// Position-locked layers still move because the comp is not a user drag.
 pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
     let (vis, pos, app) = if all { (true, true, true) } else { (comp.apply_visibility, comp.apply_position, comp.apply_appearance) };
     // Walk order (parents before children): a moved artboard carries its children, which are
     // then placed absolutely, so the result does not depend on how far the parent moved.
     let order: Vec<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
     for id in order {
-        let Some(st) = comp.state(id) else { continue };
+        let Some(st) = comp.state(id) else {
+            if vis
+                && !all
+                && let Some(layer) = doc.layer_mut(id)
+            {
+                layer.visible = false;
+            }
+            continue;
+        };
         if pos
             && let Some((x, y)) = st.position
             && let Some((cx, cy)) = doc.layer(id).and_then(layer_position)
@@ -118,7 +127,15 @@ fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(id)
     })?;
+    highlight_applied(s);
     Ok(json!({"comp": id}))
+}
+
+/// The panel highlights the comp just made or applied, also when none was highlighted.
+fn highlight_applied(s: &mut Session) {
+    if let Some(d) = s.active_mut() {
+        d.no_comp_selected = false;
+    }
 }
 
 /// Refresh the requested comp property without capturing the properties it will retain.
@@ -162,10 +179,13 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
                 c.states = now.clone();
                 continue;
             }
-            // One property: refresh it on every live layer, keep the others as recorded.
+            // One property: refresh it on every live layer, keep the others as recorded. A layer the comp
+            // has no state for is recorded hidden only when the comp records visibility, as applying it hides
+            // such a layer; otherwise the comp leaves its visibility alone (the PSD writer emits `enab` from it).
+            let hidden_when_new = c.apply_visibility.then_some(false);
             let mut states: Vec<CompLayerState> = Vec::with_capacity(now.len());
             for n in &now {
-                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: None, position: None, appearance: None });
+                let mut st = c.state(n.layer).cloned().unwrap_or(CompLayerState { layer: n.layer, visible: hidden_when_new, position: None, appearance: None });
                 match what {
                     "visibility" => st.visible = n.visible,
                     "position" => st.position = n.position,
@@ -185,23 +205,103 @@ fn update_comp(s: &mut Session, p: &Value) -> Result<Value> {
 fn matches_last_comp(doc: &Document, now: &[CompLayerState]) -> bool {
     let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return false };
     let saved: std::collections::HashMap<_, _> = comp.states.iter().map(|st| (st.layer, st)).collect();
-    now.len() == saved.len()
+    let mut backup_layers = None;
+    // A layer the comp recorded and the document no longer has is an edit the backup does not know.
+    let still_live = now.iter().filter(|live| saved.contains_key(&live.layer)).count();
+    still_live == saved.len()
         && now.iter().all(|live| {
-            saved.get(&live.layer).is_some_and(|saved| {
-                (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
+            if let Some(saved) = saved.get(&live.layer) {
+                return (!comp.apply_visibility || saved.visible.is_none() || saved.visible == live.visible)
                     && (!comp.apply_position || saved.position.is_none() || saved.position == live.position)
-                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance)
-            })
+                    && (!comp.apply_appearance || saved.appearance.is_none() || saved.appearance == live.appearance);
+            }
+            // An earlier application can already have hidden this layer. Keep the backup that
+            // knows its original visibility while the properties the comp restores still match it.
+            // A layer missing from the backup, or moved or restyled since, is a new edit.
+            (!comp.apply_visibility || live.visible == Some(false))
+                && doc.last_document_state.as_ref().is_some_and(|backup| {
+                    let backups: &std::collections::HashMap<_, _> =
+                        backup_layers.get_or_insert_with(|| backup.states.iter().map(|st| (st.layer, st)).collect());
+                    backups.get(&live.layer).is_some_and(|kept| {
+                        (!comp.apply_position || carried_position(doc, &saved, backups, live.layer, kept.position) == live.position)
+                            && (!comp.apply_appearance || kept.appearance == live.appearance)
+                    })
+                })
+        })
+}
+
+/// Where applying the comp leaves a layer it has no state for, from its backup position: `apply_comp` places the
+/// nearest ancestor with a recorded position there, and the layer moves with it (an artboard carries its children).
+fn carried_position(
+    doc: &Document,
+    saved: &std::collections::HashMap<LayerId, &CompLayerState>,
+    backup: &std::collections::HashMap<LayerId, &CompLayerState>,
+    layer: LayerId,
+    kept: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let (x, y) = kept?;
+    let index = doc.layers.index();
+    let mut up = index.parent(layer);
+    while let Some(parent) = up {
+        let to = saved.get(&parent).and_then(|st| st.position);
+        let from = backup.get(&parent).and_then(|st| st.position);
+        if let (Some((tx, ty)), Some((fx, fy))) = (to, from) {
+            return Some((x.checked_add(tx.checked_sub(fx)?)?, y.checked_add(ty.checked_sub(fy)?)?));
+        }
+        up = index.parent(parent);
+    }
+    Some((x, y))
+}
+
+/// The history label of a comp application.
+const APPLY_LABEL: &str = "Apply Layer Comp";
+
+/// Whether every step since the last Apply Layer Comp left the layers' visibility, position and appearance alone
+/// (a selection or a view step, say), so the document still holds what that application produced.
+fn layers_as_last_applied(d: &photocraft_engine_core::DocState) -> bool {
+    let labels = d.history.entries();
+    let Some(current) = labels.len().checked_sub(1) else { return false };
+    if labels[current] == APPLY_LABEL {
+        return true;
+    }
+    let now = capture_states(&d.doc);
+    for at in (0..current).rev() {
+        let Some(earlier) = d.history.state(at) else { return false };
+        if capture_states(&earlier) != now {
+            return false;
+        }
+        if labels[at] == APPLY_LABEL {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the layers' visibility is still what applying the last applied comp left, when that comp records it:
+/// a layer it has a visibility for has it, and a layer it has no state for is hidden. A visibility change made
+/// with History Options › Make Layer Visibility Changes Undoable off leaves no history step, so neither the
+/// label nor the stored states show it; the live layers do. A comp that does not record visibility says nothing.
+fn visibility_as_applied(doc: &Document, now: &[CompLayerState]) -> bool {
+    let Some(comp) = doc.last_applied_comp.and_then(|id| doc.comp(id)) else { return true };
+    !comp.apply_visibility
+        || now.iter().all(|live| match comp.state(live.layer) {
+            Some(st) => st.visible.is_none() || st.visible == live.visible,
+            None => live.visible == Some(false),
         })
 }
 
 fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
+    // The layers are as the last application left them: nothing was edited since, so the backup still holds
+    // the layout before the comps. The layout alone cannot always tell: a layer the last comp has no state for
+    // stays where an earlier comp put it, which the backup does not predict.
+    let just_applied = s.active().is_some_and(layers_as_last_applied);
     s.edit(label, |doc, _| {
         let comp = doc.comp(id).cloned().ok_or_else(|| EngineError::Other(format!("no layer comp with id {id}")))?;
         // Ordinary edits can leave last_applied_comp pointing at an outdated layout (#919).
         // Preserve the edited layout, but keep the original backup while cycling unedited comps.
         let states = capture_states(doc);
-        if !matches_last_comp(doc, &states) {
+        let kept = just_applied && doc.last_document_state.is_some() && visibility_as_applied(doc, &states);
+        if !kept && !matches_last_comp(doc, &states) {
             doc.last_document_state = Some(LayerComp {
                 id: 0,
                 name: "Last Document State".into(),
@@ -216,6 +316,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(())
     })?;
+    highlight_applied(s);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = d.doc.comp(id).map(|c| c.missing_layers(&d.doc).len()).unwrap_or(0);
     Ok(json!({"comp": id, "missingLayers": missing}))
@@ -252,10 +353,10 @@ fn apply_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if let Some(selector @ Value::Object(_)) = p.get("comp") {
         let Some(id) = recorded_comp(&d.doc, selector)? else { return Ok(json!({"comp": null, "unchanged": true})) };
-        return apply(s, id, "Apply Layer Comp");
+        return apply(s, id, APPLY_LABEL);
     }
     let id = comp_param(&d.doc, p, "layerComp.apply")?;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 /// How an action records Apply Layer Comp: by the comp's name, as Photoshop does. Comp ids are
@@ -296,7 +397,7 @@ fn step(s: &mut Session, delta: i64) -> Result<Value> {
         None => n - 1,
     };
     let id = d.doc.layer_comps[next as usize].id;
-    apply(s, id, "Apply Layer Comp")
+    apply(s, id, APPLY_LABEL)
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -350,10 +451,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layerComp.rename";
-    let name = str_param(p, "name", cmd)?.to_string();
+    let name = str_param(p, "name", cmd)?.chars().take(64).collect();
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = comp_param(&d.doc, p, cmd)?;
-    s.edit("Rename Layer Comp", |doc, _| {
+    s.edit("Layer Comp Options", |doc, _| {
         let i = index_of(doc, id);
         doc.layer_comps[i].name = name;
         Ok(())
@@ -489,7 +590,24 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // PNG file names use dashes for spaces (measured); the other formats keep them.
     let part = |text: &str| if ext == "png" { sanitize(text).replace(' ', "-") } else { sanitize(text) };
-    let mut save = SaveOpts::from_params(s, p, cmd)?;
+    // The per-type options of the dialog (#13949), shared with Artboards to Files' Export Options: without any, the files
+    // are written as before. `quality` keeps this command's clamping instead of the shared range check: a number outside
+    // 0..12 is clamped by the encoder (99 writes 12). Anything else is an error that writes nothing.
+    let mut checked = p.clone();
+    if let Some(params) = checked.as_object_mut() {
+        params.remove("quality");
+    }
+    let (mut save, options) = artboard_cmds::export_options::parse(s, &checked, cmd)?;
+    save.quality = match p.get("quality") {
+        None | Some(Value::Null) => None,
+        Some(q) => Some(q.as_f64().filter(|q| q.is_finite()).ok_or_else(|| bad(cmd, format!("`quality` must be a number from 0 to 12, got {q}")))?),
+    };
+    let pdf_jpeg = match p.get("encoding") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(e)) if e == "jpeg" => Some(true),
+        Some(Value::String(e)) if e == "zip" => Some(false),
+        Some(v) => return Err(bad(cmd, format!("`encoding` must be \"jpeg\" or \"zip\", got {v}"))),
+    };
     // A TIFF keeps the layers and layer comps, as the PSD does, unless the caller passes `"tiffLayers": false` (#13948).
     if p.get("tiffLayers").is_none() {
         save.tiff_layers = true;
@@ -526,27 +644,75 @@ fn comps_to_files(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let mut files = Vec::new();
+    let mut warnings = Vec::new();
     for ((_, c), name) in matching.iter().copied().zip(&names) {
         let mut one = (*doc).clone();
         apply_comp(&mut one, c, false);
         one.last_applied_comp = Some(c.id);
+        options.apply(&mut one, ext);
         let path = join(&dir, name);
-        match png_kind {
-            PngKind::Plain => {
-                save_doc(&one, &path, save)?;
+        let warned = match png_kind {
+            // PDF with JPEG encoding: one 8-bit RGB JPEG page, flattened over white. ZIP encoding, or none given, is the PDF
+            // writer's lossless page, as before, and so is a comp the JPEG page would change ([`kept_by_the_pdf_writer`]).
+            // The JPEG page holds no spot plates: a document with some is told so.
+            PngKind::Plain if ext == "pdf" && pdf_jpeg == Some(true) => match kept_by_the_pdf_writer(&one) {
+                Some(kept) => {
+                    let mut warned = save_doc(&one, &path, save.clone())?;
+                    warned.push(format!("written with ZIP encoding, not JPEG, to keep {kept}"));
+                    warned
+                }
+                None => {
+                    let mut warned = artboard_cmds::write_jpeg_pdf(&one, &path, save.quality.unwrap_or(PDF_JPEG_QUALITY), save.embed_icc == Some(true), cmd)?;
+                    // The modes the PDF writer does not take. Duotone's warning comes from the page writer.
+                    if !matches!(one.mode, ColorMode::Rgb | ColorMode::Duotone) {
+                        warned.push(format!("{:?} written as RGB", one.mode));
+                    }
+                    if one.has_artboards() {
+                        warned.push("artboards written as one page: a PDF with JPEG encoding holds one page".to_owned());
+                    }
+                    if one.channels.iter().any(|ch| ch.spot.is_some()) {
+                        warned.push("spot channels not written: a PDF with JPEG encoding holds no spot plates".to_owned());
+                    }
+                    warned
+                }
+            },
+            PngKind::Plain => save_doc(&one, &path, save.clone())?,
+            // The PNG-8 writer does not interlace; say so, as Artboards to Files does.
+            PngKind::Indexed => {
+                artboard_cmds::write_png8(&one, &path, save.embed_icc == Some(true), cmd)?;
+                let mut warned = Vec::new();
+                if save.png_interlaced == Some(true) {
+                    warned.push("written without interlacing: the PNG-8 exporter does not interlace".to_owned());
+                }
+                warned
             }
-            PngKind::Indexed => artboard_cmds::write_png8(&one, &path, cmd)?,
-            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save)?,
-        }
+            PngKind::Truecolour => artboard_cmds::write_png24(&one, &path, save.clone())?,
+        };
+        warnings.extend(warned.into_iter().map(|w| format!("{name}: {w}")));
         files.push(path);
     }
     // Like the reference application, leave the document on the last exported comp, one "Apply Layer Comp" state each.
     // A run that fails while writing returns before this point and leaves the document and its history as they were.
     let ids: Vec<u32> = matching.iter().map(|(_, c)| c.id).collect();
     for id in ids {
-        apply(s, id, "Apply Layer Comp")?;
+        apply(s, id, APPLY_LABEL)?;
     }
-    Ok(json!({"files": files}))
+    Ok(json!({"files": files, "warnings": warnings}))
+}
+
+/// The JPEG quality of a Layer Comps to Files PDF with JPEG encoding when the params give none: the dialog's default.
+const PDF_JPEG_QUALITY: f64 = 8.0;
+
+/// What of `doc` a PDF's JPEG page (one 8-bit RGB page) would change and the PDF writer keeps; `None` when there is
+/// nothing, or the PDF writer does not take the document's mode.
+fn kept_by_the_pdf_writer(doc: &Document) -> Option<&'static str> {
+    match doc.mode {
+        ColorMode::Cmyk => Some("the CMYK colours"),
+        ColorMode::Grayscale => Some("the grayscale page"),
+        ColorMode::Multichannel => Some("the channels"),
+        ColorMode::Rgb if doc.has_artboards() => Some("a page for each artboard"),
+        _ => None,
+    }
 }
 
 /// The folder Layer Comps to Files writes to (#13953): `dir` (or `output`), which must be given and exist. The folder is
@@ -674,7 +840,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.layerCompsToFiles",
             "Layer Comps to Files…",
             &["File", "Export"],
-            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12?,"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files} (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
+            r##"{"dir":folder (must be given and exist, or the run fails and writes nothing; no folder is created),"format":"bmp|jpg|pdf|psd|tga|tiff|png8|png24"="png" (the dialog's File Type list: PDF one file per comp, png8 an indexed PNG that keeps transparency, png24 a truecolour PNG; targa, jpeg, png-8 and png-24 are accepted too, as are other extensions the encoder writes; an unknown type is an error and writes nothing; the dialog starts at psd, scripts at png),"prefix":str=document name,"index":bool=true (the running number after the prefix; off, \"<prefix>_<comp name>…\" names, and two comps with one resulting name are an error that writes nothing),"selectedOnly":bool=false (the current Layer Comps panel selection for the dialog or an action played in the app; scripts use the last applied comp, or the first comp if none was applied),"comps":[id]? (these comps, whatever selectedOnly says),"quality":0..12? (JPEG, and PDF with JPEG encoding (default 8); a number outside 0..12 is clamped, anything else is an error that writes nothing),"iccProfile":bool? (Include ICC Profile; true embeds the document's profile, or the working profile of an untagged RGB or Gray document, in every type that holds one, PSD, PNG-8 and PDF included; false embeds none; unset, as before: flat files embed one, a PSD and a PDF only when tagged, PNG-8 and a PDF with JPEG encoding none),"bmpBits":24|32? (BMP depth: 24 composites transparent areas over white, 32 keeps alpha; 16 is not supported and is an error; unset, 32 with transparency, else 24),"tgaBits":24|32? (Targa depth, as bmpBits),"tiffCompression":"none|lzw|zip"? ("jpeg" is not supported yet and is an error; unset, none),"transparency":bool=true (PNG-8, PNG-24 and PNG: false composites over white, no alpha),"pngInterlaced":bool=false (PNG-24 and PNG: Adam7 interlacing, except for a PNG too big to hold whole, which is written without it with a warning; PNG-8 is written without it, with a warning),"maximizeCompatibility":bool? (PSD: write the merged image; unset, the File Handling preference),"encoding":"jpeg|zip"? (PDF: jpeg writes one JPEG page flattened over white at the document's resolution, without spot plates (a warning when the document has spot channels); a CMYK, Grayscale or Multichannel comp, or an RGB one with artboards, is written as with zip instead, with a warning; a Lab, Indexed or Bitmap one is written as RGB, with a warning; zip, or unset, the lossless page as before),"tiffLayers":bool=true (TIFF: keep the layers and layer comps, with the first page the comp's flattened image; false writes a flat TIFF)} → {files, warnings} (warnings: what a file could not hold, each "<file name>: <warning>") (one "<prefix>_<index>_<comp name>[_<comment>].<ext>" per comp, the index 4 digits from 0000 in panel order and the comment only when not blank: spaces in the name and comment become "-" in PNG and stay in other formats, characters a file name can't hold become "_", and TIFF and JPEG are written as .tif and .jpg; a name past 255 bytes is cut from the end of the comment first, then of the comp name, then of the prefix, keeping the index and extension)"##,
             export_comps,
             comps_to_files
         ),
@@ -708,3 +874,10 @@ mod layer_comps_to_files_destination_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_index_tests.rs"]
 mod layer_comps_to_files_index_tests;
+
+#[cfg(test)]
+#[path = "comps_cmds/layer_comps_to_files_options_tests.rs"]
+mod layer_comps_to_files_options_tests;
+
+#[cfg(test)]
+mod layer_comps_rename_limit_tests;

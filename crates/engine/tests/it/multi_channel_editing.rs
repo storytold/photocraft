@@ -1073,9 +1073,10 @@ fn named_layers_resolve_identically_for_painting_and_component_restoration() {
         ("path.fill", json!({"color":"#ffffff"})),
         ("path.stroke", json!({"size":9,"color":"#ffffff"})),
     ] {
-        // A 32-bit document refuses the Background Eraser (#11912) and Shadows/Highlights (#26564):
-        // they are checked at 16 bits.
-        let mut s = setup("rgb", if matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights") { 16 } else { 32 });
+        // A 32-bit document refuses the Background Eraser (#11912), Shadows/Highlights (#26564) and Lens Correction
+        // (#30206): they are checked at 16 bits.
+        let refused_at_32 = matches!(command, "paint.backgroundEraser" | "image.adjustments.shadowsHighlights" | "filter.lensCorrection");
+        let mut s = setup("rgb", if refused_at_32 { 16 } else { 32 });
         let id = s.active().unwrap().active_layer.unwrap();
         let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
         let before = surface(&s);
@@ -1555,6 +1556,7 @@ fn copy_and_cut_resolve_the_same_layer_for_composite_and_colour_targets() {
         s.execute("edit.fill", json!({"color":"#00ff80"})).unwrap();
         let active_before = surface(&s);
         s.execute("tools.setColors", json!({"background":"#000000"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
         if !indices.is_empty() {
             s.execute("channel.target", json!({"colors":indices})).unwrap();
         }

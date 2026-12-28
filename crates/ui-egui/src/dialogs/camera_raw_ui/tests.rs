@@ -418,6 +418,27 @@ fn smart_filter_double_click_edits_the_stored_camera_raw_filter_in_its_own_dialo
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"smartFilter": {"layer": "x"}})).unwrap().is_err());
 }
 
+/// #31333: the Control Protocol's opener refuses a smart object with Lock All as the Layers panel does, and opens after unlocking.
+#[test]
+fn a_locked_smart_objects_camera_raw_filter_stays_closed_for_the_control_protocol() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.cameraRaw", json!({"exposure": 1.0})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let open = json!({"smartFilter": {"layer": layer.0, "index": 0}});
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let refused = menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap_err();
+    assert!(refused.contains("locked"), "{refused}");
+    assert!(app.raw.is_none());
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    assert!(app.raw.is_some());
+}
+
 #[test]
 fn distant_sparse_pixels_cannot_trigger_an_unbounded_proxy_scan() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
@@ -926,6 +947,29 @@ fn a_raw_that_cannot_be_shown_keeps_the_dialog_and_the_filmstrip() {
     assert_eq!(app.raw_shelf[1].kept.as_ref().map(|(p, _)| p), Some(&kept));
 }
 
+/// Showing a filmstrip raw, for the first time or again, decodes nothing on the UI thread, also with more raws than
+/// decodes are kept for, and each previews with the camera tone curve of its own file.
+#[test]
+fn switching_filmstrip_raws_decodes_no_file_and_keeps_each_curve() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    // Kept decodes and curves are found by file contents: three different files, unlike other tests'.
+    let files: Vec<Vec<u8>> = (0..3).map(|i| [dng.as_slice(), format!("switching_filmstrip_raws {i}").as_bytes()].concat()).collect();
+    for (i, file) in files.iter().enumerate() {
+        app.open_bytes(&format!("{i}.dng"), file).unwrap();
+    }
+    let before = photocraft_io::raw::decodes_on_this_thread();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    for i in [1, 2, 0, 1] {
+        filmstrip::show_raw(&mut app, &ctx, i).unwrap();
+        assert!(knows_raw_curve(&app), "raw {i} previews with its curve");
+    }
+    assert_eq!(photocraft_io::raw::decodes_on_this_thread(), before, "no switch decodes a file");
+    for (held, file) in app.raw_shelf.iter().zip(&files) {
+        assert_eq!(held.raw.curve.as_deref(), Some(&photocraft_io::raw::tone_curve(file)));
+    }
+}
+
 /// Leaving a raw before its preview has caught up: its thumbnail shows the settings it keeps, not
 /// the frame before them. The thumbnail is the app's `raw_shelf[..].thumb`; `set_item_picture`
 /// only forwards it to the workspace's tile.
@@ -1012,6 +1056,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         path: None,
         bytes: None,
         decoded: None,
+        curve: None,
         developed_with: method,
         demosaic: method,
         crop: None,
@@ -1063,6 +1108,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 developed_with: Default::default(),
                 demosaic: Default::default(),
                 decoded: None,
+                curve: None,
                 crop: None,
                 initial_auto: None,
                 marks: Default::default(),
@@ -1159,7 +1205,7 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     assert_eq!(w[0].0, sidecar_path(&raw_path));
     let text = String::from_utf8(w[0].1.clone()).unwrap();
     assert!(text.contains("crs:Exposure2012=\"+1.50\"") && text.contains("crs:Contrast2012=\"+15\"") && text.contains("crs:ShadowTint=\"+20\""), "{text}");
-    // A DNG keeps its settings inside: no sidecar beside it. And the preference turns writing off.
+    // No sidecar is written beside a DNG, and the preference turns off other sidecar writes.
     written.lock().unwrap().clear();
     let dng_path = dir.join("IMG_0009.dng").to_string_lossy().into_owned();
     std::fs::write(&dng_path, &dng).unwrap();
@@ -1176,7 +1222,8 @@ fn a_sidecar_fills_the_dialog_and_open_writes_it_back() {
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 30}, "commit": true}})).unwrap().unwrap();
     assert!(written.lock().unwrap().is_empty(), "the preference stops the write");
-    // Without the dialog, the sidecar still develops the file.
+    // With sidecars enabled and the dialog off, the sidecar still develops the file.
+    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": true})).unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
     let before = app.session.documents().len();
     app.open_file(&raw_path, &dng).unwrap();
@@ -1612,13 +1659,11 @@ fn save_and_load_settings_round_trip_through_xmp_files() {
     assert_eq!(shown(&app).clarity, 25.0);
 }
 
-/// Done keeps the settings in the raw's sidecar and opens nothing,
-/// even with the preference that writes sidecars on Open turned off.
+/// Done keeps the settings in the raw's sidecar and opens nothing when sidecars are in use.
 #[test]
 fn done_saves_the_sidecar_and_opens_nothing() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("done", None);
     let ctx = app.ctx().clone();
-    app.run("prefs.set", json!({"path": "rawDefaults.writeXmpSidecars", "value": false})).unwrap();
     let before = app.session.documents().len();
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
     let set = json!({"contrast": 20, "clarity": 15});
@@ -1764,6 +1809,7 @@ fn a_pathless_raw_held_behind_a_prompt_keeps_bytes_when_the_camera_raw_preferenc
             question: None,
             policy_applied: false,
             smart_object: false,
+            smart_origins: Vec::new(),
         },
     );
     app.open_bytes("IMG_0001.dng", &dng).unwrap();

@@ -1022,6 +1022,18 @@ fn clamp_satin_edit(fx: &mut Effect, opening: Option<[f32; 3]>) {
     }
 }
 
+/// Edit commands store a supplied stroke size in whole pixels within the page's range, and a supplied opacity in whole
+/// percents. Omitted values stay as they are, and preset construction keeps the given ones.
+fn quantize_stroke_edit(fx: &mut Effect, p: &Value) {
+    let Effect::Stroke(stroke) = fx else { return };
+    if let Some(size) = p.get("size").and_then(Value::as_f64) {
+        stroke.size = size.clamp(1.0, 250.0).trunc() as f32;
+    }
+    if let Some(opacity) = p.get("opacity").and_then(Value::as_f64) {
+        stroke.common.opacity = (opacity.round().clamp(0.0, 100.0) / 100.0) as f32;
+    }
+}
+
 fn overlay_bevel(bv: &mut Bevel, p: &Value) {
     if let Some(x) = b_of(p, "enabled") {
         bv.enabled = x;
@@ -1247,6 +1259,7 @@ pub(crate) fn entry_effect(e: &Value) -> Result<(Effect, Value, bool)> {
             let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
             overlay_effect(&mut fx, &params);
             clamp_satin_edit(&mut fx, opening);
+            quantize_stroke_edit(&mut fx, &params);
             fx
         }
         None => {
@@ -1257,6 +1270,7 @@ pub(crate) fn entry_effect(e: &Value) -> Result<(Effect, Value, bool)> {
             }
             let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
             clamp_satin_edit(&mut fx, None);
+            quantize_stroke_edit(&mut fx, &params);
             fx
         }
     };
@@ -1380,6 +1394,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
     clamp_satin_edit(&mut fx, None);
+    quantize_stroke_edit(&mut fx, p);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
     let pattern = pattern.or(stroke_pattern);
@@ -1474,7 +1489,7 @@ fn has_unlocked_layer(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Refuses an effect edit of the layer `id` when that layer has Lock All on (#25704).
-fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
+pub(crate) fn check_not_lock_all(s: &Session, id: photocraft_doc::LayerId) -> Result<()> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     if l.locks.all { Err(EngineError::Other(locked_message(l))) } else { Ok(()) }
@@ -1525,7 +1540,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":1..250=1 (px, truncated),"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",
@@ -1594,13 +1609,27 @@ pub fn specs() -> Vec<CommandSpec> {
                     return delete_effect(s, p, effect);
                 }
                 let ids = crate::extra_cmds::style_targets(s, p, |l| {
+                    let blending = l.blend != BlendMode::Normal
+                        || l.opacity != 1.0
+                        || l.fill_opacity != 1.0
+                        || !l.advanced.is_default()
+                        || !l.blend_if.is_default()
+                        || l.excluded_channels != 0;
                     !l.effects.items.is_empty()
-                        || (!l.is_group() && (l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
+                        || (!l.is_group() && (blending || l.effects.psd_raw.is_some() || l.psd_blocks.iter().any(|(key, _)| matches!(key, b"lrFX" | b"lmfx"))))
                 })?;
                 s.edit("Clear Layer Style", |doc, _| {
                     for id in ids {
                         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
                         l.effects = photocraft_doc::Effects { enabled: true, ..Default::default() };
+                        if !l.is_group() {
+                            l.blend = BlendMode::Normal;
+                            l.opacity = 1.0;
+                            l.fill_opacity = 1.0;
+                            l.advanced = Default::default();
+                            l.blend_if = Default::default();
+                            l.excluded_channels = 0;
+                        }
                         // A legacy block kept beside the modern style would bring a cleared bevel back on export.
                         discard_preserved_style_blocks(l);
                     }
@@ -1664,18 +1693,19 @@ mod glow_gradient_tests;
 mod inner_glow_jitter_tests;
 
 #[cfg(test)]
-mod drop_shadow_ranges_tests;
+mod shadow_ranges_tests;
 
 #[cfg(test)]
 mod inner_glow_defaults_tests;
 
 #[cfg(test)]
-mod inner_shadow_ranges_tests;
-#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod stroke_max_ten_tests;
+
+#[cfg(test)]
+mod stroke_size_range_tests;
 
 #[cfg(test)]
 mod drop_shadow_defaults_tests;
@@ -1697,3 +1727,7 @@ fn exact_stops(p: &Value) -> Option<Vec<(f32, Color)>> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[path = "layer_style_clear_blending_tests.rs"]
+mod layer_style_clear_blending_tests;

@@ -49,6 +49,14 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         keep_after_visibility(s, id, params);
         return;
     }
+    // This document's own record, taken whatever the outcome below, so a later step never reads this run's.
+    let colors_hint = match s.active().map(|st| st.doc.id) {
+        Some(doc) if matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE) => {
+            let hints = &mut s.edit_state.whole_layer_hints;
+            hints.iter().position(|(d, _)| *d == doc).map(|i| hints.remove(i).1)
+        }
+        _ => None,
+    };
     let Some(st) = s.active() else { return };
     // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
     // names the step, and its own record still holds the document before it.
@@ -81,11 +89,52 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     }
     let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
     if let Some(target) = channel {
-        s.edit_state.fade =
-            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+        s.edit_state.fade = Some(FadeSource {
+            doc: st.doc.id,
+            revision: st.revision,
+            before,
+            before_doc,
+            target,
+            label,
+            op_state: current_state(st),
+            faded: None,
+            ignored_selection: false,
+        });
         return;
     }
-    let Some(layer) = st.active_layer else { return };
+    // Lens Correction and Adaptive Wide Angle may edit a layer their `layer` param names while
+    // another is active: Fade follows the edit, never a layer the step left alone.
+    let lens = matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE);
+    let layer = if lens && !matches!(params.get("layer"), None | Some(Value::Null)) {
+        let changed: Vec<LayerId> = prev.map_or_else(Vec::new, |prev| {
+            let layers = st.doc.walk().into_iter().map(|(_, _, l)| l);
+            layers.filter(|l| !surf_eq(l.surface(), prev.layer(l.id).and_then(Layer::surface))).map(|l| l.id).collect()
+        });
+        // A Background that became "Layer 0" no longer answers to its selector, and a stack index
+        // counts differently without it: the selector is looked up in the document before the step
+        // too, and the layer the step touched (pixels changed, or a smart object) is the one named.
+        let is_smart = |id: &LayerId| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
+        let now = crate::commands::explicit_layer(s, params).ok().flatten();
+        let then = prev.and_then(|prev| named_before(prev, st.active_layer, params));
+        let named = [now, then].into_iter().flatten().find(|id| changed.contains(id) || is_smart(id)).or(now).or(then);
+        let smart = named.filter(is_smart);
+        match (smart, &changed[..]) {
+            // A smart object takes a smart filter and keeps its pixels: the named one, whatever else changed.
+            (Some(id), _) => Some(id),
+            // The pixels tell even when the selector no longer does.
+            (None, [only]) => Some(*only),
+            // None (a layer mask took the edit) or several (a coalesced step): the named one.
+            _ => named.filter(|id| changed.is_empty() || changed.contains(id)),
+        }
+    } else {
+        st.active_layer
+    };
+    let Some(layer) = layer else {
+        if lens {
+            s.edit_state.fade = None;
+        }
+        return;
+    };
     let mask = st.doc.layer(layer).is_some_and(|l| l.mask.is_some())
         && prev.is_some_and(|prev| {
             // The mask changed and the pixels didn't: the command painted the mask.
@@ -95,7 +144,48 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+    // Lens Correction and Adaptive Wide Angle change the whole pixel layer, not just the selection;
+    // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
+    // The run's own view of the targeted channels, not the Channels view as it is now (a job finishes later).
+    let no_colors = match colors_hint {
+        Some(none) => none,
+        None => crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none()),
+    };
+    let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && no_colors;
+    s.edit_state.fade = Some(FadeSource {
+        doc: st.doc.id,
+        revision: st.revision,
+        before,
+        before_doc,
+        target,
+        label,
+        op_state: current_state(st),
+        faded: None,
+        ignored_selection,
+    });
+}
+
+/// The layer a `layer` param (a name, `{"name":..}`, `{"background":true}`, `{"index":n}`, `{"ordinal":..}`
+/// or `{"psdId":n}`) names in `doc`, as [`crate::commands::explicit_layer`] finds it; ids are not looked up
+/// here, they outlast the step. `active` is the layer the ordinals count from.
+fn named_before(doc: &Document, active: Option<LayerId>, params: &Value) -> Option<LayerId> {
+    let layers = doc.walk();
+    let by_name = |name: &str| {
+        let mut top_down = layers.iter().rev().map(|(_, _, l)| l);
+        top_down.clone().find(|l| l.name == name).or_else(|| top_down.find(|l| l.name.to_lowercase() == name.to_lowercase())).map(|l| l.id)
+    };
+    match params.get("layer")? {
+        Value::String(name) => by_name(name),
+        selector @ Value::Object(o) if o.len() == 1 && ["index", "ordinal", "psdId"].iter().any(|key| o.contains_key(*key)) => {
+            crate::commands::recorded_layer_in(doc, active, selector).ok().flatten()
+        }
+        Value::Object(o) if o.len() == 1 => match (o.get("name").and_then(Value::as_str), o.get("background")) {
+            (Some(name), _) => by_name(name),
+            (None, Some(Value::Bool(true))) => doc.background().map(|l| l.id),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
@@ -169,6 +259,15 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
+/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
+/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
+/// hides was not measured.
+pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer(s)?;
+    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
+    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+}
+
 /// `id` if it is an unlocked pixel layer of the active document.
 pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
     let d = s.active().ok_or("no document open")?;
@@ -177,6 +276,18 @@ pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<La
     let locks = d.doc.effective_locks(id);
     if locks.all || locks.pixels {
         return Err(format!("the layer \"{}\" is locked", l.name));
+    }
+    Ok(id)
+}
+
+/// `id` if Content-Aware Scale can scale it: an unlocked pixel layer, and on the Background only selected pixels, as the
+/// Edit menu has it (#30946). A run is refused by this. The command's `enabled` check leaves the Background's selection
+/// out: the app greys the entry itself, and tells by that check that a selection or a normal layer is all that is missing.
+pub(crate) fn content_aware_scale_layer(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer_id(s, id)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.is_background(id) && doc.selection.is_none() {
+        return Err("the Background needs a selection to scale".into());
     }
     Ok(id)
 }
@@ -226,11 +337,17 @@ fn replaced_brushes(library: &[BrushPreset], file: &[BrushPreset]) -> Vec<Option
         [|old, new| old.group == new.group && old.builtin == new.builtin, |old, new| old.group == new.group, |old, new| !old.builtin || new.builtin];
     let mut taken = vec![false; library.len()];
     let mut replaces = vec![None; file.len()];
+    // Each name's slots in the library, in order, indexed once: a file of many distinct names
+    // must not rescan the whole library for each (quadratic, on the command thread).
+    let mut by_name: std::collections::HashMap<&str, Vec<usize>> = std::collections::HashMap::new();
+    for (i, old) in library.iter().enumerate() {
+        by_name.entry(old.name.as_str()).or_default().push(i);
+    }
     for fits in passes {
         for (new, slot) in file.iter().zip(&mut replaces).filter(|(_, slot)| slot.is_none()) {
-            let free = library.iter().zip(&mut taken).enumerate().find(|(_, (old, taken))| !**taken && old.name == new.name && fits(old, new));
-            if let Some((i, (_, taken))) = free {
-                *taken = true;
+            let free = by_name.get(new.name.as_str()).and_then(|slots| slots.iter().copied().find(|&i| !taken[i] && fits(&library[i], new)));
+            if let Some(i) = free {
+                taken[i] = true;
                 *slot = Some(i);
             }
         }
@@ -265,7 +382,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
-                    s.presets().tool_presets.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset)).cloned().collect()
+                    let all = &s.presets().tool_presets;
+                    // Import tells the presets of one name and tool apart by their order (#28405), so an unchanged
+                    // built-in goes into the file when another preset has its name and tool.
+                    let shared = |preset: &crate::presets::tools::ToolPreset| {
+                        all.iter().filter(|other| other.name == preset.name && other.tool.eq_ignore_ascii_case(&preset.tool)).count() > 1
+                    };
+                    all.iter().filter(|preset| bool_or(p, "includeBuiltins", false) || !builtins.contains(preset) || shared(preset)).cloned().collect()
                 } else {
                     Vec::new()
                 },
@@ -289,7 +412,13 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "too many tool presets"));
             }
             if want("tools") {
+                // Presets may share a name (#28405): the nth incoming row of a name and tool replaces the nth one
+                // there, and the rest are added.
+                let mut replaced = vec![false; tools.len()];
+                let mut added: Vec<crate::presets::tools::ToolPreset> = Vec::new();
                 for mut preset in file.tool_presets {
+                    // A preset an older build saved under a numbered name has its real name back before its slot is chosen.
+                    crate::presets::tools::take_real_name(&mut preset);
                     // Exact empty names are valid for tool presets (#19126); keep whitespace-only
                     // and otherwise malformed imported names on the ordinary validation path.
                     if !preset.name.is_empty() {
@@ -298,18 +427,29 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     if preset.tool.trim().is_empty() || !preset.options.is_object() {
                         return Err(bad(cmd, "tool presets require a non-empty tool and an options object"));
                     }
-                    if let Some(old) = tools.iter_mut().find(|old| old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool)) {
+                    let slot = tools
+                        .iter_mut()
+                        .zip(&mut replaced)
+                        .find(|(old, replaced)| !**replaced && old.name == preset.name && old.tool.eq_ignore_ascii_case(&preset.tool));
+                    if let Some((old, replaced)) = slot {
                         *old = preset;
-                    } else if tools.iter().any(|old| old.name == preset.name) {
-                        return Err(bad(cmd, "a preset of that name belongs to another tool; rename it before importing"));
-                    } else if tools.len() < crate::presets::tools::MAX_PRESETS {
-                        crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                        *replaced = true;
+                    } else if preset.name.is_empty() && tools.iter().chain(&added).any(|old| old.name.is_empty()) {
+                        // The saved list keeps one empty name only (`presets::tools::load`).
+                        return Err(bad(cmd, "only one tool preset can have an empty name; rename it before importing"));
+                    } else if tools.len() + added.len() < crate::presets::tools::MAX_PRESETS {
+                        added.push(preset);
                     } else {
                         return Err(bad(cmd, "too many tool presets"));
                     }
                 }
+                for preset in added {
+                    crate::presets::tools::insert(&mut tools, preset, s.presets().tool_presets_sorted);
+                }
             }
             let (mut nb, mut ns) = (0, 0);
+            // Merge by name through an index built once: a file of many distinct names must not
+            // rescan the growing library for each (quadratic, on the command thread).
             if want("brushes") {
                 let previous_entry = s.tools.remembered_preset_entry();
                 let replaces = replaced_brushes(&s.tools.presets, &file.brushes);
@@ -318,6 +458,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                     // absurd tree).
                     b.folder.retain(|f| !f.trim().is_empty());
                     b.folder.truncate(crate::brush_preset_cmds::MAX_FOLDER_DEPTH);
+                    // Borrowed mutably (copying a shared list) only once the file has a brush.
                     let lib = std::sync::Arc::make_mut(&mut *s.tools.presets);
                     match replaces.and_then(|i| lib.get_mut(i)) {
                         Some(x) => *x = b,
@@ -335,21 +476,15 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 // Shapes may share a name, so each imported shape replaces a same-named shape of the
                 // library as it was before the import, each of those at most once: the nth "TriS" of
                 // the file replaces the nth "TriS" there, and the rest are added.
-                let before = s.edit_state.custom_shapes.len();
-                let mut replaced = vec![false; before];
+                // Each name's slots in that library, in order, indexed once.
+                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+                for (i, x) in s.edit_state.custom_shapes.iter().enumerate() {
+                    by_name.entry(x.name.clone()).or_default().push_back(i);
+                }
                 for c in file.custom_shapes {
-                    let slot = s
-                        .edit_state
-                        .custom_shapes
-                        .iter()
-                        .take(before)
-                        .enumerate()
-                        .position(|(i, x)| x.name == c.name && !replaced.get(i).copied().unwrap_or(true));
-                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i).zip(replaced.get_mut(i))) {
-                        Some((x, done)) => {
-                            *x = c;
-                            *done = true;
-                        }
+                    let slot = by_name.get_mut(&c.name).and_then(std::collections::VecDeque::pop_front);
+                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i)) {
+                        Some(x) => *x = c,
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -439,7 +574,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"width":px?,"height":px?,"scaleX":1..400=100,"scaleY":1..400=100,"x":px?,"y":px?,"amount":0..100=100,"protect":"none"|channel index|name,"protectSkinTones":bool=false,"layer":id?}"##,
             |s| {
                 crate::distort_cmds::one_layer_distort(s)?;
-                pixel_layer(s).map(|_| ())
+                visible_pixel_layer(s).map(|_| ())
             },
             content_aware_scale
         ),
@@ -475,7 +610,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Preset Manager…",
             ["Edit", "Presets"],
             None,
-            r##"{"action":"list|rename|delete|move","kind":"brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
+            r##"{"action":"list|rename|delete|move","kind":"contours|tools|brushes|customShapes|patterns","index":n?,"name":str?,"newName":str?,"to":n?}"##,
             always,
             preset_manager
         ),
@@ -551,3 +686,11 @@ mod find_replace_document_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/caf_availability_tests.rs"]
 mod caf_availability_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/fade_smart_filter_tests.rs"]
+mod fade_smart_filter_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/content_aware_scale_selection_follows_tests.rs"]
+mod content_aware_scale_selection_follows_tests;

@@ -61,7 +61,7 @@ fn listing(dir: &std::path::Path) -> Vec<String> {
 }
 
 #[test]
-fn multi_page_document_is_selected_on_first_open() {
+fn multi_page_document_opens_selected_and_writes_one_file_and_document_per_artboard_one_per_board() {
     let t = tempfile::tempdir().unwrap();
     let path = t.path().join("abpdf-test.pdf").to_string_lossy().into_owned();
     let mut h = harness();
@@ -70,13 +70,8 @@ fn multi_page_document_is_selected_on_first_open() {
     assert!(!selected(&h, "Document Per Artboard"));
     confirm(&mut h, d);
     assert_eq!(listing(t.path()), ["abpdf-test.pdf"]);
-}
+    std::fs::remove_file(&path).unwrap();
 
-#[test]
-fn document_per_artboard_writes_a_file_per_board() {
-    let t = tempfile::tempdir().unwrap();
-    let path = t.path().join("abpdf-test.pdf").to_string_lossy().into_owned();
-    let mut h = harness();
     let d = open(&mut h, &path);
     h.get_by_role_and_label(Role::RadioButton, "Document Per Artboard").click();
     h.run_steps(2);
