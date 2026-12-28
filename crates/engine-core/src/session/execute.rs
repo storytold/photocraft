@@ -254,10 +254,6 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
-        // New Layer Based Slice on an adjustment layer likewise (#30565).
-        if id == "layer.newLayerBasedSlice" && crate::float_cmds::drops_for(self, id) {
-            crate::slice_cmds::adjustment_target_refusal(self, &run_params)?;
-        }
         // Bitmap with a seed that is no unsigned 32-bit integer likewise.
         if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
             crate::mode_cmds::bitmap_seed_refusal(params)?;
@@ -271,8 +267,10 @@ impl Session {
             crate::layer_multi_cmds::translate_step_name(params)?;
         }
         // Copy and Cut of an area that is empty once the floating piece is placed likewise (#29664).
+        // New Layer Based Slice on an adjustment layer likewise (#30565).
         if crate::float_cmds::drops_for(self, id) {
             crate::edit_cmds::empty_area_refusal(self, id, &run_params)?;
+            crate::slice_cmds::adjustment_target_refusal(self, id, &run_params)?;
         }
         // Edit Smart Filter on a smart object with Lock All likewise (#31333). Not part of its precondition, so the
         // filter's dialog still opens.

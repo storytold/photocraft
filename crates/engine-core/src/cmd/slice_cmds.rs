@@ -89,8 +89,11 @@ fn slice_target_refusal(s: &Session, id: LayerId, named: bool) -> std::result::R
 }
 
 /// An adjustment layer has no pixels to slice and a dropped floating piece can't give it any: the
-/// command is refused before dispatch drops the piece (which would add a Move step).
-pub(crate) fn adjustment_target_refusal(s: &Session, p: &Value) -> Result<()> {
+/// command is refused before dispatch drops the piece (which would add a Move step). Other commands `id` pass.
+pub(crate) fn adjustment_target_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "layer.newLayerBasedSlice" {
+        return Ok(());
+    }
     let layer = layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if d.doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Adjustment(_))) {
