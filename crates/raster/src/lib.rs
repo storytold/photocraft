@@ -1130,6 +1130,22 @@ impl Surface {
         out
     }
 
+    /// As [`Self::read_pixel`], reporting a failed tile reload instead of sampling its placeholder.
+    pub fn try_read_pixel(&self, x: i32, y: i32, out: &mut [f32]) -> Result<(), AllocationError> {
+        let (c, base) = self.locate(x, y);
+        if let Some(t) = self.tiles.get(&c) {
+            let data = t.try_bytes().map_err(AllocationError::ScratchRead)?;
+            for (i, o) in out.iter_mut().enumerate().take(self.channels()) {
+                *o = read_sample(&data, self.format.sample, base + i);
+            }
+        } else {
+            for (i, o) in out.iter_mut().enumerate().take(self.channels()) {
+                *o = read_sample(&self.default_pixel, self.format.sample, i);
+            }
+        }
+        Ok(())
+    }
+
     pub fn read_pixel(&self, x: i32, y: i32, out: &mut [f32]) {
         let (c, base) = self.locate(x, y);
         let n = self.channels();
