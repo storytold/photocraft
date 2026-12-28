@@ -113,6 +113,7 @@ fn export_supported_document(
         next_id: 0,
         used_ids: Default::default(),
         layer_ids: Default::default(),
+        export_only: Default::default(),
         canvas: doc.bounds(),
         records: Vec::new(),
         warnings: Vec::new(),

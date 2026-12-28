@@ -5,10 +5,12 @@
 use std::path::PathBuf;
 
 use craft_psd::PsdFile;
+use craft_psd::descriptor::{Value, VersionedDescriptor};
+use craft_psd::metadata::parse_shmd;
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::comps::capture_states;
-use photocraft_doc::{Artboard, ArtboardBackground, Document, Layer, LayerComp, LayerContent};
-use photocraft_geom::{Rect, Size};
+use photocraft_doc::{Artboard, ArtboardBackground, Document, Frame, Layer, LayerComp, LayerContent, ShapeStroke};
+use photocraft_geom::{Affine, Rect, Size};
 use photocraft_io::comps_map::LAYER_COMPS;
 use photocraft_io::{ExportOptions, export, import};
 
@@ -162,6 +164,63 @@ fn synthetic(depth: SampleType) -> Document {
     });
     d.last_applied_comp = Some(12);
     d
+}
+
+/// The `enab` of each of a layer record's `cmls` entries, by comp id (0 = Last Document State).
+fn comp_visibility(r: &craft_psd::LayerRecord) -> Vec<(i32, Option<bool>)> {
+    let items = parse_shmd(&r.block(b"shmd").expect("shmd").data).unwrap();
+    let cmls = items.iter().find(|i| &i.key == b"cmls").expect("cmls");
+    let (vd, _) = VersionedDescriptor::parse_prefix(&cmls.data).unwrap();
+    let Some(Value::List(settings)) = vd.descriptor.get("layerSettings") else { panic!("no layerSettings") };
+    settings
+        .iter()
+        .map(|s| {
+            let Value::Descriptor(s) = s else { panic!("{s:?}") };
+            let Some(Value::List(ids)) = s.get("compList") else { panic!("no compList") };
+            let [Value::Integer(id)] = ids.as_slice() else { panic!("{ids:?}") };
+            let enab = match s.get("enab") {
+                Some(Value::Boolean(b)) => Some(*b),
+                _ => None,
+            };
+            (*id, enab)
+        })
+        .collect()
+}
+
+/// The "Frame Image" group and "Frame Stroke" border exist only in the PSD, so no comp records
+/// them: hiding them like layers added after the comp would empty the frame in other readers.
+#[test]
+fn a_visibility_comp_does_not_hide_the_export_only_parts_of_a_frame() {
+    let mut d = Document::new("f", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    let fmt = d.pixel_format();
+    let mut frame = Layer::group("frame", vec![Layer::raster("child", fmt)]);
+    frame.frame = Some(Box::new(Frame {
+        path: photocraft_vector::shapes::rect(0.0, 0.0, 1.0, 1.0),
+        transform: Affine { m: [6.0, 0.0, 0.0, 6.0, 1.0, 1.0] },
+        stroke: Some(ShapeStroke::default()),
+    }));
+    d.layers = vec![frame].into();
+    let states = capture_states(&d);
+    d.layer_comps.push(LayerComp {
+        id: 1,
+        name: "Comp".into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: false,
+        states,
+    });
+    // A layer added inside the frame after the capture is still hidden by the comp.
+    d.layers[0].children_mut().unwrap().push(Layer::raster("added", fmt));
+
+    let f = PsdFile::from_bytes(&to_psd(&d)).unwrap();
+    let of = |name: &str| comp_visibility(f.layers().iter().find(|r| r.name() == name).unwrap_or_else(|| panic!("no {name}")));
+    for part in ["Frame Image", "Frame Stroke"] {
+        assert_eq!(of(part), [(1, None), (0, None)], "{part}");
+    }
+    assert_eq!(of("frame"), [(1, Some(true)), (0, None)]);
+    assert_eq!(of("child"), [(1, Some(true)), (0, None)]);
+    assert_eq!(of("added"), [(1, Some(false)), (0, None)]);
 }
 
 #[test]
