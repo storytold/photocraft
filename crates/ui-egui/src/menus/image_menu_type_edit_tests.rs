@@ -71,6 +71,9 @@ fn a_greyed_image_row_runs_nothing_from_the_menu_and_automation_keeps_running() 
     let (request, _reply) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"command": "image.imageRotation.90cw"}));
     let reply = crate::control::handle(&mut app, &ctx, &request);
     assert!(matches!(reply, crate::control::Reply::Done(ref r) if r["ok"] == false), "the greyed row refuses");
+    let crate::control::Reply::Done(refused) = reply else { panic!("the refusal is immediate") };
+    assert_eq!(refused["errorCode"], "command_disabled", "{refused}");
+    assert!(refused.to_string().contains("type is being edited"), "the reply names the type edit as the reason: {refused}");
     assert_eq!(app.session.active().unwrap().doc.size, size, "the canvas did not turn");
     // An automation call to the engine command keeps today's behaviour.
     app.run("image.imageRotation.90cw", json!({})).expect("the engine command still runs");

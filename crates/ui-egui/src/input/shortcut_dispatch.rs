@@ -951,6 +951,10 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
             _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
+            // Only the menu's rows are greyed then, so this is the reason when nothing else stops the command (#30411).
+            _ if crate::menus::image_menu_greyed_by_type_edit(app, id) && crate::menus::can_run(app, id) => {
+                "the Image menu is unavailable while type is being edited, except Canvas Size".into()
+            }
             _ => "not available in the current state".into(),
         },
     )
