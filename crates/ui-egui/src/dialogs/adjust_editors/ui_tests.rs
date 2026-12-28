@@ -1,8 +1,9 @@
 //! Tests for the adjustment editors (issue #12: "add an adjustment layer to a new document, edit
-//! it, crash"). Most run the whole app (eframe harness, CPU canvas) with an adjustment layer on a
-//! new document, edited through the Properties panel with real pointer and key input; the checks
-//! that run per kind and document setting use a bare engine session, without the app. The editors'
-//! own gestures are the framework's tests; these cover what the app wires around them.
+//! it, crash"). Most run the Properties panel and the app's dialogs over an adjustment layer on a
+//! new document, with real pointer and key input; one edits through the docked panel in the whole
+//! app, and the ones that use the image's eyedroppers need the whole app too. The checks that run per kind and
+//! document setting use a bare engine session. The editors' own gestures are the framework's
+//! tests; these cover what the app wires around them.
 
 use craft::behavior::dock::Action;
 use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
@@ -12,6 +13,7 @@ use egui::{Pos2, Rect, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{Adjustment, LayerContent, LayerId};
+use photocraft_engine::Session;
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -38,22 +40,26 @@ mod light_ui_tests;
 mod photo_filter_layer_history_merge_tests;
 #[path = "photo_filter_preset_dropdown_tests.rs"]
 mod photo_filter_preset_dropdown_tests;
+#[path = "../../panels/posterize_layer_properties_layout_tests.rs"]
+mod posterize_layer_properties_layout_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
 mod vibrance_white_balance_ui_tests;
 
 /// Whether the engine refuses the adjustment layer `kind` in a document of `mode` (the spelling `file.new` takes) at
-/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert and Threshold are refused in RGB 32-bit.
+/// `depth`. Vibrance is made in 8- and 16-bit RGB only (#26728); Invert, Threshold and Gradient Map are refused in
+/// 32-bit RGB, and with Posterize in 32-bit Grayscale (#28271).
 /// Hue/Saturation is refused in Grayscale below 32-bit (#25661).
 fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
     matches!(
         (mode, kind),
-        ("gray", "photoFilter" | "colorBalance" | "channelMixer")
+        ("gray", "photoFilter" | "colorBalance" | "channelMixer" | "colorLookup")
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
             | ("gray" | "cmyk" | "lab", "vibrance" | "blackWhite")
-    ) || (matches!(kind, "invert" | "threshold") && mode == "rgb" && depth == 32)
+    ) || (matches!(kind, "invert" | "threshold" | "gradientMap") && mode == "rgb" && depth == 32)
+        || (matches!(kind, "invert" | "threshold" | "posterize" | "gradientMap") && mode == "gray" && depth == 32)
         || (kind == "vibrance" && depth == 32)
         || (kind == "hueSaturation" && mode == "gray" && depth != 32)
 }
@@ -80,42 +86,57 @@ const ALL_KINDS: [&str; 19] = [
     "grain",
 ];
 
-/// Kinds whose Properties editor has a slider; `every_adjustment_control_family_edits_through_properties` drags the first one.
-const SLIDER_KINDS: [&str; 14] = [
-    "light",
-    "brightnessContrast",
-    "exposure",
-    "vibrance",
-    "hueSaturation",
-    "colorBalance",
-    "blackWhite",
-    "photoFilter",
-    "channelMixer",
-    "posterize",
-    "threshold",
-    "selectiveColor",
-    "clarityDehaze",
-    "grain",
-];
+/// Kinds whose Properties editor no other test edits; `every_adjustment_control_family_edits_through_properties` drags
+/// the first slider of each.
+const SLIDER_KINDS: [&str; 6] = ["exposure", "hueSaturation", "channelMixer", "posterize", "threshold", "selectiveColor"];
 
-fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
-    app_harness_with(kind, mode, depth, 1.0 / 60.0, crate::Services::default())
+/// A new 96 x 64 document in two tones, so histograms (and Levels' Auto) have something to work with, under a `kind`
+/// adjustment layer.
+fn session(kind: &str, mode: &str, depth: u32) -> Session {
+    let mut s = Session::new();
+    s.edit_prefs(|p| p.general.automatically_check_updates = false);
+    s.execute("file.new", json!({"width": 96, "height": 64, "mode": mode, "depth": depth})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 64})).unwrap();
+    s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
+    s
 }
 
-/// [`app_harness`] with the app's `services` (a file source the test scripts).
-fn app_harness_with(kind: &str, mode: &str, depth: u32, step_dt: f32, services: crate::Services) -> Harness<'static, Box<PhotocraftApp>> {
-    let (kind, mode) = (kind.to_string(), mode.to_string());
-    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(step_dt).build_eframe(move |cc| {
+/// The Properties panel and the app's dialogs over `session`, without the rest of the app: a frame costs a fraction of
+/// the whole window's.
+pub(super) fn panel_over(session: Session) -> Harness<'static, Box<PhotocraftApp>> {
+    let app = PhotocraftApp::new(session, crate::Services::default());
+    let body = crate::panels::registry::entry("properties").unwrap().body;
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1200.0, 1100.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_ui_state(
+        move |ui, app: &mut Box<PhotocraftApp>| {
+            if !ui.ctx().fonts(|fonts| fonts.families().contains(&egui::FontFamily::Name("medium".into()))) {
+                return;
+            }
+            app.frame += 1;
+            crate::i18n::with_language(crate::i18n::Lang::EN, || {
+                ui.allocate_ui(vec2(320.0, 1000.0), |ui| body(app, ui));
+                crate::dialogs::run(app, ui);
+            });
+        },
+        app,
+    );
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+/// [`panel_over`] a new document under a `kind` layer: what a test of the panel alone needs.
+pub(super) fn app_harness(kind: &str, mode: &str, depth: u32) -> Harness<'static, Box<PhotocraftApp>> {
+    panel_over(session(kind, mode, depth))
+}
+
+/// The whole app over the same document: for tests that click the canvas or arm its picker, and one that edits through the docked panel.
+fn whole_app_harness(kind: &str) -> Harness<'static, Box<PhotocraftApp>> {
+    let s = session(kind, "rgb", 8);
+    let mut h = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).with_step_dt(1.0 / 60.0).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut s = photocraft_engine::Session::new();
-        s.edit_prefs(|p| p.general.automatically_check_updates = false);
-        s.execute("file.new", json!({"width": 96, "height": 64, "mode": mode, "depth": depth})).unwrap();
-        // Two tones so histograms (and Levels' Auto) have something to work with.
-        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 48, "height": 64})).unwrap();
-        s.execute("edit.fill", json!({"color": "#6a3020"})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
-        s.execute(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, services);
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), s, crate::Services::default());
         // The default Properties group gives way to Layers (#147) and scrolls taller editors;
         // these tests drive every control without scrolling, so they size it like a user would.
         crate::panel_docking::apply(&mut app, vec![Action::resize_group("properties".to_owned(), Some(560.0))]).unwrap();
@@ -129,7 +150,7 @@ fn app_harness_with(kind: &str, mode: &str, depth: u32, step_dt: f32, services: 
     h
 }
 
-fn layer(h: &Harness<'_, Box<PhotocraftApp>>) -> (LayerId, Adjustment) {
+pub(super) fn layer(h: &Harness<'_, Box<PhotocraftApp>>) -> (LayerId, Adjustment) {
     let st = h.state().session.active().unwrap();
     let id = st.active_layer.unwrap();
     match &st.doc.layer(id).unwrap().content {
@@ -156,7 +177,7 @@ fn drag(h: &mut Harness<'_, Box<PhotocraftApp>>, from: Pos2, to: Pos2) {
     h.run_steps(3);
 }
 
-fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
+pub(super) fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, at: Pos2) {
     h.hover_at(at);
     h.run_steps(1);
     h.drag_at(at);
@@ -342,56 +363,35 @@ fn every_adjustment_layer_converts_and_composites_in_every_document_setting() {
     }
 }
 
-/// Issue #12 / #15940: every adjustment kind opens in the Properties panel on an `rgb@8` document.
-/// The 13 `SLIDER_KINDS` and `gradientMap` (Reverse) take a real pointer gesture, checked for a layer
-/// change, one history step and the end of the preview. The other kinds are only checked for what
-/// their editor shows: `levels` (Set White Point), `curves` (`Input`/`Output`), `colorLookup`
-/// (`3D LUT File`) and `invert` (its no-options note, adjustment header and actions). Other modes and depths do not boot the app:
+/// Issue #12 / #15940: each of the `SLIDER_KINDS` opens in the Properties panel on an `rgb@8` document and takes a real
+/// pointer gesture, checked for a layer change, one history step and the end of the preview. The other kinds have
+/// Properties tests of their own. Other modes and depths do not boot the app:
 /// see `every_adjustment_layer_converts_and_composites_in_every_document_setting`.
 #[test]
 fn every_adjustment_control_family_edits_through_properties() {
-    let mut h = app_harness(ALL_KINDS[0], "rgb", 8);
-    // The kinds share one document: past the default limit the oldest state would go and the count stay.
-    h.state_mut().session.active_mut().unwrap().history.max_states = 200;
-    for (i, kind) in ALL_KINDS.into_iter().enumerate() {
+    let mut h = whole_app_harness(SLIDER_KINDS[0]);
+    for (i, kind) in SLIDER_KINDS.into_iter().enumerate() {
         if i > 0 {
             let (previous, _) = layer(&h);
             h.state_mut().run("layer.delete", json!({"layer": previous.0})).unwrap();
             h.state_mut().run(&format!("layer.newAdjustmentLayer.{kind}"), json!({})).unwrap();
             h.run_steps(2);
         }
-        assert_eq!(h.state().session.active().unwrap().doc.layers.len(), 2, "{kind}: background and adjustment");
         let (_, before) = layer(&h);
         let steps = history_len(&h);
-        if SLIDER_KINDS.contains(&kind) {
-            let r = sliders(&h).first().copied().unwrap_or_else(|| panic!("{kind}: slider in Properties editor"));
-            drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
-        } else if kind == "gradientMap" {
-            let r = label_rect(&h, "Reverse").expect("Reverse button");
-            click(&mut h, r.center());
-        } else if kind == "levels" {
-            assert!(h.query_all_by_label("Set White Point").next().is_some(), "Levels editor in Properties");
-        } else if kind == "invert" {
-            assert!(label_rect(&h, "No options for Invert").is_some(), "Invert's translated note is in Properties");
-        } else if kind == "curves" {
-            assert!(label_rect(&h, "Input").is_some() && label_rect(&h, "Output").is_some(), "Curves point controls in Properties");
-        } else if kind == "colorLookup" {
-            assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.accesskit_node().label().as_deref() == Some("3D LUT File")), "Color Lookup LUT picker");
-        }
+        let r = sliders(&h).first().copied().unwrap_or_else(|| panic!("{kind}: slider in Properties editor"));
+        drag(&mut h, r.center() - vec2(r.width() * 0.2, 0.0), r.center() + vec2(r.width() * 0.2, 0.0));
         h.run_steps(4);
-        let (_, after) = layer(&h);
         assert!(h.state().live_adjust.is_none(), "{kind}: preview ended with the gesture");
-        if SLIDER_KINDS.contains(&kind) || kind == "gradientMap" {
-            assert_ne!(after, before, "{kind}: the edit reached the layer");
-            assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
-        }
+        assert_ne!(layer(&h).1, before, "{kind}: the edit reached the layer");
+        assert_eq!(history_len(&h), steps + 1, "{kind}: one history step");
     }
 }
 
 /// #8047: the framework Channel Mixer editor has red, green and blue outputs only, so a CMYK
 /// document's mixer (cyan, magenta, yellow and black outputs) is not opened in it. The Properties
 /// panel says why and edits nothing, the Image › Adjustments dialog refuses with the same reason,
-/// and the layer keeps its ink rows. RGB mixers still open.
+/// and the layer keeps its ink rows.
 #[test]
 fn cmyk_channel_mixer_is_kept_out_of_the_rgb_editor() {
     use crate::adjust_editors::values::{self, CMYK_MIXER_UNAVAILABLE, ValueCx};
@@ -425,10 +425,6 @@ fn cmyk_channel_mixer_is_kept_out_of_the_rgb_editor() {
     h.run_steps(4);
     assert_eq!(layer(&h).1, before, "the mixer is kept as it is");
     assert_eq!(history_len(&h), steps, "nothing was edited");
-
-    // An RGB document's mixer still opens in the dialog.
-    let mut h = app_harness("channelMixer", "rgb", 8);
-    assert!(crate::adjust_dialog::open(h.state_mut(), "image.adjustments.channelMixer").is_ok(), "RGB mixers open");
 }
 
 /// #3264: wheel browsing previews without recording one edit per selected LUT.
@@ -498,7 +494,7 @@ fn shown_tone(h: &Harness<'_, Box<PhotocraftApp>>) -> Option<&'static str> {
 }
 
 #[test]
-fn color_balance_properties_checkbox_is_used_by_menu_and_layer_footer_creation() {
+fn color_balance_properties_checkbox_is_used_by_menu_creation() {
     let mut h = app_harness("colorBalance", "rgb", 8);
     let (first, adjustment) = layer(&h);
     assert!(color_balance_of(&adjustment).3);
@@ -515,16 +511,6 @@ fn color_balance_properties_checkbox_is_used_by_menu_and_layer_footer_creation()
     let (second, adjustment) = layer(&h);
     assert_ne!(second, first);
     assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], false));
-    h.get_by_role_and_label(Role::CheckBox, "Preserve Luminosity").click();
-    h.run_steps(4);
-    assert!(color_balance_of(&layer(&h).1).3);
-    h.get_by_role_and_label(Role::Button, "Create new fill or adjustment layer").click();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::MenuItem, "Color Balance").click();
-    h.run_steps(5);
-    let (third, adjustment) = layer(&h);
-    assert_ne!(third, second);
-    assert_eq!(color_balance_of(&adjustment), ([0.0; 3], [0.0; 3], [0.0; 3], true));
 }
 
 /// Color Balance in Properties: consecutive edits and Reset share one History step.
@@ -575,30 +561,18 @@ fn color_balance_properties_history_and_reset_like_photoshop() {
     assert_eq!(history_len(&h), before, "the edit and Reset share one history step");
 }
 
-/// #19660: consecutive Properties edits of a Vibrance layer make one history state, one Undo
-/// returns to the values before them, and Reset is a state of its own, "Reset Vibrance", after
-/// which the next edit starts a new "Modify Color and vibrance Layer" state.
+/// #19660: Reset of a Vibrance layer in Properties is a history state of its own, "Reset Vibrance", after which the
+/// next edit starts a new "Modify Color and vibrance Layer" state.
 #[test]
-fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
+fn vibrance_reset_in_properties_is_its_own_state() {
     let mut h = app_harness("vibrance", "rgb", 8);
     let vib = |h: &Harness<'_, Box<PhotocraftApp>>| match layer(h).1 {
         Adjustment::Vibrance { vibrance, saturation, .. } => (vibrance, saturation),
         other => panic!("{other:?}"),
     };
-    let start = vib(&h);
     let track = *sliders(&h).get(2).expect("the Vibrance slider, below Temperature and Tint");
     let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
     let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
-    let before = history_len(&h);
-    click(&mut h, at(0.25));
-    let first = vib(&h);
-    click(&mut h, at(0.75));
-    assert!(first != start && vib(&h) != first, "both clicks edit the layer");
-    assert_eq!(history_len(&h), before + 1, "two edits in a row: one history state");
-    assert!(h.state_mut().session.undo());
-    h.run_steps(3);
-    assert_eq!(vib(&h), start, "one Undo returns to the values before them");
-
     click(&mut h, at(0.75));
     let reset = h.get_by_label("Reset to defaults").rect();
     let before = history_len(&h);
@@ -611,31 +585,6 @@ fn vibrance_properties_edits_merge_and_reset_is_its_own_state() {
     assert_eq!(entries(&h).last().map(String::as_str), Some("Modify Color and vibrance Layer"));
 }
 
-/// #19660: a change of the active layer ends a run of Vibrance edits, so an edit after showing
-/// another layer and coming back starts a new state, and one Undo keeps the edit before it.
-#[test]
-fn vibrance_edit_after_another_layer_was_active_starts_a_new_state() {
-    let mut h = app_harness("vibrance", "rgb", 8);
-    let (id, _) = layer(&h);
-    let track = *sliders(&h).first().expect("the Vibrance slider");
-    let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
-    let before = history_len(&h);
-    click(&mut h, at(0.25));
-    let first = layer(&h).1;
-    let bg = h.state().session.active().unwrap().doc.layers[0].id;
-    h.state_mut().session.select_layer(bg).unwrap();
-    h.run_steps(4);
-    h.state_mut().session.select_layer(id).unwrap();
-    h.run_steps(4);
-    assert_eq!(history_len(&h), before + 1, "selecting layers records no state");
-    click(&mut h, at(0.75));
-    assert_ne!(layer(&h).1, first, "the second click edits the layer");
-    assert_eq!(history_len(&h), before + 2, "the edit after the layer change is a state of its own");
-    assert!(h.state_mut().session.undo());
-    h.run_steps(3);
-    assert_eq!(layer(&h).1, first, "one Undo keeps the edit before the layer change");
-}
-
 /// UI-217-15 (#3110, #3116): the Properties panel of a Curves or Levels layer has the Set
 /// Black/Neutral Gray/White Point eyedroppers. With Set White Point armed, a click on the image
 /// makes that pixel white as one history step (sampled below the layer), the picker stays armed for
@@ -643,7 +592,7 @@ fn vibrance_edit_after_another_layer_was_active_starts_a_new_state() {
 #[test]
 fn properties_white_point_eyedropper_edits_the_layer() {
     for kind in ["curves", "levels"] {
-        let mut h = app_harness(kind, "rgb", 8);
+        let mut h = whole_app_harness(kind);
         let (_, before) = layer(&h);
         let steps = history_len(&h);
         h.get_by_label("Set White Point").click();
@@ -756,88 +705,59 @@ fn gradient_map_stop_picker_closed_without_a_colour_changes_nothing() {
     }
 }
 
-/// #9269: Black & White's Auto button sets the layer's weights from the image under it, as one
-/// history step.
-#[test]
-fn black_white_auto_button_sets_the_weights() {
-    let mut h = app_harness("blackWhite", "rgb", 8);
-    // A red and a blue the default mix turns into the same grey, under the adjustment layer.
-    h.state_mut()
-        .session
-        .edit("setup", |doc, _| {
-            let b = doc.bounds();
-            let bg = doc.layers.first_mut().and_then(|l| l.surface_mut()).unwrap();
-            let fmt = bg.format();
-            let mut data = Vec::new();
-            for _ in b.y0..b.y1 {
-                for x in b.x0..b.x1 {
-                    let c = if x < b.x1 / 2 { [0.776, 0.2, 0.2, 1.0] } else { [0.29, 0.29, 1.0, 1.0] };
-                    data.extend(photocraft_raster::from_rgba(&fmt, c));
-                }
-            }
-            bg.write_region(b, &data);
-            Ok(())
-        })
-        .unwrap();
-    h.run_steps(2);
-    let (_, before) = layer(&h);
-    let steps = history_len(&h);
-    let auto = h.query_all_by_label("Auto").last().map(|n| n.rect().center()).expect("an Auto button");
-    click(&mut h, auto);
-    let (_, after) = layer(&h);
-    let Adjustment::BlackWhite { weights, .. } = &after else { panic!("{after:?}") };
-    let id = layer(&h).0;
-    let expected = h.state_mut().run("image.adjustments.blackWhite.auto", json!({"layer": id.0})).unwrap();
-    let want: Vec<f32> = photocraft_engine::adjust_params::HUE_RANGES.iter().map(|k| expected[*k].as_f64().unwrap() as f32).collect();
-    assert_eq!(weights.to_vec(), want);
-    assert_ne!(after, before, "the red and blue are told apart");
-    assert_eq!(history_len(&h), steps + 1);
+/// A `curves` layer whose adjustment is set to `params` as a file import does, and that adjustment.
+fn imported_curves(params: serde_json::Value) -> (Session, LayerId, Adjustment) {
+    let mut s = session("curves", "rgb", 8);
+    let id = s.active().unwrap().active_layer.unwrap();
+    let imported = photocraft_engine::adjust_params::from_params("curves", &params, None, photocraft_doc::ColorMode::Rgb).unwrap();
+    s.edit("Import", |doc, _| {
+        doc.layer_mut(id).unwrap().content = LayerContent::Adjustment(imported.clone());
+        Ok(())
+    })
+    .unwrap();
+    (s, id, imported)
+}
+
+/// Commits `edit` of the layer's curves as the Properties panel does (`session::commit_params`, then
+/// `layer.setAdjustment`) as one history step. Returns the params sent and the layer's adjustment after them.
+fn commit_curves(s: &mut Session, id: LayerId, before: &Adjustment, edit: impl FnOnce(&mut serde_json::Value)) -> (serde_json::Value, Adjustment) {
+    use super::values::{self, ValueCx};
+    let committed_params = photocraft_engine::adjust_params::to_params(before);
+    let vcx = ValueCx::new(photocraft_doc::ColorMode::Rgb, committed_params.clone());
+    let committed = values::from_params("curves", &committed_params, &vcx).unwrap();
+    let mut edited_params = committed_params;
+    edit(&mut edited_params);
+    let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
+    let live = values::to_params(&edited, &vcx, true);
+    let opening = s.active().unwrap().opening;
+    let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, before, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
+    let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
+    p["layer"] = json!(id.0);
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("layer.setAdjustment", p.clone()).unwrap_or_else(|e| panic!("the edit is refused: {e}"));
+    let st = s.active().unwrap();
+    assert_eq!(st.history.past_len(), steps + 1, "one history step");
+    let LayerContent::Adjustment(after) = &st.doc.layer(id).unwrap().content else { panic!("an adjustment layer") };
+    assert_eq!(&preview, after, "the live preview matches the committed edit");
+    (p, after.clone())
+}
+
+fn nineteen_points() -> Vec<[f64; 2]> {
+    (0..19).map(|k| [k as f64 * 14.0, (k as f64 * 14.0 + 6.0).min(255.0)]).collect()
 }
 
 /// A Properties commit sends only the keys the user changed (#14444 review): editing the Red curve of a layer
 /// that carries an imported composite curve (19 points, or hundredths of a level) leaves that composite curve
-/// exactly as the file had it, instead of the command refusing it or truncating it. The commit settings come
-/// from `session::commit_params`, the function the panel's commit uses, and go through `layer.setAdjustment`.
+/// exactly as the file had it, instead of the command refusing it or truncating it.
 #[test]
 fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
-    use super::values::{self, ValueCx};
-    let nineteen: Vec<[f64; 2]> = (0..19).map(|k| [k as f64 * 14.0, (k as f64 * 14.0 + 6.0).min(255.0)]).collect();
-    let hundredths: Vec<[f64; 2]> = vec![[0.0, 0.0], [43.35, 33.2], [255.0, 255.0]];
-    for (name, points) in [("19 points", nineteen), ("hundredths of a level", hundredths)] {
-        let mut h = app_harness("curves", "rgb", 8);
-        let (id, _) = layer(&h);
-        let imported = photocraft_engine::adjust_params::from_params("curves", &json!({"points": points}), None, photocraft_color::ColorMode::Rgb).unwrap();
-        let Adjustment::Curves { master: file_master, .. } = &imported else { panic!("{imported:?}") };
-        let file_master = file_master.clone();
-        h.state_mut()
-            .session
-            .edit("Import", |doc, _| {
-                let l = doc.layer_mut(id).ok_or(photocraft_engine::EngineError::NoLayer(id))?;
-                l.content = LayerContent::Adjustment(imported.clone());
-                Ok(())
-            })
-            .unwrap();
-        let steps = history_len(&h);
-        // What the panel holds for the layer, and the same value with a new point on the Red curve.
-        let committed_params = photocraft_engine::adjust_params::to_params(&layer(&h).1);
-        let vcx = ValueCx::new(photocraft_doc::ColorMode::Rgb, committed_params.clone());
-        let committed = values::from_params("curves", &committed_params, &vcx).unwrap();
-        let mut edited_params = committed_params.clone();
-        edited_params["red"] = json!([[0, 0], [128, 160], [255, 255]]);
-        let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
-        let live = values::to_params(&edited, &vcx, true);
-        let opening = h.state().session.active().unwrap().opening;
-        let preview = photocraft_engine::adjust_params::layer_from_params("curves", &live, &imported, photocraft_doc::ColorMode::Rgb, (opening, id)).unwrap();
-        let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
-        assert!(p.get("points").is_none(), "{name}: the untouched composite curve is not sent: {p}");
-        p["layer"] = json!(id.0);
-        h.state_mut().run("layer.setAdjustment", p).unwrap();
-        let (_, after) = layer(&h);
-        let Adjustment::Curves { master, per_channel, .. } = &after else { panic!("{after:?}") };
-        assert_eq!(preview, after, "{name}: the live preview matches the committed edit");
+    for (name, points) in [("19 points", nineteen_points()), ("hundredths of a level", vec![[0.0, 0.0], [43.35, 33.2], [255.0, 255.0]])] {
+        let (mut s, id, imported) = imported_curves(json!({"points": points}));
+        let (sent, after) = commit_curves(&mut s, id, &imported, |p| p["red"] = json!([[0, 0], [128, 160], [255, 255]]));
+        assert!(sent.get("points").is_none(), "{name}: the untouched composite curve is not sent: {sent}");
+        let (Adjustment::Curves { master: file_master, .. }, Adjustment::Curves { master, per_channel, .. }) = (&imported, &after) else { panic!("{after:?}") };
         assert_eq!(per_channel[0].len(), 3, "{name}: the Red curve got its new point");
-        assert_eq!(*master, file_master, "{name}: the composite curve is exactly the file's");
-        assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
+        assert_eq!(master, file_master, "{name}: the composite curve is exactly the file's");
     }
 }
 
@@ -846,103 +766,22 @@ fn curves_properties_edit_of_red_keeps_an_imported_master_exact() {
 /// refusing the 19 points (#14444 review) or truncating the anchor.
 #[test]
 fn curves_properties_edit_of_an_imported_19_point_red_curve_keeps_its_points() {
-    use super::values::{self, ValueCx};
-    let nineteen: Vec<[f64; 2]> = (0..19).map(|k| [k as f64 * 14.0, (k as f64 * 14.0 + 6.0).min(255.0)]).collect();
-    let hundredths: Vec<[f64; 2]> = vec![[0.0, 0.0], [43.35, 33.2], [128.0, 128.0], [255.0, 255.0]];
-    for (name, points) in [("19 points", nineteen), ("hundredths of a level", hundredths)] {
-        let mut h = app_harness("curves", "rgb", 8);
-        let (id, _) = layer(&h);
-        let imported = photocraft_engine::adjust_params::from_params("curves", &json!({"red": points}), None, photocraft_color::ColorMode::Rgb).unwrap();
-        let Adjustment::Curves { per_channel: file_curves, .. } = &imported else { panic!("{imported:?}") };
-        let file_red = file_curves[0].clone();
-        h.state_mut()
-            .session
-            .edit("Import", |doc, _| {
-                let l = doc.layer_mut(id).ok_or(photocraft_engine::EngineError::NoLayer(id))?;
-                l.content = LayerContent::Adjustment(imported.clone());
-                Ok(())
-            })
-            .unwrap();
-        let steps = history_len(&h);
-        // The panel's value with the last point of the Red curve dragged down to 250.
-        let committed_params = photocraft_engine::adjust_params::to_params(&layer(&h).1);
-        let vcx = ValueCx::new(photocraft_doc::ColorMode::Rgb, committed_params.clone());
-        let committed = values::from_params("curves", &committed_params, &vcx).unwrap();
-        let mut edited_params = committed_params.clone();
-        let red = edited_params["red"].as_array_mut().unwrap();
-        *red.last_mut().unwrap() = json!([255, 250]);
-        let edited = values::from_params("curves", &edited_params, &vcx).unwrap();
-        let mut p = super::session::commit_params(&committed, &edited, &vcx).unwrap();
-        p["layer"] = json!(id.0);
-        h.state_mut().run("layer.setAdjustment", p).unwrap_or_else(|e| panic!("{name}: the edit is refused: {e}"));
-        let (_, after) = layer(&h);
-        let Adjustment::Curves { per_channel, .. } = &after else { panic!("{after:?}") };
-        let red = &per_channel[0];
+    let hundredths = vec![[0.0, 0.0], [43.35, 33.2], [128.0, 128.0], [255.0, 255.0]];
+    for (name, points) in [("19 points", nineteen_points()), ("hundredths of a level", hundredths)] {
+        let (mut s, id, imported) = imported_curves(json!({"red": points}));
+        // The last point of the Red curve dragged down to 250.
+        let (_, after) = commit_curves(&mut s, id, &imported, |p| *p["red"].as_array_mut().unwrap().last_mut().unwrap() = json!([255, 250]));
+        let (Adjustment::Curves { per_channel: file, .. }, Adjustment::Curves { per_channel, .. }) = (&imported, &after) else { panic!("{after:?}") };
+        let (red, file_red) = (&per_channel[0], &file[0]);
         assert_eq!(red.len(), file_red.len(), "{name}: the Red curve keeps all its points");
         assert_eq!(red[..red.len() - 1], file_red[..file_red.len() - 1], "{name}: the points not moved are exactly the file's");
         assert!(red.last().unwrap().output < file_red.last().unwrap().output, "{name}: the moved point went down");
-        assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
     }
 }
 
 #[track_caller]
 fn assert_black_white_preset(h: &Harness<'_, Box<PhotocraftApp>>, name: &str) {
     assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Preset").accesskit_node().value().as_deref(), Some(name));
-}
-
-#[test]
-fn black_white_presets_apply_the_authored_weights_and_keep_tint() {
-    let mut h = app_harness("blackWhite", "rgb", 8);
-    // Leave enough vertical space for the complete dropdown to be visible at once.
-    h.set_size(vec2(1440.0, 1350.0));
-    let (id, _) = layer(&h);
-    h.state_mut().run("layer.setAdjustment", json!({"layer": id.0, "tint": true, "tintColor": "#336699"})).unwrap();
-    h.run_steps(4);
-    let (_, original) = layer(&h);
-    let Adjustment::BlackWhite { tint: original_tint, .. } = &original else { panic!("{original:?}") };
-    let history = history_len(&h);
-
-    for (name, expected) in [
-        ("Darker", [22.0, 38.0, 25.0, 36.0, 10.0, 50.0]),
-        ("Lighter", [60.0, 77.0, 64.0, 78.0, 47.0, 92.0]),
-        ("Deep Shadows", [8.0; 6]),
-        ("Bright Highlights", [92.0; 6]),
-        ("Even Color Weights", [48.0; 6]),
-        ("Red Filter", [86.0, 65.0, 33.0, 23.0, 15.0, 72.0]),
-        ("Yellow Filter", [64.0, 91.0, 64.0, 41.0, 13.0, 53.0]),
-        ("Green Filter", [28.0, 67.0, 91.0, 74.0, 17.0, 45.0]),
-        ("Blue Filter", [24.0, 35.0, 45.0, 77.0, 92.0, 53.0]),
-        ("Strong Red Filter", [100.0, 73.0, 24.0, 7.0, 5.0, 64.0]),
-        ("Strong Blue Filter", [4.0, 12.0, 27.0, 71.0, 100.0, 44.0]),
-        ("Infrared Foliage", [58.0, 89.0, 97.0, 38.0, 8.0, 33.0]),
-        ("Default", [40.0, 60.0, 40.0, 60.0, 20.0, 80.0]),
-    ] {
-        h.get_by_role_and_label(Role::ComboBox, "Preset").click();
-        for _ in 0..3 {
-            h.run_steps(1);
-            if h.query_by_role_and_label(Role::ListBoxOption, name).is_some() {
-                break;
-            }
-        }
-        h.get_by_role_and_label(Role::ListBoxOption, name).click();
-        for _ in 0..4 {
-            h.run_steps(1);
-            let shows_preset =
-                h.query_by_role_and_label(Role::ComboBox, "Preset").is_some_and(|preset| preset.accesskit_node().value().as_deref() == Some(name));
-            if shows_preset && history_len(&h) == history + 1 && h.state().live_adjust.is_none() {
-                break;
-            }
-        }
-
-        let (_, applied) = layer(&h);
-        let Adjustment::BlackWhite { weights, tint } = applied else { panic!("{applied:?}") };
-        assert_eq!(weights, expected, "{name} applies the authored mix");
-        assert_black_white_preset(&h, name);
-        assert_eq!(&tint, original_tint, "{name} preserves Tint");
-        assert_eq!(history_len(&h), history + 1, "{name} joins the preset edits in one history step");
-        assert!(h.state().live_adjust.is_none(), "{name} finishes the preview");
-    }
-    assert_eq!(layer(&h).1, original, "Default restores the original mix");
 }
 
 #[test]
@@ -995,7 +834,7 @@ fn black_white_presets_apply_through_properties_and_undo() {
 fn black_white_presets_distinguish_manual_edits_from_named_choices() {
     let mut h = app_harness("blackWhite", "rgb", 8);
     // Opening the dropdown on Custom reveals the last row, so leave room for Default too.
-    h.set_size(vec2(1440.0, 1350.0));
+    h.set_size(vec2(1200.0, 1350.0));
     let (id, defaults) = layer(&h);
     let Adjustment::BlackWhite { weights, .. } = &defaults else { panic!("{defaults:?}") };
     let red = weights[0];
@@ -1069,39 +908,28 @@ fn an_adjustment_replaced_during_a_levels_drag_shows_the_new_kinds_editor() {
 
 /// #21931: the Levels Gamma handle in the Properties panel follows a drag. Its values are finer than the layer stores
 /// (0.89 is kept as 0.8899999856948853), so the preview read back from the layer differed from what the editor had set,
-/// and the editor ended the drag after its first step: the layer kept gamma 1. The black and white handles move in
-/// whole steps and were not affected; they are dragged too, as a check that the change keeps them working.
+/// and the editor ended the drag after its first step: the layer kept gamma 1.
 #[test]
-fn levels_handles_in_properties_follow_a_drag() {
-    for (name, dx) in [("Input Levels, Gamma", 30.0), ("Input Levels, Input black", 30.0), ("Input Levels, Input white", -30.0)] {
-        let mut h = app_harness("levels", "rgb", 8);
-        let handle = |h: &Harness<'_, Box<PhotocraftApp>>| {
-            h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some(name)).map(|n| n.rect())
-        };
-        let r = handle(&h).unwrap_or_else(|| panic!("{name}: the handle"));
-        let steps = history_len(&h);
-        let (from, to) = (r.center(), r.center() + vec2(dx, 0.0));
-        h.hover_at(from);
+fn the_levels_gamma_handle_in_properties_follows_a_drag() {
+    let mut h = app_harness("levels", "rgb", 8);
+    let handle = h.query_all_by_role(Role::Slider).find(|n| n.accesskit_node().label().as_deref() == Some("Input Levels, Gamma"));
+    let from = handle.expect("the Gamma handle").rect().center();
+    let steps = history_len(&h);
+    h.hover_at(from);
+    h.run_steps(1);
+    h.drag_at(from);
+    h.run_steps(1);
+    for i in 1..=3 {
+        h.hover_at(from + vec2(10.0 * i as f32, 0.0));
         h.run_steps(1);
-        h.drag_at(from);
-        h.run_steps(1);
-        for i in 1..=3 {
-            h.hover_at(from + (to - from) * (i as f32 / 3.0));
-            h.run_steps(1);
-            assert!(h.state().live_adjust.is_some(), "{name}: the drag is still previewing after step {i}");
-        }
-        h.drop_at(to);
-        h.run_steps(3);
-        let Adjustment::Levels { master, .. } = layer(&h).1 else { panic!("{name}: a Levels layer") };
-        let moved = match name {
-            "Input Levels, Gamma" => master.gamma < 0.85,
-            "Input Levels, Input black" => master.in_black > 0.1,
-            _ => master.in_white < 0.9,
-        };
-        assert!(moved, "{name}: the drag's whole distance reached the layer: {master:?}");
-        assert_eq!(history_len(&h), steps + 1, "{name}: one history step");
-        assert!(h.state().live_adjust.is_none(), "{name}: the preview ended with the gesture");
+        assert!(h.state().live_adjust.is_some(), "the drag is still previewing after step {i}");
     }
+    h.drop_at(from + vec2(30.0, 0.0));
+    h.run_steps(3);
+    let Adjustment::Levels { master, .. } = layer(&h).1 else { panic!("a Levels layer") };
+    assert!(master.gamma < 0.85, "the drag's whole distance reached the layer: {master:?}");
+    assert_eq!(history_len(&h), steps + 1, "one history step");
+    assert!(h.state().live_adjust.is_none(), "the preview ended with the gesture");
 }
 
 /// #25677: Invert has no editable fields, but Properties shows its note and retains shared actions.

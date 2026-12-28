@@ -299,7 +299,9 @@ impl Layouter {
         let paragraph = block.paragraph(row);
         let list = paragraph.style.list.clone().filter(|_| block.starts_paragraph(row)).map(|l| ListStyle { start: paragraph.number, ..l });
         let direction = if paragraph.rtl { TextDirection::Rtl } else { TextDirection::Ltr };
-        let style = ParagraphStyle { direction, list, ..Default::default() };
+        // Dynamic Text's own word spacing widens the spaces the paragraph's spacing gives.
+        let ParagraphStyle { word_spacing, letter_spacing, glyph_scaling, .. } = paragraph.style;
+        let style = ParagraphStyle { direction, list, word_spacing, letter_spacing, glyph_scaling, ..Default::default() };
         let text = block.layer.text.get(range).unwrap_or("").to_string();
         let mut layer = TextLayer { paragraphs: vec![ParagraphRun { len: text.len(), style }], text, runs, ..line_layer(block.layer) };
         layer.sync_summary();
@@ -697,6 +699,14 @@ fn breaking_space(c: char) -> bool {
 fn extends(c: char) -> bool {
     use GraphemeClusterBreak as G;
     matches!(CodePointMapData::<G>::new().get(c), G::Extend | G::SpacingMark | G::ZWJ)
+}
+
+/// Whether an ordinary line may break between `a` and `b`: after spaces, hyphens and dashes, and as
+/// [`breaks_between`] does.
+pub(super) fn line_may_break(a: char, b: char) -> bool {
+    use LineBreak as L;
+    let after = matches!(CodePointMapData::<L>::new().get(a), L::Hyphen | L::BreakAfter | L::BreakBoth | L::ZWSpace);
+    !b.is_whitespace() && (breaking_space(a) || (after && b.is_alphabetic()) || breaks_between(a, b))
 }
 
 /// Whether a line may break between two characters without a space: around ideographs and kana,
