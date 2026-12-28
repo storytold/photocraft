@@ -60,3 +60,21 @@ fn the_mask_tab_shows_the_vector_editor_for_vector_only_invert() {
     assert!(h.query_all_by_label("Density").next().is_some(), "Invert vector-only Mask tab shows vector controls");
     assert!(h.query_all_by_label("Feather").next().is_some(), "Invert vector-only Mask tab retains feather control");
 }
+
+/// #34495: an Invert layer without any mask shows its note on a page with no tabs, not an empty Mask page.
+#[test]
+fn an_invert_layer_without_a_mask_shows_its_note_and_no_tabs() {
+    let mut h = app_harness("invert", "rgb", 8);
+    let id = layer(&h).0;
+    if h.state().session.active().unwrap().doc.layer(id).unwrap().mask.is_some() {
+        h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    }
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.state_mut().ui.vector_mask_target = false;
+    h.run_steps(3);
+    let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+    assert!(layer.mask.is_none() && layer.vector_mask.is_none(), "the fixture has no mask");
+    assert_eq!(h.query_all_by_role(egui::accesskit::Role::Tab).count(), 0, "no tabs without a mask");
+    assert_eq!(h.query_all_by_label("No options for Invert").count(), 1, "the Adjustment page shows its note");
+}

@@ -422,8 +422,13 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        if tabbed_title(&layer.content).is_some() {
+        if tabbed_title(&layer.content).is_some() && (layer.mask.is_some() || layer.vector_mask.is_some()) {
             tabbed_adjustment_properties(app, ui, layer, adj);
+        } else if tabbed_title(&layer.content).is_some() {
+            // No mask, no Mask tab: the Adjustment page alone, and the layer's next mask opens on it again (#34495).
+            let tab_id = ui.scope_id().with(("invert-properties-tabs", layer.id.0));
+            ui.ctx().data_mut(|data| data.remove::<usize>(tab_id));
+            adjustment_controls(app, ui, layer.id, adj);
         } else {
             adjustment_controls(app, ui, layer.id, adj);
         }

@@ -106,3 +106,31 @@ fn the_tabs_switch_by_keyboard() {
     h.run_steps(2);
     assert!(levels_field(&h).is_some(), "the keyboard brought the Adjustment tab back");
 }
+
+/// #34495: with neither a pixel mask nor a vector mask there is no Mask tab: Properties shows the Adjustment page alone,
+/// and a mask added afterwards opens on that page again, also when the Mask tab was open as the mask was deleted.
+#[test]
+fn a_layer_without_a_mask_has_no_tabs_and_comes_back_on_the_adjustment_page() {
+    let mut h = app_harness("posterize", "rgb", 8);
+    let id = layer(&h).0;
+    assert_eq!(tab_count(&h, "Mask"), 1, "a new layer has its mask and the Mask tab");
+    click_tab(&mut h, "Mask");
+    assert!(levels_field(&h).is_none(), "the Mask page is open");
+
+    h.state_mut().run("layer.layerMask.delete", json!({"layer": id.0})).unwrap();
+    h.state_mut().run("channel.target.composite", json!({})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.state_mut().ui.vector_mask_target = false;
+    h.run_steps(3);
+    let layer = h.state().session.active().unwrap().doc.layer(id).unwrap();
+    assert!(layer.mask.is_none() && layer.vector_mask.is_none(), "the fixture has no mask");
+    assert_eq!(tab_count(&h, "Mask"), 0, "no Mask tab without a mask");
+    assert_eq!(tab_count(&h, "Adjustment"), 0, "no tabs at all without a mask");
+    assert!(levels_field(&h).is_some(), "the Adjustment page shows instead of an empty one");
+
+    h.state_mut().run("layer.layerMask.revealAll", json!({"layer": id.0})).unwrap();
+    h.state_mut().ui.mask_target = false;
+    h.run_steps(3);
+    assert_eq!(tab_count(&h, "Mask"), 1, "the new mask brings the Mask tab back");
+    assert!(levels_field(&h).is_some(), "and it opens on the Adjustment page");
+}
