@@ -1460,10 +1460,26 @@ pub(crate) fn rasterize(s: &mut Session, p: &Value, only: Option<&'static str>) 
     }
     // Rasterize › Layer also turns a video layer into a pixel layer, like Rasterize › Video (#30592); All Layers
     // and the callers of `rasterize_one` leave video layers alone.
+    let single = ids.len() == 1;
     rasterize_layers(s, ids, only, |s, id, only, key| {
         let video = only.is_none() && crate::video_cmds::drop_video(s, id, key)?;
+        // A lone group holding a type layer: nothing in it changes, but the command still adds its history state (#30598).
+        if only.is_none() && single && is_type_group(s, id) {
+            s.coalesce_request = Some(key.to_string());
+            let r = s.edit("Rasterize Layer", |_, _| Ok(()));
+            s.coalesce_request = None;
+            r?;
+            return Ok(true);
+        }
         Ok(rasterize_one(s, id, only, key)? || video)
     })
+}
+
+/// A group with a type layer directly in it. Rasterize › Layer runs on it, as in the reference application, and changes
+/// no layer (#30598). Other contents of a group were not measured and keep today's refusal.
+pub fn is_type_group(s: &Session, id: LayerId) -> bool {
+    let layer = s.active().and_then(|d| d.doc.layer(id));
+    layer.and_then(|l| l.children()).is_some_and(|c| c.iter().any(|c| matches!(c.content, LayerContent::Text(_))))
 }
 
 /// The history label of a Rasterize step: the kind it was limited to, or plain "Rasterize".
@@ -1497,7 +1513,7 @@ fn rasterize_layers(
     let many = ids.len() > 1;
     // Refused before a step starts: a failed `compound` still moves the revision, and a command
     // that changes nothing must leave it alone.
-    if !ids.iter().any(|&id| has_rasterize_work(s, id, only) || (only.is_none() && is_video(s, id))) {
+    if !ids.iter().any(|&id| has_rasterize_work(s, id, only) || (only.is_none() && (is_video(s, id) || (!many && is_type_group(s, id))))) {
         return Err(nothing_to_rasterize(only, many));
     }
     let key = step_key(s, "rasterize");

@@ -560,3 +560,6 @@ mod file_menu_close_save_block_tests;
 
 #[cfg(test)]
 mod rasterize_layer_video_tests;
+
+#[cfg(test)]
+mod rasterize_layer_group_tests;
