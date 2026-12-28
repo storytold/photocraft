@@ -39,10 +39,6 @@ fn steps(app: &PhotocraftApp) -> usize {
     app.session.active().unwrap().history.past_len()
 }
 
-fn near(a: [f64; 2], b: [f64; 2], within: f64) -> bool {
-    (a[0] - b[0]).abs() <= within && (a[1] - b[1]).abs() <= within
-}
-
 /// Drags from `from` to `to` and checks the drag moved the reference point of a Free Transform session on `rect`, with
 /// the box, the layer and the history as they were; Escape then closes the session with nothing changed.
 fn assert_reference_point_drag(app: &mut PhotocraftApp, rect: [f64; 4], from: [f64; 2], to: [f64; 2]) {
@@ -55,7 +51,13 @@ fn assert_reference_point_drag(app: &mut PhotocraftApp, rect: [f64; 4], from: [f
     let r = session.rect();
     assert_eq!([r.x0, r.y0, r.x1, r.y1], rect, "the session frames what the Move box framed");
     let pivot = [session.pivot().x, session.pivot().y];
-    assert!(near(pivot, to, 3.0), "the reference point follows the pointer: {pivot:?}");
+    // #34863: the reference point moves by exactly what the pointer moved from the box's centre.
+    let centre = [(rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0];
+    let (moved, pointer) = ([pivot[0] - centre[0], pivot[1] - centre[1]], [to[0] - from[0], to[1] - from[1]]);
+    assert!(
+        (moved[0] - pointer[0]).abs() < 1e-6 && (moved[1] - pointer[1]).abs() < 1e-6,
+        "the reference point moves with the pointer: pivot {pivot:?}, centre {centre:?}, expected movement {pointer:?} got {moved:?}"
+    );
     let quad = session.quad().map(|p| [p.x, p.y]);
     assert_eq!(quad, [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]], "the box stays put");
     release(app, to, Modifiers::NONE);
