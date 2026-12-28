@@ -1629,24 +1629,52 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
-/// The histogram of a grayscale ink over `area` in 8-bit bins, and its smallest and largest finite sample at its own depth.
-/// Every pixel counts: sampling can miss all the variation of a fine pattern. An empty area gives a reversed range.
-fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], (f32, f32))> {
+/// The smallest and largest of a set of samples, reversed while the set is empty.
+type Span = (f32, f32);
+
+/// The [`Span`] of no samples.
+const NO_SPAN: Span = (f32::INFINITY, f32::NEG_INFINITY);
+
+/// The span covering all of `spans`.
+fn covering(spans: &[Span]) -> Span {
+    spans.iter().fold(NO_SPAN, |(low, high), (own_low, own_high)| (low.min(*own_low), high.max(*own_high)))
+}
+
+/// The histogram of a grayscale ink over `area` in 8-bit bins, and each bin's span of finite samples at the ink's own depth.
+/// Every pixel counts: sampling can miss all the variation of a fine pattern.
+fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], [Span; 256])> {
     let mut h = [0u64; 256];
-    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    let mut spans = [NO_SPAN; 256];
     for y in area.y0..area.y1 {
         let row = crate::allocation::read_region(surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
         for value in row.chunks_exact(surface.channels()).filter_map(|px| px.first()) {
-            if value.is_finite() {
-                low = low.min(*value);
-                high = high.max(*value);
-            }
-            if let Some(bin) = h.get_mut((value.clamp(0.0, 1.0) * 255.0).round() as usize) {
-                *bin += 1;
+            let bin = (value.clamp(0.0, 1.0) * 255.0).round() as usize;
+            if let (Some(count), Some(span)) = (h.get_mut(bin), spans.get_mut(bin)) {
+                *count += 1;
+                if value.is_finite() {
+                    *span = covering(&[*span, (*value, *value)]);
+                }
             }
         }
     }
-    Ok((h, (low, high)))
+    Ok((h, spans))
+}
+
+/// The samples Auto Tone and Auto Contrast take to black and white in an ink: the outermost ones in the bins from the
+/// histogram's black point to its white point, at the ink's own depth, since a bin's position can't stand for a deeper
+/// sample. Where those bins hold one value only, it goes to the end its bin is at and the other point stays where the
+/// histogram put it, apart from what was clipped.
+fn ink_ends(histogram: &[u64; 256], spans: &[Span; 256]) -> Span {
+    let (black, white) = clip_points(histogram, AUTO_CLIP);
+    let bin = |point: f32| (point * 255.0).round() as usize;
+    let kept = spans.get(bin(black)..=bin(white)).unwrap_or_default();
+    let (low, high) = covering(kept);
+    if low < high {
+        return (low, high);
+    }
+    let low = kept.first().map(|span| span.0).filter(|v| v.is_finite()).unwrap_or(black);
+    let high = kept.last().map(|span| span.1).filter(|v| v.is_finite()).unwrap_or(white);
+    (low, high)
 }
 
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
@@ -1662,8 +1690,10 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         let target = crate::channel_cmds::target_of(p);
         let area = auto_area(&d.doc);
         let colors = crate::color_channels::ink_target(s, p)?;
+        let generation = photocraft_raster::spill::read_error_generation();
         let mut planes = Vec::new();
         let mut combined = [0u64; 256];
+        let mut combined_spans = [NO_SPAN; 256];
         let mut ink = 0;
         for (index, channel) in d.doc.channels.iter().enumerate() {
             if channel.spot.is_none() {
@@ -1678,43 +1708,43 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             if !selected {
                 continue;
             }
-            let (gray, range) = ink_statistics(&channel.surface, area)?;
+            let (gray, spans) = ink_statistics(&channel.surface, area)?;
             combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
+            combined_spans.iter_mut().zip(spans).for_each(|(all, own)| *all = covering(&[*all, own]));
             // A deeper ink may have distinct values in a single bin: its own samples decide.
-            let varies = several_bins(&gray) || range.0 < range.1;
-            planes.push((index, gray, varies, range));
+            let (low, high) = covering(&spans);
+            let varies = several_bins(&gray) || low < high;
+            planes.push((index, gray, spans, varies));
         }
-        let any_varies = planes.iter().any(|(_, _, varies, _)| *varies);
-        let common = planes
-            .iter()
-            .map(|(.., range)| *range)
-            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), (own_low, own_high)| (low.min(own_low), high.max(own_high)));
+        let any_varies = planes.iter().any(|(.., varies)| *varies);
         let mut changed = Vec::new();
-        for (index, gray, varies, range) in planes {
+        for (index, gray, spans, varies) in planes {
             let channel = &d.doc.channels[index];
             // Auto Tone leaves a flat ink alone. Auto Contrast moves it with the others, which keeps their relation,
             // unless every ink is flat.
-            let (histogram, (low, high), stretches) = if kind == "contrast" { (&combined, common, any_varies) } else { (&gray, range, varies) };
+            let (histogram, spans, stretches) = if kind == "contrast" { (&combined, &combined_spans, any_varies) } else { (&gray, &spans, varies) };
             if !stretches {
                 continue;
             }
-            let mut adjusted = channel.surface.clone();
-            let selection = d.doc.selection.as_ref();
-            if several_bins(histogram) {
-                let ends = clip_points(histogram, AUTO_CLIP);
-                if ends == (0.0, 1.0) {
-                    continue;
-                }
-                crate::pixels::adjust_mask(&mut adjusted, &stretch(ends), selection)
-            } else {
-                // One bin holds every sample: too narrow for the Levels table and, at 32 bit, taken as a threshold.
-                crate::pixels::map_mask(&mut adjusted, selection, |v| ((v - low) / (high - low)).clamp(0.0, 1.0))
+            let (low, high) = ink_ends(histogram, spans);
+            if (low, high) == (0.0, 1.0) {
+                continue;
             }
+            let mut adjusted = channel.surface.clone();
+            // As Levels does, integer depths clip and 32 bit doesn't. The samples themselves are mapped: the Levels
+            // table blends the ends of a narrow range.
+            let float = adjusted.format().sample == photocraft_color::SampleType::F32;
+            crate::pixels::map_mask(&mut adjusted, d.doc.selection.as_ref(), |v| {
+                let mapped = (v - low) / (high - low);
+                if float { mapped } else { mapped.clamp(0.0, 1.0) }
+            })
             .map_err(EngineError::Other)?;
             if adjusted != channel.surface {
                 changed.push((index, adjusted));
             }
         }
+        // Unreadable scratch pixels read as blank ones, which look flat: refuse them before reporting success.
+        photocraft_raster::spill::check_since(generation).and_then(|()| d.doc.scratch_health()).map_err(EngineError::Other)?;
         if target == Target::Pixels || matches!(target, Target::Alpha(i) if d.doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
             if changed.is_empty() {
                 return Ok(Value::Null);

@@ -233,7 +233,7 @@ pub(crate) fn adjust_mask_with_transfer(
     edit_mask(s, selection, |s, r, selection| adjusted_with_transfer(s, r, adj, selection, mode, transfer))
 }
 
-/// [`adjust_mask`] with `map` applied to each stored sample itself, for a range too narrow for an adjustment's table.
+/// [`adjust_mask`] with `map` applied to each stored sample itself, for a stretch an adjustment's table would blur.
 pub(crate) fn map_mask(s: &mut Surface, selection: Option<&Surface>, map: impl Fn(f32) -> f32) -> Result<(), String> {
     edit_mask(s, selection, |s, r, selection| adjusted_channels(s, r, selection, |ch| ch.iter_mut().for_each(|v| *v = map(*v))))
 }

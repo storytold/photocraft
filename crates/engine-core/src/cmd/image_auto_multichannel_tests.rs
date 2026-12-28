@@ -150,6 +150,48 @@ fn ranges_narrower_than_a_histogram_bin_stretch_fully() {
 }
 
 #[test]
+fn adjacent_deep_samples_in_two_histogram_bins_stretch_fully() {
+    // Each pair straddles the boundary between bins 127 and 128.
+    let level = |v: u16| f32::from(v) / 65535.0;
+    let boundary = 127.5_f32 / 255.0;
+    let step = 2.0_f32.powi(-22);
+    for (depth, low, high) in [(16, level(32767), level(32768)), (32, boundary - step, boundary + step)] {
+        for command in ["image.autoTone", "image.autoContrast"] {
+            let mut s = bands_at(depth, true);
+            s.edit("setup", |doc, _| {
+                let surface = &mut doc.channels[1].surface;
+                surface.fill_rect(Rect::new(0, 0, 8, 8), &[low]);
+                surface.fill_rect(Rect::new(8, 0, 16, 8), &[high]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute(command, json!({"target":{"colors":[1]}})).unwrap();
+            let surface = &s.active().unwrap().doc.channels[1].surface;
+            assert_eq!([2, 12].map(|x| surface.pixel(x, 2)[0]), [0.0, 1.0], "{command} {depth}");
+        }
+    }
+}
+
+#[test]
+fn a_deep_value_left_alone_by_clipping_goes_to_black() {
+    // One stray sample in 8192 is clipped, which leaves a single value inside its bin.
+    let level = |v: u16| f32::from(v) / 65535.0;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 128, "height": 64, "depth": 16})).unwrap();
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.edit("setup", |doc, _| {
+        let surface = &mut doc.channels[1].surface;
+        surface.fill_rect(Rect::new(0, 0, 128, 64), &[level(32950)]);
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &[level(60000)]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.autoTone", json!({"target":{"colors":[1]}})).unwrap();
+    let surface = &s.active().unwrap().doc.channels[1].surface;
+    assert_eq!([(0, 0), (2, 2)].map(|(x, y)| surface.pixel(x, y)[0]), [1.0, 0.0]);
+}
+
+#[test]
 fn find_dark_and_light_colors_is_refused_for_an_image_of_inks() {
     let mut s = bands(false);
     let before = s.active().unwrap().doc.clone();
