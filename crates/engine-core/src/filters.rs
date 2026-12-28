@@ -592,6 +592,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.blur.smartBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
+            | "filter.distort.shear"
             | "filter.distort.spherize"
             | "filter.distort.twirl"
             | "filter.distort.wave"
@@ -709,6 +710,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     }
     crate::filters_ext::resolve_shape_path(s, id, &mut prepared)?;
     floor_new_maximum_radius(id, &mut prepared, None);
+    // A new Smart Blur without a quality runs with Low, the dialog's default (#31994). Here, not where the filter reads
+    // its parameters: a smart filter stored without one keeps rendering as High.
+    if id == "filter.blur.smartBlur"
+        && let Value::Object(params) = &mut prepared
+    {
+        params.entry("quality").or_insert_with(|| json!("low"));
+    }
     let p = &prepared;
     let mut fp = params_for(id, p).ok_or_else(|| EngineError::Other(format!("unknown filter {id}")))?;
     crate::filters_ext::resolve(s, &mut fp, p)?;
@@ -1318,6 +1326,9 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+#[path = "shear_empty_layer_tests.rs"]
+mod shear_empty_layer_tests;
 #[cfg(test)]
 mod tests;
 
