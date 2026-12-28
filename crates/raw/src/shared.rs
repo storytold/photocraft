@@ -79,7 +79,7 @@ fn polynomials(image: &craft_raw::RawImage) -> Vec<MapPolynomial> {
 
 /// Enforce each limit once in list order, before any stage consumes its entries. In particular
 /// a List1 correction past the limit cannot be handed to development after linearization.
-fn limit_corrections(image: &mut craft_raw::RawImage) {
+fn limit_corrections(image: &mut craft_raw::RawImage) -> bool {
     let (mut polys, mut gains) = (0, 0);
     let lists = &mut image.opcodes;
     for list in [&mut lists.list1, &mut lists.list2, &mut lists.list3] {
@@ -93,7 +93,10 @@ fn limit_corrections(image: &mut craft_raw::RawImage) {
             *used <= MAX_CORRECTIONS
         });
     }
+    polys > MAX_CORRECTIONS || gains > MAX_CORRECTIONS
 }
+
+const UNAPPLIED: &str = "some raw correction opcodes are not applied by PhotoCraft";
 
 /// DNG applies OpcodeList1 to the raw image as read from the file, before the LinearizationTable
 /// and the black and white levels (DNG 1.7, chapter 7). Its areas and gain-map positions are in
@@ -211,7 +214,7 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
         || image.opcodes.list1.iter().chain(&image.opcodes.list2).any(|op| !is_applied(op))
         || image.opcodes.list3.iter().any(|op| !is_applied(op) && !is_warp(op));
     if unapplied {
-        out.push("some raw correction opcodes are not applied by PhotoCraft".to_string());
+        out.push(UNAPPLIED.to_string());
     }
     // Gain maps and polynomials run on the sensor samples, before any warp: one that OpcodeList3
     // places after a warp is applied out of its list order.
@@ -226,10 +229,12 @@ fn warnings(image: &craft_raw::RawImage) -> Vec<String> {
 
 /// Convert a validated craft-raw image into the app's neutral processing model.
 pub(crate) fn adapt(mut image: craft_raw::RawImage) -> Sensor {
-    // Report excess corrections before trimming the original lists. The shared decoder leaves
-    // the table unapplied for List1 so that those corrections operate on the stored codes.
-    let warnings = warnings(&image);
-    limit_corrections(&mut image);
+    // Only a retained correction can be applied out of order. Still report any omitted ones.
+    let dropped = limit_corrections(&mut image);
+    let mut warnings = warnings(&image);
+    if dropped && !warnings.iter().any(|w| w == UNAPPLIED) {
+        warnings.push(UNAPPLIED.to_string());
+    }
     apply_opcode_list1(&mut image);
     image.apply_linearization();
     let gain_maps = gain_maps(&image);
@@ -410,6 +415,11 @@ mod tests {
         assert_eq!(adapt(image.clone()).warps.len(), 1);
         image.opcodes.list3 = vec![warp.clone(), gain];
         assert!(warnings(&image).iter().any(|w| w.contains("listed after the lens correction")));
+        image.opcodes.list2 = vec![image.opcodes.list3[1].clone(); MAX_CORRECTIONS];
+        let omitted = adapt(image.clone());
+        assert!(omitted.warnings.iter().any(|w| w.contains("not applied")));
+        assert!(!omitted.warnings.iter().any(|w| w.contains("listed after the lens correction")));
+        image.opcodes.list2.clear();
         // A warp outside OpcodeList3, an empty one and those past the cap are not applied.
         image.opcodes.list3 = vec![warp.clone(); MAX_WARPS + 1];
         assert_eq!(adapt(image.clone()).warps.len(), MAX_WARPS);
