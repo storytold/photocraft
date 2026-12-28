@@ -111,7 +111,17 @@ fn lift_channel(s: &Session, p: &Value) -> Result<Option<(Clip, Value)>> {
     }
     // The copied area, with the empty pixels in it, places the paste in another document.
     let bounds = area;
-    let clip = Clip { svg: None, components: None, surface, bounds, layers: None, resolution: Some(doc.resolution_dpi), source: Some(doc.id), board: None };
+    let clip = Clip {
+        svg: None,
+        components: None,
+        surface,
+        bounds,
+        layers: None,
+        resolution: Some(doc.resolution_dpi),
+        source: Some(doc.id),
+        board: None,
+        canvas: None,
+    };
     Ok(Some((clip, json!({"bounds": [bounds.x0, bounds.y0, bounds.width(), bounds.height()], "channel": k}))))
 }
 
@@ -198,14 +208,11 @@ pub(crate) fn cut(s: &mut Session, id: LayerId, k: usize) -> Result<Value> {
 pub(crate) fn cut_target(s: &mut Session, p: &Value) -> Result<Value> {
     let (clip, r) = lift_channel(s, p).map_err(cut_refusal)?.ok_or_else(|| EngineError::Other("no channel is targeted".into()))?;
     let bg = s.tools.background;
-    s.edit("Cut Pixels", |doc, _| {
-        let spot = crate::channel_cmds::is_spot_target(doc, p);
-        let fmt = crate::channel_cmds::target_surface(doc, None, p)?.0.format();
-        // A spot channel stores ink: the fill is the ink that shows the background's gray.
-        let gray = photocraft_raster::from_rgba(&fmt, [bg[0], bg[1], bg[2], 1.0]).first().copied().unwrap_or(0.0);
-        let ink = 1.0 - gray;
-        crate::channel_cmds::clear_channel(doc, p, if spot { [ink, ink, ink, 1.0] } else { bg })
-    })?;
+    // On an ink of a Multichannel document the background paints its working grey, as Clear does.
+    let ink = s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
+    let bg = if ink { crate::channel_cmds::multichannel_grey(s, bg) } else { bg };
+    // A spot channel or ink stores ink: `clear_channel` turns the background into it.
+    s.edit("Cut Pixels", |doc, _| crate::channel_cmds::clear_channel(doc, p, bg))?;
     *s.clipboard = Some(clip);
     Ok(r)
 }
@@ -294,6 +301,7 @@ pub(crate) fn copy_colors(s: &mut Session, p: &Value, colors: crate::color_chann
         source: Some(st.doc.id),
         components: (colors.len() > 1).then(|| colors.indices().collect()),
         board: None,
+        canvas: None,
     });
     Ok(json!({"bounds":[area.x0,area.y0,area.width(),area.height()],"colors":colors.indices().collect::<Vec<_>>()}))
 }

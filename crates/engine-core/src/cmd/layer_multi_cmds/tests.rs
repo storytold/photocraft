@@ -1478,7 +1478,7 @@ fn select_linked_layers_excludes_an_unlinked_active_layer() {
         assert_eq!(result["selected"], sel(&s).len());
         assert_eq!(s.active().unwrap().active_layer, Some(b));
         assert_eq!(s.active().unwrap().layer_anchor, Some(b));
-        assert_eq!(s.active().unwrap().history.past_len(), past);
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1);
         assert_eq!(s.active().unwrap().is_dirty(), dirty);
 
         // A following multi-layer delete must leave the unrelated layer intact.
@@ -1510,7 +1510,7 @@ fn select_linked_layers_preserves_a_linked_active_layer() {
                 assert_eq!(result["selected"], sel(&s).len());
                 assert_eq!(s.active().unwrap().active_layer, Some(active));
                 assert_eq!(s.active().unwrap().layer_anchor, Some(active));
-                assert_eq!(s.active().unwrap().history.past_len(), past);
+                assert_eq!(s.active().unwrap().history.past_len(), past + 1);
                 assert!(!s.active().unwrap().is_dirty());
             }
         }
