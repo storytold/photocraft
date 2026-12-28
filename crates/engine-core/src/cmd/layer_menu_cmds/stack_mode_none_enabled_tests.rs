@@ -185,3 +185,20 @@ fn a_skipped_none_step_drops_a_floating_selection() {
     assert!(played.get("failed").is_none(), "{played}");
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_none(), "the skipped step dropped the piece");
 }
+
+fn deny_none(id: &str, _: &serde_json::Value) -> crate::Result<()> {
+    if id == NONE { Err(crate::EngineError::Other("refused".into())) } else { Ok(()) }
+}
+
+/// The session's gate judges a no-op None step before Batch skips it: a refused step fails the document, which then
+/// does not go on to the steps after it.
+#[test]
+fn a_batch_none_step_the_gate_refuses_is_not_skipped() {
+    let (mut s, id) = one_layer_smart();
+    s.authorize = Some(deny_none);
+    let r = s.execute("file.automate.batch", json!({"source": "open", "steps": [[NONE, {}], ["layer.new.layer", {"name": "After"}]]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("refused"), "{r}");
+    assert!(!s.active().unwrap().doc.walk().iter().any(|(_, _, l)| l.name == "After"), "the step after it did not run: {r}");
+    assert_eq!(stack_mode_of(&s, id), None);
+}

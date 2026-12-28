@@ -648,7 +648,7 @@ fn stop(s: &mut Session, _p: &Value) -> Result<Value> {
 /// A step Photoshop plays as a silent no-op although its menu item is greyed: Deselect with an
 /// open document and nothing selected (actions often start with it to clear any selection, #6744),
 /// and an Arrange that can't move the layer, such as Bring to Front on a new adjustment layer that
-/// is already on top (#8453), and Stack Mode ▸ None on a smart object without a stack mode (#18291). The CLI's `run` and `batch` scripts skip these too (#8802).
+/// is already on top (#8453), and Stack Mode ▸ None on a smart object without a stack mode (#18291). The CLI's `run` and `batch` scripts skip these too (#8802), and so do Batch's step loops and a droplet with Destination None (after the session's gate has judged the step: [`skip_authorized_noop_step`]).
 pub fn noop_step(s: &Session, id: &str, params: &Value) -> bool {
     let Some(d) = s.active() else { return false };
     let dir = match id {
@@ -675,6 +675,21 @@ pub fn skip_noop_step(s: &mut Session, id: &str) -> Result<()> {
         crate::float_cmds::before_command(s, id)?;
     }
     Ok(())
+}
+
+/// A step of a player that runs its steps through `Session::execute` (Batch, a droplet opened in the app): when it is
+/// a [`noop_step`], the session's authorization gate judges it first, as `execute` would for a step that runs, and
+/// then it is skipped with [`skip_noop_step`]. `Ok(true)` means the step was skipped; a refused step is an error and
+/// nothing changes.
+pub fn skip_authorized_noop_step(s: &mut Session, id: &str, params: &Value) -> Result<bool> {
+    if !noop_step(s, id, params) {
+        return Ok(false);
+    }
+    if let Some(gate) = s.authorize {
+        gate(id, params)?;
+    }
+    skip_noop_step(s, id)?;
+    Ok(true)
 }
 
 /// Whether [`skip_noop_step`] has something to do for `id`: a player that can only skip a step without touching the

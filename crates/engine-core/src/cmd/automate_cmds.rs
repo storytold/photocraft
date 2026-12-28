@@ -595,6 +595,11 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
                     }
                     s.recording.script_steps += 1;
                 }
+                // A step Play skips as a silent no-op (see `noop_step`) is skipped here too, as in Batch's
+                // folder run, once the session's gate has judged it.
+                if crate::actions_cmds::skip_authorized_noop_step(s, id, params)? {
+                    continue;
+                }
                 let params = crate::actions_cmds::playback_params(s, id, params)?;
                 let response = s.execute(id, params)?;
                 // A nested batch, droplet or played action that hit the nesting or shared playback

@@ -518,3 +518,40 @@ fn a_none_droplet_gets_no_shim_even_when_one_is_asked_for() {
     assert!(r["shim"].is_string(), "a folder droplet still gets the shim: {r}");
     assert!(std::path::Path::new(r["shim"].as_str().unwrap()).exists(), "the shim file is written");
 }
+
+/// A Stack Mode None step on a smart object with no stack mode is skipped in a None-destination droplet, as Batch's
+/// folder run skips it: the steps after it still run.
+#[test]
+fn a_none_droplet_skips_a_stack_mode_none_step_without_a_stack_mode() {
+    let (_tmp, dir) = tmp("none-stack-mode");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let steps = json!([["layer.smartObjects.convertToSmartObject", {}], ["layer.smartObjects.stackMode.none", {}], ["image.imageRotation.90cw", {}]]);
+    let dp = droplet(&dir, json!({"destination": "none", "steps": steps}));
+    let mut s = app_session();
+    let r = s.execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"], json!([]), "{r}");
+    let st = s.active().unwrap();
+    assert_eq!((st.doc.size.width, st.doc.size.height), (2, 4), "the rotation after the skipped step ran");
+}
+
+/// The session's gate judges a skipped step too: a refused Stack Mode None step fails the input instead of being
+/// skipped.
+#[test]
+fn a_none_droplet_asks_the_gate_before_skipping_a_noop_step() {
+    fn deny_none(id: &str, _: &Value) -> crate::Result<()> {
+        if id == "layer.smartObjects.stackMode.none" { Err(crate::EngineError::Other("refused".into())) } else { Ok(()) }
+    }
+    let (_tmp, dir) = tmp("none-gate");
+    let input = format!("{dir}/a.png");
+    input_picture(&input);
+    let steps = json!([["layer.smartObjects.convertToSmartObject", {}], ["layer.smartObjects.stackMode.none", {}], ["image.imageRotation.90cw", {}]]);
+    let dp = droplet(&dir, json!({"destination": "none", "steps": steps}));
+    let mut s = app_session();
+    s.authorize = Some(deny_none);
+    let r = s.execute("file.automate.runDroplet", json!({"droplet": &dp, "input": [&input]})).unwrap();
+    assert_eq!(r["errors"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(r["errors"][0]["error"].as_str().unwrap_or_default().contains("refused"), "{r}");
+    let st = s.active().unwrap();
+    assert_eq!((st.doc.size.width, st.doc.size.height), (4, 2), "the steps after the refused one did not run");
+}
