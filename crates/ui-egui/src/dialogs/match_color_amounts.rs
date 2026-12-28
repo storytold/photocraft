@@ -59,6 +59,19 @@ pub(crate) fn restore(ctx: &egui::Context, fields: &mut DialogFields) {
     }
 }
 
+/// An amount set from outside the row (`ui.dialog.set`, Load…), held to its row's range as the schema's range row held
+/// it: a number past the range, or one that is no number, is refused and the amount stays. A number in range is kept
+/// as the whole number the row shows, so OK sends what a later pass would show.
+fn set_amount(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result<(), String> {
+    let &(_, min, max) = AMOUNTS.iter().find(|(name, ..)| *name == key).ok_or_else(|| format!("{key} is not a Match Color amount"))?;
+    let amount = value
+        .as_f64()
+        .filter(|v| v.is_finite() && (min..=max).contains(v))
+        .ok_or_else(|| format!("{key} must be a number from {min} to {max}, got {value}"))?;
+    fields.set(key, amount.round());
+    Ok(())
+}
+
 /// Match Color's whole-number row in place of the schema's `p`, for Luminance, Color Intensity and Fade only.
 pub(crate) fn row(command: &str, p: &Param) -> Option<Param> {
     if command != COMMAND || !matches!(p.key.as_str(), "luminance" | "intensity" | "fade") {
@@ -107,6 +120,7 @@ pub(crate) fn param(key: String, label: Label, min: f64, max: f64, default: f64)
         shown.edit.response
     })
     .opens_with(default)
+    .on_set(set_amount)
 }
 
 /// Where a Match Color field leaves its range alert for [`show_alert`].

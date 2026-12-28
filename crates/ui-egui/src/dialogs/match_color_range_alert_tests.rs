@@ -181,3 +181,26 @@ fn the_amounts_of_the_last_confirmed_match_color_come_back() {
     h.run_steps(4);
     assert_eq!(amounts_of(&h, again), [150.0, 80.0, 25.0], "Match Color reopens with the confirmed amounts");
 }
+
+/// A value set from outside the row (`ui.dialog.set`) is held to the row's range as the schema's range row held it: one
+/// past the range, or no number, is refused and the amount stays; a fraction in range is kept as the whole number.
+#[test]
+fn a_set_value_past_the_range_is_refused_and_a_fraction_is_kept_whole() {
+    let mut h = two_document_harness();
+    let id = crate::filter_dialog::open(h.state_mut(), CMD).unwrap();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    for (key, value) in
+        [("luminance", json!(999)), ("luminance", json!(0)), ("intensity", json!(0.5)), ("fade", json!(101)), ("fade", json!(-1)), ("fade", json!("12"))]
+    {
+        let set = h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value.clone());
+        assert!(set.is_err(), "{key} {value} is refused");
+    }
+    assert_eq!(amounts_of(&h, id), [100.0, 100.0, 0.0], "a refused value leaves the amounts");
+    for (key, value) in [("luminance", json!(200)), ("intensity", json!(1)), ("fade", json!(100))] {
+        set_field(&mut h, id, key, value);
+    }
+    assert_eq!(amounts_of(&h, id), [200.0, 1.0, 100.0], "the ends are accepted");
+    set_field(&mut h, id, "luminance", json!(150.4));
+    assert_eq!(amounts_of(&h, id)[0], 150.0, "a fraction in range is stored whole, before any pass shows it");
+}
