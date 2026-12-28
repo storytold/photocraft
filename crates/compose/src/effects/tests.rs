@@ -816,11 +816,14 @@ fn chisel_hard_has_flat_facets() {
 }
 
 #[test]
-fn linear_bevel_contour_leaves_the_height_alone_at_any_range() {
+fn linear_bevel_contour_scales_the_height_by_inverse_range() {
     for range in [0.5, 0.7, 1.0] {
-        let lut = bevel_contour_lut(&photocraft_doc::BevelContour { contour: Contour::Linear, range, anti_alias: false });
+        let mut b = bevel_of(BevelStyle::InnerBevel, BevelTechnique::Smooth);
+        b.contour = Some(photocraft_doc::BevelContour { contour: Contour::Linear, range, anti_alias: false });
+        let lut = bevel_contour_lut(&b).unwrap();
         for v in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
-            assert!((lut_at(&lut, v) - v).abs() < 1e-3, "range {range}: {v} -> {}", lut_at(&lut, v));
+            let want = v / range;
+            assert!((lut_at(&lut, v) - want).abs() < 1e-3, "range {range}: {v} -> {} (want {want})", lut_at(&lut, v));
         }
     }
 }

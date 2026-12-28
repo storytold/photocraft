@@ -281,15 +281,21 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
         with: None,
     },
     prompt!(crate::dialogs::preset_group_prompt::PresetClash, &[("new", "proceed"), ("replace", "alternate"), CANCEL]),
+    prompt!(crate::workspace_ui::ReplaceAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::live_shape_prompt::LiveShapeAsk, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::assign_profile_layers_alert::AssignProfileAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::warp_grid_prompt::WarpGridAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_filters_prompt::ConvertLayersFilters, &[("yes", "proceed"), ("no", "alternate")]),
+    prompt!(crate::dialogs::convert_smart_filters_info::ConvertInfo, &[("ok", "proceed")]),
     prompt!(crate::dialogs::flatten_hidden_alert::FlattenHidden, &[("ok", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::purge_prompt::PurgeAsk, &[("ok", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_group_alert::PendingGroupDelete, &[("groupAndContents", "proceed"), ("groupOnly", "alternate"), CANCEL]),
+    prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
+    prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
+    prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::MemoryTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
     prompt!(crate::dialogs::disk_change_prompt::HeldSave, &[CANCEL]),
@@ -378,9 +384,26 @@ fn command_of(app: &PhotocraftApp, id: DialogId, choice: &str) -> Option<(String
         return (!answers_cancel(app, id)).then(|| ("file.revert".into(), json!({})));
     }
     // The grid change that OK on the Warp Grid question runs is judged as the command it stands for, by the answer the
-    // question holds (a choice the request gave is set by now, one it left out is the one set before).
+    // question holds (a choice the request gave is set by now, one it left out is the one set before). So is the
+    // deletion that Yes on the Layer Comps question runs.
     if !answers_cancel(app, id)
-        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id)
+        && let Some(command) = crate::dialogs::warp_grid_prompt::command_of(app, id).or_else(|| crate::dialogs::delete_layer_comp_prompt::command_of(app, id))
+    {
+        return Some(command);
+    }
+    // Yes on the menu's Delete Layer / Delete Hidden Layers question is judged as the delete command it runs.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::delete_layer_prompt::held_command(app, id)
+    {
+        return Some(command);
+    }
+    // Yes on New Workspace's question is judged as the save that replaces the workspace.
+    if is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) {
+        return if answers_cancel(app, id) { None } else { crate::workspace_ui::replace_question_command(app) };
+    }
+    // OK on Purge's question is judged as the purge it holds back.
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
     {
         return Some(command);
     }
@@ -405,7 +428,14 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     if let Some(command) = crate::prefs_ui::scratch_launch_command(app, id) {
         return Some(command);
     }
-    // Load Character Styles' question reads the picked file when it is answered; Cancel reads nothing.
+    // OK on Purge's question is judged as the purge it holds back, when `dialogs::confirm` answers it (a drawn OK and
+    // Enter are judged by the question's own answer).
+    if !answers_cancel(app, id)
+        && let Some(command) = crate::dialogs::purge_prompt::command_of(app, id)
+    {
+        return Some(command);
+    }
+    // The question of Load Character Styles and Load Paragraph Styles reads the picked file at the answer; Cancel reads nothing.
     if !answers_cancel(app, id)
         && let Some(command) = crate::type_panels_ui::character_styles_load::held_command(app, id)
     {
@@ -430,6 +460,10 @@ pub(crate) fn hosted_command(app: &PhotocraftApp, id: DialogId) -> Option<(Strin
     // Custom Grid Size is judged as the grid change its OK runs, with the columns and rows it gives.
     if crate::transform_tool::owns_custom_grid(&key) {
         return crate::transform_tool::custom_grid_command(fields_of(app, id));
+    }
+    // Character Style Options is judged as the style change its OK runs.
+    if let Some(command) = crate::type_panels_ui::options_dialog::command(app, id) {
+        return Some(command);
     }
     // An adjustment layer's New Layer step is judged as the command its OK runs, with the values it gives it.
     if host(app).get_by_id::<craft::ui::patterns::form_dialogs::HostedParamDialog>(id).is_some() && key.starts_with(crate::dialogs::new_layer_ui::STEP_PREFIX) {
@@ -523,7 +557,7 @@ pub(crate) fn method(app: &mut PhotocraftApp, ctx: &egui::Context, req: &Control
     Some(match req.method.as_str() {
         "ui.dialog.set" => set(app, ctx, id, p),
         "ui.dialog.confirm" => confirm(app, ctx, id, p),
-        "ui.dialog.cancel" => Reply::from_result(crate::dialogs::cancel(app, ctx, id).map(|()| Value::Null)),
+        "ui.dialog.cancel" => cancel(app, ctx, id),
         _ => apply(app, id),
     })
 }
@@ -542,7 +576,7 @@ fn open(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
 fn set(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value) -> Reply {
     let Some(field) = p.get("field").and_then(Value::as_str) else { return err("need `dialog` and `field`") };
     if host(app).open_dialogs().iter().any(|d| d.parent == Some(id)) {
-        return err("confirm or cancel the color picker first");
+        return err("confirm or cancel the dialog open over it first");
     }
     let value = p.get("value").cloned().unwrap_or(Value::Null);
     // An adjustment dialog's address (`target`, `layer`, `document`) is not one of its fields: it retargets the dialog.
@@ -608,16 +642,32 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     {
         return super::control_error(error);
     }
-    if let Some((command, params)) = command_of(app, id, judged)
+    // OK on New Workspace… with a saved workspace's name only asks: Yes on the question is judged as the save. While
+    // another question is open it could not ask, so the dialog stays.
+    let replaces = key_of(app, id).as_deref() == Some("workspace.new")
+        && fields_of(app, id)["name"].as_str().is_some_and(|name| crate::workspace_ui::replaces_saved(app, name));
+    if replaces && crate::dialogs::alerts::prompt_open(app) {
+        return err(tl!("Answer the open question first."));
+    }
+    if !replaces
+        && let Some((command, params)) = command_of(app, id, judged)
         && let Some(authorize) = app.services.automation_command.as_ref()
         && let Err(error) = authorize(&command, &params)
     {
         return super::control_error(error);
     }
     // OK on the Warp Grid question applies its grid when it is answered: a warp edited since it was asked leaves the
-    // question open with the refusal as the reply, as a command that fails does.
+    // question open with the refusal as the reply, as a command that fails does. So does Yes on the Layer Comps
+    // question for a document that changed.
     if !answers_cancel(app, id)
-        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id)
+        && let Some(refusal) = crate::dialogs::warp_grid_prompt::refusal(app, id).or_else(|| crate::dialogs::delete_layer_comp_prompt::refusal(app, id))
+    {
+        return err(refusal);
+    }
+    // OK on a vector mask's Trash prompt over a layer with Lock All is refused by the command it runs: the prompt stays
+    // open with the refusal as the reply, instead of closing on an OK that deleted nothing (#30653).
+    if !answers_cancel(app, id)
+        && let Some(refusal) = crate::dialogs::mask_trash_prompt::refusal(app, id)
     {
         return err(refusal);
     }
@@ -636,16 +686,64 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     let unsaved = is_unsaved(app, id);
     // Custom Grid Size over an edited grid hands its answer on to the Warp Grid question: the reply names it.
     let sizes_grid = key_of(app, id).is_some_and(|key| crate::transform_tool::owns_custom_grid(&key));
+    // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
+    // the load's refusal.
+    let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
+    let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
+    // Yes on the replace question was judged above (`command_of`), so its answer is not judged again as synthetic input.
+    let judged_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace;
     super::run_waiting_command(app, wait_param(p), |app| {
-        crate::dialogs::confirm(app, ctx, id)
-            .map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
-        let question = sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten();
-        Ok(match question {
+        // An Image › Mode question converts before it closes, so a conversion refused before it starts is the reply's error
+        // with the question still open (one that fails inside its background job is reported after the question closed),
+        // and Grayscale's next question is named by the reply.
+        let fields = fields_of(app, id);
+        if let Some(answered) = crate::dialogs::mode_change_vibrance::control_answer(app, id, &fields) {
+            if let Some(result) = answered? {
+                app.framework.dialogs.cancel_by_id(ctx, id);
+                crate::dialogs::take_results(app, ctx);
+                return Ok(result);
+            }
+            crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
+            return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
+        }
+        if asks_styles {
+            app.ui.status_error = false;
+        }
+        let from_input = app.automation_input;
+        app.automation_input = from_input && !judged_replace;
+        let confirmed = crate::dialogs::confirm(app, ctx, id);
+        app.automation_input = from_input;
+        confirmed.map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
+        if asks_styles && app.ui.status_error {
+            return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
+        }
+        let opened = if asks_styles {
+            crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app)
+        } else if replaces {
+            crate::dialogs::alerts::prompt_tagged::<crate::workspace_ui::ReplaceAsk>(app)
+        } else if declines_replace {
+            new_workspace(app)
+        } else {
+            sizes_grid.then(|| crate::dialogs::alerts::prompt_tagged::<crate::dialogs::warp_grid_prompt::WarpGridAsk>(app)).flatten()
+        };
+        Ok(match opened {
             _ if unsaved => json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}),
-            Some(question) => json!({"dialog": question.value().to_string()}),
+            Some(opened) => json!({"dialog": opened.value().to_string()}),
             None => Value::Null,
         })
     })
+}
+
+/// The open New Workspace… dialog, which No on its replace question opens again.
+fn new_workspace(app: &PhotocraftApp) -> Option<DialogId> {
+    host(app).get::<craft::ui::patterns::dock::HostedNewWorkspace<String>>().map(craft::ui::dialog::StackDialog::id)
+}
+
+fn cancel(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Reply {
+    let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id);
+    let cancelled = crate::dialogs::cancel(app, ctx, id);
+    let opened = declines_replace.then(|| new_workspace(app)).flatten();
+    Reply::from_result(cancelled.map(|()| opened.map_or(Value::Null, |opened| json!({"dialog": opened.value().to_string()}))))
 }
 
 fn apply(app: &mut PhotocraftApp, id: DialogId) -> Reply {
@@ -719,7 +817,11 @@ pub(crate) fn workspace_ui(app: &mut PhotocraftApp, ctx: &egui::Context, key: &s
                 committed = Some(workspace_reply(app, key, id));
                 crate::dialogs::confirm(app, ctx, id)
             }
-            "cancel" if value.as_bool() != Some(false) => crate::dialogs::cancel(app, ctx, id),
+            "cancel" if value.as_bool() != Some(false) => {
+                // The edits of this request reach their family while the workspace is open; a cancel removes it.
+                crate::dialogs::take_results(app, ctx);
+                crate::dialogs::cancel(app, ctx, id)
+            }
             "waitPreview" => {
                 wait_preview(app, ctx);
                 Ok(())

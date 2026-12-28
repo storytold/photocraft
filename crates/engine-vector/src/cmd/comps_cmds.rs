@@ -118,7 +118,15 @@ fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(id)
     })?;
+    highlight_applied(s);
     Ok(json!({"comp": id}))
+}
+
+/// The panel highlights the comp just made or applied, also when none was highlighted.
+fn highlight_applied(s: &mut Session) {
+    if let Some(d) = s.active_mut() {
+        d.no_comp_selected = false;
+    }
 }
 
 /// Refresh the requested comp property without capturing the properties it will retain.
@@ -216,6 +224,7 @@ fn apply(s: &mut Session, id: u32, label: &str) -> Result<Value> {
         doc.last_applied_comp = Some(id);
         Ok(())
     })?;
+    highlight_applied(s);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let missing = d.doc.comp(id).map(|c| c.missing_layers(&d.doc).len()).unwrap_or(0);
     Ok(json!({"comp": id, "missingLayers": missing}))
@@ -350,10 +359,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "layerComp.rename";
-    let name = str_param(p, "name", cmd)?.to_string();
+    let name = str_param(p, "name", cmd)?.chars().take(64).collect();
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id = comp_param(&d.doc, p, cmd)?;
-    s.edit("Rename Layer Comp", |doc, _| {
+    s.edit("Layer Comp Options", |doc, _| {
         let i = index_of(doc, id);
         doc.layer_comps[i].name = name;
         Ok(())
@@ -777,3 +786,6 @@ mod layer_comps_to_files_index_tests;
 #[cfg(test)]
 #[path = "comps_cmds/layer_comps_to_files_options_tests.rs"]
 mod layer_comps_to_files_options_tests;
+
+#[cfg(test)]
+mod layer_comps_rename_limit_tests;

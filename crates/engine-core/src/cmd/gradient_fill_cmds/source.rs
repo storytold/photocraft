@@ -225,7 +225,7 @@ fn printed(rgb: [f32; 3], space: &Arc<CmykSpace>) -> [f32; 3] {
 }
 
 /// [`fill_in_mode`] with the built-in conversions.
-fn converted(f: Fill, mode: ColorMode) -> Fill {
+pub(super) fn converted(f: Fill, mode: ColorMode) -> Fill {
     let baked = matches!(&f, Fill::Gradient { stops, opacity_stops, interpolation: Some(src), .. }
         if gradient_bake::interpolation_matches(src, stops, opacity_stops));
     if !baked {
@@ -257,17 +257,22 @@ fn kept_segment_mids(old: &[(f32, f32)], old_mids: &[f32], new: &[(f32, f32)]) -
     if mids.iter().all(|m| (m - 0.5).abs() < 1e-6) { Vec::new() } else { mids }
 }
 
+/// The interpolation method `method` names, `None` without one.
+pub(super) fn method_param(cmd: &str, p: &Value) -> Result<Option<gradient_bake::Method>> {
+    match p.get("method") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .and_then(gradient_bake::Method::from_name)
+            .map(Some)
+            .ok_or_else(|| bad(cmd, "`method` is \"classic\", \"perceptual\", \"linear\", \"smooth\" or \"stripes\"")),
+    }
+}
+
 /// `gradient.fill.set`'s `method` and `smoothness` (Photoshop's interpolation) on a view: they
 /// start a record when the fill has none (its stops and midpoints as they are).
 pub fn apply_interpolation_params(cmd: &str, view: &mut Fill, p: &Value) -> Result<()> {
-    let method = match p.get("method") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_str()
-                .and_then(gradient_bake::Method::from_name)
-                .ok_or_else(|| bad(cmd, "`method` is \"classic\", \"perceptual\", \"linear\" or \"smooth\""))?,
-        ),
-    };
+    let method = method_param(cmd, p)?;
     let smoothness = match p.get("smoothness") {
         None | Some(Value::Null) => None,
         Some(v) => {
