@@ -6,7 +6,7 @@
                                  --after: the review of the fixes: only what was written since round OUT1, and whether it settles that
                                  round's findings
   rp.py answer <out> <FILE|->    what was done with each finding, one line each: `<id> fixed|wrong|left <how, or why>`
-  rp.py ready  <out> [REV]       what is still missing before REV (default HEAD) can be handed over: findings without an answer in
+  rp.py ready  <out> [REV]       what is still missing before REV (default: the working tree) can be handed over: findings without an answer in
                                  this round and those before it, and code written after the last review. Exit 1 when something is.
   rp.py check <out>              only the fixed rules, no model (needs a dossier: review.py prep, or a previous run)
   rp.py pack  <out>              only the evidence pack, <out>/pack.md, no model
@@ -17,7 +17,7 @@ prompt. Then calls without tools on it: four question sets and `Altered` (which 
 by side; the program fetches the code elsewhere that relies on them, `More` judges it; the settling call reads the code all of
 them asked for; `Appeal` attacks its dismissals.
 
-Reads the repo and GitHub, writes only into <out> (and fetches main). Sends the changed code, the PR text and its issues to the
+Reads the repo and GitHub; writes into <out>, and into .git what review.py says. Sends the changed code, the PR text and its issues to the
 model behind the `claude` command, on your account.
 """
 import collections
@@ -43,6 +43,7 @@ CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000,
        "pr": 9_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PARTS = 3  # packs one review may take when the change does not fit into one
 UNREVIEWED = 12  # lines of code a fix may add after the last review before it needs one of its own
+CLAUDE = shutil.which("claude.exe" if os.name == "nt" else "claude")  # not the .cmd of an npm install: it would garble the arguments
 SKIP_CALLS = set("""if for while match loop return fn let Some None Ok Err Box Vec String format vec println assert assert_eq
 assert_ne matches unwrap expect clone into from iter map filter collect len is_empty push get insert contains new default
 and_then unwrap_or unwrap_or_default is_some is_none is_ok is_err as_ref as_mut to_string to_owned min max abs any all
@@ -80,6 +81,8 @@ class Blobs:
         return data.decode("utf-8", "replace").replace("\r\n", "\n") if head[1] == b"blob" else ""
 
     def get(self, ref, path):
+        if "\n" in path:  # would be read as two requests, and every later answer would belong to another file
+            return ""
         with self.lock:
             self.p = self.p or self.start()
             try:
@@ -142,7 +145,7 @@ class Src:
         with self.lock:
             if self.all is None:
                 names = rv.run("git", "ls-tree", "-r", "-z", "--name-only", self.head, "--", "crates", "apps", "docs", check=False).split("\0")
-                names = [n for n in names if n.endswith((".rs", ".md", ".toml", ".wgsl"))]
+                names = [n for n in names if "\n" not in n and n.endswith((".rs", ".md", ".toml", ".wgsl"))]
                 self.all = list(zip(names, self.blobs.many([(self.head, n) for n in names])))
         return self.all
 
@@ -333,6 +336,11 @@ class Change:
         ref = [m["merge_base"], src.head]
         self.files = [f["path"] for f in m["files"] if not f["generated"]]
         self.h = hunks(rv.run("git", "diff", "-U0", "--no-renames", *ref))
+        # changed, but not readable as a diff (a name git has to quote): never leave that out in silence
+        self.lost = [f["path"] for f in m["files"] if not f["generated"] and f["add"] + f["del"] not in ("--", "00") and f["path"] not in self.h]
+        if self.lost and not self.h:
+            sys.exit("no change could be read from `git diff`; check your git settings")
+        self.partly = []
         self.gone = {}  # deleted files: path -> old text
         for f in m["files"]:
             if not f["generated"] and f["path"].endswith(".rs") and f["add"] == "0" and not src.text(f["path"]):
@@ -587,7 +595,7 @@ def heading(block):
 
 class Budget:
     def __init__(self):
-        self.parts, self.cut, self.unread = [], [], []
+        self.parts, self.cut, self.unread, self.partly = [], [], [], []
 
     def add(self, key, title, blocks):
         used, text, out = 0, [], []
@@ -601,6 +609,8 @@ class Budget:
             self.cut.append(f"{title}: {len(out)} of {len(blocks)} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
             if key in ("changed", "tests", "gone"):
                 self.unread += out
+            if key == "docs":
+                self.partly += out
         if text:
             self.parts.append(f"\n# {title}\n" + "\n".join(text))
 
@@ -661,7 +671,10 @@ def pack(ch, rules, only=None):
     docs = []
     for p in ch.files:
         if p not in ch.rs and ch.h.get(p) and not p.endswith(".lock"):
-            docs.append(f"\n## {p}\n" + rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)[:5000])
+            d = rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)
+            docs.append(f"\n## {p}\n" + d[:5000])
+            if len(d) > 5000:
+                b.partly.append(f"{p} (after its first 5,000 characters)")
     b.add("docs", "Other changed files", docs)
 
     b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", [] if m.get("after") else Libs(s).diff())
@@ -744,6 +757,7 @@ def pack(ch, rules, only=None):
     if b.cut:
         b.parts.append("\n# Left out\n" + "\n".join(b.cut))
     ch.unread = b.unread
+    ch.partly = ch.lost + b.partly
     return "".join(b.parts)
 
 
@@ -915,7 +929,7 @@ this change alters, and then code from elsewhere that was searched for them. Do 
 
 def ask(out, prompt, key, effort, model):
     """One call on the pack; the list `key` ("findings" or "results") of its answer, and what it cost."""
-    cmd = ["claude", "-p", "--system-prompt-file", os.path.join(out, "pack.md"), "--tools", "", "--setting-sources", "",
+    cmd = [CLAUDE, "-p", "--system-prompt-file", os.path.join(out, "pack.md"), "--tools", "", "--setting-sources", "",
            "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--output-format", "json",
            "--json-schema", json.dumps(BOTH)]
     if effort:
@@ -1078,12 +1092,11 @@ def code_line(x):
     return len(x) > 3 and not x.startswith(("//", "use ", "#["))
 
 
-def ready(out, rev):
-    """What is missing before `rev` can be handed over, as sentences. Empty: the review covers it."""
+def ready(out, rev, now=None):
+    """What is missing before `rev` can be handed over, as sentences. Empty: the review covers it. `now`: the tree to look at instead
+    of the one of `rev`, for changes that are not committed."""
     out, probs = os.path.abspath(out), []
     m, res, ans = load_round(out)
-    if "tree" not in m:
-        return []  # a round of the tool before 26 December 2026
     left = missing(res, ans)
     if left:
         probs.append(f"{len(left)} findings without an answer in {out}: " + "; ".join(f"#{x['id']} {x['title'][:70]}" for x in left[:6]))
@@ -1092,8 +1105,8 @@ def ready(out, rev):
         return probs + [f"{rev} is not in this repository: fetch it first"]
     new = {True: 0, False: 0}
     where = []
-    for p in rv.run("git", "diff", "--name-only", base, rev, "--", "*.rs").splitlines():
-        fresh = own_lines(base, rev, p) - own_lines(m["main_base"], m["tree"], p)
+    for p in rv.run("git", "diff", "--name-only", base, now or rev, "--", "*.rs", "*.wgsl").splitlines():
+        fresh = own_lines(base, now or rev, p) - own_lines(m["main_base"], m["tree"], p)
         n = sum(k for x, k in fresh.items() if code_line(x))
         new[is_test(p)] += n
         if n:
@@ -1204,13 +1217,15 @@ def write_result(ch, out, rules, res, found, cost):
     total = {k: sum(c[k] for c in cost.values()) for k in ("cost", "write", "read", "out")}
     for i, x in enumerate(res, 1):
         x["id"] = i
-    data = {"title": ch.src.meta["title"], "head": ch.src.head, "unread": ch.unread, "rules": rules, "raw": found, "results": res, "calls": cost, "total": total}
+    data = {"title": ch.src.meta["title"], "head": ch.src.head, "unread": ch.unread + ch.partly, "rules": rules, "raw": found, "results": res, "calls": cost, "total": total}
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
     md = [f"# {data['title']}\n\nReviewed: {data['head']}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
           f"list price ${total['cost']:.2f}.\n"]
-    if ch.unread:
-        md.append("**Not reviewed, too large even for several packs** (read these yourself, or split the change): " + ", ".join(ch.unread) + "\n")
+    if data["unread"]:
+        md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
+    if not Libs(ch.src).ok:
+        md.append("**craft-libs was not found at the pinned commit**, so findings that depend on it are unproven (see `RP_CRAFT_LIBS` in SKILL.md).\n")
     ask_for = [x for x in res if needs_answer(x)]
     if ask_for:
         md.append(f"**{len(ask_for)} findings need an answer** before the hand-over: `rp.py answer {out} -` with one line each, `<id> fixed <how>`, `<id> wrong "
@@ -1233,8 +1248,8 @@ def main():
     for s in (sys.stdout, sys.stderr):
         s.reconfigure(encoding="utf-8", errors="replace")
     a = sys.argv[1:]
-    if len(a) > 1 and a[0] == "run" and not shutil.which("claude"):
-        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH: see `Without the claude command` in SKILL.md")
+    if len(a) > 1 and a[0] == "run" and not CLAUDE:
+        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH (on Windows: claude.exe, the native install): see `Without the claude command` in SKILL.md")
     if len(a) < 2 or a[0] not in ("run", "check", "pack", "answer", "ready"):
         sys.stderr.write(__doc__)
         sys.exit(1)
@@ -1247,35 +1262,27 @@ def main():
         text = sys.stdin.read() if len(a) < 3 or a[2] == "-" else open(a[2], encoding="utf-8").read()
         sys.exit(0 if answer(out, text) else 1)
     if a[0] == "ready":
-        probs = ready(out, a[2] if len(a) > 2 else "HEAD")
+        m = rv.load(out)
+        rev = a[2] if len(a) > 2 else "HEAD" if m.get("local") else m["head"]
+        probs = ready(out, rev, rv.snapshot(out) if len(a) < 3 and m.get("local") else None)
         print("\n".join(probs) or "ready: every finding has an answer and nothing larger was written after the last review")
         sys.exit(1 if probs else 0)
     prev = None
     if opt("--after"):
         prev = os.path.abspath(opt("--after"))
         pm, pres, pans = load_round(prev)
-        if "tree" not in pm:
-            sys.exit("--after needs a round of this version of the tool: use --base <reviewed commit>")
         if missing(pres, pans):
             sys.exit("answer the findings of the last round first: " + ", ".join(f"#{x['id']}" for x in missing(pres, pans)) + f" (rp.py answer {prev} -)")
     if a[0] == "run":
         if len(a) > 2 and not a[2].startswith("--"):
             os.environ.pop("GIT_NO_LAZY_FETCH", None)
-            rv.prep(out, a[2], opt("--head"), opt("--base"))
+            rv.prep(out, a[2], opt("--head"), opt("--base"), opt("--body"), opt("--title"))
             m = rv.load(out)
-            m["tree"] = rv.run("git", "rev-parse", m["head"] + "^{tree}").strip()
-            m["main_base"] = rv.run("git", "merge-base", rv.main_ref(), "HEAD").strip() if m.get("local") else m["merge_base"]
             if prev:
                 m["after"] = {"out": prev, "tree": pm["tree"], "merge_base": pm["main_base"], "findings": [
                     {**{k: x[k] for k in ("id", "verdict", "path", "line", "title", "trigger")}, "answer": " ".join(pans[str(x["id"])])}
                     for x in pres["results"] if str(x.get("id")) in pans]}
             rv.write(out, "meta.json", json.dumps(m, indent=1, ensure_ascii=False))
-            if opt("--body"):  # a local change: the PR text we are about to post, and the issue it closes
-                m = rv.load(out)
-                m["body"] = open(opt("--body"), encoding="utf-8").read()
-                m["title"] = opt("--title", m["title"])
-                m["issues"] = [rv.issue(i) for i in rv.linked_issues(m["body"])]
-                rv.write(out, "meta.json", json.dumps(m, indent=1))
             os.environ["GIT_NO_LAZY_FETCH"] = "1"
         review(out, opt("--effort"), opt("--model"), "--no-settle" not in a)
         print(open(os.path.join(out, "result.md"), encoding="utf-8").read())

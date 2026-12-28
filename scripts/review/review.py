@@ -1,7 +1,7 @@
 """Dossier and helpers for the local review (SKILL.md).
 
-Usage (from the repo root, always with python -I):
-  review.py prep <out> <PR>|local [--head SHA] [--base SHA]   build the dossier in <out>; --base = only the diff since
+Usage (from the repo root, always with python3 -I):
+  review.py prep <out> <PR>|local [--head SHA] [--base SHA] [--body FILE] [--title T]   build the dossier in <out>; --base = only the diff since
                                                   that commit (the re-review of a fix)
   review.py show <out> <path> [<from> <to>]       numbered lines of <path> at the reviewed head
   review.py show <out> <path> 10-80,200-260       several windows in one call
@@ -9,12 +9,10 @@ Usage (from the repo root, always with python -I):
   review.py dep <out> <crate>                     pinned version (Cargo.lock at head) + local source dir of a dependency
   review.py grep <out> <git-grep args...>         git grep -n at the reviewed head (rg-like: -F -e X -e Y -A3 -- paths)
   review.py diff <out> [paths...]                 merge-base..head diff of some files
-  review.py cr <out> <PR>                         CodeRabbit's and AutoCraft's findings on that PR
 
-Read-only on GitHub. Writes only into <out>.
+Read-only on GitHub. Writes into <out>, and into .git: fetched commits, refs/reviewpr/<PR> and a time stamp.
 """
-import datetime
-import html
+import hashlib
 import json
 import os
 import re
@@ -32,7 +30,13 @@ GENERATED = (
 )
 
 
+DIFF = ("git", "-c", "color.ui=false", "-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+        "diff", "--no-ext-diff", "--no-textconv", "--no-renames")
+
+
 def run(*args, check=True):
+    if args[:2] == ("git", "diff"):  # one form of diff, whatever the user's git settings are
+        args = DIFF + args[2:]
     for wait in (2, 6, 15, 0):  # GitHub drops connections under load
         p = subprocess.run(list(args), capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p.returncode == 0 or args[0] != "gh" or not wait or "HTTP 404" in p.stderr:
@@ -102,28 +106,6 @@ def clusters(files, sizes):
     return items
 
 
-def body_at(n, head):
-    """The PR body as it was when commit `head` got its first review (else 30 min after the commit): today's body often
-    names the later fixes, which would give the answers away in a calibration."""
-    q = ("query($n:Int!){repository(owner:\"storytold\",name:\"photocraft\"){pullRequest(number:$n){"
-         "userContentEdits(first:100){nodes{editedAt diff}} reviews(first:100){nodes{submittedAt commit{oid} "
-         "author{login}}}}}}")
-    pr = json.loads(run("gh", "api", "graphql", "-F", f"n={n}", "-f", "query=" + q))["data"]["repository"]["pullRequest"]
-    seen = sorted(v["submittedAt"] for v in pr["reviews"]["nodes"]
-                  if (v["commit"] or {}).get("oid") == head and v["submittedAt"])
-    if seen:
-        until = seen[0]
-    else:
-        ts = int(run("git", "show", "-s", "--format=%ct", head)) + 1800
-        until = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    edits = sorted((e for e in (pr["userContentEdits"] or {"nodes": []})["nodes"] if e["diff"] is not None),
-                   key=lambda e: e["editedAt"])
-    if not edits:
-        return None  # never edited: today's body is the original
-    old = [e for e in edits if e["editedAt"] <= until]
-    return (old[-1] if old else edits[0])["diff"]
-
-
 def linked_issues(text):
     """Issue numbers the text closes, in order."""
     rx = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:https://github\.com/" + REPO + r"/issues/|#)(\d+)"
@@ -141,6 +123,9 @@ def remote():
         rows = [x.split() for x in run("git", "remote", "-v", check=False).splitlines()]
         ours = [x[0] for x in rows if len(x) > 1 and re.search(r"[/:]" + REPO + r"(\.git)?/?$", x[1], re.I)]
         remote.name = "origin" if "origin" in ours or not ours else ours[0]
+        if not ours:
+            sys.stderr.write(f"warning: no remote is {REPO}, so `main` is that of `origin`, which may be old. Add it:\n"
+                             f"  git remote add upstream https://github.com/{REPO}.git\n")
     return remote.name
 
 
@@ -151,16 +136,28 @@ def main_ref():
 def fresh_main():
     """The upstream main at most 15 minutes old. A fetch takes one to three minutes in a repository with 30,000 refs, and every agent does
     it: one per quarter of an hour is enough, and when it fails or hangs the last known main will do."""
-    stamp = os.path.join(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), "reviewpr-fetch")
-    if os.path.isfile(stamp) and time.time() - os.path.getmtime(stamp) < 900:
+    stamp = os.path.join(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip(), f"reviewpr-fetch-{remote()}")
+    known = bool(run("git", "rev-parse", "-q", "--verify", main_ref(), check=False).strip())
+    if known and os.path.isfile(stamp) and time.time() - os.path.getmtime(stamp) < 900:
         return
     with open(stamp, "w"):  # before the fetch, so that others starting now do not fetch too
         pass
     try:
-        subprocess.run(["git", "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", remote(),
-                        f"+refs/heads/main:refs/remotes/{main_ref()}"], capture_output=True, timeout=240)
+        ok = subprocess.run(["git", "fetch", "-q", "--no-tags", "--no-auto-maintenance", "--no-write-fetch-head", remote(),
+                             f"+refs/heads/main:refs/remotes/{main_ref()}"], capture_output=True, timeout=240).returncode == 0
     except subprocess.TimeoutExpired:
-        pass
+        ok = False
+    if not ok:
+        os.unlink(stamp)
+        sys.stderr.write(f"warning: could not fetch {main_ref()}" + (", the last known one is used\n" if known else "\n"))
+
+
+def merge_base(a, b):
+    mb = run("git", "merge-base", a, b, check=False).strip()
+    if not mb:
+        shallow = run("git", "rev-parse", "--is-shallow-repository", check=False).strip() == "true"
+        sys.exit(f"{a} and {b} have no common commit here" + (": this clone is shallow, run `git fetch --unshallow`" if shallow else ""))
+    return mb
 
 
 def snapshot(out):
@@ -172,6 +169,9 @@ def snapshot(out):
     env = {**os.environ, "GIT_INDEX_FILE": tmp}
     top = run("git", "rev-parse", "--show-toplevel").strip()
     dirs = [d for d in ("crates", "apps", "docs", "xtask") if os.path.isdir(os.path.join(top, d))]
+    extra = [x for x in run("git", "-C", top, "ls-files", "-o", "--exclude-standard").splitlines() if x.split("/")[0] not in dirs]
+    if extra:
+        print(f"not reviewed, new files outside {', '.join(dirs)} (`git add` them to include them): " + ", ".join(extra[:20]))
     for a in (["add", "-u"], ["add", "-A", "--", *dirs] if dirs else ["status"]):
         p = subprocess.run(["git", "-C", top, *a], env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if p.returncode:
@@ -183,7 +183,7 @@ def snapshot(out):
     return p.stdout.strip()
 
 
-def prep(out, target, head_override, base_override=None):
+def prep(out, target, head_override, base_override=None, body=None, title=None):
     os.makedirs(out, exist_ok=True)
     fresh_main()
     main = run("git", "rev-parse", main_ref()).strip()
@@ -192,7 +192,7 @@ def prep(out, target, head_override, base_override=None):
         meta["head"] = snapshot(out)
         meta["local"] = True
         meta["merge_base"] = (run("git", "rev-parse", "--verify", base_override + "^{commit}") if base_override
-                              else run("git", "merge-base", main_ref(), "HEAD")).strip()
+                              else merge_base(main_ref(), "HEAD")).strip()
         meta["title"] = run("git", "log", "-1", "--format=%s").strip()
         meta["body"] = run("git", "log", f"{meta['merge_base']}..HEAD", "--format=%B")
         diff_ref = [meta["merge_base"], meta["head"]]
@@ -202,7 +202,7 @@ def prep(out, target, head_override, base_override=None):
         pr = json.loads(run("gh", "api", f"repos/{REPO}/pulls/{n}"))
         head = head_override or pr["head"]["sha"]
         for last in (False, True):  # once more when another agent's fetch was in the way
-            run("git", "fetch", "-q", remote(), f"pull/{n}/head:refs/reviewpr/{n}", check=last)
+            run("git", "fetch", "-q", remote(), f"+pull/{n}/head:refs/reviewpr/{n}", check=last)
         if head_override:
             run("git", "cat-file", "-e", head_override)
         base_ref = main_ref()
@@ -220,7 +220,7 @@ def prep(out, target, head_override, base_override=None):
                 else:
                     hi = mid - 1
             base_ref = line[lo] + "^1"
-        mb = base_override or run("git", "merge-base", base_ref, head).strip()
+        mb = base_override or merge_base(base_ref, head)
         if mb == head:
             # rebased or fast-forwarded onto main's first-parent line: the parent of the PR's first commit
             commits = json.loads(run("gh", "api", f"repos/{REPO}/pulls/{n}/commits?per_page=1"))
@@ -228,13 +228,14 @@ def prep(out, target, head_override, base_override=None):
                 mb = run("git", "rev-parse", commits[0]["sha"] + "^").strip()
         meta.update(head=head, title=pr["title"], body=pr["body"] or "", author=pr["user"]["login"],
                     merge_base=mb)
-        if head_override:
-            old = body_at(n, head)
-            if old is not None:
-                meta["body"] = old
-        for ref in linked_issues(pr["body"] or ""):
-            meta["issues"].append(issue(ref))
         diff_ref = [meta["merge_base"], head]
+    if body:  # the PR text we are about to post
+        with open(body, encoding="utf-8") as f:
+            meta["body"] = f.read()
+    meta["title"] = title or meta["title"]
+    meta["issues"] = [issue(i) for i in linked_issues(meta["body"])]
+    meta["tree"] = run("git", "rev-parse", meta["head"] + "^{tree}").strip()
+    meta["main_base"] = merge_base(main_ref(), "HEAD") if meta.get("local") else meta["merge_base"]
     stat = run("git", "diff", "--numstat", *diff_ref)
     files = []
     for line in stat.splitlines():
@@ -263,8 +264,7 @@ def prep(out, target, head_override, base_override=None):
     for c in meta["clusters"]:
         lines.append(f"  cluster {c['id']}: {c['name']}  ({len(c['files'])} files, {c['diff_lines']} diff lines)")
     # applicable instruction files: every AGENTS.md / CLAUDE.md from the root down to each changed file's folder
-    # (CodeRabbit's first script on most findings prints "--- Applicable instruction files ---")
-    head_ref = None if meta["head"] == "WORKTREE" else meta["head"]
+    head_ref = meta["head"]
     dirs = {""}
     for f in files:
         parts = f["path"].split("/")[:-1]
@@ -274,12 +274,7 @@ def prep(out, target, head_override, base_override=None):
     for dname in sorted(dirs):
         for name in ("AGENTS.md", "CLAUDE.md"):
             path = f"{dname}/{name}" if dname else name
-            if head_ref:
-                ok = subprocess.run(["git", "cat-file", "-e", f"{head_ref}:{path}"],
-                                    capture_output=True).returncode == 0
-            else:
-                ok = os.path.isfile(path)
-            if ok:
+            if subprocess.run(["git", "cat-file", "-e", f"{head_ref}:{path}"], capture_output=True).returncode == 0:
                 found.append(path)
     meta["instructions"] = found
     write(out, "meta.json", json.dumps(meta, indent=1, ensure_ascii=False))
@@ -291,9 +286,6 @@ def prep(out, target, head_override, base_override=None):
 
 
 def head_text(meta, path):
-    if meta["head"] == "WORKTREE":
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read()
     return run("git", "show", f"{meta['head']}:{path}")
 
 
@@ -312,18 +304,16 @@ def show(out, path, lo=None, hi=None):
 
 
 def outline(out, path, match=None):
-    """ast-grep outline of path at the reviewed head (the blob goes to <out>/blobs, keeping its extension)."""
-    meta = load(out)
-    src = path
-    if meta["head"] != "WORKTREE":
-        src = os.path.join(out, "blobs", path.replace("/", "__"))
-        os.makedirs(os.path.dirname(src), exist_ok=True)
-        with open(src, "w", encoding="utf-8", newline="\n") as f:
-            f.write(head_text(meta, path))
-    cmd = ["ast-grep", "outline", src, "--items", "all"] + (["--match", match] if match else [])
-    # ast-grep is an npm shim on Windows (ast-grep.cmd), which needs the shell to start
-    p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       shell=os.name == "nt")
+    """ast-grep outline of path at the reviewed head. The file name comes from the change under review: it never becomes a file or an argument."""
+    tool = shutil.which("ast-grep")
+    if not tool:
+        sys.exit("outline needs the ast-grep command; use `show` or `grep` instead")
+    src = os.path.join(out, "blobs", hashlib.sha256(path.encode()).hexdigest()[:16] + (".rs" if path.endswith(".rs") else ".txt"))
+    os.makedirs(os.path.dirname(src), exist_ok=True)
+    with open(src, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head_text(load(out), path))
+    p = subprocess.run([tool, "outline", src, "--items", "all"] + (["--match", match] if match else []),
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
     sys.stdout.write((p.stdout or p.stderr).replace(src, path))
 
 
@@ -371,101 +361,17 @@ def grep(out, args):
     else:
         opts, paths = args, []
     cmd = ["git", "grep", "-n", "-I", *opts]
-    if meta["head"] != "WORKTREE":
-        cmd.append(meta["head"])
+    cmd.append(meta["head"])
     cmd += ["--", *paths] if paths else []
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     text = p.stdout
-    if meta["head"] != "WORKTREE":
-        text = text.replace(meta["head"] + ":", "")
-    sys.stdout.write(text)
+    sys.stdout.write(text.replace(meta["head"] + ":", ""))
 
 
 def diff(out, paths):
     meta = load(out)
-    ref = [meta["merge_base"]] if meta["head"] == "WORKTREE" else [meta["merge_base"], meta["head"]]
+    ref = [meta["merge_base"], meta["head"]]
     sys.stdout.write(run("git", "diff", "-U8", *ref, "--", *paths))
-
-
-def badge(b):
-    """Severity, category, effort and title of one CodeRabbit finding, in either badge format:
-    new: **<img> Major** · **Functional Correctness** · **Quick win**
-    old: **<emoji> Functional Correctness** | **<emoji> Major** | **<emoji> Quick win**"""
-    m = re.search(r'alt=""></picture> (\w+)\*\* · \*\*([^*]+)\*\*(?: · \*\*([^*]+)\*\*)?', b)
-    if m:
-        sev, cat, eff = m.group(1), m.group(2), m.group(3) or ""
-    else:
-        m = re.search(r"^\*\*\W*([A-Z][^*|]+?)\*\* \| \*\*\W*(Critical|Major|Minor|Trivial|Info)\*\*"
-                      r"(?: \| \*\*\W*([^*]+?)\*\*)?\s*$", b, re.M)
-        if not m:
-            return None
-        cat, sev, eff = m.group(1), m.group(2), m.group(3) or ""
-    t = re.findall(r"^\*\*([^<*][^*]+)\*\*\s*$", b[m.end():], re.M)
-    return {"severity": sev, "category": cat.strip(), "effort": eff.strip(), "title": t[0].strip() if t else "?"}
-
-
-def cr(out, n):
-    """CodeRabbit's inline findings on PR n, plus the commit range of its first review."""
-    os.makedirs(out, exist_ok=True)
-    raw = run("gh", "api", f"repos/{REPO}/pulls/{n}/comments", "--paginate", "--jq",
-              '.[]|select(.user.login=="coderabbitai[bot]")|{path,line,original_line,commit_id,original_commit_id,body}|@json')
-    revs = run("gh", "api", f"repos/{REPO}/pulls/{n}/reviews", "--paginate", "--jq",
-               '.[]|select(.user.login=="coderabbitai[bot]")|{commit_id,body}|@json')
-    rows = []
-    for line in raw.splitlines():
-        c = json.loads(line)
-        b = c["body"]
-        f = badge(b)
-        if not f:
-            continue
-        rows.append({"path": c["path"], "line": c["line"] or c["original_line"], "commit": c["original_commit_id"],
-                     **f, "addressed": "Addressed in commit" in b or "addressed by" in b})
-    # AutoCraft: "**1. Medium** title" under an "AI-generated review" line
-    auto = run("gh", "api", f"repos/{REPO}/pulls/{n}/comments", "--paginate", "--jq",
-               '.[]|select(.user.login|startswith("autocraft"))|{path,line,original_line,original_commit_id,body}|@json')
-    for line in auto.splitlines():
-        c = json.loads(line)
-        m = re.search(r"^\*\*\d+\. ([^*]+)\*\* (.+)$", c["body"], re.M)
-        if m:
-            rows.append({"path": c["path"], "line": c["line"] or c["original_line"] or 0,
-                         "commit": c["original_commit_id"], "severity": m.group(1).strip(), "category": "AutoCraft",
-                         "effort": "", "title": m.group(2).strip(), "addressed": False})
-    first = None
-    for line in revs.splitlines():
-        r = json.loads(line)
-        # "Outside diff range comments (N)" live in the review body, not in the inline comments
-        body = re.sub(r"^> ?", "", r["body"] or "", flags=re.M)
-        k = body.find("Outside diff range comments")
-        if k >= 0:
-            seg = body[k:]
-            end = re.search(r"<summary>[^<]*(?:Nitpick|Duplicate|Review info|Comments suppressed)", seg)
-            seg = seg[:end.start()] if end else seg
-            locs = list(re.finditer(r"^`([^`\s]+):(\d+)(?:-\d+)?`\s*$", seg, re.M))
-            for i, loc in enumerate(locs):
-                f = badge(seg[loc.end():locs[i + 1].start() if i + 1 < len(locs) else len(seg)])
-                if f:
-                    rows.append({"path": loc.group(1), "line": int(loc.group(2)), "commit": r["commit_id"],
-                                 **f, "addressed": False, "outside_diff": True})
-        # the body's other two lists (since December 2026): "Additional comments" the bot could not settle, and
-        # "Architecture findings", a paragraph without a place about how two parts hand work to each other
-        for path, line, title in re.findall(
-                r"<li><div><code>([^<]+)</code>, lines? <code>(\d+)[^<]*</code>.*?</div>.*?"
-                r"<strong>(?!Unverified|Functional|Minor|Major)([^<]{15,})</strong>", r["body"] or "", re.S):
-            rows.append({"path": path, "line": int(line), "commit": r["commit_id"], "severity": "Open", "category": "additional comment",
-                         "effort": "", "title": html.unescape(title), "addressed": False})
-        for text in re.findall(r"actionable-architecture-row:start -->(.*?)<!-- actionable-architecture-row:end", r["body"] or "", re.S):
-            text = html.unescape(re.sub(r"\s+", " ", re.sub(r"<!--.*?-->|<[^>]+>", " ", text, flags=re.S))).strip()
-            rows.append({"path": "(architecture)", "line": 0, "commit": r["commit_id"], "severity": "Arch", "category": "hand-off",
-                         "effort": "", "title": text, "addressed": False})
-        m = re.search(r"between ([0-9a-f]{40}) and ([0-9a-f]{40})", r["body"])
-        if first is None and (m or "Actionable comments posted" in r["body"]):
-            first = {"commit": r["commit_id"], "range": m.groups() if m else None}
-    data = {"pr": n, "first_review": first, "findings": rows}
-    write(out, f"cr-{n}.json", json.dumps(data, indent=1, ensure_ascii=False))
-    print(f"first reviewed commit: {first['commit'] if first else '?'}")
-    for r in rows:
-        tag = "  (outside diff)" if r.get("outside_diff") else ""
-        print(f"{r['commit'][:9]} {r['severity']:5} {r['category'][:22]:22} {r['path']}:{r['line']}  {r['title']}{tag}")
 
 
 def main():
@@ -483,7 +389,7 @@ def main():
     if cmd == "prep":
         head = a[a.index("--head") + 1] if "--head" in a else None
         base = a[a.index("--base") + 1] if "--base" in a else None
-        prep(out, a[2], head, base)
+        prep(out, a[2], head, base, a[a.index("--body") + 1] if "--body" in a else None, a[a.index("--title") + 1] if "--title" in a else None)
     elif cmd == "show":
         show(out, *a[2:5])
     elif cmd == "grep":
@@ -494,8 +400,6 @@ def main():
         dep(out, a[2])
     elif cmd == "diff":
         diff(out, a[2:])
-    elif cmd == "cr":
-        cr(out, int(a[2]))
     else:
         sys.stderr.write(__doc__)
         sys.exit(1)

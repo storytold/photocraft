@@ -1,6 +1,7 @@
-"""selftest: the parts of rp.py without a model call, on a small repository made here. python -I selftest.py"""
+"""selftest: the parts of rp.py without a model call, on a small repository made here. python3 -I selftest.py"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ os.chdir(d)
 
 
 def git(*a):
-    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", *a], check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false", "-c", "commit.gpgsign=false", *a], check=True, capture_output=True, text=True).stdout
 
 
 def put(p, t):
@@ -27,7 +28,6 @@ def prep(out, after=None):
     """What `run` does before the model calls."""
     rv.prep(out, "local", None, None)
     m = rv.load(out)
-    m["tree"], m["main_base"] = m["head"], git("merge-base", "origin/main", "HEAD").strip()
     if after:
         pm, pres, pans = rp.load_round(after)
         m["after"] = {"out": after, "tree": pm["tree"], "merge_base": pm["main_base"],
@@ -81,7 +81,17 @@ git("merge", "-q", "--no-edit", "main")
 check("a merge of main alone needs no new review", rp.ready(o1, "HEAD") == [])
 with open("crates/a/src/new.rs", "a", newline="\n") as f:
     f.write("".join(f"pub fn second_round_{i}() -> u32 {{\n    {i}77\n}}\n" for i in range(15)))
+check("uncommitted code after the review needs one", any("written after" in p for p in rp.ready(o1, "HEAD", rv.snapshot(o1))))
 git("commit", "-qam", "fix")
+git("mv", A, "crates/a/src/moved.rs")
+with open("crates/a/src/moved.rs", "a", newline="\n") as f:
+    f.write("pub fn after_the_move() -> u32 {\n    5\n}\n")
+git("config", "diff.noprefix", "true")
+git("config", "color.ui", "always")
+check("a renamed file is read, whatever the git settings", "after_the_move" in prep(os.path.join(d, "o3"))[1])
+git("checkout", "-q", "HEAD", "--", "crates")
+git("rm", "-qf", "--cached", "crates/a/src/moved.rs")
+os.unlink("crates/a/src/moved.rs")
 check("code after the review needs one", any("written after the last review" in p for p in rp.ready(o1, "HEAD")))
 ch, pack = prep(o2, o1)
 changed = pack[pack.index("# Changed code"):]
@@ -93,4 +103,6 @@ git("remote", "add", "origin", "git@github.com:someone/photocraft.git")
 git("remote", "add", "upstream", "https://github.com/storytold/photocraft.git")
 del rv.remote.name
 check("main comes from the upstream remote, not from the fork", rv.main_ref() == "upstream/main")
+os.chdir(os.path.dirname(d))
+shutil.rmtree(d, ignore_errors=True)
 sys.exit(1 if check.bad else 0)
