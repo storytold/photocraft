@@ -37,14 +37,14 @@ pub(super) fn shows_hint(h: &egui_kittest::Harness<'_, Box<PhotocraftApp>>, hint
 fn only_the_unselected_notes_field_prompts_for_a_note() {
     let mut h = panel();
     h.state_mut().run("notes.add", json!({"x": 10, "y": 10, "text": ""})).unwrap();
-    h.state_mut().ui.analysis.note_selected = Some(0);
+    super::select_note(h.state_mut(), Some(0));
     h.run_steps(4);
     let field = h.get_by_label("Notes");
     assert!(!field.accesskit_node().is_disabled());
     assert!(!shows_hint(&h, "Click a note to view or edit"));
     assert!(!shows_hint(&h, "Use the Note tool to add a note"));
 
-    h.state_mut().ui.analysis.note_selected = None;
+    super::select_note(h.state_mut(), None);
     h.run_steps(4);
     let field = h.get_by_label("Notes");
     assert!(field.accesskit_node().is_disabled());

@@ -10,7 +10,7 @@ fn the_note_tool_hint_returns_after_deleting_the_last_note() {
     assert!(shows_hint(&h, hint));
     for deletion in [json!({"index": 0}), json!({"all": true})] {
         h.state_mut().run("notes.add", json!({"x": 10, "y": 10, "text": "Check"})).unwrap();
-        h.state_mut().ui.analysis.note_selected = None;
+        super::select_note(h.state_mut(), None);
         h.run_steps(4);
         assert!(shows_hint(&h, "Click a note to view or edit"));
         h.state_mut().run("notes.delete", deletion).unwrap();
