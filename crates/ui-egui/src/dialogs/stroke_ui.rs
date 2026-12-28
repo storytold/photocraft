@@ -150,6 +150,9 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, mut result: Para
                 crate::notices::error(app, e);
             }
         }
+        Err(e) if e == photocraft_engine::extra_cmds::NOTHING_TO_STROKE => {
+            crate::dialogs::alerts::alert(app, tl!(photocraft_engine::extra_cmds::NOTHING_TO_STROKE));
+        }
         Err(e) => crate::notices::error(app, e),
     }
 }
