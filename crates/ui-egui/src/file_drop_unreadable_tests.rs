@@ -8,8 +8,8 @@ use crate::file_open::DropTo;
 
 #[test]
 fn a_text_file_dropped_on_the_canvas_alerts_without_its_path_and_the_rest_is_placed() {
-    let dir = std::env::temp_dir().join(format!("photocraft-unreadable-drop-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path();
     let text = dir.join("notes.txt");
     std::fs::write(&text, b"bad").unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -42,5 +42,4 @@ fn a_text_file_dropped_on_the_canvas_alerts_without_its_path_and_the_rest_is_pla
         .collect();
     assert_eq!(alerts, ["Could not open \"notes.txt\" because PhotoCraft does not recognize this type of file."]);
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "the image dropped with it is placed");
-    let _ = std::fs::remove_dir_all(&dir);
 }
