@@ -220,13 +220,14 @@ fn each_panel_uses_a_preset_its_own_way() {
         .expect("the canvas shows pasteboard around the small document");
     assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
     assert_eq!(panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), pasteboard, none)), None);
-    // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
-    // "Make Shape from Path" step (#31961).
+    // A shape dropped on the canvas lands in a box centred on the drop, as one "Make Shape from Path" step (#31961); its
+    // size is pinned in `shapes_drop_size_tests` (#31956).
     let drop = canvas_drop_rect(&app).center();
-    let c = craft::behavior::kurbo::Point::new(32.0, 24.0);
-    let side = (48.0_f64 * 0.3).max(8.0);
-    let expected = json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "rect": [c.x - side / 2.0, c.y - side / 2.0, side, side], "historyName": "Make Shape from Path"});
-    assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
+    let Some(Act::Run(command, mut params)) = panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)) else { panic!("a drop runs a command") };
+    assert!(params.as_object_mut().and_then(|p| p.remove("rect")).is_some_and(|rect| rect.as_array().is_some_and(|r| r.len() == 4)));
+    let expected =
+        json!({"preset": "Star", "fill": shape_fill(&app), "useAlignedRendering": app.ui.tool_options.align_edges, "historyName": "Make Shape from Path"});
+    assert_eq!((command.as_str(), params), ("shape.presets.place", expected));
 }
 
 /// #31574 (measured): a pick in the Patterns panel sets the Pattern Stamp's own choice (#12868) whatever tool is active,

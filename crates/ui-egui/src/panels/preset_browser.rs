@@ -1308,15 +1308,42 @@ fn shape_fill(app: &PhotocraftApp) -> Value {
     if o.shape_fill { json!(o.shape_fill_color) } else { Value::Null }
 }
 
-/// The `shape.presets.place` params of `key`: at its default place, or in a square centred on the document point under
-/// the drop at `at`.
+/// The area a dropped shape's box covers, in square pixels, in any document at any zoom (#31956, measured).
+const SHAPE_DROP_AREA: f64 = 250_000.0;
+
+/// The area of the box of the shape layer under the document point `(x, y)`, when the topmost layer there is one.
+fn shape_layer_box_area(doc: &photocraft_doc::Document, x: f64, y: f64) -> Option<f64> {
+    let id = photocraft_engine::pick_cmds::auto_select_target(doc, x.floor() as i32, y.floor() as i32, false)?;
+    let photocraft_doc::LayerContent::Shape(shape) = &doc.layer(id)?.content else { return None };
+    let (x0, y0, x1, y1) = shape.path.control_bounds()?;
+    let area = (x1 - x0) * (y1 - y0);
+    (area.is_finite() && area >= 1.0).then_some(area)
+}
+
+/// The size of the box of the shape `key`: its own aspect ratio, covering `area` square pixels. `None` when the shape
+/// has no usable outline.
+fn shape_drop_size(app: &PhotocraftApp, key: &str, area: f64) -> Option<(f64, f64)> {
+    let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+    let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    let (gi, ii) = shape_at(&groups, has_custom, key)?;
+    let (x0, y0, x1, y1) = groups.get(gi)?.items.get(ii)?.path.control_bounds()?;
+    let (w, h) = ((x1 - x0).max(1e-9), (y1 - y0).max(1e-9));
+    let ratio = w / h;
+    let size = ((area * ratio).sqrt(), (area / ratio).sqrt());
+    (size.0.is_finite() && size.1.is_finite() && size.0 >= 1.0 && size.1 >= 1.0).then_some(size)
+}
+
+/// The `shape.presets.place` params of `key`: at its default place, or in a box centred on the document point under
+/// the drop at `at`. The box keeps the shape's aspect ratio and covers 250 000 px², or the area of the box of the
+/// shape layer under the pointer (#31956).
 fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
     let mut params = merged(shape_ref(key, true), json!({"fill": shape_fill(app), "useAlignedRendering": app.ui.tool_options.align_edges}));
     if let Some(pos) = at
         && let (Some(c), Some(d)) = (crate::canvas::document_display::doc_point_at(app, pos), app.session.active())
     {
-        let side = (d.doc.size.width.min(d.doc.size.height) as f64 * 0.3).max(8.0);
-        params["rect"] = json!([c.x - side / 2.0, c.y - side / 2.0, side, side]);
+        let area = shape_layer_box_area(&d.doc, c.x, c.y).unwrap_or(SHAPE_DROP_AREA);
+        let (w, h) = shape_drop_size(app, key, area).unwrap_or_else(|| (area.sqrt(), area.sqrt()));
+        params["rect"] = json!([c.x - w / 2.0, c.y - h / 2.0, w, h]);
     }
     // A drop onto the canvas is the reference's one "Make Shape from Path" step (#31961).
     if at.is_some() {
@@ -3406,6 +3433,10 @@ mod custom_shape_duplicate_tests;
 #[cfg(test)]
 #[path = "shapes_drop_history_tests.rs"]
 mod shapes_drop_history_tests;
+
+#[cfg(test)]
+#[path = "shapes_drop_size_tests.rs"]
+mod shapes_drop_size_tests;
 
 #[cfg(test)]
 #[path = "preset_browser/pattern_new_after_selection_tests.rs"]
