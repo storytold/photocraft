@@ -177,7 +177,8 @@ pub(crate) fn rotate_arbitrary_with(s: &mut Session, p: &Value, image_rotation: 
         return Ok(json!({"width": size.width, "height": size.height}));
     }
     // The Background stays opaque, whatever the background colour's alpha.
-    let bg = [s.tools.background[0], s.tools.background[1], s.tools.background[2], 1.0];
+    let [r, g, b, _] = super::image_cmds::canvas_extension(s);
+    let bg = [r, g, b, 1.0];
     // Color Sampler points turn with the canvas (the same map the edit applies to the geometry).
     // They are pixel indices, so map the pixel's centre, as the warp samples the pixels.
     {
@@ -212,6 +213,9 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
     let dpi = doc.resolution_dpi;
     let background_id = doc.background().map(|l| l.id);
     let transparent_index = doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
+    // Like Image Size and a turned crop, keep the picture in its fixed palette (#11826).
+    // Separate channels and the Quick Mask can still interpolate their greys.
+    let pixels = if doc.mode == ColorMode::Indexed { Interp::Nearest } else { interp };
     // Type in a font that isn't installed turns its own pixels, as it can't re-render (#8860): transform_layer
     // warps them with the layer (#7278).
     for l in doc.layers.iter_mut() {
@@ -221,8 +225,8 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
             // A generative Background's variations turn too, so picking another one shows it turned.
             for surf in super::image_cmds::background_surfaces(l) {
                 let src = surf.content_bounds();
-                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, interp)?;
-                if interp == Interp::Bicubic {
+                let mut rotated = photocraft_algo::transform::warp_surface(surf, src, &h, pixels)?;
+                if pixels == Interp::Bicubic {
                     clamp_float_overshoot(surf, &mut rotated, &h);
                 }
                 if transparent_index {
@@ -243,11 +247,11 @@ pub(crate) fn turn_document(doc: &mut Document, deg: f64, flush: bool, interp: I
             }
         } else {
             let mut before = Vec::new();
-            if interp == Interp::Bicubic {
+            if pixels == Interp::Bicubic {
                 pixel_surfaces(l, &mut before);
             }
             // Rotating the whole image moves locked layers too, including inside groups.
-            with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), interp))?;
+            with_released_movement_locks(l, |l| crate::transform_cmds::transform_layer(None, photocraft_doc::Locks::default(), l, &h, Some(a), pixels))?;
             clamp_layer_overshoot(l, &before, &h);
             // Free Transform moves only linked masks; the whole image turns them all (#9201).
             warp_unlinked_masks(l, &h, interp)?;

@@ -1370,7 +1370,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = crop_extension(s);
+    let extension = canvas_extension(s);
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -1599,7 +1599,7 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
         let layer_0 = if unlock { s.edit("Crop", |doc, _| Ok(unlock_background_for_crop(doc)))? } else { None };
         // An Indexed document keeps to its colour table: the turn takes the nearest pixel, and the
         // corners it uncovers get the border's palette colour (#17677).
-        let extension = crop_extension(s);
+        let extension = canvas_extension(s);
         let indexed = s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed);
         let interpolation = if indexed { "nearest" } else { "bicubic" };
         let background = std::mem::replace(&mut s.tools.background, extension);
@@ -1625,10 +1625,10 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
     Ok(crop_result(s, json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height(), "angle": angle })))
 }
 
-/// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
+/// The colour a crop or rotation fills the area past the canvas with: the background colour, or on an Indexed
 /// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
 /// so the table keeps its entries (#17677).
-fn crop_extension(s: &Session) -> [f32; 4] {
+pub(super) fn canvas_extension(s: &Session) -> [f32; 4] {
     let bg = s.tools.background;
     let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
         return bg;
