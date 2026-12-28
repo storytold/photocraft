@@ -1449,6 +1449,8 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
+    let id = crate::commands::layer_param(s, p)?;
+    crate::commands::check_layer_style_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     crate::commands::check_f32_values(&format!("layer.layerStyle.{kind}"), p)?;
     check_gradient_params(p, &format!("layer.layerStyle.{kind}"))?;
     check_glow_opacity_stops(kind, p, false, &format!("layer.layerStyle.{kind}"))?;
@@ -1464,7 +1466,6 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
     let pattern = pattern.or(stroke_pattern);
     let label = format!("Layer Style: {}", fx.label());
     let add = b(p, "add", false);
-    let id = crate::commands::layer_param(s, p)?;
     check_not_lock_all(s, id)?;
     s.edit(&label, |doc, _| {
         if let Some(pat) = &pattern {
@@ -1472,7 +1473,6 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         }
         // Colours in the document's mode, as Image › Mode keeps them.
         let fx = fx.in_mode(doc.mode);
-        crate::extra_cmds::background_to_layer(doc, id);
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         // Adding or replacing one effect leaves the list's master switch alone (#3648); a fresh
         // effects list already has the default `enabled: true`, so a first effect still shows.
@@ -1571,7 +1571,10 @@ macro_rules! style_cmd {
             menu: &["Layer", "Layer Style"],
             shortcut: None,
             params: $params,
-            enabled: has_unlocked_layer,
+            enabled: |s| {
+                crate::commands::layer_style_allowed_with(s, &Value::Null)?;
+                has_unlocked_layer(s)
+            },
             run: |s, p| set_effect(s, p, $kind),
             journal: true,
         }

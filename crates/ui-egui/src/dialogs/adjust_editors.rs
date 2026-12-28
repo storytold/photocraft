@@ -50,7 +50,7 @@ pub mod values;
 #[cfg(test)]
 mod curves_preset_menu_tests;
 
-pub(crate) use session::{PropertiesAdjust, layer_key};
+pub(crate) use session::{PropertiesAdjust, layer_key, show_live};
 pub use session::{layer_editor, layer_reset};
 
 /// Kinds with an Image › Adjustments dialog edited here (Color Lookup has its own editor in `adjust_ui`; Invert has

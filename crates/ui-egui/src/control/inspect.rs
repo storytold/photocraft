@@ -197,7 +197,11 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // that takes its place in the next draw.
     let (crop, text, image) =
         (crate::crop_task_bar::eligible(app), crate::tools::type_tool::task_bar::eligible(app), crate::tools::place_action_bar::eligible(app));
+    let comparing = crate::canvas::compare_split::on(app);
     let still = match app.ui.task_bar_track.context {
+        crate::state::TaskBarContext::Compare { .. } => crate::tools::compare_task_bar::eligible(app),
+        // The comparison has the only bar while it is on.
+        _ if comparing => false,
         crate::state::TaskBarContext::Crop { .. } => crop,
         crate::state::TaskBarContext::Text { .. } => text,
         crate::state::TaskBarContext::Image { .. } => image,
@@ -207,14 +211,12 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
-    // The comparison draws no task bar but the box of a dropped patch's, so the rect that a bar drew before it began is
-    // not one on screen now (`contextual_task_bar`).
-    let comparing = crate::canvas::compare_split::on(app);
+    // The box of a dropped patch has a bar of its own, also while comparing; the comparison's bar is the only other one.
     let dropped_patch = app.ui.transform.is_none() && crate::cam_transform::active(app);
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| still && !comparing)
+        .filter(|_| still && !(comparing && dropped_patch))
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing || dropped_patch))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing))
         .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing));

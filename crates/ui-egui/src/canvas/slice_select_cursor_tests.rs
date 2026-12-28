@@ -124,7 +124,12 @@ fn the_slice_tool_keeps_its_own_pointer() {
     let mut h = with_slice(Tool::Slice, true);
     for point in [[110.0, 100.0], [300.0, 250.0], [-60.0, 150.0]] {
         let shown = cursor(&mut h, point, Modifiers::NONE);
-        assert_eq!(shown, Some(Cursor::System(CursorIcon::Crosshair)), "the Slice tool at {point:?}");
+        // The Slice tool's own pointer (#26608) is its knife held by the tip, not Slice Select's arrow with a knife.
+        assert!(
+            matches!(&shown, Some(Cursor::Painted(PaintedCursor::Tool { icon, .. })) if *icon == craft::behavior::IconId::new(crate::icons::SLICE_KNIFE_CURSOR)),
+            "the Slice tool at {point:?}: {shown:?}"
+        );
+        assert!(!is_knife(&shown, false) && !is_knife(&shown, true), "{shown:?}");
     }
 }
 
