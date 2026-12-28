@@ -562,25 +562,120 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
-/// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
-/// `index` when given. OK adds its state even when nothing changed; an Apply that follows no edit
-/// adds only its own.
-fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -> Result<(), String> {
-    let saved = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-    let edited = saved.is_none_or(|saved| saved.defs != state.defs || saved.data_sets != state.data_sets);
-    if index.is_none() || edited {
-        app.run("image.variables.define", state.params())?;
-    }
-    if let Some(index) = index {
-        app.run("image.applyDataSet", json!({"index": index}))?;
-    }
-    Ok(())
+/// Where [`take`] keeps the open dialog's [`Step`] (in the framework's captured values), so the Cancel that follows
+/// can find the state its Apply clicks made.
+const STEP: &str = "photocraft.variables.step";
+
+/// What an open dialog's Apply clicks left for its OK and its Cancel.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Step {
+    /// The `coalesce` key every Apply of the dialog and its OK pass, so they share one history state.
+    key: String,
+    /// The document the first Apply changed.
+    doc: u64,
+    /// That document's saved revision while the dialog has made no unsaved change in a document that had none: Cancel
+    /// leaves it saved again, unless a save moved the revision since.
+    saved: Option<u64>,
+    /// Another edit, an undo, a redo or another document came between two Apply clicks: the dialog's changes are no
+    /// longer one state, so Cancel takes none of them back.
+    split: bool,
 }
 
-/// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
-/// Apply and Image › Apply Data Set… do.
+/// The open dialog's step, when it has applied a data set.
+fn session_step(app: &PhotocraftApp) -> Option<Step> {
+    app.framework.captured.get(STEP).and_then(|step| serde_json::from_value(step.clone()).ok())
+}
+
+/// Whether the dialog's one state is still the active document's last one.
+fn is_last(app: &PhotocraftApp, step: &Step) -> bool {
+    app.session.active().is_some_and(|st| st.doc.id.0 == step.doc && st.coalesce.as_deref() == Some(step.key.as_str()))
+}
+
+/// The saved revision of `step`'s document, when it is the active one.
+fn saved_at(app: &PhotocraftApp, step: &Step) -> Option<u64> {
+    app.session.active().filter(|st| st.doc.id.0 == step.doc).map(|st| st.saved_revision)
+}
+
+/// Runs one of the dialog's commands. Neither of them saves the file, so a move of the saved revision while one runs
+/// is the engine keeping a document with no unsaved change saved over a state that changes nothing: the definitions
+/// saved unchanged, a set that already matches the document, an Apply that fails. `step` follows that move, error or
+/// not, so Cancel does not take it for a save.
+fn run_keyed(app: &mut PhotocraftApp, id: &str, mut params: Value, step: Option<&mut Step>) -> Result<(), String> {
+    let Some(step) = step else { return app.run(id, params).map(drop) };
+    params["coalesce"] = json!(step.key);
+    let unsaved_since = step.saved.is_some() && saved_at(app, step) == step.saved;
+    let ran = app.run(id, params).map(drop);
+    if unsaved_since && let Some(saved) = saved_at(app, step) {
+        step.saved = Some(saved);
+    }
+    ran
+}
+
+/// The step of the Apply about to run: the dialog's, or a new one for its first Apply.
+fn next_step(app: &PhotocraftApp) -> Option<Step> {
+    if let Some(mut step) = session_step(app) {
+        step.split |= !is_last(app, &step);
+        return Some(step);
+    }
+    let st = app.session.active()?;
+    // A key no earlier dialog had: the document's revision only grows.
+    Some(Step {
+        key: format!("variables-dialog:{}:{}", st.doc.id.0, st.revision),
+        doc: st.doc.id.0,
+        saved: st.at_saved_revision().then_some(st.saved_revision),
+        split: false,
+    })
+}
+
+/// Saves the edited definitions and data sets as one "Edit Variables" history state, then applies
+/// `index` when given. OK adds its state even when nothing changed. Every Apply of one dialog and the
+/// OK that follows share that one state through `step`, whose key is their `coalesce` key (#26701);
+/// `None` is an OK with no Apply before it.
+fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>, mut step: Option<&mut Step>) -> Result<(), String> {
+    // An Apply saves first too, edited or not: the dialog's state starts as "Edit Variables", not as the apply's own.
+    run_keyed(app, "image.variables.define", state.params(), step.as_deref_mut())?;
+    let Some(index) = index else { return Ok(()) };
+    // Kept before the data set is applied: Cancel also takes back the state of an Apply that failed there.
+    if let Some(step) = step.as_deref() {
+        app.framework.captured.insert(STEP.to_owned(), json!(step));
+    }
+    let applied = run_keyed(app, "image.applyDataSet", json!({"index": index}), step.as_deref_mut());
+    if let Some(step) = step.as_deref() {
+        app.framework.captured.insert(STEP.to_owned(), json!(step));
+    }
+    applied
+}
+
+/// What OK does: saves the definitions and data sets, in the state the dialog's Apply clicks made when
+/// there were any. It applies nothing; the Data Sets page's Apply and Image › Apply Data Set… do.
 fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
-    save(app, &answer.state, None)
+    let mut step = session_step(app);
+    app.framework.captured.remove(STEP);
+    save(app, &answer.state, None, step.as_mut())
+}
+
+/// What Cancel and Escape do: take back the state the dialog's Apply clicks made, so the document, its variables and
+/// its data sets are as they were when the dialog opened, and a document with no unsaved change has none again. That
+/// state is the dialog's only one, and the last one, only while no other edit, undo or redo came after or between the
+/// Apply clicks; otherwise all of it stays (taking back only the last part would leave the rest). The status bar says
+/// so, as it does when the state could not be taken back (a job is running on the document).
+fn cancel(app: &mut PhotocraftApp) {
+    let Some(step) = session_step(app) else { return };
+    app.framework.captured.remove(STEP);
+    if step.split || !is_last(app, &step) {
+        app.ui.status = tl!("Cancel could not take back the applied data set: other changes came after it.").into();
+        return;
+    }
+    if !app.session.rollback() {
+        app.ui.status = tl!("Cancel could not take back the applied data set.").into();
+        return;
+    }
+    // A save since the first Apply wrote the applied set: the document differs from its file again.
+    if let Some(st) = app.session.active_mut()
+        && step.saved == Some(st.saved_revision)
+    {
+        st.saved_revision = st.revision;
+    }
 }
 
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
@@ -588,7 +683,8 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
-        match save(app, &state, Some(index)) {
+        let mut step = next_step(app);
+        match save(app, &state, Some(index), step.as_mut()) {
             Ok(()) => {
                 let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
                 if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
@@ -600,10 +696,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
             Err(error) => app.ui.status = error,
         }
     }
-    if let Some(DialogResult::Ok(answer)) = app.framework.dialogs.take::<VariablesDialog>()
-        && let Err(error) = finish(app, answer)
-    {
-        app.ui.status = error;
+    match app.framework.dialogs.take::<VariablesDialog>() {
+        Some(DialogResult::Ok(answer)) => {
+            if let Err(error) = finish(app, answer) {
+                app.ui.status = error;
+            }
+        }
+        Some(DialogResult::Cancel) => cancel(app),
+        _ => {}
     }
 }
 
