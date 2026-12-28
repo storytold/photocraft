@@ -4,6 +4,10 @@
 //! layer with that block and would take the defaults for an edit and write them over the file's.
 //! The readers follow the PSD import in `photocraft-text` (`para_style`, `apply_txt2_hyphenation`),
 //! for the limits only.
+//!
+//! Hanging punctuation (#31472) came later and has its own marker: a layer without it loads with
+//! the setting off, and an edit would write that over the file's. It is read from the type data
+//! alone, as the import does.
 
 use craft_psd::descriptor::Value as D;
 use craft_psd::engine_data::{self as ed, Value as E};
@@ -23,10 +27,17 @@ pub(crate) fn parse_txt2(data: &[u8]) -> Option<E> {
     ed::parse(&wrapped).ok().filter(|v| matches!(v, E::Dict(_)))
 }
 
-/// Gives `layer` the limits its `psd_raw` and `txt2` hold, as far as they still describe its
-/// text. The Hyphenate switch the layer has stays. A layer without paragraphs (the default
-/// paragraph) is given them when a limit is not the default.
-pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
+/// What a saved type layer's paragraphs lack.
+#[derive(Clone, Copy)]
+pub(crate) struct Missing {
+    pub limits: bool,
+    pub hanging: bool,
+}
+
+/// Gives `layer` the `missing` settings: hanging punctuation from its `psd_raw`, the limits from its
+/// `psd_raw` and `txt2`, as far as those still describe its text. The Hyphenate switch the layer has
+/// stays. A layer without paragraphs (the default paragraph) is given them when one is not the default.
+pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>, missing: Missing) {
     let Some(raw) = layer.psd_raw.clone() else { return };
     let Some(tysh) = parse_tysh(&raw) else { return };
     let was_empty = layer.paragraphs.is_empty();
@@ -40,9 +51,16 @@ pub(crate) fn restore(layer: &mut TextLayer, txt2: Option<&E>) {
             Some(D::Text(s)) => Some(s.to_string_lossy().trim_end_matches('\0').to_string()),
             _ => None,
         };
-        engine_limits(layer, &engine, txt);
+        if missing.limits {
+            engine_limits(layer, &engine, txt.as_deref());
+        }
+        if missing.hanging {
+            let hanging = |look: Look| look("Hanging").and_then(E::as_bool).unwrap_or(false);
+            engine_values(layer, &engine, txt.as_deref(), hanging, |style, on| style.hanging_punctuation = *on);
+        }
     }
-    if let Some(txt2) = txt2
+    if missing.limits
+        && let Some(txt2) = txt2
         && let Some((text, runs)) = txt2_paragraph_runs(&tysh, txt2)
     {
         let own_text = |t: &str| t.strip_suffix('\r').unwrap_or(t).replace('\r', "\n") == layer.text;
@@ -106,13 +124,38 @@ fn byte_lengths(text: &str, lens: &[f64]) -> Vec<usize> {
     out
 }
 
-/// The limits of `engine`'s paragraph runs, resolved through the paragraph sheets as the import
-/// does (the run's own properties, its named sheet, the normal sheet), over the layer's
-/// paragraphs. After a text edit the type data gives one value for every paragraph, when all of
+/// Reads a key of a paragraph run, resolved through its sheets.
+type Look<'l, 'a> = &'l dyn Fn(&str) -> Option<&'a E>;
+
+/// The limits of `engine`'s paragraph runs over the layer's paragraphs ([`engine_values`]).
+fn engine_limits(layer: &mut TextLayer, engine: &E, txt: Option<&str>) {
+    let default = ParagraphStyle::default();
+    let read = |look: Look| -> Limits {
+        let n = |key: &str, d: u32| look(key).and_then(count).unwrap_or(d);
+        (
+            n("HyphenatedWordSize", default.hyphenate_word_size),
+            n("PreHyphen", default.hyphenate_after_first),
+            n("PostHyphen", default.hyphenate_before_last),
+            n("ConsecutiveHyphens", default.hyphenate_limit),
+            look("Zone").and_then(zone).unwrap_or(default.hyphenation_zone),
+        )
+    };
+    engine_values(layer, engine, txt, read, set_limits);
+}
+
+/// What `read` finds in `engine`'s paragraph runs, resolved through the paragraph sheets as the import
+/// does (the run's own properties, its named sheet, the normal sheet), given to the layer's
+/// paragraphs with `apply`. After a text edit the type data gives one value for every paragraph, when all of
 /// its paragraphs have the same.
-fn engine_limits(layer: &mut TextLayer, engine: &E, txt: Option<String>) {
+fn engine_values<'a, T: PartialEq>(
+    layer: &mut TextLayer,
+    engine: &'a E,
+    txt: Option<&str>,
+    read: impl Fn(Look<'_, 'a>) -> T,
+    apply: impl Fn(&mut ParagraphStyle, &T),
+) {
     let ed_text = engine.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str).unwrap_or("");
-    let text = txt.unwrap_or_else(|| ed_text.strip_suffix('\r').unwrap_or(ed_text).to_string()).replace('\r', "\n");
+    let text = txt.unwrap_or_else(|| ed_text.strip_suffix('\r').unwrap_or(ed_text)).replace('\r', "\n");
     let res = engine.get("ResourceDict").or_else(|| engine.get("DocumentResources"));
     let para_set: &[E] = res.and_then(|r| r.get("ParagraphSheetSet")).and_then(E::as_array).unwrap_or(&[]);
     let normal = res
@@ -137,35 +180,23 @@ fn engine_limits(layer: &mut TextLayer, engine: &E, txt: Option<String>) {
         .and_then(E::as_array)
         .map(|a| a.iter().filter_map(|x| x.get("ParagraphSheet")).take(lens.len().max(1)).collect())
         .unwrap_or_default();
-    let default = ParagraphStyle::default();
-    let empty = E::Dict(Vec::new());
-    let found: Vec<(usize, Limits)> = sheets
+    let found: Vec<(usize, T)> = sheets
         .iter()
         .zip(lens)
         .map(|(sheet, len)| {
-            let own = sheet.get("Properties").unwrap_or(&empty);
-            let base = [named(sheet).and_then(|s| s.get("Properties")), normal.and_then(|s| s.get("Properties"))];
-            let look = |key: &str| own.get(key).or_else(|| base.iter().flatten().find_map(|b| b.get(key)));
-            let n = |key: &str, d: u32| look(key).and_then(count).unwrap_or(d);
-            let limits = (
-                n("HyphenatedWordSize", default.hyphenate_word_size),
-                n("PreHyphen", default.hyphenate_after_first),
-                n("PostHyphen", default.hyphenate_before_last),
-                n("ConsecutiveHyphens", default.hyphenate_limit),
-                look("Zone").and_then(zone).unwrap_or(default.hyphenation_zone),
-            );
-            (len, limits)
+            let props = [Some(*sheet), named(sheet), normal].map(|s| s.and_then(|s| s.get("Properties")));
+            (len, read(&|key| props.into_iter().flatten().find_map(|p| p.get(key))))
         })
         .collect();
-    let Some(first) = found.first().map(|f| f.1) else { return };
-    let segs: Vec<(usize, Option<&Limits>)> = if text == layer.text {
-        found.iter().map(|(len, l)| (*len, Some(l))).collect()
-    } else if found.iter().all(|f| f.1 == first) {
-        vec![(layer.text.len().max(1), Some(&found[0].1))]
+    let Some((_, first)) = found.first() else { return };
+    let segs: Vec<(usize, Option<&T>)> = if text == layer.text {
+        found.iter().map(|(len, v)| (*len, Some(v))).collect()
+    } else if found.iter().all(|f| f.1 == *first) {
+        vec![(layer.text.len().max(1), Some(first))]
     } else {
         Vec::new()
     };
-    layer.paragraphs = overlay(std::mem::take(&mut layer.paragraphs), &segs, set_limits);
+    layer.paragraphs = overlay(std::mem::take(&mut layer.paragraphs), &segs, apply);
 }
 
 /// The text and paragraph runs (`/5 /0`) of the numbered `Txt2` object that `tysh`'s `TextIndex`

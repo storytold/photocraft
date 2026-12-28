@@ -18,8 +18,12 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let st = shown.session.active();
         let rows = shown_rows(shown);
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
-        let mut panel =
-            HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
+        // With no document open the panel takes no input, so its buttons stay in place, greyed (#30375).
+        let mut panel = HistoryPanel::new(&rows, current_key(shown))
+            .source(st.and_then(source_key))
+            .can_delete(|key| can_delete(shown, key))
+            .footer(footer(shown))
+            .enabled(st.is_some());
         if let Some(key) = reveal {
             panel = panel.reveal(key);
         }
@@ -111,18 +115,15 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     }
 }
 
-/// The footer buttons: with a snapshot selected the trash deletes it; otherwise it needs a past state.
+/// The footer buttons. They stay in place, as in the reference (#30375): with no document open all three show, greyed
+/// by the disabled panel, and the trash always shows, greyed while the current row is one it cannot delete ([`can_delete`]:
+/// only the first state, a Type Mask being typed, or a state while a warp is open). With a snapshot selected it deletes that.
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
-    let Some(st) = app.session.active() else { return HistoryFooter::default() };
-    HistoryFooter::default()
-        .delete(
-            selected_snapshot(app).is_some()
-                || (st.history.past_len() > 0
-                    && crate::type_tool::typing_mask_rows(app, st) == 0
-                    && crate::distort_ui::is_enabled(app, "history.deleteState") != Some(false)),
-        )
-        .new_snapshot(app.session.is_enabled("history.newSnapshot"))
-        .new_document(app.session.is_enabled("history.newDocument"))
+    let all = HistoryFooter::default().delete(true);
+    if app.session.active().is_none() {
+        return all.new_snapshot(true).new_document(true);
+    }
+    all.new_snapshot(app.session.is_enabled("history.newSnapshot")).new_document(app.session.is_enabled("history.newDocument"))
 }
 
 /// The active document and where its history stands at one moment: what [`file`] compares across a
