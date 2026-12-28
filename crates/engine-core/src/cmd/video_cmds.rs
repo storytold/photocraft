@@ -110,10 +110,6 @@ fn replace_footage_enabled(s: &Session) -> std::result::Result<(), String> {
     active_video(s)
 }
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document".into())
-}
-
 /// Indexed Color and Bitmap documents can't hold video layers (#30672, #31255).
 fn takes_video_layers(s: &Session, command: &str) -> std::result::Result<(), String> {
     match s.active().ok_or("no document")?.doc.mode {
@@ -706,31 +702,31 @@ fn tiff_pages(bytes: &[u8]) -> (Vec<usize>, bool) {
     (pages, info.complete)
 }
 
-/// Import › Video Frames to Layers: load frames from a file/sequence and add each as its own layer.
+/// Import › Video Frames to Layers: load frames from a file or sequence into a new document, one layer per frame, as
+/// the reference application does (#26742). The document takes File › New's next untitled name, the footage's size,
+/// RGB 8 bits and 72 ppi, with no Background; the frames are Layer 1 (the first, at the bottom) to Layer N, and
+/// Layer 1 is active. An open document is left alone, and none needs to be open. Footage that can't be read opens
+/// nothing.
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "file.import.videoFramesToLayers".into(), msg: "need `path`".into() })?
-        .to_string();
-    let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
+    const CMD: &str = "file.import.videoFramesToLayers";
+    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "need `path`".into() })?.to_string();
+    let fmt = Document::pixel_format_for(ColorMode::Rgb, photocraft_color::SampleType::U8);
     let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    // The frames sit at the canvas origin; the canvas reaches the last pixel any of them covers.
+    let (w, h) = frames.iter().map(Surface::content_bounds).filter(|r| !r.is_empty()).fold((1, 1), |(w, h), r| (w.max(r.x1), h.max(r.y1)));
+    let name = crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    let mut doc = Document::new(name, photocraft_doc::Size::new(w.max(1) as u32, h.max(1) as u32), ColorMode::Rgb, photocraft_color::SampleType::U8);
     let n = frames.len();
-    s.edit("Video Frames to Layers", |doc, active| {
-        let mut above = *active;
-        let mut place = crate::layer_place::Place::AutoEditable;
-        for (i, f) in frames.into_iter().enumerate() {
-            let mut l = Layer::raster(format!("Frame {}", i + 1), fmt);
-            if let LayerContent::Raster(surf) = &mut l.content {
-                *surf = f;
-            }
-            above = Some(crate::layer_place::insert_new(doc, above, l, place));
-            place = crate::layer_place::Place::AboveNew;
-        }
-        *active = above;
-        Ok(())
-    })?;
-    Ok(json!({"layers": n, "warnings": warnings}))
+    for (i, f) in frames.into_iter().enumerate() {
+        doc.layers.push(Layer::new(format!("Layer {}", i + 1), LayerContent::Raster(f)));
+    }
+    let first = doc.layers.first().map(|l| l.id);
+    let document = s.add_unsaved_document(doc);
+    if let Some(st) = s.active_mut() {
+        st.set_active_layer(first);
+        *st.selection_mut() = first.into_iter().collect();
+    }
+    Ok(json!({"document": document, "layers": n, "warnings": warnings}))
 }
 
 /// The document's name without its extension, as a file name: a native document keeps whatever
@@ -1024,8 +1020,8 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, active_video, |s, p| reload_frame(s, p)),
         CommandSpec {
-            params: r#"{"path":str (media file or image sequence folder)} → {layers,warnings}"#,
-            ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
+            params: r#"{"path":str (media file or image sequence folder)} → {document,layers,warnings} (opens a new document)"#,
+            ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], |_| Ok(()), |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
             params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
@@ -1040,6 +1036,8 @@ mod blank_group_tests;
 mod blank_modes_tests;
 #[cfg(test)]
 mod blank_rate_tests;
+#[cfg(test)]
+mod frames_to_layers_new_doc_tests;
 #[cfg(test)]
 mod new_from_file_name_tests;
 #[cfg(test)]
