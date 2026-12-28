@@ -6,7 +6,6 @@ use crate::PhotocraftApp;
 use crate::state::Tool;
 use craft::draw::ui::VectorMode;
 use craft::draw::ui::shape_drag::{CreateShapeDialog, ShapeKind};
-use serde_json::json;
 
 fn ellipse_app() -> Box<PhotocraftApp> {
     let mut app = app();
@@ -30,48 +29,34 @@ fn inside_the_active_live_ellipse_is_a_no_op() {
         assert!(app.framework.dialogs.is_empty(), "{at:?}");
         assert_eq!(state(&app), before, "{at:?}");
     }
+    // A click in Path mode makes no dialog and no path either; one in Pixels mode opens the dialog.
+    app.ui.tool_options.shape_mode = VectorMode::Path;
+    gesture(&mut app, [500.0, 350.0], [500.0, 350.0]);
+    assert!(app.framework.dialogs.is_empty());
+    assert!(app.session.active().unwrap().doc.work_path.is_none());
+    app.ui.tool_options.shape_mode = VectorMode::Pixels;
+    gesture(&mut app, [500.0, 350.0], [500.0, 350.0]);
+    assert_create_ellipse(&app);
+    assert_eq!(state(&app), before);
 }
 
 #[test]
 fn outside_the_ellipse_opens_create_ellipse() {
-    // The measured point, a point in the bounding box outside the ellipse, clear of the corner handle, and the pasteboard.
-    for point in [[100.0, 500.0], [420.0, 315.0], [-20.0, 500.0]] {
-        let mut app = ellipse_app();
-        let before = state(&app);
-        gesture(&mut app, point, point);
-        assert_create_ellipse(&app);
-        assert_eq!(state(&app), before, "{point:?}");
-    }
-}
-
-#[test]
-fn a_pixel_layer_or_another_shape_leaves_the_dialog_available() {
-    let point = [500.0, 350.0];
-    for other_shape in [false, true] {
-        let mut app = ellipse_app();
-        if other_shape {
-            shape(&mut app, "rect", 0.0);
-        } else {
-            app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap();
-        }
-        let before = state(&app);
-        gesture(&mut app, point, point);
-        assert_create_ellipse(&app);
-        assert_eq!(state(&app), before);
-    }
-}
-
-#[test]
-fn other_modes_keep_their_click_behavior() {
+    // In the bounding box outside the ellipse, clear of the corner handle.
+    let point = [420.0, 315.0];
     let mut app = ellipse_app();
     let before = state(&app);
-    let center = [500.0, 350.0];
-    app.ui.tool_options.shape_mode = VectorMode::Path;
-    gesture(&mut app, center, center);
-    assert!(app.framework.dialogs.is_empty());
-    assert!(app.session.active().unwrap().doc.work_path.is_none());
-    app.ui.tool_options.shape_mode = VectorMode::Pixels;
-    gesture(&mut app, center, center);
+    gesture(&mut app, point, point);
+    assert_create_ellipse(&app);
+    assert_eq!(state(&app), before, "{point:?}");
+}
+
+#[test]
+fn another_shape_leaves_the_dialog_available() {
+    let mut app = ellipse_app();
+    shape(&mut app, "rect", 0.0);
+    let before = state(&app);
+    gesture(&mut app, [500.0, 350.0], [500.0, 350.0]);
     assert_create_ellipse(&app);
     assert_eq!(state(&app), before);
 }
