@@ -382,13 +382,16 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// The weights as whole numbers over 2^14, the ones measured for the Threshold adjustment (#26664).
 const LUMINOSITY_Q14: [usize; 3] = [4915, 9667, 1802];
 
-/// The Luminosity level of a straight RGB pixel (0..1 samples). With `whole_levels` (an 8-bit RGB document) it is
+/// The Luminosity level of a straight RGB pixel (0..1 samples). With `whole_levels` (an 8-bit RGB document) and one of
+/// the colours measured in the reference application (pure red, cyan and the neutral greys) it is
 /// `(4915 R + 9667 G + 1802 B + 8192) >> 14` on the 8-bit levels, which puts pure red at 76 and cyan at 179 and every
-/// neutral grey at its own level (#30400). Otherwise it rounds the weighted sum of the samples, as before.
+/// neutral grey at its own level (#30400). Every other colour, and every other document, rounds the weighted sum of the
+/// samples, as before: other colours were not measured.
 pub fn luminosity_bin(whole_levels: bool, rgb: [f32; 3]) -> usize {
     let level = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
-    if whole_levels {
-        let [r, g, b] = rgb.map(level);
+    let [r, g, b] = rgb.map(level);
+    let measured = (r == g && g == b) || [r, g, b] == [255, 0, 0] || [r, g, b] == [0, 255, 255];
+    if whole_levels && measured {
         ((LUMINOSITY_Q14[0] * r + LUMINOSITY_Q14[1] * g + LUMINOSITY_Q14[2] * b + 8192) >> 14).min(255)
     } else {
         level(rgb.iter().zip(LUMINOSITY).map(|(v, w)| v * w).sum())

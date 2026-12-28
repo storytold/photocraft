@@ -1,6 +1,7 @@
 //! The Histogram panel counts pure red at Luminosity 76 and cyan at 179 in an 8-bit RGB document, greys at their level,
-//! and the Color Sampler marks agree with the bars. The channel counts the Levels, Curves and Threshold editors read, the
-//! other colour spaces, Indexed and Multichannel documents and 16/32-bit documents keep their counts.
+//! and the Color Sampler marks agree with the bars. Colours that were not measured keep their weighted-sum level, and so
+//! do the channel counts the Levels, Curves and Threshold editors read, the other colour spaces, Indexed and
+//! Multichannel documents and 16/32-bit documents.
 
 use photocraft_doc::adjust::ToneSpace;
 use photocraft_doc::{ColorMode, SampleType};
@@ -70,24 +71,28 @@ fn the_sampler_marks_the_level_of_the_bar() {
     assert_eq!(sampler([0, 255, 255], HistChannel::Luminosity), 179);
 }
 
-/// Other colours follow the same whole-number formula. Its weights are not exactly 0.30, 0.59 and 0.11, and the old f32
-/// sum lands just above or just below a half rather than on it, so the two can differ by one level, up or down. Over all
-/// 8-bit colours they differ only where the exact sum 0.30 R + 0.59 G + 0.11 B is a half, and on about half of those
-/// colours (more often one level lower than higher); never by more than one level.
+/// Colours the issue did not measure (anything but pure red, cyan and the neutral greys) keep the level the weighted sum
+/// gave them, in the bars and in the sampler marks.
 #[test]
 fn other_colours_are_within_one_level_of_the_old_sum() {
     for r in (0..=255u32).step_by(15) {
         for g in (0..=255u32).step_by(15) {
             for b in (0..=255u32).step_by(15) {
+                if (r == g && g == b) || [r, g, b] == [255, 0, 0] || [r, g, b] == [0, 255, 255] {
+                    continue;
+                }
                 let old = ((r as f32 / 255.0 * 0.30 + g as f32 / 255.0 * 0.59 + b as f32 / 255.0 * 0.11) * 255.0).round() as i32;
                 let new = i32::from(sampler([r as u8, g as u8, b as u8], HistChannel::Luminosity));
-                assert!((old - new).abs() <= 1, "{r},{g},{b}: old {old}, new {new}");
+                assert_eq!(old, new, "{r},{g},{b}");
             }
         }
     }
+    // RGB (0, 0, 50) sits on a half of the exact sum, which the whole-number formula would move: it stays at 6.
+    assert_eq!(sampler([0, 0, 50], HistChannel::Luminosity), 6);
+    assert_eq!(only_level(&histograms("#000032", 8, ToneSpace::Rgb).lum), 6);
 }
 
-/// Colours that are not on a half keep today's levels.
+/// Colours that are not on a half keep today's levels too.
 #[test]
 fn colours_off_a_tie_keep_their_level() {
     for (hex, level) in [("#00ff00", 150), ("#0000ff", 28), ("#ffff00", 227), ("#ff00ff", 105), ("#ff8000", 152), ("#336699", 92)] {
