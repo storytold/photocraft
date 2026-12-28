@@ -682,6 +682,10 @@ pub struct ToolState {
     pub brush_saved_rev: u64,
     /// A layer mask is the edit target ([`ToolState::target_mask`]).
     pub mask_targeted: bool,
+    /// `mask_targeted` is left over from a mask no longer there to edit
+    /// ([`Session::note_left_over_mask_target`](crate::Session::note_left_over_mask_target)); targeting a mask again
+    /// clears it.
+    pub(crate) mask_target_left_over: bool,
     /// One alpha channel, spot channel or ink is using the layer-mask swatch pair without targeting a layer mask.
     pub alpha_swatches: bool,
     /// The foreground/background pair of the edit target that isn't current: the layer pixels'
@@ -882,6 +886,7 @@ impl ToolState {
     /// Switch the layer-mask target. Returns whether it changed.
     pub fn target_mask(&mut self, mask: bool) -> bool {
         let changed = self.mask_targeted != mask;
+        self.mask_target_left_over = false;
         self.target_mask_with_alpha(mask, self.alpha_swatches);
         changed
     }
@@ -994,6 +999,7 @@ impl Default for ToolState {
             brush_rev: 0,
             brush_saved_rev: 0,
             mask_targeted: false,
+            mask_target_left_over: false,
             alpha_swatches: false,
             other_colors: Self::MASK_COLORS,
             cmyk_picks: Vec::new(),

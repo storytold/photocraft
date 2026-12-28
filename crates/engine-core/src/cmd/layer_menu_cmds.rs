@@ -1674,11 +1674,11 @@ mod color_decontaminate_mask_tests;
 #[path = "layer_mask_from_transparency_history_tests.rs"]
 mod layer_mask_from_transparency_history_tests;
 #[cfg(test)]
-#[path = "matting_enabled_tests.rs"]
-mod matting_enabled_tests;
-#[cfg(test)]
 #[path = "layer_mask_from_transparency_pixels_tests.rs"]
 mod layer_mask_from_transparency_pixels_tests;
+#[cfg(test)]
+#[path = "matting_enabled_tests.rs"]
+mod matting_enabled_tests;
 
 #[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]

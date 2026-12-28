@@ -137,6 +137,50 @@ fn the_mask_target_goes_with_a_deleted_or_applied_mask() {
     }
 }
 
+/// `Session::set_active_layer`, which the desktop uses after placing a file or picking a path's layer, drops the mask
+/// target of the layer before as `select_layer` does.
+#[test]
+fn the_mask_target_does_not_follow_through_set_active_layer() {
+    let mut s = session(8);
+    let unmasked = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    target_a_mask(&mut s);
+    s.set_active_layer(Some(unmasked));
+    assert_matting(&mut s, true, "a layer without a mask");
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_matting(&mut s, true, "its new mask, colour channels targeted");
+}
+
+/// A background job that replaces the masked layer by one without a mask (Merge Down) leaves no mask target behind.
+#[test]
+fn the_mask_target_goes_with_a_layer_a_background_job_replaces() {
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    target_a_mask(&mut s);
+    if let crate::jobs::Started::Job(job) = s.start("layer.mergeDown", json!({})).unwrap() {
+        s.wait_job(job).unwrap();
+    }
+    assert!(s.active().unwrap().active_layer.and_then(|id| s.active().unwrap().doc.layer(id)).unwrap().mask.is_none());
+    assert_matting(&mut s, true, "the merged layer, without a mask");
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_matting(&mut s, true, "its new mask, colour channels targeted");
+}
+
+/// Targeting a mask again through the tools' own setter makes a left-over mask target count again.
+#[test]
+fn targeting_the_mask_through_the_tools_again_counts() {
+    let mut s = session(8);
+    let unmasked = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    target_a_mask(&mut s);
+    s.select_layer(unmasked).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    assert_matting(&mut s, true, "a left-over mask target");
+    s.tools.target_mask(false);
+    s.tools.target_mask(true);
+    assert_matting(&mut s, false, "the mask targeted again");
+}
+
 #[test]
 fn a_tool_flag_left_on_a_layer_without_a_mask_is_ignored() {
     let mut s = session(8);

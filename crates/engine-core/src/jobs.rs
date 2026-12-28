@@ -2665,6 +2665,7 @@ impl Session {
         let before = self.active_layer_stamp();
         self.finish_job_step(job, r);
         self.note_layer_change(before);
+        self.note_left_over_mask_target();
     }
 
     fn finish_job_step(&mut self, mut job: Running, r: Result<Payload>) {
