@@ -87,12 +87,16 @@ mod inner_shadow_local_angle_tests;
 #[cfg(not(target_arch = "wasm32"))] // `crate::control`, which the tests drive, is native only.
 mod name_field_tests;
 #[cfg(test)]
+mod new_style_shadow_ranges_tests;
+#[cfg(test)]
 mod opacity_alert_tests;
 #[cfg(test)]
 mod outer_glow_last_values_tests;
 #[cfg(test)]
 mod panel_live_tests;
-mod pattern_field;
+#[cfg(test)]
+mod pattern_delete_confirm_tests;
+pub(crate) mod pattern_field;
 #[cfg(test)]
 mod pattern_overlay_drag_tests;
 #[cfg(test)]
@@ -1166,13 +1170,17 @@ fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
 #[derive(craft::ui::contract::MemoProps)]
 struct StylePresets {
     groups: Vec<(String, Vec<String>)>,
+    /// The styles outside the groups, after the last one as in the Styles panel (#32118).
+    outside: Vec<String>,
     library: std::sync::Arc<Tracked<StyleLibrary>>,
 }
 
 /// The Styles page's presets.
 fn style_presets(app: &mut PhotocraftApp) -> PresetSource<'static, String> {
-    let groups = app.session.presets().styles.iter().map(|group| (group.name.clone(), group.items.iter().map(|st| st.name.clone()).collect())).collect();
-    let inputs = StylePresets { groups, library: StyleLibrary::held(app) };
+    let (groups, outside) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
+    let groups = groups.iter().map(|group| (group.name.clone(), group.items.iter().map(|st| st.name.clone()).collect())).collect();
+    let outside = outside.iter().map(|st| st.name.clone()).collect();
+    let inputs = StylePresets { groups, outside, library: StyleLibrary::held(app) };
     PresetSource::new(inputs, PresetFns::new(style_rows).thumb(style_thumb))
 }
 
@@ -1183,6 +1191,7 @@ fn style_rows(inputs: &StylePresets, _: &Env) -> Vec<PresetRow<String>> {
         rows.push(PresetRow::group(format!("group/{group}"), group.clone(), 0).count(styles.len()));
         rows.extend(styles.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 1)));
     }
+    rows.extend(inputs.outside.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)));
     rows
 }
 
@@ -1590,9 +1599,44 @@ fn apply_style_preset(app: &mut PhotocraftApp, dialog: DialogId, name: &str) {
     app.layer_style_loaded = loaded;
 }
 
+/// The `style.presets.new` effect list for the draft's enabled instances, each with the factory
+/// defaults for what the page leaves unset. An Inner or Drop Shadow the layer already had goes with its
+/// stored effect, and a Distance or Size the user did not touch is left out, as OK leaves it out:
+/// one a file carries outside the page's ranges is not clamped into the saved style (#21668).
+fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
+    style
+        .effects
+        .iter()
+        .filter(|e| e.on)
+        .map(|e| {
+            let kind = e.kind.key();
+            let mut params = with_defaults(kind, &style_params_json(&e.params));
+            if matches!(kind, "innerShadow" | "dropShadow")
+                && let Some(fx) = fx_of(&e.params)
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                let shown = values_of(&original, light);
+                for key in ["distance", "size"] {
+                    if edits.get(key) == shown.get(key) {
+                        edits.remove(key);
+                    }
+                }
+                // Only enabled instances are listed, and one the file had switched off may have
+                // been switched on in the dialog: the snapshot's own state must not win.
+                edits.insert("enabled".into(), json!(true));
+                return json!([kind, params, fx]);
+            }
+            json!([kind, params])
+        })
+        .collect()
+}
+
 /// Saves the draft's enabled instances and blending page as a style preset.
 fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
+    // The light the layer's effects were read with, as OK compares against it.
+    let light = app.session.active().map_or(120.0, |s| s.doc.global_light.angle);
     // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
     let mut style = match app.session.active().and_then(|s| pattern_anchor(&s.doc, layer)) {
         Some(anchor) => relinked(&style, anchor),
@@ -1601,8 +1645,7 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     for e in style.effects.iter_mut().filter(|e| e.kind == EffectKind::Stroke) {
         with_stroke_phase(&mut e.params);
     }
-    let entries: Vec<Value> =
-        style.effects.iter().filter(|e| e.on).map(|e| json!([e.kind.key(), with_defaults(e.kind.key(), &style_params_json(&e.params))])).collect();
+    let entries = new_style_entries(&style, light);
     let b = &style.blending;
     let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
     if let Ok(v) = app.run("style.presets.new", params) {
