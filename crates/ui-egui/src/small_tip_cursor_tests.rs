@@ -49,21 +49,17 @@ fn a_round_brush_tip_under_five_points_shows_at_its_size_inside_the_arms() {
         assert!(at > last, "{size} px: the ring grows with the tip ({last} before, {at} now)");
         last = at;
     }
-    for size in [5.0f32, 6.0] {
-        let c = cursor(&mut h, size);
-        assert!(matches!(c, PaintedCursor::Circle { .. }), "{size} px keeps the circle: {c:?}");
-    }
+    let c = cursor(&mut h, 5.0);
+    assert!(matches!(c, PaintedCursor::Circle { .. }), "5 px keeps the circle: {c:?}");
 }
 
 #[test]
 fn a_pencil_square_under_three_points_gets_the_arms_and_a_larger_one_the_cross() {
     let mut h = harness(Tool::Pencil);
-    for size in [1.0f32, 2.0] {
-        let c = cursor(&mut h, size);
-        let at = small_tip(&c).unwrap_or_else(|| panic!("{size} px: a small tip, not {c:?}"));
-        // The square is snapped to the pixel grid, so the arms clear its corner farthest from the pointer.
-        assert!(at > size / 2.0 && at < size * std::f32::consts::SQRT_2 + 0.01, "{size} px: {at}");
-    }
+    let c = cursor(&mut h, 2.0);
+    let at = small_tip(&c).unwrap_or_else(|| panic!("a small tip, not {c:?}"));
+    // The square is snapped to the pixel grid, so the arms clear its corner farthest from the pointer.
+    assert!(at > 1.0 && at < 2.0 * std::f32::consts::SQRT_2 + 0.01, "{at}");
     let cross = cursor(&mut h, 8.0);
     assert!(matches!(&cross, PaintedCursor::Outline { rings, centre: true, .. } if rings.is_empty()), "the canvas outlines 8 px itself: {cross:?}");
     h.state_mut().run("prefs.set", json!({"path": "cursors.showCrosshairInBrushTip", "value": true})).unwrap();

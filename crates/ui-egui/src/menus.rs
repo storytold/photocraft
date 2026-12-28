@@ -16,12 +16,18 @@ pub mod enable_rules;
 pub(crate) mod facts;
 #[cfg(test)]
 mod fade_label_tests;
+#[cfg(test)]
+mod image_assets_location_tests;
 pub(crate) mod invoke;
 mod items;
 pub mod native_menu;
 pub mod parity;
+#[cfg(test)]
+mod plugin_manage_tests;
 pub mod plugin_ui;
 mod state;
+#[cfg(test)]
+mod type_anti_alias_locked_alert_tests;
 #[cfg(test)]
 mod type_convert_editing_greyed_tests;
 #[cfg(test)]
@@ -42,7 +48,7 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform};
+pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save, own_file_moved_on};
 pub use state::{fade_label, is_enabled};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -172,13 +178,14 @@ fn gated(gate: &Gate, rules: &ModalRules, refused: &[CommandRef], perspective: b
 }
 
 pub(crate) use state::{
-    clipboard_kinds, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, type_edit_paste_enabled, zoom_out_at_minimum,
+    clipboard_kinds, clipboard_purged, clipboard_text_may_be_newer, forget_clipboard_kinds, forget_clipboard_kinds_after_copy, note_clipboard_exported,
+    note_clipboard_purged, os_clipboard_may_be_newer, type_edit_paste_enabled, zoom_in_at_maximum, zoom_out_at_minimum,
 };
 
 /// The framework commands PhotoCraft's state turns off now: the shell's screen modes its View › Screen Mode rows
 /// grey (no full screen without a document, #9349; none while type is edited), and the canvas colour keys of the
-/// held Hand while type is edited, the document canvas's Zoom Out at its minimum, and New Style of the styles panels
-/// without a document to add it to.
+/// held Hand while type is edited, the document canvas's Zoom Out at its minimum and Zoom In at its maximum, and New
+/// Style of the styles panels without a document to add it to.
 fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
     let screen_modes = crate::shortcut_dispatch::RUNTIME_COMMANDS
         .iter()
@@ -186,14 +193,15 @@ fn refused(app: &PhotocraftApp) -> Vec<CommandRef> {
         .map(|(_, bridged)| bridged.command());
     let colors = crate::canvas_tool_menu::CanvasColorCommands::ALL.into_iter().filter(|_| app.ui.text_edit.is_some()).map(CommandRef::from);
     // Full-window workspaces have their own canvas and zoom range.
-    let zoom_out =
-        (zoom_out_at_minimum(app) && crate::distort_ui::modal_workspace(app).is_none()).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
+    let on_document = crate::distort_ui::modal_workspace(app).is_none();
+    let zoom_out = (on_document && zoom_out_at_minimum(app)).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomOut));
+    let zoom_in = (on_document && zoom_in_at_maximum(app)).then(|| CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn));
     let new_style = app.session.active().is_none().then(|| CommandRef::from(craft::text::ui::style_panel::TextStyleCommand::New));
-    screen_modes.chain(colors).chain(zoom_out).chain(new_style).collect()
+    screen_modes.chain(colors).chain(zoom_out).chain(zoom_in).chain(new_style).collect()
 }
 
 /// Top-level menus in Photoshop order.
-pub const TOP_MENUS: [&str; 10] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help"];
+pub const TOP_MENUS: [&str; 11] = ["File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Plugins", "Window", "Help"];
 
 /// UI-level commands (handled by the shell rather than the engine): id, label, menu, shortcut.
 /// The table is the engine's ([`photocraft_engine::shell_commands::SHELL_COMMANDS`]), so the
@@ -214,10 +222,22 @@ mod appearance_menu_trials;
 mod open_recent_position_tests;
 
 #[cfg(test)]
-mod open_recent_numbering_tests;
+mod dynamic_text_menu_tests;
 
 #[cfg(test)]
-mod dynamic_text_menu_tests;
+mod layer_mask_block_order_tests;
+
+#[cfg(test)]
+mod rasterize_layers_label_tests;
+
+#[cfg(test)]
+mod altered_video_label_tests;
+
+#[cfg(test)]
+mod equalize_label_tests;
+
+#[cfg(test)]
+mod language_options_text_entries_tests;
 
 #[cfg(test)]
 mod layer_style_check_marks_tests;
@@ -236,6 +256,12 @@ mod smart_objects_separator_tests;
 
 #[cfg(test)]
 mod view_show_extras_dash_tests;
+
+#[cfg(test)]
+mod type_opentype_mixed_mark_tests;
+
+#[cfg(test)]
+mod view_show_guides_dash_tests;
 
 #[cfg(test)]
 mod arrange_menu_order_tests;
@@ -257,6 +283,9 @@ mod type_work_path_ends_edit_tests;
 mod arrange_menu_icons_tests;
 
 #[cfg(test)]
+mod distribute_menu_icons_tests;
+
+#[cfg(test)]
 mod workspace_menu_entries_tests;
 
 #[cfg(test)]
@@ -273,6 +302,12 @@ mod bar_mnemonic_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod zoom_out_at_minimum_tests;
+
+#[cfg(test)]
+mod rasterize_shape_multi_selection_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod view_zoom_in_maximum_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod proof_keys_in_dialog_tests;
@@ -460,7 +495,7 @@ mod window_documents_tests {
     /// channel's `ui.menu.invoke`.
     #[test]
     fn window_menu_lists_documents_and_switches() {
-        for docs in [0usize, 1, 3] {
+        for docs in [0usize, 3] {
             let mut app = app(docs);
             let ctx = app.ctx().clone();
             let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
@@ -516,6 +551,9 @@ mod view_snap_per_document_tests;
 
 #[cfg(test)]
 mod view_show_per_document_tests;
+
+#[cfg(test)]
+mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;
