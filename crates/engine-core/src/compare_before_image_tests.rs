@@ -904,6 +904,26 @@ fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill() {
     assert_eq!((bounds(&was, GREEN), alpha(&was, 90, 10)), (opened, 0.0));
 }
 
+/// 80 x 60 without a Background, the green layer `over` on top of a white one.
+fn layered(over: impl FnOnce(&mut Layer)) -> Session {
+    let mut doc = Document::new("layered", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let mut white = Layer::raster("white", PixelFormat::RGBA8);
+    white.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
+    let mut layer = Layer::raster("over", PixelFormat::RGBA8);
+    layer.surface_mut().unwrap().fill_rect(Rect::new(70, 10, 95, 30), &GREEN);
+    over(&mut layer);
+    doc.layers.push(white);
+    doc.layers.push(layer);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s
+}
+
+/// The ways a canvas gets 20 pixels wider on the right.
+fn wider() -> [(&'static str, Value); 2] {
+    [("image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"})), ("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 60}))]
+}
+
 /// A turn by any angle draws a fill again from its settings, but "before" turns the pixels the file stored for it.
 #[test]
 fn a_turn_by_any_angle_keeps_the_stored_pixels_of_a_fill_in_before() {

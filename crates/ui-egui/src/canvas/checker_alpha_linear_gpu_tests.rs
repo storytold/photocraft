@@ -163,6 +163,9 @@ fn an_unedited_image_looks_the_same_on_both_sides_of_a_comparison() {
         // The copy opens with the squares in it.
         h.state_mut().run("image.duplicate", json!({})).unwrap();
         h.state_mut().run("view.actualPixels", json!({})).unwrap();
+        // Below 100 % the warning's mix differs between linear light and the encoded values.
+        let warning = json!({"path": "transparencyAndGamut", "value": {"gamutWarningColor": "#999999", "gamutWarningOpacity": 50}});
+        h.state_mut().run("prefs.set", warning).unwrap();
         h.run_steps(8);
         let shown = |h: &mut Harness| colors(h, &[[52.5, 84.5], [60.5, 84.5], [148.5, 84.5], [244.5, 84.5], [4.5, 4.5]]);
         let plain = shown(&mut h);

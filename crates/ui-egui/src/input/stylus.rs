@@ -296,6 +296,8 @@ impl Stylus {
                 app.ui.tool = Tool::Eraser;
                 // A tool switch forgets the Shift-click stroke anchor (#17669).
                 app.last_stroke_end = None;
+                // As for a held letter: a comparison ends first, so the tip gives back the tool from before it.
+                crate::canvas::compare_split::settle(app);
                 // A tool switch like any other: Add New Artboard's placing mode ends (#11386).
                 crate::tool_memory::ended_by_tool(app);
                 true

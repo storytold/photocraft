@@ -678,7 +678,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             scroll_bar,
         };
         let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-        super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
+        let opened_grid = super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -868,10 +868,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
-            if let Some(source) = source {
-                // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
-                let started = crate::gpu_canvas::now_ms();
-                craft::ui::canvas_controls::PixelGrid::new(label.clone(), source).show_at(ui, body.rect);
+            // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
+            let started = crate::gpu_canvas::now_ms();
+            if super::compare_split::pixel_grid(ui, body.rect, &label, source, opened_grid.as_ref()) {
                 picture_cost(ctx, &mut picture_ms, "pixel grid", started);
             }
         }

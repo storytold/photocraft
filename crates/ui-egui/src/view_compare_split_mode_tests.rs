@@ -264,6 +264,44 @@ fn it_waits_for_an_open_edit() {
     assert!(h.state().distort.perspective.is_some());
     assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err());
     assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
+    let planes = json!([{"src": [[0, 0], [400, 0], [400, 300], [0, 300]], "dst": [[60, 0], [400, 0], [400, 300], [0, 300]]}]);
+    crate::perspective_ui::control(h.state_mut(), &json!({"planes": planes})).unwrap();
+    let past = |h: &H| h.state().session.active().unwrap().history.past_len();
+    let steps = past(&h);
+    crate::perspective_ui::commit(h.state_mut());
+    assert!(past(&h) > steps, "and can still be committed: {}", h.state().ui.status);
+}
+
+/// The side that shows the current image shows the document, not a value a panel drag proposes: the drag's edit is
+/// refused.
+#[test]
+fn a_gradient_stop_dragged_in_properties_is_not_previewed() {
+    let mut h = harness();
+    h.state_mut().run(photocraft_engine::gradient_fill_cmds::CREATE, json!({"from": [0, 150], "to": [400, 150]})).unwrap();
+    h.run_steps(8);
+    for comparing in [false, true] {
+        if comparing {
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            invoke(&mut h, COMMAND, json!({})).unwrap();
+        }
+        let committed = h.state().session.active().unwrap().doc.clone();
+        let stop = h
+            .get_all_by_role(Role::GraphicsObject)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Color stop 1 of 2")))
+            .expect("the first stop in Properties")
+            .rect()
+            .center();
+        pointer(&mut h, stop);
+        button(&mut h, stop, true);
+        pointer(&mut h, stop + vec2(20.0, 0.0));
+        pointer(&mut h, stop + vec2(40.0, 0.0));
+        assert!(crate::gradient_ui::canvas_key(h.state()).is_some(), "the drag proposes a value, comparing: {comparing}");
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        assert_eq!(Arc::ptr_eq(&shown, &committed), comparing, "comparing: {comparing}");
+        button(&mut h, stop + vec2(40.0, 0.0), false);
+        h.run_steps(4);
+    }
+    assert!(on(h.state()));
 }
 
 /// A job started before could change the compared document once it ends.
@@ -296,6 +334,17 @@ fn a_selected_tool_preset_keeps_its_highlight() {
         assert!(h.state().ui.presets_ui.selected.contains_key(key), "comparing: {}", on(h.state()));
     }
     assert!(!on(h.state()));
+
+    // A letter held for a moment gives the tool from before the mode back, so the preset stays that tool's.
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let hold = |pressed| Event::Key { key: Key::E, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.event(hold(true));
+    h.run_steps(40);
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Eraser));
+    h.event(hold(false));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the letter was held, not tapped");
+    assert!(h.state().ui.presets_ui.selected.contains_key(key), "after the held letter");
 }
 
 #[test]
@@ -702,6 +751,35 @@ mod gpu_tests {
         invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
         let middle = Pos2::new(image_x(&h, 200.0), y);
         assert!(line_x(&h) >= right - 1.0 && shows_opened(&mut h, middle), "a line past the image shows one version");
+    }
+
+    /// Above 500 % the pixel grid takes its colours from what it lies over, so an edit does not show in its lines over
+    /// the opened image.
+    #[test]
+    fn the_pixel_grid_over_the_opened_image_does_not_follow_the_current_one() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let mut h = harness();
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+        app.run("select.rect", json!({"x": 20, "y": 0, "width": 20, "height": 30})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.view.show.pixel_grid = true;
+        h.run_steps(4);
+        h.state_mut().ui.views.last_mut().unwrap().zoom = 8.0;
+        h.run_steps(4);
+        invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+        // The darkest of the screen pixels across the grid line left of the document's pixel column `x`.
+        let line = |h: &mut H, x: f64| {
+            let at = testing::to_screen(h.state(), [x, 10.5]);
+            let ppp = h.ctx.pixels_per_point();
+            let image = h.render().expect("the window renders");
+            let (x, y) = ((at.x * ppp) as u32, (at.y * ppp) as u32);
+            (x - 2..=x + 2).map(|x| image.get_pixel(x, y).0[0]).min().unwrap()
+        };
+        let (unedited, edited) = (line(&mut h, 10.0), line(&mut h, 30.0));
+        assert!(unedited < 250, "a line shows over white: {unedited}");
+        assert!(edited.abs_diff(unedited) <= 2, "the same line where the current image was painted: {edited}, {unedited}");
     }
 
     #[test]
