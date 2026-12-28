@@ -40,6 +40,9 @@ box applies the same geometry to every selected native component, including part
 and feathered selections; the selection outline moves once and the edit has one Undo
 step. Other encoded samples and layer transparency remain unchanged. Starting Free
 Transform preserves all eyes and requires every selected component to be visible.
+On 32-bit RGB and Grayscale documents, Free Transform uses Bilinear for all smooth
+methods on a Quick Mask, just as it does on a saved channel or raster mask. The
+transform box and `edit.transform` both honour Nearest Neighbor when selected.
 An unlinked raster mask transforms independently. A targeted linked mask moves with its
 layer and linked vector mask unless a pixel selection limits the edit to the mask. Multiple
 selected layers keep their linked masks together. An isolated mask can start in the ordinary

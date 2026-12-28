@@ -1,12 +1,14 @@
 use super::*;
 use photocraft_doc::LayerMask;
 
-fn fixture(depth: u32, target: &Value) -> Session {
+fn fixture(mode: &str, depth: u32, target: &Value) -> Session {
     let mut session = crate::session();
-    session.execute("file.new", json!({"width": 50, "height": 45, "depth": depth})).unwrap();
+    session.execute("file.new", json!({"width": 50, "height": 45, "mode": mode, "depth": depth})).unwrap();
     session.execute("layer.new.layer", json!({})).unwrap();
     if target.is_object() {
         session.execute("channel.new", json!({})).unwrap();
+    } else if *target == "quickMask" {
+        session.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     }
     session
         .edit("Test pattern", |doc, active| {
@@ -22,6 +24,8 @@ fn fixture(depth: u32, target: &Value) -> Session {
                     let mut mask = LayerMask::hide_all();
                     mask.linked = false;
                     &mut layer.mask.insert(mask).surface
+                } else if *target == "quickMask" {
+                    &mut doc.quick_mask.as_mut().unwrap().surface
                 } else {
                     &mut doc.channels[0].surface
                 };
@@ -48,6 +52,8 @@ fn transformed(s: &mut Session, target: &Value, transform: &Value, interpolation
         st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap()
     } else if *target == "mask" {
         &st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface
+    } else if *target == "quickMask" {
+        &st.doc.quick_mask.as_ref().unwrap().surface
     } else {
         &st.doc.channels[0].surface
     }
@@ -57,9 +63,27 @@ fn transformed(s: &mut Session, target: &Value, transform: &Value, interpolation
 }
 
 #[test]
+fn quick_mask_free_transform_follows_document_depth() {
+    let target = json!("quickMask");
+    let transform = json!({"rotate": 30});
+    for mode in ["rgb", "gray"] {
+        for depth in [8, 16, 32] {
+            let mut session = fixture(mode, depth, &target);
+            let linear = transformed(&mut session, &target, &transform, Some("bilinear"));
+            let nearest = transformed(&mut session, &target, &transform, Some("nearest"));
+            assert!(nearest != linear, "Nearest keeps its own sampling at {depth} bit {mode}");
+            for choice in ["bicubic", "bicubicSmoother", "bicubicSharper", "bicubicAutomatic"] {
+                let result = transformed(&mut session, &target, &transform, Some(choice));
+                assert_eq!(result == linear, depth == 32, "{choice} at {depth} bit {mode}");
+            }
+        }
+    }
+}
+
+#[test]
 fn float_rgb_free_transform_smooth_choices_match_bilinear_on_pixels_masks_and_channels() {
     for target in [json!("pixels"), json!("mask"), json!({"channel": 0})] {
-        let mut session = fixture(32, &target);
+        let mut session = fixture("rgb", 32, &target);
         for transform in [
             json!({"scaleX": 173, "scaleY": 173}),
             json!({"scaleX": 57, "scaleY": 57}),
@@ -133,7 +157,7 @@ fn integer_rgb_free_transform_retains_its_cubic_interpolation() {
     let target = json!("pixels");
     let scale = json!({"scaleX": 173, "scaleY": 173});
     for depth in [8, 16] {
-        let mut session = fixture(depth, &target);
+        let mut session = fixture("rgb", depth, &target);
         let linear = transformed(&mut session, &target, &scale, Some("bilinear"));
         let cubic = transformed(&mut session, &target, &scale, Some("bicubic"));
         assert!(cubic != linear, "{depth}-bit interpolation");
@@ -143,7 +167,7 @@ fn integer_rgb_free_transform_retains_its_cubic_interpolation() {
 #[test]
 fn an_integer_surface_in_a_float_document_keeps_its_cubic_sampler() {
     let target = json!("pixels");
-    let mut session = fixture(32, &target);
+    let mut session = fixture("rgb", 32, &target);
     session
         .edit("Integer layer", |doc, active| {
             let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
