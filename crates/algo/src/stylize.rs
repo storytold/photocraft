@@ -186,22 +186,14 @@ pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let cc = if ctx.alpha { n - 1 } else { n };
     let sub = subtractive(ctx);
-    let white = if sub {
-        vec![0.0; cc]
-    } else {
-        from_rgba(&fmt(ctx), [1.0; 4])
-    };
+    let white = if sub { vec![0.0; cc] } else { from_rgba(&fmt(ctx), [1.0; 4]) };
     let mut res = src.crop(out);
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         for (c, v) in px.iter_mut().enumerate().take(cc) {
             let g = |dx: i32, dy: i32| {
-                if ctx.alpha && src.get(x + dx, y + dy, cc) == 0.0 {
-                    white[c]
-                } else {
-                    src.get(x + dx, y + dy, c)
-                }
+                if ctx.alpha && src.get(x + dx, y + dy, cc) == 0.0 { white[c] } else { src.get(x + dx, y + dy, c) }
             };
             let gx = (g(1, -1) + 2.0 * g(1, 0) + g(1, 1)) - (g(-1, -1) + 2.0 * g(-1, 0) + g(-1, 1));
             let gy = (g(-1, 1) + 2.0 * g(0, 1) + g(1, 1)) - (g(-1, -1) + 2.0 * g(0, -1) + g(1, -1));
