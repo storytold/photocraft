@@ -118,41 +118,42 @@ fn an_unreadable_file_does_not_stop_the_others() {
 
 /// A member that finishes after a later one does not take the active document from it, whichever order the opens
 /// finish in. The set stays tracked, as every completion ends it ([`crate::jobs_ui::end_batch`]), while a member is
-/// queued or opening, and goes once the last one is in. When the later member's tab is closed the last one still open
-/// stays active, also when another open has reused the closed document's id.
+/// queued or opening, and goes once the last one is in. When the last pick's tab is closed before the first pick
+/// finishes, the last one still open becomes active.
 #[test]
 fn a_member_finishing_late_leaves_the_last_picked_open_document_active() {
-    let (mut app, _files) = app_with(true);
-    for _ in 0..3 {
-        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    for last_closed in [false, true] {
+        let (mut app, _files) = app_with(true);
+        for _ in 0..3 {
+            app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+        }
+        let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
+        let batch = crate::jobs_ui::begin_batch(&mut app);
+        let finish = |app: &mut PhotocraftApp, seq: usize| member_opened(app, batch, seq, ids[seq]);
+        // The first pick is queued behind the job limit while the second and third finish.
+        queue_member(&mut app, batch, 0);
+        crate::jobs_ui::end_batch(&mut app);
+        finish(&mut app, 2);
+        crate::jobs_ui::end_batch(&mut app);
+        finish(&mut app, 1);
+        crate::jobs_ui::end_batch(&mut app);
+        assert_eq!(app.jobs.batches.len(), 1, "the set is kept while a member is queued");
+        // It starts, and is still opening when the others' completions end the set.
+        run_member(&mut app, batch, 0);
+        crate::jobs_ui::end_batch(&mut app);
+        assert_eq!(app.jobs.batches.len(), 1, "the set is kept while a member is opening");
+        if last_closed {
+            // The last pick is closed while the first is still opening.
+            app.session.close(2);
+        }
+        // The first pick finishes last and does not take over; its completion ends the set, as the open path does.
+        app.jobs.opens.clear();
+        finish(&mut app, 0);
+        crate::jobs_ui::end_batch(&mut app);
+        let expected = if last_closed { ids[1] } else { ids[2] };
+        assert_eq!(app.session.active().map(|s| s.doc.id), Some(expected), "last pick closed: {last_closed}");
+        assert!(app.jobs.batches.is_empty(), "the set is forgotten once every member is in");
     }
-    let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
-    let batch = crate::jobs_ui::begin_batch(&mut app);
-    let order = |seq| Some(crate::jobs_ui::OpenOrder { batch, seq });
-    let finish = |app: &mut PhotocraftApp, seq: usize| member_opened(app, batch, seq, ids[seq]);
-    // The first pick is queued behind the job limit while the second and third finish.
-    queue_member(&mut app, batch, 0);
-    crate::jobs_ui::end_batch(&mut app);
-    finish(&mut app, 2);
-    crate::jobs_ui::end_batch(&mut app);
-    finish(&mut app, 1);
-    crate::jobs_ui::end_batch(&mut app);
-    assert_eq!(app.jobs.batches.len(), 1, "the set is kept while a member is queued");
-    // It starts, and is still opening when the others' completions end the set.
-    run_member(&mut app, batch, 0);
-    crate::jobs_ui::end_batch(&mut app);
-    assert_eq!(app.jobs.batches.len(), 1, "the set is kept while a member is opening");
-    // The first pick finishes last and does not take over; its completion ends the set.
-    app.jobs.opens.clear();
-    finish(&mut app, 0);
-    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[2]));
-    // The last pick closed: the second, still open, is active when a member finishes late.
-    app.session.close(2);
-    app.session.set_active(0);
-    crate::jobs_ui::keep_last_active(&mut app, order(0));
-    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[1]));
-    crate::jobs_ui::end_batch(&mut app);
-    assert!(app.jobs.batches.is_empty(), "the set is forgotten once every member is in");
 }
 
 /// A script that closes the member that just opened and then goes to another member's tab keeps that tab; the focus a
