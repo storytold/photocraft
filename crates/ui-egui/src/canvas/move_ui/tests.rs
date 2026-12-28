@@ -543,14 +543,14 @@ fn enter(app: &mut PhotocraftApp) {
     crate::canvas::testing::key(app, egui::Key::Enter, egui::Modifiers::NONE);
 }
 
-/// #578: with a selection the Move tool drags the selected pixels (from anywhere, without an
+/// #578: a Move drag that starts inside the selection drags the selected pixels (without an
 /// Auto-Select pick), not the layer; ↩ drops them as one "Move" step that one undo takes back.
 #[test]
 fn with_a_selection_the_move_tool_moves_only_the_selected_pixels() {
     for depth in [8, 16, 32] {
         let (mut app, id) = selected_pixels(depth);
         let steps = app.session.active().unwrap().history.past_len();
-        drag(&mut app, [50.0, 40.0], [60.0, 45.0], egui::Modifiers::NONE);
+        drag(&mut app, [16.0, 16.0], [26.0, 21.0], egui::Modifiers::NONE);
         assert_eq!(offset(&app), Some((10, 5)), "{depth}-bit: floating");
         let shown = super::display_doc(&mut app, 0).unwrap().0;
         let shown_alpha = |x, y| shown.layer(id).unwrap().surface().unwrap().rgba(x, y)[3];
@@ -606,17 +606,18 @@ fn dragging_selected_pixels_shrinks_the_ants_to_them() {
     }
 }
 
-/// ⌘-drag with a painting tool drags the selected pixels as the Move tool does, also when ⌘
-/// comes with the event (control channel, MCP) rather than as the held-key override.
+/// ⌘-drag with a painting tool, from inside the selection, drags the selected pixels as the Move tool does, also when
+/// ⌘ comes with the event (control channel, MCP) rather than as the held-key override.
 #[test]
 fn command_drag_with_a_painting_tool_moves_only_the_selected_pixels() {
     let (mut app, id) = selected_pixels(8);
     app.ui.tool = Tool::Brush;
     app.ui.tool_options.move_auto_select = false;
     let cmd = egui::Modifiers { mac_cmd: true, command: true, ..Default::default() };
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    drag(&mut app, [16.0, 16.0], [26.0, 21.0], cmd);
     assert_eq!(offset(&app), Some((10, 5)), "the selected pixels float");
-    drag(&mut app, [50.0, 40.0], [60.0, 45.0], cmd);
+    // The piece now shows at (18..34, 13..29): a press there is inside the selection.
+    drag(&mut app, [26.0, 21.0], [36.0, 26.0], cmd);
     assert_eq!(offset(&app), Some((20, 10)), "a second drag moves the same floating piece");
     app.run("select.drop", json!({})).unwrap();
     assert!(alpha(&app, id, 10, 10) == 0.0 && alpha(&app, id, 40, 30) == 1.0, "the red square moved");
@@ -850,6 +851,62 @@ fn a_costly_drag_of_a_layer_blending_with_the_layers_around_it_keeps_its_outline
         start_costly_drag(&mut app);
         assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
         assert!(!super::snapshot_drag(&app), "{case}: no snapshot that would show the layer as it won't look once dropped");
+    }
+}
+
+/// A mask that reveals all but a stripe down the band's middle (`linked` or not).
+fn striped_mask(linked: bool) -> photocraft_doc::LayerMask {
+    let mut mask = photocraft_doc::LayerMask::reveal_all();
+    mask.surface.fill_rect(Rect::new(1024, 0, 2048, 4096), &[0.0]);
+    mask.linked = linked;
+    mask
+}
+
+/// Puts the band in a new group with a mask (`linked` or not), the band selected again.
+fn band_in_masked_group(app: &mut PhotocraftApp, linked: bool) {
+    let band = app.session.active().unwrap().active_layer.unwrap();
+    app.session.execute("layer.groupLayers", json!({})).unwrap();
+    app.session
+        .edit("mask", |doc, _| {
+            let group = doc.walk().iter().find(|(_, _, l)| l.children().is_some_and(|c| c.iter().any(|c| c.id == band))).map(|(_, _, l)| l.id);
+            doc.layer_mut(group.unwrap()).unwrap().mask = Some(striped_mask(linked));
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("layer.select", json!({"layer": band.0})).unwrap();
+}
+
+/// Gives the band a mask (`linked` or not).
+fn masked_band(app: &mut PhotocraftApp, linked: bool) {
+    app.session
+        .edit("mask", |doc, a| {
+            doc.layer_mut(a.unwrap()).unwrap().mask = Some(striped_mask(linked));
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The drop leaves a mask that stays put cutting the moved layers where it is: a group's mask when
+/// the layers in it move (the group stays, its mask with it, linked or not), or a moving layer's
+/// unlinked mask. A snapshot of the layers cut by it would carry the mask along: such costly drags
+/// keep their outline and arrow. A linked mask moves with its layer, and the snapshot shows both.
+// Native only: the web build keeps the outline (no thread to render a snapshot on).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_costly_drag_under_a_mask_that_stays_put_keeps_its_outline() {
+    let cases: [(&str, Setup, bool); 4] = [
+        ("in a group with a linked mask", |app| band_in_masked_group(app, true), false),
+        ("in a group with an unlinked mask", |app| band_in_masked_group(app, false), false),
+        ("with an unlinked mask", |app| masked_band(app, false), false),
+        // Last: one snapshot renders at a time.
+        ("with a linked mask", |app| masked_band(app, true), true),
+    ];
+    for (case, setup, snapshot) in cases {
+        let mut app = banded();
+        setup(&mut app);
+        start_costly_drag(&mut app);
+        assert!(app.move_preview.as_ref().is_some_and(|p| p.too_big), "{case}: too costly to follow live");
+        assert_eq!(super::snapshot_drag(&app), snapshot, "{case}: a snapshot only where the mask moves along");
     }
 }
 

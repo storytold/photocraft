@@ -156,3 +156,33 @@ fn a_release_within_the_click_distance_does_not_move_the_image() {
     assert_eq!(content(&app, frame).1, [before[0] + 4, before[1], before[2] + 4, before[3]], "4 px moves it by 4");
     assert_eq!(entries(&app).len(), history.len() + 1);
 }
+
+/// #33936: with the image already selected, as framing leaves it, a click adds no step and each drag is a "Move". A
+/// click on its handle adds none either, and a drag there still scales it.
+#[test]
+fn the_selected_image_moves_by_drag_and_scales_by_its_handles() {
+    let (mut app, frame) = at_100();
+    let (image, before) = content(&app, frame);
+    select(&mut app, frame, Target::Content);
+    let history = entries(&app);
+    for at in [[100.0, 90.0], [150.0, 130.0]] {
+        drag(&mut app, at, at);
+        assert_eq!(entries(&app), history, "a click at {at:?} adds no step");
+        assert!(app.ui.transform.is_none(), "no transform left open");
+        assert_eq!(app.session.active().unwrap().active_layer, Some(image), "the image stays selected");
+    }
+    for (n, (from, to)) in [([100.0, 90.0], [130.0, 90.0]), ([110.0, 100.0], [110.0, 110.0])].into_iter().enumerate() {
+        drag(&mut app, from, to);
+        let now = entries(&app);
+        assert_eq!(now.len(), history.len() + n + 1, "one step per drag");
+        assert_eq!(now.last().map(String::as_str), Some("Move"));
+    }
+    let (_, moved) = content(&app, frame);
+    assert_eq!(moved, [before[0] + 30, before[1] + 10, before[2] + 30, before[3] + 10]);
+    let corner = [f64::from(moved[2]), f64::from(moved[3])];
+    drag(&mut app, corner, [corner[0] + 50.0, corner[1] + 40.0]);
+    let (_, scaled) = content(&app, frame);
+    assert_eq!([scaled[0], scaled[1]], [moved[0], moved[1]], "the opposite corner stays");
+    assert!(scaled[2] > moved[2] && scaled[3] > moved[3], "the handle scales the image: {scaled:?}");
+    assert_eq!(frame_box(&app, frame), [60, 60, 140, 120], "the frame stayed");
+}

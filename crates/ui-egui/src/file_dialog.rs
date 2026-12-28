@@ -932,10 +932,26 @@ fn web_picked(answer: Option<FileDialogAnswer>) -> Picked {
     }
 }
 
-/// Whether `dir` is a folder on disk. The web has no file system, so nothing is remembered there.
+/// How long a command waits to hear whether the folder its dialog would start in exists.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDER_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether `dir` is a folder on disk. One that doesn't answer within [`FOLDER_WAIT`] counts as gone:
+/// Windows takes about 21 s to give up on a network share that is off, and this runs on the UI
+/// thread. The web has no file system, so nothing is remembered there.
 #[cfg(not(target_arch = "wasm32"))]
 fn folder_exists(dir: &Path) -> bool {
-    dir.is_dir()
+    let dir = dir.to_path_buf();
+    answers_yes_within(FOLDER_WAIT, move || dir.is_dir())
+}
+
+/// Whether `ask`, run on a thread of its own, says yes within `limit`. One still asking is left to
+/// finish by itself.
+#[cfg(not(target_arch = "wasm32"))]
+fn answers_yes_within(limit: std::time::Duration, ask: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let (answer, answered) = std::sync::mpsc::channel();
+    let asking = std::thread::Builder::new().name("start-folder-check".into()).spawn(move || answer.send(ask()));
+    asking.is_ok() && answered.recv_timeout(limit).unwrap_or(false)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1080,7 +1096,7 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
     }
     let Some(layer) = crate::services::plain_raster(doc) else {
         // Not a Lab document's layers, nor what PSD's layer blocks can't keep.
-        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::losses_at(doc, "doc.tif").is_empty();
+        let tiff = photocraft_io::tiff_layers::keeps_layers(doc) && photocraft_engine::file_cmds::holds_layers(doc, "psd");
         return SaveAsState::Layered { tiff };
     };
     let lone = if doc.background().is_some() {
@@ -1101,12 +1117,13 @@ pub(crate) fn save_as_state(doc: &photocraft_doc::Document) -> SaveAsState {
 impl SaveAsState {
     /// Whether Save As offers the type `id` (a save type's first extension) for `doc`, whose
     /// state this is: only types that keep the whole document, as measured on #26060. PSD, PSB,
-    /// .pcraft and OpenRaster when they drop nothing ([`photocraft_engine::file_cmds::holds`]); a
+    /// .pcraft and OpenRaster when they keep the layers ([`photocraft_engine::file_cmds::holds_layers`]:
+    /// Content Credentials that are on, which only .pcraft stores, take no type off the list); a
     /// layered document also PDF, and TIFF where it keeps the layers; a flat document the types
     /// [`flat_keeps`] names. States the measurements don't cover keep every type.
     pub(crate) fn keeps(self, doc: &photocraft_doc::Document, id: &str) -> bool {
         if matches!(id, "psd" | "psb" | "pcraft" | "ora") {
-            return photocraft_engine::file_cmds::holds(doc, id);
+            return photocraft_engine::file_cmds::holds_layers(doc, id);
         }
         match self {
             SaveAsState::Unmeasured => true,
@@ -1186,6 +1203,9 @@ mod save_as_format_list_tests;
 #[path = "file_dialog/save_dialog_title_tests.rs"]
 mod save_dialog_title_tests;
 
+#[cfg(test)]
+#[path = "file_dialog/replace_title_tests.rs"]
+mod replace_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;

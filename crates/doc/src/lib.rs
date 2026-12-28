@@ -677,6 +677,9 @@ pub struct SmartObject {
     /// The smart filter mask (one per smart object, as in Photoshop): where the
     /// filter stack's result shows over the unfiltered content.
     pub filter_mask: Option<LayerMask>,
+    /// The filter mask was deleted from these smart filters, rather than never painted (a mask is stored only once it
+    /// is painted). Erase to History reads it from its source. Not saved: a reopened document reads as never painted.
+    pub filter_mask_deleted: bool,
     /// Edit › Transform › Warp on the smart object, in source-image coordinates; applied before
     /// `transform` when re-rendering from the source, so warping stays lossless.
     pub warp: Option<photocraft_geom::warp::Warp>,
@@ -712,12 +715,19 @@ impl SmartObject {
             psd_raw: None,
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: None,
             drawn_interpolation: None,
             perspective: None,
         }
+    }
+
+    /// Drops the filter mask, noting the deletion while the object still has the smart filters it belonged to.
+    pub fn drop_filter_mask(&mut self) {
+        let had = self.filter_mask.take().is_some();
+        self.filter_mask_deleted = !self.smart_filters.is_empty() && (had || self.filter_mask_deleted);
     }
 
     /// Resampling used to render the placement: the explicit choice, else the preference it was last drawn with,
@@ -1033,6 +1043,19 @@ pub enum ColorIndicates {
     SelectedAreas,
 }
 
+/// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
+/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// compare equal whatever it is, and no file keeps it.
+#[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
+pub struct ChannelId(Arc<()>);
+
+impl ChannelId {
+    /// Whether both are one channel's; `==` can't tell, as it compares what channels hold.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
 /// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
 /// together. Transparency does not count (#29077).
 pub const MAX_CHANNELS: usize = 56;
@@ -1053,6 +1076,8 @@ pub struct AlphaChannel {
     /// Overlay opacity (0..1).
     pub opacity: f32,
     pub indicates: ColorIndicates,
+    /// A copy made to be a channel of its own takes a new one.
+    pub id: ChannelId,
 }
 
 impl AlphaChannel {
@@ -1060,7 +1085,15 @@ impl AlphaChannel {
     pub const DEFAULT_COLOR: Color = Color::rgb(1.0, 0.0, 0.0);
 
     pub fn new(name: impl Into<String>, surface: Surface) -> Self {
-        Self { name: name.into(), surface, spot: None, color: Self::DEFAULT_COLOR, opacity: 0.5, indicates: ColorIndicates::MaskedAreas }
+        Self {
+            name: name.into(),
+            surface,
+            spot: None,
+            color: Self::DEFAULT_COLOR,
+            opacity: 0.5,
+            indicates: ColorIndicates::MaskedAreas,
+            id: ChannelId::default(),
+        }
     }
 
     /// Overlay coverage (0..1, before opacity) of the Quick Mask, which stores selection strength:
@@ -1193,8 +1226,16 @@ pub struct Document {
     pub duotone: Option<Duotone>,
     /// Window › Layer Comps, top to bottom as listed in the panel.
     pub layer_comps: Vec<LayerComp>,
-    /// Id of the comp applied last (PSD `lastAppliedComp`); None = the document's own state.
+    /// Id of the comp with the apply marker: the one applied, created or duplicated last (PSD
+    /// `lastAppliedComp`); None = the document's own state.
     pub last_applied_comp: Option<u32>,
+    /// Id of the comp the layers were last laid out from, where that is not `last_applied_comp`: a
+    /// duplicated comp takes the apply marker without being applied (#30506). None = the marked
+    /// comp; 0 = the document's own state. Applying a comp reads it to tell an edited layout, which
+    /// becomes the Last Document State, from an unedited one. `.pcraft` keeps it, and names this comp as
+    /// `last_applied_comp` too so that older builds compare the layers with it; PSD has no field for
+    /// it, so a PSD marks this comp instead where the marked one records something else.
+    pub layout_comp: Option<u32>,
     /// "Last Document State": layer state saved when a comp is applied over the document's own
     /// state, restored by `layerComp.restoreLastDocumentState`. Its id is 0.
     pub last_document_state: Option<LayerComp>,
@@ -1213,10 +1254,29 @@ pub struct Document {
     /// How the document's lossy file was encoded (its JPEG quality, WebP lossy or lossless,
     /// PNG stereo pairing), so a save writes it back the same way rather than at fixed defaults.
     pub file_encoding: FileEncoding,
-    /// Top-level layers of a temporary document (Merge Group, export) that were taken out of an
-    /// artboard. The render still lays their effects out as inside one (see
-    /// [`Document::in_artboard`]). Empty in a document being edited.
+    /// Content Credentials are on for this document (Preferences › History & Content Credentials, #16838): File ›
+    /// New starts a document with them on when the preference says so. Saving one cannot attach them yet (#1050).
+    pub content_credentials: bool,
+    /// Top-level layers taken out of artboards, in temporary documents and native Smart Object
+    /// contents. Their effects retain their artboard frame (see [`Document::in_artboard`]).
     pub from_artboard: Vec<LayerId>,
+    /// Layer › Layer Style › Hide All Effects ran last (Show All Effects clears it), so the menu entry reads
+    /// Show All Effects. Part of the document, so undo and redo move it with the effects. Not saved: a reopened
+    /// file's entry reads Hide All Effects.
+    pub effects_hidden: bool,
+    /// The canvas changes (rotation, Image Size, Crop…) between the document as opened and this one.
+    pub canvas_state: CanvasState,
+}
+
+/// Names the canvas changes a document has had since it was opened, 0 for none; the session that has it open keeps what
+/// they were. Not saved, and not content: documents that differ only here are equal.
+#[derive(Clone, Copy, Debug, Default, craft_ui_macros::PlainData)]
+pub struct CanvasState(pub u32);
+
+impl PartialEq for CanvasState {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The encoder settings a document's file was opened or saved with: what File › Save and the
@@ -1287,6 +1347,7 @@ impl Document {
             duotone: None,
             layer_comps: Vec::new(),
             last_applied_comp: None,
+            layout_comp: None,
             last_document_state: None,
             measurement: Measurement::default(),
             notes: Vec::new(),
@@ -1295,7 +1356,10 @@ impl Document {
             variables: Variables::default(),
             timeline: None,
             file_encoding: FileEncoding::default(),
+            content_credentials: false,
             from_artboard: Vec::new(),
+            effects_hidden: false,
+            canvas_state: CanvasState::default(),
         }
     }
 
@@ -1498,6 +1562,17 @@ impl Document {
         }
     }
 
+    /// The identities of the saved and spot channels, in their order.
+    pub fn channel_ids(&self) -> Vec<ChannelId> {
+        self.channels.iter().map(|channel| channel.id.clone()).collect()
+    }
+
+    /// Where the saved or spot channel at `index` is in `other`, another state of this document, if it is there.
+    pub fn channel_in(&self, index: usize, other: &Document) -> Option<usize> {
+        let id = &self.channels.get(index)?.id;
+        other.channels.iter().position(|channel| channel.id.is(id))
+    }
+
     pub fn layer(&self, id: LayerId) -> Option<&Layer> {
         self.layer_at(self.layers.index().path(id)?)
     }
@@ -1632,9 +1707,9 @@ impl Document {
 
     /// The "Layer N" a new plain layer is suggested: one above the highest parsed number among
     /// the names of every layer and group in the document, at any depth (#17366, #19650,
-    /// #22446), or 1. Only Layer > New > Layer and its dialog use this; other callers keep
-    /// [`Self::next_layer_name`]. Names must have the exact "Layer " prefix, and a number too
-    /// large for u64 is not counted.
+    /// #22446), or 1. Layer > New > Layer, its dialog and New Video Layer from File use this;
+    /// other callers keep [`Self::next_layer_name`]. Names must have the exact "Layer " prefix,
+    /// and a number too large for u64 is not counted.
     pub fn next_layer_suggestion(&self) -> String {
         fn highest(layers: &[Layer]) -> Option<u64> {
             layers
@@ -1653,20 +1728,31 @@ impl Document {
     }
 
     /// Name for a copy of a layer named `name`, unique in the document: "Layer 1 copy", then
-    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" (or "copy N") is
-    /// numbered from its root rather than growing another "copy".
+    /// "Layer 1 copy 2", "Layer 1 copy 3"… A name that already ends in "copy" is numbered from its
+    /// root rather than growing another "copy", and one that ends in "copy N" counts on from N, also
+    /// when a lower number is free (#32914).
     pub fn copy_name(&self, name: &str) -> String {
-        let root = match name.rsplit_once(" copy") {
-            Some((root, rest)) if rest.is_empty() || rest.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => root,
-            _ => name,
+        let (root, number) = match name.rsplit_once(" copy") {
+            Some((root, "")) => (root, None),
+            Some((root, rest)) => match rest.strip_prefix(' ') {
+                Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (root, n.parse::<u64>().ok()),
+                _ => (name, None),
+            },
+            None => (name, None),
         };
         let names: std::collections::HashSet<&str> = self.walk().into_iter().map(|(_, _, l)| l.name.as_str()).collect();
         let first = format!("{root} copy");
+        // At most `names.len() + 1` candidates are needed, fewer only where the numbers run out at `u64::MAX`.
+        let free = |from: u64| (from..=from.saturating_add(names.len() as u64)).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str()));
+        if let Some(counted_on) = number.and_then(|n| n.checked_add(1)).and_then(free) {
+            return counted_on;
+        }
+        // No number to count on from, or none left above it: start over at "copy".
         if !names.contains(first.as_str()) {
             return first;
         }
-        // At most `names.len() + 1` candidates are needed, so the search always succeeds.
-        (2..=names.len() + 2).map(|n| format!("{root} copy {n}")).find(|n| !names.contains(n.as_str())).unwrap_or(first)
+        // The search from 2 has all its candidates, so it always succeeds.
+        free(2).unwrap_or(first)
     }
 
     /// Top-most layer id, useful as the default active layer.
