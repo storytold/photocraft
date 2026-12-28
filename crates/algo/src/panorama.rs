@@ -475,21 +475,15 @@ type Residual = ([f64; 2], [f64; 2]);
 /// How far the offset between a pair's correspondences would change across an image of `size`
 /// if it followed their trend: the least-squares slope of each offset component against each
 /// position, times the image extent, summed over both positions and taken as the larger of the
-/// two components. Corners sit on whole pixels in each image, so a correspondence within a pixel of
-/// `offset` is rounding noise that cancels in the fit. One that is further is a mismatch the
-/// caller discards. Exact translations have no trend, and a few noisy matches at the edge of the
-/// overlap move it little; a scale change shows even when the displaced matches are among
-/// agreeing ones, because it lines up with position. Without spread in either position there is
-/// no trend to measure along it.
+/// two components. Every correspondence counts, including those that disagree with `offset` by
+/// more than a pixel: they are what a scale change displaces furthest, so dropping them first
+/// would leave only agreeing matches and hide it. Exact translations have no trend, and a few
+/// noisy matches at the edge of the overlap move it little; a scale change shows even when the
+/// displaced matches are among agreeing ones, because it lines up with position. Without spread
+/// in either position there is no trend to measure along it.
 fn offset_drift(pair: &PairMatch, offset: (i32, i32), size: (usize, usize)) -> f64 {
     let offset = [f64::from(offset.0), f64::from(offset.1)];
-    let points: Vec<Residual> = pair
-        .pts_a
-        .iter()
-        .zip(&pair.pts_b)
-        .map(|(a, b)| (*b, [a[0] - b[0] - offset[0], a[1] - b[1] - offset[1]]))
-        .filter(|(_, o)| o.iter().all(|v| v.abs() <= 1.0))
-        .collect();
+    let points: Vec<Residual> = pair.pts_a.iter().zip(&pair.pts_b).map(|(a, b)| (*b, [a[0] - b[0] - offset[0], a[1] - b[1] - offset[1]])).collect();
     let n = points.len() as f64;
     if n == 0.0 {
         return 0.0;

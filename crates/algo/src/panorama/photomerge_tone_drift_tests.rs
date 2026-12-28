@@ -78,6 +78,18 @@ fn clustered_agreement_does_not_discard_far_correspondences_that_show_scale() {
 }
 
 #[test]
+fn displaced_far_correspondences_more_than_a_pixel_off_still_show_scale() {
+    // At this scale the two far matches sit two pixels from the offset the rest agree on.
+    let points: Vec<_> = (0..20)
+        .map(|i| {
+            let x = if i < 18 { i } else { 70 + (i - 18) * 10 } as f64;
+            ([x, (i * 47 % 160) as f64], offset_at(x, 1.025))
+        })
+        .collect();
+    assert!(pair_alignment(1.025, points).is_none());
+}
+
+#[test]
 fn an_agreeing_far_correspondence_does_not_hide_scale_among_rounded_offsets() {
     // Whole-pixel corners round the drift either way while it is under a pixel, so agreeing and
     // displaced matches mix; the offset still grows with position.
