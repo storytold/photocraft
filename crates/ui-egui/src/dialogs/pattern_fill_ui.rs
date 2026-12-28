@@ -43,6 +43,9 @@ pub(crate) struct Session {
     document: DocId,
     target: Target,
     creation_params: Value,
+    /// What the menu's properties form showed for a layer the new fill takes over, when the fill comes from that form.
+    /// Properties left out of `creation_params` rely on it, so a change of it before OK refuses the creation.
+    reuse_baseline: Option<Value>,
     opened: PatternFillOptions,
     preview: Option<Preview>,
     /// The swatches' textures. The picker paints them by id and doesn't ask the texture cache again, so the dialog
@@ -88,8 +91,16 @@ fn start(app: &mut PhotocraftApp, idx: usize, document: DocId, target: Target, o
         .collect();
     let dialog = PatternFillDialog::new(options.clone(), swatches).canvas(CanvasHost::primary(app, idx).canvas_id());
     let id = app.framework.dialogs.open(dialog);
-    app.pattern_fill.session =
-        Some(Session { serial, document, target, creation_params: json!({}), opened: options, preview: None, _swatch_textures: swatch_textures });
+    app.pattern_fill.session = Some(Session {
+        serial,
+        document,
+        target,
+        creation_params: json!({}),
+        reuse_baseline: None,
+        opened: options,
+        preview: None,
+        _swatch_textures: swatch_textures,
+    });
     id
 }
 
@@ -133,10 +144,11 @@ pub(crate) fn open_new(app: &mut PhotocraftApp) -> Result<DialogId, String> {
 }
 
 /// The menu's New Layer step feeds both the preview and the final creation command.
-pub(crate) fn open_new_with_props(app: &mut PhotocraftApp, props: Value) -> Result<DialogId, String> {
+pub(crate) fn open_new_with_props(app: &mut PhotocraftApp, props: Value, reuse_baseline: Value) -> Result<DialogId, String> {
     let id = open_new(app)?;
     if let Some(session) = &mut app.pattern_fill.session {
         session.creation_params = props;
+        session.reuse_baseline = Some(reuse_baseline);
     }
     Ok(id)
 }
@@ -181,11 +193,16 @@ fn target_is_active(app: &PhotocraftApp, session: &Session) -> bool {
     app.session.active().is_some_and(|st| st.doc.id == session.document)
 }
 
-/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion.
+/// A new fill inserts above the active layer frozen when the dialog opened; an edit has no insertion. A fill that
+/// came from the properties form also still has the reuse state that form showed: an empty layer edited meanwhile
+/// would be left alone and the omitted properties would fall back to defaults.
 fn insertion_unchanged(app: &PhotocraftApp, session: &Session) -> bool {
     match session.target {
         Target::Edit(_) => true,
-        Target::Create { insert } => app.session.active().is_some_and(|st| st.active_layer == insert),
+        Target::Create { insert } => {
+            app.session.active().is_some_and(|st| st.active_layer == insert)
+                && session.reuse_baseline.as_ref().is_none_or(|baseline| *baseline == crate::new_layer_ui::reuse_baseline(app))
+        }
     }
 }
 

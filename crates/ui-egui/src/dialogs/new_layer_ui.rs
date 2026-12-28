@@ -162,9 +162,17 @@ fn open_with_origin(app: &mut PhotocraftApp, origin: Value) -> Result<DialogId, 
     }))
 }
 
+/// The context a Pattern Fill creation depends on: the document, the layer it goes above, and what the form shows for
+/// a layer the fill would take over (`reuse`). A change of any of them since the form opened makes the omitted
+/// properties mean something else, so each stage compares against this.
 fn pattern_insertion(app: &PhotocraftApp) -> Option<Value> {
     let st = app.session.active()?;
-    Some(json!({"document": st.doc.id.0, "insert": st.active_layer.map(|layer| layer.0)}))
+    Some(json!({"document": st.doc.id.0, "insert": st.active_layer.map(|layer| layer.0), "reuse": reuse_baseline(app)}))
+}
+
+/// What the Pattern Fill properties form opens with now, as the creation command's reuse of an empty layer reads it.
+pub(crate) fn reuse_baseline(app: &PhotocraftApp) -> Value {
+    app.session.active().map(|st| serde_json::to_value(pattern_opening(&st.doc, st.active_layer)).unwrap_or(Value::Null)).unwrap_or(Value::Null)
 }
 
 /// The values the Pattern Fill properties form opens with. A new layer starts from the form's defaults and the numbered
@@ -226,7 +234,7 @@ fn open_pattern_fill(app: &mut PhotocraftApp, fields: &DialogFields) -> Result<D
         return Err(tl!("The active document or insertion layer changed. Reopen the dialog.").into());
     }
     let opening = app.session.active().map(|st| pattern_opening(&st.doc, st.active_layer)).unwrap_or_default();
-    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, &opening))
+    crate::pattern_fill_ui::open_new_with_props(app, pattern_properties(fields, &opening), reuse_baseline(app))
 }
 
 /// The properties the user changed on the Pattern Fill form: each value that differs from what the form opened with

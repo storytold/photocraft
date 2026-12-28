@@ -194,3 +194,38 @@ fn form_over_an_empty_layer_opens_with_its_properties_and_a_default_choice_is_an
     let layer = app.session.active().unwrap().doc.layer(sky).unwrap();
     assert_eq!((layer.name.as_str(), layer.label, layer.blend, layer.opacity), ("Sky", LabelColor::None, BlendMode::Normal, 1.0));
 }
+
+fn edit_the_reused_layer(app: &mut PhotocraftApp) {
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+}
+
+#[test]
+fn reused_layer_edited_while_the_properties_form_is_open_refuses_the_first_confirmation() {
+    let mut app = app();
+    let sky = custom_empty_layer(&mut app);
+    menu(&mut app);
+    edit_the_reused_layer(&mut app);
+    let before = app.session.active().unwrap().doc.clone();
+    confirm(&mut app);
+    assert!(app.ui.status_error);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
+    assert!(Arc::ptr_eq(&app.session.active().unwrap().doc, &before));
+    assert!(matches!(app.session.active().unwrap().doc.layer(sky).unwrap().content, photocraft_doc::LayerContent::Raster(_)));
+}
+
+#[test]
+fn reused_layer_edited_while_pattern_fill_is_open_refuses_its_confirmation() {
+    let mut app = app();
+    let sky = custom_empty_layer(&mut app);
+    menu(&mut app);
+    confirm(&mut app);
+    assert_eq!(app.framework.dialogs.open_dialogs()[0].key.as_deref(), Some("patternFill"));
+    // A layer that is no longer empty is not taken over, so the omitted properties would fall back to defaults.
+    edit_the_reused_layer(&mut app);
+    let before = app.session.active().unwrap().doc.clone();
+    confirm(&mut app);
+    assert!(app.ui.status_error);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(Arc::ptr_eq(doc, &before));
+    assert!(matches!(doc.layer(sky).unwrap().content, photocraft_doc::LayerContent::Raster(_)));
+}
