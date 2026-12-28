@@ -315,6 +315,8 @@ mod mask_properties_tests;
 #[cfg(test)]
 mod color_lookup_layer_props_tests;
 #[cfg(test)]
+mod smart_object_locks_tests;
+#[cfg(test)]
 mod smart_object_reset_button_tests;
 
 #[cfg(test)]

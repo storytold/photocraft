@@ -453,6 +453,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
     key.feed_hash(&reset_transform_enabled(app, layer));
+    key.feed_hash(&smart_position_locked(layer));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
@@ -480,6 +481,12 @@ const RESET_TRANSFORM: &str = "layer.smartObjects.resetTransform";
 /// object gets it), else whether its command can run (#31366).
 fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
     matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
+}
+
+/// Whether a smart object's position is locked (Lock All or Lock Position): its W, H, X and Y are greyed then, as the
+/// reference application greys them, instead of looking usable while the command refuses what is typed (#31375).
+fn smart_position_locked(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Smart(_)) && (layer.locks.all || layer.locks.position)
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -526,7 +533,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
-    let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
+    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer);
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -978,15 +985,22 @@ pub fn visible_quick_actions(app: &PhotocraftApp, content: &LayerContent) -> Vec
 /// The Quick Actions section: one command button per shown action, two columns when the panel is
 /// wide enough. A click fires the command, which the menus run (the ones with dialogs open them).
 fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &LayerContent) {
-    let actions = visible_quick_actions(app, content);
+    // A smart object keeps all its buttons and greys the ones whose command is refused (Lock All), as the reference
+    // application keeps them in place; every other kind lists only what can run (#31375).
+    let video = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.video.is_some());
+    let actions: Vec<(&str, &str, bool)> = if matches!(content, LayerContent::Smart(_)) && !video {
+        quick_actions(content).iter().filter(|(_, id)| crate::menus::is_live(id)).map(|&(label, id)| (label, id, crate::menus::is_enabled(app, id))).collect()
+    } else {
+        visible_quick_actions(app, content).into_iter().map(|(label, id)| (label, id, true)).collect()
+    };
     if actions.is_empty() {
         return;
     }
     Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
-            for &(label, id) in &actions {
-                Button::command(CommandRef::new(id)).label(tl!(label)).sizing(Sizing::FillWidth).show(ui);
+            for &(label, id, enabled) in &actions {
+                Button::command(CommandRef::new(id)).label(tl!(label)).enabled(enabled).sizing(Sizing::FillWidth).show(ui);
             }
         });
     });
