@@ -679,6 +679,27 @@ fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     Ok(false)
 }
 
+/// Filters whose scripted values may pass the dialog's range: what is stored (a smart filter's
+/// or a filter layer's settings) is limited to the range the renderer uses, so it reports what ran.
+const STORED_AT_LIMITS: &[&str] = &["filter.sharpen.unsharpMask", "filter.noise.dustAndScratches"];
+
+/// Limit the numbers of `params` for filter `id` to its schema's ranges, as [`params_for`] does when
+/// it renders. Other filters, non-numbers and in-range values stay as given.
+pub(crate) fn clamp_to_limits(id: &str, params: &mut serde_json::Map<String, Value>) {
+    if !STORED_AT_LIMITS.contains(&id) {
+        return;
+    }
+    let Some(schema) = crate::commands::find(id).and_then(crate::param_schema::of) else { return };
+    for (key, value) in params.iter_mut() {
+        if let Some((min, max)) = schema.param(key).and_then(|param| param.range())
+            && let Some(n) = value.as_f64()
+            && !(min..=max).contains(&n)
+        {
+            *value = json!(n.clamp(min, max));
+        }
+    }
+}
+
 /// Why a Color Halftone with `p` must stop before it adds a smart filter: what the reference application stores for a
 /// radius outside the documented range was not measured, so a smart object still refuses one (#27337).
 pub(crate) fn smart_halftone_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
@@ -778,6 +799,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     let mut params = p.clone();
     if let Value::Object(m) = &mut params {
         m.remove("__kind");
+        clamp_to_limits(id, m);
         // Reopening a smart filter drops an out-of-range size and shows the default instead (#27718).
         if let FilterParams::Crystallize { cell_size, .. } = &fp
             && let Some(size) = m.get_mut("cellSize").filter(|v| v.is_number())
