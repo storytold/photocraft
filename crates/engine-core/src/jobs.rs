@@ -2117,6 +2117,8 @@ impl Session {
             || id == "channel.merge"
             || requires_pixels
             || adjustment
+            // Equalize refuses a mask with one brightness value in the command, after the drop.
+            || id == "image.adjustments.equalize"
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
         {

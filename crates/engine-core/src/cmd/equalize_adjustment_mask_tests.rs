@@ -40,6 +40,21 @@ fn equalize_stretches_the_adjustment_mask_without_changing_the_adjustment() {
 }
 
 #[test]
+fn uniform_mask_refusal_keeps_a_floating_copy_floating() {
+    let mut s = masked_adjustment();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"target": "mask", "copy": true, "dx": 1})).unwrap();
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
+    let doc = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(EQUALIZE, json!({})).unwrap_err();
+    assert!(err.to_string().contains("one brightness value"));
+    assert_eq!(s.active().unwrap().doc, doc);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+}
+
+#[test]
 fn uniform_mask_refuses_equalize_but_still_accepts_invert() {
     let mut s = masked_adjustment();
     let before = s.active().unwrap().doc.clone();
