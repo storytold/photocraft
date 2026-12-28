@@ -30,7 +30,7 @@ const ELEMENTS: &[(&str, Option<&str>, Kind)] = &[
     ("useopen", Some("source"), OpenDocuments),
     ("includesub", Some("includeSubfolders"), Bool(false)),
     ("source", Some("input"), Text),
-    ("open", None, Bool(false)),
+    ("open", Some("openFirstImage"), Bool(false)),
     ("saveinsame", None, Bool(false)),
     ("dest", Some("output"), Text),
     ("jpeg", Some("jpeg/enabled"), Bool(true)),

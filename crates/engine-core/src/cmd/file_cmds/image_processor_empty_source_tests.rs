@@ -169,7 +169,7 @@ fn a_source_removed_between_formats_keeps_the_written_file_and_read_error() {
     let session = crate::session();
     let output = output.to_str().unwrap();
     let sources = image_processor_folder_inputs(&json!({"files": [input]}), output).unwrap();
-    let inputs = ProcessorInputs::Folder(sources);
+    let inputs = ProcessorInputs::Folder(sources, None);
     let formats =
         [processor_format(&session, "jpeg", "jpg", &json!({})).unwrap().unwrap(), processor_format(&session, "tiff", "tif", &json!({})).unwrap().unwrap()];
     let result = run_processor_formats(
