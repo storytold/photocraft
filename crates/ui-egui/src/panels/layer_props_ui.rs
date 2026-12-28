@@ -222,6 +222,46 @@ pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64
     Some(frame(layer, app.layer_frame_bounds(layer, surface)))
 }
 
+/// The box the Transform section shows and edits for `layer` alone: one line of upright point type has its text box, which
+/// Free Transform frames (#31504), and any other layer its [`frame`].
+fn own_frame(app: &mut PhotocraftApp, layer: &Layer, surface: &photocraft_raster::Surface) -> [f64; 4] {
+    match point_type_box(app, layer) {
+        Some(b) => b,
+        None => frame(layer, app.layer_frame_bounds(layer, surface)),
+    }
+}
+
+/// The text box of one line of upright point type, not rounded to pixels. `None` for any other layer: several lines,
+/// vertical, paragraph, warped, mirrored, turned and skewed type weren't measured. `None` too while the text engine is busy.
+fn point_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, _, _] = t.transform.m;
+    if !(a > 0.0 && d > 0.0 && b == 0.0 && c == 0.0) {
+        return None;
+    }
+    let st = app.session.active_tracked()?;
+    let protection = app.session.prefs().type_.missing_glyph_protection();
+    // Laying the text out in every pass would be slow: the box is kept until the document or the fonts change.
+    let key = (st.source(), st.revision, layer.id.0, photocraft_text::fonts::shared_generation(), protection);
+    let memo = egui::Id::unique("pc-properties-point-type-box");
+    if let Some((k, shown)) = app.ctx().data(|data| data.get_temp::<PointBox>(memo))
+        && k == key
+    {
+        return shown;
+    }
+    let Some(shown) = photocraft_engine::transform_cmds::try_point_type_box(&st.doc, layer, protection) else {
+        // The font scan ends on its own thread and wakes nobody, and a busy render is short: look again.
+        let wait = if photocraft_text::try_shared().is_none() { 0.5 } else { 0.016 };
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), wait);
+        return None;
+    };
+    app.ctx().data_mut(|data| data.insert_temp::<PointBox>(memo, (key, shown)));
+    shown
+}
+
+/// What [`point_type_box`] keeps: the document state, revision, layer, fonts and glyph protection it was measured at.
+type PointBox = ((u64, u64, u64, u64, bool), Option<[f64; 4]>);
+
 /// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`.
 fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow) {
     let (dx, dy) = (after.state.pivot.x - before.state.pivot.x, after.state.pivot.y - before.state.pivot.y);
@@ -316,7 +356,8 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 (None, Some(_)) => tol.1,
                 _ => tol.0.min(tol.1),
             };
-            if let Some(bb) = current_frame(app, layer.id)
+            let now = app.session.active().and_then(|st| st.doc.layer(layer.id)).cloned();
+            if let Some(bb) = now.and_then(|now| Some(own_frame(app, &now, now.surface()?)))
                 && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
                 run(app, "edit.transform", params);
@@ -704,7 +745,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
         match several.map(|bb| (bb, false)).or_else(changed) {
             Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
             None => {
-                let bb = frame(layer, app.layer_frame_bounds(layer, s));
+                let bb = own_frame(app, layer, s);
                 transform_section(app, ui, layer, bb, false);
             }
         }
@@ -1293,6 +1334,9 @@ mod properties_transform_live_tests;
 #[cfg(test)]
 #[path = "smart_object_position_history_tests.rs"]
 mod smart_object_position_history_tests;
+#[cfg(test)]
+#[path = "type_text_box_tests.rs"]
+mod type_text_box_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

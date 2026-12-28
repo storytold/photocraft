@@ -1,0 +1,130 @@
+//! #31504: for one line of upright point type the Transform fields of Properties show its text box, from the origin to
+//! the end of the last letter's advance and as high as the line, not the painted letters.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const ORIGIN: [f64; 2] = [100.0, 150.0];
+
+/// Properties over a type layer made with `params` on top of a 48 pt text at [`ORIGIN`].
+fn harness(params: Value) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let mut all = json!({"x": ORIGIN[0], "y": ORIGIN[1], "text": "Hello World", "size": 48});
+    all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+    app.run("type.create", all).unwrap();
+    app.sync_views();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(800.0, 1600.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn line(text: &str) -> H {
+    harness(json!({"text": text}))
+}
+
+/// The Transform fields: X, Y, W, H.
+fn values(h: &H) -> [f64; 4] {
+    ["X position", "Y position", "Width", "Height"]
+        .map(|label| h.query_all_by_role_and_label(Role::SpinButton, label).next().expect(label).accesskit_node().numeric_value().expect(label))
+}
+
+/// The painted letters: x, y, width, height.
+fn ink(h: &H) -> [f64; 4] {
+    let st = h.state().session.active().unwrap();
+    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    [b.x0, b.y0, b.width() as i32, b.height() as i32].map(f64::from)
+}
+
+fn near(a: &[f64], b: &[f64]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0)
+}
+
+/// Types `text` into the Transform field `label` and presses Enter.
+fn type_into(h: &mut H, label: &str, text: &str) {
+    let field = |h: &H| h.query_all_by_role_and_label(Role::SpinButton, label).next().expect("the field").rect().center();
+    let at = field(h);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+}
+
+#[test]
+fn the_fields_show_the_text_box_not_the_letters() {
+    let h = line("Hello World");
+    let ([x, y, w, hh], [ix, iy, iw, ih]) = (values(&h), ink(&h));
+    assert!((x - ORIGIN[0]).abs() <= 1.0, "X is the origin: {x}");
+    assert!(x < ix && x + w > ix + iw, "from the origin to the last advance: {x} + {w} around {ix} + {iw}");
+    assert!(y < iy && y + hh > iy + ih, "the whole line's height: {y} + {hh} around {iy} + {ih}");
+    // W is a sum of advances, so twice the text is twice as wide, which the letters' own width is not.
+    let (one, two) = (values(&line("nn")), values(&line("nnnn")));
+    assert!((two[2] - 2.0 * one[2]).abs() <= 1.0, "{two:?} twice {one:?}");
+}
+
+#[test]
+fn letters_with_the_same_advances_leave_the_fields() {
+    let (a, b) = (line("non"), line("onn"));
+    assert_ne!(ink(&a), ink(&b), "the painted letters differ");
+    // The letters' own bounds are whole pixels, so they differ by more than this.
+    let (a, b) = (values(&a), values(&b));
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.1), "{a:?} and {b:?}");
+}
+
+#[test]
+fn a_typed_size_keeps_the_left_and_top_edges() {
+    let mut h = line("Hello World");
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(2);
+    let [x, y, w, hh] = values(&h);
+    let double = (w * 2.0).round();
+    type_into(&mut h, "Width", &double.to_string());
+    assert!(near(&values(&h), &[x, y, double, hh]), "{:?} from {:?}", values(&h), [x, y, w, hh]);
+    let taller = (hh * 1.5).round();
+    type_into(&mut h, "Height", &taller.to_string());
+    assert!(near(&values(&h), &[x, y, double, taller]), "{:?}", values(&h));
+}
+
+#[test]
+fn opening_free_transform_does_not_move_the_fields() {
+    let mut h = line("Hello World");
+    let before = values(&h);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some());
+    assert_eq!(values(&h), before);
+}
+
+/// Not measured, so as before: the painted letters.
+#[test]
+fn other_type_keeps_the_letters_bounds() {
+    for (what, params) in
+        [("two lines", json!({"text": "Hello\nWorld"})), ("vertical", json!({"orientation": "vertical"})), ("paragraph", json!({"box": [100, 300, 400, 150]}))]
+    {
+        let h = harness(params);
+        assert!(near(&values(&h), &ink(&h)), "{what}: {:?} and {:?}", values(&h), ink(&h));
+    }
+    let mut h = line("Hello World");
+    h.state_mut().run("edit.transform", json!({"rotate": 90})).unwrap();
+    h.run_steps(4);
+    assert!(near(&values(&h), &ink(&h)), "turned: {:?} and {:?}", values(&h), ink(&h));
+}
