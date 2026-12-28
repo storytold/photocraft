@@ -126,6 +126,22 @@ fn a_variable_added_while_sets_exist_gets_the_documents_value_in_every_set() {
     }
 }
 
+/// Review of #34224: a variable whose type changed while sets exist gets a value of its new kind in a later set
+/// (from the document), not the current set's value of the old kind. The current set keeps its value.
+#[test]
+fn later_new_after_a_type_change_starts_the_variable_from_the_document() {
+    let (mut app, [_, _, title]) = app("Hello", true);
+    define(&mut app, vec![def("V", title, "visibility")]);
+    let mut h = open(app);
+    click_new(&mut h);
+    assert_eq!(values(&mut h, 0), [("V".into(), flag(true))]);
+    state(&mut h).defs[0].ty = "textReplacement".into();
+    h.run_steps(2);
+    click_new(&mut h);
+    assert_eq!(values(&mut h, 1), [("V".into(), text("Hello"))], "a text cell with the layer's text");
+    assert_eq!(values(&mut h, 0), [("V".into(), flag(true))], "the current set is unchanged");
+}
+
 // Not measured: these keep today's fixed defaults, on the old and the new code.
 
 #[test]

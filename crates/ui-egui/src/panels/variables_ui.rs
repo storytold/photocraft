@@ -231,14 +231,23 @@ impl VariablesState {
                     continue;
                 }
                 let layer = if saved.contains(&def.name) { None } else { now.get(&def.layer) };
-                let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(layer.is_none_or(|l| l.visible))),
-                    "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(layer.and_then(|l| l.text.clone()).unwrap_or_default())),
+                let value = match def.ty.as_str() {
+                    "visibility" => Cell::Flag(layer.is_none_or(|l| l.visible)),
+                    "pixelReplacement" => Cell::Text(String::new()),
+                    _ => Cell::Text(layer.and_then(|l| l.text.clone()).unwrap_or_default()),
                 };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
+                set.values.push(SetValue { variable: def.name.clone(), kind: kind_of(&def.ty).into(), value });
             }
         }
+    }
+}
+
+/// The kind of data set value a variable of type `ty` takes: `visibility`, `pixels` or `text`.
+fn kind_of(ty: &str) -> &'static str {
+    match ty {
+        "visibility" => "visibility",
+        "pixelReplacement" => "pixels",
+        _ => "text",
     }
 }
 
@@ -478,11 +487,12 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, now: &HashMap<u
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
-            // The first set starts from the document; a later one copies the current set.
+            // The first set starts from the document; a later one copies the current set's values that fit a variable
+            // as it is now (a value of another kind, left by a type change, starts from the document instead).
             let values = state
                 .data_sets
                 .get(state.cur)
-                .map(|set| set.values.iter().filter(|v| state.defs.iter().any(|d| d.name == v.variable)).cloned().collect())
+                .map(|set| set.values.iter().filter(|v| state.defs.iter().any(|d| d.name == v.variable && v.kind == kind_of(&d.ty))).cloned().collect())
                 .unwrap_or_default();
             state.data_sets.push(DataSetRow { name, values });
             state.cur = state.data_sets.len() - 1;
