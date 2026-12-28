@@ -82,6 +82,25 @@ fn a_document_opened_right_after_a_switch_starts_with_the_document_switched_to()
     assert_eq!(shown(&app), [true, false, true]);
 }
 
+/// A click on a document's tab, then a file opened in the same pass with no frame in between.
+#[test]
+fn a_document_opened_right_after_a_tab_click_starts_with_the_document_clicked() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    new_document(&mut app);
+    menu(&mut app, PATTERN_PREVIEW);
+    assert_eq!(shown(&app), [true, false]);
+    let first = crate::state::ViewKey::first(app.session.documents()[0].doc.id);
+    crate::canvas::document_windows::activate_view(&mut app, first);
+    app.session.add_document(
+        photocraft_doc::Document::new("opened", photocraft_geom::Size::new(8, 8), photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8),
+        None,
+    );
+    app.sync_views();
+    assert_eq!(shown(&app), [true, false, true]);
+}
+
 #[test]
 fn a_document_reopened_under_a_closed_ones_id_starts_with_the_active_documents() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
