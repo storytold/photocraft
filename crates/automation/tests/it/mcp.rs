@@ -961,6 +961,12 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     let imported = call(&client, "doc_import_data_sets", json!({"path": "sets.csv"})).await;
     assert_ne!(imported.is_error, Some(true), "{}", text(&imported));
     assert_eq!(json_of(&imported)["imported"], 1, "{}", text(&imported));
+    // `replace` and `useFirstColumnForNames` reach the importer: the append keeps the first set.
+    let appended = call(&client, "doc_import_data_sets", json!({"path": "sets.csv", "replace": false, "useFirstColumnForNames": true})).await;
+    assert_ne!(appended.is_error, Some(true), "{}", text(&appended));
+    assert_eq!(json_of(&appended)["imported"], 1, "{}", text(&appended));
+    let kept = call(&client, "doc_export_data_sets", json!({"dir": "after-append"})).await;
+    assert_eq!(json_of(&kept)["count"], 2, "{}", text(&kept));
 
     // Outside the roots nothing happens at all.
     let escaped = call(&client, "doc_export_layers", json!({"dir": base.join("escaped").to_string_lossy()})).await;

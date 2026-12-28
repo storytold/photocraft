@@ -163,8 +163,16 @@ pub struct ImportDataSetsParams {
     #[serde(default)]
     pub delimiter: Option<String>,
     /// Name each data set after its first column (default false).
-    #[serde(default, rename = "useFirstColumnForNames")]
+    #[serde(default, rename = "useFirstColumnForNames", deserialize_with = "bool_not_null")]
     pub use_first_column_for_names: Option<bool>,
+    /// Replace the document's existing data sets with the file's (default true); false appends.
+    #[serde(default, deserialize_with = "bool_not_null")]
+    pub replace: Option<bool>,
+}
+
+/// An optional boolean that may be left out but not set to `null`: a present value must be a boolean.
+fn bool_not_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -924,6 +932,9 @@ impl PhotocraftMcp {
         }
         if let Some(v) = p.use_first_column_for_names {
             opts.insert("useFirstColumnForNames".into(), json!(v));
+        }
+        if let Some(v) = p.replace {
+            opts.insert("replace".into(), json!(v));
         }
         let opts = Value::Object(opts);
         let (path, index) = (p.path, p.index);
