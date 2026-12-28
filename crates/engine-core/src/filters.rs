@@ -437,8 +437,9 @@ pub const DIFFUSE_ID: &str = "filter.stylize.diffuse";
 /// Diffuse's refusal on an empty pixel layer, worded as the reference's (#29484).
 pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because the selected area is empty.";
 
-/// Diffuse with `p` (its target filled in) stops on an empty pixel layer before it edits anything (#29484), as
-/// Brightness/Contrast does (#14359). A mask, an alpha channel, the Quick Mask or colour channels as the target (named
+/// Diffuse with `p` (its target filled in) stops on an empty pixel layer before it edits anything (#29484). Empty is
+/// as for Black & White: no pixel with alpha above 0, so a layer the Eraser cleared (it keeps the colour bytes) is
+/// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
@@ -447,7 +448,11 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     let id = crate::commands::layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-    if matches!(layer.content, LayerContent::Raster(_)) && crate::layer_multi_cmds::layer_bounds(layer).is_none() {
+    if let LayerContent::Raster(surface) = &layer.content
+        // Without alpha every pixel is covered, also where nothing is stored.
+        && surface.format().alpha
+        && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+    {
         return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
     }
     Ok(())

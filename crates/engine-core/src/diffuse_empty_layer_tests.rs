@@ -1,7 +1,8 @@
 //! #29484: Diffuse on an empty pixel layer stops with the reference's message, in every mode, before it edits anything:
 //! no history state, the document unchanged, a floating selection left floating, and Last Filter keeps the filter used
 //! before. Last Filter repeating a Diffuse on an empty layer is refused the same way. A named `"layer"` is judged, not
-//! the active one. A layer with pixels, a targeted alpha channel and targeted colour channels work as before.
+//! the active one. A layer the Eraser cleared is empty; a layer with pixels, an opaque default pixel and no stored
+//! tile, a targeted alpha channel and targeted colour channels work as before.
 
 use serde_json::{Value, json};
 
@@ -118,4 +119,42 @@ fn a_moved_floating_selection_stays_floating() {
     refused(&mut s, DIFFUSE, json!({}));
     let pending = crate::float_cmds::floating(s.active().unwrap()).expect("the piece still floats");
     assert_eq!((pending.layer, pending.offset), (float.layer, float.offset));
+}
+
+/// Replaces the surface of the layer `id` with `surface`.
+fn set_surface(s: &mut Session, id: LayerId, surface: photocraft_raster::Surface) {
+    s.edit("setup", |doc, _| {
+        *doc.layer_mut(id).unwrap().surface_mut().unwrap() = surface;
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_layer_the_eraser_cleared_is_refused() {
+    let mut s = session();
+    let id = active(&s);
+    // Stored colour with alpha 0: what the Eraser leaves behind.
+    s.edit("setup", |doc, _| {
+        let b = doc.bounds();
+        let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data: Vec<_> = (0..b.width() * b.height()).flat_map(|_| photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 0.0])).collect();
+        surf.write_region(b, &data);
+        Ok(())
+    })
+    .unwrap();
+    assert!(!s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds().is_empty(), "the colour bytes are stored");
+    refused(&mut s, DIFFUSE, json!({}));
+}
+
+#[test]
+fn a_layer_with_an_opaque_default_pixel_and_no_tile_runs() {
+    let mut s = session();
+    let id = active(&s);
+    let fmt = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().format();
+    set_surface(&mut s, id, photocraft_raster::Surface::with_default(fmt, &[0.2, 0.4, 0.6, 1.0]));
+    let past = steps(&s);
+    s.execute(DIFFUSE, json!({})).unwrap();
+    assert_eq!(steps(&s), past + 1);
 }
