@@ -253,6 +253,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             continue;
         }
         let mut history = before.saved.history.clone();
+        // The view the action's one state brings back and makes again, joined from those of its steps.
+        let mut joined_view = None;
         // Discarded command-local rows may have been visible while a dialog was open. Their
         // identifiers must not be allocated to a different state after consolidation.
         history.reserve_ids_from(&st.history);
@@ -275,6 +277,8 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 Arc::make_mut(&mut doc).canvas_state = canvas_state;
             }
             *st.doc_mut() = doc;
+            // A channel the action made again is the earlier one now, at the same place.
+            st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
@@ -288,6 +292,14 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             history.record_with_color_samplers(format!("Action: {}", group.name), before.doc.clone(), st.layer_target(), change);
             history.add_current_visibility(&visibility);
             st.coalesce = None;
+            // Undo and Redo of the one state bring the channel view back as those of the steps would, the first ones included
+            // that have fallen off the list. A later state has a higher id.
+            let start = &before.saved.history;
+            let steps: Vec<_> = st.history.row_ids().take(st.history.past_len() + 1).filter(|id| start.row_of(*id).is_none()).collect();
+            let (earlier, first) = (start.row_ids().max(), steps.iter().min().copied());
+            let gone = |id| steps.contains(&id) || (Some(id) > earlier && Some(id) < first);
+            crate::channel_cmds::join_views(st, gone, (Some(start.current_id()), Some(history.current_id())));
+            joined_view = st.undo_channel_views.iter().find(|(_, to, ..)| *to == history.current_id()).cloned();
         }
         history.set_stroke_ends(st.history.stroke_ends());
         history.preserve_action_clear(&st.history);
@@ -322,6 +334,7 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
         // changed the colour mode, the one state goes back to the view from before the action and forward
         // to the one the action left (#29067).
         st.undo_channel_views = before.undo_channel_views.clone();
+        st.undo_channel_views.extend(joined_view);
         if group.mode_steps.contains(&before.id)
             && from != st.history.row_id(st.history.past_len())
             && let Some(from) = from

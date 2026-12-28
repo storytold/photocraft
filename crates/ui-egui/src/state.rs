@@ -84,6 +84,8 @@ pub enum TaskBarContext {
     Image { doc: u64, layer: u64 },
     /// The Adjustment Brush's bar for one document (#17621).
     AdjustmentBrush { doc: u64 },
+    /// The bar of View › Compare with Original for the compared document (#28255).
+    Compare { doc: u64 },
     /// A targeted layer mask's bar for that layer (#16753).
     Mask { doc: u64, layer: u64 },
     /// The bar for the layer Remove Background has just masked (#19674).
@@ -422,6 +424,9 @@ pub struct UiState {
     /// View › Compare with Original while it is on. Never saved.
     #[serde(skip)]
     pub compare_split: Option<crate::canvas::compare_split::CompareSplit>,
+    /// The comparison said in this session that a converted document has no split view. Never saved.
+    #[serde(skip)]
+    pub compare_converted_told: bool,
     /// Recently opened file paths, most-recent first (File › Open Recent). Capped; de-duplicated.
     #[serde(default)]
     pub recent_files: craft::ui::contract::Tracked<Vec<String>>,
@@ -886,6 +891,7 @@ impl Default for UiState {
             group_tools: Vec::new(),
             spring: None,
             compare_split: None,
+            compare_converted_told: false,
             recent_files: Default::default(),
             recent_fonts: Vec::new(),
             text_edit: None,
