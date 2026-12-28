@@ -2094,6 +2094,9 @@ mod wave_sine_shape_tests;
 mod tests;
 
 #[cfg(test)]
+mod zigzag_mapping_tests;
+
+#[cfg(test)]
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
