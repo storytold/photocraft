@@ -1,42 +1,18 @@
-//! Style Options of a character or paragraph style: what the inline form of the Paragraph Styles panel and the
-//! Character Style Options dialog (`options_dialog`) share, that form, and the one conversion from a style to the
-//! values the type panels show.
+//! Style Options of a character or paragraph style: what the pages of its dialog (`options_dialog`) show and change,
+//! and the one conversion from a style to the values the type panels show.
 
-use craft::behavior::EditEvent;
 use craft::text::ui::character::{
     BaselinePosition, Caps, CharacterChange, CharacterValues, Kerning, Leading, ParagraphChange, ParagraphDirection, ParagraphValues, StyleAttribute,
-    StyleOptionValues, StyleOptionsChange, TextAlign, TextStyleOptions,
+    StyleOptionValues, StyleOptionsChange, TextAlign,
 };
 use craft::theme::Rgba;
-use photocraft_doc::text::{CharStyle, Digits, ParagraphStyle};
+use photocraft_doc::text::{CharStyle, Digits, FontFeature, ParagraphStyle};
+use photocraft_engine::type_extra_cmds::feature_on;
 use serde_json::{Value, json};
 
-use super::{color_picker, run};
-use crate::PhotocraftApp;
-
-/// The rows of a paragraph style: the character rows, then the paragraph rows.
-pub(crate) const ROWS_PARA: [StyleAttribute; 17] = [
-    StyleAttribute::Font,
-    StyleAttribute::Size,
-    StyleAttribute::Leading,
-    StyleAttribute::Tracking,
-    StyleAttribute::BaselineShift,
-    StyleAttribute::Color,
-    StyleAttribute::FauxBold,
-    StyleAttribute::FauxItalic,
-    StyleAttribute::Underline,
-    StyleAttribute::Strikethrough,
-    StyleAttribute::Align,
-    StyleAttribute::FirstLineIndent,
-    StyleAttribute::StartIndent,
-    StyleAttribute::EndIndent,
-    StyleAttribute::SpaceBefore,
-    StyleAttribute::SpaceAfter,
-    StyleAttribute::Hyphenate,
-];
-
 /// The engine's attribute key of a style attribute (`attrs`, `characterAttrs`, `paragraphAttrs`, `resolved`).
-/// An attribute this build does not know has no key (the enum is `non_exhaustive`).
+/// `OpenType` has no key of its own: its boxes are several attributes ([`feature_attrs`]). Nor has an attribute this
+/// build does not know (the enum is `non_exhaustive`).
 pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
     match attribute {
         StyleAttribute::Font => "font_family",
@@ -56,7 +32,23 @@ pub(crate) fn attribute_key(attribute: StyleAttribute) -> &'static str {
         StyleAttribute::SpaceBefore => "space_before_pt",
         StyleAttribute::SpaceAfter => "space_after_pt",
         StyleAttribute::Hyphenate => "hyphenate",
+        StyleAttribute::Kerning => "kerning",
+        StyleAttribute::Case => "caps",
+        StyleAttribute::Position => "baseline",
+        StyleAttribute::UprightRoman => "rotate_roman",
+        StyleAttribute::VerticalScale => "vertical_scale",
+        StyleAttribute::HorizontalScale => "horizontal_scale",
+        StyleAttribute::Language => "language",
         _ => "",
+    }
+}
+
+/// The keys an attribute can store beside [`attribute_key`]: unsetting it clears them too.
+fn further_keys(attribute: StyleAttribute) -> &'static [&'static str] {
+    match attribute {
+        StyleAttribute::Font => &["font_style", "postscript_name", "weight", "italic"],
+        StyleAttribute::Kerning => &["kern"],
+        _ => &[],
     }
 }
 
@@ -119,6 +111,9 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     values.size = Some(style.size_pt);
     values.leading = Some(style.leading_pt.map_or(Leading::Auto, Leading::Fixed));
     values.kerning = Some(match style.kerning {
+        // A style that stores only `kern` keeps the mode Metrics, but the number replaces the font's pair kerning in the
+        // layout: it is what spaces the text.
+        d::Kerning::Metrics if style.kern != 0.0 => Kerning::Manual(style.kern),
         d::Kerning::Metrics => Kerning::Metrics,
         d::Kerning::Optical => Kerning::Optical,
         d::Kerning::Off => Kerning::Manual(style.kern),
@@ -142,6 +137,7 @@ pub(crate) fn character_values(style: &CharStyle) -> CharacterValues {
     });
     values.underline = Some(style.underline);
     values.strikethrough = Some(style.strikethrough);
+    values.upright_roman = Some(!style.rotate_roman);
     values.opentype = opentype;
     values.language = style.language.clone();
     values.digits = Some(digit_name(style.digits).to_string());
@@ -205,6 +201,24 @@ pub(crate) fn paragraph_values(style: &ParagraphStyle) -> ParagraphValues {
     values
 }
 
+/// The engine's name of a case; a later one it has no name for is Normal, the default.
+fn caps_name(caps: Caps) -> &'static str {
+    match caps {
+        Caps::AllCaps => "AllCaps",
+        Caps::SmallCaps => "SmallCaps",
+        _ => "Normal",
+    }
+}
+
+/// The engine's name of a position; a later one it has no name for is Normal, the default.
+fn position_name(position: BaselinePosition) -> &'static str {
+    match position {
+        BaselinePosition::Superscript => "Superscript",
+        BaselinePosition::Subscript => "Subscript",
+        _ => "Normal",
+    }
+}
+
 /// The attributes one field change sets, in the engine's keys; `None` for a change the rows do not offer.
 fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
     Some(match change {
@@ -216,10 +230,17 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
             CharacterChange::Leading(Leading::Fixed(v)) => json!({ "leading_pt": v }),
             CharacterChange::Tracking(v) => json!({ "tracking": v }),
             CharacterChange::BaselineShift(v) => json!({ "baseline_shift_pt": v }),
+            // The model's own fields, a share of 1: the panel's key `verticalScale` ignores 0 %.
+            CharacterChange::VerticalScale(v) => json!({ "vertical_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::HorizontalScale(v) => json!({ "horizontal_scale": f64::from(*v) / 100.0 }),
+            CharacterChange::Language(tag) => json!({ "language": tag }),
             CharacterChange::FauxBold(v) => json!({ "faux_bold": v }),
             CharacterChange::FauxItalic(v) => json!({ "faux_italic": v }),
             CharacterChange::Underline(v) => json!({ "underline": v }),
             CharacterChange::Strikethrough(v) => json!({ "strikethrough": v }),
+            CharacterChange::Caps(caps) => json!({ "caps": caps_name(*caps) }),
+            CharacterChange::Position(position) => json!({ "baseline": position_name(*position) }),
+            CharacterChange::UprightRoman(upright) => json!({ "rotate_roman": !upright }),
             _ => return None,
         },
         StyleOptionsChange::Paragraph(p) => match p {
@@ -234,6 +255,103 @@ fn change_attrs(change: &StyleOptionsChange) -> Option<Value> {
         },
         _ => return None,
     })
+}
+
+/// The tags of the OpenType page's boxes.
+const OPENTYPE_BOXES: [&str; 10] = ["liga", "calt", "dlig", "swsh", "onum", "salt", "titl", "ornm", "ordn", "frac"];
+
+/// The entries of the `features` list among the attributes `attrs` that this build can read.
+fn features_of(attrs: &Value) -> Vec<FontFeature> {
+    let entries = attrs.get("features").and_then(Value::as_array);
+    entries.into_iter().flatten().filter_map(|entry| serde_json::from_value(entry.clone()).ok()).collect()
+}
+
+/// The OpenType boxes that are ticked for a character style with the attributes `attrs`. A feature the style does not
+/// set is off, Standard Ligatures and Contextual Alternates too, although text has them by default. A feature with an
+/// alternate number above 1 is on, as in a paragraph style ([`in_use`]).
+fn ticked_features(attrs: &Value) -> Vec<&'static str> {
+    let on = |key: &str| attrs.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let own =
+        CharStyle { ligatures: on("ligatures"), discretionary_ligatures: on("discretionary_ligatures"), features: features_of(attrs), ..CharStyle::default() };
+    let ticked = |tag: &str| {
+        if matches!(tag, "liga" | "dlig") { feature_on(&own, tag) } else { own.features.iter().find(|f| f.tag == tag).is_some_and(|f| f.value > 0) }
+    };
+    OPENTYPE_BOXES.into_iter().filter(|tag| ticked(tag)).collect()
+}
+
+/// The OpenType boxes that are ticked for a paragraph style, which results in `style` (#29170).
+fn resulting_features(style: &CharStyle) -> Vec<&'static str> {
+    let on = |tag: &str| if matches!(tag, "liga" | "dlig") { feature_on(style, tag) } else { in_use(&style.features, tag, true) };
+    OPENTYPE_BOXES.into_iter().filter(|tag| on(tag)).collect()
+}
+
+/// Whether text with `features` is drawn with the feature `tag`: a number above 1 picks one of several alternates. Text
+/// without a `calt` entry has contextual alternates, so they are on until a style switches them off; a character style
+/// shows only what it sets (`calt_by_default` off).
+fn in_use(features: &[FontFeature], tag: &str, calt_by_default: bool) -> bool {
+    features.iter().find(|feature| feature.tag == tag).map_or(calt_by_default && tag == "calt", |feature| feature.value > 0)
+}
+
+/// Gives a box that an edit switched back to where it stood at the opening its entry of then again in `pending`, the
+/// `features` list of a style after the edit: an alternate's number, or none. The style's features were those of
+/// `opening` then (what a paragraph style resulted in, or what a character style sets itself), and those of `before`
+/// right before the edit. A character style that had no entry keeps the 0 the box was switched off with.
+pub(super) fn switch_boxes_back(pending: &mut Value, before: &Value, opening: &Value, paragraph: bool) {
+    let entry = |attrs: &Value, tag: &str| attrs["features"].as_array().and_then(|list| list.iter().find(|feature| feature["tag"] == tag).cloned());
+    let (now, was, then) = (features_of(&json!({ "features": pending })), features_of(before), features_of(opening));
+    let Some(features) = pending.as_array_mut() else { return };
+    for tag in OPENTYPE_BOXES {
+        let on = in_use(&now, tag, paragraph);
+        if on == in_use(&was, tag, paragraph) || on != in_use(&then, tag, paragraph) {
+            continue;
+        }
+        match (features.iter().position(|feature| feature["tag"] == tag), entry(opening, tag)) {
+            (Some(at), Some(then)) => features[at] = then,
+            (Some(at), None) if paragraph => drop(features.remove(at)),
+            _ => {}
+        }
+    }
+}
+
+/// The `features` list an edit of `style`, an entry of the style list, starts from: its own as stored, or else what a
+/// paragraph style inherits.
+pub(super) fn feature_source(style: &Value, paragraph: bool) -> Value {
+    let own = &style[if paragraph { "characterAttrs" } else { "attrs" }]["features"];
+    if paragraph && own.is_null() { style["resolved"]["character"]["features"].clone() } else { own.clone() }
+}
+
+/// The list `now` with the changes that lead from the list `before` to `pending`.
+pub(super) fn merged_features(pending: &Value, before: &Value, now: &Value) -> Value {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let (pending, before, mut merged) = (list(pending), list(before), list(now));
+    let of = |list: &[Value], tag: &Value| list.iter().position(|feature| feature["tag"] == *tag);
+    merged.retain(|feature| of(&before, &feature["tag"]).is_none() || of(&pending, &feature["tag"]).is_some());
+    for feature in pending.iter().filter(|feature| !before.contains(feature)) {
+        match of(&merged, &feature["tag"]) {
+            Some(at) => merged[at].clone_from(feature),
+            None => merged.push(feature.clone()),
+        }
+    }
+    json!(merged)
+}
+
+/// The attributes that switch the OpenType feature `tag` in a style whose features are those of `attrs`: a character
+/// style's own attributes, or what a paragraph style results in. The command replaces `features` as a whole, so the
+/// list keeps its other entries as they are, also one this build can't read; off is stored as 0. The first entry of a tag is the switch ([`feature_on`]).
+fn feature_attrs(attrs: &Value, tag: &str, on: bool) -> Value {
+    match tag {
+        "liga" => json!({ "ligatures": on }),
+        "dlig" => json!({ "discretionary_ligatures": on }),
+        _ => {
+            let mut features = attrs.get("features").and_then(Value::as_array).cloned().unwrap_or_default();
+            let switch = json!(FontFeature { tag: tag.to_owned(), value: u16::from(on) });
+            match features.iter_mut().find(|feature| feature["tag"] == tag) {
+                Some(feature) => *feature = switch,
+                None => features.push(switch),
+            }
+            json!({ "features": features })
+        }
+    }
 }
 
 /// Where the engine keeps the inherited value of `attribute` in a style list entry.
@@ -269,16 +387,32 @@ pub(super) fn edit_of(style: &Value, paragraph: bool, change: &StyleOptionsChang
                 return None;
             }
             Some(Edit::Set(if *on {
-                let value = resolved(style, paragraph, *attribute)[key].clone();
-                json!({ "attrs": { key: value } })
-            } else {
-                let mut clear = vec![key];
-                if *attribute == StyleAttribute::Font {
-                    clear.extend(["font_style", "postscript_name", "weight", "italic"]);
+                let resolved = resolved(style, paragraph, *attribute);
+                let mut attrs = json!({ key: resolved[key] });
+                // A shown number is `kerning: Off` and its `kern`.
+                if *attribute == StyleAttribute::Kerning {
+                    attrs["kern"] = resolved["kern"].clone();
                 }
+                // An unset alignment shows no tick, so ticking it stands the text upright whatever it inherits.
+                if *attribute == StyleAttribute::UprightRoman {
+                    attrs[key] = json!(false);
+                }
+                json!({ "attrs": attrs })
+            } else {
+                let clear: Vec<&str> = std::iter::once(key).chain(further_keys(*attribute).iter().copied()).collect();
                 json!({ "clear": clear })
             }))
         }
+        StyleOptionsChange::Character(CharacterChange::OpenType { tag, on, .. }) => {
+            Some(Edit::Set(json!({ "attrs": feature_attrs(&json!({ "features": feature_source(style, paragraph) }), tag, *on) })))
+        }
+        // The command stores a number as `kerning` and `kern`. Metrics and Optical add `kern` to the pairs, so they store
+        // 0: without it the number of a paragraph style below would still space the text.
+        StyleOptionsChange::Character(CharacterChange::Kerning(kerning)) => Some(Edit::Set(match kerning {
+            Kerning::Manual(value) => json!({ "attrs": { "kerning": value } }),
+            Kerning::Optical => json!({ "attrs": { "kerning": "Optical", "kern": 0.0 } }),
+            _ => json!({ "attrs": { "kerning": "Metrics", "kern": 0.0 } }),
+        })),
         other => change_attrs(other).map(|attrs| Edit::Set(json!({ "attrs": attrs }))),
     }
 }
@@ -298,45 +432,17 @@ pub(super) fn option_values(style: &Value, paragraph: bool, rows: &[StyleAttribu
         .copied()
         .filter(|a| {
             let attrs = if is_paragraph_attribute(*a) { para_attrs } else { char_attrs };
-            attrs.get(attribute_key(*a)).is_some()
+            // The further keys of a font do not make its row set; a lone `kern` does, so that it can be unset.
+            attrs.get(attribute_key(*a)).is_some() || (*a == StyleAttribute::Kerning && attrs.get("kern").is_some())
         })
         .collect();
+    // The check of a character style is off until the style sets the alignment, although its text stands upright by
+    // default. A paragraph style's options show what the style results in.
+    if !paragraph && !values.includes(StyleAttribute::UprightRoman) {
+        values.character.upright_roman = Some(false);
+    }
+    if rows.contains(&StyleAttribute::OpenType) {
+        values.character.opentype = if paragraph { resulting_features(&char_style) } else { ticked_features(char_attrs) };
+    }
     (values, char_style)
-}
-
-/// Style Options below the Paragraph Styles list: the name plus the attributes, a check marking an attribute as part
-/// of the style (unchecked = inherited). `style` is the style's entry of `type.paragraphStyle.list`.
-pub(super) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, style: &Value) {
-    let id = style["id"].as_u64().unwrap_or(0);
-    let (values, char_style) = option_values(style, true, &ROWS_PARA);
-    let families = crate::type_tool::families_unless_scanning();
-    let styles = crate::type_tool::styles_unless_scanning(&char_style.font_family);
-    let unit = crate::type_tool::doc_unit(app);
-    let mut fonts = crate::type_tool::font_state(app);
-    let mut out = TextStyleOptions::new(tl!("Style Options"), &values, &ROWS_PARA, &families, &styles).unit(unit).font_picker(fonts.source()).show(ui);
-    crate::type_tool::finish_font_state(app, fonts);
-    for event in &out.edits {
-        if let EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } = event {
-            match edit_of(style, true, after) {
-                Some(Edit::Rename(name)) => {
-                    run(app, "type.paragraphStyle.rename", json!({ "id": id, "name": name }));
-                }
-                Some(Edit::Set(mut params)) => {
-                    params["id"] = json!(id);
-                    run(app, "type.paragraphStyle.set", params);
-                }
-                None => {}
-            }
-        }
-    }
-    if out.requests.take_color().is_some() {
-        let kind = color_picker::Kind::Paragraph;
-        if let Err(error) = u32::try_from(id).map_err(|_| "invalid text style id".to_string()).and_then(|id| color_picker::open(app, kind, id)) {
-            app.ui.status = error;
-            app.ui.status_error = true;
-        }
-    }
-    if out.closed {
-        app.ui.type_panels.options = None;
-    }
 }

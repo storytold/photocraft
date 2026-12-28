@@ -754,7 +754,7 @@ pub struct PhotocraftApp {
     pub(crate) point_box_memo: std::cell::Cell<Option<canvas::PointBoxMemo>>,
     /// Move-tool ⇧/⌥ drag state (move_mods).
     pub(crate) move_mods: move_mods::MoveDrag,
-    /// Cached document for a modal text Style Options color preview.
+    /// Cached document that shows a text style as Character Style Options or its color picker has it pending.
     pub(crate) text_style_preview: Option<type_panels_ui::color_picker::Preview>,
     /// The run of arrow-key nudges that share one History state (nudge_bundle).
     pub(crate) nudge_bundle: nudge_bundle::NudgeBundle,
@@ -2015,14 +2015,22 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod character_style_options_advanced_tests;
+#[cfg(test)]
+mod character_style_options_basic_tests;
+#[cfg(test)]
+mod character_style_options_dialog_tests;
+#[cfg(test)]
+mod character_style_options_opentype_tests;
+#[cfg(test)]
+mod character_style_options_preview_tests;
+#[cfg(test)]
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
-mod character_style_options_dialog_tests;
-
+mod paragraph_style_options_character_attributes_tests;
 #[cfg(test)]
-mod character_style_options_preview_tests;
-
+mod paragraph_style_options_dialog_tests;
 #[cfg(test)]
 mod polar_coordinates_radio_tests;
 

@@ -218,8 +218,8 @@ fn click(h: &mut Harness<'_, Box<PhotocraftApp>>, pos: egui::Pos2) {
     h.run_steps(4);
 }
 
-/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style doesn't: a
-/// paragraph style's picker ends with its panel. Nor does one in the options dialog of a character style.
+/// With Auto-Collapse Iconic Panels a press beside the open panel closes it. One in the Color Picker of a style or in
+/// the options dialog under it doesn't.
 #[test]
 fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
@@ -244,11 +244,9 @@ fn with_auto_collapse_a_style_panel_stays_open_under_its_color_picker() {
         };
         press_ok(&mut h);
         assert!(is_front(h.state(), panel));
-        // A character style's picker stands on its options dialog, whose own OK sets the style (#28050).
-        if kind == Kind::Character {
-            press_ok(&mut h);
-            assert!(is_front(h.state(), panel), "{panel} stays open under the options dialog");
-        }
+        // The picker stands on the style's options dialog, whose own OK sets the style (#28050, #29166).
+        press_ok(&mut h);
+        assert!(is_front(h.state(), panel), "{panel} stays open under the options dialog");
         assert!(!h.state().dialog_open());
         assert_ne!(styles(&h), before, "{panel}: OK gives the style its new colour");
 
