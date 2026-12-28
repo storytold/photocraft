@@ -4,9 +4,9 @@
 //! than any product: the structure tensor of the luminance (Brox et al.) gives
 //! a smooth stroke direction field, and a line integral convolution (Cabral &
 //! Leedom 1993) smears colour along it, as in flow-based abstraction (Kyprianidis
-//! & Döllner 2008). Convolving white noise along the same field produces the
-//! bristle streaks, which together with the smoothed luminance form a height
-//! map shaded by a directional light.
+//! & Döllner 2008). Convolving smooth value noise, whose grid grows with Scale,
+//! along the same field produces the bristle streaks, which together with the
+//! smoothed luminance form a height map shaded by a directional light.
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -52,7 +52,8 @@ pub(crate) fn reach(stylization: f32) -> f32 {
 /// is, and nothing else in the filter (#31304).
 fn bristle_noise(win: Rect, scale: f32) -> Vec<f32> {
     let cell = 1.0 + scale.clamp(0.1, 10.0) * 0.4;
-    // Coarser noise has gentler slopes; this keeps the relief about as strong at every scale.
+    // Coarser noise survives the averaging along the stroke better, so the factor makes it a little weaker as the
+    // cells grow; this keeps the relief about as strong at every scale.
     let strength = 2.3 * cell.powf(-0.2);
     let split = |at: i32| {
         let at = f64::from(at) / f64::from(cell);
@@ -241,7 +242,7 @@ fn paint<const LIGHTING: bool>(src: &Image, out: Rect, ctx: &Ctx, spec: &OilSpec
 mod tests {
     use super::{round_i32, round_index};
 
-    /// The LIC looks up tangents and bristle noise by rounded sample position; the replacements
+    /// The LIC looks up tangents by rounded sample position; the replacements
     /// for `f32::round` must agree with it over every position a tile can produce, and agree with
     /// `f32::clamp` at the ends, including non-finite input.
     #[test]
