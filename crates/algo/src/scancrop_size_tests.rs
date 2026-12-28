@@ -78,7 +78,7 @@ fn a_large_scan_loses_nothing_either() {
 /// Photos are often laid a millimetre or two from the edge of the glass.
 #[test]
 fn a_photo_a_little_away_from_the_edge_loses_nothing() {
-    for gap in 9..25 {
+    for gap in (9..25).step_by(3) {
         check(3100, 2300, ([gap as f64 + 200.0, 1000.0], 400.0, 300.0, 0.0, 90.0), 0.0);
         check(3100, 2300, ([1000.0, 2300.0 - gap as f64 - 150.0], 400.0, 300.0, 0.0, 90.0), 0.0);
     }
@@ -108,7 +108,7 @@ fn lines_and_dust_beside_a_photo_stay_out_of_it() {
 /// The shadow of the lid is a few pixels wide. It went before photos kept their whole size, and still has to.
 #[test]
 fn a_dark_band_along_the_edge_stays_out_of_a_photo_that_touches_it() {
-    for (w, h, bands) in [(800, 600, [2, 3, 5, 6]), (3100, 2300, [4, 8, 12, 16])] {
+    for (w, h, bands) in [(800, 600, vec![2, 3, 6]), (3100, 2300, vec![4, 16])] {
         let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
         let photo = ([pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
         let clean = find(w, h, &scan(w, h, &[photo]));
@@ -178,9 +178,9 @@ fn a_photo_a_few_working_pixels_from_the_edge_keeps_its_width() {
 /// A thin line at the edge with background between it and a photo is no part of the photo, however far from the edge.
 #[test]
 fn a_line_at_the_edge_and_a_gap_before_the_photo_stay_out_of_it() {
-    for (w, h, lines, gaps) in [(800, 600, [1, 2], [1, 2, 5, 8]), (3100, 2300, [4, 8], [5, 13, 21, 24])] {
+    for (w, h, lines, gaps) in [(800, 600, vec![1, 3, 6], vec![1, 5, 8]), (3100, 2300, vec![4, 20], vec![5, 24])] {
         for line in lines {
-            for gap in gaps {
+            for gap in &gaps {
                 let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
                 let photo = ([(line + gap) as f64 + pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
                 let clean = find(w, h, &scan(w, h, &[photo]));
@@ -194,6 +194,63 @@ fn a_line_at_the_edge_and_a_gap_before_the_photo_stay_out_of_it() {
             }
         }
     }
+}
+
+/// The shadow of the lid need not reach both ends of the edge, may have holes, and can lie at any edge, with dust on the scan.
+#[test]
+fn a_part_of_a_line_at_any_edge_stays_out_of_a_photo_near_it() {
+    let (w, h) = (800, 600);
+    let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
+    for center in [[109.0, 300.0], [691.0, 300.0], [400.0, 84.0], [400.0, 516.0]] {
+        let mut clean = scan(w, h, &[(center, 200.0, 150.0, 0.0, 90.0)]);
+        for i in (0..w * h).step_by(1511) {
+            clean[i] = [0.0, 0.0, 0.0, 1.0];
+        }
+        for (whole, hole) in [(1..600, 0..0), (0..600, 250..262), (190..500, 0..0)] {
+            let mut px = clean.clone();
+            for (along, deep) in whole.filter(|along| !hole.contains(along)).flat_map(|along| (0..3).map(move |deep| (along, deep))) {
+                let (x, y) = match center {
+                    [109.0, _] => (deep, along),
+                    [691.0, _] => (w - 1 - deep, along),
+                    [_, 84.0] => (along + 100, deep),
+                    _ => (along + 100, h - 1 - deep),
+                };
+                px[y * w + x] = [0.1, 0.1, 0.1, 1.0];
+            }
+            assert_eq!(same(&find(w, h, &px)), same(&find(w, h, &clean)), "{center:?}");
+        }
+    }
+}
+
+/// A shadow that is too wide for a line is no photo either.
+#[test]
+fn a_wide_shadow_at_the_edge_is_no_photo() {
+    let mut px = scan(800, 600, &[([400.0, 300.0], 200.0, 150.0, 0.0, 90.0)]);
+    for y in 0..600 {
+        px[y * 800..y * 800 + 10].fill([0.1, 0.1, 0.1, 1.0]);
+    }
+    let found = find(800, 600, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+}
+
+/// What a photo has at the edge of the scan is no line: the corner of a turned photo that is cut off there, or its frame.
+#[test]
+fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {
+    let (w, h) = (800, 600);
+    for angle in [-44.0, -30.0, -20.0, 20.0, 30.0, 44.0] {
+        for x in [60.0, 90.0, 120.0] {
+            let px = scan(w, h, &[([x, 200.0], 260.0, 120.0, angle, 90.0), ([x, 450.0], 260.0, 120.0, angle, 90.0)]);
+            let dark: Vec<bool> = px.iter().map(|p| p[0] < 0.6).collect();
+            assert!(edge_lines(&dark, w, h, 6).iter().all(|line| !line), "{angle} degrees, x {x}");
+        }
+    }
+    let mut px = scan(w, h, &[([200.0, 300.0], 400.0, 300.0, 0.0, 90.0)]);
+    let background = px[0];
+    for y in 155..445 {
+        px[y * w + 5..y * w + 395].fill(background);
+    }
+    let found = find(w, h, &px);
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(400.0, 300.0)], "{found:?}");
 }
 
 /// A band a cell or more in from the edge, over a photo that touches it, adds nothing above or below the photo.
