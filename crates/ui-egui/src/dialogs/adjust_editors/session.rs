@@ -18,7 +18,7 @@ use super::{
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
-use crate::tone::{self, HistSource};
+use crate::tone;
 
 /// What the Properties editor keeps for the layer it shows; built anew when another layer shows.
 pub(crate) struct PropertiesAdjust {
@@ -96,6 +96,9 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
         // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
         // kind's params hold no LUT, so its defaults alone would keep the one loaded.
         json!({"lut": "none", "interpolation": "tetrahedral", "dither": true})
+    } else if matches!(adj, Adjustment::Grain { .. }) {
+        // Let the command reset only the editable settings, keeping the stored seed.
+        json!({})
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
@@ -244,7 +247,11 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let setup = EditorSetup {
         channels: values::tone_channels(space, gray, None),
         histograms: if has_histogram(kind) {
-            values::panel_histograms(&tone::histograms(app, HistSource::BelowLayer(id), space), space, gray, None)
+            match tone::input_histograms(app, ui.ctx(), id, space) {
+                // Levels' Auto measures the histogram: it has none, and is off, until the count lands.
+                (_, false) if kind == "levels" => Vec::new(),
+                (counted, _) => values::panel_histograms(&counted, space, gray, None),
+            }
         } else {
             Vec::new()
         },
@@ -254,6 +261,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         curve_field_levels: curve_field_levels(depth),
+        depth,
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);

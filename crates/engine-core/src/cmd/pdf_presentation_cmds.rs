@@ -15,6 +15,7 @@
 
 use serde_json::{Value, json};
 
+use crate::artboard_cmds::PageColours;
 use crate::commands::CommandSpec;
 use crate::file_cmds::{f64_param, file_name, read_file, write_file};
 use crate::{EngineError, Result, Session};
@@ -122,6 +123,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
             _ => return Err(bad(cmd, format!("\"encoding\" must be \"jpeg\" or \"zip\", not {v}"))),
         },
     };
+    let colours = if zip { PageColours::Zip } else { PageColours::Jpeg };
     let quality = f64_param(p, "quality").or(Some(10.0));
     // Quality 12 writes the colour at full resolution, as Artboards to PDF (#13652).
     let save = crate::file_cmds::SaveOpts { quality, jpeg_chroma_subsampling: quality.is_some_and(|q| q >= 12.0).then_some(false), ..Default::default() };
@@ -152,7 +154,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                 // tell from content: the guard refuses before they reach a page, as Artboards
                 // to PDF does for the same helper.
                 let guard = crate::artboard_cmds::ScratchGuard::new(&doc.doc).map_err(|e| bad_input(cmd, &label, e))?;
-                let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
+                let payload = crate::artboard_cmds::jpeg_page_masked(&doc.doc, save.clone(), colours, false, cmd).map_err(|e| bad_input(cmd, &label, e))?.0;
                 guard.check().map_err(|e| bad_input(cmd, &label, e))?;
                 push_page(&mut pages, &mut payload_bytes, (doc.doc.size.width, doc.doc.size.height, dpi, payload), &label, cmd)?;
             }
@@ -210,7 +212,7 @@ fn pdf_presentation(s: &mut Session, p: &Value) -> Result<Value> {
                     let dpi = doc.resolution_dpi.max(1.0);
                     let (w, h) = (doc.size.width, doc.size.height);
                     let guard = crate::artboard_cmds::ScratchGuard::new(&doc).map_err(|e| bad_input(cmd, file, e))?;
-                    let payload = crate::artboard_cmds::jpeg_page_masked(&doc, save, zip, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
+                    let payload = crate::artboard_cmds::jpeg_page_masked(&doc, save.clone(), colours, false, cmd).map_err(|e| bad_input(cmd, file, e))?.0;
                     guard.check().map_err(|e| bad_input(cmd, file, e))?;
                     push_page(&mut pages, &mut payload_bytes, (w, h, dpi, payload), file, cmd)?;
                 }

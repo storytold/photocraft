@@ -311,6 +311,39 @@ fn rgb_off_shows_alpha_quick_mask_or_the_layer_mask() {
     assert_eq!(px[0], Color32::BLACK, "the hidden mask reads black, not the red layer");
 }
 
+/// #29069: with the colour channels hidden, several shown alphas and masks all tint white in their
+/// own colour; one alone stays grayscale.
+#[test]
+fn several_alphas_without_colour_tint_white() {
+    let mut s = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 4})).unwrap();
+    s.execute("channel.new", json!({"name": "A", "fill": "selection", "color": "#0000ff", "opacity": 100})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("channel.new", json!({"name": "B", "color": "#ff0000", "opacity": 50})).unwrap();
+    let show = |s: &mut Session, eyes: [(&str, bool); 3]| {
+        for (channel, visible) in eyes {
+            s.execute("channel.setVisible", json!({"channel": channel, "visible": visible})).unwrap();
+        }
+        let st = s.active().unwrap();
+        assert_eq!(st.channel_view.visible_colors(3) == 0, !eyes[2].1);
+        let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).unwrap();
+        // White in A, black in A; B is black everywhere.
+        (px[0], px[5])
+    };
+    let over_composite = show(&mut s, [("A", true), ("B", true), ("composite", true)]);
+    let (inside, outside) = show(&mut s, [("A", true), ("B", true), ("composite", false)]);
+    assert!(inside.r() == 255 && inside.g() == inside.b() && (1..255).contains(&inside.g()), "only B tints: {inside:?}");
+    assert!(outside.r() > 0 && outside.b() > 0 && outside.g() == 0, "blue under red: {outside:?}");
+    assert_eq!(outside, over_composite.1, "the same tints as over the composite, where A covers it");
+    assert_eq!(show(&mut s, [("A", true), ("B", false), ("composite", false)]), (Color32::WHITE, Color32::BLACK), "A alone is grayscale");
+
+    // A Quick Mask is one more tint over white, not a tint over a grayscale A.
+    s.execute("select.editInQuickMaskMode", json!({})).unwrap();
+    s.execute("channel.options", json!({"channel": "quickMask", "indicates": "masked"})).unwrap();
+    let (_, outside) = show(&mut s, [("A", true), ("B", false), ("composite", false)]);
+    assert!(outside.b() > 0, "A keeps its blue next to the Quick Mask: {outside:?}");
+}
+
 /// A CMYK channel shows the document's ink, not the composite separated again from RGB: rich
 /// black 100/100/100/0 has no K, and full C, M and Y (#8359).
 #[test]
@@ -697,16 +730,16 @@ fn solo_spot_is_grayscale_and_edits_without_layer_mask() {
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer)
             .expect("solo spot channel must render without a layer mask");
-        // Selected half (x 0..4) has ink (1.0 -> white in grayscale tone), unselected half is black (0.0).
-        assert_eq!(px[0], Color32::WHITE, "{mode:?}: inked half is white tone");
-        assert_eq!(px[7], Color32::BLACK, "{mode:?}: uninked half is black tone");
+        // Selected half (x 0..4) has ink and reads dark, the unselected half has none (#28466).
+        assert_eq!(px[0], Color32::BLACK, "{mode:?}: the inked half is dark");
+        assert_eq!(px[7], Color32::WHITE, "{mode:?}: the half without ink is white");
 
         // Editing the targeted spot channel updates the solo preview.
         app.run("select.rect", json!({"x": 4, "y": 0, "width": 4, "height": 4})).unwrap();
-        app.run("edit.fill", json!({"color": "#ffffff"})).unwrap();
+        app.run("edit.fill", json!({"color": "#000000"})).unwrap();
         let st = app.session.active().unwrap();
         let px2 = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("edited spot channel must render");
-        assert_eq!(px2[7], Color32::WHITE, "{mode:?}: newly filled area is now white");
+        assert_eq!(px2[7], Color32::BLACK, "{mode:?}: the area filled with black is now dark");
     }
 }
 
@@ -723,8 +756,8 @@ fn solo_spot_wins_over_an_unrelated_layer_mask() {
         let st = app.session.active().unwrap();
         assert_eq!(st.channel_view.visible_colors(color_count(&st.doc)), 0);
         let px = render(&st.doc, &st.channel_view, st.doc.bounds(), 1, Look::default(), st.active_layer).expect("solo spot renders");
-        // A revealed layer mask is all white; the spot has ink on the left half only.
-        assert_eq!(px[0], Color32::WHITE, "{mode}: inked half");
-        assert_eq!(px[7], Color32::BLACK, "{mode}: uninked half shows the spot, not the mask");
+        // A revealed layer mask is all white; the spot has ink, shown dark, on the left half only.
+        assert_eq!(px[0], Color32::BLACK, "{mode}: inked half shows the spot, not the mask");
+        assert_eq!(px[7], Color32::WHITE, "{mode}: uninked half");
     }
 }
