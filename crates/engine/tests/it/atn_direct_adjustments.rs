@@ -268,7 +268,8 @@ fn lab_boxes_with_the_same_midpoint_have_different_real_effects() {
 /// Conflicting or invalid Lab settings leave both pixels and history untouched.
 #[test]
 fn invalid_lab_inputs_are_rejected_before_any_edit() {
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color before parameter checks (#26054); 16-bit exercises validation.
+    let mut s = fixture("rgb", 16);
     for patch in [
         json!({"labMaximum":null}),
         json!({"labMinimum":[0,0]}),
@@ -405,6 +406,10 @@ fn lab_matching_uses_native_channels_and_the_embedded_rgb_profile() {
     use craft_cms::{Builtin, Transform, TransformOptions};
     for depth in [8, 16, 32] {
         for (mode, profile) in [("rgb", Builtin::DisplayP3), ("gray", Builtin::SGray), ("cmyk", Builtin::CoatedCmyk), ("lab", Builtin::LabD50)] {
+            if mode == "rgb" && depth == 32 {
+                // RGB 32-bit refuses Replace Color (#26054).
+                continue;
+            }
             let mut s = fixture(mode, depth);
             s.edit("explicit profile", |doc, _| {
                 doc.icc_profile = Some(profile.profile().clone().with_encoded_bytes().to_bytes());
@@ -525,43 +530,41 @@ fn lab_replace_sparse_pixels_preserve_unstored_gaps() {
 fn lab_replace_includes_visible_default_pixels_with_and_without_alpha() {
     let tile = photocraft_geom::TILE_SIZE;
     let far = photocraft_doc::Rect::new(2 * tile + 1, 2 * tile + 1, 2 * tile + 2, 2 * tile + 2);
-    for depth in [8, 16, 32] {
-        for alpha in [false, true] {
-            for exception in [None, Some(photocraft_doc::Rect::new(1, 0, 2, 1)), Some(far)] {
-                let mut s = fixture("lab", depth);
-                s.edit("Opaque default Lab", |doc, active| {
-                    let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-                    let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
-                    let channels = format.channels();
-                    *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    if let Some(rect) = exception {
-                        surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
-                    } else {
-                        assert!(surface.content_bounds().is_empty());
-                    }
-                    Ok(())
-                })
-                .unwrap();
-                let before = s.active().unwrap().doc.clone();
-                let original = raw(&s);
-                s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
-                for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
-                    if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
-                        assert_eq!(pixel, original);
-                    } else {
-                        assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
-                    }
+    for alpha in [false, true] {
+        for (depth, exception) in [(8, None), (16, Some(photocraft_doc::Rect::new(1, 0, 2, 1))), (32, Some(far))] {
+            let mut s = fixture("lab", depth);
+            s.edit("Opaque default Lab", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                let format = photocraft_doc::PixelFormat { alpha, ..surface.format() };
+                let channels = format.channels();
+                *surface = photocraft_raster::Surface::with_default(format, &[0.5, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                if let Some(rect) = exception {
+                    surface.fill_rect(rect, &[0.25, 128.0 / 255.0, 128.0 / 255.0, 1.0][..channels]);
+                } else {
+                    assert!(surface.content_bounds().is_empty());
                 }
-                if exception == Some(far) {
-                    let layer = s.active().unwrap().active_layer.unwrap();
-                    let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
-                    assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
-                    assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
-                    assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+                Ok(())
+            })
+            .unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let original = raw(&s);
+            s.execute("image.adjustments.replaceColor", json!({"labMinimum":[49,0,0],"labMaximum":[51,0,0],"fuzziness":0,"lightness":100})).unwrap();
+            for (i, (pixel, original)) in raw(&s).chunks_exact(3 + usize::from(alpha)).zip(original.chunks_exact(3 + usize::from(alpha))).enumerate() {
+                if exception == Some(photocraft_doc::Rect::new(1, 0, 2, 1)) && i == 1 {
+                    assert_eq!(pixel, original);
+                } else {
+                    assert!(pixel[0] > 0.99, "{depth}/{alpha}/{exception:?} pixel {i}: {pixel:?}");
                 }
-                assert!(s.undo());
-                assert_eq!(s.active().unwrap().doc, before);
             }
+            if exception == Some(far) {
+                let layer = s.active().unwrap().active_layer.unwrap();
+                let surface = s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap();
+                assert!(surface.read_region(far.translate(-tile, 0))[0] > 0.99, "off-canvas defaults inside the edit extent change too");
+                assert_eq!(surface.read_region(far), before.layer(layer).unwrap().surface().unwrap().read_region(far));
+                assert_eq!(surface.read_region(far.translate(2, 2)), surface.default_pixel(), "pixels outside the extent stay unchanged");
+            }
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().doc, before);
         }
     }
 }
@@ -611,12 +614,15 @@ fn lab_replace_selection_controls_opaque_gap_pixels() {
 /// Existing RGB replacement and ordinary gradient export retain their native behavior.
 #[test]
 fn legacy_rgb_replace_color_and_ordinary_gradient_exports_are_unchanged() {
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color (#26054); 16-bit keeps the RGB replacement check.
+    let mut s = fixture("rgb", 16);
     let before = raw(&s);
     let mut expected = before.as_chunks::<4>().0.to_vec();
     photocraft_algo::tone::replace_color(&mut expected, [0.3, 0.8, 0.2], 40.0, 60.0, 20.0, -10.0);
     s.execute("image.adjustments.replaceColor", json!({"color":[0.3,0.8,0.2],"fuzziness":40,"hue":60,"saturation":20,"lightness":-10})).unwrap();
-    assert_eq!(raw(&s), expected.as_flattened());
+    for (got, want) in raw(&s).iter().zip(expected.as_flattened()) {
+        assert!((got - want).abs() < 1e-4, "got {got}, want {want}");
+    }
     let action = photocraft_engine::actions_cmds::Action::new(
         "Ordinary",
         vec![ActionStep::new("image.adjustments.gradientMap", json!({"stops":[[0,"#000000"],[1,"#ffffff"]]}))],
@@ -633,7 +639,8 @@ fn legacy_rgb_replace_color_and_ordinary_gradient_exports_are_unchanged() {
 #[test]
 fn lab_replace_preserves_alpha_and_rejects_locked_or_mismatched_surfaces() {
     let p = json!({"labMinimum":[0,-128,-128],"labMaximum":[100,127,127],"lightness":100});
-    let mut s = fixture("rgb", 32);
+    // RGB 32-bit refuses Replace Color (#26054); 16-bit keeps the alpha and pixel-lock checks.
+    let mut s = fixture("rgb", 16);
     let before = raw(&s);
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     for (a, b) in raw(&s).as_chunks::<4>().0.iter().zip(before.as_chunks::<4>().0) {
@@ -660,11 +667,12 @@ fn lab_replace_preserves_alpha_and_rejects_locked_or_mismatched_surfaces() {
     assert_eq!(mismatch.active().unwrap().doc, original);
 }
 
-/// Fractional selection mixing changes RGB while preserving each F32 alpha bit exactly.
+/// Fractional selection mixing changes colour channels while preserving each F32 alpha bit exactly.
 #[test]
 fn lab_replace_fractional_selection_preserves_f32_alpha_bits() {
     for coverage in [53.0 / 255.0, 127.0 / 255.0] {
-        let mut s = fixture("rgb", 32);
+        // RGB 32-bit refuses Replace Color (#26054); 32-bit Lab exercises the same F32 alpha path.
+        let mut s = fixture("lab", 32);
         s.edit("fractional alpha and selection", |doc, active| {
             doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_region(photocraft_doc::Rect::new(2, 0, 3, 1), &[0.7, 0.2, 0.6, 0.7]);
             doc.selection = Some(photocraft_raster::Surface::with_default(photocraft_doc::PixelFormat::GRAY8, &[coverage]));

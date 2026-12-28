@@ -11,6 +11,7 @@ pub mod headroom;
 mod interrupt;
 pub use interrupt::{Cancelled, Interrupt};
 pub mod scratch;
+pub mod serial;
 mod shift;
 pub use shift::TranslateSteps;
 
@@ -86,6 +87,8 @@ impl fmt::Display for RowWriteError {
 }
 
 impl std::error::Error for RowWriteError {}
+#[cfg(any(unix, windows))]
+pub mod drives;
 pub mod memory;
 mod scratch_file;
 pub mod spill;
@@ -121,6 +124,11 @@ pub struct Tile {
 impl Tile {
     /// Fill a new tile with one encoded pixel, reporting size or allocation failures.
     fn try_filled(format: &PixelFormat, pixel: &[u8]) -> Result<Self, AllocationError> {
+        Ok(Tile::from_vec(Tile::try_filled_bytes(format, pixel)?))
+    }
+
+    /// The bytes of [`Tile::try_filled`], before they become a tile.
+    fn try_filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Result<Vec<u8>, AllocationError> {
         let n = (TILE_SIZE * TILE_SIZE) as usize;
         let bytes = n.checked_mul(format.bytes_per_pixel()).ok_or(AllocationError::SizeOverflow)?;
         let mut data = scratch::try_take_exact(bytes, 0u8).ok_or(AllocationError::NotEnoughMemory { bytes })?;
@@ -135,7 +143,7 @@ impl Tile {
                 dst.copy_from_slice(row);
             }
         }
-        Ok(Tile::from_vec(data))
+        Ok(data)
     }
 
     /// Clone this tile's pixel buffer with a fallible reservation.
@@ -148,6 +156,9 @@ impl Tile {
     }
 
     fn filled(format: &PixelFormat, pixel: &[u8]) -> Self {
+        Tile::from_vec(Tile::filled_bytes(format, pixel))
+    }
+    fn filled_bytes(format: &PixelFormat, pixel: &[u8]) -> Vec<u8> {
         let row_len = TILE_SIZE as usize * format.bytes_per_pixel();
         let mut data = scratch::take_exact(row_len * TILE_SIZE as usize, 0u8);
         if pixel.iter().any(|&b| b != 0) {
@@ -161,7 +172,7 @@ impl Tile {
                 out.copy_from_slice(&row);
             }
         }
-        Tile::from_vec(data)
+        data
     }
     fn from_vec(data: Vec<u8>) -> Self {
         Tile { cell: spill::Cell::new(data) }
@@ -565,7 +576,7 @@ fn copy_tiles(tiles: &mut [(TileCoord, Arc<Tile>)], r: Rect, bytes: &[u8], w: us
         // A partial tile can still need a full copy when its backing storage is shared.
         const INLINE_TILE_BYTES: usize = 2 << 20;
         let tile_bytes = (TILE_SIZE as usize).pow(2) * bpp;
-        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES {
+        if tiles.len().saturating_mul(tile_bytes) > INLINE_TILE_BYTES && serial::parallel_allowed() {
             return tiles.par_iter_mut().try_for_each(|(tc, t)| copy_tile(*tc, t, r, bytes, w, bpp));
         }
     }
@@ -748,6 +759,13 @@ impl Surface {
     /// Unknown after any mutation or while a scratch read failure is active.
     pub fn known_solid_selection(&self) -> Option<Rect> {
         if spill::any_failed() { None } else { self.known_solid_selection }
+    }
+
+    /// [`Surface::known_solid_selection`] judged on this surface's own tiles: an unreadable tile
+    /// elsewhere (another open document) does not hide the rectangle. Unknown while a tile of
+    /// this surface is unreadable.
+    pub fn readable_solid_selection(&self) -> Option<Rect> {
+        self.known_solid_selection.filter(|_| self.scratch_health().is_ok())
     }
 
     /// Reads a region into a newly allocated buffer, returning an error instead of aborting if
@@ -951,7 +969,6 @@ impl Surface {
             || r.is_empty()
             || data.len() != count
             || !data.iter().all(|v| *v == 1.0)
-            || spill::any_failed()
         {
             return Ok(false);
         }
@@ -993,6 +1010,15 @@ impl Surface {
     /// Exact bounds of pixels that differ from the default pixel.
     pub fn content_bounds(&self) -> Rect {
         self.scan_bounds(|t| t.content_bounds(&self.default_pixel))
+    }
+
+    /// Whether any pixel differs from the default pixel, as `!content_bounds().is_empty()` says too, but this stops
+    /// at the first one instead of looking for the edges. The two differ only for a pixel in the last column or row
+    /// of the coordinate range (x or y equal to `i32::MAX`), which the half-open bounds cannot hold: there this
+    /// answers `true` and `content_bounds` may be empty.
+    pub fn has_content(&self) -> bool {
+        let blank = self.default_pixel.repeat(TILE_SIZE as usize);
+        !blank.is_empty() && self.tiles.values().any(|t| t.bytes().chunks_exact(blank.len()).any(|row| row != blank))
     }
 
     /// Bounds of the pixels that are not clear. When the default pixel is clear (it has alpha 0), a
@@ -1075,6 +1101,19 @@ impl Surface {
         let dp = self.default_pixel.as_ref();
         let bpp = dp.len();
         self.tiles.retain(|_, t| t.bytes().chunks_exact(bpp).any(|px| px != dp));
+    }
+
+    /// Drop the tiles that intersect `r` and are entirely the default pixel, like [`Surface::prune`]
+    /// but without reading the tiles outside `r` (a spilled tile is reloaded when it is read).
+    pub fn prune_in(&mut self, r: Rect) {
+        self.note_mutation();
+        let dp = self.default_pixel.as_ref();
+        let bpp = dp.len();
+        for c in r.tiles() {
+            if self.tiles.get(&c).is_some_and(|t| !t.bytes().chunks_exact(bpp).any(|px| px != dp)) {
+                self.tiles.remove(&c);
+            }
+        }
     }
 
     /// A [`PruneCursor`] for [`Surface::prune_batch`], which drops the same tiles as [`Surface::prune`]
@@ -1473,6 +1512,22 @@ impl Surface {
         Tile::try_filled(&self.format, &self.default_pixel)
     }
 
+    /// A new tile whose bytes, the default pixel at first, `fill` writes before the tile exists: it
+    /// can't move to the scratch disk, or share its storage, while it is being filled.
+    pub fn filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Arc<Tile> {
+        let mut data = Tile::filled_bytes(&self.format, &self.default_pixel);
+        fill(&mut data);
+        Arc::new(Tile::from_vec(data))
+    }
+
+    /// [`Self::filled_tile`] with a fallible allocation: an error instead of an abort when the tile's pixels can't be
+    /// reserved.
+    pub fn try_filled_tile(&self, fill: impl FnOnce(&mut [u8])) -> Result<Arc<Tile>, AllocationError> {
+        let mut data = Tile::try_filled_bytes(&self.format, &self.default_pixel)?;
+        fill(&mut data);
+        Ok(Arc::new(Tile::from_vec(data)))
+    }
+
     /// A tile of this surface's format filled with `px` (normalised channel values). Sharing one
     /// across many coordinates fills them without copying (tiles are copy-on-write).
     pub fn solid_tile(&self, px: &[f32]) -> Arc<Tile> {
@@ -1496,13 +1551,9 @@ impl Surface {
 
     /// Fill a rectangle with one pixel value.
     pub fn fill_rect(&mut self, r: Rect, px: &[f32]) {
-        let proof_generation = (self.format == PixelFormat::GRAY8
-            && self.tiles.is_empty()
-            && self.default_pixel.as_ref() == [0]
-            && px == [1.0]
-            && !r.is_empty()
-            && !spill::any_failed())
-        .then(spill::read_error_generation);
+        let proof_generation =
+            (self.format == PixelFormat::GRAY8 && self.tiles.is_empty() && self.default_pixel.as_ref() == [0] && px == [1.0] && !r.is_empty())
+                .then(spill::read_error_generation);
         self.note_mutation();
         let n = self.channels();
         let mut enc = vec![0u8; self.format.bytes_per_pixel()];
@@ -1530,7 +1581,8 @@ impl Surface {
                 }
             }
         }
-        if proof_generation.is_some_and(|generation| !spill::any_failed() && spill::read_error_generation() == generation) {
+        // Every tile is new here, so only a failure during this fill (it moves the generation) counts.
+        if proof_generation.is_some_and(|generation| spill::read_error_generation() == generation) {
             self.known_solid_selection = Some(r);
         }
     }
