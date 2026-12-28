@@ -1969,6 +1969,40 @@ fn revert_batch_and_stack_open_a_raw_at_the_raw_defaults_resolution() {
     assert_eq!(doc(&s).resolution_dpi, 240.0, "Load Files into Stack");
 }
 
+/// Suppressing only the profile warnings must not change how a RAW is developed: Batch keeps
+/// the factory rendering and ignores the opening preset, as it does with both options off.
+#[test]
+fn batch_with_only_profile_warnings_suppressed_ignores_the_opening_preset() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let dir = tmp("raw-batch-quiet-preset");
+    let path = join(&dir, "studio.dng");
+    std::fs::write(&path, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut s = crate::session();
+    s.execute(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault": "preset:Bright",
+            "rawDefaults.developPresets": [{"name": "Bright", "settings": {"exposure": 0.75}}]
+        }}),
+    )
+    .unwrap();
+    let mut sample = |name: &str, quiet: bool| {
+        let out = join(&dir, name);
+        let r = s.execute("file.automate.batch", json!({"input":[path.clone()],"output":out,"format":"psd","suppressWarnings":quiet,"steps":[]})).unwrap();
+        assert!(r["errors"].as_array().unwrap().is_empty(), "{r}");
+        let bytes = std::fs::read(join(&out, "studio.psd")).unwrap();
+        let mut reader = crate::session();
+        open_bytes_as(&mut reader, "studio.psd", &bytes, None, None).unwrap();
+        let state = reader.active().unwrap();
+        let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+        (8..32).map(|x| surface.rgba(x, 16)[0]).sum::<f32>()
+    };
+    let both_off = sample("both-off", false);
+    let profiles_only = sample("profiles-only", true);
+    assert_eq!(profiles_only, both_off);
+}
+
 #[test]
 fn revert_reloads_as_one_undoable_step() {
     let dir = tmp("revert");
@@ -1993,6 +2027,24 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// Revert is a history step of its own even when a `coalesce` key matches the edit before it: Undo brings back the
+/// document as it was when Revert ran, not as it was before that edit.
+#[test]
+fn revert_with_the_key_of_the_edit_before_it_is_still_a_step_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    let bytes = std::fs::read(&path).unwrap();
+    open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 2);
+    s.execute("file.revert", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert!(s.undo());
+    assert_eq!(doc(&s).layers.len(), 2, "Undo restores the document as it was before Revert");
 }
 
 /// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
@@ -4027,8 +4079,8 @@ fn guide_layouts() {
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20]})).unwrap();
     s.execute("view.newGuidesFromShape", json!({})).unwrap();
     let g = &doc(&s).guides;
-    assert_eq!(g.vertical, vec![10.0, 30.0, 50.0]);
-    assert_eq!(g.horizontal, vec![10.0, 20.0, 30.0]);
+    assert_eq!(g.vertical, vec![10.0, 50.0]);
+    assert_eq!(g.horizontal, vec![10.0, 30.0]);
 }
 
 #[test]

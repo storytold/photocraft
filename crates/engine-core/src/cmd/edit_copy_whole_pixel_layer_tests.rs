@@ -44,7 +44,8 @@ fn a_pixel_layer_pastes_as_a_copy_of_the_layer() {
     s.execute("edit.paste", json!({})).unwrap();
     assert_eq!(names(&s), ["Background", "Blue", "Blue"]);
     assert_eq!(s.active().unwrap().active_layer, s.active().unwrap().doc.layers.last().map(|l| l.id), "above the active layer");
-    assert_eq!((active(&s).opacity, active(&s).blend, bounds(&s)), (0.5, BlendMode::Multiply, Rect::new(60, 30, 80, 50)));
+    // On the middle of the canvas (#29661).
+    assert_eq!((active(&s).opacity, active(&s).blend, bounds(&s)), (0.5, BlendMode::Multiply, Rect::new(40, 30, 60, 50)));
     assert_eq!(s.active().unwrap().history.undo_label(), Some("Duplicate Layer"));
 
     // In another document it is centred on the selection, as copied pixels are.

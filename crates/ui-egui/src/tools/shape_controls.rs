@@ -86,6 +86,7 @@ fn salt(app: &PhotocraftApp) -> Option<(DocId, u64, Tool)> {
 pub(crate) fn box_shows(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
         && !crate::blur_pins::gallery_open(app)
+        && !crate::vector_ui::shape_tool_paints_channel(app)
         && app.ui.view.shows(app.active_show().target_path)
         && !crate::vector_ui::shape_path_unselected(app)
         && matches!(
@@ -566,6 +567,7 @@ fn bez_path(path: &Path) -> BezPath {
 /// Do the widgets show with the current tool?
 fn corners_show(app: &PhotocraftApp) -> bool {
     app.ui.transform.is_none()
+        && !crate::vector_ui::shape_tool_paints_channel(app)
         // A Blur Gallery dialog's canvas presses are its pins': the handles would sit above them and edit the shape.
         && !crate::blur_pins::gallery_open(app)
         // They go with the path a click deselected (#27735).

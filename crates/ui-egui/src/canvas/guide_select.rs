@@ -84,10 +84,13 @@ pub fn lock_changed(app: &mut PhotocraftApp, locked: bool) {
     }
 }
 
-/// Delete the selected guide (Delete, Clear Selected Guides). False when no guide is selected.
+/// View › Guides › Clear Selected Guides: delete the selected guide. False when no guide is selected. The Delete key
+/// deletes through the rulers and keeps the step name Delete Guide (#30843).
 pub fn delete_selected(app: &mut PhotocraftApp) -> Result<bool, String> {
     let Some((vertical, index)) = selected(app) else { return Ok(false) };
-    app.run("view.deleteGuide", delete_params(vertical, index))?;
+    let mut params = delete_params(vertical, index);
+    params["selected"] = json!(true);
+    app.run("view.deleteGuide", params)?;
     clear(app);
     Ok(true)
 }
@@ -96,5 +99,8 @@ pub fn delete_params(vertical: bool, index: usize) -> serde_json::Value {
     json!({"orientation": if vertical { "vertical" } else { "horizontal" }, "index": index})
 }
 
+#[cfg(test)]
+#[path = "guide_clear_history_names_tests.rs"]
+mod guide_clear_history_names_tests;
 #[cfg(test)]
 mod tests;
