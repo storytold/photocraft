@@ -1706,15 +1706,18 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
     // Save's row is greyed with nothing to save, and its key asks the disk again (#29977).
     let saved = command_id == "file.save" && crate::menus::nothing_to_save(app, || app.own_file_moved_on());
     let outcome = if missing || saved || !crate::menus::can_run(app, command_id) {
-        let file_gone = crate::menus::missing_file_refusal(app, command_id);
-        let names_file = file_gone.is_some();
         let why = if missing {
             "The Action no longer exists".into()
         } else if saved {
             NOTHING_TO_SAVE.into()
         } else {
-            file_gone.unwrap_or_else(|| disabled_reason(app, command_id))
+            disabled_reason(app, command_id)
         };
+        // Revert greyed for want of a change is quiet only while its file is there: a file that is gone is named, as the
+        // refusal of an enabled Revert names it (#30124). The disk is read only for this key press.
+        let file_gone = (command_id == "file.revert" && why == REVERT_NOTHING).then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten();
+        let names_file = file_gone.is_some();
+        let why = file_gone.unwrap_or(why);
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
         // Others has nothing to close and is quiet too (#29985). Save is quiet with nothing to save. So is Revert
         // without a change to take back (#29981).
