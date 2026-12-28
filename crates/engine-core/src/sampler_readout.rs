@@ -153,7 +153,7 @@ impl Session {
             } else {
                 st.sampler_readouts.set.insert(id, readout);
             }
-            st.bump_view_revision(!st.is_dirty());
+            st.bump_view_revision(st.at_saved_revision());
         }
         Ok(())
     }

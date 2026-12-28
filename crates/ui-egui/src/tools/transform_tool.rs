@@ -45,11 +45,11 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_rotating, begin_scaling, begin_selection, begin_symmetry,
     begin_warp, enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_layer_warp, begin_path_target};
 use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
-    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, points_preset,
+    COMMIT_FIRST, SAVE_FOR_WEB, TASK_BAR_CLICK, answer_live_shape, before_save, commit_for_save, committing, greys_layer_menu, on_screen, points_preset,
     transform_document, unsaved_transform, work_path_preset,
 };
 pub use commit::{apply_box, apply_click, auto_commit, cancel, commit, end_if_left, follow_edits, intercept, is_enabled, on_job_event};
@@ -564,6 +564,9 @@ struct Follow {
     /// The Layers panel's selection when the box opened, sorted; `None` when the box doesn't
     /// follow it. Any change to it applies the box (`end_if_left`, #11101).
     selected: Option<Vec<LayerId>>,
+    /// The layer View › Show Active Layer Only showed when the covering layers were built; a change of it builds them
+    /// again, as the view's command makes no new revision.
+    view: Option<LayerId>,
 }
 
 /// Photoshop's alert when Free Transform (⌘T, Edit › Transform, the Move tool's transform controls)
@@ -713,6 +716,9 @@ mod tests;
 mod background_selection_preview_tests;
 
 #[cfg(test)]
+mod selection_preview_tests;
+
+#[cfg(test)]
 mod locked_alert_text_tests;
 
 #[cfg(test)]
@@ -756,3 +762,6 @@ mod bar_mode_key_tests;
 
 #[cfg(test)]
 mod warp_split_escape_tests;
+
+#[cfg(test)]
+mod image_rotation_tests;
