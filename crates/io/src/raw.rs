@@ -348,6 +348,13 @@ pub fn take_kept_decode(bytes: &[u8]) -> Option<Arc<RawDecode>> {
     Some(kept.remove(at))
 }
 
+/// The raw-stage preview of the decode a default open of exactly `bytes` kept for its dialog, if it
+/// is still there. Unlike [`take_kept_decode`] it leaves the decode in place for that dialog.
+pub fn kept_raw_stage(bytes: &[u8]) -> Option<RawStage> {
+    let want = Fingerprint::of(bytes);
+    kept().iter().find(|d| d.fingerprint == want).map(|d| d.raw_stage())
+}
+
 /// A fitted look's tone curve as knots for [`photocraft_raw::retone`] (which reads them
 /// log-linearly): sampled densely enough that the two agree within a fraction of a code value.
 fn look_knots(t: &photocraft_raw::ToneCurve) -> Vec<[f32; 2]> {

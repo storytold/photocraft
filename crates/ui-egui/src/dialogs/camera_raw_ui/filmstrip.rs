@@ -361,7 +361,7 @@ fn start_stage_read(app: &mut PhotocraftApp, ctx: &egui::Context) {
 }
 
 /// The raw-stage preview of a raw opened from `bytes`, else from the file at `path` while it is still `file`. The decode
-/// (the open's kept one, else one made now) is dropped again, so only the small stage stays.
+/// (the open's kept one, which stays kept for its dialog, else one made now and dropped again) gives the small stage.
 fn read_stage(bytes: Option<&[u8]>, path: Option<&str>, file: Option<&photocraft_io::FileIdentity>) -> Option<std::sync::Arc<photocraft_io::raw::RawStage>> {
     let bytes = match bytes {
         Some(bytes) => std::borrow::Cow::Borrowed(bytes),
@@ -373,8 +373,8 @@ fn read_stage(bytes: Option<&[u8]>, path: Option<&str>, file: Option<&photocraft
             return None;
         }
     };
-    let decode = photocraft_io::raw::take_kept_decode(&bytes).or_else(|| photocraft_io::raw::RawDecode::new(&bytes).ok().map(std::sync::Arc::new))?;
-    Some(std::sync::Arc::new(decode.raw_stage()))
+    let stage = photocraft_io::raw::kept_raw_stage(&bytes).or_else(|| photocraft_io::raw::RawDecode::new(&bytes).ok().map(|decode| decode.raw_stage()))?;
+    Some(std::sync::Arc::new(stage))
 }
 
 /// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings
