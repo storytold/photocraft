@@ -173,17 +173,18 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
             let selected_font = f.text("font").unwrap_or(MARKER_FONT);
             let font = marker_font(selected_font, &mut photocraft_text::shared().lock().unwrap_or_else(|e| e.into_inner()));
             let size = f.text("fontSize").and_then(|size| size.parse::<u32>().ok());
-            (
-                id,
-                json!({"length": f.number("length"), "font": font, "fontSize": size, "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")}),
-            )
+            let mut params = json!({"length": f.number("length"), "fontSize": size, "displayText": f.bool("displayText"), "textPosition": f.text("textPosition"), "color": f.text("color")});
+            if let Some(font) = font {
+                params["font"] = json!(font);
+            }
+            (id, params)
         }
     })
 }
 
-/// A marker's font choice names an installed family; otherwise it uses the usual type fallback.
-fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> &'a str {
-    if text.has_family(selected) { selected } else { photocraft_text::fonts::DEFAULT_FAMILY }
+/// A marker's font choice names an installed family; otherwise no font is sent and the type's saved default family stays.
+fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> Option<&'a str> {
+    text.has_family(selected).then_some(selected)
 }
 
 /// OK: runs the dialog's command; an engine refusal goes to the status line. Place Scale Marker on a document that

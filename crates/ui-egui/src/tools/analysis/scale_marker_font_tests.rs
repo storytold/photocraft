@@ -83,12 +83,12 @@ fn font_and_size_are_fixed_order_dropdowns_that_reach_the_type_layer() {
 #[test]
 fn missing_families_use_the_default_and_available_families_keep_their_name() {
     let mut text = photocraft_text::TextEngine::new();
-    assert_eq!(marker_font("Courier", &mut text), DEFAULT_FAMILY);
+    assert_eq!(marker_font("Courier", &mut text), None);
     // Use an already bundled font in a private test database; no global or system font installation.
     for family in ["Arial", "Times New Roman"] {
-        assert_eq!(marker_font(family, &mut text), DEFAULT_FAMILY);
+        assert_eq!(marker_font(family, &mut text), None);
         assert!(!text.register_font_data_as(photocraft_text::fonts::INTER_REGULAR.to_vec(), family).is_empty());
-        assert_eq!(marker_font(family, &mut text), family);
+        assert_eq!(marker_font(family, &mut text), Some(family));
     }
 }
 
@@ -102,4 +102,26 @@ fn direct_command_still_accepts_font_and_size_outside_the_dialog_choices() {
     let LayerContent::Text(text) = &layer.content else { panic!("expected a marker type layer") };
     assert_eq!(text.font_family, "JetBrains Mono");
     assert_eq!(text.size_pt, 13.5);
+}
+
+#[test]
+fn unavailable_family_keeps_the_saved_type_default() {
+    let missing = "Scale Marker Unavailable Family";
+    assert!(!photocraft_text::shared().lock().unwrap().has_family(missing));
+    let mut fields = DialogFields::new();
+    fields.set("length", 50.0);
+    fields.set("font", missing);
+    fields.set("fontSize", "12");
+    let (_, params) = command(Kind::ScaleMarker, &fields).unwrap();
+    assert!(params.get("font").is_none(), "{params}");
+
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 400, "height": 300, "resolution": 72})).unwrap();
+    session.execute("type.create", json!({"x": 10, "y": 40, "text": "Saved", "font": "Saved Default Family"})).unwrap();
+    session.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
+    let result = session.execute(PLACE, params).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let layer = doc.layer(LayerId(result["text"].as_u64().unwrap())).unwrap();
+    let LayerContent::Text(text) = &layer.content else { panic!("expected a marker type layer") };
+    assert_eq!(text.font_family, "Saved Default Family");
 }
