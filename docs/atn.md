@@ -915,16 +915,21 @@ differences that do not change what a step does.
   `smoothness` or `method` is written without `Intr` and loads back as its stops as they are; how
   the reference application reads a gradient without `Intr` is not measured. Other `smoothness`
   values are not written. On other shapes, and on a step without `Type`, `Intr` 4096 loads as the
-  stops as they are, and is written for other shapes. A Noise gradient, any other
-  smoothness, a non-classic interpolation, a transparency midpoint, a midpoint outside
-  5..95 %, transparency stops out of range or out of order, and a Set without transparency stops stay
+  stops as they are, and is written for other shapes. A Make with `method` smooth and no `smoothness`
+  is written with `gradientsInterpolationMethod` `Smoo` and without `Intr`, and loads back as that
+  (#27124; how the reference application records Smooth is not measured). A Noise gradient, any other
+  smoothness, Smooth with `Intr` or in a Set, any other interpolation, a transparency midpoint, a
+  midpoint outside 5..95 %, transparency stops out of range or out of order, and a Set without
+  transparency stops stay
   Photoshop steps.
 - A recorded New Fill Layer > Gradient keeps the colours it used, as the application records them
   (#24779): the default Foreground to Transparent becomes two stops of the foreground colour with
   transparency 100 % to 0 % (the application writes both as `UsrS` stops with that colour), and a
   missing `from` or `to` becomes the toolbox colour it used. The step then plays the same fill
-  whatever the toolbox colours are when it plays. Each colour is kept at the precision it was used
-  with (`#rrggbb` when that is exact, else `[r, g, b, a]`); Save writes an opaque one as 8-bit
+  whatever the toolbox colours are when it plays. It also names `method` smooth when the new layer got
+  that by default, and then keeps a `foreground` or `background` stop as the colour it was; a step that names neither a method nor a `smoothness` plays its plain stops
+  (#27124). Each colour is kept at the precision it was used with (`#rrggbb` when that is exact, else
+  `[r, g, b, a]`); Save writes an opaque one as 8-bit
   values and refuses a translucent one, as a stop of the event has no alpha.
 - Blend If (`Blnd` in a layer Set) loads as `layer.layerStyle.blendingOptions`. With only the
   Blending Options dialog's keys (`Opct`, `fillOpacity`, `Md  `, `Blnd`, the Advanced checkboxes, and
@@ -1014,7 +1019,7 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 | By index (`indx`) | 1-based, in panel order. 0, negative and past-the-end indexes are **accepted and change nothing**. |
 | By ID (`Idnt`) | Applies the comp with that `ID`. An unknown ID fails. |
 | By offset (`rele`) | Always fails, for every offset. |
-| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current (last applied) comp; `Nxt ` and `Prvs` do not move. |
+| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current comp (the one with the apply marker: last applied, created or duplicated); `Nxt ` and `Prvs` do not move. |
 | Ordinal `Frst`, `Lst `, `Al  ` | Applies the **first** comp (also for `Lst `). |
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the
@@ -2058,8 +2063,9 @@ The Distort events below map to PhotoCraft's `filter.distort.*` commands for the
 - `shearPoints` is a list of curve points; keep their order and count.
 
 Supported for complete curves: import clamps finite grid coordinates to the measured ranges below,
-maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and half-width offset `Hrzn / 64`,
-and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
+maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and the offset `Hrzn / 64`, a share of half
+the height of the image or of the selection's box (of half the width before #31925, so an action played on a
+wide or tall image then moved it further or less far), and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
 Only `ShrS` 0 and `ShrE` equal to the last point's index map; an omitted `ShrE` still defaults to 1.
 The adapter accepts 2..4096 points as an execution safety budget, not a measured Photoshop format
 maximum. This bounds point-vector allocation and the renderer's linear per-row curve search while
@@ -2068,7 +2074,7 @@ exports above that budget are refused before point conversion. No renderer perfo
 The budget covers adapter mapping and playback; input parsing and generic export copies remain outside it.
 Malformed settings, unknown keys, nonfinite values, and curves whose order or points the native
 renderer would change remain complete kept steps. Export refuses unrepresentable native options
-and mask targets. The native Shear renderer and its ordinary command behavior are unchanged.
+and mask targets. A recorded curve is drawn like the same `points` of the command.
 
 | Key | String ID | Type | Unit | Default | Allowed |
 |---|---|---|---|---|---|
