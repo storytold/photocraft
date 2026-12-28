@@ -24,7 +24,8 @@ fn equalize_stretches_the_adjustment_mask_without_changing_the_adjustment() {
         surface.fill_rect(Rect::new(0, 0, 6, 8), &[0.25]);
         surface.fill_rect(Rect::new(6, 0, 12, 8), &[0.75]);
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     let before = layer(&s).clone();
     assert!(s.is_enabled(EQUALIZE));
     assert!(!s.is_enabled("image.adjustments.desaturate"));

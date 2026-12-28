@@ -51,9 +51,12 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // Resolve portable recorded targets for execution; keep their portable form in the step.
     let resolved = crate::actions_cmds::playback_params(s, &selected.command, &params)?;
     let result = s.execute(&selected.command, resolved)?;
+    // The step stays random: the seed its dialog drew was for this run (#27685).
+    crate::filters_ext::journal_drawn_seed(s, &selected.command, &mut params);
     if s.actions().list.revision() != revision || s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)) != Some(&original) {
         return Err(bad(COMMAND, "the action changed during execution; its step was not overwritten"));
     }
+    crate::mode_cmds::forget_bitmap_dialog_seed(&selected.command, &mut params);
     s.actions_mut().list.replace_step(selected.action, selected.step, ActionStep::new(selected.command.clone(), params)).map_err(|e| list_error(COMMAND, e))?;
     let name = s.actions().list.actions()[selected.action].name.clone();
     Ok(json!({"action": name, "step": selected.step, "id": selected.command, "result": result}))

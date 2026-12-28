@@ -1,5 +1,6 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::LayerContent;
@@ -61,8 +62,14 @@ pub(crate) fn clip_colors(s: &Session, p: &Value) -> Result<Option<ColorChannels
 /// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
 /// [`target`].
 pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::U8) { ink_target(s, p) } else { target(s, p) }
+}
+
+/// The colour target of Auto Tone and Auto Contrast, which edit the ink planes themselves: in a Multichannel
+/// document whose image is only its inks, the components are the inks at every depth; elsewhere it is [`target`].
+pub(crate) fn ink_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     let Some(st) = s.active() else { return target(s, p) };
-    if !(st.doc.mode == ColorMode::Multichannel && st.doc.depth == SampleType::U8 && st.doc.is_multichannel_inks_only()) {
+    if !st.doc.is_multichannel_inks_only() {
         return target(s, p);
     }
     let count = crate::multichannel_cmds::ink_names(&st.doc).len();
@@ -71,7 +78,12 @@ pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
 
 /// Protect unsupported operations before either the UI or automation can edit a whole layer.
 pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
-    let colors = match if matches!(id, "paint.stroke" | "paint.pencil") { stroke_target(s, p) } else { target(s, p) } {
+    let named = match id {
+        "paint.stroke" | "paint.pencil" => stroke_target(s, p),
+        "image.autoTone" | "image.autoContrast" => ink_target(s, p),
+        _ => target(s, p),
+    };
+    let colors = match named {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => return Some(e.to_string()),
@@ -383,6 +395,7 @@ pub(crate) fn adjust(
     adjustment: &photocraft_doc::Adjustment,
     selection: Option<&Surface>,
     bounds: photocraft_geom::Rect,
+    icc: Option<&Arc<Vec<u8>>>,
 ) -> Result<()> {
     use photocraft_doc::Adjustment;
     if !matches!(
@@ -397,10 +410,10 @@ pub(crate) fn adjust(
     ) {
         // Colour adjustments such as Channel Mixer read the original other components.
         let before = surface.clone();
-        crate::pixels::adjust_surface(surface, adjustment, selection, surface.format().mode).map_err(EngineError::Other)?;
+        crate::pixels::adjust_surface_with_profile(surface, adjustment, selection, surface.format().mode, icc).map_err(EngineError::Other)?;
         return restrict_surface_in(&before, surface, colors, bounds);
     }
-    tone::adjust(surface, colors, adjustment, selection, bounds)
+    tone::adjust(surface, colors, adjustment, selection, bounds, icc)
 }
 
 /// Map a native tone record to the scalar RGB oracle without losing its combined record.

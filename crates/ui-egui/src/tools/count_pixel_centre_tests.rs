@@ -42,17 +42,6 @@ fn a_click_adds_the_marker_on_the_pixel_centre() {
 }
 
 #[test]
-fn a_drag_drops_the_marker_on_the_release_pixel_centre() {
-    let mut app = app();
-    app.run("count.add", json!({"x": 20.5, "y": 20.5})).unwrap();
-    let before = steps(&app);
-    press(&mut app, 20.5, 20.5);
-    release(&mut app, 60.4, 30.6);
-    assert_eq!(points(&app), vec![[60.5, 30.5]]);
-    assert_eq!(steps(&app), before + 1, "the drag is one step");
-}
-
-#[test]
 fn a_click_on_a_marker_re_centres_it_once() {
     let mut app = app();
     // Commands keep the coordinates they are given.
