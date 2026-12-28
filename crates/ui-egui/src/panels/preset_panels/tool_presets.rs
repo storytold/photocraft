@@ -572,6 +572,8 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(mut opts) = serde_json::from_value(cur) {
         crate::tool_memory::drop_default_edges(&mut opts);
+        // A hand-edited preset may hold a Range or Exposure the options bar could never set.
+        crate::tool_memory::sanitize_tone(&mut opts);
         // Not serialized: without it the Adjustment Brush would follow the active layer anew and drop the user's pick.
         opts.adjustment_brush_followed = app.ui.tool_options.adjustment_brush_followed;
         *app.ui.tool_options = opts;
@@ -786,6 +788,24 @@ mod tests {
             assert!(select(&mut app, name));
             assert_eq!(app.ui.tool_options.spot_mode, expected);
             assert_eq!(app.ui.tool_options.spot_type, "proximityMatch");
+        }
+    }
+
+    /// A Dodge or Burn preset holding a Range the engine refuses (or an Exposure off the bar's scale) applies Midtones and a
+    /// clamped Exposure, as the remembered options do; the other tool's section is left alone.
+    #[test]
+    fn a_tone_preset_with_an_unknown_range_applies_midtones() {
+        let mut app = app();
+        app.ui.tool_options.dodge.range = "highlights".into();
+        for (name, tool, range, exposure, expected) in
+            [("Bad Burn", Tool::Burn, "bogus", 500.0, ("midtones", 100.0)), ("Good Burn", Tool::Burn, "shadows", 20.0, ("shadows", 20.0))]
+        {
+            let options = json!({"toolOptions": {"burn": {"range": range, "exposure": exposure}}});
+            app.run("tool.presets.new", json!({"name": name, "tool": tool.id(), "options": options})).unwrap();
+            assert!(select(&mut app, name));
+            assert_eq!(app.ui.tool, Tool::Burn);
+            assert_eq!((app.ui.tool_options.burn.range.as_str(), app.ui.tool_options.burn.exposure), expected, "{name}");
+            assert_eq!(app.ui.tool_options.dodge.range, "highlights", "{name}: Dodge keeps its own Range");
         }
     }
 

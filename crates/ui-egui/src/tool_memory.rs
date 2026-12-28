@@ -1069,6 +1069,19 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
     if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
+/// Brings Dodge's and Burn's Exposure into 1..=100 and a Range the engine would refuse back to
+/// Midtones, for the remembered options (`sanitize`) and for a tool preset's (`select_tool_preset`).
+pub(crate) fn sanitize_tone(o: &mut ToolOptions) {
+    let d = ToolOptions::default();
+    for (tone, d) in [(&mut o.dodge, d.dodge), (&mut o.burn, d.burn)] {
+        tone.exposure = if tone.exposure.is_nan() { d.exposure } else { tone.exposure.clamp(1.0, 100.0) };
+        // The engine refuses a stroke with any other Range.
+        if !matches!(tone.range.as_str(), "shadows" | "midtones" | "highlights") {
+            tone.range = d.range;
+        }
+    }
+}
+
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or
 /// damaged file can't start a tool with a value its own controls could never set (a 1e30 px
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
@@ -1098,13 +1111,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.patch_diffusion, 1.0, 7.0, d.patch_diffusion);
     fit(&mut o.cam_structure, 1.0, 7.0, d.cam_structure);
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
-    for (tone, d) in [(&mut o.dodge, d.dodge), (&mut o.burn, d.burn)] {
-        fit(&mut tone.exposure, 1.0, 100.0, d.exposure);
-        // The engine refuses a stroke with any other Range.
-        if !matches!(tone.range.as_str(), "shadows" | "midtones" | "highlights") {
-            tone.range = d.range;
-        }
-    }
+    sanitize_tone(o);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
     fit(&mut o.sharpen_strength, 1.0, 100.0, d.sharpen_strength);
     fit(&mut o.smudge_strength, 1.0, 100.0, d.smudge_strength);
