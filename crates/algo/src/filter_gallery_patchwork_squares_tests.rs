@@ -10,17 +10,33 @@ const W: usize = 45;
 
 /// Runs Patchwork without relief over a `W` x `W` picture; returns interleaved RGBA.
 fn run(square_size: f32, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<f32> {
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
-    for y in 0..W as i32 {
-        for x in 0..W as i32 {
-            s.write_pixel(x, y, &px(x, y));
-        }
-    }
+    let b = Rect::new(0, 0, W as i32, W as i32);
+    run_in(vec![patchwork(square_size)], b, b, px)
+}
+
+/// A Patchwork effect without relief.
+fn patchwork(square_size: f32) -> GalleryEffect {
     let mut e = GalleryEffect::new(GalleryFilter::Patchwork);
     e.set("squareSize", square_size);
     e.set("relief", 0.0);
-    let b = Rect::new(0, 0, W as i32, W as i32);
-    apply_tiled(&s, &FilterParams::FilterGallery { effects: vec![e] }, b, b, None, 256, Some(b)).read_region(b)
+    e
+}
+
+/// Runs a stack over `area` of the picture `pic` (the filter's bounds are `area` as well);
+/// returns the interleaved RGBA of `area`.
+fn run_in(effects: Vec<GalleryEffect>, pic: Rect, area: Rect, px: impl Fn(i32, i32) -> [f32; 4]) -> Vec<f32> {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    for y in pic.y0..pic.y1 {
+        for x in pic.x0..pic.x1 {
+            s.write_pixel(x, y, &px(x, y));
+        }
+    }
+    apply_tiled(&s, &FilterParams::FilterGallery { effects }, area, area, None, 256, Some(pic)).read_region(area)
+}
+
+/// The first channel at document position `(x, y)` of `out`, which covers `area`.
+fn red_at(out: &[f32], area: Rect, x: i32, y: i32) -> f32 {
+    out[((y - area.y0) as usize * area.width() as usize + (x - area.x0) as usize) * 4]
 }
 
 fn at(out: &[f32], x: usize, y: usize) -> &[f32] {
@@ -100,4 +116,72 @@ fn transparent_pixels_do_not_darken_a_square() {
     let out = run(4.0, |x, _| if x < 23 { [0.5, 0.5, 0.5, 1.0] } else { [0.0; 4] });
     let (whole, edge) = (at(&out, 4, 4)[0], at(&out, 22, 4)[0]);
     assert!((whole - edge).abs() < 0.03, "{whole} {edge}");
+}
+
+#[test]
+fn a_picture_away_from_the_origin_keeps_the_grid_and_the_edge_average() {
+    // 5 px squares from the origin: the picture starts at column 12, three columns into the
+    // square that begins at 10. Those columns are two black and one white, a third on average.
+    let third = 1.0 / 3.0;
+    let pic = Rect::new(12, 12, 12 + W as i32, 12 + W as i32);
+    let out = run_in(vec![patchwork(0.0)], pic, pic, |x, _| match x {
+        12 | 13 => [0.0, 0.0, 0.0, 1.0],
+        14 => [1.0, 1.0, 1.0, 1.0],
+        _ => [0.5, 0.5, 0.5, 1.0],
+    });
+    let expected = run_in(vec![patchwork(0.0)], pic, pic, |x, _| if x < 15 { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
+    for x in [12, 13] {
+        let (got, want) = (red_at(&out, pic, x, 17), red_at(&expected, pic, x, 17));
+        assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
+    }
+}
+
+#[test]
+fn bounds_smaller_than_the_picture_limit_the_average() {
+    // Inside the bounds that start at column 12 the square that begins at 10 holds the same three
+    // columns; the white columns 10 and 11 lie outside them and must not count.
+    let third = 1.0 / 3.0;
+    let pic = Rect::new(0, 0, W as i32, W as i32);
+    let area = Rect::new(12, 12, 40, 40);
+    let out = run_in(vec![patchwork(0.0)], pic, area, |x, _| match x {
+        10 | 11 | 14 => [1.0, 1.0, 1.0, 1.0],
+        12 | 13 => [0.0, 0.0, 0.0, 1.0],
+        _ => [0.5, 0.5, 0.5, 1.0],
+    });
+    let expected = run_in(vec![patchwork(0.0)], pic, area, |x, _| if (12..15).contains(&x) { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
+    for x in [12, 13] {
+        let (got, want) = (red_at(&out, area, x, 17), red_at(&expected, area, x, 17));
+        assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
+    }
+}
+
+#[test]
+fn a_stack_with_a_cutout_ignores_transparent_pixels() {
+    // A Cutout makes the stack global, so the squares run from the prepared stack: Patchwork before
+    // the Cutout runs when the stack is prepared, after it for each tile. The layer ends five
+    // columns into the 9 px square that starts at column 18.
+    let b = Rect::new(0, 0, W as i32, W as i32);
+    for patchwork_first in [true, false] {
+        let mut effects = vec![GalleryEffect::new(GalleryFilter::Cutout), patchwork(4.0)];
+        if patchwork_first {
+            effects.reverse();
+        }
+        let out = run_in(effects, b, b, |x, _| if x < 23 { [0.5, 0.5, 0.5, 1.0] } else { [0.0; 4] });
+        let (whole, edge) = (red_at(&out, b, 4, 4), red_at(&out, b, 22, 4));
+        assert!((whole - edge).abs() < 0.03, "patchwork first {patchwork_first}: {whole} {edge}");
+    }
+}
+
+#[test]
+fn a_picture_far_from_the_origin_still_gets_its_squares() {
+    // Past 2^23 a float cannot hold `x + 0.5`, so a square taken from it could be the next one.
+    // The 5 px squares alternate black and white; each pixel must show its own square's colour.
+    let x0 = 1 << 23;
+    let pic = Rect::new(x0, 0, x0 + 30, 12);
+    let white = |x: i32| x.div_euclid(5) % 2 == 0;
+    let out = run_in(vec![patchwork(0.0)], pic, pic, |x, _| if white(x) { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    for x in pic.x0..pic.x1 {
+        let v = red_at(&out, pic, x, 6);
+        assert_eq!(v > 0.5, white(x), "column {x}: {v}");
+    }
 }

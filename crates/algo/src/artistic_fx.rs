@@ -531,12 +531,13 @@ fn basrelief_sigma(e: &GalleryEffect) -> f32 {
 fn patch_size(e: &GalleryEffect) -> f32 {
     e.get("squareSize").round() + 5.0
 }
-/// The source alpha of each pixel of `r`, for Patchwork's averages; empty for a stack without it.
+/// The source alpha of each pixel of `r` (inside `src`), for Patchwork's averages; empty for a
+/// stack without it or a source without an alpha channel (every pixel then counts in full).
 fn patch_alpha(effects: &[GalleryEffect], src: &Image, r: Rect, ctx: &Ctx) -> Vec<f32> {
-    if !effects.iter().any(|e| e.filter == F::Patchwork) {
+    if !ctx.alpha || !effects.iter().any(|e| e.filter == F::Patchwork) {
         return Vec::new();
     }
-    src.crop(r).chunks_exact(src.ch).map(|px| rgba(ctx, px)[3]).collect()
+    (r.y0..r.y1).flat_map(|y| (r.x0..r.x1).map(move |x| clamp01(src.get(x, y, src.ch - 1)))).collect()
 }
 /// The average colour of each Patchwork square that touches the window, row by row, with the
 /// column and row of the first square and the number of columns. A square cut by the edge of
@@ -622,8 +623,10 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
-        let alpha = patch_alpha(effects, src, r, ctx);
-        for e in effects.get(..last).unwrap_or_default() {
+        // Only the effects before the last Cutout run here; the tiles read the alpha of those after it.
+        let before = effects.get(..last).unwrap_or_default();
+        let alpha = patch_alpha(before, src, r, ctx);
+        for e in before {
             apply(e, &mut win, ctx, &alpha);
         }
         let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
@@ -1370,13 +1373,15 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, ctx: &Ctx, alpha: &[f
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (bx, by) = ((fx / size).floor(), (fy / size).floor());
-                let c = avg[(by as i32 - by0) as usize * cols + (bx as i32 - bx0) as usize];
+                // The square comes from the integer pixel, as `patch_averages` cuts the window: a float
+                // centre cannot hold `x + 0.5` far from the origin and could land in the next square.
+                let (bx, by) = (x.div_euclid(size as i32), y.div_euclid(size as i32));
+                let c = avg[(by - by0) as usize * cols + (bx - bx0) as usize];
                 let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
                 let (u, v) = (fx.rem_euclid(size), fy.rem_euclid(size));
                 let near = u.min(size - u).min(v.min(size - v));
                 // Squares of one colour still differ by a few levels.
-                let jitter = (hash01(bx as i32, by as i32, 1, 231) - 0.5) * 0.02;
+                let jitter = (hash01(bx, by, 1, 231) - 0.5) * 0.02;
                 let k = (1.0 + jitter) * (1.0 - depth * (1.0 - near / line).max(0.0));
                 win.c[i] = map(patch_lift(c), |v| v * k * (1.0 + s));
             }
