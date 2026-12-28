@@ -178,7 +178,11 @@ After a failed batch, `completed` and per-step `results` report successful steps
 rolled-back transaction. Inspect the document and its history with `doc_inspect`; commands
 do not necessarily add one history entry each. For undoable edits, use `command_run` with
 `{"id":"edit.undo","params":{}}` once per undoable history entry added, inspecting history
-as you recover. Undo does not roll back files written to disk. If a reply-budget error says
+as you recover. In the desktop app an open transform, crop or dropped-patch box takes
+`edit.undo` for its own step and leaves the history unchanged; when the history did not
+change, use `history.undo` (and `history.redo`) to step the document, but that discards the
+box's uncommitted change and `history.redo` does not bring it back, so commit or deliberately
+cancel the box first. Undo does not roll back files written to disk. If a reply-budget error says
 the current step may have completed, inspect its effects before retrying or undoing it.
 
 Before experiments, use `command_run` with `image.duplicate` and `{}` params, or
@@ -220,8 +224,13 @@ are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
 `"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
-the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
-it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+the filter, as two history steps (#8490). `filter.lastFilter` on a type layer is one step named
+after the filter, and a job of it that is cancelled or fails brings the type layer back, unless the
+document was closed or changed meanwhile, a history step was recorded on it meanwhile (even one that
+leaves the pixels as they are, such as `view.colorSamplers.add`), or the action being recorded took in
+the rasterize step meanwhile (an edit of its steps, or stopping the recording): then the layer stays
+rasterized, in the history, the journal and the action. A filter refused before it starts leaves the layer as
+it was; any other filter's job cancelled or failing after it started leaves the rasterize step, which
 `edit.undo` takes back.
 
 `file.printOneCopy`, while another print is in the printer driver, may wait for it inside

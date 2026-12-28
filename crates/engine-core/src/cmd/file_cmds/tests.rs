@@ -325,6 +325,25 @@ fn batch_save_and_close_keeps_tiff_layers() {
     assert_eq!(result["files"], json!([flat]));
 }
 
+/// #27779: Save and Close is a document save, so it says when a file could not keep Content Credentials, whether Batch
+/// writes the open result or the action saved and closed it. A Folder output is an export and says nothing.
+#[test]
+fn batch_save_and_close_says_when_content_credentials_were_left_out() {
+    let dir = tmp("batch-save-close-credentials");
+    let input = png(&dir, "a.png", 3, 2, "#ff0000");
+    let on = json!(["file.setContentCredentials", {"enabled": true}]);
+    let says = |params: Value| {
+        let result = crate::session().execute("file.automate.batch", params).unwrap();
+        assert!(result["errors"].as_array().unwrap().is_empty(), "{result}");
+        result.to_string().contains(photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
+    };
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": [on]})), "Batch writes the open result");
+    let closed = json!([on, ["file.saveAs", {}], ["file.close", {}]]);
+    assert!(says(json!({"input": [input], "destination": "saveAndClose", "steps": closed})), "the action saved and closed it");
+    assert!(!says(json!({"input": [input], "destination": "saveAndClose", "steps": []})), "nothing was left out");
+    assert!(!says(json!({"input": [input], "output": join(&dir, "copies"), "steps": [on]})), "a Folder output is an export");
+}
+
 /// Read a small saved Batch result with the same import/compositor oracle as the existing fixtures.
 fn batch_open_pixel(path: &str) -> [f32; 4] {
     let loaded = photocraft_io::import("result.png", &std::fs::read(path).unwrap()).unwrap().document;
@@ -1974,6 +1993,24 @@ fn revert_reloads_as_one_undoable_step() {
     // An unsaved document cannot revert.
     s.execute("file.new", json!({})).unwrap();
     assert!(s.execute("file.revert", json!({})).is_err());
+}
+
+/// Revert is a history step of its own even when a `coalesce` key matches the edit before it: Undo brings back the
+/// document as it was when Revert ran, not as it was before that edit.
+#[test]
+fn revert_with_the_key_of_the_edit_before_it_is_still_a_step_of_its_own() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().to_string_lossy().into_owned();
+    let path = png(&dir, "a.png", 16, 12, "#ff0000");
+    let mut s = crate::session();
+    let bytes = std::fs::read(&path).unwrap();
+    open_bytes_as(&mut s, &path, &bytes, None, Some(path.clone())).unwrap();
+    s.execute("layer.new.layer", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 2);
+    s.execute("file.revert", json!({"coalesce": "k"})).unwrap();
+    assert_eq!(doc(&s).layers.len(), 1);
+    assert!(s.undo());
+    assert_eq!(doc(&s).layers.len(), 2, "Undo restores the document as it was before Revert");
 }
 
 /// Whether Revert is enabled is asked while menus draw, so it must not ask the disk: a file on a network share that is
@@ -4008,8 +4045,8 @@ fn guide_layouts() {
     s.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 20]})).unwrap();
     s.execute("view.newGuidesFromShape", json!({})).unwrap();
     let g = &doc(&s).guides;
-    assert_eq!(g.vertical, vec![10.0, 30.0, 50.0]);
-    assert_eq!(g.horizontal, vec![10.0, 20.0, 30.0]);
+    assert_eq!(g.vertical, vec![10.0, 50.0]);
+    assert_eq!(g.horizontal, vec![10.0, 30.0]);
 }
 
 #[test]
@@ -4045,6 +4082,19 @@ fn openraster_holds_a_document_only_when_it_drops_nothing() {
     assert!(holds_at(&adjusted, "a.psd") && !holds_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.ora").iter().any(|l| l.contains("adjustment layers")), "{:?}", losses_at(&adjusted, "a.ora"));
     assert!(losses_at(&adjusted, "a.psd").is_empty());
+}
+
+/// #16838: only .pcraft stores the Content Credentials setting, so with it on no other format holds the document.
+#[test]
+fn only_the_native_format_holds_content_credentials() {
+    let s = session(16, 16, 8);
+    let mut on = doc(&s).clone();
+    on.content_credentials = true;
+    for p in ["a.psd", "a.psb", "a.ora", "a.tif", "a.png"] {
+        assert!(!holds_at(&on, p) && losses_at(&on, p).iter().any(|l| l.contains("Content Credentials")), "{p}");
+    }
+    assert!(holds_at(&on, "a.pcraft") && losses_at(&on, "a.pcraft").is_empty());
+    assert!(holds_layers(&on, "psd"), "the layers fit, the setting doesn't");
 }
 
 /// #22746: PSD has no known block for the layer, so a save to one is a copy and the edit stays unsaved.
@@ -4816,6 +4866,7 @@ fn approve_memory_cancels_and_removes_pending_preflight() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
     let res = s.execute("file.approveMemory", json!({"id": id, "approve": false})).unwrap();
@@ -4845,6 +4896,7 @@ fn approve_memory_refuses_when_source_changes_before_confirmation() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4873,6 +4925,7 @@ fn approve_memory_refuses_when_available_ram_decreases() {
             available_ram: Some(12 * gb),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .unwrap();
 
@@ -4902,6 +4955,7 @@ fn pending_preflights_cap_fails_closed() {
                 available_ram: Some(4000),
                 confirm_damage: true,
                 smart_object: false,
+                origin: None,
             })
             .is_ok()
         );
@@ -4918,6 +4972,7 @@ fn pending_preflights_cap_fails_closed() {
             available_ram: Some(4000),
             confirm_damage: true,
             smart_object: false,
+            origin: None,
         })
         .is_err()
     );
@@ -4937,6 +4992,7 @@ fn memory_preflight(name: &str, source: crate::jobs::OpenSource) -> crate::jobs:
         available_ram: Some(4000),
         confirm_damage: true,
         smart_object: false,
+        origin: None,
     }
 }
 

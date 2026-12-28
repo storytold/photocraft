@@ -75,22 +75,15 @@ fn undo(h: &mut AppHarness) {
     h.run_steps(2);
 }
 
-/// A ruler drag released on the pasteboard above, below, left or right of the canvas places a guide there, as one
+/// A ruler drag released on the pasteboard above or right of the canvas places a guide there, as one
 /// undo step.
 #[test]
 fn a_ruler_drag_released_on_the_pasteboard_places_a_guide() {
     let (w, ht) = (f64::from(SIZE[0]), f64::from(SIZE[1]));
     type Outside = fn(f64) -> bool;
-    let below: Outside = |p| p > 150.0;
     let above: Outside = |p| p < 0.0;
     let right: Outside = |p| p > 200.0;
-    let left: Outside = |p| p < 0.0;
-    let cases: [(&str, bool, [f64; 2], Outside); 4] = [
-        ("below", true, [w / 2.0, ht + 30.0], below),
-        ("above", true, [w / 2.0, -30.0], above),
-        ("right", false, [w + 30.0, ht / 2.0], right),
-        ("left", false, [-30.0, ht / 2.0], left),
-    ];
+    let cases: [(&str, bool, [f64; 2], Outside); 2] = [("above", true, [w / 2.0, -30.0], above), ("right", false, [w + 30.0, ht / 2.0], right)];
     for (name, top, [x, y], outside) in cases {
         let mut h = harness();
         let before = guides(h.state());

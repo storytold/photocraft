@@ -209,6 +209,11 @@ fn other_adjustments_keep_their_targets() {
     assert_eq!(steps(&s), before + 1, "Invert in Grayscale");
 }
 
+fn selected(s: &Session) -> Vec<f32> {
+    let sel = s.active().unwrap().doc.selection.as_ref().unwrap();
+    (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| sel.rgba(x, y)[0]).collect()
+}
+
 /// The empty-layer refusal comes before the floating piece drops: dropping it would move the
 /// selection and add a history state for a command that then does nothing.
 #[test]
@@ -221,10 +226,6 @@ fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
         // `select.float` refuses a selection that covers only transparent pixels of the layer, so
         // the piece is the layer's mask: it has a value everywhere, and the layer's pixels stay empty.
         s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
-        let selected = |s: &Session| -> Vec<f32> {
-            let sel = s.active().unwrap().doc.selection.as_ref().unwrap();
-            (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| sel.rgba(x, y)[0]).collect()
-        };
         let (before, selection) = (steps(&s), selected(&s));
         let err = if start_job { s.start(SELECTIVE, shift()).err() } else { s.execute(SELECTIVE, shift()).err() }.expect("empty layer is refused");
         assert_eq!(err.to_string(), SELECTIVE_COLOR_EMPTY);
@@ -250,6 +251,31 @@ fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
     assert_eq!(steps(&s), steps(&dropped) + 1, "one step more than the drop alone");
     // The moved red square at 6,6 is shifted by the adjustment: cyan goes into the reds.
     assert_ne!(active_rgba(&s, 6, 6), active_rgba(&dropped, 6, 6), "the adjustment changed the dropped piece's pixels");
+}
+
+/// The layer passes admission, then loses all its visible pixels when the piece drops off canvas (#34355).
+#[test]
+fn a_selective_color_refusal_after_the_drop_restores_the_floating_piece() {
+    for start_job in [false, true] {
+        let mut s = session(8, "rgb");
+        // With an opaque default, emptiness is judged inside the canvas even when the piece lands outside it.
+        s.edit("opaque default, painted over", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surf = photocraft_raster::Surface::with_default(surf.format(), &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 16, 16), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.float", json!({"dx": 16})).unwrap();
+        let (before, pixel, selection) = (steps(&s), active_rgba(&s, 6, 6), selected(&s));
+        let err = if start_job { s.start(SELECTIVE, shift()).err() } else { s.execute(SELECTIVE, shift()).err() }.expect("empty layer is refused");
+        assert_eq!(err.to_string(), SELECTIVE_COLOR_EMPTY);
+        assert_eq!(steps(&s), before, "no Move history state");
+        assert_eq!(active_rgba(&s, 6, 6), pixel, "the layer is unchanged");
+        assert_eq!(selected(&s), selection, "the selection has not moved");
+        assert_eq!(crate::float_cmds::floating(s.active().unwrap()).unwrap().offset, (16, 0), "the piece still floats off canvas");
+    }
 }
 
 /// A pixel layer without an alpha channel is opaque everywhere, so it is never the empty layer,
