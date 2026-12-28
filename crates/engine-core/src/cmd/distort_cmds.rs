@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use photocraft_algo::liquify::{LiquifyField, LiquifyStroke, apply_liquify, apply_liquify_with, auto_cell};
 use photocraft_algo::perspective::{PerspectiveMap, Plane, Straighten, straighten};
-use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, puppet_warp_with_mask_with, warp_with_mesh_with};
+use photocraft_algo::puppet::{PuppetDensity, PuppetMesh, PuppetMode, PuppetPin, PuppetWarp, build_mesh, puppet_warp_with_mask_with, warp_with_mesh_with};
 use photocraft_algo::transform::Interp;
 use photocraft_algo::warp::{Fold, Outline, warp_mesh_gray_checked, warp_mesh_surface_checked};
 use photocraft_color::PixelFormat;
@@ -364,12 +364,19 @@ fn pixel_layer(s: &Session) -> std::result::Result<(), String> {
     pixel_layer_kind(s)
 }
 
-/// Puppet Warp without a named layer: also not on a pixel layer with Lock all (#29665). A lock its
-/// group holds was not measured.
+/// Puppet Warp without a named layer: also not on a pixel layer with Lock all, nor on a pixel layer or smart object
+/// hidden by its own eye (#29665), as the menu greys it. A lock or eye of its group was not measured. An open session
+/// commits by naming its layer.
 fn puppet_layer(s: &Session) -> std::result::Result<(), String> {
     pixel_layer(s)?;
-    let locked = s.active().and_then(|d| d.doc.layer(d.active_layer?)).filter(|l| l.locks.all && matches!(l.content, LayerContent::Raster(_)));
-    locked.map_or(Ok(()), |l| Err(format!("the layer \"{}\" is locked", l.name)))
+    let Some(layer) = s.active().and_then(|d| d.doc.layer(d.active_layer?)) else { return Ok(()) };
+    if crate::transform_cmds::hidden_blocks_transform(layer) {
+        return Err(crate::transform_cmds::HIDDEN_LAYER.into());
+    }
+    if layer.locks.all && matches!(layer.content, LayerContent::Raster(_)) {
+        return Err(format!("the layer \"{}\" is locked", layer.name));
+    }
+    Ok(())
 }
 
 fn pixel_layer_kind(s: &Session) -> std::result::Result<(), String> {
@@ -422,8 +429,9 @@ fn check_locks(l: &Layer, group: Locks, position: bool) -> Result<()> {
 /// Deforms a linked layer mask the same way, limited to the selection when there is one.
 type MaskFn = Option<Box<dyn Fn(&Surface, Option<&Surface>, &Interrupt) -> Result<Surface> + Send>>;
 /// Deforms a layer's pixels (with the selection and canvas); `None` when they would not change.
+/// A warp that carries the selection along leaves the moved one in its place.
 /// An `Err` leaves the layer as it was.
-type LayerFn = Box<dyn Fn(&Surface, Option<&Surface>, Rect, &Interrupt) -> Result<Option<Surface>> + Send>;
+type LayerFn = Box<dyn Fn(&Surface, &mut Option<Surface>, Rect, &Interrupt) -> Result<Option<Surface>> + Send>;
 /// Work run on the worker before a smart object records its smart filter (Liquify measures its
 /// field there for the result).
 type SmartFn = Option<Box<dyn FnOnce(&Interrupt) -> Result<()> + Send>>;
@@ -506,10 +514,10 @@ fn run_on_layer(
             ctx.check()?;
             let mut doc = (*base).clone();
             let canvas = doc.bounds();
-            let selection = doc.selection.clone();
+            let mut selection = doc.selection.clone();
             if let Some(target) = &on_channel {
                 let Some(surf) = crate::channel_cmds::channel_surface_for_filter(&mut doc, Some(id), target)? else { return Ok(None) };
-                let Some(out) = ctx.stage(0.0, 1.0, &name, |ctl| f(surf, selection.as_ref(), canvas, ctl))? else {
+                let Some(out) = ctx.stage(0.0, 1.0, &name, |ctl| f(surf, &mut selection, canvas, ctl))? else {
                     return Ok(None);
                 };
                 ctx.check()?;
@@ -540,7 +548,7 @@ fn run_on_layer(
             let LayerContent::Raster(surf) = &mut l.content else {
                 return Err(EngineError::Other(format!("{name} needs a pixel layer (rasterize it first)")));
             };
-            let Some(out) = ctx.stage(0.0, 0.9, &name, |ctl| f(surf, selection.as_ref(), canvas, ctl))? else {
+            let Some(out) = ctx.stage(0.0, 0.9, &name, |ctl| f(surf, &mut selection, canvas, ctl))? else {
                 return Ok(None);
             };
             ctx.check()?;
@@ -553,6 +561,9 @@ fn run_on_layer(
             *surf = out;
             if let (Some(moved), Some(m)) = (moved_mask, l.mask.as_mut()) {
                 m.surface = moved;
+            }
+            if !colors {
+                doc.selection = selection;
             }
             Ok(Some(doc))
         },
@@ -625,11 +636,22 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Lifts the selected pixels (when there is a selection), deforms them with `f` and puts them
-/// back over the rest; without a selection deforms the whole surface.
-fn deform_selected(cmd: &str, label: &str, surf: &Surface, sel: Option<&Surface>, f: &dyn Fn(&Surface) -> Result<Surface>) -> Result<Surface> {
+/// back over the rest; without a selection deforms the whole surface. `canvas` counts only with a
+/// selection: given for a layer's pixels, `None` for a mask's.
+fn deform_selected(
+    cmd: &str,
+    label: &str,
+    surf: &Surface,
+    sel: Option<&Surface>,
+    canvas: Option<Rect>,
+    f: impl FnOnce(&Surface) -> Result<Surface>,
+) -> Result<Surface> {
     match sel {
         Some(sel) => {
-            let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
+            let (lifted, mut rest) = match canvas {
+                Some(canvas) => crate::transform_cmds::split_layer_pixels(surf, sel, canvas)?,
+                None => crate::transform_cmds::split_selected(surf, sel)?,
+            };
             if lifted.content_bounds().is_empty() {
                 return Err(bad(cmd, format!("Could not use {label} because the selected area is empty.")));
             }
@@ -665,8 +687,12 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked && !follows_target(cmd, p)).map(|m| m.surface.clone());
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
-    let layer_fn: LayerFn = Box::new(move |surf, sel, _, ctl| {
-        deform_selected(&name, "Puppet Warp", surf, sel, &|x| {
+    let on_mask = follows_target(cmd, p);
+    // Whether `run_on_layer` writes the selection back: not for a targeted mask or colour channel.
+    let carries = !on_mask && crate::color_channels::target(s, p)?.is_none();
+    let layer_fn: LayerFn = Box::new(move |surf, sel, canvas, ctl| {
+        let mut moved_selection = None;
+        let pixels = deform_selected(&name, "Puppet Warp", surf, sel.as_ref(), (!on_mask).then_some(canvas), |x| {
             let b = x.content_bounds();
             if b.is_empty() {
                 return Ok(x.clone());
@@ -674,9 +700,22 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
             let too_far = || bad(&name, "the pins stretch the content too far: the result would cover more than 2^30 pixels");
             let (out, mask) = puppet_warp_with_mask_with(x, b, &w, it, linked.as_ref(), ctl).map_err(|_| EngineError::Cancelled)?.ok_or_else(too_far)?;
             *left.lock().unwrap_or_else(PoisonError::into_inner) = mask;
+            // The selection becomes what the moved pixels cover, as a move leaves it: its part
+            // over transparent pixels goes, and soft pixels stay softly selected (#31167). Not
+            // when the selection is not written back (a targeted mask or colour channel), nor
+            // when the mesh is empty (the lifted pixels come back as they were). A warp with a
+            // mesh moves the selection even when its pixels render the same (a sub-pixel move
+            // with nearest sampling); the mesh is only rebuilt to tell, when the pixels match.
+            let moved = || out != *x || !build_mesh(x, b, w.density, w.expansion).tris.is_empty();
+            if let Some(sel) = sel.as_ref().filter(|_| carries && moved()) {
+                moved_selection = Some(crate::float_cmds::piece_outline(&out, sel.format().sample)?);
+            }
             Ok(out)
-        })
-        .map(Some)
+        })?;
+        if moved_selection.is_some() {
+            *sel = moved_selection.filter(|s| !s.content_bounds().is_empty());
+        }
+        Ok(Some(pixels))
     });
     let mask_fn: MaskFn = Some(Box::new(move |m, _, _| Ok(moved_mask.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_else(|| m.clone()))));
     run_on_layer(s, cmd, "Puppet Warp", p, true, layer_fn, mask_fn, None, |r| r)
@@ -710,7 +749,8 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         p,
         true,
         Box::new(move |surf, _, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, None, &|x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
+            deform_selected(&name, "Perspective Warp", surf, None, None, |x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled))
+                .map(Some)
         }),
         mask_fn,
         None,
@@ -781,6 +821,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "distort_selection_follows_tests.rs"]
+mod distort_selection_follows_tests;
 
 #[cfg(test)]
 #[path = "distort_several_layers_refused_tests.rs"]
