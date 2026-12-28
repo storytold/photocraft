@@ -145,7 +145,8 @@ pub(crate) const SLICE_KNIFE_HOTSPOT: egui::Vec2 = egui::vec2(3.0, 21.0);
 
 /// The Slice tool's knife over the canvas, over slices and over the pasteboard, also with Shift or Alt held (#26608).
 /// `None` keeps the tool's pointer as it was: with Precise Other Cursors (or Caps Lock, `precise`) the crosshair, and
-/// with ⌘ (Ctrl off the Mac) held, which is left to the temporary Slice Select tool (#26603; until then the crosshair).
+/// with ⌘ (Ctrl off the Mac) held, which is left to the coming temporary Slice Select tool (#26603, not in this tree
+/// yet); until then ⌘ keeps the crosshair.
 pub(crate) fn slice_tool_cursor(mods: Mods, precise: bool) -> Option<Cursor> {
     (!precise && !mods.cmd)
         .then(|| Cursor::Painted(PaintedCursor::tool(craft::behavior::IconId::new(crate::icons::SLICE_KNIFE_CURSOR), SLICE_KNIFE_HOTSPOT, None)))
