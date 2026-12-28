@@ -324,8 +324,14 @@ impl PhotoLayers {
     ) -> Self {
         let empty = match (filter.by, filter.attribute, listed) {
             // A fill that takes over an empty pixel layer keeps its id: the listed document says what is empty.
-            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, Some((doc, _))) => {
-                Some(Arc::new(crate::layer_filter_ui::attribute::empty_layers_of(doc)))
+            // Only that layer differs from the session's document, so its cached classification is reused (no pixel
+            // rescan per dialog value) with the layer taken out: a Pattern Fill layer is never empty.
+            (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, Some((doc, layer))) => {
+                Some(match crate::layer_filter_ui::attribute::empty_layers(app) {
+                    Some(set) if set.contains(&layer) => Arc::new(set.iter().copied().filter(|id| *id != layer).collect()),
+                    Some(set) => set,
+                    None => Arc::new(crate::layer_filter_ui::attribute::empty_layers_of(doc)),
+                })
             }
             (FilterBy::Attribute, LayerAttribute::Empty | LayerAttribute::NotEmpty, None) => crate::layer_filter_ui::attribute::empty_layers(app),
             _ => None,

@@ -83,6 +83,8 @@ pub(crate) struct Listed {
     revision: u64,
     serial: u64,
     params: Value,
+    /// The pattern library it was built with ([`library_key`]): a pattern replaced since lists the layer again.
+    library: u64,
     /// The document with the new layer, not converted for display.
     pub(crate) doc: Arc<Document>,
     /// The new layer (or the empty pixel layer the fill would take over).
@@ -349,7 +351,7 @@ fn listed_key(app: &PhotocraftApp) -> Option<ListedKey> {
 pub(crate) fn listed(app: &PhotocraftApp) -> Option<&Listed> {
     let (document, revision, serial, params) = listed_key(app)?;
     let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
-    (l.document == document && l.revision == revision && l.serial == serial && l.params == params).then_some(l)
+    (l.document == document && l.revision == revision && l.serial == serial && l.params == params && l.library == library_key(app)).then_some(l)
 }
 
 /// Builds the panels' listing again when the dialog's values, the document or the insertion layer changed since it
@@ -363,13 +365,13 @@ fn refresh_listed(app: &mut PhotocraftApp) {
     if key.is_some() && app.pattern_fill.session.as_ref().is_some_and(|s| s.unlisted == key) {
         return;
     }
-    let built = key.clone().and_then(|((document, revision, serial, params), _)| {
+    let built = key.clone().and_then(|((document, revision, serial, params), library)| {
         let st = app.session.active()?;
         // Out-of-range values typed by automation list no layer; OK reports them.
         let doc = cmds::preview(&app.session, cmds::CREATE, &params).ok()?;
         // The command inserts a layer the document did not have, or fills an empty pixel layer in place.
         let layer = doc.walk().into_iter().map(|(_, _, l)| l.id).find(|id| st.doc.layer(*id).is_none()).or(st.active_layer)?;
-        Some(Listed { document, revision, serial, params, doc: Arc::new(doc), layer })
+        Some(Listed { document, revision, serial, params, library, doc: Arc::new(doc), layer })
     });
     if let Some(session) = app.pattern_fill.session.as_mut() {
         session.unlisted = if built.is_none() { key } else { None };
@@ -393,9 +395,9 @@ fn library_key(app: &PhotocraftApp) -> u64 {
 /// What the Layers and Properties panels show of the kept listing, for their versions (`region_versions::panel`): the
 /// listing is built, replaced and dropped with no command and no input to the panels. `None` once Cancel or OK ends
 /// the dialog. The document and its revision are in every panel version already.
-pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64)> {
+pub(crate) fn panel_key(app: &PhotocraftApp) -> Option<(u64, String, u64, u64)> {
     let l = app.pattern_fill.session.as_ref()?.listed.as_ref()?;
-    Some((l.serial, l.params.to_string(), l.layer.0))
+    Some((l.serial, l.params.to_string(), l.layer.0, l.library))
 }
 
 /// What the canvas shows of the preview, for its version (`region_versions::canvas`): the command OK would run, while

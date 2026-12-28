@@ -145,11 +145,13 @@ pub fn set(app: &mut PhotocraftApp, filter: LayerFilter, off: bool) -> Result<()
 /// The active document's layers the panel lists while its filter is on, which Select › All Layers takes (#27747);
 /// `None` while it lists every layer. Only layers that have a row count: what a frame holds has none, and neither has
 /// what a closed group holds under a filter that keeps groups as they are (Artboard, Group;
-/// [`LayerFilter::lists_closed_contents`]). A group a reveal opens for one pass only is not seen here.
+/// [`LayerFilter::lists_closed_contents`]). A group a reveal opens for one pass only is not seen here. The set is
+/// judged on the document as the session holds it, not with a Pattern Fill dialog's listed layer, because the
+/// selection it makes outlives the dialog.
 pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
     let filter = listing(&app.ui);
     let st = app.session.active().filter(|_| filter.active())?;
-    let tree = super::layers_tree::PhotoLayers::new(app, st, filter, false, None);
+    let tree = super::layers_tree::PhotoLayers::committed(app, st, filter, None);
     let mut listed = HashSet::new();
     let mut rows = tree.children(None);
     while let Some(id) = rows.pop() {
