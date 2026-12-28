@@ -374,3 +374,176 @@ fn workspace_filters_on_pixels_record_no_target() {
     let other = json!({"target": "pixels"});
     assert_eq!(super::portable(&s, "edit.fill", other.clone(), &before), other, "other commands keep theirs");
 }
+
+/// A drop on an artboard is recorded without the board, which only its own document has (#22469).
+#[test]
+fn a_place_recorded_from_an_artboard_plays_in_another_document() {
+    let s = crate::session();
+    let before = super::Before::capture(&s);
+    let step = super::portable(&s, "file.placeEmbedded", json!({"path": "a.png", "frame": false, "artboard": 7, "center": [900.0, 900.0]}), &before);
+    assert_eq!(step, json!({"path": "a.png", "frame": false}));
+    // A centre given without a board is the caller's own.
+    let centred = json!({"path": "a.png", "center": [9.0, 9.0]});
+    assert_eq!(super::portable(&s, "file.placeEmbedded", centred.clone(), &before), centred);
+}
+
+#[test]
+fn content_credentials_switched_on_the_active_document_follow_the_active_document_at_replay() {
+    let mut s = session();
+    s.execute("actions.record", json!({"name": "Credentials on"})).unwrap();
+    s.execute("file.setContentCredentials", json!({"document": 0, "enabled": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("file.setContentCredentials", json!({"enabled": false})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let played = s.execute("actions.play", json!({"action": "Credentials on"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.documents().iter().map(|st| st.doc.content_credentials).collect::<Vec<_>>(), [false, true]);
+
+    let other = json!({"document": 0, "enabled": true});
+    let before = super::Before::capture(&s);
+    assert_eq!(super::portable(&s, "file.setContentCredentials", other.clone(), &before), other, "another document keeps its position");
+}
+
+#[test]
+fn a_recorded_calculation_follows_the_document_it_replays_on() {
+    let mut s = session();
+    let background = background(&s);
+    new_layer(&mut s, "Top");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    // The form sends the tab index and the layer id of both sources.
+    let source = |channel: &str| json!({"document": 0, "layer": background, "channel": channel, "invert": false});
+    let step = json!({"source1": source("Red"), "source2": source("Green"), "blending": "multiply"});
+    s.execute("image.calculations", step).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    new_layer(&mut s, "Top");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(s.active().unwrap().doc.channels.len(), 1, "the other document gets the result channel");
+}
+
+#[test]
+fn a_recorded_calculation_keeps_a_source_in_another_document() {
+    let mut s = session();
+    let other = background(&s);
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    let own = background(&s);
+    let step = json!({"source1": {"document": 0, "layer": other}, "source2": {"document": 1, "layer": own}, "result": "newDocument"});
+    s.execute("image.calculations", step).unwrap();
+    let recorded = &last(&s).1;
+    assert_eq!(recorded["source1"], json!({"document": 0, "layer": {"name": "Background"}}));
+    assert_eq!(recorded["source2"], json!({"layer": {"active": true}}), "the active layer of the step's own document");
+}
+
+#[test]
+fn a_recorded_calculation_on_the_active_layer_replays_without_a_layer_of_that_name() {
+    let mut s = session();
+    let layer = new_layer(&mut s, "Only here");
+    s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+    let source = json!({"document": 0, "layer": layer, "channel": "Red"});
+    s.execute("image.calculations", json!({"source1": source, "source2": source, "blending": "normal"})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 16, "height": 16, "background": "white"})).unwrap();
+    // Merged is white here: only the empty active layer gives black.
+    new_layer(&mut s, "Empty");
+    let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    let plane = doc.channels[0].surface.read_region(doc.bounds());
+    assert!(plane.iter().all(|&v| v < 0.01), "reads the layer active at replay");
+}
+
+#[test]
+fn a_recorded_calculation_mask_follows_the_document_it_replays_on() {
+    let half = |s: &mut Session, x: u32| {
+        s.execute("select.rect", json!({"x": x, "y": 0, "width": 16, "height": 32})).unwrap();
+        s.execute("select.saveSelection", json!({"name": "Half"})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+    };
+    for nested in [false, true] {
+        let mut s = session();
+        half(&mut s, 0);
+        s.execute("actions.record", json!({"name": "Calculate"})).unwrap();
+        let mut step = json!({"source1": {"channel": "Red", "invert": true}, "source2": {"channel": "Red"}, "blending": "normal"});
+        if nested {
+            step["mask"] = json!({"document": 0, "layer": "merged", "channel": "Half"});
+        } else {
+            step["maskDocument"] = json!(0);
+            step["maskLayer"] = json!("merged");
+            step["maskChannel"] = json!("Half");
+        }
+        s.execute("image.calculations", step).unwrap();
+        s.execute("actions.stop", json!({})).unwrap();
+
+        // Same size as the recording document, with the mask on the other half.
+        s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+        half(&mut s, 16);
+        let played = s.execute("actions.play", json!({"action": "Calculate"})).unwrap();
+        assert!(played.get("failed").is_none(), "{played}");
+        let doc = &s.active().unwrap().doc;
+        let plane = doc.channels.last().unwrap().surface.read_region(doc.bounds());
+        assert!(plane[4] > plane[24], "nested {nested}: the mask is the replay document's own");
+    }
+}
+
+#[test]
+fn a_recorded_edit_of_several_artboards_finds_them_by_name_on_another_document() {
+    let mut s = session();
+    let board = |s: &mut Session, name: &str, x: i32| {
+        s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
+    };
+    // An ordinary layer of a board's name neither keeps the name out of the recording nor is taken for the board.
+    new_layer(&mut s, "Left");
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    s.execute("actions.record", json!({"name": "Size boards"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": ids, "width": 30, "resizeLayers": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    new_layer(&mut s, "Unrelated");
+    new_layer(&mut s, "Another");
+    let ids = [board(&mut s, "Left", 0), board(&mut s, "Right", 40)];
+    new_layer(&mut s, "Left");
+    let played = s.execute("actions.play", json!({"action": "Size boards"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    let doc = &s.active().unwrap().doc;
+    for id in ids {
+        assert_eq!(doc.layer(LayerId(id)).and_then(photocraft_doc::Layer::artboard).unwrap().rect.width(), 30);
+    }
+}
+
+#[test]
+fn a_recorded_edit_of_artboards_that_share_a_name_finds_the_same_ones_on_another_document() {
+    let mut s = session();
+    let boards = |s: &mut Session, names: [&str; 3]| {
+        let mut x = -40;
+        names.map(|name| {
+            x += 40;
+            s.execute("layer.new.artboard", json!({"name": name, "rect": [x, 0, 20, 20]})).unwrap()["layer"].as_u64().unwrap()
+        })
+    };
+    let [_, middle, top] = boards(&mut s, ["Card", "Card", "Card"]);
+    s.execute("actions.record", json!({"name": "Size cards"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": [top, middle], "width": 30, "resizeLayers": true})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    let widths = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        doc.walk().iter().filter_map(|(_, _, l)| l.artboard()).map(|a| a.rect.width()).collect::<Vec<_>>()
+    };
+
+    // The same layers in the same order, so an id would find a board too, but the boards have other names.
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    boards(&mut s, ["Other", "Other", "Other"]);
+    let played = s.execute("actions.play", json!({"action": "Size cards"}));
+    assert!(!played.is_ok_and(|p| p.get("failed").is_none()), "the step is refused");
+    assert_eq!(widths(&s), [20, 20, 20], "no board of that name is there");
+
+    s.execute("file.new", json!({"width": 32, "height": 32, "background": "white"})).unwrap();
+    new_layer(&mut s, "Unrelated");
+    boards(&mut s, ["Card", "Card", "Card"]);
+    s.execute("actions.play", json!({"action": "Size cards"})).unwrap();
+    assert_eq!(widths(&s), [20, 30, 30]);
+}

@@ -74,24 +74,43 @@ fn system_mac_runs_from_white_to_black() {
 
 #[test]
 fn system_windows_runs_from_black_to_white() {
-    let t = preset_table("systemWindows").unwrap();
+    let mut t = preset_table("systemWindows").unwrap();
     assert_eq!(t.len(), 256);
-    assert!(unique(&t));
+    // Mid grey is there twice, the other colours once (#29056).
+    assert_eq!(t.remove(7), [128, 128, 128]);
+    assert!(unique(&t) && t.contains(&[128, 128, 128]));
     assert_eq!(&t[..5], &[[0, 0, 0], [128, 0, 0], [0, 128, 0], [128, 128, 0], [0, 0, 128]]);
-    assert_eq!(t[255], [255, 255, 255]);
+    assert_eq!(t[254], [255, 255, 255]);
 }
 
 #[test]
 fn the_system_palettes_keep_their_colours() {
-    // Only the order changed: the same colours as the cube plus the ramps (Mac OS) and the static
-    // colours plus the cube (Windows).
+    // The web cube plus the ramps (Mac OS), and the fixed colours plus a cube of their own (Windows, #29056).
     let cube = photocraft_algo::quantize::web_palette();
     let mac = preset_table("systemMac").unwrap();
     assert!(cube.iter().all(|c| mac.contains(c)), "the whole web cube");
     assert!([[17, 0, 0], [0, 238, 0], [0, 0, 119], [34, 34, 34]].iter().all(|c| mac.contains(c)), "the ramps");
     let windows = preset_table("systemWindows").unwrap();
-    assert!(cube.iter().all(|c| windows.contains(c)), "the whole web cube");
+    assert!([[42, 63, 170], [212, 0, 0], [255, 255, 170]].iter().all(|c| windows.contains(c)), "the cube");
     assert!([[192, 220, 192], [166, 202, 240], [255, 251, 240], [160, 160, 164]].iter().all(|c| windows.contains(c)), "the static colours");
+}
+
+/// The System (Windows) table fills all 256 entries, so an image with clear pixels gets no transparent one (#29056).
+#[test]
+fn a_conversion_to_the_windows_palette_leaves_no_transparent_entry() {
+    for forced in ["none", "blackWhite", "primaries"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 4, "background": "transparent"})).unwrap();
+        s.edit("paint", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 4, 4), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        let reply = s.execute("image.mode.indexedColor", json!({"palette": "systemWindows", "forced": forced})).unwrap();
+        assert_eq!((reply["colors"].as_u64(), reply["transparentIndex"].as_u64()), (Some(256), None), "{forced}");
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.background().is_some() && doc.color_table.as_ref().unwrap().transparent.is_none(), "{forced}");
+    }
 }
 
 #[test]

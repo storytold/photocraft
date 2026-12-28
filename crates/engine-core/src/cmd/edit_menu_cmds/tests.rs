@@ -96,12 +96,13 @@ fn fade_an_alpha_channel_or_the_quick_mask_at_all_depths() {
     }
 }
 
-/// A command that only edits layers (Auto Tone) fades the layer, even given a channel `target`.
+/// A command that only edits layers (Content-Aware Fill) fades the layer, even given a channel `target`.
 #[test]
 fn fade_ignores_a_target_the_command_doesnt_take() {
-    let mut s = session(8);
-    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
-    s.execute("image.autoTone", json!({"target": "quickMask"})).unwrap();
+    let mut s = blob_session(8);
+    s.execute("channel.new", json!({"fill": "black"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("edit.contentAwareFill", json!({"target": {"channel": 0}})).unwrap();
     assert!(matches!(s.edit_state.fade.as_ref().map(|f| f.target), Some(FadeTarget::Pixels(_))));
 }
 
@@ -580,6 +581,32 @@ fn content_aware_scale_places_the_result_and_previews_it_reduced() {
 }
 
 #[test]
+fn content_aware_scale_on_a_hidden_layer_fails_the_same_way_in_the_command_and_its_preview() {
+    // The preview takes the command's params and refuses what it refuses (#29665); a call naming its layer is the
+    // open box's commit and live preview, which a hidden layer does not stop.
+    let mut s = session(8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 16, 16), &[0.2, 0.4, 0.6, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    assert!(super::ContentAwareScalePreview::new(&s, &json!({}), 64).is_ok());
+    s.edit("hide", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("edit.contentAwareScale", json!({})).is_err(), "the command refuses a hidden layer");
+    let err = super::ContentAwareScalePreview::new(&s, &json!({}), 64).err().expect("the preview refuses it too");
+    assert!(err.to_string().contains("hidden"), "{err}");
+    let named = json!({"layer": id.0, "scaleX": 50});
+    assert!(super::ContentAwareScalePreview::new(&s, &named, 64).is_ok(), "a named layer still previews");
+    assert!(s.execute("edit.contentAwareScale", named).is_ok(), "and commits");
+}
+
+#[test]
 fn content_aware_scale_enlarges_a_one_pixel_line() {
     // A 1 px wide (or tall) layer has no seam to spare, so enlarging it used to return the line
     // unchanged and crash or write a short buffer. The line's single column (row) is repeated.
@@ -842,4 +869,33 @@ fn tool_preset_import_is_validated_before_mutation_and_accepts_old_files() {
     assert_eq!(s.presets().tool_presets, before);
     let result = s.execute("edit.presets.exportImportPresets", json!({"action":"import", "data":{"format":PRESET_FORMAT, "version":1}})).unwrap();
     assert_eq!(result["tools"], 0);
+}
+
+#[test]
+fn preset_import_replaces_the_first_of_two_presets_sharing_a_name() {
+    use photocraft_doc::vector::{FillRule, Path};
+    let mut s = crate::session();
+    let mut brush = s.tools.presets[0].clone();
+    brush.name = "Dup".into();
+    brush.builtin = false;
+    let brushes: Vec<_> = ["first", "second", "imported"]
+        .into_iter()
+        .map(|folder| {
+            let mut b = brush.clone();
+            b.folder = vec![folder.to_string()];
+            b
+        })
+        .collect();
+    let shape = |fill_rule, inverted| CustomShape { name: "Dup".into(), path: Path { fill_rule, inverted, ..Path::default() } };
+    let shapes = [shape(FillRule::NonZero, false), shape(FillRule::EvenOdd, false), shape(FillRule::NonZero, true)];
+    std::sync::Arc::make_mut(&mut *s.tools.presets).extend(brushes[..2].iter().cloned());
+    s.edit_state.custom_shapes = shapes[..2].to_vec();
+    let before = s.tools.presets.len();
+    let data = json!({"format": PRESET_FORMAT, "brushes": [brushes[2]], "customShapes": [shapes[2]]});
+    let r = s.execute("edit.presets.exportImportPresets", json!({"action": "import", "data": data})).unwrap();
+    assert_eq!((r["brushes"].as_u64(), r["customShapes"].as_u64()), (Some(1), Some(1)));
+    let dups: Vec<Vec<String>> = s.tools.presets.iter().filter(|b| b.name == "Dup").map(|b| b.folder.clone()).collect();
+    assert_eq!(dups, [vec!["imported".to_string()], vec!["second".to_string()]], "the first of the name is replaced, the second kept");
+    assert_eq!(s.tools.presets.len(), before, "nothing added");
+    assert_eq!(s.edit_state.custom_shapes, [shapes[2].clone(), shapes[1].clone()]);
 }
