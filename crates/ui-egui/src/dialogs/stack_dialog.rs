@@ -44,7 +44,7 @@ fn open_for(app: &mut PhotocraftApp, command: &'static str, title: &str, statist
             .into_iter()
             .map(|m| (m.id().to_string(), Label::from(tl!(m.label()))))
             .collect();
-        rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("median".into()))));
+        rows.push(Param::new("mode", tl!("Choose Stack Mode:"), ParamKind::choice(modes, Some("mean".into()))));
     }
     let source = Param::files("files", tl!("Source Files")).folder_mode(true).open_files(open_files(app));
     let hint = if statistics {
@@ -121,7 +121,7 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
     };
     let align = result.fields.bool("align").unwrap_or(false);
     let outcome = if result.key == STATISTICS {
-        let mode = result.fields.text("mode").unwrap_or("median");
+        let mode = result.fields.text("mode").unwrap_or("mean");
         app.run(STATISTICS, json!({"paths": paths, "align": align, "mode": mode}))
     } else {
         let smart = result.fields.bool("smartObject").unwrap_or(false);
