@@ -58,6 +58,28 @@ fn find_edges_keeps_more_past_a_low_contrast_block_edge() {
     }
 }
 
+/// #33559: a 30-level step is within Tolerance 50, but a quarter of that step exceeds the noise threshold.
+#[test]
+fn find_edges_keeps_the_contiguous_weight_one_pixel_across_a_flat_colour_step() {
+    let fmt = PixelFormat::RGBA8;
+    for horizontal in [false, true] {
+        let mut base = Surface::new(fmt);
+        base.fill_rect(Rect::new(0, 0, 200, 200), &from_rgba(&fmt, rgb([200, 40, 40])));
+        let other = if horizontal { Rect::new(0, 100, 200, 200) } else { Rect::new(100, 0, 200, 200) };
+        base.fill_rect(other, &from_rgba(&fmt, rgb([200, 70, 40])));
+        for (centre, first, next) in [(90.0, 100, 101), (110.0, 99, 98)] {
+            let at = if horizontal { (100.0, centre) } else { (centre, 100.0) };
+            let mut fe = base.clone();
+            let mut co = base.clone();
+            click(&mut fe, at, 0.5, Limits::FindEdges);
+            click(&mut co, at, 0.5, Limits::Contiguous);
+            let across = |s: &Surface, i| if horizontal { alpha(s, 100, i) } else { alpha(s, i, 100) };
+            assert_eq!(across(&fe, first), across(&co, first), "first pixel across the edge from {at:?}");
+            assert!(across(&fe, next) > across(&co, next), "second pixel across the edge from {at:?}");
+        }
+    }
+}
+
 #[test]
 fn find_edges_keeps_more_beyond_a_thin_matching_line() {
     let fmt = PixelFormat::RGBA8;

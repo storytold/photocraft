@@ -35,10 +35,15 @@ fn disturb(value: &mut Value) {
     }
 }
 
-/// Options that differ from the defaults in every tool.
-fn disturbed() -> ToolOptions {
-    let mut value = serde_json::to_value(ToolOptions::default()).unwrap();
+/// Options that differ from the defaults in every tool, as they are while `chosen` is in hand.
+fn disturbed(chosen: Tool) -> ToolOptions {
+    let mut start = ToolOptions::default();
+    start.sync_shape_stroke(chosen);
+    let mut value = serde_json::to_value(start).unwrap();
+    // The stroke memory of the pen and shape tools is no option: flipped alone, it would swap their strokes.
+    let group = value.as_object_mut().unwrap().remove("shape_stroke_memory").unwrap();
     disturb(&mut value);
+    value["shape_stroke_memory"] = group;
     let mut options: ToolOptions = serde_json::from_value(value).unwrap();
     for tool in Tool::ALL {
         options.set_selection_mode(tool, 2);
@@ -63,7 +68,7 @@ fn every_bundled_preset_gives_the_same_options_whatever_was_set_before() {
         assert!(select(&mut app, &preset.name));
         let from_defaults = options(&app);
 
-        *app.ui.tool_options = disturbed();
+        *app.ui.tool_options = disturbed(tool);
         let before = options(&app);
         assert!(select(&mut app, &preset.name));
         let after = options(&app);
@@ -96,7 +101,7 @@ fn square_selection_takes_the_feather_back() {
     app.ui.tool_options.set_feather(Tool::RectMarquee, 20.0);
     assert!(select(&mut app, "Square Selection"));
     assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 0.0);
-    assert_eq!(app.ui.tool_options.marquee_style, "fixedRatio");
+    assert_eq!(app.ui.tool_options.rect_marquee.style, "fixedRatio");
 }
 
 /// The size goes with the frame it gave.
@@ -165,5 +170,5 @@ fn a_users_partial_preset_leaves_the_options_it_does_not_name() {
     app.ui.tool_options.set_feather(Tool::RectMarquee, 20.0);
     assert!(select(&mut app, "Mine"));
     assert_eq!(app.ui.tool_options.feather(Tool::RectMarquee), 20.0);
-    assert_eq!(app.ui.tool_options.marquee_style, "fixedRatio");
+    assert_eq!(app.ui.tool_options.rect_marquee.style, "fixedRatio");
 }

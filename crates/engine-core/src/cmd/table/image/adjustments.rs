@@ -1,4 +1,4 @@
-use photocraft_color::ColorMode;
+use photocraft_color::{ColorMode, SampleType};
 
 use crate::cmd::{CommandSpec, NEW_LAYER_PATH, Value, adjust_mode, destructive_adjust, doc_mode, has_doc, is_mask_target, new_adjustment};
 
@@ -119,11 +119,14 @@ pub fn specs() -> Vec<CommandSpec> {
             shortcut: None,
             params: with_new_layer_options(params),
             enabled: match kind {
-                "light" | "brightnessContrast" | "levels" | "curves" => |s| {
+                // These kinds are refused in Bitmap, Indexed Color and Multichannel (#28272). Duotone keeps today's
+                // behaviour (not measured).
+                "light" | "brightnessContrast" | "levels" | "curves" | "clarityDehaze" | "grain" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -131,6 +134,20 @@ pub fn specs() -> Vec<CommandSpec> {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Black & White is made in RGB only (#25553, #26584): greyed and refused in CMYK, Grayscale, Lab, Indexed
+                // Color, Bitmap and Multichannel. Duotone keeps today's behaviour (not measured).
+                "blackWhite" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Cmyk => Err("not available in CMYK mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
@@ -165,12 +182,15 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
-                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590).
+                // Channel Mixer is greyed and refused in Grayscale and Lab (#25590), Indexed Color, Bitmap and Multichannel (#28272).
                 "channelMixer" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
                         ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
                         ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
                         _ => Ok(()),
                     }
                 },
@@ -188,9 +208,30 @@ pub fn specs() -> Vec<CommandSpec> {
                         _ => Ok(()),
                     }
                 },
+                "selectiveColor" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Lab => Err("not available in Lab mode".into()),
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
                 "invert" => invert_layer_enabled,
                 "threshold" => threshold_layer_enabled,
-                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639).
+                // Posterize is refused in 32-bit Grayscale (#28271).
+                "posterize" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale if s.active().is_some_and(|d| d.doc.depth == photocraft_color::SampleType::F32) => {
+                            Err("not available in 32-bit Grayscale documents".into())
+                        }
+                        _ => Ok(()),
+                    }
+                },
+                // Exposure is greyed and refused in CMYK, Lab, Bitmap and Indexed Color (#25639), and Multichannel (#28272).
                 "exposure" => |s| {
                     has_doc(s)?;
                     match doc_mode(s) {
@@ -198,6 +239,30 @@ pub fn specs() -> Vec<CommandSpec> {
                         ColorMode::Lab => Err("not available in Lab mode".into()),
                         ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
                         ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                // Color Lookup is greyed and refused in Grayscale, Indexed, Multichannel and Bitmap (#25615).
+                "colorLookup" => |s| {
+                    has_doc(s)?;
+                    match doc_mode(s) {
+                        ColorMode::Grayscale => Err("not available in Grayscale mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        _ => Ok(()),
+                    }
+                },
+                "gradientMap" => |s| {
+                    has_doc(s)?;
+                    let depth = s.active().map(|d| d.doc.depth);
+                    match doc_mode(s) {
+                        ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+                        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+                        ColorMode::Multichannel => Err("not available in Multichannel mode".into()),
+                        ColorMode::Rgb if depth == Some(SampleType::F32) => Err("not available in 32-bit RGB documents".into()),
+                        ColorMode::Grayscale if depth == Some(SampleType::F32) => Err("not available in 32-bit Grayscale documents".into()),
                         _ => Ok(()),
                     }
                 },
@@ -432,7 +497,7 @@ pub fn specs() -> Vec<CommandSpec> {
     }
     // RAW Develop as an adjustment layer (#1755): the RAW Develop Filter's settings, kept with the layer. It has no
     // Image › Adjustments twin; the destructive form is `filter.cameraRaw`.
-    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8],"hslSat":[8],"hslLum":[8],"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
+    const RAW_DEVELOP: &str = r##"{"temperature":-100..100=0,"tint":-100..100=0,"exposure":-5..5=0,"contrast":-100..100=0,"highlights":-100..100=0,"shadows":-100..100=0,"whites":-100..100=0,"blacks":-100..100=0,"texture":-100..100=0,"clarity":-100..100=0,"dehaze":-100..100=0,"vibrance":-100..100=0,"saturation":-100..100=0,"curveHighlights":-100..100=0,"curveLights":-100..100=0,"curveDarks":-100..100=0,"curveShadows":-100..100=0,"curveSplits":[25,50,75],"pointCurve":[[in,out]],"pointCurveRed":[[in,out]],"pointCurveGreen":[[in,out]],"pointCurveBlue":[[in,out]],"hslHue":[8] -100..100,"hslSat":[8] -100..100,"hslLum":[8] -100..100,"gradeShadows":{"hue":deg,"sat":0..100,"lum":-100..100},"gradeMidtones":{},"gradeHighlights":{},"gradeGlobal":{},"gradeBlending":0..100=50,"gradeBalance":-100..100=0,"shadowTint":-100..100=0,"calibrationHue":[red,green,blue] -100..100,"calibrationSat":[red,green,blue] -100..100,"sharpenAmount":0..150=0,"sharpenRadius":0.5..3=1,"sharpenDetail":0..100=25,"sharpenMasking":0..100=0,"noiseLuminance":0..100=0,"noiseLuminanceDetail":0..100=50,"noiseColor":0..100=0,"noiseColorDetail":0..100=50,"grainAmount":0..100=0,"grainSize":0..100=25,"grainRoughness":0..100=50,"vignetteAmount":-100..100=0,"vignetteMidpoint":0..100=50,"vignetteRoundness":-100..100=0,"vignetteFeather":0..100=50,"vignetteHighlights":0..100=0,"vignetteStyle":"highlightPriority|colorPriority|paintOverlay"} (the RAW Develop Filter's settings; Dehaze, Shadows, Highlights, Whites, Blacks, Texture, Clarity, Sharpening and Noise Reduction are kept but not applied yet, and the result warns)"##;
     v.push(CommandSpec {
         id: "layer.newAdjustmentLayer.rawDevelop",
         label: "RAW Develop…",
@@ -473,17 +538,19 @@ fn lookup_defaults(p: &Value) -> Value {
     p
 }
 
-/// Invert layers are unavailable in RGB 32-bit and single-channel indexed, bitmap and multichannel documents.
+/// Invert layers are unavailable in 32-bit RGB and Grayscale (#28271) and in single-channel indexed, bitmap and multichannel documents.
 fn invert_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
     use photocraft_color::{ColorMode, SampleType};
     let doc = &s.active().ok_or("no document open")?.doc;
-    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) || (doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32) {
+    if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel)
+        || (matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && doc.depth == SampleType::F32)
+    {
         return Err("The command \"Make\" is not currently available.".into());
     }
     Ok(())
 }
 
-/// The Threshold layer is refused in RGB 32-bit, Bitmap, Indexed Color and Multichannel documents,
+/// The Threshold layer is refused in 32-bit RGB and Grayscale (#28271), Bitmap, Indexed Color and Multichannel documents,
 /// with the reference application's messages (#26656).
 fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String> {
     use photocraft_color::{ColorMode, SampleType};
@@ -491,7 +558,7 @@ fn threshold_layer_enabled(s: &crate::Session) -> std::result::Result<(), String
     if matches!(doc.mode, ColorMode::Bitmap | ColorMode::Indexed | ColorMode::Multichannel) {
         return Err("The command \"Make\" is not currently available.".into());
     }
-    if doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32 {
+    if matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale) && doc.depth == SampleType::F32 {
         return Err("Could not complete the command because that content type is not supported for this color mode.".into());
     }
     Ok(())
@@ -522,6 +589,18 @@ mod channel_mixer_layer_modes_tests;
 mod exposure_layer_mode_refusal_tests;
 
 #[cfg(test)]
+#[path = "../../color_lookup_layer_enabled_modes_tests.rs"]
+mod color_lookup_layer_enabled_modes_tests;
+
+#[cfg(test)]
+#[path = "gradient_map_layer_modes_tests.rs"]
+mod gradient_map_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../black_white_layer_modes_tests.rs"]
+mod black_white_layer_modes_tests;
+
+#[cfg(test)]
 #[path = "../../levels_layer_bitmap_tests.rs"]
 mod levels_layer_bitmap_tests;
 
@@ -532,6 +611,19 @@ mod vibrance_layer_mode_greying_tests;
 #[cfg(test)]
 #[path = "../../invert_layer_mode_refusal_tests.rs"]
 mod invert_layer_mode_refusal_tests;
+
+#[cfg(test)]
+#[path = "../../adjustment_layers_no_layer_modes_tests.rs"]
+mod adjustment_layers_no_layer_modes_tests;
+
+#[cfg(test)]
+#[path = "../../adjustment_layers_gray32_tests.rs"]
+mod adjustment_layers_gray32_tests;
+
 #[cfg(test)]
 #[path = "../../adjust_cmds/vibrance_smart_filter_name_tests.rs"]
 mod vibrance_smart_filter_name_tests;
+
+#[cfg(test)]
+#[path = "../../selective_color_layer_enabled_modes_tests.rs"]
+mod selective_color_layer_enabled_modes_tests;

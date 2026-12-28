@@ -109,7 +109,8 @@ pub use adjust_map::ADJUSTMENT_KEYS;
 pub use flat::{
     DDS_COMPRESSIONS, DEFAULT_LOSSY_WEBP_QUALITY, FramesImport, apply_file_encoding, dds_compression, document_to_image, document_to_image_with_renderer,
     export_flat, export_flat_with_renderer, export_png_streamed_with_renderer, export_preview_png_with_renderer, file_encoding, import_gif_frames,
-    import_tiff_page, import_tiff_page_with_options, import_webp_frames, opaque_surface, tga_alpha_channel_to_transparency, tga_default_bits,
+    import_tiff_page, import_tiff_page_with_options, import_webp_frames, linear_light_profile, opaque_surface, tga_alpha_channel_to_transparency,
+    tga_default_bits,
 };
 pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
 pub use png_steps::PngImport;
@@ -532,6 +533,9 @@ pub struct ExportOptions {
     /// omit it; check the manifest's `full_composite` member ([`photocraft_format::read_full_composite`]
     /// reads it). Off by default.
     pub pcraft_full_composite: bool,
+    /// A document save (File › Save, Save As), not an export or Save a Copy: a document with Content Credentials on gets
+    /// [`CONTENT_CREDENTIALS_NOT_ATTACHED`] among the warnings (#16838). Off by default, so exports are unchanged.
+    pub document_save: bool,
     /// A flat export of a single layer (Layer › Export As and Quick Export as PNG, #14816): keep
     /// the alpha channel even when every pixel turns out opaque. The document such a caller passes
     /// already stores the area its layer never painted as white with a zero alpha, decided where the
@@ -561,6 +565,7 @@ impl Default for ExportOptions {
             pdf_spot_plates: true,
             pdf: PdfOptions::default(),
             pcraft_full_composite: false,
+            document_save: false,
             layer_alpha: false,
         }
     }
@@ -711,6 +716,12 @@ pub fn import_with_svg_group_depth_and_interrupt(
     import_with_options_and_interrupt(name, bytes, &ImportOptions { max_group_depth, ..Default::default() }, ctl)
 }
 
+/// [`import_with`] for a smart object's contents: an SVG keeps one pixel to each unit
+/// ([`ImportOptions::svg_unit_pixels`]), the size smart objects measure and render it at.
+pub(crate) fn import_contents(name: &str, bytes: &[u8], ctl: &photocraft_raster::Interrupt) -> Result<ImportResult, IoError> {
+    import_with_options_and_interrupt(name, bytes, &ImportOptions { svg_unit_pixels: true, ..Default::default() }, ctl)
+}
+
 /// The user's settings that shape an import.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImportOptions {
@@ -752,6 +763,10 @@ pub struct ImportOptions {
     /// HEIF, AVIF and camera raws are still turned upright, and a layered TIFF keeps its stored orientation,
     /// as it always did.
     pub ignore_rotation: bool,
+    /// Import an SVG with one pixel to each unit of the drawing, also when its page is given in inches or another
+    /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
+    /// and placing one keeps that size.
+    pub svg_unit_pixels: bool,
 }
 
 impl Default for ImportOptions {
@@ -768,6 +783,7 @@ impl Default for ImportOptions {
             psd_high_memory_approved: false,
             psd_approved_estimate: None,
             ignore_rotation: false,
+            svg_unit_pixels: false,
         }
     }
 }
@@ -1213,7 +1229,7 @@ fn import_stages(
         // SVG content wins over a misleading `.pdf` suffix, matching the preflight (which checks SVG
         // before PDF).
         if is_svg_input(name, bytes) {
-            return svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth);
+            return svg::import_svg_with_options(name, bytes, opts);
         }
         // PDF (craft-pdf, pure Rust), and EPS through it (craft-ps). AI documents that
         // start with `%PDF-` are PDFs; older PostScript-based ones are read as EPS. A recognized
@@ -1251,7 +1267,7 @@ fn import_stages(
                 raw::import_raw_demosaic(name, bytes, opts.demosaic)
             }
         }
-        Route::Svg => svg::import_svg_with_group_depth(name, bytes, opts.max_group_depth),
+        Route::Svg => svg::import_svg_with_options(name, bytes, opts),
         // A `.tx` texture opens as its first MIP level, read-only.
         Route::Flat if is_tx_texture(name, bytes) => flat::import_tx(name, bytes, opts, ctl),
         Route::Flat => flat::import_flat_with_options(name, bytes, opts, ctl),
@@ -1263,7 +1279,7 @@ fn import_stages(
 pub fn import_smart_object_source(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
     match try_import_smart_object_svg(name, bytes, max_decoded_pixels)? {
         Some(imported) => Ok(imported),
-        None => import(name, bytes),
+        None => import_contents(name, bytes, &photocraft_raster::Interrupt::NONE),
     }
 }
 
@@ -1429,7 +1445,10 @@ fn checked_stages(
     let mut renderer = renderer;
     // `as_deref_mut` would tie the trait object's lifetime to this function's; the closure shortens it.
     #[allow(clippy::option_as_ref_deref)]
-    let r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    let mut r = export_stages_with_renderer(doc, name_or_ext, opts, ctl, renderer.as_mut().map(|r| -> &mut dyn BandRenderer { &mut **r }))?;
+    if opts.document_save && doc.content_credentials && extension(name_or_ext) != photocraft_format::EXTENSION {
+        r.warnings.push(CONTENT_CREDENTIALS_NOT_ATTACHED.to_string());
+    }
     if let Err(e) = photocraft_raster::spill::check_since(scratch_generation)
         .map_err(IoError::Unsupported)
         .and_then(|()| doc.scratch_health().map_err(IoError::Unsupported))
@@ -1446,6 +1465,12 @@ fn checked_stages(
     ctl.check().map_err(|_| IoError::Cancelled)?;
     Ok(r)
 }
+
+/// The warning of a document save ([`ExportOptions::document_save`]) whose document has Content Credentials on
+/// (#16838): PhotoCraft cannot write the C2PA manifest yet (#1050), so the file is written without them and the save
+/// says so. A `.pcraft` file keeps the document's flag itself and gets no warning; exports get none either.
+pub const CONTENT_CREDENTIALS_NOT_ATTACHED: &str =
+    "Content Credentials could not be attached: PhotoCraft cannot write them yet, so the file was saved without them.";
 
 /// Run `f` with an interrupt whose progress `0..=1` fills `lo..=hi` of `ctl`'s (same cancellation).
 pub(crate) fn with_span<R>(ctl: &photocraft_raster::Interrupt, lo: f32, hi: f32, f: impl FnOnce(&photocraft_raster::Interrupt) -> R) -> R {
@@ -1792,6 +1817,12 @@ pub fn merged_composite(file: &PsdFile) -> Result<Vec<[f32; 4]>, IoError> {
     let cmyk = photocraft_compose::cmyk_space(&doc);
     Ok(photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::surface_to_buffer(s, doc.bounds()).into_px()))
 }
+
+#[cfg(test)]
+mod character_styles_empty_round_trip_tests;
+
+#[cfg(test)]
+mod paragraph_styles_character_attributes_round_trip_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2190,3 +2221,6 @@ mod tests {
         assert!(est_reopen.total_bytes > est_in_memory.total_bytes, "reopen estimate includes encoded band-input buffers");
     }
 }
+
+#[cfg(test)]
+mod paragraph_styles_basic_round_trip_tests;

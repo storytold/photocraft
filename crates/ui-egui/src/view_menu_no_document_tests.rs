@@ -6,8 +6,9 @@ use serde_json::json;
 use crate::PhotocraftApp;
 
 /// Greyed with no document open.
-const NEEDS_DOCUMENT: [&str; 7] = [
+const NEEDS_DOCUMENT: [&str; 8] = [
     "view.rulers",
+    "view.snap",
     "view.flipHorizontal",
     "view.patternPreview",
     "view.extras",
@@ -18,7 +19,7 @@ const NEEDS_DOCUMENT: [&str; 7] = [
 
 /// Reachable with no document open, as today. Show › Grid is not: without a document only Show Extras Options… is
 /// enabled in View › Show (#18528, measured, later than this test).
-const KEPT: [&str; 2] = ["view.snap", "view.lockGuides"];
+const KEPT: [&str; 1] = ["view.lockGuides"];
 
 fn app_without_document() -> Box<PhotocraftApp> {
     PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())
@@ -43,6 +44,7 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
     assert!(!enabled(&app, "view.snapTo.guides"), "Snap To needs an open document (#19605)");
     let kept: Vec<bool> = KEPT.iter().map(|id| enabled(&app, id)).collect();
     let extras_without_document = checked(&app, "view.extras");
+    assert_eq!(checked(&app, "view.snap"), Some(true), "Snap is greyed with its check mark (#32394)");
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     for id in NEEDS_DOCUMENT {
@@ -59,14 +61,29 @@ fn view_items_that_need_a_document_are_greyed_until_one_opens() {
 fn running_them_with_no_document_changes_nothing_and_the_next_document_opens_plain() {
     let mut app = app_without_document();
     let ctx = app.ctx().clone();
-    let before = (app.ui.view.flip_horizontal, app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
+    let before = (
+        app.ui.view.flip_horizontal,
+        app.ui.view.pattern_preview,
+        app.ui.view.extras,
+        app.ui.view.pixel_aspect.clone(),
+        app.ui.extras.rulers,
+        app.active_snap(),
+    );
     for id in NEEDS_DOCUMENT {
         let error = crate::menus::invoke(&mut app, &ctx, id, json!({})).unwrap_err();
         assert!(error.to_lowercase().contains("no document"), "{id}: {error}");
     }
-    let after = (app.ui.view.flip_horizontal, app.ui.view.pattern_preview, app.ui.view.extras, app.ui.view.pixel_aspect.clone(), app.ui.extras.rulers);
+    let after = (
+        app.ui.view.flip_horizontal,
+        app.ui.view.pattern_preview,
+        app.ui.view.extras,
+        app.ui.view.pixel_aspect.clone(),
+        app.ui.extras.rulers,
+        app.active_snap(),
+    );
     assert_eq!(after, before);
     app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
     app.sync_views();
     assert!(!app.ui.view.flip_horizontal && !app.ui.view.pattern_preview);
+    assert_eq!(checked(&app, "view.snap"), Some(true), "the refused runs did not turn Snap off for the new document");
 }
