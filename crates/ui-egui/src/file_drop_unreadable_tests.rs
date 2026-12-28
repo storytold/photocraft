@@ -12,6 +12,8 @@ fn a_text_file_dropped_on_the_canvas_alerts_without_its_path_and_the_rest_is_pla
     let dir = folder.path();
     let text = dir.join("notes.txt");
     std::fs::write(&text, b"bad").unwrap();
+    let other = dir.join("more.txt");
+    std::fs::write(&other, b"bad").unwrap();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 80, "height": 60})).unwrap();
     let image = dir.join("photo.png");
@@ -20,7 +22,7 @@ fn a_text_file_dropped_on_the_canvas_alerts_without_its_path_and_the_rest_is_pla
     let ctx = app.ctx().clone();
     let layers = app.session.active().unwrap().doc.layers.len();
 
-    let files = [text, image]
+    let files = [text, other, image]
         .into_iter()
         .map(|path| {
             let mut file = OsFile::default();
@@ -40,6 +42,7 @@ fn a_text_file_dropped_on_the_canvas_alerts_without_its_path_and_the_rest_is_pla
         .filter(|d| d.key.as_deref() == Some("alert"))
         .filter_map(|d| d.fields.and_then(|f| f.get("message").and_then(serde_json::Value::as_str).map(str::to_owned)))
         .collect();
-    assert_eq!(alerts, ["Could not open \"notes.txt\" because PhotoCraft does not recognize this type of file."]);
+    let expected = ["notes.txt", "more.txt"].map(|name| format!("Could not open \"{name}\" because PhotoCraft does not recognize this type of file."));
+    assert_eq!(alerts, expected, "each file keeps its own alert");
     assert_eq!(app.session.active().unwrap().doc.layers.len(), layers + 1, "the image dropped with it is placed");
 }

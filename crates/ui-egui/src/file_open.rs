@@ -633,7 +633,8 @@ impl PhotocraftApp {
             log::warn!("{msg}");
             self.ui.status = msg.clone();
             self.ui.status_error = true;
-            crate::dialogs::alerts::alert(self, msg);
+            // Each file keeps its own alert when several can't be read.
+            self.show_open_failure_alerts(vec![msg]);
             return;
         }
         self.failed(crate::i18n::fmt(tl!("Couldn't place {name}: {error}"), &[("name", name), ("error", err)]));
