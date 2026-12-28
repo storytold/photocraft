@@ -468,7 +468,10 @@ fn define_with_max_pixels(s: &mut Session, p: &Value, max_px: u64) -> Result<Val
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = &st.doc;
     let r = capture_bounds(doc, p, max_px)?;
+    let generation = photocraft_raster::spill::read_error_generation();
     let (mut surf, opaque, visible, uniform) = composite_surface(doc, r);
+    // A tile that failed to reload reads as zeros: refuse to publish those as the pattern's pixels.
+    photocraft_raster::spill::check_since(generation).and_then(|()| doc.scratch_health()).map_err(EngineError::Other)?;
     if !visible {
         return Err(bad("edit.definePattern", EMPTY_AREA_ERROR));
     }
