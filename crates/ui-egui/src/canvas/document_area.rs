@@ -381,7 +381,9 @@ fn document(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: Rect) {
     // The panel's document area (`CanvasPanelOutput::document`).
     app.last_canvas_rect = rect;
     app.last_canvas_layer = ui.layer_id();
-    app.drop_canvas_rect = Some(rect);
+    // A drop on the status bar under the canvas is a drop into the document too (#30963).
+    let status = pane_bar_heights(app).1;
+    app.drop_canvas_rect = Some(rect.with_max_y(rect.max.y + status));
     if arranged(app, ui, rect, active) {
         return;
     }
