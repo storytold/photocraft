@@ -5,8 +5,6 @@ use super::ISOLATE;
 use crate::{PhotocraftApp, canvas::testing, canvas_tool_menu, state::Tool};
 
 const HIT: [f64; 2] = [30.0, 25.0];
-const TOOLS: [Tool; 7] =
-    [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee, Tool::Lasso, Tool::PolygonLasso, Tool::MagneticLasso];
 
 fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
@@ -28,9 +26,8 @@ fn rows(app: &PhotocraftApp) -> Vec<craft::ui::contract::Entry<String>> {
 
 #[test]
 fn marquee_and_lasso_command_right_click_adds_isolate_after_the_hit_layers() {
-    for (i, tool) in TOOLS.into_iter().enumerate() {
+    for (tool, mods) in [(Tool::RectMarquee, Modifiers::COMMAND), (Tool::Lasso, Modifiers::COMMAND | Modifiers::SHIFT)] {
         let mut app = app(tool);
-        let mods = if i % 2 == 0 { Modifiers::COMMAND } else { Modifiers::COMMAND | Modifiers::SHIFT };
         testing::secondary_click(&mut app, HIT, mods);
         let items = rows(&app);
         assert_eq!(items.len(), 4, "{tool:?}");

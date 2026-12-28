@@ -89,9 +89,9 @@ fn key(h: &mut Harness<'static, Box<PhotocraftApp>>, key: egui::Key, modifiers: 
     h.run_steps(1);
 }
 
-/// Passes enough for the flyout's wait, at 60 a second.
+/// Passes enough for the flyout's one second wait, at 60 a second.
 fn wait(h: &mut Harness<'static, Box<PhotocraftApp>>) {
-    h.run_steps(240);
+    h.run_steps(90);
 }
 
 fn selection(h: &Harness<'static, Box<PhotocraftApp>>) -> (usize, usize) {
