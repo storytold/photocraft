@@ -158,6 +158,10 @@ pub const PEN_STEP_NAMES: [&str; 9] = [
 /// reference application names it. Only `path.set` and `shape.edit` accept it.
 pub const DRAG_PATHS: &str = "Drag Paths";
 
+/// The step the Paths panel's Duplicate Path records (#31588), as the reference application names it. Only `path.set`
+/// accepts it.
+pub const DUPLICATE_PATH: &str = "Duplicate Path";
+
 /// Validate before editing so malformed automation input cannot change the document.
 pub(super) fn pen_history_name<'a>(p: &Value, cmd: &str, default: &'a str) -> Result<&'a str> {
     match p.get("historyName") {
@@ -182,6 +186,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let append = p.get("op").and_then(Value::as_str).map(|o| op_from(o).ok_or_else(|| bad(CMD, format!("unknown op `{o}`")))).transpose()?;
     let label = match p.get("historyName").and_then(Value::as_str) {
         Some(DRAG_PATHS) => DRAG_PATHS,
+        Some(DUPLICATE_PATH) => DUPLICATE_PATH,
         _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
     };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -821,7 +826,8 @@ pub(super) fn select_to_work_path(s: &mut Session, p: &Value) -> Result<Value> {
     let area = d.doc.bounds();
     let sel_surface = d.doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
     let mask = sel::mask_from_surface(Some(sel_surface), area);
-    let path = vector::trace::trace_outline(&mask, area, 0.0, tol);
+    let mut path = vector::trace::trace_outline(&mask, area, 0.0, tol);
+    vector::trace::set_work_path_ops(&mut path, &mask, area);
     let knots: usize = path.subpaths.iter().map(|s| s.knots.len()).sum();
     let subpaths = path.subpaths.len();
     s.edit("Make Work Path", |doc, _| {

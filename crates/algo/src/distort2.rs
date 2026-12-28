@@ -195,45 +195,60 @@ pub(crate) fn displace(
     })
 }
 
-/// Catmull–Rom interpolation through sorted `(t, value)` points (clamped ends).
-fn curve_at(pts: &[[f32; 2]], t: f32) -> f32 {
-    match pts.len() {
-        0 => 0.0,
-        1 => pts[0][1],
-        _ => {
-            if t <= pts[0][0] {
-                return pts[0][1];
-            }
-            let last = pts.len() - 1;
-            if t >= pts[last][0] {
-                return pts[last][1];
-            }
-            let i = pts.windows(2).position(|w| t >= w[0][0] && t <= w[1][0]).unwrap_or(0);
-            let p1 = pts[i];
-            let p2 = pts[i + 1];
-            let p0 = if i > 0 { pts[i - 1] } else { p1 };
-            let p3 = if i + 2 <= last { pts[i + 2] } else { p2 };
-            let span = (p2[0] - p1[0]).max(1e-6);
-            let s = (t - p1[0]) / span;
-            // Tangents scaled to the span (non-uniform Catmull–Rom).
-            let m1 = if i > 0 { (p2[1] - p0[1]) / (p2[0] - p0[0]).max(1e-6) * span } else { p2[1] - p1[1] };
-            let m2 = if i + 2 <= last { (p3[1] - p1[1]) / (p3[0] - p1[0]).max(1e-6) * span } else { p2[1] - p1[1] };
-            let (s2, s3) = (s * s, s * s * s);
-            (2.0 * s3 - 3.0 * s2 + 1.0) * p1[1] + (s3 - 2.0 * s2 + s) * m1 + (-2.0 * s3 + 3.0 * s2) * p2[1] + (s3 - s2) * m2
-        }
+/// The second derivative at each of the sorted points `(t, value)` of the natural cubic spline through them, which has no
+/// bend at both ends (#31926). Two points give a straight line.
+fn spline_bends(pts: &[[f32; 2]]) -> Vec<f64> {
+    let slope = |a: [f32; 2], b: [f32; 2]| (f64::from(b[1]) - f64::from(a[1])) / span(a, b);
+    let mut bends = vec![0.0; pts.len()];
+    // Gaussian elimination of the tridiagonal system, then back from the last point.
+    let mut factors = vec![0.0; pts.len()];
+    for (i, w) in pts.windows(3).enumerate() {
+        let (before, after) = (span(w[0], w[1]), span(w[1], w[2]));
+        let pivot = 2.0 * (before + after) - before * factors[i];
+        factors[i + 1] = after / pivot;
+        bends[i + 1] = (6.0 * (slope(w[1], w[2]) - slope(w[0], w[1])) - before * bends[i]) / pivot;
     }
+    for i in (1..pts.len().saturating_sub(1)).rev() {
+        bends[i] -= factors[i] * bends[i + 1];
+    }
+    bends
 }
 
-/// Shear: each row shifts horizontally by the curve through `points`
-/// (`[t, offset]`, t top→bottom, offset in half-widths).
+fn span(a: [f32; 2], b: [f32; 2]) -> f64 {
+    (f64::from(b[0]) - f64::from(a[0])).max(1e-6)
+}
+
+/// The spline through the sorted points `pts`, which bends by `bends` ([`spline_bends`]), at `t`. Past the ends it keeps
+/// the value of the last point.
+fn curve_at(pts: &[[f32; 2]], bends: &[f64], t: f64) -> f64 {
+    let (Some(first), Some(last)) = (pts.first(), pts.last()) else { return 0.0 };
+    if t <= f64::from(first[0]) {
+        return first[1].into();
+    }
+    if t >= f64::from(last[0]) {
+        return last[1].into();
+    }
+    let i = pts.windows(2).position(|w| t <= f64::from(w[1][0])).unwrap_or(0);
+    let (from, to, h) = (pts[i], pts[i + 1], span(pts[i], pts[i + 1]));
+    let b = (t - f64::from(from[0])) / h;
+    let a = 1.0 - b;
+    let bend = ((a * a * a - a) * bends[i] + (b * b * b - b) * bends[i + 1]) * h * h / 6.0;
+    a * f64::from(from[1]) + b * f64::from(to[1]) + bend
+}
+
+/// Shear: each row shifts horizontally by the curve through `points` (`[t, offset]`, t from the first row to the last,
+/// offset in half-heights, #31925).
 pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], undefined: UndefinedAreas) -> Vec<f32> {
     let b = ctx.bounds;
     let mut pts: Vec<[f32; 2]> = points.iter().map(|p| [p[0].clamp(0.0, 1.0), p[1].clamp(-1.0, 1.0)]).collect();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
     pts.dedup_by(|a, b| (a[0] - b[0]).abs() < 1e-6);
-    let (bw, bh) = (b.width().max(1) as f32, b.height().max(1) as f32);
-    // Per-row offsets are shared by every pixel of the row.
-    let rows: Vec<f32> = (out.y0..out.y1).map(|y| curve_at(&pts, (y as f32 + 0.5 - b.y0 as f32) / bh) * bw / 2.0).collect();
+    let bends = spline_bends(&pts);
+    let (half, last) = (f64::from(b.height()) / 2.0, (f64::from(b.height()) - 1.0).max(1.0));
+    // Per-row offsets are shared by every pixel of the row. Whole widths change nothing in a wrapped image, and the columns
+    // stay exact without them: the curve swings far past two points that are close together.
+    let turn = if undefined == UndefinedAreas::Wrap { f64::from(b.width().max(1)) } else { f64::INFINITY };
+    let rows: Vec<f32> = (out.y0..out.y1).map(|y| (curve_at(&pts, &bends, (f64::from(y) - f64::from(b.y0)) / last) * half % turn) as f32).collect();
     remap(src, out, ctx, edge_of(undefined), |x, y| {
         let i = ((y - 0.5) as i32 - out.y0).clamp(0, rows.len() as i32 - 1) as usize;
         (x - rows[i], y)
@@ -267,14 +282,15 @@ pub(crate) fn zigzag(src: &Image, out: Rect, ctx: &Ctx, amount: f32, ridges: f32
 
 #[cfg(test)]
 mod tests {
-    use super::curve_at;
+    use super::{curve_at, spline_bends};
 
     #[test]
     fn curve_passes_through_points_and_clamps() {
+        let at = |pts: &[[f32; 2]], t: f64| curve_at(pts, &spline_bends(pts), t) as f32;
         let pts = [[0.0, 0.0], [0.5, 0.4], [1.0, -0.2]];
-        assert!((curve_at(&pts, 0.5) - 0.4).abs() < 1e-6);
-        assert!((curve_at(&pts, 1.0) + 0.2).abs() < 1e-6);
-        assert_eq!(curve_at(&pts, -1.0), 0.0);
-        assert_eq!(curve_at(&[[0.0, 0.3], [1.0, 0.3]], 0.42), 0.3);
+        assert!((at(&pts, 0.5) - 0.4).abs() < 1e-6);
+        assert!((at(&pts, 1.0) + 0.2).abs() < 1e-6);
+        assert_eq!(at(&pts, -1.0), 0.0);
+        assert_eq!(at(&[[0.0, 0.3], [1.0, 0.3]], 0.42), 0.3);
     }
 }

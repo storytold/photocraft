@@ -487,6 +487,17 @@ pub fn color_names(mode: ColorMode) -> &'static [&'static str] {
     }
 }
 
+/// The name of a Duotone document's one channel, after its ink count as in the reference application (#30456):
+/// Monotone for one ink, Duotone for two. `None` for any other document, and for three or four inks (not measured),
+/// which keep the Gray of [`composite_name`] and [`color_names`]. Commands still take the channel as `gray`.
+pub fn duotone_channel_name(doc: &Document) -> Option<&'static str> {
+    match doc.duotone.as_ref().filter(|_| doc.mode == ColorMode::Duotone)?.inks.len() {
+        1 => Some("Monotone"),
+        2 => Some("Duotone"),
+        _ => None,
+    }
+}
+
 /// Name of the composite row.
 pub fn composite_name(mode: ColorMode) -> &'static str {
     match mode {
@@ -574,10 +585,10 @@ impl RedoView {
             Self::ExitQuickMask => {
                 let ink = v.before_quick_mask.take();
                 let every_ink = std::mem::take(&mut v.all_inks_before_quick_mask);
+                // Its index is checked once redo is done: a later step of the same row can still move it.
                 if let Some(ink) = ink
                     && v.target == ChannelTarget::Composite
                     && doc.mode == ColorMode::Multichannel
-                    && matches!(ink, ChannelTarget::Alpha(i) if i < doc.channels.len())
                 {
                     v.target = ink;
                     v.all_inks = every_ink;
