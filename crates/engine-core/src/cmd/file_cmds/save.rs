@@ -49,6 +49,8 @@ pub struct SaveOpts {
     pub tiff_transparency: Option<bool>,
     /// Protect RGB Targa24 alpha and flat-TIFF transparency for Save and Close; not a user option.
     pub preserve_alpha: bool,
+    /// Save and Close is a document save: it says when Content Credentials were left out; not a user option (#27779).
+    pub document_save: bool,
     /// TIFF: Save Image Pyramid (`"tiffPyramid": bool`); unset, off.
     pub tiff_pyramid: bool,
     /// DDS: the compression and whether to write the mip chain (`"ddsCompression"`,
@@ -90,6 +92,7 @@ impl Default for SaveOpts {
             tiff_compression: None,
             tiff_transparency: None,
             preserve_alpha: false,
+            document_save: false,
             tiff_pyramid: false,
             dds: photocraft_io::DdsOptions::default(),
             pdf_spot_plates: true,
@@ -125,6 +128,7 @@ impl SaveOpts {
             tiff_compression: tiff_compression_param(p, cmd)?,
             tiff_transparency: tiff_bool_param(p, "tiffTransparency", cmd)?,
             preserve_alpha: false,
+            document_save: false,
             tiff_pyramid: tiff_bool_param(p, "tiffPyramid", cmd)?.unwrap_or(false),
             dds: dds_param(p, cmd)?.unwrap_or_default(),
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
@@ -587,6 +591,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         tiff_layers: save.tiff_layers,
         tiff_transparency: save.tiff_transparency,
         preserve_alpha: save.preserve_alpha,
+        document_save: save.document_save,
         tga_bits: save.tga_bits,
         bmp_bits: save.bmp_bits,
         pdf_spot_plates: save.pdf_spot_plates,
@@ -718,11 +723,13 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let merged = opts.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(&doc);
     let warnings = save_doc(&doc, &path, opts)?;
-    // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
-    if let Some(st) = s.active_mut()
-        && st.path.as_deref().is_some_and(|own| same_file(&path, own))
-    {
-        st.note_merged_image(&path, merged);
+    let written = doc.canvas_state;
+    if let Some(st) = s.active_mut() {
+        st.copied_to(&path, written);
+        // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+        if st.path.as_deref().is_some_and(|own| same_file(&path, own)) {
+            st.note_merged_image(&path, merged);
+        }
     }
     Ok(json!({"path": path, "warnings": warnings}))
 }

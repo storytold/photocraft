@@ -111,6 +111,9 @@ pub(crate) fn frame(app: &PhotocraftApp) -> Option<kurbo::Rect> {
 fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
     let st = app.session.active()?;
     let layers = framed_layers(app, pressed);
+    if layers.is_empty() {
+        return None;
+    }
     // The frame the session opens on (`transform_tool::begin`), so a paragraph's controls start on its text box.
     // A lone layer with nothing to move (an emptied paragraph keeps its text box) shows none: `begin` refuses it.
     let b = if let [layer] = layers.as_slice()
@@ -128,7 +131,9 @@ fn framed(app: &PhotocraftApp, pressed: bool) -> Option<kurbo::Rect> {
         }
         // The box Free Transform opens on them: the content's frames joined (#20036).
         let ids: Vec<_> = layers.iter().map(|l| l.id).collect();
-        photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids)
+        // The canvas box is only for a lone framed layer, so every gate `framed_layers` applies still holds.
+        let canvas = if ids.len() == 1 { crate::transform_tool::video_canvas_frame(app) } else { None };
+        canvas.unwrap_or_else(|| photocraft_engine::transform_cmds::transform_frame_of(&st.doc, &ids))
     };
     if b.is_empty() {
         return None;
@@ -304,20 +309,43 @@ const CONTROLS_LABEL: &str = "Transform controls";
 
 /// The measured zones, in screen points. They keep their size in screen pixels at every zoom (#28325), so the distances
 /// divide by the display scale, not the document zoom. Boxes too small on screen for them keep their original zones:
-/// opposing 23.5-pixel outer reaches must fit without overlapping: every side of the drawn box `state` (a turned smart
-/// object's placed quad, not its upright frame) must be longer than 47 screen pixels. Rotated views were not measured.
-/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 0..=7
-/// belong to the corner, 1..=10 beside it to the edge, 11..=23 to rotation, and 24 and beyond to Move.
-/// The line itself and the inside are Move's, except within 11 pixels of a corner or middle handle (#28324).
+/// opposing outer reaches must fit without overlapping: every side of the drawn box `state` (a turned smart object's
+/// placed quad, not its upright frame) must be longer than 47 screen pixels. Rotated views were not measured.
+/// Half-pixel boundaries treat opposite sides symmetrically: outside the box, integer offsets 1..=12 belong to the
+/// edge, 13..=24 to rotation, and 25 and beyond to Move. A corner or middle handle takes a press within 11 pixels
+/// (#28327). The line itself and the inside are Move's, except near the handles (#28324).
+/// At other display scales than 100 %, where nothing was measured, the edge ends at 10 and rotation at 23, and a corner
+/// takes 7 outside the box.
+/// A Free Transform session shares the zones ([`session_bands`]).
 fn measured_bands(view: &craft::behavior::CanvasView, state: &BoxState, pixels_per_point: f32) -> Option<MeasuredBands> {
     let scale = view.zoom * f64::from(pixels_per_point);
     let quad = state.quad;
     let fits = (0..4).all(|i| quad[i].distance(quad[(i + 1) % 4]) * scale > 47.0);
     let measured = view.rotation == 0.0 && view.aspect == 1.0 && pixels_per_point.is_finite() && pixels_per_point > 0.0;
     (measured && fits).then(|| {
-        let [line, edge, corner, rotate, handle] = [LINE, 10.5, 7.5, 23.5, 11.0].map(|pixels| pixels / pixels_per_point);
+        let (edge, rotate) = if unscaled(pixels_per_point) { (12.5, 24.5) } else { (10.5, 23.5) };
+        let [line, edge, corner, rotate, handle] = [LINE, edge, 7.5, rotate, 11.0].map(|pixels| pixels / pixels_per_point);
         MeasuredBands { line, edge, corner, rotate, handle }
     })
+}
+
+/// Whether a point is one screen pixel, as where the zones were measured.
+fn unscaled(pixels_per_point: f32) -> bool {
+    (pixels_per_point - 1.0).abs() < 1e-3
+}
+
+/// The zones of a Free Transform session's box over `quad`, where they were measured ([`measured_bands`], on a
+/// rectangular box at a display scale of 100 %): the Move tool's, with all of the outside past the edges rotating. `None`
+/// keeps the box's own zones, as for a skewed or distorted box.
+/// Pass the quad the running drag began on, so a box dragged small or skew keeps the zone the press went down on.
+pub(crate) fn session_bands(view: &craft::behavior::CanvasView, quad: [kurbo::Point; 4], pixels_per_point: f32) -> Option<MeasuredBands> {
+    let [a, b, c, d] = quad;
+    let (along, down) = (b - a, d - a);
+    let (width, height) = (along.hypot(), down.hypot());
+    let rectangular = (a + along + down - c).hypot() <= 1e-3 && along.dot(down).abs() <= 1e-6 * width * height;
+    // A turned box is measured along its own sides, not by the bounds around it.
+    let size = BoxState::from_rect(kurbo::Rect::new(0.0, 0.0, width, height));
+    measured_bands(view, &size, pixels_per_point).filter(|_| rectangular && unscaled(pixels_per_point))
 }
 
 /// How far off a side's line, in screen pixels, a press still is on it.
@@ -325,17 +353,17 @@ const LINE: f32 = 0.5;
 
 /// The zones of [`measured_bands`], in screen points from the box.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct MeasuredBands {
+pub(crate) struct MeasuredBands {
     /// Where an edge's zone starts, outside its line.
-    line: f32,
+    pub(crate) line: f32,
     /// Where an edge's zone ends and the rotation's starts.
-    edge: f32,
+    pub(crate) edge: f32,
     /// Half the side of a corner's square.
-    corner: f32,
+    pub(crate) corner: f32,
     /// Where the rotation's zone ends.
-    rotate: f32,
-    /// How far inside the box a corner or middle handle takes a press.
-    handle: f32,
+    pub(crate) rotate: f32,
+    /// How far inside the box a corner or middle handle takes a press; at 100 % display scale a corner outside too.
+    pub(crate) handle: f32,
 }
 
 /// Whether the document point `at` lies on a side's line of the controls' box, where [`measured_bands`] apply. A drag from there
@@ -373,7 +401,8 @@ fn controls_box(
         .session_arrows(false)
         .id(id);
     if let Some(MeasuredBands { line, edge, corner, rotate, handle }) = bands {
-        control.control_bands(-line, edge, corner, rotate).control_handles(handle)
+        let control = control.control_bands(-line, edge, corner, rotate).control_handles(handle);
+        if unscaled(pixels_per_point) { control.control_corners(handle) } else { control }
     } else {
         control
     }
@@ -481,3 +510,7 @@ mod transform_controls_locked_hidden_tests;
 #[cfg(test)]
 #[path = "transform_controls_reference_point_tests.rs"]
 mod transform_controls_reference_point_tests;
+
+#[cfg(test)]
+#[path = "transform_controls_video_layer_tests.rs"]
+mod transform_controls_video_layer_tests;

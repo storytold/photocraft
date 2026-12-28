@@ -1,31 +1,15 @@
-use craft::behavior::dock::Action;
-use egui::{accesskit::Role, vec2};
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
-
-use crate::PhotocraftApp;
 
 const RANGE_HELP: &str = "Minimum: -100, Maximum: 100";
 
 #[test]
 fn temperature_and_tint_properties_show_signed_unitless_values_and_describe_both_controls() {
+    let mut harness = super::ui_tests::app_harness("vibrance", "rgb", 8);
     for (values, displayed) in [([25, -13], ["+25", "-13"]), ([0, 7], ["0", "+7"])] {
-        let mut harness = Harness::builder().with_size(vec2(1440.0, 900.0)).with_max_steps(64).build_eframe(move |cc| {
-            PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-            let mut session = photocraft_engine::Session::new();
-            session.execute("file.new", json!({"width": 96, "height": 64})).unwrap();
-            session.execute("layer.newAdjustmentLayer.vibrance", json!({"temperature": values[0], "tint": values[1]})).unwrap();
-            let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
-            crate::panel_docking::apply(&mut app, vec![Action::resize_group("properties".to_owned(), Some(560.0))]).unwrap();
-            app
-        });
-        let ctx = harness.ctx.clone();
-        let (request, _) = crate::control::ControlRequest::new("ui.set", json!({"dock": {"collapsed": ["color"]}}));
-        crate::control::handle(harness.state_mut(), &ctx, &request);
-        harness.run_steps(8);
+        harness.state_mut().run("layer.setAdjustment", json!({"temperature": values[0], "tint": values[1]})).unwrap();
+        harness.run_steps(2);
 
         for ((label, expected), value) in ["Temperature", "Tint"].into_iter().zip(displayed).zip(values) {
             let field = harness.get_by_role_and_label(Role::SpinButton, label);

@@ -6,9 +6,9 @@
 //! The toggles and the OpenType rows do what the panel's own buttons do: they set the selected characters while
 //! typing, else every selected type layer, else the next type's style, and show their state as a check mark. Change
 //! Text Orientation runs Type › Orientation on the selected layers. Standard Vertical Roman Alignment is checked while
-//! vertical type's roman text runs turned 90° along the column, the standard roman alignment; new vertical text stands
-//! upright, one character per em (#9470), and the row turns it (#16375). It is greyed, with its check, for horizontal
-//! type, as the reference shows it. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
+//! vertical type's roman text stands upright, one character per em, as new vertical text does (#9470); unchecking it
+//! turns the text 90° along the column (#16375, #26783). It is greyed for horizontal
+//! type, whose own setting its check shows. The rows PhotoCraft has no command for yet are greyed, Fractional Widths with a check
 //! that follows the selected type layers' setting (#29630). Character Alignment and Middle Eastern Features are greyed submenu
 //! rows: they show their submenu arrow, as the reference does, and open nothing, as PhotoCraft has no command for
 //! their entries yet.
@@ -102,7 +102,8 @@ const OPENTYPE: [C; 8] = [
 
 /// The Japanese rows after [`OPENTYPE`], in Type › OpenType's order (#18312), with the command each mirrors. They
 /// read their check and availability from that menu: Proportional Metrics greyed and checked, Kana and Roman Italics
-/// only for Japanese text in a font that has the feature.
+/// only for Japanese text in a font that has the feature. A pixel layer selected beside the type layers greys only the
+/// Type menu's rows (#32344).
 const JAPANESE: [(C, &str); 3] = [
     (C::ProportionalMetrics, photocraft_engine::type_extra_cmds::PROPORTIONAL_METRICS_COMMAND),
     (C::Kana, "type.openType.kana"),
@@ -168,8 +169,8 @@ const CAN_RESET_CHARACTER: u32 = 1 << 1;
 /// Standard Vertical Roman Alignment is live: no type target (it sets the next type's style), or vertical type among
 /// the targeted layers, which alone take its change.
 const ROMAN_LIVE: u32 = 1 << 2;
-/// Its check: every described character turns its roman text along the column; greyed for horizontal type, checked.
-const ROMAN_TURNED: u32 = 1 << 3;
+/// Its check: the described roman text stands upright ([`values::RomanAlignment`]).
+const ROMAN_UPRIGHT: u32 = 1 << 3;
 const TOGGLE_AT: u32 = 4;
 const OPENTYPE_AT: u32 = TOGGLE_AT + TOGGLES.len() as u32;
 /// The Japanese rows' checks, then their availability.
@@ -194,11 +195,12 @@ impl Shown {
         if can_reset_character(app) {
             bits |= CAN_RESET_CHARACTER;
         }
-        bits |= match roman {
-            Some(false) => ROMAN_LIVE,
-            Some(true) => ROMAN_LIVE | ROMAN_TURNED,
-            None => ROMAN_TURNED,
-        };
+        if roman.vertical {
+            bits |= ROMAN_LIVE;
+        }
+        if roman.upright {
+            bits |= ROMAN_UPRIGHT;
+        }
         for (i, on) in toggles.into_iter().enumerate() {
             bits |= u32::from(on) << (TOGGLE_AT as usize + i);
         }
@@ -213,7 +215,7 @@ impl Shown {
         }
         for (i, (_, id)) in JAPANESE.iter().enumerate() {
             bits |= u32::from(crate::view_cmds::checked(app, id).unwrap_or(false)) << (JAPANESE_AT as usize + i);
-            bits |= u32::from(crate::menus::is_enabled(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
+            bits |= u32::from(crate::menus::is_enabled_after_transform(app, id)) << (JAPANESE_ENABLED_AT as usize + i);
         }
         // On in any of several layers, as Faux Bold and Underline show them; new type has it on.
         let targets = super::defaults::formatting_targets(app);
@@ -227,7 +229,7 @@ impl Shown {
     fn checked(self, command: C) -> bool {
         let bit = |at: u32| self.0 & (1 << at) != 0;
         if command == C::StandardVerticalRomanAlignment {
-            return self.0 & ROMAN_TURNED != 0;
+            return self.0 & ROMAN_UPRIGHT != 0;
         }
         if let Some(i) = TOGGLES.iter().position(|c| *c == command) {
             return bit(TOGGLE_AT + i as u32);
@@ -284,12 +286,22 @@ fn toggle_props(command: C, on: bool) -> Option<Value> {
 
 fn can_reset_character(app: &PhotocraftApp) -> bool {
     // The command resets whole layers. Leave the inline editor's character selection alone.
-    app.ui.text_edit.is_none() && crate::menus::is_enabled(app, RESET_CHARACTER)
+    app.ui.text_edit.is_none() && (resets_new_type(app) || crate::menus::is_enabled(app, RESET_CHARACTER))
+}
+
+/// Reset Character is for the next type: a document is open and no type layer is selected (#32336).
+fn resets_new_type(app: &PhotocraftApp) -> bool {
+    app.session.active().is_some() && super::formatting_params(app).is_none()
 }
 
 fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), String> {
     if command == C::ResetCharacter {
-        if can_reset_character(app) {
+        if !can_reset_character(app) {
+            return Ok(());
+        }
+        if resets_new_type(app) {
+            super::defaults::reset_character_defaults(app);
+        } else {
             let size = app.ui.tool_options.type_size;
             crate::menus::invoke(app, ctx, RESET_CHARACTER, json!({"size": size, "metricsAsShown": true}))?;
         }
@@ -307,10 +319,8 @@ fn run(app: &mut PhotocraftApp, ctx: &egui::Context, command: C) -> Result<(), S
         return Ok(());
     }
     if command == C::StandardVerticalRomanAlignment {
-        // Checking turns the roman text along the column; unchecking sets it upright again, one character per em.
         if shown.0 & ROMAN_LIVE != 0 {
-            let vertical = |t: &photocraft_doc::TextLayer| t.orientation == photocraft_doc::text::Orientation::Vertical;
-            super::defaults::apply_to_layers(app, json!({"rotateRoman": !shown.checked(command)}), None, vertical);
+            super::language_options::set_upright_roman(app, !shown.checked(command))?;
         }
         return Ok(());
     }

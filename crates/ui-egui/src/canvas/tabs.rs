@@ -222,7 +222,7 @@ pub(super) fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, out: DocumentT
             }
             DocumentTabsEvent::ContextMenu(request) => {
                 if let DocTab::View(key) = request.key {
-                    menu = Some((key, request.at));
+                    menu = Some((key, request.pointer.unwrap_or(request.at)));
                 }
             }
             _ => {}
@@ -320,8 +320,10 @@ fn tab_menu(app: &mut PhotocraftApp, ui: &mut egui::Ui, menu: &mut Option<(ViewK
         return;
     };
     let count = app.session.documents().len();
-    let has_path = app.session.documents()[index].path.is_some();
-    let items = tab_context_items(id, index, count, can_consolidate(app), has_path);
+    let st = &app.session.documents()[index];
+    let (has_path, credentials) = (st.path.is_some(), st.doc.content_credentials);
+    let busy = app.ui.transform.is_some() || app.session.job_on(id).is_some();
+    let items = tab_context_items(id, index, count, can_consolidate(app), has_path, credentials, busy);
     let mut entries = Vec::with_capacity(items.len() + TAB_MENU_SEPARATORS_AFTER.len());
     let mut separate = false;
     for (row, (label, command, _, enabled)) in items.iter().enumerate() {
@@ -357,6 +359,8 @@ pub(crate) fn tab_item(app: &mut PhotocraftApp, ctx: &egui::Context, key: ViewKe
     let others = views_of(app, key.doc).len() > 1;
     match command {
         "file.close" if others => close_tab(app, ctx, key),
+        // Turning them off asks first; a script or an automation request runs the command itself.
+        "file.setContentCredentials" if params["enabled"] == false => crate::dialogs::content_credentials_prompt::ask(app, key.doc),
         "window.arrange.floatInWindow" if others => run(app, ctx, command, json!({"document": key.doc.0, "view": key.view})),
         "file.closeAll" | "file.closeOthers" => {
             app.close_from_tab_menu = true;
@@ -386,9 +390,9 @@ pub(crate) fn can_consolidate(app: &PhotocraftApp) -> bool {
     view_count(app) > 1 && (windows.docked.len() > 1 || !windows.floating.is_empty())
 }
 
-/// Rows of the document tab menu after which a separator is drawn: after Move to New Window and
-/// after Open Document…, as in the reference (#11403).
-pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 2] = [4, 6];
+/// Rows of the document tab menu after which a separator is drawn: after Move to New Window, after
+/// Open Document… (#11403) and before the Content Credentials entry (#27779), as in the reference.
+pub(crate) const TAB_MENU_SEPARATORS_AFTER: [usize; 3] = [4, 6, 7];
 
 /// The rows about one tab, which the menu on the empty part of the bar leaves out (#27776).
 const TAB_ONLY_COMMANDS: [&str; 2] = ["window.arrange.floatInWindow", "file.revealInFinder"];
@@ -399,8 +403,11 @@ pub(crate) type TabMenuItem = (&'static str, &'static str, serde_json::Value, bo
 /// unsaved-changes prompt. The clicked tab's document `doc` (at `index` in the session's list now) is explicit even when
 /// another document is active: the file commands name it by its index, Move to New Window by its id. `count` is the
 /// number of open documents and `consolidate` whether there is something to gather (see [`can_consolidate`]).
+/// `credentials` is the clicked document's own Content Credentials state, which the last entry switches (#27779); while
+/// `busy`, a free transform in whichever document or a job running on the clicked one, that entry alone is greyed.
 /// Order and separators follow the reference application (#11403); see [`TAB_MENU_SEPARATORS_AFTER`].
-pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool) -> [TabMenuItem; 8] {
+pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolidate: bool, has_path: bool, credentials: bool, busy: bool) -> [TabMenuItem; 9] {
+    let switch = if credentials { "Disable Content Credentials" } else { "Enable Content Credentials" };
     [
         ("Consolidate All to Here", "window.arrange.consolidateAllToTabs", json!({"keepFrontTab": true}), consolidate),
         ("Close", "file.close", json!({"document": index}), true),
@@ -410,15 +417,55 @@ pub(crate) fn tab_context_items(doc: DocId, index: usize, count: usize, consolid
         ("New Document…", "file.new", json!({}), true),
         ("Open Document…", "file.open", json!({}), true),
         (crate::menus::reveal_label(), "file.revealInFinder", json!({"document": index}), has_path),
+        (switch, "file.setContentCredentials", json!({"document": index, "enabled": !credentials}), !busy),
     ]
 }
 
 /// Photoshop's tab title: "name @ 50% (Layer 1, RGB/8)" at `zoom` percent, with "(Layer 1, Layer Mask/8)" when the
 /// mask is targeted, "(Layer 1, Quick Mask/8)" in Quick Mask mode and "(Layer 1, Red/8)" or "(Layer 1, Alpha 1/8)"
 /// when a single colour or alpha channel is; "(Layer 1, Red/8...)" names the first of several targeted colour channels
-/// (#28561). The Background layer is named only with the composite targeted in a document with other layers,
-/// "(Background, RGB/8)". The tab's modified mark shows unsaved changes, so the text carries none.
+/// (#28561), "(Cyan/8...)" the first of a Multichannel document's inks when all are targeted, "(Ink/8)" a spot channel
+/// in a flat RGB document (#28473), and "(Layer 1, Filter Mask/8)" a smart filter mask in an 8- or 16-bit document
+/// (#28512; a 32-bit document keeps the layer's title). The Background layer is named only with the composite targeted
+/// in a document with other layers, "(Background, RGB/8)". No layer is named while several are selected and none of
+/// these is the target. "[scaled]" follows while Pixel Aspect Ratio Correction stretches the view (#27921). The tab's
+/// modified mark shows unsaved changes, so the text carries none.
 pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
+    let scaled = if app.ui.view.display_aspect() == 1.0 { String::new() } else { format!(" {}", tl!("[scaled]")) };
+    title_with(app, i, zoom, &scaled, true)
+}
+
+/// [`tab_title_at`] without "[scaled]" and without the proof's name, for a place that does not show the view: Print's
+/// label.
+pub(crate) fn unscaled_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
+    title_with(app, i, zoom, "", false)
+}
+
+/// The short name View › Proof Setup adds to the title while Proof Colors is on, "/Cyan" without the slash: "CMYK" for
+/// Working CMYK, a plate's ink, "CMY", "Macintosh", the colour blindness type, else the proof profile's description
+/// (Custom…). Internet Standard RGB and Monitor RGB show the profile's description until the choice is remembered
+/// (#27959). `None` with Proof Colors off.
+fn proof_name(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<String> {
+    use photocraft_engine::color_cmds::ColorExt as _;
+    use photocraft_engine::proof_sim::ProofKind;
+    let view = app.session.color().proof_ref(doc).filter(|view| view.enabled)?;
+    Some(match view.setup.kind {
+        ProofKind::Plate(0) => tl!("Cyan").to_string(),
+        ProofKind::Plate(1) => tl!("Magenta").to_string(),
+        ProofKind::Plate(2) => tl!("Yellow").to_string(),
+        ProofKind::Plate(_) => tl!("Black").to_string(),
+        ProofKind::CmyPlate => tl!("CMY").to_string(),
+        ProofKind::LegacyMacintoshRgb => tl!("Macintosh").to_string(),
+        ProofKind::Protanopia => tl!("Protanopia").to_string(),
+        ProofKind::Deuteranopia => tl!("Deuteranopia").to_string(),
+        ProofKind::Profile if matches!(view.setup.name.as_str(), "working-cmyk" | "workingCmyk") => tl!("CMYK").to_string(),
+        ProofKind::Profile => view.setup.profile.description.clone(),
+    })
+}
+
+/// The title of [`tab_title_at`] with `scaled` after the mode part, before a save's progress; `proof` adds the proof's
+/// name after the mode and depth.
+fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: bool) -> String {
     use photocraft_engine::channel_cmds::ChannelTarget;
     let zoom = super::tools::display_zoom(app, i).map_or(zoom, |zoom| zoom * 100.0);
     let Some(st) = app.session.documents().get(i) else { return String::new() };
@@ -441,8 +488,16 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         && !quick_mask
         && st.channel_view.target == ChannelTarget::Composite
         && matches!(st.doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Lab);
-    let layer =
-        if crop_preview { format!("{}, ", tl!("Crop Preview")) } else { active_layer.or(background).map(|l| format!("{}, ", l.name)).unwrap_or_default() };
+    // The Crop Preview layer keeps its title over a smart object whose filter mask is the target. The filter mask's
+    // title was measured at 8 and 16 bits (#28512); a 32-bit document keeps the title it had.
+    let filter_mask_target = !crop_preview && app.session.active_index() == Some(i) && app.filter_mask_targeted_for_document(st);
+    let filter_mask = filter_mask_target && matches!(st.doc.depth.bits(), 8 | 16);
+    let several = st.selected_layers().len() > 1 && !mask && !filter_mask_target && !quick_mask && st.channel_view.target == ChannelTarget::Composite;
+    let layer = if crop_preview {
+        format!("{}, ", tl!("Crop Preview"))
+    } else {
+        active_layer.or(background).filter(|_| !several).map(|l| format!("{}, ", l.name)).unwrap_or_default()
+    };
     let bits = st.doc.depth.bits();
     let mode = if quick_mask {
         // Indexed Quick Mask omits the bit depth (#19009).
@@ -450,13 +505,15 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
         if st.doc.mode == photocraft_doc::ColorMode::Indexed { name.to_string() } else { format!("{name}/{bits}") }
     } else if mask {
         format!("{}/{bits}", tl!("Layer Mask"))
+    } else if filter_mask {
+        format!("{}/{bits}", tl!("Filter Mask"))
     } else if crop_preview {
         format!("{}/8", mode_label(&st.doc))
     } else {
         st.tab_mode_and_depth()
     };
     // "RGB/8*" while the document's profile isn't the working space (#14240); the Assign Profile preview counts.
-    let mark = if !quick_mask && !mask && profile_mismatch(app, st) { "*" } else { "" };
+    let mark = if !quick_mask && !mask && !filter_mask && profile_mismatch(app, st) { "*" } else { "" };
     // A save in progress: "name @ 100% (Layer 1, RGB/16) - Saving 45%", as Photoshop does (#3389).
     let saving = crate::jobs_ui::save_progress(app, st.doc.id).map(|s| format!(" - {s}")).unwrap_or_default();
     let preview = if app.session.active_index() == Some(i) && crate::filter_dialog::convert_profile_previewing(app) {
@@ -464,7 +521,11 @@ pub(crate) fn tab_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> String {
     } else {
         String::new()
     };
-    format!("{} @ {}% ({layer}{mode}{mark}{preview}){saving}", titled_name(app, st), fmt_zoom(zoom))
+    // The name follows the plain composite title only: a mask, a channel, Quick Mask, a pending crop and the Convert to
+    // Profile preview keep their titles (not measured, #27962).
+    let plain = !quick_mask && !mask && !filter_mask_target && !crop_preview && preview.is_empty() && st.channel_view.target == ChannelTarget::Composite;
+    let proof = proof.then(|| proof_name(app, st.doc.id)).flatten().filter(|_| plain).map(|name| format!("/{name}")).unwrap_or_default();
+    format!("{} @ {}% ({layer}{mode}{mark}{proof}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
 }
 
 /// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
@@ -576,6 +637,14 @@ pub(super) fn move_target_after_filter(visible: &[usize], from: usize, to: usize
 }
 
 #[cfg(test)]
+#[path = "proof_title_tests.rs"]
+mod proof_title_tests;
+
+#[cfg(test)]
+#[path = "../canvas_scaled_title_tests.rs"]
+mod canvas_scaled_title_tests;
+
+#[cfg(test)]
 #[path = "../file_info_copyright_title_tests.rs"]
 mod file_info_copyright_title_tests;
 
@@ -600,12 +669,20 @@ mod tab_indexed_bitmap_label_tests;
 mod tabs_perspective_crop_close_tests;
 
 #[cfg(test)]
+#[path = "../tab_title_filter_mask_tests.rs"]
+mod tab_title_filter_mask_tests;
+
+#[cfg(test)]
 #[path = "../tab_title_channel_target_tests.rs"]
 mod tab_title_channel_target_tests;
 
 #[cfg(test)]
 #[path = "../tab_title_several_channels_tests.rs"]
 mod tab_title_several_channels_tests;
+
+#[cfg(test)]
+#[path = "../tab_title_ink_target_tests.rs"]
+mod tab_title_ink_target_tests;
 
 #[cfg(test)]
 #[path = "convert_profile_preview_title_tests.rs"]
@@ -618,6 +695,10 @@ mod tab_title_multichannel_tests;
 #[cfg(test)]
 #[path = "tab_unsaved_mark_spacing_tests.rs"]
 mod tab_unsaved_mark_spacing_tests;
+
+#[cfg(test)]
+#[path = "document_tab_shrink_tests.rs"]
+mod document_tab_shrink_tests;
 
 #[cfg(test)]
 #[path = "document_tab_background_title_tests.rs"]
