@@ -48,7 +48,9 @@ pub(super) fn check_layerless_fit(doc: &Document, available: Option<u64>) -> Res
             let depth = doc.depth.bytes().min(2) as u64;
             let samples = doc.channels.iter().take(56).map(|ch| ch.surface.channels() as u64).max().unwrap_or(0);
             // The current channel's interleaved float samples live beside the planes.
-            area.saturating_mul(depth * doc.channels.len().clamp(1, 56) as u64 + 4 * samples)
+            let dense = area.saturating_mul(depth * doc.channels.len().clamp(1, 56) as u64);
+            let working = area.saturating_mul(4).saturating_mul(samples);
+            return check_dense(doc, dense, working, available);
         }
         _ => return Ok(()),
     };
@@ -308,6 +310,10 @@ mod tests {
         let placeholder = Document::new("placeholder", photocraft_geom::Size::new(150_000, 130_000), ColorMode::Rgb, SampleType::U8);
         assert!(check_planes_with(&placeholder, &placeholder.pixel_format(), false, None).is_ok());
         assert!(check_planes_with(&placeholder, &placeholder.pixel_format(), true, None).is_err());
+        let mut ink = Document::new("ink", photocraft_geom::Size::new(120_000, 120_000), ColorMode::Multichannel, SampleType::U8);
+        ink.channels.push(photocraft_doc::AlphaChannel::new("ink", Surface::new(PixelFormat::GRAY8)));
+        assert!(check_layerless_fit(&ink, Some(256u64 << 30)).is_ok());
+        assert!(check_layerless_fit(&ink, Some(32u64 << 30)).is_err());
         let mut huge = doc;
         huge.mode = ColorMode::Indexed;
         assert!(check_layerless_fit(&huge, None).is_err());
