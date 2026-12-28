@@ -791,6 +791,7 @@ fn writer(doc: &Document) -> Ex<'static> {
     Ex {
         ctl: photocraft_raster::Interrupt::NONE,
         stage: None,
+        fill_bytes_left: None,
         fmt: doc.pixel_format(),
         dpi: 72.0,
         document: None,
@@ -841,12 +842,12 @@ fn a_layer_past_the_psd_size_limit_is_saved_without_its_pixels() {
     let mut wide = Surface::new(fmt);
     wide.write_region(Rect::new(0, 0, 1, 1), &one);
     wide.write_region(Rect::new(300_000, 0, 300_001, 1), &one);
-    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide");
+    let (rect, _, warnings) = ex.pixel_channels(&wide, None, "Wide").unwrap();
     assert_eq!(rect, PsdRect::default());
     assert!(warnings.iter().any(|w| w.contains("\"Wide\"") && w.contains("saved without its pixels")), "{warnings:?}");
     let mut small = Surface::new(fmt);
     small.write_region(Rect::new(0, 0, 2, 1), &[one.clone(), one].concat());
-    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small");
+    let (rect, channels, warnings) = ex.pixel_channels(&small, None, "Small").unwrap();
     assert_eq!((rect.width(), rect.height(), channels.len(), warnings.len()), (2, 1, 4, 0));
     assert!(within_psd_limit(Rect::new(0, 0, 300_000, 300_000)) && !within_psd_limit(Rect::new(0, 0, 1, 300_001)));
 }
@@ -948,7 +949,7 @@ fn a_layer_whose_mask_is_left_out_keeps_its_vector_mask_parameters() {
     m.surface.write_region(Rect::new(300_000, 0, 300_001, 1), &[1.0]);
     l.mask = Some(m);
     l.vector_mask = Some(photocraft_doc::VectorMask { path: Default::default(), enabled: true, linked: true, density: 0.5, feather: 3.0 });
-    let rec = ex.record(&l, Vec::new(), None);
+    let rec = ex.record(&l, Vec::new(), None).unwrap();
     assert!(ex.warnings.iter().any(|w| w.contains("\"Masked\"") && w.contains("layer mask could not be encoded")), "{:?}", ex.warnings);
     assert!(rec.channels.iter().all(|c| c.id != -2), "no user mask channel");
     let MaskData::Mask(written) = &rec.mask else { panic!("a parameters-only mask record: {:?}", rec.mask) };
@@ -1147,6 +1148,118 @@ fn regenerated_fill_bands_match_the_whole_layer_and_its_separate_mask() {
             }
         }
     }
+}
+
+#[test]
+fn regenerated_fills_bound_channels_kept_across_bands_and_layers() {
+    use photocraft_doc::{Color, Fill, Size};
+
+    let dir = std::env::temp_dir().join(format!("pc-fill-budget-{}", std::process::id()));
+    let mut doc = Document::new("Fill", Size::new(64, 8), ColorMode::Rgb, SampleType::U8);
+    let white = || Layer::new("White", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    doc.layers.push(white());
+    let plain = PsdExportOptions { maximize_compatibility: false, ..Default::default() };
+    let staged = PsdExportOptions { stage_on_scratch_from: Some(0), ..plain.clone() };
+    let export = |doc: &Document, options: &PsdExportOptions, limit, failed, retry| {
+        stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = Some(dir.clone()));
+        stage::FAIL_APPEND.set(failed);
+        banded::FAIL_COMPRESSED_BAND.set(retry);
+        banded::BANDS_FOR_TESTS.set(Some((u64::MAX, 256)));
+        banded::FILL_BUDGET.set(Some(limit));
+        banded::BANDS_DONE.set(0);
+        let result = document_to_psd_with(doc, options);
+        banded::FILL_BUDGET.set(None);
+        banded::BANDS_FOR_TESTS.set(None);
+        banded::FAIL_COMPRESSED_BAND.set(false);
+        stage::FAIL_APPEND.set(false);
+        stage::DIR_FOR_TESTS.with(|d| *d.borrow_mut() = None);
+        result
+    };
+    let refused = |result| {
+        assert!(matches!(result, Err(crate::IoError::Unsupported(message)) if message.contains("regenerated fill channels")));
+    };
+    // Four RLE tables cost 64 bytes and four two-byte runs per row another 64.
+    refused(export(&doc, &plain, 100, false, false));
+    assert_eq!(banded::BANDS_DONE.get(), 4, "stop during the first pass");
+    refused(export(&doc, &staged, 100, true, false));
+    let (file, _) = export(&doc, &staged, 64, false, false).unwrap();
+    assert!(file.layers()[0].channels.iter().all(|c| c.stored.is_some()));
+    drop(file);
+    // A compressible fill fits even though its raw size is 2048 bytes. A second one shares the limit.
+    let (file, _) = export(&doc, &plain, 128, false, false).unwrap();
+    assert_eq!(file.layers()[0].channels.iter().map(|c| c.data.len()).sum::<usize>(), 128);
+    doc.layers.push(white());
+    refused(export(&doc, &plain, 200, false, false));
+    doc.layers.truncate(1);
+    // A failed compressed pass releases its reservation. A raw retry still has to fit.
+    refused(export(&doc, &plain, 2047, false, true));
+    let (raw, _) = export(&doc, &plain, 2048, false, true).unwrap();
+    assert!(raw.layers()[0].channels.iter().all(|c| c.data.len() == 512));
+    assert_eq!(decoded_channels(&raw), decoded_channels(&file));
+
+    let after_two = || banded::BANDS_DONE.get() >= 2;
+    banded::BANDS_FOR_TESTS.set(Some((u64::MAX, 256)));
+    banded::BANDS_DONE.set(0);
+    let cancelled = Interrupt::cancel_only(&after_two);
+    let result = document_to_psd_interruptible(&doc, &plain, &cancelled);
+    banded::BANDS_FOR_TESTS.set(None);
+    assert!(result.is_ok() && cancelled.cancelled(), "the caller discards the interrupted model");
+    assert_eq!(banded::BANDS_DONE.get(), 2);
+
+    // ZIP's last bytes arrive after the last band, even for a constant fill.
+    let mut floats = Document::new("ZIP", Size::new(16, 8), ColorMode::Rgb, SampleType::F32);
+    floats.layers.push(white());
+    banded::EXHAUST_AT_ZIP_FINISH.set(true);
+    let finish = export(&floats, &plain, u64::MAX, false, false);
+    banded::EXHAUST_AT_ZIP_FINISH.set(false);
+    refused(finish);
+    assert_eq!(banded::BANDS_DONE.get(), 8, "the refusal came from ZIP finish");
+    let (zip, _) = export(&floats, &staged, 0, false, false).unwrap();
+    assert!(zip.layers()[0].channels.iter().all(|c| c.stored.is_some()));
+    drop(zip);
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn a_regenerated_fill_observes_live_room_and_fails_closed_on_reservation_failure() {
+    use crate::memory::{MemorySnapshot, with_mock_memory_provider};
+    use photocraft_doc::{Color, Fill};
+    use std::rc::Rc;
+
+    let mut doc = document(64, 8);
+    doc.layers.push(Layer::new("White", LayerContent::Fill(Fill::Solid(Color::WHITE))));
+    let options = PsdExportOptions { maximize_compatibility: false, ..Default::default() };
+    let export = || document_to_psd_with(&doc, &options);
+    let calls = Rc::new(std::cell::Cell::new(0));
+    let observed = calls.clone();
+    let sample = Rc::new(move || {
+        observed.set(observed.get() + 1);
+        MemorySnapshot { available_ram: Some(0), commit_headroom: Some(0), swap_free: Some(u64::MAX) }
+    });
+    with_mock_memory_provider(sample, || {
+        let whole = export();
+        assert!(whole.is_ok(), "a whole small fill needs no banded channel allowance");
+        assert_eq!(calls.get(), 0, "ordinary fills skip headroom detection");
+        banded::BANDS_FOR_TESTS.set(Some((u64::MAX, 256)));
+        let result = export();
+        banded::BANDS_FOR_TESTS.set(None);
+        assert_eq!(calls.get(), 1);
+        if !cfg!(target_arch = "wasm32") {
+            assert!(matches!(result, Err(crate::IoError::Unsupported(message)) if message.contains(stage::FILL_LIMIT)));
+        }
+    });
+
+    // Force a failed reservation after the RLE tables fit. No raw retry and no empty model.
+    banded::BANDS_FOR_TESTS.set(Some((u64::MAX, 256)));
+    banded::FILL_BUDGET.set(Some(4096));
+    stage::FAIL_RESERVE.set(true);
+    banded::BANDS_DONE.set(0);
+    let result = export();
+    stage::FAIL_RESERVE.set(false);
+    banded::FILL_BUDGET.set(None);
+    banded::BANDS_FOR_TESTS.set(None);
+    assert!(matches!(result, Err(crate::IoError::Unsupported(message)) if message.contains(stage::CHANNEL_ALLOCATION)));
+    assert_eq!(banded::BANDS_DONE.get(), 0);
 }
 
 /// #5333: a layer saved band by band (here every layer, in bands of a few rows) writes the bytes

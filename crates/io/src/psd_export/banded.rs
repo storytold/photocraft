@@ -20,7 +20,7 @@ use craft_psd::{ChannelData, Compression, PsdError, Rect as PsdRect};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::stage::Parts;
+use super::stage::{CHANNEL_ALLOCATION, FILL_LIMIT, Parts};
 use super::{Ex, to_psd_rect};
 use crate::pixels::{deinterleave, psd_depth};
 
@@ -40,6 +40,26 @@ thread_local! {
     pub(crate) static BANDS_FOR_TESTS: std::cell::Cell<Option<(u64, usize)>> = const { std::cell::Cell::new(None) };
     /// Bands this thread has gathered and encoded.
     pub(crate) static BANDS_DONE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FILL_BUDGET: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(super) static FAIL_COMPRESSED_BAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static EXHAUST_AT_ZIP_FINISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Bands bound the render workspace, but encoded fills outlive it until the model is written.
+/// Sample once on the first large regenerated fill. Encoded channels aren't spillable tiles,
+/// so use automatic room without scratch credit and charge only what actually stays in memory.
+pub(super) fn fill_budget() -> u64 {
+    #[cfg(test)]
+    if let Some(limit) = FILL_BUDGET.get() {
+        return limit;
+    }
+    let room = crate::memory::resolve_budget(crate::memory::MemorySnapshot::current(), None);
+    room.soft_limit.min(MAX_LAYER_GATHER_BYTES)
+}
+
+fn retain(left: &mut u64, bytes: u64) -> craft_psd::Result<()> {
+    *left = left.checked_sub(bytes).ok_or(PsdError::LimitExceeded(FILL_LIMIT))?;
+    Ok(())
 }
 
 pub(super) fn banded_from() -> u64 {
@@ -116,7 +136,12 @@ fn gather(s: &Surface, r: Rect) -> Vec<u8> {
 impl Ex<'_> {
     /// A generated fill has no surface to query for its encoded bounds. Measure the same
     /// quantised samples as a small layer, then regenerate them on demand, including on retry.
-    pub(super) fn banded_fill(&self, layer: &photocraft_doc::Layer, render: impl Fn(Rect) -> Surface) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+    pub(super) fn banded_fill(
+        &self,
+        layer: &photocraft_doc::Layer,
+        render: impl Fn(Rect) -> Surface,
+        left: &mut u64,
+    ) -> Result<(PsdRect, Vec<ChannelData>, Vec<String>), crate::IoError> {
         let mut warnings = Vec::new();
         let mut content = Rect::EMPTY;
         let mut pieces = fill_pieces(self.canvas);
@@ -124,7 +149,7 @@ impl Ex<'_> {
         while let Some(first) = pieces.next() {
             for piece in [Some(first), pieces.next_back()].into_iter().flatten() {
                 if self.ctl.cancelled() {
-                    return (PsdRect::default(), self.empty_channels(), warnings);
+                    return Ok((PsdRect::default(), self.empty_channels(), warnings));
                 }
                 content = content.union(&render(piece).content_bounds());
             }
@@ -133,10 +158,10 @@ impl Ex<'_> {
             }
         }
         let Some(r) = self.layer_rect(content, layer.psd_rect, &layer.name, &mut warnings) else {
-            return (PsdRect::default(), self.empty_channels(), warnings);
+            return Ok((PsdRect::default(), self.empty_channels(), warnings));
         };
         let bpp = self.fmt.bytes_per_pixel();
-        let channels = self.layer_bands(r, |band| {
+        let channels = self.layer_bands(r, left, |band| {
             let stride = band.width() as usize * bpp;
             // A retained PSD rectangle can extend outside the canvas. Keep those margins
             // clear instead of extending the fill into them.
@@ -153,17 +178,23 @@ impl Ex<'_> {
                 }
             }
             Ok(bytes)
-        });
-        (to_psd_rect(r), channels, warnings)
+        })?;
+        Ok((to_psd_rect(r), channels, warnings))
     }
 
     /// The channels of `s` over `r` (non-empty), alpha first, encoded band by band.
-    pub(super) fn banded_channels(&self, s: &Surface, r: Rect) -> Vec<ChannelData> {
-        self.layer_bands(r, |band| Ok(gather(s, band)))
+    pub(super) fn banded_channels(&self, s: &Surface, r: Rect) -> Result<Vec<ChannelData>, crate::IoError> {
+        let mut unlimited = u64::MAX;
+        self.layer_bands(r, &mut unlimited, |band| Ok(gather(s, band)))
     }
 
     /// The source supplies interleaved document samples. A raw retry starts again at the first row.
-    fn layer_bands(&self, r: Rect, gather: impl Fn(Rect) -> craft_psd::Result<Vec<u8>>) -> Vec<ChannelData> {
+    fn layer_bands(
+        &self,
+        r: Rect,
+        left: &mut u64,
+        gather: impl Fn(Rect) -> craft_psd::Result<Vec<u8>>,
+    ) -> Result<Vec<ChannelData>, crate::IoError> {
         let mut invert = vec![self.cmyk; self.cc];
         invert.push(false);
         let planes = Planes {
@@ -176,24 +207,39 @@ impl Ex<'_> {
         };
         // RLE fails only on a row too long for its count (not within PSD/PSB limits); then the
         // layer is written raw, as a channel encoded whole falls back to.
-        match self.banded_pass(&gather, r, self.compression(), &planes) {
-            Ok(channels) => channels,
-            // Cancelled: the caller sees the interrupt and discards the whole model, so don't
-            // encode the layer again.
-            Err(_) if self.ctl.cancelled() => self.empty_channels(),
-            Err(_) => self.banded_pass(&gather, r, Compression::Raw, &planes).unwrap_or_else(|_| self.empty_channels()),
-        }
+        let mut remaining = *left;
+        let result = match self.banded_pass(&gather, r, self.compression(), &planes, &mut remaining) {
+            // A retry discards the first pass's parts. Never retry a budget refusal or a cancellation.
+            Err(e @ PsdError::LimitExceeded(FILL_LIMIT | CHANNEL_ALLOCATION)) => Err(e),
+            Err(_) if self.ctl.cancelled() => return Ok(self.empty_channels()),
+            Err(_) => {
+                remaining = *left;
+                self.banded_pass(&gather, r, Compression::Raw, &planes, &mut remaining)
+            }
+            ok => ok,
+        };
+        let channels = match result {
+            Err(e @ PsdError::LimitExceeded(FILL_LIMIT | CHANNEL_ALLOCATION)) => return Err(crate::IoError::Unsupported(e.to_string())),
+            _ if self.ctl.cancelled() => return Ok(self.empty_channels()),
+            other => other.map_err(|e| crate::IoError::Unsupported(e.to_string()))?,
+        };
+        *left = remaining;
+        Ok(channels)
     }
 
     /// A layer mask's plane over `r` (non-empty) as the `-2` channel, encoded band by band: a mask
     /// too large to gather whole (autocraft-bot on #10262). `s` is in the mask format.
-    pub(super) fn banded_mask(&self, s: &Surface, r: Rect) -> Result<ChannelData, String> {
+    pub(super) fn banded_mask(&self, s: &Surface, r: Rect) -> craft_psd::Result<ChannelData> {
         let planes = Planes { n: 1, invert: vec![false], channels: vec![(-2, 0)], sample: s.format().sample, lab16: false };
-        let pass = |compression| self.banded_pass(&|band| Ok(gather(s, band)), r, compression, &planes).map(|mut c| c.remove(0));
+        let pass = |compression| {
+            let mut unlimited = u64::MAX;
+            self.banded_pass(&|band| Ok(gather(s, band)), r, compression, &planes, &mut unlimited).map(|mut c| c.remove(0))
+        };
         match pass(self.compression()) {
             Ok(channel) => Ok(channel),
-            Err(e) if self.ctl.cancelled() => Err(e.to_string()),
-            Err(_) => pass(Compression::Raw).map_err(|e| e.to_string()),
+            Err(e @ PsdError::LimitExceeded(CHANNEL_ALLOCATION)) => Err(e),
+            Err(e) if self.ctl.cancelled() => Err(e),
+            Err(_) => pass(Compression::Raw),
         }
     }
 
@@ -203,6 +249,7 @@ impl Ex<'_> {
         r: Rect,
         compression: Compression,
         spec: &Planes,
+        left: &mut u64,
     ) -> craft_psd::Result<Vec<ChannelData>> {
         let (w, h) = (r.width() as usize, r.height() as usize);
         let bpp = spec.n * spec.sample.bytes();
@@ -210,6 +257,7 @@ impl Ex<'_> {
         let depth = psd_depth(spec.sample);
         let count = if self.version.is_psb() { 4 } else { 2 };
         let head = if compression == Compression::Rle { h.checked_mul(count).ok_or(PsdError::LimitExceeded("row count overflow"))? } else { 0 };
+        retain(left, head as u64 * spec.channels.len() as u64)?;
         let mut channels: Vec<Channel> = spec
             .channels
             .iter()
@@ -224,6 +272,10 @@ impl Ex<'_> {
         let check = || if ctl.cancelled() { Err(PsdError::Invalid("cancelled".into())) } else { Ok(()) };
         for y in (0..h).step_by(band_rows) {
             check()?;
+            #[cfg(test)]
+            if y > 0 && compression != Compression::Raw && FAIL_COMPRESSED_BAND.get() {
+                return Err(PsdError::Invalid("simulated encoding failure".into()));
+            }
             let rows = band_rows.min(h - y);
             let top = r.y0 + y as i32;
             let mut bytes = gather(Rect::new(r.x0, top, r.x1, top + rows as i32))?;
@@ -236,27 +288,39 @@ impl Ex<'_> {
             // Each channel takes its component's plane, and is encoded on its own thread.
             let work: Vec<(&mut Channel, Vec<u8>)> =
                 channels.iter_mut().zip(&spec.channels).map(|(c, &(_, k))| (c, planes.get_mut(k).and_then(Option::take).unwrap_or_default())).collect();
-            let done = crate::pixels::par_map(work, |(c, mut plane)| -> craft_psd::Result<()> {
+            let room = *left;
+            let done = crate::pixels::par_map(work, |(c, mut plane)| -> craft_psd::Result<u64> {
                 check()?;
                 match compression {
                     Compression::Rle => {
                         let mut packed = encode_planes(Compression::Rle, &plane, &layout)?;
                         let rest = packed.split_off(rows * count);
                         c.table.extend_from_slice(&packed);
-                        c.parts.push(rest);
+                        c.parts.push(rest, room)
                     }
                     Compression::ZipPrediction => {
                         predict(&mut plane, &layout)?;
                         let zip = c.zip.as_mut().ok_or_else(|| PsdError::Invalid("banded ZIP channel without its stream".into()))?;
                         zip.write_all(&plane).map_err(|e| PsdError::Invalid(format!("zlib: {e}")))?;
                         let out = std::mem::take(zip.get_mut());
-                        c.parts.push(out);
+                        c.parts.push(out, room)
                     }
-                    _ => c.parts.push(plane),
+                    _ => c.parts.push(plane, room),
                 }
-                Ok(())
             });
-            done.into_iter().collect::<craft_psd::Result<()>>()?;
+            // Another channel can have a codec error in this band. A failed reservation
+            // must still win, otherwise the raw retry would hide the refusal.
+            let mut codec_error = None;
+            for kept in done {
+                match kept {
+                    Ok(n) => retain(left, n)?,
+                    Err(e @ PsdError::LimitExceeded(FILL_LIMIT | CHANNEL_ALLOCATION)) => return Err(e),
+                    Err(e) => codec_error = Some(e),
+                }
+            }
+            if let Some(e) = codec_error {
+                return Err(e);
+            }
             #[cfg(test)]
             BANDS_DONE.set(BANDS_DONE.get() + 1);
         }
@@ -264,7 +328,13 @@ impl Ex<'_> {
             .into_iter()
             .map(|mut c| {
                 if let Some(zip) = c.zip.take() {
-                    c.parts.push(zip.finish().map_err(|e| PsdError::Invalid(format!("zlib: {e}")))?);
+                    let tail = zip.finish().map_err(|e| PsdError::Invalid(format!("zlib: {e}")))?;
+                    #[cfg(test)]
+                    if EXHAUST_AT_ZIP_FINISH.get() {
+                        *left = 0;
+                    }
+                    let kept = c.parts.push(tail, *left)?;
+                    retain(left, kept)?;
                 }
                 c.parts.finish(c.id, compression, &c.table)
             })
