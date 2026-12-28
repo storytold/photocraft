@@ -265,7 +265,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold, refusals(app)))
+            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -326,8 +328,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::layer_props_ui::changed_box_key(app),
                 // A unit picked from a Transform field's menu runs no command (#25388).
                 app.ui.properties_field_units,
-                // The Character size of several type layers follows their changed box (#25390, #26497).
-                crate::type_tool::box_size_key(app),
+                // The Character size of several type layers follows their changed box (#25390, #26497), and the header
+                // the new Pattern Fill layer an open dialog lists (#25825).
+                (crate::type_tool::box_size_key(app), crate::pattern_fill_ui::panel_key(app)),
                 // Its type values follow the pending style of the Character Style Options dialog (#28051).
                 crate::type_panels_ui::color_picker::pending_key(app),
             ),
