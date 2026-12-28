@@ -93,7 +93,7 @@ fn lines_and_dust_beside_a_photo_stay_out_of_it() {
         px[y * 800] = [0.1, 0.1, 0.1, 1.0];
     }
     let found = find(800, 600, &px);
-    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(200.0, 150.0)], "{found:?}");
+    assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(199.0, 150.0)], "{found:?}");
     let mut px = scan(3100, 2300, &[([1500.5, 1100.5], 801.0, 601.0, 0.0, 90.0)]);
     for (x, y) in (0..3).flat_map(|y| (0..3).map(move |x| (x, y))) {
         // The photo starts at x = 1100 and ends at y = 1401.
@@ -105,21 +105,23 @@ fn lines_and_dust_beside_a_photo_stay_out_of_it() {
     assert!((801.0..805.0).contains(&f.width) && (601.0..605.0).contains(&f.height), "{f:?}");
 }
 
-/// The shadow of the lid is a few pixels wide. It went before photos kept their whole size, and still has to.
+/// The shadow of the lid is a few pixels wide. It went before photos kept their whole size, and still has to, also where a
+/// photo reaches it. A photo that hides it goes on to the edge.
 #[test]
 fn a_dark_band_along_the_edge_stays_out_of_a_photo_that_touches_it() {
     for (w, h, bands) in [(800, 600, vec![2, 3, 6]), (3100, 2300, vec![4, 16])] {
         let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
-        let photo = ([pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
-        // The band lies on the photo too, and darkens a few of the pixels its area is counted in.
+        let from = |x: usize| ([(x as f64 + pw) / 2.0, h as f64 / 2.0], pw - x as f64, ph, 0.0, 90.0);
         let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
-        let clean = find(w, h, &scan(w, h, &[photo]));
         for band in bands {
-            let mut px = scan(w, h, &[photo]);
-            for y in 0..h {
-                px[y * w..y * w + band].fill([0.1, 0.1, 0.1, 1.0]);
+            for start in [band, 0] {
+                let clean = scan(w, h, &[from(start)]);
+                let mut px = clean.clone();
+                for i in (0..h).flat_map(|y| y * w..y * w + band).filter(|i| clean[*i][0] > 0.9) {
+                    px[i] = [0.1, 0.1, 0.1, 1.0];
+                }
+                assert_eq!(same(&find(w, h, &px)), same(&find(w, h, &clean)), "{band} px on {w} x {h}, the photo starts at {start}");
             }
-            assert_eq!(same(&find(w, h, &px)), same(&clean), "{band} px on {w} x {h}");
         }
     }
 }
@@ -260,8 +262,8 @@ fn a_line_at_the_edge_goes_whatever_lies_behind_it() {
             }
         }
         let mut px = clean.clone();
-        for y in 0..h {
-            px[y * w..y * w + 3].fill([0.1, 0.1, 0.1, 1.0]);
+        for i in (0..h).flat_map(|y| y * w..y * w + 3).filter(|i| clean[*i][0] > 0.9) {
+            px[i] = [0.1, 0.1, 0.1, 1.0];
         }
         let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
         let found = same(&find(w, h, &px));

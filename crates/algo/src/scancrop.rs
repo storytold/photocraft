@@ -193,9 +193,18 @@ fn min_rect(hull: &[[f64; 2]]) -> ([f64; 2], f64, f64, f64) {
 ///
 /// A dark strip of a photo beside a light one can look the same. What tells the line is that it goes on for a while without
 /// a photo close behind it, and does not lie between the two ends of a photo's frame, or that it goes along nearly the whole
-/// edge. It is then cut off along that edge, as far as light pixels lie between it and a photo. What does not go on like
-/// that may be a part of a photo and stays.
-fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: impl Fn(usize, usize) -> bool) -> [Vec<usize>; 4] {
+/// edge. What does not go on like that may be a part of a photo and stays.
+///
+/// The line is cut off along that edge, as far as light pixels lie between it and a photo. Where a photo reaches it, its
+/// colour tells whether the line is seen there, or the photo hides it and goes on to the edge.
+fn edge_lines(
+    dark: &[bool],
+    [w, h]: [usize; 2],
+    k: usize,
+    r: usize,
+    colour: impl Fn(usize, usize) -> [f32; 3],
+    is_photo: impl Fn(usize, usize) -> bool,
+) -> [Vec<usize>; 4] {
     let (sw, sh, most) = (w.div_ceil(k), h.div_ceil(k), r + 2);
     [(false, false), (false, true), (true, false), (true, true)].map(|(across, far)| {
         let (length, depth) = if across { (w, h) } else { (h, w) };
@@ -214,15 +223,18 @@ fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: i
             dark[y * sw + x]
         };
         // For each pixel of the working copy along the edge the first dark run inwards: where it ends, whether no photo is
-        // close behind it, and whether nothing is behind it but a shadow at the opposite edge. Longer ones are a photo.
-        let (mut runs, mut photo) = (vec![None; cells], vec![false; cells]);
+        // close behind it, and whether nothing is behind it but a shadow at the opposite edge. Longer ones are a photo, or
+        // a line at the next edge when they go all the way.
+        let (mut runs, mut long, mut photo) = (vec![None; cells], vec![], vec![false; cells]);
         for cell in 0..cells {
             let rows = cell * k..(cell * k + k).min(length);
             let line_at = |deep: &usize| rows.clone().filter(|along| photo_at(*along, *deep)).count() * 2 >= rows.len();
-            let Some(end) = (0..(most * k).min(depth)).find(line_at).and_then(|start| (start..depth).find(|deep| !line_at(deep))) else { continue };
+            let Some(start) = (0..(most * k).min(depth)).find(line_at) else { continue };
+            let end = (start..depth).find(|deep| !line_at(deep)).unwrap_or(depth);
             let behind = end.div_ceil(k);
             let nothing = |to: usize| !(behind..to.min(deep_cells)).any(|deep| dark_at(cell, deep));
             if end > most * k {
+                long.push(cell);
                 photo[cell] = end + most * k < depth;
             } else {
                 runs[cell] = Some((end, nothing(behind + 2 * r + 1), nothing(deep_cells.saturating_sub(3 * r))));
@@ -231,7 +243,7 @@ fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: i
         let widest = |cells: &[usize]| cells.iter().filter_map(|cell| runs[*cell]).map(|(end, ..)| end).max().unwrap_or(0);
         let all: Vec<usize> = (0..cells).filter(|cell| runs[*cell].is_some()).collect();
         let mut width = if all.len() * 10 >= cells * 9 { widest(&all) } else { 0 };
-        let free: Vec<usize> = all.into_iter().filter(|cell| runs[*cell].is_some_and(|(_, free, _)| free)).collect();
+        let free: Vec<usize> = all.iter().copied().filter(|cell| runs[*cell].is_some_and(|(_, free, _)| free)).collect();
         for part in free.chunk_by(|a, b| b - a <= most) {
             let (Some(first), Some(last)) = (part.first(), part.last()) else { continue };
             let framed = photo[first.saturating_sub(most)..*first].contains(&true) && photo[last + 1..cells.min(last + 1 + most)].contains(&true);
@@ -241,9 +253,33 @@ fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: i
                 width = width.max(widest(part));
             }
         }
+        if width == 0 {
+            return vec![0; length];
+        }
         // It is not equally wide everywhere.
-        let zone = if width > 0 { (width + k).min(depth) } else { 0 };
-        (0..length).map(|along| (0..zone).rev().find(|deep| !photo_at(along, *deep)).unwrap_or(0)).collect()
+        let zone = (width + k).min(depth);
+        let mut cut: Vec<usize> = (0..length).map(|along| (0..zone).rev().find(|deep| !photo_at(along, *deep)).unwrap_or(0)).collect();
+        let mean = |cells: &[usize], deep: std::ops::Range<usize>| {
+            let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
+            for (along, deep) in
+                cells.iter().flat_map(|cell| cell * k..(cell * k + k).min(length)).flat_map(|along| deep.clone().map(move |deep| (along, deep)))
+            {
+                let (x, y) = place(along, deep, depth);
+                sum.iter_mut().zip(colour(x, y)).for_each(|(sum, v)| *sum += v);
+                count += 1.0;
+            }
+            sum.map(|sum| sum / count.max(1.0))
+        };
+        let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
+        let at_edge = 0..width.min(k);
+        let line = mean(if free.is_empty() { &all } else { &free }, at_edge.clone());
+        for reached in long.chunk_by(|a, b| b - a == 1) {
+            let (here, photo) = (mean(reached, at_edge.clone()), mean(reached, zone..(zone + k).min(depth)));
+            if apart(here, line) < apart(here, photo) {
+                reached.iter().flat_map(|cell| cell * k..(cell * k + k).min(length)).for_each(|along| cut[along] = cut[along].max(width));
+            }
+        }
+        cut
     })
 }
 
@@ -298,7 +334,7 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let r = ((sw.max(sh) / 200) as i64).max(1);
     // The closing would join the shadow of the lid to a photo near the edge, so it goes first.
     let dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
-    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, |x, y| distance(&scanned(x, y)) > thr);
+    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, scanned, |x, y| distance(&scanned(x, y)) > thr);
     let cut_off = |x: usize, y: usize| x < left[y] || w - 1 - x < right[y] || y < top[x] || h - 1 - y < bottom[x];
     let dist: Vec<f32> = shrink(&|x, y| if cut_off(x, y) { bg } else { scanned(x, y) }).iter().map(|p| distance(p)).collect();
     let thr = otsu(&dist).max(0.04);
