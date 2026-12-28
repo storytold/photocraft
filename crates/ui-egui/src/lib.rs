@@ -195,6 +195,7 @@ pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
 pub use dialogs::distort_ui;
+pub use dialogs::duplicate_image_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
@@ -1153,6 +1154,10 @@ mod smudge_alt_finger_tests;
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
+#[cfg(test)]
+mod wave_script_values_tests;
+#[cfg(test)]
+mod zigzag_last_values_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -2019,6 +2024,9 @@ mod lens_blur_shape_menu_tests;
 
 #[cfg(test)]
 mod save_copy_extension_case_tests;
+
+#[cfg(test)]
+mod clone_source_temporary_overlay_tests;
 
 #[cfg(test)]
 mod view_compare_split_mode_tests;

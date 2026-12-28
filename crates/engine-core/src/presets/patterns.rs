@@ -125,6 +125,18 @@ enum Drop {
     Overlay,
 }
 
+impl Drop {
+    /// The command that makes the same edit on its own.
+    fn command(&self) -> &'static str {
+        match self {
+            Self::NewFill { .. } => crate::pattern_fill_cmds::CREATE,
+            Self::Replace => crate::pattern_fill_cmds::SET,
+            Self::ShapeFill => "shape.edit",
+            Self::Overlay => "layer.layerStyle.patternOverlay",
+        }
+    }
+}
+
 /// What a drop on layer `id` does, `None` where that was not measured: any other kind of layer, and a locked shape, type
 /// or fill layer. The command then works on the active layer, as without a drop point.
 fn drop_effect(doc: &Document, id: LayerId) -> Option<Drop> {
@@ -154,6 +166,36 @@ fn drop_point(at: &Value) -> Result<(i32, i32)> {
 pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
     let Some(at) = p.get("at").filter(|at| id == APPLY && !at.is_null()) else { return false };
     s.active().is_some_and(|st| drop_point(at).map_or(true, |(x, y)| !st.doc.bounds().contains(x, y)))
+}
+
+/// The layer a drop at the canvas pixel `(x, y)` goes to and what it does there, `None` where the command works on the
+/// active layer.
+fn drop_at(doc: &Document, x: i32, y: i32) -> Option<(LayerId, Drop)> {
+    let id = super::gradients::drop_target(doc, x, y)?;
+    Some((id, drop_effect(doc, id)?))
+}
+
+/// Asks the session's authorization hook for the command that makes the edit `pattern.presets.apply` with `p` would make
+/// on a drop inside the canvas, before a floating selection is placed: a refused drop then leaves the piece floating and
+/// adds no History step. The layer is the one the drop finds with the piece placed, as `apply` finds it, not the one in the
+/// document under the piece. `apply` asks again once the piece is placed.
+pub(crate) fn authorize_drop(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(gate) = s.authorize.filter(|_| id == APPLY) else { return Ok(()) };
+    let Some(at) = p.get("at").filter(|at| !at.is_null()) else { return Ok(()) };
+    let (Some(st), Ok((x, y)), Ok(pat)) = (s.active(), drop_point(at), pattern_key(s, p, APPLY)) else { return Ok(()) };
+    if !st.doc.bounds().contains(x, y) {
+        return Ok(());
+    }
+    let mut q = p.clone();
+    q["pattern"] = json!(pat.id);
+    let placed = crate::float_cmds::displayed(st, (0, 0));
+    match drop_at(placed.as_ref().unwrap_or(&st.doc), x, y) {
+        Some((layer, effect)) => {
+            q["layer"] = json!(layer.0);
+            gate(effect.command(), &q)
+        }
+        None => gate(crate::pattern_fill_cmds::CREATE, &q),
+    }
 }
 
 /// Applies `pat` to layer `id` as `effect` says, in one History step with the measured name.
@@ -218,11 +260,12 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         if !doc.bounds().contains(x, y) {
             return Ok(json!({"layer": null}));
         }
-        if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
+        if let Some((id, effect)) = drop_at(doc, x, y) {
             let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
-            // A new fill layer answers to the session's authorization hook like the command that makes one, as without `at`.
-            if let (Drop::NewFill { .. }, Some(gate)) = (&effect, s.authorize) {
-                gate(crate::pattern_fill_cmds::CREATE, &q)?;
+            // The drop answers to the session's authorization hook like the command that makes the same edit.
+            if let Some(gate) = s.authorize {
+                q["layer"] = json!(id.0);
+                gate(effect.command(), &q)?;
             }
             return Ok(json!({"layer": drop_on(s, id, &effect, &pat, &q)?.0, "pattern": pat.id}));
         }
