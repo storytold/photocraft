@@ -68,3 +68,37 @@ fn all_layers_still_leaves_video_layers_alone() {
     s.execute("layer.rasterize.allLayers", json!({})).unwrap();
     assert!(layer(&s, id).video.is_some());
 }
+
+/// Selects `ids` (the first replaces the selection, the others are added).
+fn select(s: &mut Session, ids: &[LayerId]) {
+    for (i, id) in ids.iter().enumerate() {
+        s.execute("layer.select", json!({"layer": id.0, "mode": if i == 0 { "replace" } else { "add" }})).unwrap();
+    }
+    assert_eq!(s.active().unwrap().selected_layers().len(), ids.len());
+}
+
+/// Several selected layers with a video layer among them: the video layer is left as it was, as on main. With only a
+/// pixel layer next to it there is nothing to rasterize and the command is refused without a history step.
+#[test]
+fn a_video_layer_among_several_selected_layers_is_left_alone() {
+    let (mut s, video) = with_video();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let pixel = s.active().unwrap().active_layer.unwrap();
+    select(&mut s, &[video, pixel]);
+    let before = steps(&s);
+    assert!(s.execute("layer.rasterize.layer", json!({})).is_err(), "nothing to rasterize");
+    assert!(layer(&s, video).video.is_some(), "the video layer keeps its frames");
+    assert_eq!(steps(&s), before, "no history step");
+}
+
+/// The same selection with a layer that does have work: only that layer is converted.
+#[test]
+fn a_video_layer_next_to_a_fill_layer_keeps_its_frames_while_the_fill_is_rasterized() {
+    let (mut s, video) = with_video();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})).unwrap();
+    let fill = s.active().unwrap().active_layer.unwrap();
+    select(&mut s, &[video, fill]);
+    s.execute("layer.rasterize.layer", json!({})).unwrap();
+    assert!(layer(&s, video).video.is_some(), "the video layer keeps its frames");
+    assert!(matches!(layer(&s, fill).content, photocraft_doc::LayerContent::Raster(_)), "the fill layer is rasterized");
+}
