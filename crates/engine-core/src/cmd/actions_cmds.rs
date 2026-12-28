@@ -154,6 +154,11 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == crate::filters::COLOR_HALFTONE {
+        // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so
+        // Record Again runs the step as its playback will (#27341).
+        crate::filters::supply_halftone_defaults(&mut p);
+    }
     if id == "layer.smartFilter.blendingOptions" {
         // `null` params mean none, as `{}` does.
         if p.is_null() {
