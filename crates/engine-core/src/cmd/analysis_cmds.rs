@@ -217,7 +217,7 @@ impl Checkpoint {
             anchor: st.layer_anchor,
             channel_view: st.channel_view.clone(),
             coalesce: st.coalesce.clone(),
-            was_clean: !st.is_dirty(),
+            was_clean: st.at_saved_revision(),
             journal: s.journal.len(),
             // Color Sampler points are view state a step may move (crop, rotation): roll them back
             // too, so a failed second step can't leave them pinned to pixels the restored document
@@ -1651,13 +1651,14 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         "count" => s.analysis.next_count += 1,
         _ => s.analysis.next_measurement += 1,
     }
-    let mut ids = Vec::new();
+    // The new rows are the appended suffix: a fragmented selection makes many rows, and
+    // matching each against the whole log by id was quadratic.
+    let first_new = s.analysis.log.len();
     for m in rows {
         s.analysis.next_row += 1;
-        ids.push(s.analysis.next_row);
         s.analysis.log.push(LogRow { id: s.analysis.next_row, values: m });
     }
-    let new: Vec<&LogRow> = s.analysis.log.iter().filter(|r| ids.contains(&r.id)).collect();
+    let new = &s.analysis.log[first_new..];
     Ok(json!({"source": source, "rows": new}))
 }
 

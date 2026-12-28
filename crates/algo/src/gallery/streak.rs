@@ -36,13 +36,15 @@ impl Streak {
     /// for one too short to change the pixel.
     pub(super) fn new((dx, dy): (f32, f32), len: f32, taper: f32) -> Option<Self> {
         let length = dx.hypot(dy);
-        if !(length >= 1e-6 && length.is_finite() && len >= 0.5 && len.is_finite()) {
+        if !(length >= 1e-6 && length.is_finite() && len.is_finite()) {
             return None;
         }
         let steep = dy.abs() > dx.abs();
         let (along, across) = if steep { (dy, dx) } else { (dx, dy) };
         let len = len * along.abs() / length;
-        Some(Self { steep, slope: across / along, half: (len + ENDS) / 2.0, fade: TAPER * taper / len })
+        let half = (len + ENDS) / 2.0;
+        // Up to half a pixel on either side it stays on the pixel itself.
+        (half > 0.5).then(|| Self { steep, slope: across / along, half, fade: TAPER * taper / len })
     }
 
     /// Adds the streak of the pixel `(x, y)` to `acc`, premultiplied when the source has alpha, and returns the sum of its
@@ -73,13 +75,14 @@ impl Streak {
         let clip = source.clip;
         let ((along, across), (first, last), (low, high)) =
             if self.steep { ((y, x), (clip.y0, clip.y1 - 1), (clip.x0, clip.x1 - 1)) } else { ((x, y), (clip.x0, clip.x1 - 1), (clip.y0, clip.y1 - 1)) };
-        let along = (along + d).clamp(first, last);
-        let across = (across as f32 + self.slope * d as f32).clamp(low as f32, high as f32);
-        let near = across.floor();
-        let between = across - near;
-        for (across, weight) in [(near as i32, weight * (1.0 - between)), (near as i32 + 1, weight * between)] {
+        let along = along.saturating_add(d).clamp(first, last);
+        // Only the way across is a fraction: added to a large coordinate, it would be rounded away.
+        let aside = self.slope * d as f32;
+        let near = aside.floor();
+        let between = aside - near;
+        for (step, weight) in [(near as i32, weight * (1.0 - between)), (near as i32 + 1, weight * between)] {
             if weight > 0.0 {
-                let across = across.min(high);
+                let across = across.saturating_add(step).clamp(low, high);
                 source.add_pixel::<N>(acc, if self.steep { (across, along) } else { (along, across) }, weight);
             }
         }

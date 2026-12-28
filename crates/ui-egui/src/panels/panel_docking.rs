@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use craft::ui::contract::{Bind, BodyCx, PlainData, SizeLimits, Tracked};
 use craft::ui::docking::{
-    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, FloatSpace, GroupAt, HidePanels, PanelKey,
-    PanelSpec, PanelSpecs, actions, move_actions, request_actions,
+    ColumnArrow, DockCommands, DockConfig, DockEvent, DockGrid, DockPanels, DockScene, DockSizes, DockTo, DragUnit, DropMarks, FloatSpace, GroupAt, HidePanels,
+    PanelKey, PanelSpec, PanelSpecs, actions, move_actions, request_actions,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::{DockArea, DockAreaOutput};
@@ -1115,8 +1115,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     // The floating panel windows' input hooks run as the area shows them: what the pass did to a type edit so far (#28596).
     crate::type_tool::note_text_edit_open(app, &ctx);
     let locked = app.workspaces.set.locked;
-    // The Color Picker of a style ends with its panel, so a press in the picker must not close that panel's flyout.
-    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| app.ui.flyout.as_deref() == Some(target.kind.panel()));
+    // A press in the Color Picker of a style must not close the flyout it was opened from: a paragraph style's picker ends
+    // with its panel. Nor may one in the options dialog of a character style: its panel or Properties may be the flyout.
+    let of_flyout = |panel: &str| app.ui.flyout.as_deref() == Some(panel);
+    let under_picker = app.ui.type_panels.color_target.as_ref().is_some_and(|target| of_flyout(target.kind.panel()))
+        || ((of_flyout("characterStyles") || of_flyout("properties")) && crate::type_panels_ui::options_dialog::current(app).is_some());
     let auto_collapse = app.session.prefs().workspace.auto_collapse_icon_panels && !under_picker;
     // A flyout stays open only while its panel is in a column collapsed to icons.
     if app.ui.flyout.as_ref().is_some_and(|panel| !app.ui.docking.layout().opens_in_flyout(panel)) {
@@ -1160,6 +1163,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
         .group_order_items(true)
         .tab_context_menu(true)
         .tab_group_item(true)
+        // A line marks the edge a panel docks at, a frame and a tinted tab strip the group it joins, and nothing a panel
+        // that will only float (#28297).
+        .drop_marks(DropMarks::Lines)
         .native_windows(cfg!(not(target_arch = "wasm32")))
         .overlay_edge_reveals(true);
     let output: DockAreaOutput<String> = {
@@ -1334,7 +1340,7 @@ pub(crate) fn toggle_panel(id: &str) -> Option<&'static str> {
 }
 
 /// The `show` (or `on`) param of a panel toggle: `None` toggles.
-fn show_param(params: &Value) -> Result<Option<bool>, String> {
+pub(crate) fn show_param(params: &Value) -> Result<Option<bool>, String> {
     match params.get("show").or_else(|| params.get("on")) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value.as_bool().map(Some).ok_or_else(|| "show must be a boolean".into()),
@@ -1956,12 +1962,12 @@ pub(crate) fn legacy_view(app: &PhotocraftApp) -> Value {
     for (key, members) in LEGACY_GROUPS {
         let laid_out: Vec<usize> = (0..members.len()).filter(|i| layout.contains(&members[*i].to_owned())).collect();
         panels.insert((*key).into(), json!(!laid_out.is_empty()));
-        // Notes has no legacy index. Preserve the old fallback for rearranged legacy tabs.
+        // Plugins and Notes have no legacy index. Preserve the old fallback for rearranged legacy tabs.
         let front = laid_out.iter().copied().find(|i| selected(layout, &members[*i].to_owned()));
-        let notes_front = laid_out
-            .iter()
-            .any(|i| group_members(layout, &members[*i].to_owned()).iter().any(|panel| panel == crate::tools::analysis::NOTES && selected(layout, panel)));
-        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !notes_front)) {
+        let unindexed_front = laid_out.iter().any(|i| {
+            group_members(layout, &members[*i].to_owned()).iter().any(|panel| registry::STARTS_CLOSED.contains(&panel.as_str()) && selected(layout, panel))
+        });
+        if let Some(index) = front.or_else(|| laid_out.first().copied().filter(|_| !unindexed_front)) {
             tabs.insert((*key).into(), json!(index));
         }
     }
@@ -2076,6 +2082,10 @@ mod dock_bottom_row_above_tests;
 mod dock_collapsed_column_names_tests;
 
 #[cfg(test)]
+#[path = "dock_drop_mark_tests.rs"]
+mod dock_drop_mark_tests;
+
+#[cfg(test)]
 #[path = "dock_new_panel_size_tests.rs"]
 mod dock_new_panel_size_tests;
 
@@ -2089,6 +2099,11 @@ mod full_screen_shift_tab_docks_tests;
 #[cfg(test)]
 #[path = "panel_menu_tab_group_tests.rs"]
 mod panel_menu_tab_group_tests;
+
+#[cfg(test)]
+#[path = "dock_close_bottom_row_tests.rs"]
+mod dock_close_bottom_row_tests;
+
 #[cfg(test)]
 #[path = "properties_panel_menu_in_box_tests.rs"]
 mod properties_panel_menu_in_box_tests;

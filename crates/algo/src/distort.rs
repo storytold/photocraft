@@ -84,14 +84,32 @@ fn sphere_1d(rn: f32, a: f32) -> f32 {
     rn + a.abs() * (target - rn)
 }
 
+/// The centre and the half axes Spherize bends within, fitted to the values measured for #32042: the centre is the middle
+/// of the pixel in the middle of the bounds, with an even size of the one right and below it, and the ellipse is smaller
+/// by one pixel on its longer axis.
+fn sphere(b: Rect) -> (f32, f32, f32, f32) {
+    let (_, _, hx, hy) = ellipse(b);
+    let middle = |start: i32, size: u32| start as f32 + (size / 2) as f32 + 0.5;
+    let k = 1.0 - 1.0 / hx.max(hy).max(1.0);
+    (middle(b.x0, b.width()), middle(b.y0, b.height()), hx * k, hy * k)
+}
+
 pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: SpherizeMode) -> Vec<f32> {
-    let (cx, cy, hx, hy) = ellipse(ctx.bounds);
+    let (cx, cy, hx, hy) = sphere(ctx.bounds);
+    // The first and the last pixel of a row and a column stay, also along the shorter axis.
+    let at_end = |at: f32, start: i32, end: i32| at <= start as f32 + 0.5 || at >= end as f32 - 0.5;
+    let b = ctx.bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
+    if a == 0.0 {
+        // The way there and back over the ellipse would round the coordinates.
+        return src.crop(out);
+    }
     remap(src, out, ctx, Edge::Repeat, |x, y| {
         let (dx, dy) = (x - cx, y - cy);
+        let (end_x, end_y) = (at_end(x, b.x0, b.x1), at_end(y, b.y0, b.y1));
         match mode {
             SpherizeMode::Normal => {
-                if hx <= 0.0 || hy <= 0.0 {
+                if end_x || end_y {
                     return (x, y);
                 }
                 let (u, v) = (dx / hx, dy / hy);
@@ -103,13 +121,13 @@ pub(crate) fn spherize(src: &Image, out: Rect, ctx: &Ctx, amount: f32, mode: Sph
                 (cx + u * k * hx, cy + v * k * hy)
             }
             SpherizeMode::HorizontalOnly => {
-                if dx.abs() >= hx {
+                if end_x || dx.abs() >= hx {
                     return (x, y);
                 }
                 (cx + dx.signum() * hx * sphere_1d(dx.abs() / hx, a), y)
             }
             SpherizeMode::VerticalOnly => {
-                if dy.abs() >= hy {
+                if end_y || dy.abs() >= hy {
                     return (x, y);
                 }
                 (x, cy + dy.signum() * hy * sphere_1d(dy.abs() / hy, a))
@@ -265,30 +283,32 @@ pub(crate) fn polar(src: &Image, out: Rect, ctx: &Ctx, mode: PolarMode) -> Vec<f
     let b = ctx.bounds;
     let (w, h) = (b.width().max(1) as f32, b.height().max(1) as f32);
     let (cx, cy) = (b.x0 as f32 + w / 2.0, b.y0 as f32 + h / 2.0);
-    let rmax = w.min(h) / 2.0;
     // Photoshop 27.11: the angle runs counter-clockwise from 12 o'clock, and points past the
     // source's edge repeat its edge pixels (the corners outside the circle are filled, not empty).
     // Photoshop evaluates the map at pixel corners and reads the source at the resulting index
     // (half a pixel from `remap`'s centres): within 2 levels on a whole test chart in both directions.
-    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy), rmax))
+    remap(src, out, ctx, Edge::Repeat, |x, y| polar_map(x - 0.5, y - 0.5, mode, b, (w, h), (cx, cy)))
 }
 
-fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32), rmax: f32) -> (f32, f32) {
+/// The polar side of the map is the ellipse inscribed in the bounds, a circle only when they are square (#31638): its
+/// distances count in half the width across and half the height down.
+fn polar_map(x: f32, y: f32, mode: PolarMode, b: Rect, (w, h): (f32, f32), (cx, cy): (f32, f32)) -> (f32, f32) {
+    let (hx, hy) = (w / 2.0, h / 2.0);
     let (sx, sy) = match mode {
         PolarMode::RectangularToPolar => {
             // Output is polar: angle from 12 o'clock counter-clockwise → source x, radius → source y.
-            let (dx, dy) = (x - cx, y - cy);
+            let (dx, dy) = (x - cx, (y - cy) * (hx / hy));
             // The 12 o'clock seam itself reads the source's right edge (360°, not 0°).
             let theta = (-dx).atan2(-dy);
             let theta = if theta <= 0.0 { theta + std::f32::consts::TAU } else { theta };
             let r = (dx * dx + dy * dy).sqrt();
-            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / rmax * h)
+            (b.x0 as f32 + theta / std::f32::consts::TAU * w, b.y0 as f32 + r / hx * h)
         }
         PolarMode::PolarToRectangular => {
             // Photoshop's angle is one column ahead of its radius row (fitted exactly).
             let theta = (x + 1.0 - b.x0 as f32) / w * std::f32::consts::TAU;
-            let r = (y - b.y0 as f32) / h * rmax;
-            (cx - r * theta.sin(), cy - r * theta.cos())
+            let r = (y - b.y0 as f32) / h;
+            (cx - r * hx * theta.sin(), cy - r * hy * theta.cos())
         }
     };
     (sx + 0.5, sy + 0.5)

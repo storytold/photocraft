@@ -155,17 +155,35 @@ fn saved_par_name(id: &str) -> Option<&str> {
     id.strip_prefix(SAVED_PAR)
 }
 
+/// The listed factory entry that has the submenu's check: the one chosen, else the one for the factor in use.
+pub(crate) fn factory_par_in_use(app: &PhotocraftApp) -> Option<&'static str> {
+    let active = &app.ui.view.pixel_aspect;
+    let mut listed = crate::view_cmds::FACTORY_PIXEL_ASPECTS.to_vec();
+    listed.retain(|(id, _)| !app.ui.shell.deleted_pars.iter().any(|d| d == id));
+    let chosen = listed.iter().find(|(id, _)| id == active).map(|&(id, _)| id);
+    chosen.or_else(|| par_for_factor(&listed, crate::view_cmds::pixel_aspect_ratio(active)))
+}
+
+/// The first of `listed`, as (id, factor), whose label shows exactly `factor`, else the first that has it. So 0.91 is
+/// D1/DV NTSC (0.91), also when that entry's own factor has more decimals.
+pub(crate) fn par_for_factor<'a>(listed: &[(&'a str, f32)], factor: f32) -> Option<&'a str> {
+    let shown = listed.iter().find(|&&(_, own)| short_factor(own).parse() == Ok(factor));
+    shown.or_else(|| listed.iter().find(|&&(_, own)| own == factor)).map(|&(id, _)| id)
+}
+
 /// The check mark of a menu id of this module.
 pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     match id {
         // Ticked as every panel's Window row is: while it is the front tab of its group (#19813).
         "window.panel.modifierKeys" => Some(panel_docking::window_menu_checked(app, "modifierKeys")),
-        // Custom… takes the check while the ratio in use is none of the listed entries: a ratio not saved, or one
-        // deleted while in use.
+        // Custom… takes the check while the ratio in use is none of the listed entries, a ratio not saved or one deleted
+        // while in use, and no listed factory entry is for its factor.
         CUSTOM_PAR => {
             let active = &app.ui.view.pixel_aspect;
-            Some(!pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
+            Some(factory_par_in_use(app).is_none() && !pixel_aspect_entries(app).iter().any(|entry| entry.view_id == *active))
         }
+        // One entry has the check, and a factory entry comes before the saved ones (#32409).
+        i if saved_par_name(i).is_some() && factory_par_in_use(app).is_some() => Some(false),
         _ => saved_par_name(id).map(|name| {
             let active = &app.ui.view.pixel_aspect;
             app.ui.shell.custom_pars.iter().any(|c| c.key() == name && custom_view_id(c) == *active)
@@ -677,6 +695,12 @@ fn delete_id(app: &mut PhotocraftApp, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The name New Workspace opens with: "Untitled-1", or the first numbered one no workspace has.
+fn untitled(set: &WorkspaceSet<String>) -> String {
+    let base = tl!("Untitled");
+    (1..).map(|n| format!("{base}-{n}")).find(|name| matches!(set.check_name(name), Ok((_, None)))).unwrap_or_default()
+}
+
 /// The question New Workspace… asks before it replaces the saved workspace that has the name. Holds the dialog's answer.
 pub(crate) struct ReplaceAsk(NewWorkspace);
 
@@ -750,7 +774,9 @@ pub fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, command: WorkspaceComm
     panel_docking::keep_layers_name(app, before);
     match ask {
         Some(WorkspaceAsk::Name) => {
-            let id = open_new(app, NewWorkspace::default());
+            let mut value = NewWorkspace::default();
+            value.name = untitled(&app.workspaces.set);
+            let id = open_new(app, value);
             return Ok(json!({"dialog": id.value().to_string()}));
         }
         Some(WorkspaceAsk::Which) => {
@@ -1184,14 +1210,14 @@ fn custom_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let view_id = save_par(&mut app.ui.shell, c);
     store_pars(app);
     let ratio = crate::view_cmds::pixel_aspect_ratio(&view_id);
-    app.ui.view.pixel_aspect = view_id;
+    crate::view_cmds::choose_pixel_aspect(app, view_id);
     Ok(json!({"pixelAspectRatio": ratio, "name": name}))
 }
 
 /// Gives the view the ratio of `entry`, one the user named.
 fn select_par(app: &mut PhotocraftApp, entry: ParEntry) -> Value {
     let ratio = crate::view_cmds::pixel_aspect_ratio(&entry.view_id);
-    app.ui.view.pixel_aspect = entry.view_id;
+    crate::view_cmds::choose_pixel_aspect(app, entry.view_id);
     json!({"pixelAspectRatio": ratio, "name": entry.saved.unwrap_or_default()})
 }
 
@@ -1532,7 +1558,8 @@ fn deletable_par(app: &PhotocraftApp, p: &Value) -> Result<ParEntry, String> {
 }
 
 /// Delete Pixel Aspect Ratio with `{preset}`: removes the entry from the list at once. The documents and the view
-/// keep their ratio, so no history state is added; a view that used the entry shows Custom… checked.
+/// keep their ratio, so no history state is added; a view that used the entry shows Custom… checked,
+/// unless a listed factory entry is for the same factor.
 fn delete_par(app: &mut PhotocraftApp, p: &Value) -> Result<Value, String> {
     let entry = deletable_par(app, p)?;
     remove_par(app, &entry);
@@ -1680,6 +1707,10 @@ mod workspace_core_tools_tests;
 #[cfg(test)]
 #[path = "workspace_id_clash_tests.rs"]
 mod workspace_id_clash_tests;
+
+#[cfg(test)]
+#[path = "workspace_default_name_tests.rs"]
+mod workspace_default_name_tests;
 
 #[cfg(test)]
 #[path = "workspace_replace_question_tests.rs"]

@@ -1243,6 +1243,10 @@ fn core_filter_previews_keep_minimum_settings_after_downsampling() {
             ("other.maximum", json!({"radius":0.2})),
             ("distort.wave", json!({"wavelengthMin":1,"wavelengthMax":2,"amplitudeMin":1,"amplitudeMax":1})),
         ] {
+            // Not available in 32-bit documents (#29593, #30822).
+            if matches!(suffix, "noise.dustAndScratches" | "noise.median") && depth == SampleType::F32 {
+                continue;
+            }
             let command = format!("filter.{suffix}");
             for k in [2, 4] {
                 let proxy = crate::proxy::proxy_document(&doc, k);
@@ -2744,6 +2748,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+#[path = "lens_labels_tests.rs"]
+mod lens_labels_tests;
 
 #[test]
 fn trim_checkbox_drag_clears_then_checks_without_touching_the_fourth_side() {

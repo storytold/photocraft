@@ -31,6 +31,13 @@ impl PhotocraftApp {
             self.ui.status_error = true;
             return Err(EngineError::Other(why));
         }
+        // Panels and automation reach the engine here without the menus' check.
+        if crate::canvas::compare_split::blocks(self, id) {
+            let message = crate::canvas::compare_split::refusal();
+            self.ui.status = message.clone();
+            self.ui.status_error = true;
+            return Err(EngineError::Automation { code: photocraft_engine::error::AutomationErrorCode::CommandDisabled, message });
+        }
         // Selecting a layer, also the one already active, shows its own values in the type controls again (#31404).
         if id == "layer.select" {
             self.ui.chosen_type_preset = None;
@@ -79,6 +86,9 @@ impl PhotocraftApp {
             return result.map_err(EngineError::Other);
         }
         if let Some(result) = crate::dialogs::convert_layers_prompt::intercept(self, id, &params) {
+            return result.map_err(EngineError::Other);
+        }
+        if let Some(result) = crate::dialogs::type_styles_clash_prompt::intercept(self, id, &params) {
             return result.map_err(EngineError::Other);
         }
         if let Some(result) = delete_layer_prompt::intercept(self, id, &params) {
@@ -422,6 +432,25 @@ impl PhotocraftApp {
         }
     }
 
+    /// A paste command enabled on the strength of the OS clipboard, which held no image: the reply of a quiet no-op.
+    /// `None` after a purge: the engine refuses then, with its reason (#29695).
+    fn nothing_to_paste(&mut self) -> Option<Value> {
+        let unreadable = self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable());
+        if unreadable {
+            // The clipboard may well hold an image that can't be reached: say why.
+            notices::clipboard_unreadable(self);
+        }
+        if crate::menus::clipboard_purged(self) {
+            return None;
+        }
+        if !unreadable {
+            let message = "Nothing to paste: the clipboard holds no image";
+            self.ui.status = tl!(message).into();
+            self.ui.status_error = false;
+        }
+        Some(serde_json::json!({"pasted": false}))
+    }
+
     /// The active document and the tool in hand when closing that document commits the tool's shown Normal: the Paint
     /// Bucket on a Background-only document (#17738), the Pencil on an Indexed one (#28572) unless only a held letter
     /// picked the tool in hand. A Pencil the pen's eraser end stands in for is still the tool in hand. Closing an
@@ -543,7 +572,13 @@ impl PhotocraftApp {
         if let Some(r) = transform_tool::intercept(self, id, &params) {
             return r.map_err(EngineError::Other);
         }
+        if let Some(r) = crate::distort_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
         if let Some(r) = crate::crop_ui::intercept(self, id) {
+            return r.map_err(EngineError::Other);
+        }
+        if let Some(r) = crate::cam_transform::intercept(self, id) {
             return r.map_err(EngineError::Other);
         }
         // An open type edit takes back its own last change first (#16374).
@@ -558,7 +593,7 @@ impl PhotocraftApp {
         if id == "edit.paste" && self.session.active().is_none() {
             return Err(EngineError::NoDocument);
         }
-        // The OS clipboard is read only on an explicit paste, never in the background (privacy, CPU).
+        // The OS clipboard is read only on an explicit paste or purge, never in the background (privacy, CPU).
         if matches!(id, "edit.paste" | "edit.pasteSpecial.pasteInPlace" | "file.newFromClipboard") {
             let paste_as = if id == "edit.paste" {
                 match params.get("as") {
@@ -600,23 +635,20 @@ impl PhotocraftApp {
             } else if !clip_read {
                 self.import_os_clipboard().map_err(EngineError::Other)?;
             }
-            if paste_as.is_none() && self.session.clipboard.is_none() && self.services.clipboard_get_image.is_some() {
-                if self.services.clipboard_unreadable.as_ref().is_some_and(|unreadable| unreadable()) {
-                    // The clipboard may well hold an image that can't be reached: say why.
-                    notices::clipboard_unreadable(self);
-                    return Ok(serde_json::json!({"pasted": false}));
-                }
-                // Enabled on the strength of the OS clipboard, which held no image: a quiet no-op.
-                let message = "Nothing to paste: the clipboard holds no image";
-                self.ui.status = tl!(message).into();
-                self.ui.status_error = false;
-                return Ok(serde_json::json!({"pasted": false}));
+            if paste_as.is_none()
+                && self.session.clipboard.is_none()
+                && self.services.clipboard_get_image.is_some()
+                && let Some(reply) = self.nothing_to_paste()
+            {
+                return Ok(reply);
             }
         }
         let suppress_events = self.automation_input && self.session.prefs().script_events.enabled;
         if suppress_events {
             self.session.edit_prefs(|prefs| prefs.script_events.enabled = false);
         }
+        // A Close held until a save ended skips the menus: its script must not edit a compared document either.
+        crate::canvas::compare_split::end_before_close(self, id, &params);
         // Long commands become background jobs when enabled (`jobs_ui`); the rest run inline.
         // The colour handoff (#28363) and History moves can end a shown mask and leave the panel's own target on it; see `end_mask_target_with_view`.
         let viewed_mask = self.mask_viewed_before(id, &params);
@@ -668,6 +700,7 @@ impl PhotocraftApp {
                 if let Some(before) = &before_activation {
                     crate::view_cmds::limit_activated_tab(self, before);
                 }
+                crate::canvas::compare_split::settle_after(self, id);
                 self.tell_side_results(id, reply);
             }
             Err(error) => {
@@ -878,6 +911,9 @@ impl PhotocraftApp {
             self.clip_external = false;
             self.export_os_clipboard();
         }
+        if result.is_ok() {
+            self.after_clipboard_purge(id);
+        }
     }
 
     /// Reconciles the active Snap flag and initialises newly attached documents.
@@ -1033,6 +1069,10 @@ impl PhotocraftApp {
     /// index (an untracked view keeps its own), and, with Open Documents as Tabs off, a document
     /// that has just appeared gets a floating window of its own.
     pub fn sync_views(&mut self) {
+        // Direct and temporary tool changes must expose the same stroke in the bar, inspection and canvas paint.
+        if self.ui.tool_options.needs_shape_stroke_sync(self.ui.tool) {
+            self.ui.tool_options.sync_shape_stroke(self.ui.tool);
+        }
         self.sync_document_snap();
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
@@ -1096,6 +1136,7 @@ impl PhotocraftApp {
         if self.type_layout.as_ref().is_some_and(|((doc, ..), _)| !ids.iter().any(|id| id.0 == *doc)) {
             self.type_layout = None;
         }
+        self.ui.drawn_work_paths.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         self.ui.type_size_overrides.retain(|source, _| documents.iter().any(|document| document.source() == *source));
         // So does a document's Pattern Preview Tile Bounds choice, which a document reopened under its id doesn't take (#18315).
         self.ui.view.tile_bounds_hidden.retain(|(id, source)| documents.iter().any(|document| document.doc.id == *id && document.source() == *source));
@@ -1193,13 +1234,15 @@ fn loaded_type_styles_status(reply: &Value) -> String {
     match reply["reason"].as_str() {
         Some("noTypeLayer") => return tl!("No type styles were loaded: the document has no type layer").into(),
         Some("allNamesExist") => return tl!("No type styles were loaded: the document already has styles with these names").into(),
+        Some("cancelled") => return tl!("No type styles were loaded").into(),
         Some(_) => return tl!("No type styles were loaded: there are no saved default type styles").into(),
         None => {}
     }
     let lang = crate::i18n::current();
-    let added = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
-    let kept: usize = reply["skipped"].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum());
-    let mut status = crate::i18n::trn(lang, added, "{n} type style loaded", "{n} type styles loaded");
+    let added: u64 = [&reply["characterStyles"], &reply["paragraphStyles"]].into_iter().filter_map(Value::as_u64).sum();
+    let names = |key: &str| -> usize { reply[key].as_object().map_or(0, |kinds| kinds.values().filter_map(Value::as_array).map(Vec::len).sum()) };
+    let kept = names("skipped");
+    let mut status = crate::i18n::trn(lang, added + names("replaced") as u64, "{n} type style loaded", "{n} type styles loaded");
     if kept > 0 {
         status.push_str(". ");
         status.push_str(&crate::i18n::trn(lang, kept as u64, "{n} was kept as the document has it", "{n} were kept as the document has them"));
@@ -1233,12 +1276,12 @@ const COLOR_BALANCE_BITMAP_ALERT: &str = "The command \"Color Balance\" is not c
 /// Contrast's hidden and empty layer alerts (#14359), Global Light's Background-only reason (#14681), a
 /// filter greyed on a locked layer, Content-Aware Fill's output into a locked layer (#20560), an edit
 /// refused by a locked group around the layer (#20890) or on a hidden layer (#27088), Convert to Smart Object refused while a smart object's contents are
-/// open for editing, Copy's and Cut's empty selected area (#29664), and Exposure's document-mode refusal (#14746),
+/// open for editing, Warp Text's position lock (#32434), Copy's and Cut's empty selected area (#29664), and Exposure's document-mode refusal (#14746),
 /// alone or at the end of a longer message after a `: ` (a greyed command's reason, a failed action
 /// step, a batch's first failure). What comes before the refusal is kept as it was, except the engine's
 /// "command `id` is not available right now: " wrapper; only the refusal is translated. The command's own
 /// error keeps the English text for automation. Global Light's, the locked layer's, Exposure's, and Copy's and
-/// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast alerts are the engine's
+/// Cut's reasons are spelled out so `cargo xtask i18n-coverage` lists them; the Brightness/Contrast and Warp Text alerts are the engine's
 /// constants and are looked up as they are.
 pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use crate::shortcut_dispatch::LAYER_LOCKED;
@@ -1251,6 +1294,7 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
     use photocraft_engine::hidden_target::HIDDEN;
     use photocraft_engine::layer_menu_cmds::GLOBAL_LIGHT_BACKGROUND_ONLY;
     use photocraft_engine::smart_cmds::SMART_CONTENTS_OPEN;
+    use photocraft_engine::type_extra_cmds::{WARP_TEXT_LOCKED, WARP_TEXT_ONE_LOCKED};
     if let Some((before, mode)) = exposure_mode_refusal_parts(error) {
         let mode = match mode {
             "CMYK Color" => tl!("CMYK Color"),
@@ -1275,6 +1319,8 @@ pub(crate) fn translated_refusal(error: &str) -> Option<String> {
         COLOR_BALANCE_BITMAP_ALERT,
         HIDDEN,
         SELECTED_AREA_EMPTY,
+        WARP_TEXT_LOCKED,
+        WARP_TEXT_ONE_LOCKED,
         EMPTY_AREA_COPY,
         EMPTY_AREA_CUT,
     ]
