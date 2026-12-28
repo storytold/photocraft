@@ -13,7 +13,8 @@ fn auto_tone_and_contrast_stretch_only_lab_lightness() {
                 surface.fill_rect(Rect::new(x, 0, x + 10, 8), &samples);
             }
             Ok(())
-        }).unwrap();
+        })
+        .unwrap();
         let before = s.active().unwrap().doc.layers[0].surface().unwrap().clone();
         s.execute(command, json!({})).unwrap();
         let after = s.active().unwrap().doc.layers[0].surface().unwrap();
