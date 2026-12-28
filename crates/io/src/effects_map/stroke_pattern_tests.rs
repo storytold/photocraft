@@ -73,7 +73,8 @@ fn malformed_placement_keys_fall_back_without_panicking() {
 fn an_imported_angle_outside_360_is_clamped_as_the_stroke_command_clamps_it() {
     // A saved style or default copies the snapshot's angle into `patternAngle`, which the Stroke
     // command clamps to ±360; clamping at import keeps the live stroke and the preset in step.
-    for (angle, want) in [(400.0, 360.0), (-720.0, -360.0), (360.0, 360.0), (-45.0, -45.0)] {
+    // A finite angle too large for f32 clamps too, rather than overflowing to infinity and reading as 0.
+    for (angle, want) in [(400.0, 360.0), (-720.0, -360.0), (360.0, 360.0), (-45.0, -45.0), (1e40, 360.0), (-1e40, -360.0)] {
         let d = pattern_stroke(|d| d.with("Angl", Value::Double(angle)));
         assert_eq!(read(d).fill.angle, want, "Angl {angle}");
     }

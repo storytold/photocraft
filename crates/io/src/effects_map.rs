@@ -271,7 +271,8 @@ fn parse_stroke(d: &Descriptor) -> StrokeFx {
             fill.phase = get_desc(d, "phase").map_or((0.0, 0.0), |p| (axis(p, "Hrzn"), axis(p, "Vrtc")));
             // Angle under the Pattern Overlay's key (#14998), clamped to ±360 as the Stroke command
             // clamps `patternAngle`, so a style saved from the loaded stroke keeps the angle it shows.
-            fill.angle = axis(d, "Angl").clamp(-360.0, 360.0);
+            // Clamped as f64 before narrowing: a finite angle too large for f32 would otherwise become infinite and read as 0.
+            fill.angle = num(d.get("Angl")).filter(|v| v.is_finite()).map_or(0.0, |v| v.clamp(-360.0, 360.0) as f32);
             FxPaint::Pattern { name: text("Nm  "), id: text("Idnt"), scale: pct(d, "Scl ", 1.0) }
         }
         _ => FxPaint::Color(color(d, "Clr ")),
