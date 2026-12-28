@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::alerts;
 use crate::PhotocraftApp;
-use crate::panels::comps_ui;
+use crate::panels::{comps_ui, timeline_ui};
 
 /// Its "Don't show again", under `Preferences::dialogs`.
 pub const PREF: &str = "layerComp.delete.confirmation";
@@ -42,7 +42,11 @@ pub(crate) fn delete(app: &mut PhotocraftApp, comp: u32) {
         .dont_show_again()
         .tag(asked);
     // An `Err` is another question already open: this one waits for a new click.
-    let _ = alerts::open_prompt(app, prompt);
+    if alerts::open_prompt(app, prompt).is_ok() {
+        // A playing timeline sets its frame all the time, which moves the revision the Yes is judged against. Stopping
+        // keeps the playhead at the frame shown and leaves the document as it is.
+        timeline_ui::stop(app);
+    }
 }
 
 /// The `PROMPTS` entry: Yes keeps a ticked "Don't show again" and deletes the comp. `false` for another family's answer.

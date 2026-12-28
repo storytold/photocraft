@@ -309,3 +309,33 @@ fn a_control_yes_follows_the_automation_command_policy() {
     assert_eq!(control(&mut h, "ui.dialog.confirm", json!({"choice": "yes"}))["ok"], true);
     assert_eq!((names(h.state()), asking(&h)), (vec!["Plain", "Warm"], false));
 }
+
+/// A playing timeline sets its frame on every frame, which moves the document's revision: the question stops the
+/// playback, so its Yes still finds the document as it was asked about.
+#[test]
+fn yes_deletes_the_comp_although_a_timeline_was_playing() {
+    let mut h = harness();
+    h.state_mut().run("timeline.create", json!({"duration": 600, "fps": 30.0})).unwrap();
+    crate::panel_docking::show_panel(h.state_mut(), "timeline", Some(true)).unwrap();
+    h.run_steps(4);
+    h.get_by_label(craft::timeline::ui::TransportWords::default().play_stop.as_str()).click();
+    h.run_steps(2);
+    assert!(h.state().ui.timeline.playing());
+    // the clock waits for the first frames after Play; here they are ready
+    let now = h.ctx.input(|i| i.time);
+    crate::panels::timeline_ui::end_preroll(h.state_mut(), now);
+    let revision = |h: &H| h.state().session.active().unwrap().revision;
+    let before = revision(&h);
+    h.run_steps(4);
+    assert_ne!(revision(&h), before, "playback moves the revision");
+
+    trash(&mut h, Modifiers::NONE);
+    assert!(asking(&h));
+    assert!(!h.state().ui.timeline.playing(), "the question stops the playback");
+    let asked = revision(&h);
+    h.run_steps(6);
+    assert_eq!(revision(&h), asked, "nothing moves the document while the question is open");
+    answer(&mut h, "proceed", false);
+    assert_eq!(names(h.state()), ["Plain", "Warm"]);
+    assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
+}

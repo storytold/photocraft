@@ -45,10 +45,17 @@ impl TimelineUi {
 }
 
 /// Stops playback with the playhead at the frame the active document shows. For a stop that comes from outside
-/// the body (the panel closing), where no frame time is at hand.
+/// the body (the panel closing, a question that is judged against the document's revision opening), where no frame
+/// time is at hand.
 pub(crate) fn stop(app: &mut PhotocraftApp) {
     let at = app.session.active().and_then(|d| d.doc.timeline.as_ref()).map_or(Tick(0), |tl| FrameRate::from_f64(f64::from(tl.fps)).tick_of(tl.current as i64));
     app.ui.timeline.clock.halt(at);
+}
+
+/// Ends the preroll a press on Play starts, so the clock runs from `now`.
+#[cfg(test)]
+pub(crate) fn end_preroll(app: &mut PhotocraftApp, now: f64) {
+    app.ui.timeline.clock.step(now, true);
 }
 
 /// The transport row: Play/Pause, Stop, then the frame steps.
