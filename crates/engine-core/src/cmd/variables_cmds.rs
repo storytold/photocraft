@@ -1084,7 +1084,7 @@ impl DataSetExport {
                 .collect();
             // Check every planned destination before any file is written, including skipped
             // sets. Normalize redundant separators and current-directory components for collisions.
-            if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) || name.split(['/', '\\']).any(|part| part == "..") {
+            if name.starts_with(['/', '\\']) || name.contains(['\0', ':']) || name.split(['/', '\\']).any(|part| part.is_empty() || part == "..") {
                 return Err(bad("file.export.dataSetsAsFiles", format!("`{name}` is not a relative file name inside the export folder")));
             }
             let normalized = name.split(['/', '\\']).filter(|part| !matches!(*part, "" | ".")).collect::<Vec<_>>().join("/");

@@ -130,7 +130,8 @@ fn shared_playback_budget(s: &Session) -> bool {
 
 /// Count the step in its playback and in any enclosing script. A script started
 /// directly by an action has no outer script, so its playback alone owns the limit.
-fn charge_step(s: &mut Session) -> std::result::Result<(), String> {
+/// A droplet step runs without increasing the caller's script depth.
+fn charge_step(s: &mut Session, droplet: bool) -> std::result::Result<(), String> {
     let shared = shared_playback_budget(s);
     if shared {
         s.recording.playback_steps = s.recording.playback_steps.saturating_add(1);
@@ -138,7 +139,7 @@ fn charge_step(s: &mut Session) -> std::result::Result<(), String> {
             return Err(format!("action playback exceeded the {}-step limit", crate::actions_cmds::MAX_PLAYBACK_STEPS));
         }
     }
-    if !shared || s.recording.script_depth > 1 {
+    if droplet || !shared || s.recording.script_depth > 1 {
         s.recording.script_steps = s.recording.script_steps.saturating_add(1);
         if s.recording.script_steps > MAX_SCRIPT_STEPS {
             return Err(format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)"));
@@ -151,7 +152,7 @@ fn charge_step(s: &mut Session) -> std::result::Result<(), String> {
 fn run_steps(s: &mut Session, steps: &[(String, Value)]) -> Vec<Value> {
     let mut results = Vec::new();
     for (id, params) in steps {
-        if let Err(error) = charge_step(s) {
+        if let Err(error) = charge_step(s, false) {
             results.push(json!({"command":id,"error":error}));
             break;
         }
@@ -1072,7 +1073,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
                     continue;
                 }
                 if s.recording.script_depth > 0 {
-                    charge_step(s).map_err(EngineError::BatchLimit)?;
+                    charge_step(s, true).map_err(EngineError::BatchLimit)?;
                 }
                 let params = crate::actions_cmds::playback_params(s, id, params)?;
                 let response = s.execute(id, params)?;

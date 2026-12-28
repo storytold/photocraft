@@ -804,6 +804,16 @@ fn a_nested_script_draws_on_the_enclosing_script_and_playback() {
     s.recording.script_depth = 2;
     s.recording.playing = 1;
     s.recording.script_steps = MAX_SCRIPT_STEPS;
-    assert!(charge_step(&mut s).unwrap_err().contains("script ran"));
+    assert!(charge_step(&mut s, false).unwrap_err().contains("script ran"));
+    assert_eq!(s.recording.playback_steps, 1);
+}
+
+#[test]
+fn droplet_steps_draw_on_a_top_level_script_even_during_playback() {
+    let mut s = crate::session();
+    s.recording.script_depth = 1;
+    s.recording.budget_shared = true;
+    s.recording.script_steps = MAX_SCRIPT_STEPS;
+    assert!(charge_step(&mut s, true).unwrap_err().contains("script ran"));
     assert_eq!(s.recording.playback_steps, 1);
 }
