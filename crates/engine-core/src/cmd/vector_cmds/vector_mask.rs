@@ -64,7 +64,15 @@ pub(super) fn vector_mask_add(s: &mut Session, p: &Value, from_path: bool) -> Re
 }
 
 pub(super) fn vector_mask_edit(s: &mut Session, p: &Value) -> Result<Value> {
-    edit_vector_mask(s, p, "Edit Vector Mask")
+    // The reference application names a change of only the density or only the feather after it (#31389); any
+    // other edit, or both at once, keeps the command's name.
+    let keys: Vec<&str> = p.as_object().map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "layer" | "coalesce")).collect()).unwrap_or_default();
+    let label = match keys.as_slice() {
+        ["density"] => "Vector Mask Density Change",
+        ["feather"] => "Vector Mask Feather Change",
+        _ => "Edit Vector Mask",
+    };
+    edit_vector_mask(s, p, label)
 }
 
 /// `layer.vectorMask.edit` with `p`, its history step named `label`.
@@ -100,7 +108,7 @@ fn edit_vector_mask(s: &mut Session, p: &Value, label: &str) -> Result<Value> {
         if density.is_none() && feather.is_none() {
             return vector_mask_info(s, id);
         }
-        with_shape(s, id, "Edit Vector Mask", |sh, _| {
+        with_shape(s, id, label, |sh, _| {
             if let Some(d) = density {
                 sh.density = d;
             }
@@ -203,6 +211,10 @@ pub(super) fn vector_mask_delete(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     s.edit("Delete Vector Mask", |doc, _| {
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        // Only the layer's own Lock All: a lock its group holds was not measured (#30653).
+        if l.locks.all {
+            return Err(EngineError::Other(format!("layer \"{}\" is locked", l.name)));
+        }
         l.vector_mask.take().map(|_| ()).ok_or_else(|| EngineError::Other("layer has no vector mask".into()))
     })?;
     Ok(Value::Null)
@@ -281,3 +293,7 @@ pub(super) fn toggle_vector_mask(s: &mut Session, p: &Value, key: &str) -> Resul
 #[cfg(test)]
 #[path = "../../vector_mask_toggle_history_tests.rs"]
 mod vector_mask_toggle_history_tests;
+
+#[cfg(test)]
+#[path = "../../vector_mask_density_history_tests.rs"]
+mod vector_mask_density_history_tests;
