@@ -1125,7 +1125,11 @@ fn warp(
                     }
                     Interp::Bilinear => {
                         if let Some(plan) = crop {
-                            sample_crop_bilinear(plan, &at, &mut acc[..n])?;
+                            let sampled = sample_crop_bilinear(plan, &at, &mut acc[..n]);
+                            if read_error.get().is_some() {
+                                break 'rows;
+                            }
+                            sampled?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (fx, fy) = (u - ix as f64, v - iy as f64);
@@ -1140,7 +1144,13 @@ fn warp(
                     }
                     Interp::Bicubic => {
                         if let Some(keys) = crop_keys {
-                            sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes)?;
+                            let sampled = sample_cached_crop_keys(keys, [u, v], [sx, sy], keys_rect, &keys_at, &mut acc[..n], &mut crop_boxes);
+                            // A later box in the same pixel can exhaust the budget after a
+                            // scratch read failed. Return the first error after recycling px.
+                            if read_error.get().is_some() {
+                                break 'rows;
+                            }
+                            sampled?;
                         } else {
                             let (ix, iy) = (u.floor() as i32, v.floor() as i32);
                             let (wx, wy) = (bicubic(u - ix as f64), bicubic(v - iy as f64));
