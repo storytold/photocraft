@@ -10,7 +10,8 @@ fn desaturate(depth: u32) -> Vec<[f32; 4]> {
             surface.write_pixel(x as i32, 0, &[r, g, b, 0.5]);
         }
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     s.execute("image.adjustments.desaturate", json!({})).unwrap();
     let d = s.active().unwrap();
     let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
