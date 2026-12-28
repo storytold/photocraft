@@ -80,3 +80,33 @@ fn on_a_smart_object_the_match_is_the_one_ok_applies() {
         assert!((shown - applied).abs() < 0.03, "column {x}: shown {shown}, applied {applied}");
     }
 }
+
+/// The matcher converts a large area a band of rows at a time: every row of a tall area of equal
+/// rows gets the weights of its first row, the rows past the first band too.
+#[test]
+fn a_tall_area_is_matched_like_its_first_row() {
+    let s = falloff(SampleType::U8, None);
+    let row: Vec<[f32; 4]> = row(&s).iter().map(|p| [p[0], p[1], p[2], 1.0]).collect();
+    let (width, height) = (WIDTH as usize, 17_000);
+    let px: Vec<[f32; 4]> = row.iter().copied().cycle().take(width * height).collect();
+    let p = json!({"color": &row[0][..3], "fuzziness": 60});
+    let cover = super::ReplaceColorMatch::new(&s, &p).unwrap().coverage(&px, width, 1.0, [0.0, 0.0]);
+    assert_eq!(cover.len(), px.len());
+    let first = &cover[..width];
+    assert!(first.iter().any(|k| *k > 0.0 && *k < 1.0), "some colours match partly: {first:?}");
+    for (y, weights) in cover.chunks(width).enumerate() {
+        assert_eq!(weights, first, "row {y}");
+    }
+}
+
+/// A pixel that is not a finite colour matches nothing, as before #26045: the conversion to Lab
+/// would read an infinite one as white.
+#[test]
+fn a_pixel_that_is_not_finite_matches_no_sample() {
+    let s = falloff(SampleType::U8, None);
+    let px = [[f32::INFINITY, f32::INFINITY, f32::INFINITY, 1.0], [f32::NAN, 1.0, 1.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+    let p = json!({"color": "#ffffff", "fuzziness": 40});
+    let cover = super::ReplaceColorMatch::new(&s, &p).unwrap().coverage(&px, 3, 1.0, [0.0, 0.0]);
+    assert_eq!(cover[..2], [0.0, 0.0]);
+    assert!(cover[2] > 0.0, "white itself matches");
+}

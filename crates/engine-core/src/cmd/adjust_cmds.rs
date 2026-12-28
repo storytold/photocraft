@@ -1265,7 +1265,7 @@ pub(crate) fn adjust_as_filter(
         let grid8 = surf.format().sample == photocraft_doc::SampleType::U8;
         let sample = crate::selection_cmds::ColorRangeSamples::srgb_color([c[0], c[1], c[2]], fuzz, grid8)?;
         process_surface(&mut out, None, &mut |px, area| {
-            let mask = sample.coverage(px, area.width() as usize, 1.0, [area.x0 as f32, area.y0 as f32]);
+            let mask = samples_coverage(&sample, px, area.width() as usize, 1.0, [area.x0 as f32, area.y0 as f32]);
             tone::replace_color_masked(px, &mask, h, sat, l);
         })?;
     } else if kind == "desaturate" {
@@ -1522,9 +1522,33 @@ impl ReplaceColorMatch {
         let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         match self {
             Self::Localized { color, fuzziness } => tone::replace_color_localized_mask(px, *color, *fuzziness),
-            Self::Samples(samples) => samples.coverage(px, width, scale, origin),
+            Self::Samples(samples) => samples_coverage(samples, px, width, scale, origin),
         }
     }
+}
+
+/// [`ColorRangeSamples::coverage`](crate::selection_cmds::ColorRangeSamples::coverage) for Replace
+/// Color, a band of rows at a time: the matcher holds two Lab copies of the pixels it is given,
+/// which the budget of the edit's buffers does not count, so they stay a band's. A pixel whose
+/// colour is not finite gets 0, as before #26045: the conversion would clamp it to a colour that
+/// can match.
+fn samples_coverage(samples: &crate::selection_cmds::ColorRangeSamples, px: &[[f32; 4]], width: usize, scale: f32, origin: [f32; 2]) -> Vec<f32> {
+    /// Pixels in a band: its two Lab copies take 16 MB.
+    const BAND: usize = 1 << 19;
+    let width = width.max(1);
+    let rows = (BAND / width).max(1);
+    let mut out = Vec::with_capacity(px.len());
+    for (i, band) in px.chunks(rows * width).enumerate() {
+        let top = origin[1] + (i * rows) as f32 * scale;
+        let mut cover = samples.coverage(band, width, scale, [origin[0], top]);
+        for (k, p) in cover.iter_mut().zip(band) {
+            if !(p[0].is_finite() && p[1].is_finite() && p[2].is_finite()) {
+                *k = 0.0;
+            }
+        }
+        out.extend(cover);
+    }
+    out
 }
 
 /// The `points` of a command (`[[x, y], …]` in document pixels), or a message saying what is wrong.
