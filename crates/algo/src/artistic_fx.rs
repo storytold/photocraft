@@ -12,12 +12,12 @@ use std::f32::consts::PI;
 
 use crate::photo_util::{par_rows, par_rows2};
 
+use craft::cutout;
 use photocraft_geom::Rect;
 
 use crate::Ctx;
 use crate::artistic::GalleryEffect;
 use crate::artistic::GalleryFilter as F;
-use crate::cutout;
 use crate::fxutil::{box_blur_n, cell_point, gauss_blur_n, gauss_box_radii, rgba, set_rgba};
 use crate::image::Image;
 use crate::noise::hash01;
@@ -565,7 +565,12 @@ fn bleed_into_hidden(c: &mut [Px], hidden: &[bool], w: usize, h: usize, rings: i
 }
 
 fn cutout_settings(e: &GalleryEffect) -> cutout::Settings {
-    cutout::Settings { levels: e.get("numberOfLevels").round().clamp(2.0, 8.0) as usize, simplicity: e.get("edgeSimplicity"), fidelity: e.get("edgeFidelity") }
+    cutout::Settings::new(e.get("numberOfLevels").round() as usize, e.get("edgeSimplicity"), e.get("edgeFidelity"))
+}
+
+/// `r` as the Cutout's own rectangle.
+fn cutout_rect(r: Rect) -> cutout::Rect {
+    cutout::Rect::new(r.x0, r.y0, r.x1, r.y1)
 }
 /// Halftone Pattern's screen spacing in pixels (about 3.5 at Size 1, 25.5 at 12).
 fn halftone_cell(e: &GalleryEffect) -> f32 {
@@ -735,7 +740,7 @@ impl Prepared {
         for e in effects.get(..last).unwrap_or_default() {
             apply(e, &mut win, &hidden, ctx);
         }
-        let traced = cutout::trace(&win.c, r, &cutout_settings(effects.get(last)?));
+        let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
     }
 
@@ -746,7 +751,7 @@ impl Prepared {
         if w == 0 || h == 0 {
             return src.crop(out);
         }
-        let mut win = Win { r, w, h, c: self.traced.render(r) };
+        let mut win = Win { r, w, h, c: self.traced.render(cutout_rect(r)) };
         let hidden = hidden_mask(src, r, ctx);
         for e in &self.rest {
             apply(e, &mut win, &hidden, ctx);
@@ -805,7 +810,7 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
                 win.c[i] = mix(paper, map(win.c[i], |v| v * 0.88), cov);
             }
         }
-        F::Cutout => win.c = cutout::trace(&win.c, win.r, &cutout_settings(e)).render(win.r),
+        F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
         F::DryBrush | F::Fresco => {
             let fresco = e.filter == F::Fresco;
             kuwahara(win, 1 + g("brushSize") as usize);
@@ -1795,6 +1800,41 @@ mod tests {
         let t = apply_tiled(&s, &fp, b, b, None, 16, Some(b)).read_region(b);
         let worst = a.iter().zip(&t).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max);
         assert!(worst < 1e-3, "differs across tilings by {worst}");
+    }
+
+    /// A Cutout below another one draws as it does alone, on an area that doesn't start at 0,0.
+    #[test]
+    fn two_cutouts_in_a_stack_match_one_after_the_other() {
+        use crate::GalleryFilter as G;
+        let b = Rect::new(8, 5, 56, 40);
+        let cutout = |levels: f32, simplicity: f32| {
+            let mut e = GalleryEffect::new(G::Cutout);
+            e.set("numberOfLevels", levels);
+            e.set("edgeSimplicity", simplicity);
+            e
+        };
+        let run = |s: &Surface, effects: &[GalleryEffect], tile| {
+            apply_tiled(s, &FilterParams::FilterGallery { effects: effects.to_vec() }, b, b, None, tile, Some(b))
+        };
+        let worst = |x: &Surface, y: &Surface| x.read_region(b).iter().zip(&y.read_region(b)).map(|(x, y)| (x - y).abs()).max_by(f32::total_cmp).unwrap_or(0.0);
+        let (first, second) = (cutout(2.0, 0.0), cutout(8.0, 5.0));
+        // Four wide grey bands, which only the first Cutout joins in pairs, and a small dark square,
+        // which only the second one merges away.
+        let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+        for (x, v) in [(8, 0.1), (20, 0.35), (32, 0.6), (44, 0.85)] {
+            s.fill_rect(Rect::new(x, 5, x + 12, 40), &[v, v, v, 1.0]);
+        }
+        s.fill_rect(Rect::new(40, 18, 48, 26), &[0.0, 0.0, 0.0, 1.0]);
+        let apart = run(&run(&s, std::slice::from_ref(&first), 256), std::slice::from_ref(&second), 256);
+        let stack = [first.clone(), second.clone()];
+        for tile in [256, 16] {
+            let d = worst(&run(&s, &stack, tile), &apart);
+            assert!(d < 1e-3, "tile {tile}: the stack differs by {d}");
+        }
+        for (name, one) in [("first", second), ("second", first)] {
+            let d = worst(&run(&s, &[one], 256), &apart);
+            assert!(d > 0.01, "leaving out the {name} Cutout changes the drawing by only {d}");
+        }
     }
 
     /// Flat greys keep their tone through every pattern and Contrast, black and white stay

@@ -211,6 +211,9 @@ pub fn specs() -> Vec<CommandSpec> {
 mod tests;
 
 #[cfg(test)]
+mod hsb_hsl_empty_step_tests;
+
+#[cfg(test)]
 mod caf_action_values_tests;
 
 #[cfg(test)]
@@ -257,6 +260,12 @@ mod mode_change_tests;
 
 #[cfg(test)]
 mod contract_canvas_bounds_tests;
+
+#[cfg(test)]
+mod smooth_canvas_bounds_tests;
+
+#[cfg(test)]
+mod feather_canvas_bounds_tests;
 
 #[cfg(test)]
 mod artboard_section_tests;

@@ -131,7 +131,7 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
-    let compare = crate::canvas::compare_split::on(app);
+    let compare = crate::canvas::compare_split::view(app);
     let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
@@ -359,7 +359,10 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
         "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
         "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
-        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        "patterns" | "styles" | "shapes" => settings(app, super::preset_browser::panel_key(app, id)),
+        // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
+        // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
+        "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
         _ => version(app, ()),

@@ -24,6 +24,8 @@ use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
 #[cfg(test)]
+mod duplicate_active_tests;
+#[cfg(test)]
 #[path = "legacy_channel_modes_tests.rs"]
 mod legacy_channel_modes_tests;
 #[cfg(test)]
@@ -97,6 +99,12 @@ pub(crate) fn removal_call_enabled(s: &Session, id: &str) -> Option<std::result:
         _ => None,
     }
 }
+/// A Merge Channels call that names its `documents` is judged by them, in the command (#32099): the
+/// active document need not be one of them, as before. Without them (absent, or not a list, as the command reads them) the
+/// precondition is [`can_merge`].
+pub(crate) fn merge_call_enabled(s: &Session, id: &str, params: &Value) -> Option<std::result::Result<(), String>> {
+    (id == "channel.merge" && params.get("documents").is_some_and(Value::is_array)).then(|| has_doc(s))
+}
 /// The last-channel refusal of a call of Delete Channel or Merge Spot Channel with params, judged in `Session::admit`
 /// so that it comes before a floating selection drops (a refusal inside the command would come after the drop). The
 /// call's `channel` is read as the command reads it: one that names no channel of the document keeps its own error.
@@ -136,9 +144,17 @@ fn can_split(s: &Session) -> std::result::Result<(), String> {
     }
 }
 /// Merge Channels needs a document per colour channel: three at least (RGB and Lab; CMYK four).
+/// The active document has to be a source itself (#32099).
 fn can_merge(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if mergeable(s).len() >= 3 { Ok(()) } else { Err("Merge Channels needs at least three open grayscale documents of the same size".into()) }
+    let active = s.active().ok_or("no document open")?;
+    if let Some(why) = merge_misfit(&active.doc, &active.doc) {
+        return Err(format!("the active document {why}"));
+    }
+    if mergeable(s).len() >= 3 {
+        Ok(())
+    } else {
+        Err("Merge Channels needs at least three open flat grayscale documents of the same size and bit depth".into())
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -158,9 +174,12 @@ pub fn channels_json(st: &DocState) -> Value {
     let v = &st.channel_view;
     let colors = color_count(doc);
     let composite_visible = v.visible_colors(colors) == colors;
+    // A Duotone document's one channel is named after its inks (#30456).
+    let duotone = duotone_channel_name(doc);
     json!({
-        "composite": composite_name(mode),
+        "composite": duotone.unwrap_or(composite_name(mode)),
         "colors": color_names(mode).iter().enumerate().map(|(k, n)| {
+            let n = duotone.unwrap_or(n);
             let visible = if mode == ColorMode::Indexed { composite_visible } else { v.color_visible(k) };
             json!({ "name": n, "visible": visible })
         }).collect::<Vec<_>>(),
@@ -212,6 +231,8 @@ mod alpha_names_tests;
 #[cfg(test)]
 mod channel_limit_tests;
 #[cfg(test)]
+mod duotone_name_tests;
+#[cfg(test)]
 mod mode_change_view_tests;
 #[cfg(test)]
 mod split_names_tests;
@@ -235,7 +256,8 @@ pub use selection::BITMAP_QUICK_MASK_REFUSAL;
 pub(crate) use selection::admit_quick_mask;
 pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};
-use spot::{is_flat, merge, merge_spot, mergeable, split};
+use spot::{is_flat, merge, merge_spot, split};
+pub use spot::{merge_misfit, mergeable};
 pub use targeting::Target;
 pub use targeting::color_restriction;
 pub use targeting::edits_channel;
@@ -244,6 +266,7 @@ pub(crate) use targeting::ink_fan_out;
 pub use targeting::is_channel_target;
 pub use targeting::remove_fills_pixels;
 pub use targeting::restrict_to_color;
+pub use targeting::target_composite;
 pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
@@ -259,7 +282,9 @@ pub(crate) use targeting::{
     mask_target_enabled, routed, targeted_channel,
 };
 pub use tone_target::{ToneTarget, resolve_tone_target};
-pub use view::{ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, joint_alpha, target_layer_mask_on_redo};
+pub use view::{
+    ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, duotone_channel_name, joint_alpha, target_layer_mask_on_redo,
+};
 pub(crate) use view::{
     RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo,
     keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha, view_before_step,
@@ -379,7 +404,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Merge Channels…",
             [],
             None,
-            r##"{"mode":"rgb|cmyk|lab"="rgb","documents":[index,…]?=open grayscale docs of the active size,"name":str?}"##,
+            r##"{"mode":"rgb|cmyk|lab"="rgb","documents":[index,…]?=open flat grayscale docs of the active size and depth,"name":str?}"##,
             can_merge,
             merge
         ),

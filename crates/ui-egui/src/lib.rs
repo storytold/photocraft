@@ -1044,6 +1044,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
+mod character_styles_rename_tests;
+#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
@@ -1053,6 +1055,8 @@ mod custom_pixel_aspect_list_tests;
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod displace_dialog_reset_tests;
 #[cfg(test)]
 mod displace_scale_unit_tests;
 #[cfg(test)]
@@ -1129,6 +1133,8 @@ mod pencil_behind_clear_refused_tests;
 mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod per_tool_fill_options_tests;
+#[cfg(test)]
+mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
@@ -2018,6 +2024,9 @@ mod save_copy_extension_case_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_views_tests;
+
+#[cfg(test)]
 mod character_style_options_dialog_tests;
 
 #[cfg(test)]
@@ -2040,3 +2049,6 @@ mod warp_session_undo_tests;
 
 #[cfg(test)]
 mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;
