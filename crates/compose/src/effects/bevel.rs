@@ -16,6 +16,14 @@ pub enum BevelPaint {
 /// above float noise of the running-sum blur (~3e-7), far below anything that shades.
 pub const BEVEL_H_EPS: f32 = 1e-5;
 
+/// Whether a bevel lit at `altitude` degrees is lit from the horizon: the altitude is within the
+/// range where `sin(altitude)` is at most the 1e-3 floor the shadow division clamps to, on the
+/// 0 side only (a negative altitude, or one near 180, keeps its shading). Shared by the CPU maps
+/// and the GPU programs.
+pub fn horizon_lit(altitude: f32) -> bool {
+    (0.0..=1e-3_f32.asin().to_degrees()).contains(&altitude)
+}
+
 /// Bevel geometry shared by the CPU maps and the GPU programs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BevelGeom {
@@ -205,8 +213,8 @@ pub(super) fn bevel_maps(shape: &Map, b: &Bevel, light: &GlobalLight, tex: &Text
     let gloss = contour_lut(&b.gloss_contour);
     // An inner bevel lit from the horizon (altitude 0) casts no shadow: a slope facing away from
     // the light stays unshaded instead of dividing by the clamped `sin(altitude)`. Other styles and
-    // altitudes (a per-bevel altitude below 0 included) keep the division.
-    let no_shadow = g.paint == BevelPaint::Inner && (0.0..=1e-3).contains(&se);
+    // altitudes (a per-bevel altitude below 0 or near 180 included) keep the division.
+    let no_shadow = g.paint == BevelPaint::Inner && horizon_lit(altitude);
     let shade_into = |depth: f32, region_kind: u8| -> (Map, Map) {
         let (mut hi, mut sh) = (Map::new(shape.w, shape.h, 0.0), Map::new(shape.w, shape.h, 0.0));
         // Rows on threads: every pixel reads only `hmap` and `shape`.

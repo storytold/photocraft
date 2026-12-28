@@ -198,7 +198,8 @@ impl B {
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
             let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
-            s.p3 = [flag(outer_chisel), 0.0, 0.0, 0.0];
+            // p3.y: an inner bevel lit from the horizon, which casts no shadow.
+            s.p3 = [flag(outer_chisel), flag(g.paint == BevelPaint::Inner && fx::horizon_lit(altitude)), 0.0, 0.0];
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);

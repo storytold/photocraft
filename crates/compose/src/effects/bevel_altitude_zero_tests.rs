@@ -68,3 +68,21 @@ fn negative_altitude_inner_bevel_keeps_its_shadow() {
     let m = maps(BevelStyle::InnerBevel, -30.0);
     assert!(m[1].v[29 * N + 20] > 0.5);
 }
+
+#[test]
+fn altitude_near_180_inner_bevel_keeps_its_shadow() {
+    // sin(179.99°) is about 1.7e-4, but the altitude is not near 0: the light comes from the
+    // bottom, so the top edge is the far edge and keeps the shading it had.
+    let m = maps(BevelStyle::InnerBevel, 179.99);
+    assert!(m[1].v[10 * N + 20] > 0.5);
+}
+
+#[test]
+fn horizon_lit_covers_only_the_altitudes_near_zero() {
+    assert!(horizon_lit(0.0));
+    assert!(horizon_lit(0.05));
+    assert!(!horizon_lit(0.06));
+    assert!(!horizon_lit(-0.01));
+    assert!(!horizon_lit(179.99));
+    assert!(!horizon_lit(30.0));
+}
