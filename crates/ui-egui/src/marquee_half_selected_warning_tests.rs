@@ -64,8 +64,8 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
         for anti_alias in [false, true] {
             for size in [2.0, 4.0] {
                 let mut app = app(depth);
-                app.ui.tool_options.anti_alias = anti_alias;
-                app.ui.tool_options.feather = 2.0;
+                app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
+                app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
                 let before = steps(&app);
                 drag(&mut app, size);
                 assert!((1..128).contains(&max_level(&app)), "actual soft mask, size={size}, depth={depth}, AA={anti_alias}");
@@ -78,11 +78,39 @@ fn soft_nonempty_ellipse_drags_warn_and_keep_one_history_state() {
     }
 }
 
+/// #34064: a small outline with a wide feather is too weak to show its edges; a large one is not.
+/// `select.lasso` itself only reports it.
+#[test]
+fn a_weak_lasso_drag_warns_once_and_keeps_its_selection() {
+    for (size, weak) in [(6.0, true), (40.0, false)] {
+        let mut app = app(8);
+        app.ui.tool = Tool::Lasso;
+        app.ui.tool_options.set_feather(Tool::Lasso, 5.0);
+        let before = steps(&app);
+        let corners = [[12.0, 12.0], [12.0 + size, 12.0], [12.0 + size, 12.0 + size], [12.0, 12.0 + size]];
+        tool_event(&mut app, ToolEvent::Down { x: 12.0, y: 12.0, pressure: 1.0 }, Modifiers::NONE);
+        for [x, y] in &corners[1..] {
+            tool_event(&mut app, ToolEvent::Move { x: *x, y: *y, pressure: 1.0 }, Modifiers::NONE);
+        }
+        tool_event(&mut app, ToolEvent::Up { x: 12.0, y: 12.0 + size }, Modifiers::NONE);
+        assert_eq!(crate::dialogs::alerts::alerts(&app).len(), usize::from(weak), "size {size}");
+        assert!(app.framework.dialogs.get::<StandardPrompt>().is_none(), "plain OK alert, no suppression checkbox");
+        assert_eq!((1..128).contains(&max_level(&app)), weak, "size {size}: the selection stays");
+        assert_eq!(steps(&app), before + 1);
+        assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Lasso"));
+
+        let mut scripted = self::app(8);
+        let reply = scripted.run("select.lasso", json!({"points": corners, "feather": 5})).unwrap();
+        assert_eq!(reply.get("noPixelsAbove50Percent").is_some(), weak);
+        assert!(crate::dialogs::alerts::alerts(&scripted).is_empty(), "automation is non-modal");
+    }
+}
+
 #[test]
 fn stronger_final_masks_do_not_warn() {
     for (size, feather) in [(8.0, 2.0), (2.0, 0.0)] {
         let mut app = app(8);
-        app.ui.tool_options.feather = feather;
+        app.ui.tool_options.set_feather(Tool::EllipseMarquee, feather);
         drag(&mut app, size);
         assert!(max_level(&app) >= 128);
         assert!(!warning(&app));
@@ -121,7 +149,7 @@ fn default_pixels_and_outside_canvas_high_samples_are_handled() {
 #[test]
 fn ok_is_accessible_and_enter_preserves_the_exact_selection() {
     let mut app = app(8);
-    app.ui.tool_options.feather = 2.0;
+    app.ui.tool_options.set_feather(Tool::EllipseMarquee, 2.0);
     let before = steps(&app);
     drag(&mut app, 2.0);
     let selected = mask(&app);
@@ -149,7 +177,7 @@ fn automation_reports_the_soft_result_without_a_dialog() {
 fn other_tools_and_modify_feather_keep_their_warning_behavior() {
     let mut rect = app(8);
     rect.ui.tool = Tool::RectMarquee;
-    rect.ui.tool_options.feather = 2.0;
+    rect.ui.tool_options.set_feather(Tool::RectMarquee, 2.0);
     drag(&mut rect, 2.0);
     assert!(!warning(&rect), "Rectangular Marquee was not measured");
 

@@ -19,8 +19,11 @@ fn read_file(path: &str) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
-    crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": path})).ok()?;
-    photocraft_format::read_file(&crate::doc_path::resolve(path).ok()?).ok()
+    // The gate judges the file that would be opened: a relative path means the folder of the
+    // document being worked on (or of the file an Edit Contents document was embedded from).
+    let file = crate::doc_path::resolve(path).ok()?;
+    crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": file.to_string_lossy()})).ok()?;
+    photocraft_format::read_file(&file).ok()
 }
 
 /// The source file of a smart object: embedded bytes, the PSD's embedded linked-layer data (PSD
@@ -33,10 +36,18 @@ pub fn source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<V
 }
 
 /// Memory-only resolution also covers Photoshop's embedded files addressed by a `Linked` UUID.
-fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<Vec<u8>>)> {
+pub(super) fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<Vec<u8>>)> {
     match src {
         SmartSource::Embedded { file_name, bytes } => Some((file_name.clone(), bytes.clone())),
         SmartSource::Linked { path } => photocraft_io::linked::find_linked_file(meta, path).map(|f| (f.file_name, Arc::new(f.bytes))),
+    }
+}
+
+/// Whether `src`'s contents are kept in the document ([`embedded_source_bytes`]), without copying them.
+pub(super) fn is_embedded(meta: &Metadata, src: &SmartSource) -> bool {
+    match src {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(meta, path).is_some(),
     }
 }
 
