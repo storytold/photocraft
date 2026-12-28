@@ -438,10 +438,10 @@ pub const DIFFUSE_ID: &str = "filter.stylize.diffuse";
 pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because the selected area is empty.";
 
 /// Diffuse with `p` (its target filled in) stops on an empty pixel layer before it edits anything (#29484), as
-/// Brightness/Contrast does (#14359). A mask, an alpha channel or the Quick Mask as the target, and a smart object, run
-/// as before.
+/// Brightness/Contrast does (#14359). A mask, an alpha channel, the Quick Mask or colour channels as the target (named
+/// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
     let id = crate::commands::layer_param(s, p)?;

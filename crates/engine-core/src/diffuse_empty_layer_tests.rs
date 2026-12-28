@@ -1,7 +1,7 @@
 //! #29484: Diffuse on an empty pixel layer stops with the reference's message, in every mode, before it edits anything:
 //! no history state, the document unchanged, a floating selection left floating, and Last Filter keeps the filter used
 //! before. Last Filter repeating a Diffuse on an empty layer is refused the same way. A named `"layer"` is judged, not
-//! the active one. A layer with pixels and a targeted alpha channel work as before.
+//! the active one. A layer with pixels, a targeted alpha channel and targeted colour channels work as before.
 
 use serde_json::{Value, json};
 
@@ -91,6 +91,22 @@ fn a_layer_with_pixels_and_a_targeted_alpha_channel_work_as_before() {
     let past = steps(&s);
     s.execute(DIFFUSE, json!({})).unwrap();
     assert_eq!(steps(&s), past + 1, "an alpha channel targeted on an empty layer");
+}
+
+#[test]
+fn targeted_colour_channels_on_an_empty_layer_work_as_before() {
+    for params in [json!({"target": {"color": 0}}), json!({"target": {"colors": [0, 2]}})] {
+        let mut s = session();
+        let past = steps(&s);
+        s.execute(DIFFUSE, params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+        assert_eq!(steps(&s), past + 1, "{params}");
+    }
+    // Selected in the Channels panel, the call names no target.
+    let mut s = session();
+    s.execute("channel.target", json!({"channel": "red"})).unwrap();
+    let past = steps(&s);
+    s.execute(DIFFUSE, json!({})).unwrap();
+    assert_eq!(steps(&s), past + 1, "one colour channel selected in the panel");
 }
 
 #[test]
