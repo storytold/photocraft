@@ -22,6 +22,7 @@ fn a_pasteboard_drop_picks_the_tool_and_an_inside_drop_places_the_shape() {
     let center = canvas_drop_rect(&app).center();
     let drop_at = |x| PresetEvent::drop_at(PresetKey::Item("Heart".into()), center + vec2(x, 0.0), Mods::NONE);
     assert_eq!(panel_act(&app, SHAPES, &drop_at(-36.0)), Some(Act::CustomShapeTool));
+    assert_eq!(panel_act(&app, SHAPES, &drop_at(canvas_drop_rect(&app).width())), Some(Act::CustomShapeTool));
     assert!(matches!(panel_act(&app, SHAPES, &drop_at(-30.0)), Some(Act::Run(cmd, _)) if cmd == "shape.presets.place"));
 
     app.run("image.mode.indexedColor", json!({"palette": "exact", "forced": "none", "dither": "none"})).unwrap();

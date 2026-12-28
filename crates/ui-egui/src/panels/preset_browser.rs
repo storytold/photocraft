@@ -2428,9 +2428,12 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
                 if doc.mode == photocraft_color::ColorMode::Indexed {
                     return None;
                 }
-                if !doc.has_artboards() {
-                    let point = crate::canvas::document_display::doc_point_at(app, pos)?;
-                    if !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
+                // Before the first canvas pass there is no transform. Keep the default placement then.
+                if !doc.has_artboards()
+                    && let Some(view) = crate::canvas::document_display::active_view(app)
+                {
+                    let point = view.to_doc(pos);
+                    if !view.rect.contains(pos) || !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
                         // A pasteboard drop still picks the shape for the tool.
                         return Some(Act::CustomShapeTool);
                     }
