@@ -710,7 +710,10 @@ fn rasterize_then_pin_warp(app: &mut PhotocraftApp, ctx: &egui::Context, params:
     Ok(json!({ "rasterized": rasterized, "session": session }))
 }
 
-/// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter.
+/// The filter prompt's answer: convert (`smart`) or rasterize the layer, then run the filter. For Average, Blur, Blur More,
+/// Clouds and Difference Clouds both are one history step named after the filter, so one undo brings the type layer back
+/// (#30052, #30237). A filter that fails or is cancelled leaves the layer converted, as before, in a step that keeps the
+/// converting's name.
 fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool, filter: &str, params: Value, doc: u64, layer: u64) -> Result<Value, String> {
     if let Some(why) = stale_document(app, doc) {
         return Err(why);
@@ -726,7 +729,33 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
         return Err(reason);
     }
     let command = if smart { "layer.smartObjects.convertToSmartObject" } else { Kind::Type.command() };
-    let converted = app.run(command, json!({ "layer": layer }))?;
+    // The engine's `filters::rasterize_then_filter` lists the same filters for `"rasterize": true`.
+    const ONE_STEP: [&str; 5] = ["filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.render.clouds", "filter.render.differenceClouds"];
+    // The two edits share a history step by their `coalesce` key. A key that starts as the engine's own for rasterizing
+    // and filtering ("rasterize-and-filter:") gives the step the filter's name once the filter lands, also from a
+    // background job. The document's revision makes it a run of its own each time.
+    let key =
+        ONE_STEP.contains(&filter).then(|| app.session.active().map(|st| format!("rasterize-and-filter:prompt:{:?}:{}", st.doc.id, st.revision))).flatten();
+    let mut convert = json!({ "layer": layer });
+    let mut params = params;
+    if let Some(key) = &key {
+        convert["coalesce"] = json!(key);
+        match &mut params {
+            Value::Object(fields) => {
+                fields.insert("coalesce".into(), json!(key));
+            }
+            Value::Null => params = json!({ "coalesce": key }),
+            // Any other params are refused by the filter as they would be without the key.
+            _ => {}
+        }
+    }
+    let converted = app.run(command, convert)?;
+    // Rasterizing type ends its step so later edits can't join it; the filter does, as in the engine's own run.
+    if let Some(key) = key
+        && let Some(st) = app.session.active_mut()
+    {
+        st.coalesce = Some(key);
+    }
     crate::menus::invoke(app, ctx, filter, params)?;
     Ok(json!({ "converted": converted, "filter": filter }))
 }
@@ -778,3 +807,11 @@ mod gradient_smart_object_learn_more_tests;
 #[cfg(test)]
 #[path = "shape_rasterize_history_tests.rs"]
 mod shape_rasterize_history_tests;
+
+#[cfg(test)]
+#[path = "../filter_type_layer_history_tests.rs"]
+mod filter_type_layer_history_tests;
+
+#[cfg(test)]
+#[path = "../clouds_type_layer_history_tests.rs"]
+mod clouds_type_layer_history_tests;

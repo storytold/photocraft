@@ -224,8 +224,10 @@ are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
 `"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
-the filter, as two history steps (#8490). `filter.lastFilter` on a type layer is one step named
-after the filter, and a job of it that is cancelled or fails brings the type layer back, unless the
+the filter, as two history steps (#8490). On a type layer, `filter.lastFilter` and the filters
+without a dialog `filter.blur.average`, `filter.blur.blur`, `filter.blur.blurMore`,
+`filter.render.clouds` and `filter.render.differenceClouds` are one step named after the filter
+(#30052, #30237); both commands stay in the journal. A job of Last Filter that is cancelled or fails brings the type layer back, unless the
 document was closed or changed meanwhile, a history step was recorded on it meanwhile (even one that
 leaves the pixels as they are, such as `view.colorSamplers.add`), or the action being recorded took in
 the rasterize step meanwhile (an edit of its steps, or stopping the recording): then the layer stays

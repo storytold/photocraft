@@ -449,9 +449,11 @@ pub(crate) fn pixel_layer_filterable(s: &Session) -> std::result::Result<(), Str
 /// A filter's `"rasterize"` param (#8490): with `true`, a shape, type, fill or generative layer
 /// the filter can't run on is rasterized first (its `layer.rasterize.*` command), then filtered,
 /// as the reference application's Rasterize answer does. Both are their own journal entries, so a recorded action
-/// replays them as two steps, and their own history steps, except for Last Filter on a type layer: that is one step
-/// named after the filter, and a filter that fails or is cancelled brings the type layer back, unless the document was
-/// closed or changed meanwhile, or a recorded action took the rasterize step in (#30213). Any other filter refused right after the rasterize step
+/// replays them as two steps, and their own history steps, except on a type layer for Last Filter and for Average, Blur,
+/// Blur More, Clouds and Difference Clouds (#30052, #30237): that is one step named after the filter. Last Filter that
+/// fails or is cancelled brings the type layer back, unless the document was
+/// closed or changed meanwhile, or a recorded action took the rasterize step in (#30213); the other five keep the
+/// rasterize step as any other filter does, still named "Rasterize Type". Any other filter refused right after the rasterize step
 /// (inline) leaves the layer as it was; one that runs as a background job and then fails or is
 /// cancelled keeps the rasterize step, which `edit.undo` takes back. A locked layer is refused
 /// before anything is rasterized. A filter the document's mode refuses (Solarize or Difference Clouds in Lab, Sharpen
@@ -515,7 +517,10 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // The rasterize step marks a recording automation's (`note_step_origin`); a rollback drops that step.
     let provenance = s.recording.target.and_then(|(_, idx)| crate::actions_cmds::ActionsExt::actions(s).list.action(idx).map(|a| (idx, a.automation)));
     let shared = s.shared_step.clone();
-    let one_step = repeats && command == "layer.rasterize.type";
+    // The filters without a dialog whose run on a type layer is measured as one step named after the filter; the
+    // rasterize prompt's answer (`ui-egui` `rasterize_prompt::convert_for_filter`) lists the same ones.
+    const ONE_STEP: [&str; 5] = ["filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.render.clouds", "filter.render.differenceClouds"];
+    let one_step = command == "layer.rasterize.type" && (repeats || ONE_STEP.contains(&id));
     if one_step && let Some((_, state)) = &checkpoint {
         s.shared_step = Some(one_step::key(state));
     }
@@ -531,7 +536,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     let rasterized = s.active().map(|state| state.doc.clone());
     let result = s.dispatch(id, params, background);
     s.shared_step = shared;
-    if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
+    if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step && repeats, &result, &checkpoint, rasterized) {
         let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
         let history_state = s.active().map_or(0, |active| active.history.current_id());
         let before = one_step::Unrasterize { before: (**state).clone(), rasterized, history_state, journal, typed_layer, provenance, list_revision };
