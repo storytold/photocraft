@@ -26,6 +26,9 @@ fn fixture() -> Fixture {
     let inside = id_of(session.execute("layer.new.layer", json!({"name": "Inside"})).unwrap());
     session.execute("layer.select", json!({"layer": inside.0})).unwrap();
     let group = id_of(session.execute("layer.groupLayers", json!({})).unwrap());
+    // Group Layers leaves the new group open and selected; select the plain top-level layer so the next
+    // layer and its group land at the top level, beside `group`, not inside it.
+    session.execute("layer.select", json!({"layer": layer.0})).unwrap();
     let other_layer = id_of(session.execute("layer.new.layer", json!({"name": "Other"})).unwrap());
     session.execute("layer.select", json!({"layer": other_layer.0})).unwrap();
     let other_group = id_of(session.execute("layer.groupLayers", json!({})).unwrap());
@@ -73,6 +76,8 @@ fn the_dialog_params_with_the_other_locks_off_still_skip_the_group_position() {
 #[test]
 fn several_groups_without_a_layer_keep_locking_every_group() {
     let mut f = fixture();
+    let top: Vec<LayerId> = f.session.active().unwrap().doc.layers.iter().map(|l| l.id).collect();
+    assert!(top.contains(&f.group) && top.contains(&f.other_group), "the two groups are siblings at the top level");
     select(&mut f.session, &[f.group, f.other_group]);
     f.session.execute("layer.lockLayers", json!({"position": true})).unwrap();
     assert_eq!(locks(&f.session, f.group), position());
