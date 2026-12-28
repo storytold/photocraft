@@ -188,8 +188,8 @@ fn pause_menu_item(app: &mut PhotocraftApp, action: &PlayRef, from: usize, id: &
 }
 
 /// Route playback and Record Again to the same settings editor used by the command. A sizing
-/// command, Batch and Layer Comps to Files open on `values`; the other editors take theirs from
-/// [`open_recorded_editor`].
+/// command, Batch, Layer Comps to Files and Equalize open on `values`, and so does Shape Blur when `values` hold any
+/// (Reset gives them back); the other editors take theirs from [`open_recorded_editor`].
 fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> Result<DialogId, String> {
     if command == crate::dialogs::conditional_mode_change_dialog::COMMAND {
         crate::dialogs::conditional_mode_change_dialog::open_recorded(app, values)
@@ -199,10 +199,16 @@ fn open_step_editor(app: &mut PhotocraftApp, command: &str, values: &Value) -> R
         Ok(crate::menus::view_cmds::dialogs::layer_comps_recorded_editor(app, &label_of(command), values))
     } else if crate::sizing::is_sizing(command) {
         crate::sizing::open_with(app, command, values).ok_or_else(|| tl!("No document.").into())
-    } else if crate::filter_dialog::has_dialog(command)
-        || crate::adjust_dialog::has_dialog(command)
-        || (command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app))
+    } else if command == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(app) {
+        // The step's own choice, not the one the dialog last used by hand (#30381).
+        Ok(crate::equalize_ui::open_step(app, values))
+    } else if command == crate::filter_dialog::rows::SHAPE_BLUR
+        && let Some(recorded) = values.as_object().filter(|recorded| !recorded.is_empty())
     {
+        // A recorded step opens on its own values, so Reset gives them back, and the Shape menu offers
+        // the step's library shape (#31907, #31918). The menu item passes no values and opens the ordinary dialog.
+        crate::filter_dialog::open_smart_edit(app, command, recorded, Value::Null)
+    } else if crate::filter_dialog::has_dialog(command) || crate::adjust_dialog::has_dialog(command) {
         crate::dialogs::open_command_dialog(app, command, &label_of(command))
     } else if command == "layer.frame.convert" {
         // The step converts the layer it names, so its Height's `%` reads that layer (#20578).
@@ -236,6 +242,12 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == "file.automate.batch" {
         crate::menus::view_cmds::dialogs::batch_recorded_values(&mut values);
     }
+    // The command takes the library shape of a step that names a built-in one as well (#31907).
+    if id == crate::filter_dialog::rows::SHAPE_BLUR
+        && let Some(object) = values.as_object_mut().filter(|object| crate::filter_dialog::rows::holds_library_shape(object))
+    {
+        object.remove("shape");
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {
@@ -249,6 +261,16 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     if id == crate::dialogs::shadows_highlights_dialog::COMMAND && crate::dialogs::shadows_highlights_dialog::carries_hidden_rows(&values) {
         let ctx = app.ctx().clone();
         let _ = app.framework.dialogs.set_json_field(&ctx, dialog, crate::dialogs::shadows_highlights_dialog::SHOW_MORE, json!(true));
+    }
+    // Warp Text's Style comes first: with None the rows below it would refuse their values (#32425). It is read as the
+    // command reads it: Arc when the step names none, and a PSD name as well as the row's own id.
+    if id == "type.warpText" {
+        use photocraft_text::warp::{psd_style, short_style};
+        let style = values.get("style").and_then(Value::as_str).unwrap_or("arc");
+        if let Some(style) = psd_style(style).and_then(short_style) {
+            let ctx = app.ctx().clone();
+            let _ = app.framework.dialogs.set_json_field(&ctx, dialog, "style", json!(style));
+        }
     }
     if !crate::sizing::is_sizing(id) {
         let refused = fill_editor(app, dialog, &values);
@@ -272,6 +294,14 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
         && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
     {
         form.set_field("center", FieldValue::Point(center));
+    }
+    // The Bitmap dialog has no row for the grain seed a Diffusion Dither step can name: its preview and OK keep it.
+    if id == crate::bitmap_dialog::COMMAND
+        && values.get("method").and_then(Value::as_str).unwrap_or("diffusion") == "diffusion"
+        && let Some(seed) = values.get("seed").and_then(Value::as_f64)
+        && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+    {
+        form.set_field("seed", FieldValue::Number(seed));
     }
     Ok(dialog)
 }
@@ -785,11 +815,15 @@ fn matching_next_tool_preset_brush_step(app: &PhotocraftApp, action: &Action, in
     }
     let Some(brush) = next.params.get("brush").filter(|value| value.is_object()) else { return false };
     let Some(name) = params.get("preset").and_then(Value::as_str) else { return false };
-    app.session
-        .presets()
-        .tool_presets
-        .iter()
-        .find(|preset| preset.name == name)
+    let occurrence = match params.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+            Some(occurrence) => occurrence,
+            None => return false,
+        },
+    };
+    photocraft_engine::presets::tools::preset_index(&app.session.presets().tool_presets, name, occurrence)
+        .map(|index| &app.session.presets().tool_presets[index])
         .and_then(|preset| preset.options.get("brush"))
         .is_some_and(|patch| patch == brush)
 }

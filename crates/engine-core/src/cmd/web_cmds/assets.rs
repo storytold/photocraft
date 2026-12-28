@@ -89,7 +89,9 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
             continue;
         }
         let ext_l = ext.to_ascii_lowercase();
-        let (format, quality, out_ext) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
+        // The file keeps the extension as typed, without the number behind it (#29967).
+        let out_ext = ext.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (format, quality) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
             let q = q.trim();
             let quality = if q.is_empty() {
                 None
@@ -102,14 +104,14 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
             if !q.is_empty() && quality.is_none() {
                 continue;
             }
-            ("jpg".to_string(), quality, if ext_l.starts_with("jpeg") { "jpeg" } else { "jpg" })
+            ("jpg".to_string(), quality)
         } else {
             match ext_l.as_str() {
-                "png" | "png32" => ("png32".to_string(), None, "png"),
-                "png24" => ("png24".to_string(), None, "png"),
-                "png8" => ("png8".to_string(), None, "png"),
-                "gif" => ("gif".to_string(), None, "gif"),
-                "webp" => ("webp".to_string(), None, "webp"),
+                "png" | "png32" => ("png32".to_string(), None),
+                "png24" => ("png24".to_string(), None),
+                "png8" => ("png8".to_string(), None),
+                "gif" => ("gif".to_string(), None),
+                "webp" => ("webp".to_string(), None),
                 _ => continue,
             }
         };
@@ -243,8 +245,8 @@ const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
 
 /// Exports every asset named by `doc`'s layers into `dir`. Returns (files, errors).
 ///
-/// Each file is written once per run (#6614): when two layers (or two default variants) name the
-/// same file, the one higher in the Layers panel keeps it and the other is reported in `errors`.
+/// Each file is written once per run (#6614): when two layers name the same file, the one lower in the
+/// Layers panel keeps it (#29971), of two default variants the first one, and the other is reported in `errors`.
 /// Names are compared ignoring case, as `Logo.png` and `logo.png` are one file on Windows and
 /// macOS.
 ///
@@ -268,8 +270,8 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         }
         by_layer.push(parse_asset_name(&l.name, dpi).into_iter().map(|spec| (l.id, spec)).collect());
     }
-    // Top layer first, as the Layers panel lists them (`walk` goes bottom to top).
-    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().rev().flatten().collect();
+    // Bottom layer first, as `walk` goes: the first one that asks for a file keeps it.
+    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().flatten().collect();
     let variants: Vec<AssetDefault> = match defaults {
         Some(d) if !d.is_empty() => d,
         _ => vec![AssetDefault::default()],
