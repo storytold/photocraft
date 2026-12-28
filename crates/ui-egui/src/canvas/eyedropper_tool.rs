@@ -1,7 +1,7 @@
 //! The Eyedropper tool and the Alt stand-in that samples with a painting tool: PhotoCraft's two
 //! uses of the framework's `EyedropperTool`.
 //!
-//! As the Eyedropper tool, a press and each drag sample the foreground (Alt: the background), and a
+//! As the Eyedropper tool, a press and each drag sample the foreground (Alt at the press: the background), and a
 //! Shift press places a colour sampler instead, or grabs the one it is on, and the drag moves it
 //! (Shift+Alt on a sampler deletes it, #11748). As
 //! the Alt stand-in, every sample goes to the foreground, because Alt is the key that called the
@@ -108,11 +108,11 @@ pub(crate) struct EyedropperState {
     pub(crate) frame: Option<Arc<egui::ColorImage>>,
     /// The window `frame_slot` and `frame` are of: a drag onto another window grabs that one's anew (#27171).
     frame_of: Option<egui::ViewportId>,
-    /// A release over another window whose frame had not arrived yet: [`drain`] samples it when it does (#27171).
+    /// A release over a window whose frame had not arrived yet: [`drain`] samples it when it does (#27171).
     landing: Option<Landing>,
 }
 
-/// Where a drag ended in another window of the app, waiting for that window's frame.
+/// Where a drag ended in a window of the app, waiting for that window's frame.
 #[derive(Debug, Clone, Copy)]
 struct Landing {
     /// The release point in that window.
@@ -120,8 +120,37 @@ struct Landing {
     pixels_per_point: f32,
     /// The display that window was on, whose monitor profile its frame is in.
     display: Option<u32>,
-    /// The foreground at the release: one changed since then is left alone.
-    foreground: [f32; 4],
+    /// Whether the colour goes to the background (Alt) instead of the foreground.
+    background: bool,
+    /// That swatch at the release: one changed since then is left alone.
+    swatch: Swatch,
+}
+
+/// A foreground or background swatch with what identifies it: the bank it is in (Quick Mask's pair, the layer mask's or
+/// alpha channel's, the pixels') and the model values and inks it was picked as. A colour that equals the one at the
+/// release, but sits in another bank or was picked again as CMYK, HSB or Lab since, is another swatch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Swatch {
+    color: [f32; 4],
+    quick_mask: bool,
+    /// Outside Quick Mask only: in it, a change of target swaps the pair put aside and leaves this one.
+    mask_bank: bool,
+    model: Option<([f32; 3], photocraft_engine::RoleModel, [f32; 3])>,
+    inks: Option<([f32; 3], [f32; 4])>,
+}
+
+impl Swatch {
+    /// The background (`background`) or foreground swatch of `app`'s tools now.
+    fn of(app: &PhotocraftApp, background: bool) -> Self {
+        let (tools, role) = (&app.session.tools, usize::from(background));
+        Self {
+            color: if background { tools.background } else { tools.foreground },
+            quick_mask: tools.quick_mask_on,
+            mask_bank: !tools.quick_mask_on && tools.mask_swatches_active(),
+            model: tools.model_roles[role],
+            inks: tools.cmyk_roles[0][role],
+        }
+    }
 }
 
 /// What a drag outside the image area sees of the app's windows under the pointer.
@@ -226,7 +255,7 @@ pub(crate) fn stand_in_tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut Eyedrop
     Box::new(PcEyedropper::new(scope, state, host, true))
 }
 
-/// Samples a release over another window once that window's frame arrives (#27171). `press`, `release` and `cancel`
+/// Samples a release over a window once that window's frame arrives (#27171). `press`, `release` and `cancel`
 /// clear the gesture's other flags themselves.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _response: &ToolHostResponse) {
     let Some(landing) = state.landing else { return };
@@ -237,11 +266,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _respo
     }
     let Some(grabbed) = state.frame_slot.as_ref().and_then(ScreenshotSlot::take) else { return };
     state.end_frame();
-    if app.session.tools.foreground != landing.foreground {
+    let key = if landing.background { "background" } else { "foreground" };
+    if Swatch::of(app, landing.background) != landing.swatch {
         return;
     }
     if let Some(c) = grabbed.ok().and_then(|frame| frame_pixel(app, landing.display, &frame, landing.pixels_per_point, landing.at))
-        && let Err(e) = app.run("tools.setColors", json!({ "foreground": [c.r, c.g, c.b, 1.0] }))
+        && let Err(e) = app.run("tools.setColors", json!({ key: [c.r, c.g, c.b, 1.0] }))
     {
         app.ui.status = e;
         app.ui.status_error = true;
@@ -253,12 +283,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut EyedropperState, _respo
 struct Previous {
     foreground: Srgba,
     background: Srgba,
-    /// Whether the newest sample replaces the background.
+    /// Whether the press, and so its whole drag, picks the background.
     on_background: bool,
 }
 
 impl Previous {
-    /// The colour the newest sample replaces, for the lower half of the ring.
+    /// The colour the samples replace, for the lower half of the ring.
     fn shown(self) -> Srgba {
         if self.on_background { self.background } else { self.foreground }
     }
@@ -353,35 +383,38 @@ impl<'a> PcEyedropper<'a> {
         self.samplers.as_ref().is_some_and(|s| s.hit(cx, pos).is_some())
     }
 
-    /// Where a sample at `pointer` off the image reads, for the Eyedropper tool itself without Alt (#11755): inside
-    /// the image area the pasteboard's colour as drawn under the pointer, a dot of its pattern, the page's shadow or its
-    /// border line included (#27102; armed here for the sample function), outside it (the scroll bars, the
-    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may. Alt's background
-    /// pick and the painting tools' Alt stand-in outside the image are not measured, so they keep picking nothing there.
+    /// Where a sample at `pointer` off the image reads (#11755): inside the image area the pasteboard's colour as drawn
+    /// under the pointer, a dot of its pattern, the page's shadow or its border line included (#27102; armed here for
+    /// the sample function), also for the painting tools' Alt stand-in (#32951); outside it (the scroll bars, the
+    /// rulers, another panel) the window as drawn, which the caller samples: returns whether it may, for the
+    /// Eyedropper tool itself only. With Alt the Eyedropper's colour goes to the background (#28261, #32951). A shape
+    /// tool's stand-in off the image and a painting tool's outside the image area are not measured, so they keep
+    /// picking nothing there.
     fn arm_pasteboard(&self, pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
-        let eyedropper = !self.stand_in && !pointer.mods.alt;
         let inside = self.inner.image_area(cx).is_some_and(|area| area.contains(pointer.pos));
-        self.on_pasteboard.set(cx.space().filter(|_| eyedropper && inside).map(|space| (space, pointer.pos)));
-        eyedropper && !inside
+        self.on_pasteboard.set(cx.space().filter(|_| inside && !self.shape_fill).map(|space| (space, pointer.pos)));
+        !self.stand_in && !inside
     }
 
-    /// The colour the window shows at `pointer` while it is off the image and outside the image area (#11755), through
-    /// the view as it is now ([`measures_window`]).
-    fn sample_window(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> Option<Srgba> {
-        let at = cx.space()?.view.to_doc(pointer.pos);
+    /// Ends a drag outside the image area of its own window: off the image, through the view as it is now
+    /// ([`measures_window`]), the release takes the colour the window shows at `pointer` (#11755). Returns whether it
+    /// waits for the window's frame.
+    fn release_outside(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> bool {
+        let Some(at) = cx.space().map(|space| space.view.to_doc(pointer.pos)) else { return false };
         if !self.scope.with_app(|app| measures_window(app, [at.x, at.y], app.ui.tool_options.eyedropper.source)) {
-            return None;
+            return false;
         }
         let own = WindowHost::of(self.scope.ctx()).current();
-        self.window_pixel(own, pointer.pos, cx)
+        let color = self.window_pixel(own, pointer.pos, cx);
+        self.land(own, pointer.pos, color, pointer.mods.alt)
     }
 
     /// The window floating in front of the drag's own under `pointer` (a document's, a panel's), with the point there in
     /// its own coordinates (#27171). `None` over the drag's own window and where the platform reports no window
     /// positions; over the main window too, as another application's window can cover it unseen; and for the picks that
-    /// read no window: the stand-in's, Alt's and those [`reads_window`] refuses.
+    /// read no window: the stand-in's and those [`reads_window`] refuses.
     fn other_window(&self, pointer: &ToolPointer) -> Option<(egui::ViewportId, egui::Pos2)> {
-        if self.stand_in || pointer.mods.alt || !self.scope.with_app(|app| reads_window(app, app.ui.tool_options.eyedropper.source)) {
+        if self.stand_in || !self.scope.with_app(|app| reads_window(app, app.ui.tool_options.eyedropper.source)) {
             return None;
         }
         let ctx = self.scope.ctx();
@@ -448,8 +481,14 @@ impl<'a> PcEyedropper<'a> {
         self.window_color.set(Some(WindowSample { color: None, other: true }));
         self.inner.release(pointer, cx);
         self.window_color.set(None);
+        self.land(viewport, at, color, pointer.mods.alt)
+    }
+
+    /// Writes the `color` a release found at the point `at` of `viewport`'s window; without one because no frame of that
+    /// window has arrived yet, leaves it to [`drain`]. Returns whether it waits.
+    fn land(&mut self, viewport: egui::ViewportId, at: egui::Pos2, color: Option<Srgba>, background: bool) -> bool {
         if let Some(c) = color {
-            self.set_color(c, false, None);
+            self.set_color(c, background, None);
         }
         let scale = WindowHost::of(self.scope.ctx()).screenshot_facts(viewport).map(|facts| facts.pixels_per_point);
         let ctx = self.scope.ctx();
@@ -458,7 +497,8 @@ impl<'a> PcEyedropper<'a> {
                 at,
                 pixels_per_point,
                 display: crate::monitor_status::window_display(app, ctx, viewport),
-                foreground: app.session.tools.foreground,
+                background,
+                swatch: Swatch::of(app, background),
             })
         });
         self.state.landing.is_some()
@@ -469,23 +509,26 @@ impl<'a> PcEyedropper<'a> {
         self.state.ring = self.inner.ring().map(|ring| (self.canvas, ring));
     }
 
-    /// Keeps the colours from before a sampling press with `mods` for the lower half of the ring (#27098).
+    /// Keeps the colours from before a sampling press with `mods` for the lower half of the ring (#27098), and the swatch
+    /// the press picks: the foreground, or the background for the Eyedropper tool with Alt.
     fn keep_previous(&mut self, mods: Mods) {
         let (foreground, background) = self.scope.with_app(|app| (app.session.tools.foreground, app.session.tools.background));
         let rgb = |[r, g, b, _]: [f32; 4]| Srgba::rgb(r, g, b);
-        self.state.previous = Some((self.canvas, Previous { foreground: rgb(foreground), background: rgb(background), on_background: false }));
-        self.show_previous(mods);
+        let previous = Previous { foreground: rgb(foreground), background: rgb(background), on_background: !self.stand_in && mods.alt };
+        self.state.previous = Some((self.canvas, previous));
+        // The tool was built before the press told which swatch it replaces.
+        let unset = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
+        self.inner = std::mem::replace(&mut self.inner, unset).foreground(previous.shown());
     }
 
-    /// Shows the kept colour of the swatch a sample with `mods` replaces: the foreground, or the background for the
-    /// Eyedropper tool with Alt. Each sample picks its own swatch, so Alt can change it during a drag.
-    fn show_previous(&mut self, mods: Mods) {
-        let Some((_, previous)) = self.state.previous.as_mut() else { return };
-        previous.on_background = !self.stand_in && mods.alt;
-        let shown = previous.shown();
-        // The tool was built before the pointer call told which swatch it replaces.
-        let unset = EyedropperTool::new(EyedropperOptions::default(), |_, _, _| None);
-        self.inner = std::mem::replace(&mut self.inner, unset).foreground(shown);
+    /// `pointer` with Alt as it was at the press: a sampling drag keeps to the swatch its press picked, whatever Alt does
+    /// meanwhile (#32940).
+    fn with_press_alt(&self, pointer: &ToolPointer) -> ToolPointer {
+        let mut pointer = *pointer;
+        if let Some((_, previous)) = self.state.previous {
+            pointer.mods.alt = previous.on_background;
+        }
+        pointer
     }
 
     /// Writes the newest pick to its swatch; as a shape tool's stand-in, also makes the tool's Fill
@@ -631,7 +674,7 @@ impl<'a> PcEyedropper<'a> {
                 match app.run("view.colorSamplers.add", json!({"x": x, "y": y})) {
                     // As the Color Sampler tool's click: a new point with no marker or Info row
                     // would look like nothing happened (#24864).
-                    Ok(_) => app.ui.analysis.hide_color_samplers = false,
+                    Ok(_) => crate::analysis::canvas::reveal_samplers(app),
                     Err(e) => {
                         // Only the limit is a plain report; any other refusal (a failed Pen draft left in
                         // another document) stays an error, also when the document is full.
@@ -751,6 +794,7 @@ impl CanvasTool for PcEyedropper<'_> {
         if self.state.sampler_added || (self.shift_adds_samplers() && pointer.mods.shift) {
             return;
         }
+        let pointer = &self.with_press_alt(pointer);
         let outside = self.arm_pasteboard(pointer, cx);
         self.native.set(None);
         // The sample function decides whether it is taken: the drag scrolls a step first, which can move the pointer
@@ -759,7 +803,6 @@ impl CanvasTool for PcEyedropper<'_> {
         let own = outside.then(|| (WindowHost::of(self.scope.ctx()).current(), pointer.pos));
         let shown = other.or(own).map(|(viewport, at)| WindowSample { color: self.window_pixel(viewport, at, cx), other: other.is_some() });
         self.window_color.set(shown);
-        self.show_previous(pointer.mods);
         self.inner.drag(pointer, cx);
         self.window_color.set(None);
         self.keep_ring();
@@ -775,6 +818,7 @@ impl CanvasTool for PcEyedropper<'_> {
             return;
         }
         if !std::mem::take(&mut self.state.sampler_added) {
+            let pointer = &self.with_press_alt(pointer);
             let outside = self.arm_pasteboard(pointer, cx);
             self.native.set(None);
             if let Some((viewport, at)) = self.other_window(pointer) {
@@ -788,8 +832,10 @@ impl CanvasTool for PcEyedropper<'_> {
             }
             self.inner.release(pointer, cx);
             self.apply();
-            if outside && let Some(c) = self.sample_window(pointer, cx) {
-                self.set_color(c, false, None);
+            if outside && self.release_outside(pointer, cx) {
+                self.keep_ring();
+                self.state.previous = None;
+                return;
             }
         }
         self.keep_ring();
@@ -877,6 +923,10 @@ mod brush_alt_precise_cursor_tests;
 #[cfg(test)]
 #[path = "../eyedropper_outside_document_tests.rs"]
 mod eyedropper_outside_document_tests;
+
+#[cfg(test)]
+#[path = "eyedropper_alt_outside_tests.rs"]
+mod eyedropper_alt_outside_tests;
 
 #[cfg(test)]
 #[path = "../pasteboard_sample_as_drawn_tests.rs"]
