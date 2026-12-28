@@ -296,3 +296,110 @@ fn crop_step_with_dialog_toggle_keeps_crop_open_when_commit_is_denied() {
     assert!(layer_names(&app).contains(&"AfterGuarded".to_string()));
     assert!(app.paused_playbacks.paused.is_empty());
 }
+
+#[test]
+fn escape_on_the_canvas_cancels_a_paused_crop_step() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "CropEsc",
+        vec![("image.crop", json!({"x": 20, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterCrop"}))],
+        &[0],
+    );
+
+    let v = play(&mut app, &json!({"action": "CropEsc"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    // Frames of the region query and the canvas pass load the recorded frame once the tool has made its own.
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::frame(&mut app);
+    assert_eq!(crop_ui::frame(&app).map(|f| f.rect), Some(Rect::new(20.0, 10.0, 120.0, 70.0)));
+
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.paused_playbacks.crop.is_none(), "Esc ends the paused crop");
+    assert!(app.paused_playbacks.paused.is_empty());
+    assert_eq!(doc_size(&app), (200, 100));
+    assert!(!layer_names(&app).contains(&"AfterCrop".to_string()));
+    assert_eq!(app.ui.status, "Action playback stopped");
+}
+
+#[test]
+fn crop_step_with_dialog_toggle_accepts_the_engines_angle_range() {
+    let mut app = new_doc_app(200, 100);
+    add_action(&mut app, "TurnedCrop", vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 450}))], &[0]);
+    let v = play(&mut app, &json!({"action": "TurnedCrop"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    assert!((crop_ui::frame(&app).unwrap().angle - 90.0).abs() < 1e-9);
+    crop_ui::discard(&mut app);
+
+    add_action(&mut app, "TooTurned", vec![("image.crop", json!({"x": 40, "y": 20, "width": 100, "height": 50, "angle": 3601}))], &[0]);
+    let v = play(&mut app, &json!({"action": "TooTurned"})).unwrap();
+    assert!(v["failed"]["error"].as_str().is_some_and(|e| e.contains("3600")), "{v}");
+}
+
+#[test]
+fn crop_step_with_dialog_toggle_keeps_the_recorded_resample_and_resolution() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Recorded",
+        vec![("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 100, "targetWidth": 50, "targetHeight": 25, "resample": "nearest"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "Recorded"})).unwrap();
+    assert_eq!(app.paused_playbacks.crop.and_then(|c| c.resample), Some("nearest"));
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app));
+    assert_eq!(doc_size(&app), (50, 25));
+
+    // A resolution with no target size still sets the document's resolution when the paused crop commits.
+    let mut app = new_doc_app(200, 100);
+    add_action(&mut app, "ResOnly", vec![("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 50, "resolution": 144}))], &[0]);
+    play(&mut app, &json!({"action": "ResOnly"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app));
+    assert_eq!(doc_size(&app), (100, 50));
+    assert!((app.session.active().unwrap().doc.resolution_dpi - 144.0).abs() < 1e-3);
+
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "NoResample",
+        vec![("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 100, "targetWidth": 50, "targetHeight": 25, "resample": "none"}))],
+        &[0],
+    );
+    let v = play(&mut app, &json!({"action": "NoResample"})).unwrap();
+    assert!(v["failed"]["error"].as_str().is_some_and(|e| e.contains("resampling")), "{v}");
+}
+
+#[test]
+fn a_refused_crop_commit_after_the_gate_keeps_the_action_history_suspended() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Refused",
+        vec![
+            ("layer.renameLayer", json!({"name": "Prefix"})),
+            ("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 100, "targetWidth": 300000, "targetHeight": 300000})),
+            ("layer.new.layer", json!({"name": "AfterRefused"})),
+        ],
+        &[1],
+    );
+    let v = play(&mut app, &json!({"action": "Refused"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    crate::canvas::testing::frame(&mut app);
+    let token = app.paused_playbacks.crop.unwrap().token;
+    assert!(app.paused_playbacks.paused[&token].history.is_some());
+
+    assert!(!crop_ui::apply(&mut app), "the engine refuses a target past the resampling budget");
+    assert!(app.ui.status_error, "{}", app.ui.status);
+    assert!(app.paused_playbacks.crop.is_some(), "the crop stays open");
+    assert!(app.paused_playbacks.paused[&token].history.is_some(), "the history is suspended again, so edits made meanwhile stay out of the action");
+
+    // A smaller target commits through the re-suspended continuation.
+    app.ui.tool_options.crop.size.width = Some(CropLength::new(50.0, UnitKind::Pixels));
+    app.ui.tool_options.crop.size.height = Some(CropLength::new(25.0, UnitKind::Pixels));
+    assert!(crop_ui::apply(&mut app));
+    assert_eq!(doc_size(&app), (50, 25));
+    assert!(layer_names(&app).contains(&"AfterRefused".to_string()));
+    assert!(app.paused_playbacks.paused.is_empty());
+}

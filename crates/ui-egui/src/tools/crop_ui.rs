@@ -32,6 +32,9 @@ pub(crate) struct PausedActionCrop {
     pub(crate) doc: photocraft_doc::DocId,
     /// Recorded frame waiting for the tool's first pass to bind its document key.
     pub(crate) initial_frame: Option<CropBox>,
+    /// The step's recorded `resample` (the name `image.crop` reads), which a commit with a target size keeps in place of
+    /// the Preferences interpolation; `None` when the step records none.
+    pub(crate) resample: Option<&'static str>,
 }
 
 /// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
@@ -134,8 +137,9 @@ struct ApplyOutcome {
 }
 
 /// Validates and opens the interactive Crop tool with a recorded `image.crop` step's box and options so a dialog-toggled
-/// action pauses for user adjustment. Returns the target document and recorded box so the caller can bind the paused token.
-pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result<(photocraft_doc::DocId, CropBox), String> {
+/// action pauses for user adjustment. Returns the target document, the recorded box and the recorded `resample` so the
+/// caller can bind the paused token.
+pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result<(photocraft_doc::DocId, CropBox, Option<&'static str>), String> {
     if app.paused_playbacks.crop.is_some() {
         return Err("Crop is already open for another action".into());
     }
@@ -160,7 +164,7 @@ pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result
     };
     let rect = action_crop_rect(params, &doc_crop)?;
     let angle = action_crop_angle(params, doc_crop.upright)?;
-    let (ratio, size) = action_crop_target(params)?;
+    let (ratio, size, resample) = action_crop_target(params)?;
 
     let opts = &mut app.ui.tool_options.crop;
     opts.delete_pixels = delete;
@@ -172,7 +176,7 @@ pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result
     crate::tool_memory::select(app, Tool::Crop);
     app.canvas_tools.crop.tool = CropTool::new();
     app.ctx().request_repaint();
-    Ok((doc_id, CropBox::new(rect, angle)))
+    Ok((doc_id, CropBox::new(rect, angle), resample))
 }
 
 fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<Rect, String> {
@@ -192,8 +196,13 @@ fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<Rect, String> 
 }
 
 fn action_crop_angle(params: &Value, is_upright: bool) -> Result<f64, String> {
+    /// The largest angle `image.crop` accepts; it normalises the angle itself, as the lines below do.
+    const MAX_ANGLE: f64 = 3600.0;
     let Some(v) = params.get("angle").filter(|v| !v.is_null()) else { return Ok(0.0) };
-    let a = v.as_f64().filter(|a| a.is_finite() && a.abs() <= 360.0).ok_or("`angle` must be a finite number of degrees within ±360")?;
+    let a = v
+        .as_f64()
+        .filter(|a| a.is_finite() && a.abs() <= MAX_ANGLE)
+        .ok_or_else(|| format!("`angle` must be a finite number of degrees within ±{MAX_ANGLE}"))?;
     if is_upright {
         return Ok(0.0);
     }
@@ -202,7 +211,23 @@ fn action_crop_angle(params: &Value, is_upright: bool) -> Result<f64, String> {
     Ok(if a.abs() >= 1e-9 { a } else { 0.0 })
 }
 
-fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields), String> {
+/// The method name `image.crop` reads for a recorded `resample`, which takes any other name as bicubic.
+fn recorded_resample(name: &str) -> &'static str {
+    match name {
+        "none" => "none",
+        "automatic" => "automatic",
+        "nearest" | "nearestNeighbor" => "nearest",
+        "bilinear" => "bilinear",
+        "bicubicSmoother" => "bicubicSmoother",
+        "bicubicSharper" => "bicubicSharper",
+        "bicubicAutomatic" => "bicubicAutomatic",
+        "lanczos" => "lanczos",
+        "preserveDetails" => "preserveDetails",
+        _ => "bicubic",
+    }
+}
+
+fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields, Option<&'static str>), String> {
     const MAX_SIDE: f64 = 300_000.0;
     const MAX_RES: f64 = 10_000.0;
     let side = |k: &str| -> Result<Option<f64>, String> {
@@ -228,6 +253,13 @@ fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields), Str
             .map(Some)
             .ok_or_else(|| format!("`resolution` = {v} must be a number of pixels per inch from 1 to {MAX_RES}"))?,
     };
+    let resample = match params.get("resample") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(recorded_resample(v.as_str().ok_or("`resample` must be a string")?)),
+    };
+    if size_pair.is_some() && resample == Some("none") {
+        return Err("a `targetWidth` x `targetHeight` crop needs resampling: `resample` can't be \"none\"".into());
+    }
     if let Some((w, h)) = size_pair {
         let mut fields = CropSizeFields::default();
         fields.width = Some(CropLength::new(w, UnitKind::Pixels));
@@ -236,14 +268,14 @@ fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields), Str
             fields.resolution = format_resolution(r);
             fields.resolution_unit = ResolutionUnit::PixelsPerInch;
         }
-        Ok((CropRatio::Size, fields))
+        Ok((CropRatio::Size, fields, resample))
     } else if let Some(r) = resolution {
         let mut fields = CropSizeFields::default();
         fields.resolution = format_resolution(r);
         fields.resolution_unit = ResolutionUnit::PixelsPerInch;
-        Ok((CropRatio::Size, fields))
+        Ok((CropRatio::Size, fields, resample))
     } else {
-        Ok((CropRatio::Free, CropSizeFields::default()))
+        Ok((CropRatio::Free, CropSizeFields::default(), resample))
     }
 }
 
@@ -252,15 +284,21 @@ fn format_resolution(r: f64) -> String {
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Loads the recorded action crop frame into `tool` once the canvas pass (or an early call) is ready for it.
+/// Loads the recorded action crop frame into `tool` once the tool's own pass has made its default frame, which ties the
+/// frame to the document (Esc needs that to discard it). A region query or another call before that pass finds no frame
+/// and leaves the recorded one waiting; so does a frame the tool refuses.
 fn load_initial_action_frame(app: &mut PhotocraftApp, tool: &mut CropTool) -> bool {
     let active = app.session.active().map(|st| st.doc.id);
     let Some(paused) = app.paused_playbacks.crop.as_mut() else { return false };
-    if active != Some(paused.doc) {
+    if active != Some(paused.doc) || tool.frame().is_none() {
         return false;
     }
-    let Some(frame) = paused.initial_frame.take() else { return false };
-    tool.crop_to(frame).is_some()
+    let Some(frame) = paused.initial_frame else { return false };
+    if tool.crop_to(frame).is_none() {
+        return false;
+    }
+    paused.initial_frame = None;
+    true
 }
 
 fn ensure_action_frame_loaded(app: &mut PhotocraftApp) {
@@ -443,15 +481,24 @@ fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> ApplyOutcome {
     if commit.frame.angle != 0.0 {
         params["angle"] = json!(commit.frame.angle);
     }
+    let paused = app.paused_playbacks.crop;
     if let Some(target) = &commit.target {
         params["targetWidth"] = json!(px(target.width));
         params["targetHeight"] = json!(px(target.height));
-        params["resample"] = json!(crate::sizing::pref_resample(app.session.prefs().general.image_interpolation));
+        // A paused action's step keeps the method it recorded; the preference stands in only where none was.
+        let resample = paused.and_then(|p| p.resample).unwrap_or_else(|| crate::sizing::pref_resample(app.session.prefs().general.image_interpolation));
+        params["resample"] = json!(resample);
         if let Some(resolution) = target.resolution {
             params["resolution"] = json!(resolution);
         }
+    } else if paused.is_some()
+        && app.ui.tool_options.crop.ratio == CropRatio::Size
+        && let Some(resolution) = app.ui.tool_options.crop.size.resolution_ppi()
+    {
+        // A recorded resolution without a target size sets the document's resolution, as the step does without its dialog.
+        params["resolution"] = json!(resolution);
     }
-    let (result, resume) = if let Some(paused) = app.paused_playbacks.crop {
+    let (result, resume) = if let Some(paused) = paused {
         if app.session.active().map(|st| st.doc.id) != Some(paused.doc) {
             app.paused_playbacks.crop = None;
             crate::actions::fail_crop_doc_changed(app, paused.token);

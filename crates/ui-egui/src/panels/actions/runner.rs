@@ -518,12 +518,12 @@ impl ActionRunner for ShellRunner<'_> {
         // frame and options so the user can adjust aspect ratio, crop size or angle before committing.
         if show_dialog && interactive && id == "image.crop" {
             return match crate::crop_ui::open_for_action(self.app, &p) {
-                Ok((doc, frame)) => {
+                Ok((doc, frame, resample)) => {
                     let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
                     if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
                         entry.doc = Some(doc);
                     }
-                    self.app.paused_playbacks.crop = Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame) });
+                    self.app.paused_playbacks.crop = Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample });
                     self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
                 }
                 Err(error) => StepOutcome::Failed(error),
@@ -1168,18 +1168,20 @@ pub(crate) fn spelling_change(app: &mut PhotocraftApp, params: Value) -> Result<
 }
 
 /// Run `image.crop` for an action paused at an interactive Crop step, preserving its history and gate.
-/// If the crop command is refused after resuming compound history, the history is re-suspended so the
-/// user can adjust the crop frame or cancel cleanly.
+/// If the crop command is refused after resuming compound history, the history is re-suspended (as Check
+/// Spelling does after a correction) so the user can adjust the crop frame or cancel cleanly, and edits made
+/// meanwhile stay out of the action's scope. A refusal before the history resumed keeps the continuation as it is.
 pub(crate) fn run_crop_step(app: &mut PhotocraftApp, token: u64, params: Value) -> Result<Value, String> {
-    let had_history = app.paused_playbacks.paused.get(&token).is_some_and(|p| p.history.is_some());
+    let history = app.paused_playbacks.paused.get(&token).and_then(|p| p.history.clone());
     let result = run_paused_command(app, token, "image.crop", params);
-    if result.is_err()
-        && had_history
-        && app.paused_playbacks.paused.get(&token).is_some_and(|p| p.history.is_none())
-        && let Some(history) = actions_cmds::suspend_history(&mut app.session)
-        && let Some(paused) = app.paused_playbacks.paused.get_mut(&token)
-    {
-        paused.history = Some(history);
+    if result.is_ok() || app.paused_playbacks.paused.get(&token).is_none_or(|p| p.history.is_some()) {
+        return result;
+    }
+    if let Some(history) = history {
+        let suspended = history.suspend_after_edit(&mut app.session);
+        if let Some(paused) = app.paused_playbacks.paused.get_mut(&token) {
+            paused.history = Some(suspended.unwrap_or(history));
+        }
     }
     result
 }
