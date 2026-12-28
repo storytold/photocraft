@@ -104,13 +104,14 @@ pub fn apply_comp(doc: &mut Document, comp: &LayerComp, all: bool) {
 
 /// The name a new comp gets when none is given: "Layer Comp N", N one past the highest number a
 /// "Layer Comp N" has had in the document, so a deleted comp's number is not used again (#30474).
-/// The document keeps no counter, so "had" means the current comps and the states its history
-/// still holds; a reopened document starts from its current comps. `None` without a document.
+/// The document keeps no counter, so "had" means the current comps and every state its history
+/// still holds (undo and redo, cleared ones included); a reopened document starts from its current
+/// comps. `None` without a document.
 pub fn default_name(s: &Session) -> Option<String> {
     let d = s.active()?;
     let number = |c: &LayerComp| c.name.strip_prefix("Layer Comp ").and_then(|n| n.parse::<u32>().ok());
-    let past = (0..d.history.past_len()).filter_map(|i| d.history.state(i));
-    let highest = past.flat_map(|doc| doc.layer_comps.iter().filter_map(number).max()).chain(d.doc.layer_comps.iter().filter_map(number)).max().unwrap_or(0);
+    let held = d.history.documents();
+    let highest = held.flat_map(|doc| doc.layer_comps.iter().filter_map(number).max()).chain(d.doc.layer_comps.iter().filter_map(number)).max().unwrap_or(0);
     if let Some(next) = highest.checked_add(1) {
         return Some(format!("Layer Comp {next}"));
     }
@@ -121,8 +122,11 @@ pub fn default_name(s: &Session) -> Option<String> {
 }
 
 fn new_comp(s: &mut Session, p: &Value) -> Result<Value> {
-    let fallback = default_name(s).ok_or(EngineError::NoDocument)?;
-    let name = p.get("name").and_then(Value::as_str).map_or(fallback, str::to_string);
+    // The default name scans the whole history: only when no name is given.
+    let name = match p.get("name").and_then(Value::as_str) {
+        Some(name) => name.to_string(),
+        None => default_name(s).ok_or(EngineError::NoDocument)?,
+    };
     let comment = p.get("comment").and_then(Value::as_str).unwrap_or_default().to_string();
     let (v, pos, a) = (flag(p, "visibility", true), flag(p, "position", true), flag(p, "appearance", true));
     let id = s.edit("Create New Layer Comp", |doc, _| {
@@ -694,7 +698,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layerComp.new",
             "New Layer Comp…",
             &[],
-            r##"{"name":str="Layer Comp N" (N one past the highest number a Layer Comp N has had in the document, so a deleted comp's number is not used again),"comment":str="","visibility":bool=true,"position":bool=true,"appearance":bool=true} → {comp}"##,
+            r##"{"name":str="Layer Comp N" (N one past the highest number a Layer Comp N has in the document or its history, so a recently deleted comp's number is not used again),"comment":str="","visibility":bool=true,"position":bool=true,"appearance":bool=true} → {comp}"##,
             has_doc,
             new_comp
         ),
