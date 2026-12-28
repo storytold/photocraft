@@ -1292,69 +1292,116 @@ fn remember_recorded_shape_blur(app: &mut PhotocraftApp, ctx: &egui::Context, re
 }
 
 pub(crate) const DIFFUSE: &str = "filter.stylize.diffuse";
+pub(crate) const OIL_PAINT: &str = "filter.stylize.oilPaint";
 
-/// Where Diffuse's Preview box is remembered.
-const DIFFUSE_PREVIEW: &str = "photocraft.diffuse_preview";
-
-/// The Preview box of the Diffuse dialog that closed last, by OK or Cancel.
-fn diffuse_closing_preview() -> egui::Id {
-    egui::Id::unique("diffuse closing preview")
+/// How a filter dialog that opens with the Preview box of its last successful OK keeps it.
+struct PreviewBox {
+    /// Where the box is remembered.
+    key: &'static str,
+    /// Names the box of the dialog that closed last, by OK or Cancel.
+    closing: &'static str,
+    /// The box while nothing is remembered.
+    first: bool,
 }
 
-/// Diffuse's Preview box: on until an OK stored it off. The close observer cannot tell OK from Cancel, so it only
-/// notes the box; [`remember_diffuse_preview`] stores it once the confirmed filter ran.
-pub(crate) fn diffuse_host(app: &PhotocraftApp, mut dialog: HostedParamDialog) -> HostedParamDialog {
+impl PreviewBox {
+    fn closing(&self) -> egui::Id {
+        egui::Id::unique(self.closing)
+    }
+}
+
+/// How the dialog of `command` keeps its Preview box, when it does: Diffuse (#29475) and Oil Paint, whose box starts off
+/// (#31310).
+fn preview_box(command: &str) -> Option<PreviewBox> {
+    match command {
+        DIFFUSE => Some(PreviewBox { key: "photocraft.diffuse_preview", closing: "diffuse closing preview", first: true }),
+        OIL_PAINT => Some(PreviewBox { key: "photocraft.oil_paint_preview", closing: "oil paint closing preview", first: false }),
+        _ => None,
+    }
+}
+
+/// `dialog` of `command` with its remembered Preview box, when it keeps one. `remembers` is false for the form of a smart
+/// filter's edit, which neither shows nor changes the box. The close observer cannot tell OK from Cancel, so it only notes
+/// the box; [`remember_preview_box`] stores it once the confirmed filter ran.
+pub(crate) fn preview_box_host(app: &PhotocraftApp, command: &str, remembers: bool, mut dialog: HostedParamDialog) -> HostedParamDialog {
     use craft::ui::runtime::memory::{SaveKey, saved_value};
-    if saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW)) == Some(false) {
+    let Some(kept) = preview_box(command) else { return dialog };
+    let closing = kept.closing();
+    if !remembers {
+        // This form notes no box: one an earlier dialog noted must not be stored at its OK.
+        app.ctx().data_mut(|data| data.remove_temp::<bool>(closing));
+        return dialog;
+    }
+    if !saved_value::<Option<bool>>(app.ctx(), &SaveKey::new(kept.key)).unwrap_or(kept.first) {
         dialog = dialog.preview_off();
     }
-    dialog.on_close_values(|ctx, _, preview| {
-        ctx.data_mut(|data| data.insert_temp(diffuse_closing_preview(), preview));
+    dialog.on_close_values(move |ctx, _, preview| {
+        ctx.data_mut(|data| data.insert_temp(closing, preview));
     })
 }
 
-/// Drops the box a closed Diffuse dialog noted, so a form that notes nothing (a smart edit) cannot store it.
-pub(crate) fn forget_diffuse_closing_preview(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove_temp::<bool>(diffuse_closing_preview()));
-}
-
-/// Takes the box the closing Diffuse dialog noted, so it is stored once and only for the OK that follows it.
-fn take_diffuse_closing_preview(ctx: &egui::Context) -> Option<bool> {
-    let preview = ctx.data(|data| data.get_temp::<bool>(diffuse_closing_preview()));
-    forget_diffuse_closing_preview(ctx);
-    preview
+/// The confirmed runs of `command` that wait for their job, how many dialogs were confirmed, and the number of the
+/// confirmation whose box is stored.
+fn preview_box_runs<'a>(app: &'a mut PhotocraftApp, command: &str) -> (&'a mut Vec<(photocraft_engine::jobs::JobId, bool, u64)>, &'a mut u64, &'a mut u64) {
+    let jobs = &mut app.jobs;
+    if command == OIL_PAINT {
+        (&mut jobs.oil_paint_previews, &mut jobs.oil_paint_confirmed, &mut jobs.oil_paint_stored)
+    } else {
+        (&mut jobs.diffuse_previews, &mut jobs.diffuse_confirmed, &mut jobs.diffuse_stored)
+    }
 }
 
 /// Stores the box of confirmation number `serial`, unless a later confirmation that succeeded already stored its own: jobs
 /// of different documents can end in another order than they were confirmed in, and the last successful OK wins.
-fn store_diffuse_preview(app: &mut PhotocraftApp, serial: u64, preview: bool) {
+fn store_preview_box(app: &mut PhotocraftApp, command: &str, serial: u64, preview: bool) {
     use craft::ui::runtime::memory::{SaveKey, set_saved_value};
-    if serial > app.jobs.diffuse_stored {
-        app.jobs.diffuse_stored = serial;
-        set_saved_value(app.ctx(), &SaveKey::new(DIFFUSE_PREVIEW), Some(preview));
+    let Some(kept) = preview_box(command) else { return };
+    let (_, _, stored) = preview_box_runs(app, command);
+    if serial > *stored {
+        *stored = serial;
+        set_saved_value(app.ctx(), &SaveKey::new(kept.key), Some(preview));
     }
 }
 
-/// The confirmed Diffuse run answered with `reply`: the dialog's Preview box is stored when the run finished. A run that
-/// went to a background job waits for that job, so a job that fails or is cancelled keeps the last successful choice.
-fn remember_diffuse_preview(app: &mut PhotocraftApp, reply: &Value) {
-    let ctx = app.ctx().clone();
-    let Some(preview) = take_diffuse_closing_preview(&ctx) else { return };
-    app.jobs.diffuse_confirmed += 1;
-    let serial = app.jobs.diffuse_confirmed;
+/// The confirmed run of `command` answered with `reply`: the dialog's Preview box is stored when the run finished. A run
+/// that went to a background job waits for that job, so a job that fails or is cancelled keeps the last successful choice.
+fn remember_preview_box(app: &mut PhotocraftApp, command: &str, reply: &Value) {
+    let Some(kept) = preview_box(command) else { return };
+    // Taken, so that it is stored once and only for the OK that follows the close.
+    let closing = kept.closing();
+    let noted = app.ctx().data_mut(|data| {
+        let noted = data.get_temp::<bool>(closing);
+        data.remove_temp::<bool>(closing);
+        noted
+    });
+    let Some(preview) = noted else { return };
+    let (waiting, confirmed, _) = preview_box_runs(app, command);
+    *confirmed += 1;
+    let serial = *confirmed;
     match crate::jobs_ui::pending_job(reply) {
-        Some(job) => app.jobs.diffuse_previews.push((job, preview, serial)),
-        None => store_diffuse_preview(app, serial, preview),
+        Some(job) => waiting.push((job, preview, serial)),
+        None => store_preview_box(app, command, serial, preview),
     }
 }
 
-/// A job ended: when it was a confirmed Diffuse run, its Preview box is stored only if the run was applied.
-pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
-    let Some(i) = app.jobs.diffuse_previews.iter().position(|(job, ..)| *job == e.id) else { return };
-    let (_, preview, serial) = app.jobs.diffuse_previews.remove(i);
+/// A job ended: when it was a confirmed run of `command`, its Preview box is stored only if the run was applied.
+fn on_preview_box_job_event(app: &mut PhotocraftApp, command: &str, e: &photocraft_engine::jobs::JobEvent) {
+    let (waiting, ..) = preview_box_runs(app, command);
+    let Some(i) = waiting.iter().position(|(job, ..)| *job == e.id) else { return };
+    let (_, preview, serial) = waiting.remove(i);
     if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-        store_diffuse_preview(app, serial, preview);
+        store_preview_box(app, command, serial, preview);
     }
+}
+
+/// [`on_preview_box_job_event`] for Diffuse.
+pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    on_preview_box_job_event(app, DIFFUSE, e);
+}
+
+/// [`on_preview_box_job_event`] for Oil Paint.
+pub(crate) fn on_oil_paint_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    on_preview_box_job_event(app, OIL_PAINT, e);
 }
 
 /// What Fade's Reset remembers between the dialog's builds.
@@ -3162,10 +3209,8 @@ pub(super) fn finish(
         {
             restore_field(ctx, &cmd, "cellSize", before);
         }
-        if cmd == DIFFUSE
-            && let Ok(reply) = &outcome
-        {
-            remember_diffuse_preview(app, reply);
+        if let Ok(reply) = &outcome {
+            remember_preview_box(app, &cmd, reply);
         }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);
