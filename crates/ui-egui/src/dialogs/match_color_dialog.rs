@@ -134,7 +134,7 @@ fn thumbnail_image(doc: &Document, layer: Option<LayerId>) -> egui::ColorImage {
 }
 
 /// Keeps the thumbnail of the open Match Color dialog on the source its form names: rendered again only when the
-/// source, the layer or the document's revision changes.
+/// open documents, source, layer or revision change. Reopening the same file can reuse both its ID and revision.
 pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>) {
     let ctx = app.ctx();
     let Some((subject, layer)) = thumbnail_subject(app, fields) else {
@@ -142,7 +142,7 @@ pub(super) fn refresh_thumbnail(app: &PhotocraftApp, fields: &Map<String, Value>
         return;
     };
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (subject.doc.id.0, subject.revision, layer.map(|id| id.0), crate::scratch_reads::generation()).hash(&mut hasher);
+    (app.session.documents_generation(), subject.doc.id.0, subject.revision, layer.map(|id| id.0), crate::scratch_reads::generation()).hash(&mut hasher);
     // Never 0, the key of the row with no picture.
     let key = hasher.finish() | 1;
     if ctx.data(|data| data.get_temp::<Thumbnail>(thumbnail_slot())).is_some_and(|shown| shown.key == key) {
