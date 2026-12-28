@@ -288,7 +288,7 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         .add_enabled_ui(has_selection, |ui| crate::panels::preset_browser::pattern_picker(app, ui, current.as_deref().filter(|_| has_selection).unwrap_or("")))
         .inner;
     if let Some(id) = picked.filter(|_| has_selection) {
-        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id }));
+        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id, "applyToLayer": false }));
     } else if pressed
         && has_selection
         && let Some(id) = current
@@ -296,6 +296,10 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         let _ = app.run("paint.patch", serde_json::json!({ "pattern": id }));
     }
 }
+
+#[cfg(test)]
+#[path = "../../patch_pattern_pick_tests.rs"]
+mod patch_pattern_pick_tests;
 
 /// Content-Aware Move's options; every cell is disabled while the Transform On Drop box is up.
 pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
