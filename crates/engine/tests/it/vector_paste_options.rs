@@ -344,6 +344,26 @@ fn atn_unknown_forms_are_kept_and_legacy_omission_stays_legacy() {
     }
 }
 
+/// A gradient that opening the drawing would turn into pixels does not matter to a mode that
+/// takes the outline: Path and Shape still paste, Pixels still draws it as it is.
+#[test]
+fn a_gradient_that_opens_as_pixels_still_pastes_as_a_path_and_a_shape() {
+    let reflected = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="8">
+      <defs><linearGradient id="g" x2="0.25" spreadMethod="reflect"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect width="10" height="8" fill="url(#g)"/></svg>"##;
+    let mut s = scene(8);
+    *s.clipboard = Some(clip_from_svg(reflected).unwrap());
+    let result = s.execute("edit.paste", json!({"as":"path"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.paths.last().unwrap().path.subpaths.len(), 1);
+    assert!(result["warnings"].as_array().unwrap().iter().all(|w| !w.as_str().unwrap().contains("not editable")), "{result}");
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.paste", json!({"as":"shape"})).unwrap();
+    assert!(matches!(output(&s).content, LayerContent::Shape(_)));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.paste", json!({"as":"pixels"})).unwrap();
+    assert!(matches!(output(&s).content, LayerContent::Raster(_)));
+}
+
 fn recorded_pixels_paste(in_place: bool) -> Descriptor {
     let d = Descriptor::new("null").with("AntA", D::Enumerated { type_id: Id::new("Annt"), value: Id::new("Anno") });
     let d = if in_place { d.with("inPlace", D::Boolean(true)) } else { d };

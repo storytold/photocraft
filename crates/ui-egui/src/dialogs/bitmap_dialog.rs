@@ -9,8 +9,9 @@
 //! the command's params (`resolution` in pixels/inch, `frequency` in lines/inch), so OK, the live
 //! preview, `ui.dialog.set` and `ui.dialog.confirm` work as for every filter dialog.
 
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, NumberUnit, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, NumberUnit, Param, ParamKind};
 use craft::ui::runtime::env::UnitKind;
+use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 
 use crate::PhotocraftApp;
 
@@ -42,6 +43,9 @@ fn input_resolution(app: &PhotocraftApp) -> f64 {
 /// Open defaults: Output starts at the document's resolution (Input, as in Photoshop), Custom
 /// Pattern at the Patterns panel's pattern.
 pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
+    // One draw for this opening: every preview and OK show the same grain, and a recorded step does not keep it.
+    let seed = photocraft_engine::filters_ext::fresh_seed();
+    f.set(photocraft_engine::mode_cmds::BITMAP_DIALOG_SEED, FieldValue::Number(f64::from(seed)));
     f.set("resolution", FieldValue::Number(input_resolution(app)));
     match photocraft_engine::pattern_cmds::resolve(&app.session, "") {
         Some(p) => f.set("pattern", FieldValue::Text(p.id.to_string())),
@@ -49,6 +53,37 @@ pub(crate) fn defaults(app: &PhotocraftApp, f: &mut DialogFields) {
             f.remove("pattern");
         }
     };
+}
+
+/// Set while [`opening_recorded_step`] opens an editor.
+fn recorded_step_flag() -> egui::Id {
+    egui::Id::unique("bitmap recorded step")
+}
+
+/// Runs `open` as the opening of a recorded step's editor: a Bitmap dialog opened in it keeps no method on close, as its
+/// method is the step's and not a choice made from the menu.
+pub(crate) fn opening_recorded_step<T>(app: &mut PhotocraftApp, open: impl FnOnce(&mut PhotocraftApp) -> T) -> T {
+    let ctx = app.ctx().clone();
+    ctx.data_mut(|data| data.insert_temp(recorded_step_flag(), true));
+    let opened = open(app);
+    ctx.data_mut(|data| data.remove::<bool>(recorded_step_flag()));
+    opened
+}
+
+/// Keeps the chosen method for the next opening however the dialog closes (#28997), except in the editor of a recorded
+/// step (see [`opening_recorded_step`]). Only the method: the other values are remembered at OK alone, so it goes into
+/// the dialog's saved values beside them.
+pub(crate) fn keep_method_on_close(ctx: &egui::Context, dialog: HostedParamDialog) -> HostedParamDialog {
+    if ctx.data(|data| data.get_temp::<bool>(recorded_step_flag())).unwrap_or(false) {
+        return dialog;
+    }
+    dialog.on_close_values(|ctx, fields, _| {
+        let Some(method) = fields.text("method") else { return };
+        let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
+        let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+        saved.set("method", FieldValue::Text(method.to_owned()));
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    })
 }
 
 /// The dialog's rows. The filter dialog's opener gives the dialog the Custom Pattern rows.
@@ -96,6 +131,8 @@ pub(crate) fn params(app: &PhotocraftApp) -> Vec<Param> {
     ]
 }
 
+#[cfg(test)]
+mod cancel_memory_tests;
 #[cfg(test)]
 mod tests;
 
