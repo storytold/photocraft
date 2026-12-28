@@ -266,31 +266,63 @@ pub(super) fn vector_mask_rasterize(s: &mut Session, p: &Value) -> Result<Value>
     Ok(json!({ "layer": id.0 }))
 }
 
+/// Why Apply Vector Mask refuses `layer`, if it does. The kind comes first: a shape layer keeps
+/// its path as its vector mask with `vector_mask` empty, so it gets the kind's refusal, not "no
+/// vector mask".
+fn apply_refusal(layer: &photocraft_doc::Layer) -> Result<()> {
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        let kind = layer.content.kind_name();
+        return Err(EngineError::Other(format!("the vector mask of {} {kind} layer cannot be applied", layer.content.article())));
+    }
+    if layer.frame.is_some() {
+        return Err(EngineError::Other("the vector mask of a frame cannot be applied".into()));
+    }
+    let vm = layer.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
+    if !vm.enabled {
+        return Err(EngineError::Other("the vector mask is disabled".into()));
+    }
+    // Only the layer's own Lock All, as Delete does: a lock its group holds was not measured
+    // (#30653); `paint_surface` refuses it with its own message.
+    if layer.locks.all {
+        return Err(EngineError::Other(format!("layer \"{}\" is locked", layer.name)));
+    }
+    // Effects laid out from the pixels would move with the new alpha: a vector mask that hides
+    // the effects is not part of what they are built from, and an aligned Gradient Overlay spans
+    // the bounds of the half-opaque pixels. Baking either would change the composite.
+    let live = |e: &&photocraft_doc::Effect| e.enabled();
+    if layer.advanced.vector_mask_hides_effects && layer.effects.items.iter().any(|e| e.enabled()) {
+        return Err(EngineError::Other("the vector mask of a layer whose effects it hides cannot be applied".into()));
+    }
+    if layer.effects.items.iter().filter(live).any(|e| matches!(e, photocraft_doc::Effect::GradientOverlay { gradient, .. } if gradient.align)) {
+        return Err(EngineError::Other("the vector mask of a layer with an aligned Gradient Overlay cannot be applied".into()));
+    }
+    Ok(())
+}
+
+/// [`apply_refusal`] for the layer the call targets, asked before dispatch drops a floating
+/// selection: a refused Apply leaves the piece floating, with no Move step (#13169).
+pub(crate) fn vector_mask_apply_refusal(s: &Session, p: &Value) -> Result<()> {
+    let Some(st) = s.active() else { return Ok(()) };
+    let id = layer_id(s, p)?;
+    st.doc.layer(id).map_or(Ok(()), apply_refusal)
+}
+
 /// Apply Vector Mask: multiplies the pixels' alpha by the vector mask as the compositor shows it,
 /// density and feather included, then removes the vector mask in one step. A layer mask stays as
 /// it was. Measured in the reference on pixel layers; every other kind of layer, a frame, a
-/// disabled vector mask and the layer's own Lock All are refused with a reason (#31380).
+/// disabled vector mask, the layer's own Lock All, a mask that hides the layer's effects and an
+/// aligned Gradient Overlay are refused with a reason (#31380).
 pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
     s.edit("Apply Vector Mask", |doc, _| {
         let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-        let vm = layer.vector_mask.as_ref().ok_or_else(|| EngineError::Other("layer has no vector mask".into()))?;
-        if !matches!(layer.content, LayerContent::Raster(_)) {
-            let kind = layer.content.kind_name();
-            return Err(EngineError::Other(format!("the vector mask of {} {kind} layer cannot be applied", layer.content.article())));
-        }
-        if layer.frame.is_some() {
-            return Err(EngineError::Other("the vector mask of a frame cannot be applied".into()));
-        }
-        if !vm.enabled {
-            return Err(EngineError::Other("the vector mask is disabled".into()));
-        }
-        // Only the layer's own Lock All, as Delete does: a lock its group holds was not measured
-        // (#30653); `paint_surface` below refuses it with its own message.
-        if layer.locks.all {
-            return Err(EngineError::Other(format!("layer \"{}\" is locked", layer.name)));
-        }
-        let r = layer.surface().map_or(Rect::EMPTY, photocraft_raster::Surface::content_bounds);
+        apply_refusal(layer)?;
+        // A default pixel that is not clear shows everywhere, so the canvas is part of the pixels
+        // to scale too: `content_bounds` holds only what differs from that default.
+        let r = layer.surface().map_or(Rect::EMPTY, |surf| {
+            let bounds = surf.content_bounds();
+            if surf.default_is_clear() { bounds } else { bounds.union(&doc.bounds()) }
+        });
         let n = layer.surface().map_or(4, |surf| surf.channels() as u64);
         // Native samples and the mask's coverage over the pixels' content bounds.
         crate::allocation::check_dense(r, n.saturating_mul(4).saturating_add(8), "applying the vector mask")?;
@@ -298,8 +330,11 @@ pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
         // off-canvas pixels: outside its area the result is only the mask's outside value.
         let mut vector_only = layer.clone();
         vector_only.mask = None;
-        let coverage = photocraft_compose::masks::combined_mask(&vector_only, doc.bounds().union(&r))
+        let doc_bounds = doc.bounds();
+        let coverage = photocraft_compose::masks::combined_mask(&vector_only, doc_bounds.union(&r))
             .ok_or_else(|| EngineError::Other("the vector mask is disabled".into()))?;
+        // Over the canvas alone, for the pixels on it (below); the same mask when `r` is on the canvas.
+        let canvas_coverage = if doc_bounds.contains_rect(&r) { None } else { photocraft_compose::masks::combined_mask(&vector_only, doc_bounds) };
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let format = surf.format();
         if !format.alpha {
@@ -310,6 +345,19 @@ pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
             let mut px = surf.read_region(r);
             let mut m = Vec::new();
             coverage.read_region_into(r, &mut m);
+            // On the canvas the coverage is the compositor's own: built over the canvas alone, its
+            // feather repeats the canvas edge instead of blurring against the off-canvas area.
+            let canvas = r.intersect(&doc_bounds);
+            if let Some(canvas_coverage) = canvas_coverage.as_ref().filter(|_| !canvas.is_empty()) {
+                let mut on_canvas = Vec::new();
+                canvas_coverage.read_region_into(canvas, &mut on_canvas);
+                let (w, cw) = (r.width() as usize, canvas.width() as usize);
+                for (row, vals) in on_canvas.chunks_exact(cw).enumerate() {
+                    let at = (canvas.y0 - r.y0) as usize + row;
+                    let from = at * w + (canvas.x0 - r.x0) as usize;
+                    m[from..from + cw].copy_from_slice(vals);
+                }
+            }
             for (q, k) in px.chunks_exact_mut(n).zip(&m) {
                 if let Some(a) = q.get_mut(alpha) {
                     *a *= k;

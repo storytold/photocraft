@@ -2,7 +2,9 @@
 //! the pixels in one step; a layer mask stays; groups, smart objects, adjustment layers, a disabled
 //! vector mask and Lock All are refused.
 
-use photocraft_doc::{Document, LayerId};
+use std::sync::Arc;
+
+use photocraft_doc::{Document, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -136,4 +138,105 @@ fn bad_params_and_no_document_are_errors() {
         assert!(s.execute(APPLY, params.clone()).is_err(), "{params}");
         assert_eq!((doc(&s).clone(), s.active().unwrap().history.past_len()), before, "{params}");
     }
+}
+
+/// A layer opaque through its default pixel, as KRA imports it: with no stored tiles, and with a
+/// tile of other pixels. Apply masks every canvas pixel, so the composite stays the same.
+#[test]
+fn a_layer_opaque_through_its_default_pixel_is_masked() {
+    for tile in [false, true] {
+        let (mut s, id) = setup("rgb", 16);
+        s.execute("layer.vectorMask.edit", json!({"density": 50, "feather": 4})).unwrap();
+        let doc_mut = Arc::make_mut(s.active_mut().unwrap().doc_mut());
+        let l = doc_mut.layer_mut(id).unwrap();
+        let fmt = l.surface().unwrap().format();
+        let mut surface = photocraft_raster::Surface::with_default(fmt, &[0.2, 0.4, 0.6, 1.0]);
+        if tile {
+            let r = photocraft_geom::Rect::new(5, 5, 15, 15);
+            surface.write_region(r, &[0.9, 0.1, 0.1, 1.0].repeat(100));
+        }
+        l.content = LayerContent::Raster(surface);
+        let before = doc(&s).clone();
+        s.execute(APPLY, json!({})).unwrap();
+        let layer = doc(&s).layer(id).unwrap();
+        assert!(layer.vector_mask.is_none(), "tile {tile}");
+        let off = worst(&before, doc(&s));
+        assert!(off <= 1e-3, "tile {tile}: the composite changed by {off}");
+        let surf = layer.surface().unwrap();
+        // Far from the mask's path the default pixel's alpha is now the mask's outside value.
+        assert!(surf.sample_channel(60, 50, 3) < 0.6, "tile {tile}");
+        s.undo();
+        assert_eq!(doc(&s), &before, "tile {tile}");
+    }
+}
+
+/// A shape layer's path is its vector mask but `vector_mask` is empty: it gets the kind's refusal.
+#[test]
+fn a_shape_layer_gets_the_kind_refusal() {
+    let (mut s, _) = setup("rgb", 8);
+    s.execute("shape.create", json!({"kind": "rect", "rect": [2, 2, 20, 20], "fill": "#000000"})).unwrap();
+    refused(&mut s, json!({}), "Shape layer");
+}
+
+/// A refused Apply leaves a floating selection floating: no Move step, the piece where it was.
+#[test]
+fn a_refused_apply_leaves_a_floating_selection_floating() {
+    let (mut s, _) = setup("rgb", 8);
+    s.execute("layer.vectorMask.enabled", json!({"enabled": false})).unwrap();
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(APPLY, json!({})).unwrap_err().to_string();
+    assert!(err.contains("disabled"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+}
+
+/// Effects laid out from the pixels would change with the new alpha, so those layers are refused;
+/// an effect that does not depend on it is no reason to refuse.
+#[test]
+fn refused_when_effects_would_move_with_the_new_alpha() {
+    use photocraft_doc::{Effect, FxCommon, Gradient};
+    let overlay = |align| Effect::GradientOverlay {
+        common: FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0),
+        gradient: Gradient {
+            stops: vec![(0.0, photocraft_color::Color::rgb(1.0, 0.0, 0.0)), (1.0, photocraft_color::Color::rgb(0.0, 0.0, 1.0))],
+            align,
+            ..Gradient::default()
+        },
+        dither: false,
+        interpolation: None,
+    };
+    let stroke = Effect::ColorOverlay { common: FxCommon::new(photocraft_doc::BlendMode::Normal, 1.0), color: photocraft_color::Color::rgb(0.0, 1.0, 0.0) };
+    let set = |s: &mut Session, id: LayerId, items: Vec<Effect>, hides: bool| {
+        let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap();
+        l.effects.items = items;
+        l.advanced.vector_mask_hides_effects = hides;
+    };
+    let (mut s, id) = setup("rgb", 8);
+    set(&mut s, id, vec![overlay(true)], false);
+    refused(&mut s, json!({}), "aligned Gradient Overlay");
+    set(&mut s, id, vec![stroke.clone()], true);
+    refused(&mut s, json!({}), "effects it hides");
+    // Neither: an unaligned overlay, and effects that the mask does not hide.
+    set(&mut s, id, vec![overlay(false), stroke], false);
+    s.execute(APPLY, json!({})).unwrap();
+}
+
+/// Pixels past the canvas edge do not change how the feather looks on the canvas: the coverage
+/// there is the compositor's own, built over the canvas alone.
+#[test]
+fn off_canvas_pixels_leave_the_feather_on_the_canvas_alone() {
+    let (mut s, id) = setup("rgb", 16);
+    s.execute("layer.vectorMask.edit", json!({"feather": 5, "path": {"subpaths": [{"knots": [[0, 0], [80, 0], [80, 60], [0, 60]]}]}})).unwrap();
+    let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(id).unwrap();
+    let fmt = l.surface().unwrap().format();
+    let mut surface = photocraft_raster::Surface::new(fmt);
+    surface.write_region(photocraft_geom::Rect::new(-20, 0, 60, 60), &[0.2, 0.4, 0.6, 1.0].repeat(80 * 60));
+    l.content = LayerContent::Raster(surface);
+    let before = doc(&s).clone();
+    s.execute(APPLY, json!({})).unwrap();
+    let off = worst(&before, doc(&s));
+    assert!(off <= 1e-3, "the composite changed by {off}");
 }

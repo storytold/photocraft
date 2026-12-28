@@ -103,6 +103,7 @@ pub use shape::{
 };
 pub(crate) use shape::{map_path, map_shape, shift_shape, translate_vectors_wrapped};
 pub use shape::{shape_attributes_paste_refusal, shape_look_locked};
+pub(crate) use vector_mask::vector_mask_apply_refusal;
 pub use vector_mask::{VectorMaskDropTarget, vector_mask_drop_target};
 use vector_mask::{
     toggle_vector_mask, vector_mask_add, vector_mask_apply, vector_mask_delete, vector_mask_edit, vector_mask_info, vector_mask_move, vector_mask_rasterize,
@@ -345,7 +346,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "layer.vectorMask.apply",
             "Apply Vector Mask",
             [],
-            r##"{"layer":id?} (bakes the vector mask, with its density and feather, into the pixels' transparency and removes it; a layer mask stays; pixel layers only, refused for a disabled vector mask and Lock All)"##,
+            r##"{"layer":id?} (bakes the vector mask, with its density and feather, into the pixels' transparency and removes it; a layer mask stays; pixel layers only, refused for a disabled vector mask, Lock All, a mask that hides the layer's effects and an aligned Gradient Overlay)"##,
             has_layer,
             vector_mask_apply
         ),
