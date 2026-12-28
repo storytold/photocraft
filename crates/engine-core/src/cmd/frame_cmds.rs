@@ -246,6 +246,17 @@ fn query(s: &mut Session, p: &Value) -> Result<Value> {
     let id = frame_id(s, p)?;
     Ok(info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?))
 }
+/// The smart object a frame holds for `l`: `l` itself when it is one.
+fn image_of(doc: &Document, l: &Layer) -> Result<Layer> {
+    if matches!(l.content, LayerContent::Smart(_)) { Ok(l.clone()) } else { crate::smart_cmds::layer_to_smart(doc, l) }
+}
+/// A layer that becomes a frame's smart object keeps its id, but loses its variables as in Convert to Smart Object
+/// (#26715). Called while the layer is still in `doc`; one that already is a smart object keeps them.
+fn drop_converted_variables(doc: &mut Document, id: LayerId) {
+    if doc.layer(id).is_some_and(|l| !matches!(l.content, LayerContent::Smart(_))) {
+        crate::variables_cmds::drop_variables_of(doc, &std::collections::HashSet::from([id]));
+    }
+}
 fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let f = geometry(p)?;
     let content = match p.get("layer") {
@@ -269,11 +280,12 @@ fn new_frame(s: &mut Session, p: &Value) -> Result<Value> {
                 if frame_of(doc, id).is_some() {
                     return Err(bad("that layer is already a frame's image"));
                 }
-                let mut child = if matches!(l.content, LayerContent::Smart(_)) { l.clone() } else { crate::smart_cmds::layer_to_smart(doc, l)? };
+                let mut child = image_of(doc, l)?;
                 if matches!(l.content, LayerContent::Raster(_)) {
                     // A framed pixel layer loses its locks; a smart object keeps them (#33938).
                     child.locks = Default::default();
                 }
+                drop_converted_variables(doc, id);
                 child.id = id;
                 Some(child)
             }
@@ -389,6 +401,8 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = crate::group_options::GroupOptions::parse("layer.groupLayers", p)?;
         let name = opts.name.clone().unwrap_or_else(|| st.doc.next_layer_name("Frame"));
         let gid = s.edit("Add Frame to Layers", |doc, active| {
+            // The framed layer becomes a smart object: its variables go with it, as in Convert to Smart Object.
+            let bound = crate::variables_cmds::bound_layers(doc);
             let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let mut image = if background { crate::smart_cmds::layer_to_smart(doc, layer)? } else { crate::smart_cmds::empty_layer_to_smart(doc, layer)? };
             image.visible = true;
@@ -399,6 +413,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
             refresh(&mut frame);
             let gid = frame.id;
             *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = frame;
+            crate::variables_cmds::drop_unbound(doc, &bound);
             crate::layer_multi_cmds::check_group_depth(doc, "Add Frame to Layers")?;
             *active = Some(gid);
             Ok(gid)
@@ -422,6 +437,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let grouped = s.execute("layer.new.groupFromLayers", grouping)?;
     let id = LayerId(grouped.get("layer").and_then(Value::as_u64).ok_or_else(|| bad("grouping returned no layer"))?);
     let r = s.edit("Add Frame to Layers", |doc, _| {
+        let bound = crate::variables_cmds::bound_layers(doc);
         let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         let mut children = group.children().ok_or_else(|| bad("not a group"))?.to_vec();
         // A frame shows what it frames: when every layer it takes in is hidden, show them so the
@@ -460,6 +476,7 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         l.frame = Some(Box::new(f));
         l.blend = blend;
         refresh(l);
+        crate::variables_cmds::drop_unbound(doc, &bound);
         Ok(())
     });
     match r {
@@ -625,15 +642,18 @@ fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     Ok(info(s.active().and_then(|st| st.doc.layer(id)).ok_or(EngineError::NoLayer(id))?))
 }
-/// Insert/replace the image, preserving the container's identity and placement.
+/// Insert/replace the image, preserving the container's identity and placement. The variables of an image it
+/// replaces go with that layer.
 pub fn put_content(doc: &mut Document, id: LayerId, layer: Layer) -> Result<()> {
     check_lock(doc, id)?;
+    let bound = crate::variables_cmds::bound_layers(doc);
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     if l.frame.is_none() {
         return Err(bad("not a frame"));
     }
     let children = l.children_mut().ok_or_else(|| bad("frame is not a container"))?;
     *children = vec![layer];
+    crate::variables_cmds::drop_unbound(doc, &bound);
     Ok(())
 }
 /// Refuse an occupied frame before command dispatch can settle a floating selection.
@@ -661,10 +681,11 @@ fn set_content(s: &mut Session, p: &Value) -> Result<Value> {
         if !replace && doc.layer(id).and_then(Layer::children).is_some_and(|c| !c.is_empty()) {
             return Err(bad("the frame already has content; pass replace: true to replace it"));
         }
-        let mut child = if matches!(src.content, LayerContent::Smart(_)) { src.clone() } else { crate::smart_cmds::layer_to_smart(doc, src)? };
+        let mut child = image_of(doc, src)?;
         if copy {
             child = child.duplicate();
         } else {
+            drop_converted_variables(doc, source);
             child.id = source;
             doc.remove(source).ok_or(EngineError::NoLayer(source))?;
         }
