@@ -262,6 +262,7 @@ pub use dialogs::snapshot_dialog;
 pub(crate) use dialogs::solid_fill_ui;
 pub use dialogs::stack_dialog;
 pub use dialogs::stroke_ui;
+pub use dialogs::svg_open_ui;
 pub use dialogs::targa_options_ui;
 pub use dialogs::tiff_options_ui;
 pub use dialogs::vp_ui;
@@ -820,6 +821,12 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// SVGs whose size is being read before the Open SVG dialog opens (#8910).
+    pub(crate) svg_measures: Vec<svg_open_ui::Measure>,
+    /// SVGs whose size is known, waiting for the Open SVG dialog while another is open.
+    pub(crate) svg_waiting: std::collections::VecDeque<svg_open_ui::Waiting>,
+    /// SVGs read again because the file changed since the dialog showed its size.
+    pub(crate) svg_remeasure: Vec<(String, Option<svg_open_ui::DropSlot>)>,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).

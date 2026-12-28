@@ -57,12 +57,11 @@ pub struct OpenTab {
     pub order: Option<OpenOrder>,
 }
 
-/// A file's place in a set opened together (File › Open with several files, paths on the command
-/// line, the OS's "open these documents"): the set's tabs end up in its order whatever order the
-/// background opens finish in (#3248), small files first otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A file's place in a set opened together. The tabs follow the set's order even if the files
+/// finish in a different order or wait for an Open SVG dialog (#3248, #8910).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOrder {
-    /// The set, from [`begin_batch`].
+    /// The set, from [`begin_batch`] or [`begin_drop_batch`].
     pub batch: u64,
     /// The file's position in the set.
     pub seq: usize,
@@ -111,6 +110,9 @@ pub(crate) struct OpenBatch {
     /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
     /// nearest one still open.
     base: usize,
+    /// A set dropped on the tab strip that may wait for an SVG size dialog ([`begin_drop_batch`]): the neighbours the
+    /// set goes between, kept as ids because the tabs around it can close or move meanwhile (#8910).
+    drop: Option<DropAnchor>,
     /// Every member whose document is in place. The one with the highest `seq` still open is the one the
     /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
     opened: Vec<OpenMember>,
@@ -120,6 +122,15 @@ pub(crate) struct OpenBatch {
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
+}
+
+/// The tabs a set dropped on the tab strip goes between.
+#[derive(Clone, Debug)]
+struct DropAnchor {
+    /// The documents left of the drop when it landed.
+    left: Vec<DocId>,
+    /// The document right of it, if any.
+    right: Option<DocId>,
 }
 
 /// A file whose background open was refused at the job limit, waiting for a slot: started by
@@ -581,11 +592,30 @@ pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, or
 /// Start a set of files opened together: the `batch` of their [`OpenOrder`]s. Its tabs follow the
 /// documents and opens already there. Call [`end_batch`] once every member has been started.
 pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
+    let base = app.session.documents().len() + app.jobs.opens.len();
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
-    let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), raw_held: false, failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, drop: None, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
+}
+
+/// Start a set dropped at the tab `slot` that may wait for one or more SVG size dialogs: its tabs go between the
+/// neighbours the drop had, however the tabs around them change meanwhile (#8910). Call [`end_batch`] once every
+/// member has been started.
+pub(crate) fn begin_drop_batch(app: &mut PhotocraftApp, slot: usize) -> u64 {
+    let docs = app.session.documents();
+    let drop = DropAnchor { left: docs.iter().take(slot).map(|d| d.doc.id).collect(), right: docs.get(slot).map(|d| d.doc.id) };
+    let id = begin_batch(app);
+    if let Some(batch) = app.jobs.batches.iter_mut().find(|b| b.id == id) {
+        batch.drop = Some(drop);
+    }
+    id
+}
+
+/// Forgets every set except the `keep` ones (a cancelled request ends the sets it started, but not those an Open SVG
+/// dialog still waits on), dropping their failure messages.
+pub(crate) fn keep_batches(app: &mut PhotocraftApp, keep: &[u64]) {
+    app.jobs.batches.retain(|b| keep.contains(&b.id));
 }
 
 /// Record one member's failure message on its set, for the grouped alert at [`end_batch`].
@@ -612,7 +642,8 @@ fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
     let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
     let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
     let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
-    held.chain(queued).chain(opening).collect()
+    // An SVG's size being read, or its dialog open, keeps its set too (#8910).
+    held.chain(queued).chain(opening).chain(crate::svg_open_ui::waiting_batches(app)).collect()
 }
 
 /// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, shown, or
@@ -729,6 +760,7 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
     // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
     // else before one after it. The set's first tab position holds only while no member is open.
     let tabs: Vec<(DocId, Opening)> = app.session.documents().iter().filter(|st| st.doc.id != document).map(|st| (st.doc.id, st.opening)).collect();
+    let at = |document: DocId| tabs.iter().position(|(id, _)| *id == document);
     let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
     let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
     let slot = alive()
@@ -736,7 +768,13 @@ fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Opt
         .max_by_key(|(seq, _)| *seq)
         .map(|(_, at)| at + 1)
         .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
-        .unwrap_or_else(|| batch.base.min(tabs.len()));
+        .unwrap_or_else(|| match &batch.drop {
+            // A set dropped on the tabs starts after the nearest neighbour left of the drop that is still open.
+            Some(drop) => drop.left.iter().rev().find_map(|id| at(*id)).map_or(0, |i| i + 1),
+            None => batch.base.min(tabs.len()),
+        });
+    // And never after the neighbour right of the drop.
+    let slot = batch.drop.as_ref().and_then(|drop| drop.right.and_then(at)).map_or(slot, |right| slot.min(right));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =
@@ -1020,6 +1058,8 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if pressed(ctx) {
         settle_healing(app);
     }
+    // An SVG whose file changed under the Open SVG dialog is read again, once the dialog has refused its OK.
+    crate::svg_open_ui::remeasure(app);
     let ended = app.session.poll_jobs();
     // A finishing step's script event (Print) may have picked a preset: it applies to the tool active now, before
     // handling the events changes anything.
@@ -1342,6 +1382,10 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     crate::liquify_ui::on_job_event(app, &e);
     healing_ended(app, &e);
     if ended_elsewhere(app, &e) {
+        return;
+    }
+    // An SVG's size, read before the Open SVG dialog (#8910).
+    if crate::svg_open_ui::on_measure_event(app, &e) {
         return;
     }
     if app.jobs.place.as_ref().is_some_and(|p| p.job == e.id)
