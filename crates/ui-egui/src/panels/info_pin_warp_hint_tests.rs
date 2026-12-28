@@ -1,5 +1,6 @@
 //! The hint line while a Pin Warp session is open: what a click does, how it ends and what Shift and Alt add (#31221).
 
+use craft::ui::runtime::frame::take_output;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -46,11 +47,17 @@ fn has(h: &H, text: &str) -> bool {
     h.query_all_by_label_contains(text).next().is_some()
 }
 
-fn open(h: &mut H) {
+/// Opens the session and returns what the live region announced while the panel caught up.
+fn open(h: &mut H) -> Vec<String> {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.puppetWarp", json!({})).unwrap();
-    h.run_steps(6);
+    let mut heard = Vec::new();
+    for _ in 0..6 {
+        h.run_steps(1);
+        heard.extend(take_output(&h.ctx).announcements.iter().map(ToString::to_string));
+    }
     assert!(h.state().distort.puppet.is_some(), "the session is open");
+    heard
 }
 
 #[test]
@@ -72,7 +79,9 @@ fn an_open_session_shows_its_hint_in_place_of_the_tools_and_commit_and_cancel_br
             let mut h = harness(tool);
             let tool_line = if tool == Tool::Move { MOVE } else { "Drag to paint with the foreground color." };
             assert!(has(&h, tool_line), "{tool:?}: the tool's hint first");
-            open(&mut h);
+            let heard = open(&mut h);
+            let expected = format!("{} {}", first_line(), second_line());
+            assert_eq!(heard.iter().filter(|text| **text == expected).count(), 1, "{tool:?}: the session hint is announced once: {heard:?}");
             assert!(shows(&h, first_line()), "{tool:?}: session hint");
             assert!(shows(&h, second_line()), "{tool:?}: session options line");
             assert!(!has(&h, tool_line), "{tool:?}: tool hint gone");
