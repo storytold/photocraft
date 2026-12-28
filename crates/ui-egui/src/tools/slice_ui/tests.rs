@@ -143,3 +143,37 @@ fn a_reused_number_does_not_transfer_selection_between_auto_and_stored_slices() 
     apply(&mut app, SliceEvent::Command(SliceCommand::Promote));
     assert!(matches!(selected_target(&app), Some(SliceTarget::Stored(_))), "explicit promotion keeps the new slice selected");
 }
+
+/// A script's two steps run between view syncs. Even an identical replacement is a new slice.
+#[test]
+fn a_script_reusing_the_deleted_slice_id_does_not_select_the_replacement() {
+    let mut app = app();
+    draw(&mut app, DocRect::new(0.0, 0.0, 40.0, 30.0));
+    let id = app.session.active().unwrap().doc.slices.list[0].id;
+    assert_eq!(selected_target(&app), Some(SliceTarget::Stored(id)));
+
+    let steps = json!([["slice.delete", {"slice": id}], ["slice.new", {"rect": [0, 0, 40, 30]}]]);
+    let reply = app.run("file.scripts.browse", json!({"steps": steps})).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["results"][1]["result"]["slice"], id);
+    assert_eq!(selected_target(&app), None);
+    apply(&mut app, SliceEvent::Command(SliceCommand::Delete));
+    assert!(app.session.active().unwrap().doc.slices.get(id).is_some());
+}
+
+#[test]
+fn slices_from_guides_does_not_select_a_grid_cell_with_the_old_id() {
+    let mut app = app();
+    app.run("view.newGuide", json!({"orientation": "vertical", "position": 50})).unwrap();
+    draw(&mut app, DocRect::new(10.0, 10.0, 40.0, 30.0));
+    let id = app.session.active().unwrap().doc.slices.list[0].id;
+    assert_eq!(selected_target(&app), Some(SliceTarget::Stored(id)));
+
+    apply(&mut app, SliceEvent::Command(SliceCommand::FromGuides));
+    let grid = app.session.active().unwrap().doc.slices.clone();
+    assert_eq!(grid.list.len(), 2);
+    assert!(grid.get(id).is_some());
+    assert_eq!(selected_target(&app), None);
+    apply(&mut app, SliceEvent::Command(SliceCommand::Delete));
+    assert_eq!(app.session.active().unwrap().doc.slices, grid);
+}

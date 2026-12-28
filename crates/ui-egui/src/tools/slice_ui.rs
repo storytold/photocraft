@@ -58,7 +58,10 @@ struct Selection {
 
 #[derive(Clone, Debug, PartialEq)]
 enum SelectedPiece {
-    Stored(u32),
+    Stored {
+        id: u32,
+        instance: std::sync::Arc<()>,
+    },
     /// Auto slices only have a number within the layout that produced them.
     Auto {
         bounds: photocraft_geom::Rect,
@@ -384,7 +387,7 @@ fn set_selection(app: &mut PhotocraftApp, number: Option<usize>, id: Option<u32>
     app.ui.slices.selection = number.and_then(|_| {
         let st = app.session.active_tracked()?;
         let piece = match id {
-            Some(id) => SelectedPiece::Stored(id),
+            Some(id) => SelectedPiece::Stored { id, instance: st.doc.slices.get(id)?.instance.clone() },
             None => SelectedPiece::Auto { bounds: st.doc.bounds(), layout: layout(&st.doc).collect() },
         };
         Some(Selection { activation: app.session.active_generation(), source: st.source(), piece })
@@ -423,10 +426,20 @@ pub(crate) fn sync_selection(app: &mut PhotocraftApp, same_document: bool) {
         return;
     };
     let Some(st) = app.session.active() else { return };
-    if let Some((_, _, source)) = &app.path_document
-        && let Some(old) = source.upgrade()
-        && (std::sync::Arc::ptr_eq(&old, &st.doc) || (old.bounds() == st.doc.bounds() && old.slices == st.doc.slices))
+    let previous = app.path_document.as_ref().and_then(|(_, _, source)| source.upgrade());
+    if previous.as_ref().is_some_and(|old| std::sync::Arc::ptr_eq(old, &st.doc)) {
+        return;
+    }
+    // Scripts and Slices From Guides can replace a slice between syncs, even with
+    // one identical in every saved field. Check its identity before comparing content.
+    if let SelectedPiece::Stored { id, instance } = &selection.piece
+        && !st.doc.slices.get(*id).is_some_and(|slice| std::sync::Arc::ptr_eq(&slice.instance, instance))
     {
+        app.ui.slices.preview = None;
+        set_selection(app, None, None);
+        return;
+    }
+    if previous.is_some_and(|old| old.bounds() == st.doc.bounds() && old.slices == st.doc.slices) {
         return;
     }
     match &selection.piece {
@@ -436,7 +449,7 @@ pub(crate) fn sync_selection(app: &mut PhotocraftApp, same_document: bool) {
                 set_selection(app, None, None);
             }
         }
-        SelectedPiece::Stored(id) => {
+        SelectedPiece::Stored { id, .. } => {
             let id = *id;
             let pieces = slices::resolve(&st.doc);
             let mut matches = pieces.iter().filter(|r| r.id == Some(id));
