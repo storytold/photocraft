@@ -3,7 +3,7 @@
 //! a right-to-left line, whose trailing spaces sit on its left, the same mirrored. Box text keeps hanging them.
 
 use photocraft_doc::TextLayer;
-use photocraft_doc::text::{CharStyle, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape};
+use photocraft_doc::text::{CharStyle, Orientation, ParagraphRun, ParagraphStyle, TextAlign, TextDirection, TextRun, TextShape};
 
 use crate::{TextEngine, TextLayout};
 
@@ -86,5 +86,17 @@ fn the_line_extent_stays_the_text_without_its_spaces() {
         let (x0, x1, _) = extent(&l, "Ab   ");
         let line = &l.lines[0];
         assert!((line.x0 - x0).abs() < 0.5 && (line.x1 - x1).abs() < 0.5, "{align:?} {direction:?}: {line:?} vs ink {x0}..{x1}");
+    }
+}
+
+#[test]
+fn vertical_point_text_keeps_hanging_its_spaces() {
+    for align in [TextAlign::Right, TextAlign::Center] {
+        let mut e = TextEngine::new();
+        let vertical = |text: &str| TextLayer { orientation: Orientation::Vertical, ..layer(text, align, TextDirection::Ltr, 1.0, TextShape::Point) };
+        let plain = e.layout(&vertical("Ab"), 72.0);
+        let with = e.layout(&vertical("Ab   "), 72.0);
+        let ink = |l: &TextLayout| l.glyphs.iter().take(2).map(|g| (g.x, g.y)).collect::<Vec<_>>();
+        assert_eq!(ink(&plain), ink(&with), "{align:?}");
     }
 }

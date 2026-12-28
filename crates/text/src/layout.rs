@@ -431,7 +431,7 @@ impl Layouter {
             box_rect,
             path_range: crate::warp::path_range_length(&t.shape).map(|n| n.min(f32::MAX as f64) as f32),
             on_path: matches!(t.shape, TextShape::Path { .. }),
-            point: matches!(t.shape, TextShape::Point) && t.dynamic.is_none(),
+            point: matches!(t.shape, TextShape::Point) && t.dynamic.is_none() && !vertical,
             area,
             space_px: &space_px,
             whole_pixel: (!t.fractional_widths).then(|| document_pixel(&t.transform, vertical)),
@@ -564,8 +564,8 @@ struct Env<'a> {
     path_range: Option<f32>,
     /// Path text, with or without an explicit span.
     on_path: bool,
-    /// Point text proper: not on a path, in an area or laid out as a dynamic block. Its trailing whitespace counts
-    /// when it is aligned right or centred (#27425).
+    /// Horizontal point text proper: not on a path, in an area or laid out as a dynamic block. Its trailing whitespace
+    /// counts when it is aligned right or centred (#27425). Vertical point text was not measured and keeps hanging it.
     point: bool,
     area: Option<crate::area::AreaShape>,
     /// Set when [`TextLayer::fractional_widths`] is off: one document pixel along the lines, in

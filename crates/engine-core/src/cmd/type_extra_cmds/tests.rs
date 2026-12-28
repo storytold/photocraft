@@ -1318,3 +1318,21 @@ fn missing_font_ranges_cover_an_empty_layer_and_the_runs_of_a_filled_one() {
     s.execute("type.edit", json!({"layer": id.0, "runs": runs})).unwrap();
     assert!(missing_font_ranges(text(&s, id)).is_empty(), "the replacement restyles the empty run");
 }
+
+/// #27425: vertical point text keeps hanging its trailing spaces, so converting it with spaces at the end of its
+/// column moves nothing either way.
+#[test]
+fn vertical_point_text_with_trailing_spaces_converts_in_place() {
+    for align in ["left", "center", "right"] {
+        let mut s = session(8);
+        s.execute("image.canvasSize", json!({"width": 300, "height": 400})).ok();
+        let r = s.execute("type.create", json!({"x": 150, "y": 100, "text": "Ab   ", "font": "Inter", "size": 30, "align": align})).unwrap();
+        let id = LayerId(r["layer"].as_u64().unwrap());
+        s.execute("type.orientation.vertical", json!({})).unwrap();
+        let before = ink(&s, id);
+        s.execute("type.convertToParagraphText", json!({"layer": id.0})).unwrap();
+        assert_eq!(ink(&s, id), before, "{align}: to paragraph text");
+        s.execute("type.convertToPointText", json!({"layer": id.0})).unwrap();
+        assert_eq!(ink(&s, id), before, "{align}: and back");
+    }
+}
