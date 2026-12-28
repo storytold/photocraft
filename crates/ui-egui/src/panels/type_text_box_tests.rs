@@ -104,6 +104,33 @@ fn a_typed_size_keeps_the_left_and_top_edges() {
 }
 
 #[test]
+fn a_change_of_part_of_a_pixel_applies() {
+    let mut h = line("Hello World");
+    let before = values(&h)[2];
+    let typed = ((before + 0.3) * 10.0).round() / 10.0;
+    type_into(&mut h, "Width", &typed.to_string());
+    assert!((values(&h)[2] - typed).abs() < 0.05, "{} from {before}, typed {typed}", values(&h)[2]);
+}
+
+/// With several layers selected the fields show their joint box of painted pixels, and a typed size scales the active
+/// layer's letters by as much as before.
+#[test]
+fn a_size_typed_with_several_layers_selected_scales_from_the_letters() {
+    let mut h = line("Hello World");
+    let text = h.state().session.active().unwrap().active_layer.unwrap().0;
+    // A copy in the same place, so the joint box is that of one layer's letters.
+    h.state_mut().run("type.create", json!({"x": ORIGIN[0], "y": ORIGIN[1], "text": "Hello World", "size": 48})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": text, "mode": "add"})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(4);
+    let (shown, letters) = (values(&h), ink(&h));
+    assert!(near(&shown, &letters), "the joint box of the letters: {shown:?} and {letters:?}");
+    let double = letters[2] * 2.0;
+    type_into(&mut h, "Width", &double.to_string());
+    assert!((ink(&h)[2] - double).abs() <= 2.0, "{} for {double}", ink(&h)[2]);
+}
+
+#[test]
 fn opening_free_transform_does_not_move_the_fields() {
     let mut h = line("Hello World");
     let before = values(&h);
