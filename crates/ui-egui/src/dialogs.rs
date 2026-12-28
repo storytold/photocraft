@@ -743,6 +743,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     convert_layers_filters_prompt::answer,
     convert_smart_filters_info::answer,
     flatten_hidden_alert::answer,
+    merge_spot_prompt::answer,
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
@@ -1463,6 +1464,7 @@ mod convert_smart_filters_info_tests;
 pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
+pub(crate) mod merge_spot_prompt;
 #[cfg(test)]
 mod mezzotint_last_type_tests;
 #[cfg(test)]
