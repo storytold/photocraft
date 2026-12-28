@@ -529,8 +529,29 @@ fn gray_histogram_bin(gray: f64, hdr_gray: bool) -> usize {
 /// A 16-bit sample (`range` 32768) or an 8-bit Grayscale one rounded to its stored integer level,
 /// as a 0..1 fraction; other samples come back unchanged.
 fn quantise_gray(raw: f64, mode: ColorMode, range: f64) -> f64 {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => level / range,
+        None => raw,
+    }
+}
+
+/// A gray sample as a 0..1 fraction, with its term for the sum: the whole level for a rounded sample, else the fraction.
+fn gray_sample(raw: f64, mode: ColorMode, range: f64) -> (f64, f64) {
+    match whole_gray_level(raw, mode, range) {
+        Some(level) => (level / range, level),
+        None => (raw, raw),
+    }
+}
+
+/// What the mean of the sum terms of `gray_sample` is multiplied by: 1 for whole levels, else the gray range.
+fn gray_mean_scale(mode: ColorMode, range: f64) -> f64 {
+    if whole_gray_level(0.0, mode, range).is_some() { 1.0 } else { range }
+}
+
+/// The whole stored level of a sample that `quantise_gray` rounds; `None` for samples it leaves unchanged.
+fn whole_gray_level(raw: f64, mode: ColorMode, range: f64) -> Option<f64> {
     let whole_levels = range == gray_range(SampleType::U16) || (mode == ColorMode::Grayscale && range == gray_range(SampleType::U8));
-    if whole_levels { (raw.clamp(0.0, 1.0) * range).round() / range } else { raw }
+    whole_levels.then(|| (raw.clamp(0.0, 1.0) * range).round())
 }
 
 /// How the median of a document's gray values is taken.
@@ -745,6 +766,7 @@ fn measure_features_impl(
     let mut values: Vec<Vec<u16>> = vec![Vec::new(); n];
     let mut float_values: Vec<Vec<f32>> = vec![Vec::new(); n];
     let hdr_gray = mode == ColorMode::Grayscale && range == gray_range(SampleType::F32);
+    let mean_scale = gray_mean_scale(mode, range);
     for y in 0..h {
         for x in 0..w {
             let l = label[y * w + x];
@@ -760,11 +782,12 @@ fn measure_features_impl(
                 let raw = f64::from(gray[y * w + x]);
                 // Photoshop stores 16-bit channels as integer levels in 0..=32768 (#16518).
                 // Composited 8-bit grayscale can fall between levels, so it is rounded too.
-                let g = quantise_gray(raw, mode, range);
+                let (g, summand) = gray_sample(raw, mode, range);
                 f.gray_min = f.gray_min.min(g);
                 f.gray_max = f.gray_max.max(g);
-                // Sum levels, not fractions: a flat 8-bit patch must total a whole number.
-                sums[l as usize] += g * range;
+                // Sum whole levels in level units, so a flat 8-bit patch totals a whole number; samples left
+                // unrounded keep the normalized sum, scaled once at the end.
+                sums[l as usize] += summand;
                 // The histogram bins the raw sample, not the quantised level.
                 if levels.is_none()
                     && let Some(hist) = f.histograms.first_mut()
@@ -786,7 +809,7 @@ fn measure_features_impl(
     }
     for (i, f) in feats.iter_mut().enumerate() {
         f.perimeter = per[i];
-        f.gray_mean = sums[i] / f.area.max(1.0);
+        f.gray_mean = sums[i] / f.area.max(1.0) * mean_scale;
         f.gray_min *= range;
         f.gray_max *= range;
         f.gray_median = match median_of {
