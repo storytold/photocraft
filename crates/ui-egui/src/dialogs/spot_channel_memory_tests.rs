@@ -132,9 +132,7 @@ fn an_empty_name_is_not_kept() {
     set(&mut app, id, "name", json!(""));
     set(&mut app, id, "color", json!([0.0, 1.0, 0.0]));
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    let (name, color, _) = opens_with(&mut app);
-    assert!(name.starts_with("Spot Color "), "the next New Spot Channel opens with {name:?}");
-    assert_eq!(color, "#00ff00");
+    assert_eq!(opens_with(&mut app), ("Spot Color 2".into(), "#00ff00".into(), 55.0));
 }
 
 /// A spot channel's options trim the name the channel gets; New Spot Channel keeps that trimmed name, and none when it
@@ -153,5 +151,5 @@ fn the_options_keep_the_trimmed_name() {
     rename(&mut app, " Mine ");
     assert_eq!(opens_with(&mut app).0, "Mine");
     rename(&mut app, " Spot Color 7 ");
-    assert!(opens_with(&mut app).0.starts_with("Spot Color "), "an automatic name is not kept");
+    assert_eq!(opens_with(&mut app).0, "Spot Color 8", "an automatic name is not kept");
 }
