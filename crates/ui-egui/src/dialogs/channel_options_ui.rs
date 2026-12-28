@@ -185,15 +185,23 @@ type NameSwap = Option<(String, String)>;
 
 fn build(key: &'static str, kind: Kind, swap: NameSwap) -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
     let was_spot = std::cell::Cell::new(false);
+    // Whether the Name field shows the spot name the swap put there: only that one goes back, not a typed name that
+    // happens to be the same.
+    let offered_shown = std::cell::Cell::new(false);
     move |f: &mut DialogFields| {
         let spot = f.text("indicates") == Some("spot");
         if was_spot.replace(spot) != spot
             && let Some((own, offered)) = &swap
         {
             // Spot Color offers the spot name, and Masked or Selected Areas again the old one; a name typed in between stays.
-            let (from, to) = if spot { (own, offered) } else { (offered, own) };
-            if f.text("name") == Some(from.as_str()) {
-                f.set("name", FieldValue::Text(to.clone()));
+            if spot {
+                let untouched = f.text("name") == Some(own.as_str());
+                if untouched {
+                    f.set("name", FieldValue::Text(offered.clone()));
+                }
+                offered_shown.set(untouched);
+            } else if offered_shown.replace(false) && f.text("name") == Some(offered.as_str()) {
+                f.set("name", FieldValue::Text(own.clone()));
             }
         }
         // Bound to the opening values: on its own the form draws the rows' defaults, and OK sends those (#27469).
@@ -321,18 +329,18 @@ fn new_spot_memory() -> SaveKey {
     SaveKey::named(params::memory_scope(NEW_SPOT))
 }
 
-/// Whether `name` is one New Spot Channel works out itself ("Spot Color N", or an empty name, which the command turns
-/// into one): it is not kept, so the next one is the next free number, as for an "Alpha N" in `params`.
+/// Whether `name` is one New Spot Channel works out itself ("Spot Color N" as the engine numbers it, without a leading
+/// zero, or an empty name, which the command turns into one): it is not kept, so the next one is the next free number,
+/// as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim: `channel.newSpot` keeps them.
 fn automatic_spot_name(name: &str) -> bool {
-    let name = name.trim();
-    name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): a custom
-/// name stays, trimmed as the channel gets it, an automatic one is left out. `solidity` is the key the confirmed values
-/// hold the percentage under.
-fn remember_for_new_spot(ctx: &egui::Context, confirmed: &DialogFields, solidity: &str) {
-    let name = confirmed.text("name").map(str::trim).filter(|name| !automatic_spot_name(name));
+/// name stays as the channel has it (trimmed when the name was sent, as `channel.options` trims it; as it was when it
+/// was not), an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
+fn remember_for_new_spot(ctx: &egui::Context, confirmed: &DialogFields, solidity: &str, name_sent: bool) {
+    let name = confirmed.text("name").map(|name| if name_sent { name.trim() } else { name }).filter(|name| !automatic_spot_name(name));
     let kept = name
         .map(|name| ("name", FieldValue::Text(name.to_owned())))
         .into_iter()
@@ -368,6 +376,7 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     } else {
         let mut command = params(&result.fields, &channel);
         let mut changed_spot = false;
+        let mut name_sent = false;
         if let Some(opening) = captured.get("opening").and_then(Value::as_object)
             && let Some(values) = command.as_object_mut()
         {
@@ -382,14 +391,22 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
             // What was changed in a spot channel's options is what the next New Spot Channel opens with (#32126).
             // A channel turned into a spot one, or an OK without a change, was not measured: nothing is kept then.
             changed_spot = opening.get("indicates") == Some(&json!("spot")) && values.len() > 1 && !turned;
+            name_sent = values.contains_key("name");
         }
+        // The spot channel's name and ink: an OK the command takes without changing them (a name only trimmed) keeps
+        // nothing either.
+        let spot_channel = |app: &PhotocraftApp| {
+            let ch = app.session.active()?.doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
+            Some((ch.name.clone(), ch.spot))
+        };
+        let before = spot_channel(app);
         let done = app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command);
         let alpha = channel.is_u64() && result.fields.text("indicates") != Some("spot");
         if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
             remember_for_new_channel(ctx, &result.fields);
         }
-        if done.is_ok() && changed_spot {
-            remember_for_new_spot(ctx, &result.fields, "opacity");
+        if done.is_ok() && changed_spot && spot_channel(app) != before {
+            remember_for_new_spot(ctx, &result.fields, "opacity", name_sent);
         }
         done
     };

@@ -126,3 +126,15 @@ fn channel_options_from_automation_renames_only_with_a_name() {
     h.state_mut().run("channel.options", json!({"channel": 0, "name": "Ink"})).unwrap();
     assert_eq!(names(&h), ["Ink"]);
 }
+
+/// A typed name that happens to equal the offered spot name is still the user's: switching back keeps it.
+#[test]
+fn a_typed_name_equal_to_the_offered_one_is_kept() {
+    let mut h = opened_on(0);
+    h.event(egui::Event::Text("Spot Color 1".into()));
+    h.run_steps(2);
+    choose(&mut h, "Spot Color");
+    assert_eq!(name_shown(&h), "Spot Color 1");
+    choose(&mut h, "Masked Areas");
+    assert_eq!(name_shown(&h), "Spot Color 1");
+}
