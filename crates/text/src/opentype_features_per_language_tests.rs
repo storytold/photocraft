@@ -330,8 +330,8 @@ fn text_a_fallback_face_draws_leaves_the_features_unknown() {
     assert!(engine.fonts.opentype_features_at(&layer(&[("Breuk こ", language)]), 1).is_some());
     // Neutral text takes the script of the text around it, which decides the face.
     assert!(engine.fonts.opentype_features_at(&layer(&[("Breuk 1/2", language)]), "Breuk 1".len()).is_some());
-    // A run with no language is not checked.
-    assert!(engine.fonts.opentype_features_at(&layer(&[("こんにちは", None)]), 0).is_some());
+    // The same for a run with no language, as in an opened PSD (#32343).
+    assert_eq!(engine.fonts.opentype_features_at(&layer(&[("こんにちは", None)]), 0), None);
 }
 
 #[test]

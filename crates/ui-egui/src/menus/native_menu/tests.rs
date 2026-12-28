@@ -232,6 +232,7 @@ fn native_cut_without_type_edit_keeps_pixel_clipboard_behavior() {
     let (mut h, synced, events) = harness(false);
     h.state_mut().run("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
     h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(synced.borrow().last().unwrap().find(&CommandRef::new("edit.cut")).map(|it| it.enabled), Some(true));
     click(&mut h, &events, "edit.cut");
