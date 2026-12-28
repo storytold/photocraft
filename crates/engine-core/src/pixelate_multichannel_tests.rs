@@ -47,12 +47,15 @@ fn facet_and_fragment_are_one_step_that_one_undo_takes_back_and_every_ink_stays_
     }
 }
 
-/// Not changed by the fix: one channel that is targeted or named is filtered alone.
+/// One channel that is targeted is filtered alone, as before the fix. One that is named used to be
+/// refused right after the conversion and now is filtered alone too.
 #[test]
 fn facet_and_fragment_on_one_targeted_or_named_channel_change_only_that_channel() {
     for (id, _) in FILTERS {
-        // Not the alpha channel: its one hard edge doesn't change under these filters, so it can't show which channel ran.
-        for channel in [0, 1] {
+        // Facet leaves the alpha channel's one hard-edged square unchanged, so it can't show which
+        // channel ran; Fragment changes the square's edges, so the alpha channel is tested for it.
+        let channels_to_test: &[usize] = if id == "filter.pixelate.fragment" { &[0, 1, 3] } else { &[0, 1] };
+        for &channel in channels_to_test {
             for named in [false, true] {
                 let mut s = converted(8);
                 let before = channels(&s);
