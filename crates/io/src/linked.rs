@@ -42,6 +42,37 @@ pub fn embedded_file_name(meta: &Metadata, uuid: &str) -> Option<String> {
         .map(|header| header.name)
 }
 
+/// The file name of a PSD linked-layer item that is not embedded: an external (`liFE`) or alias
+/// (`liFA`) item with `uuid`, which PSD import keeps as `Linked { path: <uuid> }`. `None` when no such
+/// item exists (the path is then a path on disk, or the uuid of an embedded file); an empty name
+/// when the item records none.
+pub fn external_item_name(meta: &Metadata, uuid: &str) -> Option<String> {
+    if uuid.is_empty() {
+        return None;
+    }
+    meta.psd_global_blocks
+        .iter()
+        .filter(|(_, k, _)| craft_psd::smart::is_linked_layer_key(k))
+        .flat_map(|(_, _, data)| craft_psd::smart::iter_linked_records(data))
+        .filter(|record| record.uuid == Some(uuid.as_bytes()))
+        .find_map(|record| external_item_header_name(record.item()?))
+}
+
+/// The file name in the header of a non-embedded (`liFE` or `liFA`) item: kind, version, Pascal id,
+/// then the Unicode name (a `u32` count of UTF-16 units, trailing NULs dropped). `None` for any
+/// other kind or a header cut short.
+fn external_item_header_name(item: &[u8]) -> Option<String> {
+    if !matches!(item.get(..4)?, b"liFE" | b"liFA") {
+        return None;
+    }
+    let at = 9usize.checked_add(usize::from(*item.get(8)?))?;
+    let units = usize::try_from(be_u32(item, at)?).ok()?;
+    let start = at.checked_add(4)?;
+    let raw = item.get(start..start.checked_add(units.checked_mul(2)?)?)?;
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
+    Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned())
+}
+
 /// Whether a smart object's file is kept inside the document: embedded bytes, or the uuid of an
 /// embedded (`liFD`) file in the PSD's linked-layer blocks, which PSD import keeps as
 /// `Linked { path: <uuid> }`. A path on disk, or the uuid of an external (`liFE`) or alias item, is
@@ -462,6 +493,23 @@ mod tests {
         ] {
             assert_eq!(jpeg_size(&bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn external_items_are_named_by_their_header() {
+        let mut data = encode_linked_file(&LinkedFile { uuid: "emb".into(), file_name: "in.png".into(), bytes: vec![1; 3] });
+        for (uuid, kind) in [("ext", b"liFE"), ("ali", b"liFA")] {
+            let mut item = encode_linked_file(&LinkedFile { uuid: uuid.into(), file_name: format!("{uuid}.psb"), bytes: Vec::new() });
+            item[8..12].copy_from_slice(kind);
+            data.extend(item);
+        }
+        let mut meta = Metadata::default();
+        meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
+        assert_eq!(external_item_name(&meta, "ext").as_deref(), Some("ext.psb"));
+        assert_eq!(external_item_name(&meta, "ali").as_deref(), Some("ali.psb"));
+        assert_eq!(external_item_name(&meta, "emb"), None, "an embedded item is not external");
+        assert_eq!(external_item_name(&meta, "missing"), None);
+        assert_eq!(external_item_name(&meta, ""), None);
     }
 
     #[test]

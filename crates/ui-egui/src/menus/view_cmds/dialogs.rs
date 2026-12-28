@@ -2807,14 +2807,20 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 },
                 _ => None,
             };
-            let title = match linked {
-                Some(path) => {
-                    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                    crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", name)])
-                }
+            // The link of an opened PSD's external item is the item's uuid: it names the file only by
+            // the file name the item records, with no folder to start in.
+            let item_name = linked.and_then(|path| photocraft_io::linked::external_item_name(&st.doc.metadata, path));
+            let name = match (&item_name, linked) {
+                (Some(name), _) => Some(name.as_str()),
+                (None, Some(path)) => path.rsplit(['/', '\\']).next(),
+                (None, None) => None,
+            };
+            let title = match name.filter(|name| !name.is_empty()) {
+                Some(name) => crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", name)]),
                 None => tl!("Replace File").to_string(),
             };
             let initial_dir = linked
+                .filter(|_| item_name.is_none())
                 .and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok())
                 .and_then(|file| file.parent().filter(|dir| dir.is_dir()).map(|dir| dir.to_string_lossy().into_owned()))
                 .or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
