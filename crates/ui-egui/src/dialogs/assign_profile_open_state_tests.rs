@@ -33,12 +33,21 @@ fn tag(app: &PhotocraftApp) -> Option<std::sync::Arc<Vec<u8>>> {
     app.session.active().unwrap().doc.icc_profile.clone()
 }
 
+fn history(app: &PhotocraftApp) -> Vec<String> {
+    app.session.active().unwrap().history.entries()
+}
+
+/// Presses OK and checks that the command ran: one more History state, Assign Profile.
 fn confirm(app: &mut PhotocraftApp, id: craft::ui::dialog::DialogId) {
+    let before = history(app).len();
     let ctx = app.ctx().clone();
     crate::dialogs::confirm(app, &ctx, id).expect("OK");
     for _ in 0..3 {
         crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(app, ui));
     }
+    let after = history(app);
+    assert_eq!(after.len(), before + 1, "OK ran the command: {after:?}");
+    assert_eq!(after.last().map(String::as_str), Some("Assign Profile"));
 }
 
 /// A tagged document opens on its own profile in every colour model, and OK right away keeps the tag.
@@ -58,6 +67,33 @@ fn a_tagged_document_opens_on_its_own_profile() {
             photocraft_engine::color_cmds::profile_from_bytes(after.as_ref().unwrap()).unwrap().description,
             photocraft_engine::color_cmds::profile_from_bytes(before.as_ref().unwrap()).unwrap().description,
             "{mode:?}: OK at once keeps the profile"
+        );
+    }
+}
+
+/// An Indexed document takes the RGB profiles: it opens on the working space when tagged with it, else
+/// on its own profile, and OK right away keeps the tag.
+#[test]
+fn an_indexed_document_opens_on_its_own_profile() {
+    for profile in ["working", "adobe-rgb-compat"] {
+        let mut app = app_with(None);
+        app.run("image.mode.indexedColor", json!({})).unwrap();
+        app.run("edit.assignProfile", json!({"profile": profile})).unwrap();
+        let before = tag(&app).expect("tagged");
+        let (id, shown) = opens_on(&mut app);
+        if profile == "working" {
+            assert_eq!(shown, "working", "tagged with the working RGB");
+        } else {
+            let doc = app.session.active().unwrap().doc.clone();
+            let own = app.session.color().resolve(profile, None, None).unwrap();
+            assert_eq!(app.session.color().resolve(&shown, Some(&doc), None).unwrap().description, own.description, "opens on {shown}");
+        }
+        confirm(&mut app, id);
+        let after = tag(&app).expect("still tagged");
+        assert_eq!(
+            photocraft_engine::color_cmds::profile_from_bytes(&after).unwrap().description,
+            photocraft_engine::color_cmds::profile_from_bytes(&before).unwrap().description,
+            "{profile}: OK at once keeps the profile"
         );
     }
 }
@@ -86,6 +122,28 @@ fn a_profile_confirmed_elsewhere_does_not_decide_the_next_opening() {
     assert_eq!(shown, "none", "an untagged document opens on Don't Color Manage");
 }
 
+/// The choice the dialog opened on is its document's own: OK after another document became active refuses,
+/// so `none` from an untagged document does not clear the tag of the one now in front.
+#[test]
+fn ok_after_another_document_became_active_is_refused() {
+    let mut app = app_with(None);
+    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
+    let (id, shown) = opens_on(&mut app);
+    assert_eq!(shown, "none");
+    new_document(&mut app, None);
+    app.run("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
+    let before = tag(&app);
+    assert!(before.is_some());
+    let steps = history(&app);
+    let ctx = app.ctx().clone();
+    let _ = crate::dialogs::confirm(&mut app, &ctx, id);
+    for _ in 0..3 {
+        crate::testing::run_ui(&ctx, Default::default(), |ui| crate::dialogs::run(&mut app, ui));
+    }
+    assert_eq!(tag(&app), before, "the active document keeps its profile");
+    assert_eq!(history(&app), steps, "nothing ran on it");
+}
+
 /// A document tagged with the working space opens on the working-space choice.
 #[test]
 fn a_document_tagged_with_the_working_space_opens_on_working() {
@@ -97,13 +155,19 @@ fn a_document_tagged_with_the_working_space_opens_on_working() {
 }
 
 /// Documents the specification does not cover (32-bit Gray, Duotone) keep opening on the choice
-/// last confirmed, as they did before.
+/// last confirmed on one of them, as they did before. An OK on a measured document does not erase it.
 #[test]
 fn documents_outside_the_specification_keep_the_remembered_choice() {
     let mut app = app_with(Some("image.mode.grayscale"));
-    let (id, _) = opens_on(&mut app);
     let ctx = app.ctx().clone();
-    app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("working")).unwrap();
+    app.run("image.mode.bits32", json!({})).unwrap();
+    let (id, _) = opens_on(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("sgray")).unwrap();
+    confirm(&mut app, id);
+    // An OK on a document whose opening is specified remembers nothing for the others.
+    new_document(&mut app, Some("image.mode.grayscale"));
+    let (id, _) = opens_on(&mut app);
+    app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("dot-gain-20-compat")).unwrap();
     confirm(&mut app, id);
     for mode in ["image.mode.bits32", "image.mode.duotone"] {
         new_document(&mut app, Some("image.mode.grayscale"));
@@ -113,7 +177,7 @@ fn documents_outside_the_specification_keep_the_remembered_choice() {
             app.run(mode, json!({})).unwrap();
         }
         let (id, shown) = opens_on(&mut app);
-        assert_eq!(shown, "working", "{mode}: opens on the remembered choice");
+        assert_eq!(shown, "sgray", "{mode}: opens on the choice last confirmed on such a document");
         app.framework.dialogs.cancel_by_id(&ctx, id);
     }
 }
