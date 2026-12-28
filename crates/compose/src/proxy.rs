@@ -28,7 +28,8 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     let mut todo = std::collections::BTreeSet::new();
     for (c, _) in s.tiles() {
         let r = c.rect();
-        let reach = Rect::new(ceil(r.x0), ceil(r.y0), ceil(r.x1), ceil(r.y1)).intersect(&whole);
+        let lower = |v: i32| if v == i32::MIN { v.div_euclid(k) } else { ceil(v) };
+        let reach = Rect::new(lower(r.x0), lower(r.y0), ceil(r.x1), ceil(r.y1)).intersect(&whole);
         todo.extend(reach.tiles());
     }
     let mut chunk = Vec::new();
@@ -196,10 +197,18 @@ mod tests {
         assert_eq!(small.pixel(500_000_000, 500_000_000), vec![0.0, 1.0, 0.0, 1.0]);
         assert!(small.tile_count() <= 2);
         // A factor beyond the row-read limit samples pixel by pixel.
+        s.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
         let huge = downsample(&s, 1 << 20);
         assert_eq!(huge.pixel(0, 0), s.pixel(0, 0));
     }
 
+    #[test]
+    fn downsampling_keeps_the_saturated_lower_edge() {
+        let mut s = Surface::new(photocraft_color::PixelFormat::RGBA8);
+        s.write_pixel(i32::MIN, i32::MIN, &[0.0, 1.0, 0.0, 1.0]);
+        let k = i32::MIN.div_euclid(3);
+        assert_eq!(downsample(&s, 3).pixel(k, k), vec![0.0, 1.0, 0.0, 1.0]);
+    }
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
     use photocraft_doc::{Effect, Fill, GradientStyle, LayerMask};

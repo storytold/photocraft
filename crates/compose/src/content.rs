@@ -66,6 +66,10 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                     }
                     buffer
                 }
+                _ if matches!(f, Fill::Gradient { .. }) && cx.ink_source.is_some() => match crate::cmyk::split::gradient_part(layer, rect, cx) {
+                    Some(s) => surface_to_buffer_with(&s, rect, alloc)?,
+                    None => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
+                },
                 _ if cx.mode == photocraft_color::ColorMode::Cmyk => {
                     let frame = fill_frame(layer, cx.canvas);
                     let native_rect = if matches!(f, Fill::Solid(_)) { Rect::new(0, 0, 1, 1) } else { rect };

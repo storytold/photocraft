@@ -225,8 +225,13 @@ pub(crate) fn combined_mask_held(layer: &Layer, canvas: Rect, held: Option<&Held
     if let Some(s) = held.and_then(|h| h.0.lock().unwrap_or_else(|e| e.into_inner()).0.get(&k).cloned()) {
         return Some(s);
     }
+    let generation = photocraft_raster::spill::read_error_generation();
     let surface = cached_mask(cache(), k, || (build_mask(layer, canvas), layer.mask.as_ref().map(|m| m.surface.clone())));
-    if let Some(h) = held {
+    if let Some(h) = held
+        && surface.scratch_health().is_ok()
+        && layer.mask.as_ref().is_none_or(|m| m.surface.scratch_health().is_ok())
+        && photocraft_raster::spill::check_since(generation).is_ok()
+    {
         let bytes = surface_bytes(&surface);
         let mut h = h.0.lock().unwrap_or_else(|e| e.into_inner());
         if h.1.saturating_add(bytes) <= HELD_MASK_BYTES && h.0.insert(k, surface.clone()).is_none() {

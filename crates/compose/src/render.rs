@@ -243,7 +243,9 @@ pub(crate) fn eight_bit_rgb(doc: &Document) -> bool {
 /// then restores the values they had (also on unwind): a nested rayon job can run another tile
 /// on this thread mid-composite, and clearing the flags there broke the outer tile (#1112).
 pub(crate) fn in_blend_space<R>(lab: bool, hdr: bool, eight_bit: bool, f: impl FnOnce() -> R) -> R {
-    super::filter_layer::from_top(|| psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f))))
+    advanced::with_repeat_depth(0, || {
+        super::filter_layer::from_top(|| psblend::with_lab_mix(lab, || psblend::with_hdr(hdr, || psblend::with_eight_bit(eight_bit, f))))
+    })
 }
 
 /// The document's own CMYK profile for reading its CMYK pixels (`None`: not a CMYK document,
@@ -485,6 +487,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
             fx_over_budget: false,
             tone_luts: prepare_tones(std::slice::from_ref(layer), 0),
             curve_levels: true,
+            ink_source: None,
             doc: None,
             layer_keys: Default::default(),
         },

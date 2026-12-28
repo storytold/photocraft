@@ -221,15 +221,18 @@ fn stand_in_effect(e: &mut Effect, planes: Planes) {
     }
 }
 
-/// Bytes the dense CMYK ramp of a gradient fill takes per pixel: five `f32` samples.
-const CMYK_RAMP_BYTES_PER_PIXEL: u64 = 5 * 4;
+/// Convert just the requested part of a stand-in gradient, keeping its
+/// native interpolation and document-space placement at all canvas sizes.
+pub(crate) fn gradient_part(layer: &Layer, rect: Rect, cx: &Ctx) -> Option<Surface> {
+    let (original, planes) = cx.ink_source?;
+    let source = original.layer(layer.id)?;
+    let LayerContent::Fill(f @ Fill::Gradient { .. }) = &source.content else { return None };
+    let frame = crate::fill_frame(source, cx.canvas);
+    let ink = crate::gradient_fill::render_cmyk_fill(f, rect, frame, original.depth)?;
+    Some(stand_in_surface(&ink, planes))
+}
 
-/// Largest dense CMYK ramp prepared over the whole canvas for a stand-in gradient (about 160 MP).
-/// A larger one is left to the stand-in's own RGB ramp, drawn tile by tile, instead of allocating
-/// it up front whatever region is asked for.
-const MAX_CMYK_RAMP_BYTES: u64 = 3 << 30;
-
-fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect) {
+fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType) {
     // The compositor never draws a hidden layer (nor what is clipped to it): no stand-in needed.
     if !l.visible {
         return;
@@ -239,9 +242,6 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
             *s = stand_in_surface(s, planes);
         }
     };
-    let frame = crate::fill_frame(l, canvas);
-    // A fill covers the canvas and beyond, where effects near its edges reach.
-    let reach = canvas.inflate(crate::effects::margin(l).saturating_add(1));
     match &mut l.content {
         LayerContent::Raster(s) => *s = stand_in_surface(s, planes),
         LayerContent::Text(t) => cache(&mut t.cache),
@@ -252,20 +252,11 @@ fn stand_in_layer(l: &mut Layer, planes: Planes, depth: SampleType, canvas: Rect
             if let Some(c) = l.fill_cache.as_mut().filter(|c| c.fill == *f) {
                 c.surface = stand_in_surface(&c.surface, planes);
                 stand_in_fill(&mut c.fill, planes, depth);
-            } else if matches!(f, Fill::Gradient { .. })
-                && u64::from(reach.width()).saturating_mul(u64::from(reach.height())).saturating_mul(CMYK_RAMP_BYTES_PER_PIXEL) <= MAX_CMYK_RAMP_BYTES
-                && let Some(s) = crate::gradient_fill::render_cmyk_fill(f, reach, frame, depth)
-            {
-                // A gradient is the compositor's own CMYK ramp (an RGB ramp of the stand-in
-                // colours would interpolate differently), given as the fill's rendered pixels.
-                let mut fill = f.clone();
-                stand_in_fill(&mut fill, planes, depth);
-                l.fill_cache = Some(photocraft_doc::FillCache { fill, surface: stand_in_surface(&s, planes) });
             }
             stand_in_fill(f, planes, depth);
         }
         LayerContent::Adjustment(a) => stand_in_adjustment(a, planes),
-        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| stand_in_layer(c, planes, depth, canvas)),
+        LayerContent::Group(g) => g.children.iter_mut().for_each(|c| stand_in_layer(c, planes, depth)),
         // A filter has no colours of its own. Only a hidden one gets here: a visible filter layer
         // leaves this route (`layer_supported`).
         LayerContent::Filter(_) => {}
@@ -282,7 +273,7 @@ pub(super) fn stand_in(doc: &Document, planes: Planes) -> Document {
     d.icc_profile = None;
     let space = crate::cmyk_space(doc);
     photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
-        d.layers.iter_mut().for_each(|l| stand_in_layer(l, planes, doc.depth, doc.bounds()));
+        d.layers.iter_mut().for_each(|l| stand_in_layer(l, planes, doc.depth));
     });
     d
 }
@@ -328,8 +319,8 @@ fn combine(cmy: &Buffer, k: &Buffer) -> CmykBuffer {
 pub(super) fn render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, tile: i32, mut sink: impl FnMut(CmykBuffer) -> Result<(), E>) -> Result<(), E> {
     let (cmy, k) = (stand_in(doc, CMY), stand_in(doc, K));
     let no_patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
-    let a = StandIn { doc: &cmy, cx: Ctx { curve_levels: false, ..Ctx::for_doc(&cmy, &no_patterns) } };
-    let b = StandIn { doc: &k, cx: Ctx { curve_levels: false, ..Ctx::for_doc(&k, &no_patterns) } };
+    let a = StandIn { doc: &cmy, cx: Ctx { curve_levels: false, ink_source: Some((doc, CMY)), ..Ctx::for_doc(&cmy, &no_patterns) } };
+    let b = StandIn { doc: &k, cx: Ctx { curve_levels: false, ink_source: Some((doc, K)), ..Ctx::for_doc(&k, &no_patterns) } };
     let rows = crate::band_rows_for(rect.width(), band_rows);
     let mut y = rect.y0;
     while y < rect.y1 {
@@ -348,7 +339,7 @@ pub(super) fn render_bands<E>(doc: &Document, rect: Rect, band_rows: i32, tile: 
 pub(super) fn render_planes(doc: &Document, rect: Rect, planes: Planes) -> Buffer {
     let d = stand_in(doc, planes);
     let no_patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
-    let s = StandIn { doc: &d, cx: Ctx { curve_levels: false, ..Ctx::for_doc(&d, &no_patterns) } };
+    let s = StandIn { doc: &d, cx: Ctx { curve_levels: false, ink_source: Some((doc, planes)), ..Ctx::for_doc(&d, &no_patterns) } };
     s.prepare(rect);
     s.tile(rect)
 }

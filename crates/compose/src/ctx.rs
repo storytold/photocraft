@@ -15,11 +15,21 @@ pub(crate) struct RenderVectorMasks {
 fn mask_fingerprint(mask: &photocraft_doc::VectorMask) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (mask.enabled, mask.linked, mask.density.to_bits(), mask.feather.to_bits(), mask.path.inverted, mask.path.subpaths.len()).hash(&mut h);
+    (mask.enabled, mask.linked, mask.density.to_bits(), mask.feather.to_bits(), mask.path.inverted, mask.path.fill_rule as u8, mask.path.subpaths.len())
+        .hash(&mut h);
     for sub in &mask.path.subpaths {
-        (sub.closed, sub.knots.len()).hash(&mut h);
-        for k in sub.knots.iter().take(2).chain(sub.knots.last()) {
-            (k.anchor.x.to_bits(), k.anchor.y.to_bits(), k.in_ctrl.x.to_bits(), k.out_ctrl.y.to_bits()).hash(&mut h);
+        (sub.closed, sub.op as u8, sub.knots.len()).hash(&mut h);
+        for k in &sub.knots {
+            (
+                k.anchor.x.to_bits(),
+                k.anchor.y.to_bits(),
+                k.in_ctrl.x.to_bits(),
+                k.in_ctrl.y.to_bits(),
+                k.out_ctrl.x.to_bits(),
+                k.out_ctrl.y.to_bits(),
+                k.smooth,
+            )
+                .hash(&mut h);
         }
     }
     h.finish()
@@ -32,7 +42,13 @@ impl RenderVectorMasks {
             // A cheap content fingerprint picks the bucket, so a lookup compares only masks that
             // already look alike instead of every mask the render has seen (quadratic in layers).
             let bucket = masks.entry(mask_fingerprint(mask)).or_default();
-            match bucket.iter().find(|(m, _)| m == mask) {
+            match bucket.iter().find(|(m, _)| {
+                m.enabled == mask.enabled
+                    && m.linked == mask.linked
+                    && m.density.to_bits() == mask.density.to_bits()
+                    && m.feather.to_bits() == mask.feather.to_bits()
+                    && m.path == mask.path
+            }) {
                 Some((_, slot)) => slot.clone(),
                 None => {
                     let slot = VectorMaskSlot::default();
@@ -87,6 +103,8 @@ pub(crate) struct Ctx<'a> {
     /// Whether 8-bit RGB Curves put each channel's output on a whole level
     /// ([`adjust::tone_luts_depth_in`]); false for the split route's CMYK stand-ins.
     pub(crate) curve_levels: bool,
+    /// Native gradient inputs for the CMYK stand-in, kept out of whole-canvas caches.
+    pub(crate) ink_source: Option<(&'a Document, [usize; 3])>,
 }
 
 /// Memo of effect-map input identities for this render. A layer and its resolved bevel textures
@@ -163,6 +181,7 @@ impl<'a> Ctx<'a> {
             layer_keys: Default::default(),
             tone_luts: prepare_tones(&doc.layers, 0),
             curve_levels: true,
+            ink_source: None,
         }
     }
 

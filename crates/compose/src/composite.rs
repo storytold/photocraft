@@ -581,7 +581,19 @@ fn composite_layer_plain_with<A: BufferAlloc>(
         // them, each placed over the original backdrop) is added to the
         // pass-through result. Exact when the children blend Normal, close
         // otherwise (matches psd-tools clipping-mask3/4/5).
-        if has_clipped && let (Some(before), Some(iso)) = (before, advanced::render_repeat_with(layer, rect, cx, alloc)?) {
+        if has_clipped && let Some(before) = before {
+            let iso = match advanced::render_repeat_with(layer, rect, cx, alloc)? {
+                Some(iso) => iso,
+                None => {
+                    // Clip the siblings to masked child coverage, even when the isolated
+                    // twin would require another full group render.
+                    let mut iso = alloc.clone(backdrop)?;
+                    for (p, k) in iso.px.iter_mut().zip(advanced::group_coverage(layer, rect, cx, alloc)?) {
+                        p[3] = k;
+                    }
+                    iso
+                }
+            };
             let mut clipped_iso = alloc.clone(&iso)?;
             advanced::composite_clipped_with(clipped, &mut clipped_iso, cx, alloc)?;
             let mut without = alloc.clone(&before)?;

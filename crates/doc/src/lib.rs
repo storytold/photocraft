@@ -287,20 +287,26 @@ impl LayerMask {
         }
         let ch = self.surface.channels();
         if ch > 1 {
-            // Only the first channel is a mask value. Read a band of rows at a time, so the
-            // multichannel samples never exist for the whole region next to the result.
-            const BAND_SAMPLES: usize = 1 << 20;
-            let width = (r.width() as usize).max(1);
-            let rows = (BAND_SAMPLES / (width * ch)).max(1) as i32;
+            // Read each tile once, even for a row too wide for the scratch budget.
+            // A whole tile has 256² pixels, each with at most five channels.
+            let width = r.width() as usize;
             out.clear();
-            out.reserve(n);
-            let mut band = Vec::new();
-            let mut y = r.y0;
-            while y < r.y1 {
-                let y1 = y.saturating_add(rows).min(r.y1);
-                self.surface.read_region_into(Rect::new(r.x0, y, r.x1, y1), &mut band);
-                out.extend(band.chunks_exact(ch).map(|p| p[0]));
-                y = y1;
+            out.resize(n, 0.0);
+            let mut tile = Vec::new();
+            for coord in r.tiles() {
+                let part = coord.rect().intersect(&r);
+                if part.is_empty() {
+                    continue;
+                }
+                self.surface.read_region_into(part, &mut tile);
+                let x = part.x0.abs_diff(r.x0) as usize;
+                let y = part.y0.abs_diff(r.y0) as usize;
+                for (j, row) in tile.chunks_exact(part.width() as usize * ch).enumerate() {
+                    let start = (y + j) * width + x;
+                    for (v, pix) in out[start..].iter_mut().zip(row.chunks_exact(ch)) {
+                        *v = pix[0];
+                    }
+                }
             }
         } else {
             self.surface.read_region_into(r, out);
@@ -1995,8 +2001,22 @@ mod mask_values_tests {
     use photocraft_color::PixelFormat;
 
     #[test]
-    fn a_multichannel_mask_reads_its_first_channel_in_bands() {
-        // Wider than one band's rows, so the read crosses several bands.
+    fn a_wide_mask_row_keeps_each_tile_in_place() {
+        let mut mask = LayerMask::reveal_all();
+        mask.surface = Surface::new(PixelFormat::RGBA32F);
+        let r = Rect::new(-2, -1, 1 << 20, 1);
+        mask.surface.write_pixel(-1, -1, &[0.25, 0.5, 0.75, 1.0]);
+        mask.surface.write_pixel((1 << 20) - 1, 0, &[0.75, 0.5, 0.25, 1.0]);
+        let mut out = Vec::new();
+        mask.values_into(r, &mut out);
+        assert_eq!(out.len(), r.width() as usize * 2);
+        assert_eq!(out[1], 0.25);
+        assert_eq!(out.last(), Some(&0.75));
+        assert_eq!(out[r.width() as usize], 0.0);
+    }
+
+    #[test]
+    fn a_multichannel_mask_reads_its_first_channel_across_tiles() {
         let (w, h) = (700u32, 400u32);
         let mut surface = Surface::new(PixelFormat::RGBA32F);
         let r = Rect::from_xywh(0, 0, w, h);

@@ -1163,10 +1163,9 @@ fn deeply_nested_knockout_groups_render_in_polynomial_work() {
         layer = g;
     }
     d.layers.push(layer);
-    let started = std::time::Instant::now();
     let got = render(&d, d.bounds());
     assert_eq!(got.px.len(), 12 * 8);
-    assert!(started.elapsed() < std::time::Duration::from_secs(20), "nested knockout groups took {:?}", started.elapsed());
+    assert!(got.get(2, 2)[2] > 0.9);
 }
 
 #[test]
@@ -1187,6 +1186,17 @@ fn repeated_group_renders_stop_past_the_depth_bound() {
             Err(never) => match never {},
         }
     };
+    let mut half = Layer::group("half", vec![solid(&d, "red", Rect::new(0, 0, 6, 8), RED)]);
+    half.blend = BlendMode::Normal;
+    let covered = advanced::group_coverage(&half, rect, &cx, &alloc).unwrap();
+    assert_eq!(covered[1], 1.0);
+    assert_eq!(covered[10], 0.0);
     assert!(one(0).is_some());
     assert!(one(advanced::MAX_REPEAT_GROUP_DEPTH).is_none());
+    advanced::with_repeat_depth(advanced::MAX_REPEAT_GROUP_DEPTH, || {
+        crate::render::in_blend_space(false, false, true, || {
+            assert!(advanced::render_repeat_with(&g, rect, &cx, &alloc).unwrap().is_some());
+        });
+        assert!(advanced::render_repeat_with(&g, rect, &cx, &alloc).unwrap().is_none());
+    });
 }

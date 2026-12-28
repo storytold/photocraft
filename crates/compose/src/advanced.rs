@@ -40,13 +40,26 @@ use crate::{Buffer, BufferAlloc, Ctx, effects, mask_vals};
 /// Groups whose content is rendered a second time (knockout coverage, the clip of individually
 /// blended clipped layers, the isolated twin of a pass-through clipping base) inside one another.
 /// Each level doubles the work, so past this depth the repeat is skipped and the caller falls
-/// back to the layer's masks (the same fallback as a layer without content), keeping the cost
+/// back to masked coverage, keeping the cost
 /// polynomial in the nesting depth instead of exponential.
 pub(crate) const MAX_REPEAT_GROUP_DEPTH: u32 = 2;
 
 thread_local! {
     /// Repeated group renderings in progress on this thread.
     static REPEAT_GROUPS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A stolen tile and a reusable effect map each start an independent render.
+/// Restore the previous rendering even on unwind.
+pub(crate) fn with_repeat_depth<R>(depth: u32, f: impl FnOnce() -> R) -> R {
+    struct Restore(u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REPEAT_GROUPS.set(self.0);
+        }
+    }
+    let _guard = Restore(REPEAT_GROUPS.replace(depth));
+    f()
 }
 
 #[cfg(test)]
@@ -64,10 +77,7 @@ pub(crate) fn render_repeat_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: 
     if depth >= MAX_REPEAT_GROUP_DEPTH {
         return Ok(None);
     }
-    REPEAT_GROUPS.with(|d| d.set(depth + 1));
-    let out = render_content_with(layer, rect, cx, alloc);
-    REPEAT_GROUPS.with(|d| d.set(depth));
-    out
+    with_repeat_depth(depth + 1, || render_content_with(layer, rect, cx, alloc))
 }
 
 /// Where a layer stack sits, for knockouts: at the document's top level, and/or inside an
@@ -186,8 +196,38 @@ fn knockout_shape_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, allo
     }
     match render_repeat_with(layer, rect, cx, alloc)? {
         Some(b) => Ok(b.px.iter().map(|p| p[3]).collect()),
+        None if matches!(layer.content, LayerContent::Group(_)) => group_coverage(layer, rect, cx, alloc),
         None => Ok(masks()),
     }
+}
+
+/// At the repeat bound accumulate the children's coverage in a single walk.
+/// In particular, an unmasked group does not knock out an entire tile where
+/// all of its children are transparent.
+pub(crate) fn group_coverage<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: &A) -> Result<Vec<f32>, A::Error> {
+    let mut coverage = alloc.scalar_filled(rect, 0.0)?;
+    if let LayerContent::Group(g) = &layer.content {
+        for child in g.children.iter().filter(|l| l.visible && !l.clipped) {
+            let opacity = child.opacity.clamp(0.0, 1.0) * child.fill_opacity.clamp(0.0, 1.0);
+            let mut add = |i: usize, a: f32| coverage[i] += (1.0 - coverage[i]) * a * opacity;
+            if matches!(child.content, LayerContent::Group(_)) {
+                for (i, a) in group_coverage(child, rect, cx, alloc)?.into_iter().enumerate() {
+                    add(i, a);
+                }
+            } else if let Some(b) = render_content_with(child, rect, cx, alloc)? {
+                for (i, p) in b.px.iter().enumerate() {
+                    add(i, p[3]);
+                }
+            }
+        }
+    }
+    if let Some(m) = mask_vals(layer, rect, cx) {
+        for (a, k) in coverage.iter_mut().zip(&m) {
+            *a *= *k;
+        }
+        recycle_mask(Some(m));
+    }
+    Ok(coverage)
 }
 
 /// Composite `layer` with `draw` as a knockout onto `target`: inside its shape the backdrop

@@ -58,7 +58,7 @@ impl Default for OverBudget {
 }
 
 /// Bytes of pattern working copies one rendering call converts again and again for patterns past
-/// its budget, before further requests for them paint nothing. Every output tile converts such a
+/// its budget, before further requests sample the original surface directly. Every output tile converts such a
 /// pattern anew, so without a limit the work grows with tiles times pattern size. The limit is
 /// 32 conversions of the largest legal pattern, far past what a document that fits the budget
 /// (or a few patterns over it) needs.
@@ -183,9 +183,18 @@ impl<'a> PreparedPatterns<'a> {
                         );
                     }
                 }
-                let converted = self.over_budget.converted.fetch_add(bytes.map_or(0, |b| b as u64), Ordering::Relaxed);
-                if converted >= self.over_budget.cap {
-                    return None;
+                let cost = bytes? as u64;
+                if self
+                    .over_budget
+                    .converted
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(cost).filter(|&v| v <= self.over_budget.cap))
+                    .is_err()
+                {
+                    // Work is now proportional to requested samples, independent of
+                    // pattern dimensions. Match the normal tile's sample grid.
+                    let compact = p.pixel_count().saturating_mul(16) > photocraft_doc::pattern::MAX_WORKING_BYTES;
+                    let texels = Texels::Direct(Box::new(p.surface.clone()), self.space, compact);
+                    return Some(Arc::new(Tile::with_texels(p.width as usize, p.height as usize, texels, None)));
                 }
                 let tile = Tile::new_in(p, self.space).map(Arc::new)?;
                 live.retain(|_, w| w.strong_count() > 0);
@@ -350,10 +359,14 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
     out.try_reserve_exact(pixels).ok()?;
     out.resize(pixels, [0.0f32; 4]);
     p.surface.read_rgba_into(Rect::new(0, top as i32, p.width as i32, bottom as i32), out);
-    let space = space.into();
+    convert_pattern(out, p.surface.format().mode, space.into());
+    Some(())
+}
+
+fn convert_pattern(out: &mut [[f32; 4]], source: ColorMode, space: PatternSpace) {
     let mode = space.mode();
     let paints_in = matches!(mode, ColorMode::Grayscale | ColorMode::Bitmap | ColorMode::Duotone | ColorMode::Cmyk);
-    if paints_in && p.surface.format().mode != mode {
+    if paints_in && source != mode {
         if space == PatternSpace::ProfileGray
             && let Some(t) = rgb_to_profile_gray()
         {
@@ -364,7 +377,7 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
                     *q = [g, g, g, q[3]];
                 }
             }
-            return Some(());
+            return;
         }
         let fmt = PixelFormat::new(mode, SampleType::F32, true);
         let mut v = [0.0f32; 5];
@@ -373,7 +386,6 @@ fn pattern_rgba_rows_in(p: &Pattern, space: impl Into<PatternSpace>, top: u32, b
             *q = photocraft_raster::to_rgba(&fmt, v.get(..n).unwrap_or_default());
         }
     }
-    Some(())
 }
 
 /// The pattern colour (sRGB) to grey transform of [`PatternSpace::ProfileGray`]. `None` when the
@@ -413,6 +425,7 @@ const UNIT8: [f32; 256] = {
 
 /// A pattern's pixels as the sampler holds them.
 enum Texels {
+    Direct(Box<photocraft_raster::Surface>, PatternSpace, bool),
     /// Premultiplied `f32` RGBA, 16 bytes per pixel: any pattern that fits.
     Premultiplied(Vec<[f32; 4]>),
     /// Straight RGBA8, 4 bytes per pixel, premultiplied as each tap reads it (see [`UNIT8`]): a
@@ -490,6 +503,11 @@ impl Tile {
     /// `k`), and together they cover the pixel's whole footprint. `None` at 1 / [`MAX_TAPS`] and
     /// above, and when the copy is too large to hold: the taps then read the tile itself.
     fn minified(&self, inv_scale: f64) -> Option<Arc<Tile>> {
+        // Direct samples use the bounded tap grid. Building a prefiltered
+        // copy would convert every source pixel again after the cap.
+        if matches!(self.texels, Texels::Direct(..)) {
+            return None;
+        }
         let spacing = inv_scale / MAX_TAPS as f64;
         if !spacing.is_finite() || spacing <= 1.0 {
             return None;
@@ -551,6 +569,18 @@ impl Tile {
         let yi = y.rem_euclid(self.h as i64) as usize;
         let i = yi * self.w + xi;
         match &self.texels {
+            Texels::Direct(surface, space, compact) => {
+                let mut p = surface.rgba(xi as i32, yi as i32);
+                convert_pattern(std::slice::from_mut(&mut p), surface.format().mode, *space);
+                if *compact {
+                    p = match surface.format().sample {
+                        SampleType::U8 => p.map(|v| UNIT8[(v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 as usize]),
+                        SampleType::U16 => p.map(|v| f32::from((v.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16) / 65535.0),
+                        _ => p,
+                    };
+                }
+                [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
+            }
             Texels::Premultiplied(px) => px.get(i).copied().unwrap_or_default(),
             Texels::Rgba8(px) => {
                 let [r, g, b, a] = px.get(i).copied().unwrap_or_default();
@@ -954,7 +984,13 @@ mod tests {
         // Each tile that asks converts again (nothing keeps the copy alive between requests).
         assert!(uncached.get(&patterns[0].id, "").is_some());
         assert!(uncached.get(&patterns[0].id, "").is_some());
-        assert!(uncached.get(&patterns[0].id, "").is_none(), "the cap bounds repeated conversions");
+        let direct = uncached.get(&patterns[0].id, "").unwrap();
+        assert!(matches!(direct.texels, Texels::Direct(..)));
+        assert_eq!(uncached.over_budget.converted.load(Ordering::Relaxed), 2 * one);
+        let full = Tile::new(&patterns[0]).unwrap();
+        for i in -8..8 {
+            assert_eq!(direct.sample(i as f64, 0.5), full.sample(i as f64, 0.5));
+        }
     }
 
     #[test]
