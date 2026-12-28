@@ -1,6 +1,6 @@
 //! Slice tool: an arrow key moves the selected user slice 1 px and Shift+arrow 10 px, each press one history step
-//! named "Drag Slice", as measured in the reference application (#26605). Rectangles are [left, top, right, bottom]
-//! in document pixels.
+//! named "Drag Slice", as measured in the reference application (#26605). A held arrow moves it once. Rectangles are
+//! [left, top, right, bottom] in document pixels.
 
 use egui::{Key, Modifiers};
 use photocraft_geom::Rect;
@@ -98,6 +98,37 @@ fn arrows_held_with_alt_ctrl_or_cmd_move_nothing() {
     }
     testing::key(&mut app, Key::ArrowRight, Modifiers::NONE);
     assert_ne!(state(&app), before, "the plain arrow still moves the slice afterwards");
+}
+
+/// Holding an arrow sends further presses with no release between them, which the window reports with `repeat` unset:
+/// only the first press moves the slice, also when what refused it (here Lock Slices) ends while the key is held.
+#[test]
+fn a_held_arrow_moves_the_slice_at_most_once() {
+    let mut app = drawn();
+    let arrow = |pressed| egui::Event::Key { key: Key::ArrowRight, physical_key: Some(Key::ArrowRight), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let send = |app: &mut PhotocraftApp, events: Vec<egui::Event>| {
+        testing::raw_frame(app, events);
+        testing::frame(app);
+    };
+    let [start] = rects(&app)[..] else { panic!("one slice") };
+    send(&mut app, vec![arrow(true)]);
+    let pressed = state(&app);
+    assert_ne!(pressed.0, [start], "the press moves the slice");
+    for _ in 0..3 {
+        send(&mut app, vec![arrow(true)]);
+    }
+    // The last repeat and the release arrive in one frame.
+    send(&mut app, vec![arrow(true), arrow(false)]);
+    assert_eq!(state(&app), pressed, "the repeats change neither the slice nor the history");
+    send(&mut app, vec![arrow(true), arrow(false)]);
+    assert_ne!(state(&app), pressed, "a fresh press moves it again");
+
+    app.session.file_menu.slices_locked = true;
+    let locked = state(&app);
+    send(&mut app, vec![arrow(true)]);
+    app.session.file_menu.slices_locked = false;
+    send(&mut app, vec![arrow(true)]);
+    assert_eq!(state(&app), locked, "a key held since the slices were locked does not move them");
 }
 
 /// A slice that ends at the last representable pixel cannot move further: the arrow leaves its size and the history
