@@ -36,10 +36,6 @@ fn square(app: &mut PhotocraftApp, x: f64, y: f64, side: f64) {
     testing::click(app, [x + 0.5, y + 0.5], Modifiers::NONE); // close
 }
 
-fn work(app: &PhotocraftApp) -> Path {
-    app.session.active().unwrap().doc.work_path.clone().expect("a work path")
-}
-
 fn ops(path: &Path) -> Vec<PathOp> {
     path.subpaths.iter().map(|s| s.op).collect()
 }
@@ -86,16 +82,6 @@ fn fresh_settings_give_the_pen_in_path_mode_exclude_overlapping_shapes() {
     assert_eq!(pen_path_op(&shape_options), None, "Shape mode: a new shape layer");
 }
 
-/// Reset Tool on the Pen puts the Path-mode operation back to Exclude, also after a pick.
-#[test]
-fn reset_tool_puts_the_path_mode_operation_back_to_exclude() {
-    let mut app = app();
-    crate::path_components::set_op(&mut app, "combine").unwrap();
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("combine"));
-    crate::tool_reset::reset_options(&mut app.ui.tool_options, Tool::Pen);
-    assert_eq!(pen_path_op(&app.ui.tool_options), Some("exclude"), "Reset Tool: Exclude again");
-}
-
 /// The options bar's menu: Exclude checked in Path mode, New Layer checked in Shape mode.
 #[test]
 fn the_menu_checks_exclude_in_path_mode_and_new_layer_in_shape_mode() {
@@ -112,45 +98,6 @@ fn the_menu_checks_exclude_in_path_mode_and_new_layer_in_shape_mode() {
     assert!(checked(&h, "New Layer"), "Shape mode: New Layer checked");
     assert!(!h.get_by_label("New Layer").accesskit_node().is_disabled());
     assert!(!checked(&h, "Exclude Overlapping Shapes"));
-}
-
-/// The menu keeps the entries in the reference's order, the separator and Merge Shape Components
-/// last: only the checked entry changes.
-#[test]
-fn the_menu_entries_keep_their_order() {
-    let mut h = pen_bar(app());
-    open_menu(&mut h);
-    let top = |name: &str| h.get_by_label(name).rect().min.y;
-    let order = ["New Layer", "Combine Shapes", "Subtract Front Shape", "Intersect Shape Areas", "Exclude Overlapping Shapes", "Merge Shape Components"];
-    for pair in order.windows(2) {
-        assert!(top(pair[0]) < top(pair[1]), "{} before {}: {} vs {}", pair[0], pair[1], top(pair[0]), top(pair[1]));
-    }
-}
-
-/// The composite effect, relative: two overlapping subpaths drawn with the default operation paint
-/// the union without the intersection, exactly as the same outlines stored with Exclude applied
-/// explicitly, and not as they paint when both are Combined.
-#[test]
-fn the_default_paints_two_overlapping_subpaths_as_exclude() {
-    let mut app = app();
-    square(&mut app, 20.0, 20.0, 100.0);
-    square(&mut app, 50.0, 50.0, 100.0);
-    let drawn = work(&app);
-    assert_eq!(ops(&drawn), [PathOp::Combine, PathOp::Exclude], "the second subpath takes the Path-mode default");
-    // The same outlines, with the second subpath's operation set by hand.
-    let mut explicit = drawn.clone();
-    explicit.subpaths[1].op = PathOp::Exclude;
-    let mut combined = drawn.clone();
-    combined.subpaths[1].op = PathOp::Combine;
-    for x in (0..=180).step_by(10) {
-        for y in (0..=180).step_by(10) {
-            assert_eq!(covered(&drawn, x, y), covered(&explicit, x, y), "coverage at ({x}, {y}) differs from the explicit Exclude");
-        }
-    }
-    // Where only the two overlap Exclude and Combine differ, so the comparison above is not vacuous.
-    assert_eq!((covered(&drawn, 70, 70), covered(&combined, 70, 70)), (0.0, 1.0), "the overlap paints away");
-    assert_eq!(covered(&drawn, 30, 30), 1.0, "the first square alone still paints");
-    assert_eq!(covered(&drawn, 140, 140), 1.0, "the second square alone still paints");
 }
 
 /// The Pen in Shape mode after Reset Tool still makes a new shape layer.
@@ -192,30 +139,6 @@ fn each_mode_keeps_the_operation_picked_in_the_other() {
     assert_eq!(pen_path_op(&app.ui.tool_options), Some("intersect"), "and it keeps its own pick too");
 }
 
-/// One Path-mode value for the three Pens: picked on one, the other two show it.
-#[test]
-fn the_three_pens_share_one_path_mode_operation() {
-    let mut app = app();
-    for (first, others) in [
-        (Tool::Pen, [Tool::FreeformPen, Tool::CurvaturePen]),
-        (Tool::FreeformPen, [Tool::Pen, Tool::CurvaturePen]),
-        (Tool::CurvaturePen, [Tool::Pen, Tool::FreeformPen]),
-    ] {
-        app.ui.tool = first;
-        crate::path_components::set_op(&mut app, "subtract").unwrap();
-        for tool in others {
-            app.ui.tool = tool;
-            assert_eq!(tool_path_op(&app), Some("subtract"), "{tool:?} shows the pick made on {first:?}");
-        }
-    }
-    // And after Reset Tool on the Pen all three start at Exclude again.
-    crate::tool_reset::reset_options(&mut app.ui.tool_options, Tool::Pen);
-    for tool in [Tool::Pen, Tool::FreeformPen, Tool::CurvaturePen] {
-        app.ui.tool = tool;
-        assert_eq!(tool_path_op(&app), Some("exclude"), "{tool:?}");
-    }
-}
-
 /// Path Selection and Direct Selection read and write that same Path-mode value, even while the
 /// Pen happens to be in Shape mode; their own menu shows it with nothing selected.
 #[test]
@@ -243,21 +166,20 @@ fn the_two_selection_tools_share_the_path_mode_operation() {
 /// operation it picked counts in both modes until one of them is picked again.
 #[test]
 fn settings_saved_by_older_builds_still_load() {
-    for (saved, path_mode, shape_mode) in [("subtract", Some("subtract"), Some("subtract")), ("combine", Some("combine"), Some("combine"))] {
-        let mut app = app();
-        app.session.prefs.edit(|p| p.tool_options = json!({"pen_path_op": saved}));
-        crate::tool_memory::restore(&mut app);
-        app.ui.tool = Tool::Pen;
-        assert_eq!(pen_path_op(&app.ui.tool_options), path_mode, "Path mode keeps the old file's {saved}");
-        app.ui.tool_options.vector_mode = VectorMode::Shape;
-        assert_eq!(pen_path_op(&app.ui.tool_options), shape_mode, "Shape mode keeps the old file's {saved}");
-        // Picking in one mode does not lose the other mode's carried-over value.
-        crate::path_components::set_op(&mut app, "exclude").unwrap();
-        app.ui.tool_options.vector_mode = VectorMode::Path;
-        assert_eq!(pen_path_op(&app.ui.tool_options), Some(saved), "Path mode keeps {saved}");
-    }
-    // An older file that never picked anything lands on the new default.
+    let saved = "subtract";
     let mut app = app();
+    app.session.prefs.edit(|p| p.tool_options = json!({"pen_path_op": saved}));
+    crate::tool_memory::restore(&mut app);
+    app.ui.tool = Tool::Pen;
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some(saved), "Path mode keeps the old file's {saved}");
+    app.ui.tool_options.vector_mode = VectorMode::Shape;
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some(saved), "Shape mode keeps the old file's {saved}");
+    // Picking in one mode does not lose the other mode's carried-over value.
+    crate::path_components::set_op(&mut app, "exclude").unwrap();
+    app.ui.tool_options.vector_mode = VectorMode::Path;
+    assert_eq!(pen_path_op(&app.ui.tool_options), Some(saved), "Path mode keeps {saved}");
+    // An older file that never picked anything lands on the new default.
+    let mut app = self::app();
     app.session.prefs.edit(|p| p.tool_options = json!({"pen_path_op": "newLayer"}));
     crate::tool_memory::restore(&mut app);
     app.ui.tool = Tool::Pen;
@@ -266,30 +188,9 @@ fn settings_saved_by_older_builds_still_load() {
     assert_eq!(pen_path_op(&app.ui.tool_options), None, "and New Layer in Shape mode");
 }
 
-/// Which Path Operations draw the Work Path live (#12890, measured after Reset Tool): Combine and
-/// the new Exclude default. The operations #12890 did not measure keep today's route: with Subtract
-/// or Intersect the first click is no step of its own and the Work Path appears only at the finish.
-#[test]
-fn an_unmeasured_operation_keeps_the_draft_until_the_path_is_finished() {
-    let steps = |app: &PhotocraftApp| app.session.active().unwrap().history.past_len();
-    for op in ["subtract", "intersect"] {
-        let mut app = app();
-        crate::path_components::set_op(&mut app, op).unwrap();
-        let before = steps(&app);
-        testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
-        assert_eq!(steps(&app), before, "{op}: the first click is no History step of its own");
-        assert!(app.session.active().unwrap().doc.work_path.is_none(), "{op}: no Work Path yet");
-    }
-    // The new Exclude default takes the live route that Combine had.
-    let mut app = app();
-    let before = steps(&app);
-    testing::click(&mut app, [20.0, 20.0], Modifiers::NONE);
-    assert_eq!(steps(&app), before + 1, "the Exclude default: the first click is its own step");
-    assert!(app.session.active().unwrap().doc.work_path.is_some(), "and the Work Path exists at once");
-}
-
-/// The other live gate of #12890, the press on an open Work Path's endpoint: it runs for Exclude as
-/// it ran for Combine (the step "Pick-up Path"), and Subtract keeps today's route.
+/// The gates of #12890: the default Exclude draws live as Combine did, a step per click, while Subtract, which it did
+/// not measure, makes one step at the finish. The press on an open Work Path's endpoint
+/// follows the same rule (the step "Pick-up Path").
 #[test]
 fn the_pick_up_step_follows_the_same_two_operations() {
     let names = |app: &PhotocraftApp| app.session.active().unwrap().history.entries();

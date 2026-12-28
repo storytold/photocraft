@@ -152,6 +152,7 @@ pub struct ShapeDynamics {
     /// Tilt Scale, 0..2 (0–200 %): with the size control on Pen Tilt, how much a tilted pen
     /// stretches the tip's height (before the tip angle is applied): the height is scaled by
     /// `1 + tiltScale × tilt / 90°`, the width is unchanged, and 0 leaves the tip alone.
+    /// Without effect where Brush Projection lengthens the tip.
     pub tilt_scale: f32,
     /// Angle jitter (fraction of ±180°) / control.
     pub angle: Dynamic,
@@ -160,7 +161,8 @@ pub struct ShapeDynamics {
     pub flip_x_jitter: bool,
     pub flip_y_jitter: bool,
     /// Brush Projection: the pen's tilt and barrel rotation are applied to the tip as a
-    /// projection (the tip is foreshortened along the tilt direction and turns with the pen).
+    /// projection (it turns with the pen; a computed round tip without a Roundness control or jitter
+    /// lengthens along the tilt direction, any other is foreshortened there).
     pub brush_projection: bool,
 }
 
@@ -733,6 +735,16 @@ pub struct BrushSettings {
     /// target (#28550). Set for the Pencil; the other tools were not measured.
     #[serde(skip)]
     pub lab8_levels: bool,
+    /// Multiply blends the stored values of a CMYK or Lab target instead of going through RGB (#28564). Set for the
+    /// Pencil on two or more targeted colour channels; the other cases were not measured.
+    #[serde(skip)]
+    pub native_multiply: bool,
+    /// Transient: the view's rotation in degrees, clockwise on the screen, when the stroke was pressed. A tip that keeps
+    /// its angle on the screen ([`Self::follows_screen`]) is turned by it (#28481).
+    /// Never persisted in a brush preset or exposed as a user setting.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub view_angle: f32,
     // --- dynamics sections ---
     pub shape_dynamics: ShapeDynamics,
     pub scattering: Scattering,
@@ -795,6 +807,8 @@ impl Default for BrushSettings {
             threshold_opacity: false,
             threshold_selection: None,
             lab8_levels: false,
+            native_multiply: false,
+            view_angle: 0.0,
             shape_dynamics: ShapeDynamics::default(),
             scattering: Scattering::default(),
             texture: Texture::default(),
@@ -817,6 +831,14 @@ impl Default for BrushSettings {
 }
 
 impl BrushSettings {
+    /// Whether a `tip` of this roundness keeps its angle on the screen in a rotated view (#28481). A computed tip at
+    /// exactly 100 % roundness stays with the document, and a tip that takes its angle from the stroke's direction
+    /// stays along the stroke.
+    pub fn follows_screen(tip: &TipShape, roundness: f32, dynamics: &ShapeDynamics) -> bool {
+        let along_stroke = dynamics.enabled && matches!(dynamics.angle.control, Control::Direction | Control::InitialDirection);
+        !(along_stroke || matches!(tip, TipShape::Round) && roundness >= 1.0)
+    }
+
     /// `c` as the stroke's target takes it: converted by `target_color`, or unchanged without one.
     pub fn on_target(&self, c: [f32; 4]) -> [f32; 4] {
         self.target_color.as_ref().map_or(c, |t| t.apply(c))
@@ -1021,6 +1043,33 @@ pub struct BrushPreset {
     pub captures: PresetCaptures,
 }
 
+/// The Eraser mode a brush preset can keep. Block paints no brush tip, so no preset is made in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum PresetEraserMode {
+    Brush,
+    Pencil,
+}
+
+impl PresetEraserMode {
+    /// The mode called `name` in the Eraser's options, `None` for Block and anything else.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "brush" => Some(Self::Brush),
+            "pencil" => Some(Self::Pencil),
+            _ => None,
+        }
+    }
+
+    /// The mode's name in the Eraser's options.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Brush => "brush",
+            Self::Pencil => "pencil",
+        }
+    }
+}
+
 /// The New Brush Preset dialog's boxes, kept with the preset. The default is a preset made
 /// without capture metadata (an older save or the existing scripted save default): picking it
 /// brings its size and tool settings, as it always did, and leaves the foreground colour alone.
@@ -1039,11 +1088,15 @@ pub struct PresetCaptures {
     /// preset with that tool makes it the tool's pattern again (#28230); `None` keeps the tool's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
+    /// The Eraser's mode when the preset was made with that tool and Include Tool Settings. Picking the preset with
+    /// the Eraser sets it again (#28241); `None` keeps the tool's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eraser_mode: Option<PresetEraserMode>,
 }
 
 impl Default for PresetCaptures {
     fn default() -> Self {
-        Self { size: true, tool_settings: true, color: false, pattern: None }
+        Self { size: true, tool_settings: true, color: false, pattern: None, eraser_mode: None }
     }
 }
 

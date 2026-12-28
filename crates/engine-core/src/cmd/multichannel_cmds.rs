@@ -13,7 +13,7 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above; otherwise the printed look is converted.
+//! above; otherwise, or when the command is asked to flatten first, the printed look is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
@@ -225,8 +225,10 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 }
 
 /// Image › Mode › RGB / CMYK / Lab / Grayscale from a Multichannel document (called by
-/// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none.
-pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Result<Value> {
+/// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none. `flatten` is the
+/// command that was asked to flatten first: the new Background then holds the rendered look of
+/// the layers over the inks, even where the inks alone would be reused as the new channels.
+pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, flatten: Option<&str>) -> Result<Value> {
     if !matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab | ColorMode::Grayscale) {
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
     }
@@ -237,6 +239,11 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     let map: Vec<Option<usize>> = spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect();
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
+        if let Some(command) = flatten {
+            crate::file_cmds::check_flattenable(doc, command)?;
+            // As before any flatten: a placed layer with no stored pixels is rendered, not left out.
+            crate::color_cmds::prepare_profile_smart_layers(doc, false)?;
+        }
         let (inks, others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
         let canvas = doc.bounds();
         // The interleaved output, the rendered look (straight RGBA f32) and one ink plane at a
@@ -244,7 +251,8 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         // The appearance branch also holds the stored surface (up to 4 B per sample) while `shown`
         // and the interleaved output are alive; the reinterpret branch drops each plane first.
         let out_cc = mode.color_channels() as u64;
-        let reinterpret = matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
+        let reinterpret =
+            flatten.is_none() && matches!((mode, inks.len()), (ColorMode::Rgb | ColorMode::Lab, 3) | (ColorMode::Cmyk, 4) | (ColorMode::Grayscale, 1));
         let samples = out_cc.saturating_add(1).saturating_mul(4);
         let stored = if reinterpret { 0 } else { samples };
         crate::allocation::check_dense(canvas, samples.saturating_add(20).saturating_add(stored), "converting from Multichannel")?;
