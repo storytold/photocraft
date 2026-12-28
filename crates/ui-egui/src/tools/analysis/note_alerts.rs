@@ -21,6 +21,8 @@ pub(crate) enum NoteQuestion {
         notes: Vec<Note>,
         /// The note's index.
         index: usize,
+        /// Whether the Notes panel's trash asked, which selects a neighbouring note afterwards.
+        from_panel: bool,
     },
     /// Delete every note of `document`.
     ClearAll {
@@ -54,19 +56,30 @@ pub(crate) fn ask_clear_notes(app: &mut PhotocraftApp) {
     );
 }
 
+/// Selects what follows the deletion of note `index`: after the panel's trash the note that took its
+/// place, or the previous one if it was the last (#31273); after the Delete key nothing.
+fn select_after_delete(app: &mut PhotocraftApp, index: usize, from_panel: bool) {
+    let left = app.session.active().map_or(0, |s| s.doc.notes.len());
+    let next = (from_panel && left > 0).then(|| index.min(left.saturating_sub(1)));
+    super::select_note(app, next);
+    if let Some(i) = next {
+        super::show_note_options(app, i);
+    }
+}
+
 /// Deletes note `index` of the active document after the alert "Delete this note?", or at once when
-/// "Don't show again" was ticked before. Nothing is selected afterwards.
-pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize) {
+/// "Don't show again" was ticked before. `from_panel` says who asks, see [`select_after_delete`].
+pub(crate) fn ask_delete_note(app: &mut PhotocraftApp, index: usize, from_panel: bool) {
     let skip = app.session.prefs().dialogs.get(DELETE_NOTE_PREF).and_then(|v| v.get("skip")).and_then(Value::as_bool) == Some(true);
     let Some(state) = app.session.active() else { return };
     if skip {
         match app.run("notes.delete", json!({"index": index})) {
-            Ok(_) => super::select_note(app, None),
+            Ok(_) => select_after_delete(app, index, from_panel),
             Err(e) => report(app, e),
         }
         return;
     }
-    let question = NoteQuestion::Delete { document: state.doc.id, notes: state.doc.notes.clone(), index };
+    let question = NoteQuestion::Delete { document: state.doc.id, notes: state.doc.notes.clone(), index, from_panel };
     app.framework.dialogs.open(
         StandardPrompt::custom(tl!("Delete this note?"))
             .title(tl!("Delete Note"))
@@ -84,7 +97,7 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         return true;
     }
     let done = match question {
-        NoteQuestion::Delete { document, notes, index } => delete_confirmed(app, document, &notes, index, answer.skip),
+        NoteQuestion::Delete { document, notes, index, from_panel } => delete_confirmed(app, document, &notes, index, from_panel, answer.skip),
         NoteQuestion::ClearAll { document } => clear_confirmed(app, document),
     };
     if let Err(message) = done {
@@ -94,13 +107,13 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 }
 
 /// OK of the delete question: the note goes (one "Delete Note" step) and "Don't show again" is kept.
-fn delete_confirmed(app: &mut PhotocraftApp, document: DocId, notes: &[Note], index: usize, skip: bool) -> Result<(), String> {
+fn delete_confirmed(app: &mut PhotocraftApp, document: DocId, notes: &[Note], index: usize, from_panel: bool, skip: bool) -> Result<(), String> {
     // Notes have positional indices. A still-valid index can point to a different note after an edit.
     if app.session.active().is_none_or(|s| s.doc.id != document || index >= s.doc.notes.len() || s.doc.notes.as_slice() != notes) {
         return Err(tl!("The document or its notes changed. Please delete the note again.").into());
     }
     app.run("notes.delete", json!({"index": index}))?;
-    super::select_note(app, None);
+    select_after_delete(app, index, from_panel);
     if skip {
         app.session.edit_prefs(|prefs| {
             prefs.dialogs.insert(DELETE_NOTE_PREF.into(), json!({"skip": true}));

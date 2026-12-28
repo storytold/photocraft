@@ -537,7 +537,7 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut AnalysisTools, _respons
                 let result = app.run("notes.set", json!({"index": index, "x": to[0], "y": to[1]}));
                 status_on_err(app, result);
             }
-            NoteEvent::AskDelete { index } => super::note_alerts::ask_delete_note(app, index),
+            NoteEvent::AskDelete { index } => super::note_alerts::ask_delete_note(app, index, false),
         }
     }
 }
