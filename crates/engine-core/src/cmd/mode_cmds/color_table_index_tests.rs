@@ -270,6 +270,19 @@ fn a_palette_png_without_shared_colours_is_not_read_again() {
 }
 
 #[test]
+fn a_black_transparent_entry_of_an_opened_palette_png_restores_its_pixels() {
+    // No indices were recorded (every entry has its own colour), so the colour alone names the
+    // clear pixel between two opaque ones: removing transparency makes it opaque black again.
+    let png = photocraft_codecs::encode_png_indexed(3, 1, &[1, 0, 2], &[[0, 0, 0], [255, 255, 255], [0, 0, 255]], Some(0), None, None).unwrap();
+    let mut s = crate::session();
+    s.add_document(photocraft_io::import("black.png", &png).unwrap().document, None);
+    assert!(s.active().unwrap().doc.color_indices.is_none());
+    s.execute("image.mode.colorTable", json!({"transparent": null})).unwrap();
+    let surf = s.active().unwrap().doc.layers[0].surface().unwrap();
+    assert_eq!([0, 1, 2].map(|x| surf.rgba(x, 0)), [WHITE, [0.0, 0.0, 0.0, 1.0], BLUE]);
+}
+
+#[test]
 fn a_turned_palette_png_records_no_indices() {
     // EXIF orientation 2 (mirrored): the file's indices aren't where its pixels open, and with
     // two white entries the colours can't show it.

@@ -767,14 +767,15 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     // Where the index is known, only a pixel recorded on the transparent entry was
                     // cleared by Color Table; one recorded elsewhere was clear before (Indexed Color
-                    // stores a clear pixel as black, which a black matte entry equals). Once a
-                    // paint stroke has made the indices unknown, colour alone decides.
+                    // stores a clear pixel as black, which a black matte entry equals). Where
+                    // indices were never recorded (an opened file), colour alone decides.
                     if indices.get(k).is_some_and(|&known| usize::from(known) != i) {
                         continue;
                     }
-                    // Without a recorded index a black entry cannot tell a pixel Color Table cleared
-                    // from one that was clear before (stored as black): leave it clear.
-                    if indices.get(k).is_none() && rgb == [0.0; 3] {
+                    // Once a paint stroke has made recorded indices unknown, a black entry cannot
+                    // tell a pixel Color Table cleared from one that was clear before (stored as
+                    // black): leave it clear.
+                    if known.is_some() && indices.get(k).is_none() && rgb == [0.0; 3] {
                         continue;
                     }
                     i
