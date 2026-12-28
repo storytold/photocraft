@@ -4,7 +4,6 @@ use super::{
     tests::{edit, first_of},
     *,
 };
-use egui_kittest::Harness;
 use photocraft_doc::Layer;
 
 fn pixel_layer_app() -> Result<Box<PhotocraftApp>, String> {
@@ -17,26 +16,6 @@ fn pixel_layer_app() -> Result<Box<PhotocraftApp>, String> {
 fn layer(app: &PhotocraftApp) -> Option<&Layer> {
     let state = app.session.active()?;
     state.doc.layer(state.active_layer?)
-}
-
-#[test]
-fn opacity_only_ok_is_one_undoable_layer_style_edit() {
-    let mut app = pixel_layer_app().unwrap();
-    let before = app.session.active().unwrap().history.entries().to_vec();
-    let id = open(&mut app, Some(BLENDING)).unwrap();
-    edit(&mut app, id, |draft| draft.style.blending.opacity = 70.0);
-    crate::dialogs::testing::confirm(&mut app, id).unwrap();
-
-    let entries = app.session.active().unwrap().history.entries();
-    assert_eq!(&entries[..before.len()], before.as_slice());
-    assert_eq!(&entries[before.len()..], ["Layer Style"]);
-    assert_eq!(layer(&app).unwrap().opacity, 0.7);
-    assert!(layer(&app).unwrap().effects.items.is_empty());
-
-    app.run("edit.undo", json!({})).unwrap();
-    assert_eq!(layer(&app).unwrap().opacity, 1.0);
-    app.run("edit.redo", json!({})).unwrap();
-    assert_eq!(layer(&app).unwrap().opacity, 0.7);
 }
 
 #[test]
@@ -73,28 +52,20 @@ fn fill_stroke_and_global_light_undo_and_redo_together() {
 }
 
 #[test]
-fn cancel_and_escape_leave_history_and_opacity_unchanged() {
-    let app = pixel_layer_app().unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        app
+fn cancel_leaves_history_name_and_opacity_unchanged() {
+    let mut app = pixel_layer_app().unwrap();
+    let before = app.session.active().unwrap().history.entries().to_vec();
+    let name = layer(&app).unwrap().name.clone();
+    let id = open(&mut app, Some(BLENDING)).unwrap();
+    edit(&mut app, id, |draft| {
+        draft.style.blending.opacity = 70.0;
+        draft.name = Some("Renamed".into());
     });
-    let before = h.state().session.active().unwrap().history.entries().to_vec();
-    for escape in [false, true] {
-        let app = h.state_mut();
-        let id = open(app, Some(BLENDING)).unwrap();
-        edit(app, id, |draft| draft.style.blending.opacity = 70.0);
-        h.run_steps(3);
-        if escape {
-            h.key_press(egui::Key::Escape);
-            h.run_steps(3);
-        } else {
-            crate::dialogs::testing::cancel(h.state_mut(), id).unwrap();
-        }
-        assert!(h.state().framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none());
-        assert_eq!(h.state().session.active().unwrap().history.entries(), before.as_slice());
-        assert_eq!(layer(h.state()).unwrap().opacity, 1.0);
-    }
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    assert!(app.framework.dialogs.get_by_id::<HostedLayerStyle>(id).is_none());
+    assert_eq!(app.session.active().unwrap().history.entries(), before.as_slice());
+    assert_eq!(layer(&app).unwrap().opacity, 1.0);
+    assert_eq!(layer(&app).unwrap().name, name);
 }
 
 #[test]

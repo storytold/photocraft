@@ -32,7 +32,7 @@ const RASTERIZE_STYLE: &str = "layer.rasterize.layerStyle";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "layers")]
 pub(crate) enum LayersMenuCommand {
-    /// Opens the Lock Layers dialog with All ticked, as production's panel and row menus do; Layer › Lock Layers… and
+    /// Opens the Lock Layers dialog on the locks of the topmost selected layer (#30761); Layer › Lock Layers… and
     /// Cmd+/ (`layer.lockLayers`) lock All directly.
     #[command(label = "Lock Layers…")]
     LockLayersDialog,
@@ -163,6 +163,10 @@ impl<'a> LayerEntries<'a> {
     /// menu has it live.
     fn applies(&self, id: &str) -> bool {
         use photocraft_doc::LayerContent as Content;
+        // Lock All on a hidden layer greys Delete Hidden Layers; the row stays, as in the Layer menu (#30491).
+        if id == DELETE_HIDDEN && self.hidden_layer_locked() {
+            return true;
+        }
         if id != DELETE_HIDDEN {
             let Some(layer) = self.single else {
                 return self.several && id != MASK_ALL_OBJECTS && !crate::layer_menu_ui::single_layer_only(id) && self.live(id);
@@ -186,6 +190,14 @@ impl<'a> LayerEntries<'a> {
             }
         }
         self.live(id)
+    }
+
+    /// Whether a hidden layer's Lock All, its own or a group's, is what keeps Delete Hidden Layers off. An open
+    /// transform box greys the whole Layer menu, and its rows leave the panel menu as before.
+    fn hidden_layer_locked(&self) -> bool {
+        self.app.session.active().is_some()
+            && !crate::transform_tool::greys_layer_menu(self.app, DELETE_HIDDEN)
+            && photocraft_engine::extra_cmds::can_delete_hidden_layers(&self.app.session).is_err()
     }
 
     fn live(&self, id: &str) -> bool {
@@ -377,22 +389,16 @@ pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandSta
         states.push((CommandRef::new(DUPLICATE), duplicate));
     }
     // Merge Layers reads as the Layer menu's (#18480): Merge Group with just a group selected (#3832), Merge Clipping
-    // Mask with just the base of a clipping group (#18481).
-    if let Some(st) = app.session.active()
-        && st.selected_layers().len() <= 1
-        && let Some(id) = st.active_layer
-    {
-        let group = st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_)));
-        let title = if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) {
-            Some(tl!("Merge Clipping Mask"))
-        } else if group {
-            Some(tl!("Merge Group"))
-        } else {
-            None
+    // Mask with just the base of a clipping group (#18481). Any other selection says Merge Layers, so a title read
+    // before a selection change (`ui.inspect` in the same pass as `layer.select`) is not kept.
+    if let Some(st) = app.session.active() {
+        let single = (st.selected_layers().len() <= 1).then_some(st.active_layer).flatten();
+        let title = match single {
+            Some(id) if photocraft_engine::layer_multi_cmds::merges_clipping_mask(&st.doc, id) => tl!("Merge Clipping Mask"),
+            Some(id) if st.doc.layer(id).is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Group(_))) => tl!("Merge Group"),
+            _ => tl!("Merge Layers"),
         };
-        if let Some(title) = title {
-            states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
-        }
+        states.push((CommandRef::new("layer.mergeLayers"), CommandState::new().enabled(crate::menus::is_enabled(app, "layer.mergeLayers")).title(title)));
     }
     // The other Layer menu rows grey as they do there (#24209): New Layer… in Indexed Color would only show an error.
     for row in panel_rows(app) {
@@ -480,21 +486,30 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     report(app, result);
 }
 
-/// The Lock Layers dialog's check boxes: parameter key, label, opening value.
-fn lock_params() -> Vec<Param> {
+/// The Lock Layers dialog's check boxes: parameter key, label, opening value (`locks`, the topmost selected layer's).
+fn lock_params(locks: photocraft_doc::Locks) -> Vec<Param> {
     vec![
-        Param::new("transparency", tl!("Transparency"), ParamKind::bool(false)),
-        Param::new("pixels", tl!("Image"), ParamKind::bool(false)),
-        Param::new("position", tl!("Position"), ParamKind::bool(false)),
-        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(false)),
-        Param::new("all", tl!("All"), ParamKind::bool(true)),
+        Param::new("transparency", tl!("Transparency"), ParamKind::bool(locks.transparency)),
+        Param::new("pixels", tl!("Image"), ParamKind::bool(locks.pixels)),
+        Param::new("position", tl!("Position"), ParamKind::bool(locks.position)),
+        Param::new("artboard", tl!("Prevent Auto-Nesting"), ParamKind::bool(locks.artboard)),
+        Param::new("all", tl!("All"), ParamKind::bool(locks.all)),
     ]
 }
 
-/// Opens the Lock Layers dialog with All ticked ([`LayersMenuCommand::LockLayersDialog`]).
+/// The locks the Lock Layers dialog opens with: those of the topmost selected layer in the Layers panel, nothing
+/// ticked without a layer (#30761).
+fn opening_locks(app: &PhotocraftApp) -> photocraft_doc::Locks {
+    let Some(st) = app.session.active() else { return photocraft_doc::Locks::default() };
+    let top = photocraft_engine::layer_multi_cmds::layers_top_down(&st.doc, st.selected_layers()).into_iter().next();
+    top.and_then(|id| st.doc.layer(id)).map(|l| l.locks).unwrap_or_default()
+}
+
+/// Opens the Lock Layers dialog showing the locks of the topmost selected layer ([`LayersMenuCommand::LockLayersDialog`]).
 pub(crate) fn open_lock_layers(app: &mut PhotocraftApp) -> DialogId {
-    let dialog = HostedParamDialog::new(app.ctx(), LOCK_LAYERS, DialogFields::new(), |fields| {
-        ParamDialog::new(LOCK_LAYERS, tl!("Lock Layers"), lock_params()).values(Bind::bound(fields))
+    let locks = opening_locks(app);
+    let dialog = HostedParamDialog::new(app.ctx(), LOCK_LAYERS, DialogFields::new(), move |fields| {
+        ParamDialog::new(LOCK_LAYERS, tl!("Lock Layers"), lock_params(locks)).values(Bind::bound(fields))
     });
     app.framework.dialogs.open(dialog)
 }

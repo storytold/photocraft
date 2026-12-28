@@ -33,7 +33,7 @@ fn close(px: &[f32], want: &[f32]) -> bool {
 
 fn auto_scaled(focal: f64, edge: EdgeMode) -> LensCorrection {
     let lc = lens(focal, edge);
-    LensCorrection { scale: auto_scale(&lc, FRAME), ..lc }
+    LensCorrection { scale: auto_scale(&lc, FRAME, ColorMode::Rgb), ..lc }
 }
 
 /// Generic profiles in 12-200 mm whose pincushion shrinks the image, so Auto Scale enlarges.
@@ -105,7 +105,7 @@ fn auto_scale_with_angle_and_distortion_leaves_every_pixel_opaque() {
     let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
     src.fill_rect(frame, &[1.0, 1.0, 1.0]);
     let lc = LensCorrection { angle: 8.0, distortion: 60.0, ..Default::default() };
-    let out = correct(&src, frame, &LensCorrection { scale: auto_scale(&lc, frame), ..lc });
+    let out = correct(&src, frame, &LensCorrection { scale: auto_scale(&lc, frame, ColorMode::Rgb), ..lc });
     assert!(out.format().alpha);
     let worst = out.read_region(frame).as_chunks::<4>().0.iter().map(|p| 1.0 - p[3]).fold(0.0f32, f32::max);
     assert!(worst <= TOL, "alpha falls to {}", 1.0 - worst);
@@ -116,7 +116,7 @@ fn degenerate_frames_keep_the_users_scale() {
     // A 1 px side leaves no half-pixel margin, so a rotation could never be covered.
     let lc = LensCorrection { angle: 5.0, ..Default::default() };
     for frame in [Rect::new(0, 0, 1, 40), Rect::new(0, 0, 40, 1)] {
-        let s = auto_scale(&lc, frame);
+        let s = auto_scale(&lc, frame, ColorMode::Rgb);
         assert!(s == 100.0, "{frame:?}: {s}");
     }
 }
