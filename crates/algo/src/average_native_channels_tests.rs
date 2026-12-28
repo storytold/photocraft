@@ -16,8 +16,9 @@ fn document(format: PixelFormat, black: &[f32], white: &[f32]) -> Surface {
     s
 }
 
+/// Average on a layer's own pixels.
 fn average(s: &Surface, selection: Option<&Surface>) -> Surface {
-    apply_preserving_alpha_with(s, CANVAS, CANVAS, selection, &Interrupt::NONE).unwrap()
+    apply_native_preserving_alpha_with(s, CANVAS, CANVAS, selection, &Interrupt::NONE).unwrap()
 }
 
 /// The stored 8-bit values of a pixel.
@@ -127,6 +128,75 @@ fn empty_lab_pixels_count_as_white_and_do_not_tint() {
     assert!((p[1] - neutral).abs() < 1e-5 && (p[2] - neutral).abs() < 1e-5, "{p:?}");
     assert_eq!(p[3], 1.);
     assert_eq!(out.pixel(30, 3)[3], 0., "the empty half stays empty");
+}
+
+/// A CMYK pixel keeps its stored inks when it has no alpha, also when the surface's default holds them: only Lab counts
+/// such a pixel as white.
+#[test]
+fn cmyk_pixel_without_alpha_keeps_its_stored_inks() {
+    let format = PixelFormat::new(ColorMode::Cmyk, SampleType::F32, true);
+    let mut s = Surface::with_default(format, &[0.8, 0.4, 0.2, 0.6, 0.]);
+    s.fill_rect(Rect::new(0, 0, 20, 20), &[0.8, 0.4, 0.2, 0.6, 0.]);
+    s.fill_rect(Rect::new(20, 0, 40, 20), &[0., 0., 0., 0., 1.]);
+    let out = average(&s, None);
+    let p = out.pixel(30, 3);
+    for (v, want) in p.iter().zip([0.4, 0.2, 0.1, 0.3]) {
+        assert!((v - want).abs() < 1e-5, "{p:?}");
+    }
+    assert_eq!(p[4], 1.);
+}
+
+/// A soft selection edge fades the colour and does not choose it: the pixels at least half selected give the mean, each
+/// with full weight; when none is, the coverage-weighted mean.
+#[test]
+fn soft_selection_edges_in_the_native_branch() {
+    for mode in [ColorMode::Cmyk, ColorMode::Lab] {
+        let format = PixelFormat::new(mode, SampleType::F32, true);
+        let c = format.channels();
+        let colour = |v: f32| {
+            let mut p = vec![v; c];
+            p[c - 1] = 1.;
+            p
+        };
+        let mut s = Surface::new(format);
+        s.fill_rect(CANVAS, &colour(0.));
+        s.fill_rect(Rect::new(1, 0, 2, 1), &colour(0.8));
+        let mask = |a: f32, b: f32| {
+            let mut m = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+            m.write_pixel(0, 0, &[a]);
+            m.write_pixel(1, 0, &[b]);
+            m
+        };
+        // Both pixels reach a half: an equal-weight mean of 0 and 0.8, whatever their coverage.
+        let out = average(&s, Some(&mask(0.5, 1.)));
+        assert!((out.pixel(1, 0)[0] - 0.4).abs() < 1e-5, "{mode:?} {:?}", out.pixel(1, 0));
+        // Neither does: the mean is weighted by coverage, 0.8 * 0.4 / 0.65.
+        let out = average(&s, Some(&mask(0.25, 0.4)));
+        let want = 0.8 * 0.4 / 0.65;
+        let mean = out.pixel(1, 0)[0];
+        // The second pixel mixes by its coverage toward that mean.
+        assert!((mean - (0.8 + (want - 0.8) * 0.4)).abs() < 1e-5, "{mode:?} {mean}");
+        assert!((out.pixel(0, 0)[0] - want * 0.25).abs() < 1e-5, "{mode:?} {:?}", out.pixel(0, 0));
+    }
+}
+
+/// A Smart Object's render keeps the mean of the RGB conversion in CMYK and Lab: only a layer's own pixels take the native
+/// mean.
+#[test]
+fn smart_object_render_keeps_the_rgb_mean() {
+    for (mode, a, b) in [(ColorMode::Cmyk, [0.9, 0.8, 0.6, 0.9, 1.], [0., 0., 0., 0., 1.]), (ColorMode::Lab, [0., 0.5, 0.5, 1., 0.], [1., 0.5, 0.5, 1., 0.])] {
+        let format = PixelFormat::new(mode, SampleType::F32, true);
+        let c = format.channels();
+        let mut s = Surface::new(format);
+        s.fill_rect(CANVAS, &a[..c]);
+        s.fill_rect(Rect::new(0, 0, 10, 20), &b[..c]);
+        let render = crate::try_apply_in_with(&s, &crate::FilterParams::Average, CANVAS, CANVAS, None, CANVAS, &Interrupt::NONE).unwrap();
+        let kept = apply_preserving_alpha_with(&s, CANVAS, CANVAS, None, &Interrupt::NONE).unwrap();
+        let layer = crate::try_apply_native_in_with(&s, &crate::FilterParams::Average, CANVAS, CANVAS, None, CANVAS, &Interrupt::NONE).unwrap();
+        assert_eq!(render.pixel(5, 5), kept.pixel(5, 5), "{mode:?}");
+        assert_ne!(render.pixel(5, 5), layer.pixel(5, 5), "{mode:?}: the layer takes the native mean");
+        assert_eq!(layer.pixel(5, 5), average(&s, None).pixel(5, 5), "{mode:?}");
+    }
 }
 
 /// RGB and Grayscale are averaged as before: the mean of the stored channels.

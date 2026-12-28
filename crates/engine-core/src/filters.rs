@@ -777,7 +777,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
                 let _working = photocraft_raster::memory::try_reserve_operation(algo::working_bytes_in(fp, area, bounds, surf.format().channels(), extent))
                     .map_err(EngineError::Other)?;
-                let apply = if ctx.fast_filter_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_in_with };
+                // A layer's own pixels: Average takes the mean of a CMYK or Lab layer's own channels (#30049); a Smart Object's
+                // render (`apply_filter_to_surface_in`) keeps the mean of the RGB conversion.
+                let apply =
+                    if ctx.fast_filter_preview() && fp.supports_fast_preview() { algo::try_apply_preview_in_with } else { algo::try_apply_native_in_with };
                 ctx.stage(0.1, 1.0, &msg, |ctl| algo::paint::in_document_mode(doc_mode, || apply(surf, fp, area, bounds, sel, extent, ctl)))
                     .map_err(filter_error)
             };

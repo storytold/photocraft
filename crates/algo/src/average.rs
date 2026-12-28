@@ -66,8 +66,8 @@ impl NativeMean {
     }
 }
 
-/// White as the stored colour channels of `mode` (CMYK: no ink; Lab: L 100 with neutral a and b, which are stored
-/// offset, so a stored 0 is not neutral).
+/// White as the stored colour channels of `mode`, for an empty Lab pixel (L 100 with neutral a and b, which are stored
+/// offset, so a stored 0 is not neutral). The fourth channel is unused for Lab.
 fn native_white(mode: photocraft_color::ColorMode) -> [f32; 4] {
     match mode {
         photocraft_color::ColorMode::Lab => [1., 128. / 255., 128. / 255., 0.],
@@ -91,12 +91,29 @@ fn selection_coverage(selection: Option<&Surface>, x: i32, y: i32) -> Result<f32
 /// Average a bounded native area using fallible row storage and publish only finite, uncancelled selection-mixed
 /// output.
 pub fn apply_with(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt) -> Result<Surface, Error> {
-    apply_policy(surface, area, bounds, selection, ctl, false)
+    apply_policy(surface, area, bounds, selection, ctl, Policy::Plain)
 }
 
 /// Photoshop Average edits straight colors with selection weights while preserving every native alpha sample.
 pub fn apply_preserving_alpha_with(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt) -> Result<Surface, Error> {
-    apply_policy(surface, area, bounds, selection, ctl, true)
+    apply_policy(surface, area, bounds, selection, ctl, Policy::PreserveAlpha)
+}
+
+/// [`apply_preserving_alpha_with`] for a layer's own pixels: a CMYK or Lab layer takes the mean of its own colour channels
+/// (#30049), not of their RGB conversion. A Smart Object's render keeps [`apply_preserving_alpha_with`].
+pub fn apply_native_preserving_alpha_with(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt) -> Result<Surface, Error> {
+    apply_policy(surface, area, bounds, selection, ctl, Policy::PreserveAlphaNative)
+}
+
+/// What Average keeps and where it takes its mean.
+#[derive(Clone, Copy, PartialEq)]
+enum Policy {
+    /// Alpha-weighted mean of the RGB conversion, alpha replaced by its mean.
+    Plain,
+    /// Mean of the RGB conversion by selection coverage; every alpha kept.
+    PreserveAlpha,
+    /// As `PreserveAlpha`, but a CMYK or Lab surface is averaged in its own colour channels.
+    PreserveAlphaNative,
 }
 
 /// Preserve the upstream optional dispatcher contract while using bounded checked publication.
@@ -105,7 +122,8 @@ pub(crate) fn apply(surface: &Surface, area: Rect, selection: Option<&Surface>, 
 }
 
 /// Both averaging policies share finite-sample checks, output admission and cancellable row scratch.
-fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt, preserve_alpha: bool) -> Result<Surface, Error> {
+fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&Surface>, ctl: &Interrupt, policy: Policy) -> Result<Surface, Error> {
+    let preserve_alpha = policy != Policy::Plain;
     check(ctl)?;
     let area = area.intersect(&bounds);
     if area.is_empty() {
@@ -136,9 +154,9 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
     let mut row = Vec::new();
     row.try_reserve_exact(w * n).map_err(|_| Error::Allocation)?;
     let mut mean = Mean::default();
-    // CMYK and Lab are averaged in their own channels; the other modes keep the mean of their RGB.
+    // On a layer's own pixels CMYK and Lab are averaged in their own channels; every other case keeps the mean of the RGB.
     let mode = surface.format().mode;
-    let native = preserve_alpha && matches!(mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab);
+    let native = policy == Policy::PreserveAlphaNative && matches!(mode, photocraft_color::ColorMode::Cmyk | photocraft_color::ColorMode::Lab);
     let colours = mode.color_channels().min(4);
     let default = surface.default_pixel();
     let white = native_white(mode);
@@ -156,8 +174,12 @@ fn apply_policy(surface: &Surface, area: Rect, bounds: Rect, selection: Option<&
                 if pixel.iter().any(|v| !v.is_finite()) {
                     return Err(Error::NonFiniteSample);
                 }
-                // An empty pixel (no alpha, stored as the surface's default) counts as white, not as the stored zeros.
-                let empty = surface.format().alpha && pixel.get(colours).is_some_and(|a| *a == 0.) && pixel.get(..colours) == default.get(..colours);
+                // A Lab pixel with no alpha, stored as the surface's default, counts as white, not as the stored zeros. A CMYK
+                // pixel keeps its stored inks, which a default with no alpha may hold.
+                let empty = mode == photocraft_color::ColorMode::Lab
+                    && surface.format().alpha
+                    && pixel.get(colours).is_some_and(|a| *a == 0.)
+                    && pixel.get(..colours) == default.get(..colours);
                 let mut colour = white;
                 if !empty {
                     colour[..colours].copy_from_slice(pixel.get(..colours).ok_or(Error::InvalidGeometry)?);
@@ -338,7 +360,9 @@ fn run_image_policy(src: &crate::image::Image, out: Rect, ctx: &crate::Ctx, pres
         surface.try_write_region(src.rect, &src.data).map_err(|_| Error::Allocation)?;
         // Average the complete supplied image, even when only one output tile is
         // requested. Unpopulated canvas pixels are not part of this image.
-        apply_policy(&surface, domain, domain, None, &Interrupt::NONE, preserve_alpha)?.try_read_region(out).map_err(|_| Error::Allocation)
+        apply_policy(&surface, domain, domain, None, &Interrupt::NONE, if preserve_alpha { Policy::PreserveAlpha } else { Policy::Plain })?
+            .try_read_region(out)
+            .map_err(|_| Error::Allocation)
     };
     run().unwrap_or_else(|_| identity().unwrap_or_default())
 }
