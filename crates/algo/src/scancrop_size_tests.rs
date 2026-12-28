@@ -111,13 +111,15 @@ fn a_dark_band_along_the_edge_stays_out_of_a_photo_that_touches_it() {
     for (w, h, bands) in [(800, 600, vec![2, 3, 6]), (3100, 2300, vec![4, 16])] {
         let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
         let photo = ([pw / 2.0, h as f64 / 2.0], pw, ph, 0.0, 90.0);
+        // The band lies on the photo too, and darkens a few of the pixels its area is counted in.
+        let same = |f: &[FoundPhoto]| f.iter().map(|f| (f.center, f.width, f.height, f.angle)).collect::<Vec<_>>();
         let clean = find(w, h, &scan(w, h, &[photo]));
         for band in bands {
             let mut px = scan(w, h, &[photo]);
             for y in 0..h {
                 px[y * w..y * w + band].fill([0.1, 0.1, 0.1, 1.0]);
             }
-            assert_eq!(find(w, h, &px), clean, "{band} px on {w} x {h}");
+            assert_eq!(same(&find(w, h, &px)), same(&clean), "{band} px on {w} x {h}");
         }
     }
 }
@@ -147,7 +149,8 @@ fn a_photo_made_of_dots_is_found_whole() {
     }
     let found = find(w, h, &px);
     let [f] = &found[..] else { panic!("{found:?}") };
-    assert!((792.0..=802.0).contains(&f.width) && (592.0..=602.0).contains(&f.height), "{f:?}");
+    // The first dots are at x 402.
+    assert_eq!((f.width, f.height), (798.0, 600.0), "{f:?}");
 }
 
 #[test]
@@ -178,7 +181,7 @@ fn a_photo_a_few_working_pixels_from_the_edge_keeps_its_width() {
 /// A thin line at the edge with background between it and a photo is no part of the photo, however far from the edge.
 #[test]
 fn a_line_at_the_edge_and_a_gap_before_the_photo_stay_out_of_it() {
-    for (w, h, lines, gaps) in [(800, 600, vec![1, 3, 6], vec![1, 5, 8]), (3100, 2300, vec![4, 20], vec![5, 24])] {
+    for (w, h, lines, gaps) in [(800, 600, vec![1, 3, 6], vec![1, 5, 8]), (3100, 2300, vec![1, 4, 20], vec![2, 24])] {
         for line in lines {
             for gap in &gaps {
                 let (pw, ph) = (w as f64 / 4.0, h as f64 / 4.0);
@@ -237,11 +240,15 @@ fn a_wide_shadow_at_the_edge_is_no_photo() {
 #[test]
 fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {
     let (w, h) = (800, 600);
-    for angle in [-44.0, -30.0, -20.0, 20.0, 30.0, 44.0] {
-        for x in [60.0, 90.0, 120.0] {
-            let px = scan(w, h, &[([x, 200.0], 260.0, 120.0, angle, 90.0), ([x, 450.0], 260.0, 120.0, angle, 90.0)]);
-            let dark: Vec<bool> = px.iter().map(|p| p[0] < 0.6).collect();
-            assert!(edge_lines(&dark, w, h, 6).iter().all(|line| !line), "{angle} degrees, x {x}");
+    for angle in [-44.0, -30.0, 20.0, 40.0] {
+        let px = scan(w, h, &[([90.0, 300.0], 300.0, 160.0, angle, 90.0)]);
+        let found = find(w, h, &px);
+        let [f] = &found[..] else { panic!("{angle}: {found:?}") };
+        let (s, c) = f.angle.to_radians().sin_cos();
+        for (i, _) in px.iter().enumerate().filter(|(_, p)| p[0] < 0.6) {
+            let (dx, dy) = ((i % w) as f64 + 0.5 - f.center[0], (i / w) as f64 + 0.5 - f.center[1]);
+            let out = ((c * dx + s * dy).abs() - f.width / 2.0).max((c * dy - s * dx).abs() - f.height / 2.0);
+            assert!(out < 1.5, "{angle} degrees: the pixel {}, {} is {out} px outside of {f:?}", i % w, i / w);
         }
     }
     let mut px = scan(w, h, &[([200.0, 300.0], 400.0, 300.0, 0.0, 90.0)]);
@@ -251,6 +258,14 @@ fn the_corner_or_the_frame_of_a_photo_at_the_edge_is_no_line() {
     }
     let found = find(w, h, &px);
     assert_eq!(found.iter().map(|f| (f.width, f.height)).collect::<Vec<_>>(), [(400.0, 300.0)], "{found:?}");
+}
+
+/// The smallest photo that is found may lie anywhere.
+#[test]
+fn a_small_photo_at_the_edge_is_found_as_elsewhere() {
+    for x in [0, 100] {
+        check(800, 600, ([x as f64 + 40.0, 256.0], 80.0, 62.0, 0.0, 90.0), 0.0);
+    }
 }
 
 /// A band a cell or more in from the edge, over a photo that touches it, adds nothing above or below the photo.

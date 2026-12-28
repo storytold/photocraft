@@ -113,16 +113,8 @@ fn convex_hull(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
 
 /// The centres of a photo's pixels along its edge (#29943). `cells` are the pixels of the working copy that show the
 /// photo, each of `k` x `k` px. One that is only just covered by it is not among them, so the ones beside them are
-/// searched too, but only for pixels that hang together with the photo and are no thin line: the rest is dust. Those `in_line`
-/// may belong to a dark line along the edge of the scan.
-fn edge_pixels(
-    cells: impl Iterator<Item = usize>,
-    sw: usize,
-    k: usize,
-    [w, h]: [usize; 2],
-    is_photo: impl Fn(usize, usize) -> bool,
-    in_line: impl Fn(usize, usize) -> bool,
-) -> Vec<[f64; 2]> {
+/// searched too, but only for pixels that hang together with the photo and are no thin line: the rest is dust.
+fn edge_pixels(cells: impl Iterator<Item = usize>, sw: usize, k: usize, [w, h]: [usize; 2], is_photo: impl Fn(usize, usize) -> bool) -> Vec<[f64; 2]> {
     let sh = h.div_ceil(k);
     let around = |x: usize, y: usize, w: usize, h: usize| {
         (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| (x, y)))
@@ -146,8 +138,7 @@ fn edge_pixels(
     if points.is_empty() {
         points = pixels().filter(|&(x, y)| is_photo(x, y)).collect();
     }
-    let beside: std::collections::HashSet<(usize, usize)> =
-        edge.iter().flat_map(|&(x, y)| around(x, y, sw, sh)).filter(|&(x, y)| !cells.contains(&(x, y)) && !in_line(x, y)).collect();
+    let beside: std::collections::HashSet<(usize, usize)> = edge.iter().flat_map(|&(x, y)| around(x, y, sw, sh)).filter(|cell| !cells.contains(cell)).collect();
     let solid = |x: usize, y: usize| around(x, y, w, h).all(|(x, y)| is_photo(x, y));
     let mut seen = std::collections::HashSet::new();
     let mut next = 0;
@@ -196,56 +187,54 @@ fn min_rect(hull: &[[f64; 2]]) -> ([f64; 2], f64, f64, f64) {
     (center, w, h, ang)
 }
 
-/// The pixels of the working copy in a dark line along an edge of the scan, such as the shadow of the lid. Its far side is
-/// at most `most` pixels from the edge. A strip of a photo beside a light stripe in it can look the same, so what tells the
-/// line is that it goes on for a while where no photo is, or along nearly the whole edge. Then it goes everywhere at that
-/// edge, also where a photo is close behind it. A shorter dark spot at the edge stays, as it may be a part of a photo.
-fn edge_lines(dark: &[bool], sw: usize, sh: usize, most: usize) -> Vec<bool> {
-    // Without dust, which would hide that there is no photo.
-    let solid = morph(sw, sh, &morph(sw, sh, dark, 1, false, false), 1, true, false);
-    let mut line = vec![false; sw * sh];
-    let row = sw as isize;
-    // The length of each edge, how far it is to the opposite one, its first pixel, and the steps along it and away from it.
-    let edges = [(sh, sw, 0, sw, 1), (sh, sw, sw - 1, sw, -1), (sw, sh, 0, 1, row), (sw, sh, (sh - 1) * sw, 1, -row)];
-    for (length, depth, first, next, inwards) in edges {
-        let pixel = |along: usize, deep: usize| (first + along * next).saturating_add_signed(deep as isize * inwards);
-        // Where the first dark run from the edge starts and ends, if it can be the line.
-        let run = |along: usize| {
-            let start = (0..most.min(depth)).find(|&deep| dark[pixel(along, deep)])?;
-            let end = (start..depth).find(|&deep| !dark[pixel(along, deep)])?;
-            (end <= most).then_some((start, end))
+/// How many pixels are cut off at the left, right, top and bottom edge of the scan, for every pixel along that edge: a dark
+/// line there, such as the shadow of the lid, whose far side is at most `r + 2` pixels of the working copy away. `dark` is
+/// that copy, of which a pixel is `k` px wide.
+///
+/// A dark strip of a photo beside a light one can look the same. What tells the line is that it goes on for a while without
+/// a photo close behind it, and here and there without anything behind it. It is then cut off along the whole edge, as far
+/// as light pixels lie between it and a photo. What does not go on like that may be a part of a photo and stays.
+fn edge_lines(dark: &[bool], [w, h]: [usize; 2], k: usize, r: usize, is_photo: impl Fn(usize, usize) -> bool) -> [Vec<usize>; 4] {
+    let (sw, sh, most) = (w.div_ceil(k), h.div_ceil(k), r + 2);
+    [(false, false), (false, true), (true, false), (true, true)].map(|(across, far)| {
+        let (length, depth) = if across { (w, h) } else { (h, w) };
+        // The pixel `along` the edge and `deep` from it, on a scan of this depth.
+        let place = |along: usize, deep: usize, depth: usize| {
+            let deep = if far { depth - 1 - deep } else { deep };
+            if across { (along, deep) } else { (deep, along) }
         };
-        let runs: Vec<Option<(usize, usize)>> = (0..length).map(run).collect();
-        let nothing_behind = |along: usize, end: usize| (end..depth.saturating_sub(most)).all(|deep| !solid[pixel(along, deep)]);
+        let photo_at = |along: usize, deep: usize| {
+            let (x, y) = place(along, deep, depth);
+            is_photo(x, y)
+        };
+        let (cells, deep_cells) = if across { (sw, sh) } else { (sh, sw) };
+        let dark_at = |along: usize, deep: usize| {
+            let (x, y) = place(along, deep, deep_cells);
+            dark[y * sw + x]
+        };
         // The corner of a turned photo at the edge has nothing behind it either, but only for a few pixels.
-        let (mut width, mut count, mut widest, mut last) = (None, 0, 0, 0);
-        for (along, run) in runs.iter().enumerate() {
-            let Some((_, end)) = *run else { continue };
-            if !nothing_behind(along, end) {
+        let (mut width, mut widest, mut free, mut clear, mut last) = (0, 0, 0, 0, 0);
+        for cell in 0..cells {
+            let rows = cell * k..(cell * k + k).min(length);
+            let line_at = |deep: &usize| rows.clone().filter(|along| photo_at(*along, *deep)).count() * 2 >= rows.len();
+            let Some(end) = (0..(most * k).min(depth)).find(line_at).and_then(|start| (start..depth).find(|deep| !line_at(deep))) else { continue };
+            let behind = end.div_ceil(k);
+            if end > most * k || (behind..deep_cells.min(behind + 2 * r + 1)).any(|deep| dark_at(cell, deep)) {
                 continue;
             }
-            if along - last > most {
-                (count, widest) = (0, 0);
+            if cell - last > most {
+                (widest, free, clear) = (0, 0, 0);
             }
-            (count, widest, last) = (count + 1, widest.max(end), along);
-            if count >= 3 * most {
-                width = width.max(Some(widest));
-            }
-        }
-        if runs.iter().flatten().count() * 10 >= length * 9 {
-            width = Some(most);
-        }
-        let Some(width) = width else { continue };
-        for (along, run) in runs.iter().enumerate() {
-            // It is not equally wide everywhere.
-            if let Some((start, end)) = *run
-                && end <= width + 1
-            {
-                (start..end).for_each(|deep| line[pixel(along, deep)] = true);
+            (widest, free, last) = (widest.max(end), free + 1, cell);
+            clear += usize::from(!(behind..deep_cells.saturating_sub(most)).any(|deep| dark_at(cell, deep)));
+            if free >= 3 * most && clear > 2 {
+                width = width.max(widest);
             }
         }
-    }
-    line
+        // It is not equally wide everywhere.
+        let zone = if width > 0 { (width + k).min(depth) } else { 0 };
+        (0..length).map(|along| (0..zone).rev().find(|deep| !photo_at(along, *deep)).unwrap_or(0)).collect()
+    })
 }
 
 /// Finds the photos on a scan given as straight RGBA rows (`w × h`). Photos are returned by
@@ -257,23 +246,27 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     // Work on ≤ 800 px.
     let k = (w.max(h)).div_ceil(800).max(1);
     let (sw, sh) = (w.div_ceil(k), h.div_ceil(k));
-    let mut small = vec![[0.0f32; 3]; sw * sh];
-    let mut cnt = vec![0u32; sw * sh];
-    for y in 0..h {
-        for x in 0..w {
-            let i = (y / k) * sw + x / k;
-            let p = rgba[y * w + x];
-            for c in 0..3 {
-                small[i][c] += p[c];
+    // The working copy of these colours.
+    let shrink = |colour: &dyn Fn(usize, usize) -> [f32; 3]| {
+        let mut small = vec![[0.0f32; 3]; sw * sh];
+        let mut cnt = vec![0u32; sw * sh];
+        for y in 0..h {
+            for x in 0..w {
+                let i = (y / k) * sw + x / k;
+                small[i].iter_mut().zip(colour(x, y)).for_each(|(sum, v)| *sum += v);
+                cnt[i] += 1;
             }
-            cnt[i] += 1;
         }
-    }
-    for (p, c) in small.iter_mut().zip(&cnt) {
-        for v in p.iter_mut() {
-            *v /= (*c).max(1) as f32;
+        for (p, c) in small.iter_mut().zip(&cnt) {
+            p.iter_mut().for_each(|v| *v /= (*c).max(1) as f32);
         }
-    }
+        small
+    };
+    let scanned = |x: usize, y: usize| {
+        let [r, g, b, _] = rgba[y * w + x];
+        [r, g, b]
+    };
+    let small = shrink(&scanned);
     // Background = per-channel median of the border.
     let mut border: Vec<[f32; 3]> = Vec::new();
     for x in 0..sw {
@@ -292,17 +285,18 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     let distance = |p: &[f32]| (p.iter().zip(&bg).map(|(v, b)| (v - b).powi(2)).sum::<f32>() / 3.0).sqrt();
     let dist: Vec<f32> = small.iter().map(|p| distance(p)).collect();
     let thr = otsu(&dist).max(0.04);
-    let mut dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
     let r = ((sw.max(sh) / 200) as i64).max(1);
-    // The closing would join the shadow of the lid to a photo near the edge.
-    let line = edge_lines(&dark, sw, sh, r as usize + 2);
-    dark.iter_mut().zip(&line).for_each(|(dark, line)| *dark &= !line);
+    // The closing would join the shadow of the lid to a photo near the edge, so it goes first.
+    let dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
+    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, |x, y| distance(&scanned(x, y)) > thr);
+    let cut_off = |x: usize, y: usize| x < left[y] || w - 1 - x < right[y] || y < top[x] || h - 1 - y < bottom[x];
+    let dist: Vec<f32> = shrink(&|x, y| if cut_off(x, y) { bg } else { scanned(x, y) }).iter().map(|p| distance(p)).collect();
+    let thr = otsu(&dist).max(0.04);
+    let dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
     let grown = morph(sw, sh, &dark, r, true, false);
     let opened = |m: &[bool]| morph(sw, sh, &morph(sw, sh, m, 1, false, false), 1, true, false);
     // A photo may go on beyond the scan's edge: shrinking back must not take it off there.
     let mask = opened(&morph(sw, sh, &grown, r, false, true));
-    // The cells next to a line can hold a part of it that is too thin to make them dark.
-    let near_line = morph(sw, sh, &line, 1, true, false);
     // Connected components (8-connected).
     let mut label = vec![u32::MAX; sw * sh];
     let mut comps: Vec<Vec<usize>> = Vec::new();
@@ -334,17 +328,22 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
         comps.push(px);
     }
     let total = (sw * sh) as f64;
-    // What lies within `r` of the edge does not count for the smallest size, or a wide shadow there would be a photo.
-    let margin = r as usize;
-    let inside = |i: usize| (margin..sw.saturating_sub(margin)).contains(&(i % sw)) && (margin..sh.saturating_sub(margin)).contains(&(i / sw));
+    // A shadow at the edge that is too wide for a line is no photo either.
+    let strip = 3 * r as usize;
+    let is_shadow = |c: &[usize]| {
+        [c.iter().map(|i| i % sw).max(), c.iter().map(|i| sw - 1 - i % sw).max(), c.iter().map(|i| i / sw).max(), c.iter().map(|i| sh - 1 - i / sw).max()]
+            .iter()
+            .flatten()
+            .any(|deepest| *deepest < strip)
+    };
     let mut out: Vec<FoundPhoto> = comps
         .iter()
-        .filter(|c| c.iter().filter(|&&i| inside(i)).count() as f64 > total * 0.01)
+        .filter(|c| c.len() as f64 > total * 0.01 && !is_shadow(c))
         .map(|c| {
-            let is_photo = |x: usize, y: usize| rgba.get(y * w + x).is_some_and(|p| distance(p) > thr);
+            let is_photo = |x: usize, y: usize| !cut_off(x, y) && distance(&scanned(x, y)) > thr;
             // Without what was only filled in between the photo and the edge of the scan, or a speck.
-            let shown = c.iter().copied().filter(|&i| dist[i] > thr && !line[i]);
-            let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo, |x, y| near_line[y * sw + x]));
+            let shown = c.iter().copied().filter(|&i| dist[i] > thr);
+            let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
             FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total }
