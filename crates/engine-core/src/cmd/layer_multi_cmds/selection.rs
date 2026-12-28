@@ -292,7 +292,15 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
     if st.doc.layer(id).is_none() {
         return Err(EngineError::NoLayer(id));
     }
-    let mut sel = st.selected_layers().to_vec();
+    // `sel` keeps the order the layers were selected in, `listed` is in document order (#32342).
+    let listed = st.selected_layers().to_vec();
+    let mut left: std::collections::HashSet<LayerId> = listed.iter().copied().collect();
+    let mut sel: Vec<LayerId> = st.selection().iter().copied().filter(|x| left.remove(x)).collect();
+    if sel.is_empty() {
+        // The active layer is not in the raw selection: it alone is selected.
+        sel.clone_from(&listed);
+    }
+    let next_active = || listed.iter().rev().copied().find(|x| *x != id);
     match mode {
         "replace" => s.select_layer(id)?,
         "add" => {
@@ -308,7 +316,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
                     return Ok(json!({"selected": [id.0]}));
                 }
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             } else {
                 sel.push(id);
@@ -320,7 +328,7 @@ pub fn select(s: &mut Session, p: &Value) -> Result<Value> {
         "remove" => {
             if sel.contains(&id) && sel.len() > 1 {
                 sel.retain(|x| *x != id);
-                let active = if st.active_layer == Some(id) { sel.last().copied() } else { st.active_layer };
+                let active = if st.active_layer == Some(id) { next_active() } else { st.active_layer };
                 set_selection(s, sel, active, active)?;
             }
         }
@@ -388,6 +396,26 @@ pub(super) fn select_linked(s: &mut Session) -> Result<Value> {
     let ids: Vec<LayerId> = d.doc.walk().into_iter().filter(|(_, _, l)| l.link_group.is_some_and(|g| groups.contains(&g))).map(|(_, _, l)| l.id).collect();
     let active = d.active_layer.filter(|a| ids.contains(a)).or(ids.last().copied());
     let n = ids.len();
+    let prior = (d.selected_layers() != ids).then(|| d.layer_target());
+    if prior.is_some() {
+        crate::actions_cmds::before_action_edit(s);
+    }
     set_selection(s, ids, active, active)?;
+    if let Some(prior) = prior {
+        // Only the layer target changed. Share the document across this step so undo and
+        // redo restore the selection without marking a clean document modified.
+        let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+        let from = st.history.row_id(st.history.past_len());
+        st.history.set_current_layers(prior);
+        st.history.record("Select Linked Layers", st.doc.clone(), st.layer_target());
+        st.trim_history();
+        st.coalesce = None;
+        crate::symmetry_cmds::state_made(st, from, st.symmetry.clone());
+        st.bump_view_revision(st.at_saved_revision());
+    }
     Ok(json!({"selected": n}))
 }
+
+#[cfg(test)]
+#[path = "../select_linked_history_tests.rs"]
+mod select_linked_history_tests;
