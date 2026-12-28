@@ -47,7 +47,7 @@ fn harness(with_tabs: bool) -> PageHarness {
                 return;
             }
             if with_tabs {
-                let _ = dialog.show(ui, &app.framework.dialogs.stack());
+                let _ = dialog.show(ui, app.framework.dialogs.stack());
             } else {
                 data_sets_page(ui, &mut dialog.state, &dialog.layers, &mut dialog.table);
             }
