@@ -90,9 +90,10 @@ impl CanvasCallback {
             }
             _ => (0.0, [0.0; 2], [0.0; 3], [0.0; 3]),
         };
-        // 32-bit preview: linear-light gain 2^exposure (0 = off) and 1 / gamma.
-        let (gain, inv_gamma) = match p.hdr {
-            Some([e, gm]) if e.is_finite() && gm.is_finite() && gm > 0.0 => (2f32.powf(e.clamp(-20.0, 20.0)), 1.0 / gm.max(0.01)),
+        // 32-bit preview: linear-light gain 2^exposure (0 = off) and the exponent, Gamma itself: a larger Gamma darkens
+        // (#27360).
+        let (gain, gamma) = match p.hdr {
+            Some([e, gm]) if e.is_finite() && gm.is_finite() && gm > 0.0 => (2f32.powf(e.clamp(-20.0, 20.0)), gm.max(0.01)),
             _ => (0.0, 1.0),
         };
         [
@@ -123,7 +124,7 @@ impl CanvasCallback {
             g[0],
             g[1],
             g[2],
-            inv_gamma,
+            gamma,
             {
                 let r = if p.rotation.is_finite() { p.rotation } else { 0.0 };
                 if r.abs() < 1e-8 { 1.0 } else { r.cos() }

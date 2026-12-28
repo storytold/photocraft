@@ -6,7 +6,7 @@ struct View {
     d: vec4<f32>, // checkerboard origin x, y (device px), display (0 none, 1 LUT, 2 LUT + gamut, 3 matrix/shaper, 4 LUT + gamut mixed in linear light), output linear
     e: vec4<f32>, // light checkerboard cell rgb, gamut warning opacity
     f: vec4<f32>, // dark checkerboard cell rgb, 32-bit preview gain (2^exposure; 0 = off)
-    g: vec4<f32>, // gamut warning rgb, 32-bit preview 1 / gamma
+    g: vec4<f32>, // gamut warning rgb, 32-bit preview gamma (the exponent)
     h: vec4<f32>, // cos, sin, center_doc_x, center_doc_y
 };
 struct Tile { r: vec4<f32>, core: vec4<f32>, m: vec4<f32> }; // x, y, w, h in doc px; drawn x0, y0, x1, y1; mip levels
@@ -208,9 +208,11 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
     if (view.f.w > 0.0 && col.a > 0.0) {
         // View › 32-bit Preview Options: exposure and gamma in linear light on the sRGB-encoded
         // texture value, before the display LUT. A float canvas keeps values above 1.0, so they
-        // are brought into range by the exposure instead of clipped.
+        // are brought into range by the exposure instead of clipped. The exponent is Gamma itself, and black stays
+        // black at every Gamma: pow is undefined at 0, so it is not raised (#27360).
         let lin = srgb_to_linear(max(col.rgb / col.a, vec3(0.0))) * view.f.w;
-        let v = linear_to_srgb(min(pow(max(lin, vec3(1e-12)), vec3(view.g.w)), vec3(1.0)));
+        let raised = select(pow(max(lin, vec3(1e-12)), vec3(view.g.w)), vec3(0.0), lin <= vec3(0.0));
+        let v = linear_to_srgb(min(raised, vec3(1.0)));
         col = vec4(v * col.a, col.a);
     }
     if (view.d.z > 0.5 && col.a > 0.0) {
