@@ -171,6 +171,8 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -210,6 +212,8 @@ pub mod smart_cmds;
 pub mod smartselect_cmds;
 pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
+#[cfg(test)]
+mod style_import_again_tests;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]

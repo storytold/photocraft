@@ -438,7 +438,7 @@ pub enum FilterParams {
         #[serde(skip)]
         map_8bit: bool,
     },
-    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the width.
+    /// Curve points `[t, offset]`: t 0–1 top→bottom, offset −1…1 of half the height.
     Shear {
         points: Vec<[f32; 2]>,
         undefined: UndefinedAreas,
@@ -2160,7 +2160,15 @@ mod reduce_noise_sharpen_tests;
 #[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
+mod shear_curve_interpolation_tests;
+#[cfg(test)]
+mod shear_height_scale_tests;
+#[cfg(test)]
 mod spherize_edge_tests;
+#[cfg(test)]
+mod tiles_grid_tests;
 
 #[cfg(test)]
 mod clouds_cmyk_tests;
+#[cfg(test)]
+mod twirl_mapping_tests;

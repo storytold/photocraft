@@ -621,6 +621,9 @@ mod guide_color_at_creation_tests;
 mod maximum_radius_clamp_tests;
 
 #[cfg(test)]
+mod smart_blur_quality_default_tests;
+
+#[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
 mod high_pass_lab16_channel_target_tests;
