@@ -3283,6 +3283,20 @@ fn emboss_saves_as_photoshops_event_and_loads_back() {
     assert_eq!(t.actions().list.actions()[0].steps, vec![ActionStep::new("filter.stylize.emboss", params)]);
 }
 
+/// An action file holds a whole angle: one just short of a whole turn, which points almost to 0, would be saved as 360, which
+/// Emboss draws as 180 (#29756). Such a step is refused, or left out and reported; a whole turn and any other angle are saved.
+#[test]
+fn an_emboss_angle_just_short_of_a_whole_turn_is_not_saved_as_one() {
+    for (angle, saved) in [(359.6, false), (-359.6, false), (359.4, true), (360.0, true), (-360.0, true), (134.6, true)] {
+        let mut s = crate::session();
+        let step = ActionStep::new("filter.stylize.emboss", json!({"angle": angle}));
+        s.actions_mut().list.push(Action::new("Pore", vec![step])).unwrap();
+        assert_eq!(s.execute("actions.save", json!({"action": "Pore"})).is_ok(), saved, "{angle}");
+        let lenient = s.execute("actions.save", json!({"action": "Pore", "skipUnsupported": true})).unwrap();
+        assert_eq!(lenient["skipped"].as_array().unwrap().len(), usize::from(!saved), "{angle}");
+    }
+}
+
 /// A filter recorded against a layer mask must not export as a plain filter that edits the
 /// layer's pixels on replay: Photoshop's descriptor has no field for PhotoCraft's `target`.
 #[test]
