@@ -85,6 +85,12 @@ fn a_manager_rename_rekeys_the_chosen_shapes() {
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     assert_ne!(selected, "Square");
     assert_eq!(crate::panels::preset_browser::shape_at(&groups, has_custom, &selected), crate::panels::preset_browser::shape_at(&groups, has_custom, "Square"));
+    let named = crate::panels::preset_browser::shape_ref(&selected, true);
+    assert_eq!(
+        (named["preset"].as_str(), named["group"].as_str(), named["position"].as_u64()),
+        (Some("Square"), Some(photocraft_engine::presets::shapes::CUSTOM_GROUP), Some(1)),
+        "the selection keeps the square's group and position"
+    );
     assert_eq!(app.ui.presets_ui.custom_shape, keys[2]);
 }
 

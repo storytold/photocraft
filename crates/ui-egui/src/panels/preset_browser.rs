@@ -2457,6 +2457,12 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                 [PresetKey::Item(name)] => Some(name.clone()),
                 _ => None,
             }
+        } else if panel.id == SHAPES.id {
+            // The stored selection of a defined shape has its group and position also while its name is unique. The
+            // footer's Delete names the shape by its row key, so a recorded action finds a unique name by the name (#30929).
+            let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
+            let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+            app.ui.presets_ui.selected.get(panel.id).map(|key| picker_shape_key(&groups, has_custom, key))
         } else {
             app.ui.presets_ui.selected.get(panel.id).cloned()
         };

@@ -234,6 +234,24 @@ fn a_drag_with_a_uniquely_named_defined_shape_journals_its_name_alone() {
     assert!(params.get("position").is_none() && params.get("group").is_none(), "the name alone names the shape: {params}");
 }
 
+/// The Shapes panel's Delete of a uniquely named defined shape, whose selection the panel stores by group and position,
+/// journals `shape.presets.edit` by the bare name, so a recorded action does not depend on the shape's place in the list.
+#[test]
+fn the_footer_delete_of_a_uniquely_named_defined_shape_journals_its_name_alone() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]}})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item("Tent".into()), craft::keymap::Mods::NONE)]);
+    assert!(app.ui.presets_ui.selected.get(SHAPES.id).is_some_and(|key| key != "Tent"), "the panel stores a defined shape by group and position");
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "shape.presets.edit").cloned().expect("the delete is journaled");
+    assert_eq!((params["action"].as_str(), params["preset"].as_str()), (Some("delete"), Some("Tent")), "{params}");
+    assert!(params.get("position").is_none() && params.get("group").is_none(), "the name alone names the shape: {params}");
+    assert!(all_groups(&app.session).iter().all(|g| g.items.iter().all(|s| s.name != "Tent")), "the delete removed the shape");
+}
+
 /// The Shapes panel's selection of a defined custom shape stays on it when a library shape gets its name.
 #[test]
 fn the_shapes_panel_selection_of_a_defined_shape_stays_on_it_when_a_library_shape_gets_its_name() {
