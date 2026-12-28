@@ -134,21 +134,22 @@ pub(super) fn faux_bold_spacing_em(st: &CharStyle) -> f32 {
 }
 
 /// The letter spacing (px, before horizontal scale) after each character of `st` at `px`: its
-/// tracking, plus faux bold's widening in horizontal type. Vertical type keeps tracking alone:
-/// there is no Photoshop reference for faux bold along a column.
-pub(super) fn letter_spacing(st: &CharStyle, px: f32, vertical: bool) -> f32 {
-    let bold = if vertical { 0.0 } else { faux_bold_spacing_em(st) * px };
-    st.tracking / 1000.0 * px + bold
+/// tracking, plus faux bold's widening. In vertical type this is what a letter turned along the
+/// column takes, as in a row: Photoshop 2026 sets 21 turned Arial "H" at 100 px 1501 px long plain
+/// and 1557 px with faux bold, 55/2048 em more each (#34650). Upright characters keep their cell
+/// ([`upright_letter_spacing`]).
+pub(super) fn letter_spacing(st: &CharStyle, px: f32) -> f32 {
+    upright_letter_spacing(st, px) + faux_bold_spacing_em(st) * px
 }
 
-pub(super) fn style_props(
-    st: &CharStyle,
-    k: f32,
-    fallback: &[String],
-    idx: u32,
-    small_caps: SmallCapsMode,
-    vertical: bool,
-) -> Vec<StyleProperty<'static, RunBrush>> {
+/// The letter spacing (px, before horizontal scale) after each upright character of vertical type:
+/// tracking alone. Faux bold doesn't widen an upright cell (Photoshop 2026: 21 upright "H" at
+/// 100 px measure 2072 px plain and 2074 px with faux bold).
+pub(super) fn upright_letter_spacing(st: &CharStyle, px: f32) -> f32 {
+    st.tracking / 1000.0 * px
+}
+
+pub(super) fn style_props(st: &CharStyle, k: f32, fallback: &[String], idx: u32, small_caps: SmallCapsMode) -> Vec<StyleProperty<'static, RunBrush>> {
     let px = (st.size_pt * k).max(0.001);
     let mut fam: Vec<String> = Vec::new();
     if !st.font_family.is_empty() {
@@ -170,7 +171,7 @@ pub(super) fn style_props(
         StyleProperty::FontStyle(if st.italic { FontStyle::Italic } else { FontStyle::Normal }),
         StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))),
         StyleProperty::FontVariations(FontVariations::Source(Cow::Owned(vars.join(", ")))),
-        StyleProperty::LetterSpacing(letter_spacing(st, px, vertical)),
+        StyleProperty::LetterSpacing(letter_spacing(st, px)),
         StyleProperty::Underline(st.underline),
         StyleProperty::Strikethrough(st.strikethrough),
         StyleProperty::Brush(RunBrush(idx, 0)),
@@ -194,7 +195,18 @@ fn is_opening(c: char) -> bool {
 /// glyphs from the squeezed point on move back. With `whole_pixel` (fractional widths off, #5608:
 /// one document pixel in text-space pixels) each cut is a whole number of document pixels, so the
 /// squeezed characters keep whole-pixel spacing. Returns the total length removed.
-pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyphs: &mut [PlacedGlyph], whole_pixel: Option<f32>) -> f32 {
+///
+/// Only a pair of characters that both kern by the font's metrics closes up (`metrics` says it of
+/// the character starting at a byte of `text`, see [`squeezes`]): Photoshop 2026 sets 11 pairs of
+/// 、 and 「 in a Yu Gothic column at 100 px 2190 px long with kerning "0" and with optical kerning,
+/// and 1090 px with metrics kerning (#34650).
+pub(crate) fn squeeze_punctuation(
+    text: &str,
+    clusters: &mut [ClusterInfo],
+    glyphs: &mut [PlacedGlyph],
+    whole_pixel: Option<f32>,
+    metrics: impl Fn(usize) -> bool,
+) -> f32 {
     let first = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next());
     let last = |c: &ClusterInfo| text.get(c.range.clone()).and_then(|s| s.chars().next_back());
     // Shift to apply from each cluster on.
@@ -206,7 +218,9 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
             continue;
         }
         let (Some(a), Some(b)) = (last(prev), first(cur)) else { continue };
-        let cut = if is_closing(a) && (is_opening(b) || is_closing(b)) {
+        let cut = if !metrics(prev.range.start) || !metrics(cur.range.start) {
+            0.0
+        } else if is_closing(a) && (is_opening(b) || is_closing(b)) {
             prev.advance * 0.5
         } else if is_opening(a) && is_opening(b) {
             cur.advance * 0.5
@@ -233,6 +247,12 @@ pub(crate) fn squeeze_punctuation(text: &str, clusters: &mut [ClusterInfo], glyp
         g.x -= shifts.get(i).copied().unwrap_or(0.0);
     }
     total
+}
+
+/// Whether a character in `st` closes up with the punctuation squeeze: it kerns by the font's
+/// metrics. A character with a manual kern is manually kerned whatever its mode, as for `kern`.
+pub(crate) fn squeezes(st: &CharStyle) -> bool {
+    st.kerning == Kerning::Metrics && st.kern == 0.0
 }
 
 /// Whether to embolden a face synthetically. Font matching (fontique) asks for it whenever the

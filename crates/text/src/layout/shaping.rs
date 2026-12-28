@@ -14,7 +14,7 @@ use super::limits::Reach;
 use super::paragraphs::{TabWidth, strip_break, tab_widths};
 use super::style::{
     PALT, SYNTHETIC_SMALL_CAPS_SCALE, SmallCapsMode, drawn_style, effective_horizontal_scale, feature_list, hangul_runs, letter_spacing, probe_smcp,
-    proportional_metrics, small_caps_mode, style_props,
+    proportional_metrics, small_caps_mode, style_props, upright_letter_spacing,
 };
 use super::vertical::vertical_class;
 use super::{Env, FORCED_LINE_BREAK, Flow, LRM, RLM, RunBrush, Slot, VClass};
@@ -221,14 +221,17 @@ fn push_proportional(b: &mut parley::RangedBuilder<'_, RunBrush>, mut feats: Vec
     b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), start..start + piece.len());
 }
 
-/// One run piece of vertical type, whose upright stretches get the vertical alternates and their
-/// class in the brush.
+/// One run piece of vertical type, whose upright stretches get the vertical alternates, their
+/// class in the brush and the letter spacing of an upright cell.
 struct VerticalPiece<'a> {
     style: &'a CharStyle,
     run: usize,
     small_caps: SmallCapsMode,
     /// Offset of the piece in the paragraph text.
     start: usize,
+    /// Letter spacing (px) after each upright character: the run's without faux bold's widening,
+    /// which only letters turned along the column take (#34650).
+    upright_spacing: f32,
 }
 
 impl VerticalPiece<'_> {
@@ -240,6 +243,7 @@ impl VerticalPiece<'_> {
         feats.push("\"vert\" 1".into());
         let r = (self.start + from)..(self.start + to);
         b.push(StyleProperty::FontFeatures(FontFeatures::Source(Cow::Owned(feats.join(", ")))), r.clone());
+        b.push(StyleProperty::LetterSpacing(self.upright_spacing), r.clone());
         b.push(StyleProperty::Brush(RunBrush(self.run as u32, cls as u8)), r);
     }
 
@@ -555,7 +559,7 @@ impl<'a> Para<'a> {
         let width = fixed.max(drawn).max(-self.first_indent);
         let indent = self.indent_start + self.first_indent + width;
         let avail = env.box_rect.2 - indent - self.indent_end;
-        let spacing = letter_spacing(st, px, false) + width / self.break_scale - shaped;
+        let spacing = letter_spacing(st, px) + width / self.break_scale - shaped;
         // Not finite with extreme sizes or indents.
         if !(avail >= px && avail.is_finite() && spacing.is_finite()) {
             return;
@@ -572,7 +576,7 @@ impl<'a> Para<'a> {
         let env = self.env;
         let lead = self.text_of(0..self.lead());
         let mut b = lcx.ranged_builder(fcx, lead, 1.0, false);
-        for p in style_props(self.first_style(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+        for p in style_props(self.first_style(), env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0]) {
             b.push_default(p);
         }
         b.push(StyleProperty::LetterSpacing(0.0), 0..self.prefix.len());
@@ -868,16 +872,22 @@ impl<'a> Para<'a> {
     fn spacing_props(&self, ri: usize) -> Option<[StyleProperty<'static, RunBrush>; 2]> {
         let (letter, word) = self.added_spacing(ri);
         let st = &self.env.styles[ri];
-        let own = letter_spacing(st, (st.size_pt * self.env.k).max(0.001), self.env.vertical);
+        let own = letter_spacing(st, (st.size_pt * self.env.k).max(0.001));
         (self.spacing.letter != 0.0 || self.spacing.word != 1.0).then_some([StyleProperty::LetterSpacing(own + letter), StyleProperty::WordSpacing(word)])
+    }
+
+    /// The letter spacing (px) after each upright character of run `ri` in vertical type: its
+    /// tracking and the paragraph's letter spacing, without faux bold's widening.
+    fn upright_spacing(&self, ri: usize) -> f32 {
+        let Some(st) = self.env.styles.get(ri) else { return 0.0 };
+        upright_letter_spacing(st, (st.size_pt * self.env.k).max(0.001)) + self.added_spacing(ri).0
     }
 
     /// Whether a run of the paragraph has letter spacing: its own, tracking, or faux bold's widening. The
     /// shaper starts a new run where letter spacing changes, so such a word is shaped in pieces
     /// around its soft hyphens.
     pub(super) fn is_letter_spaced(&self) -> bool {
-        self.spacing.letter != 0.0
-            || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0, self.env.vertical) != 0.0))
+        self.spacing.letter != 0.0 || self.env.styles.get(self.si0..self.si_end).is_some_and(|s| s.iter().any(|st| letter_spacing(st, 1.0) != 0.0))
     }
 
     pub(super) fn first_style(&self) -> &'a CharStyle {
@@ -930,7 +940,7 @@ impl<'a> Para<'a> {
         let mut b = lcx.ranged_builder(fcx, &self.ptext, 1.0, false);
         // Paragraph-start style as the default (covers the direction mark and empty
         // paragraphs), then every run piece intersecting this paragraph.
-        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0], env.vertical) {
+        for p in style_props(&env.styles[self.si0], env.k, &self.fallback, self.si0 as u32, env.small_caps[self.si0]) {
             b.push_default(p);
         }
         for p in self.spacing_props(self.si0).into_iter().flatten() {
@@ -960,7 +970,13 @@ impl<'a> Para<'a> {
         // sets its text.
         if env.vertical && !self.marker.is_empty() {
             let range = self.prefix.len()..self.lead();
-            let piece = VerticalPiece { style: &env.styles[self.si0], run: self.si0, small_caps: env.small_caps[self.si0], start: range.start };
+            let piece = VerticalPiece {
+                style: &env.styles[self.si0],
+                run: self.si0,
+                small_caps: env.small_caps[self.si0],
+                start: range.start,
+                upright_spacing: self.upright_spacing(self.si0),
+            };
             piece.push_all(&mut b, self.text_of(range));
         }
         // The direction mark is ours, not the text's: letter spacing (tracking, faux bold's
@@ -1014,14 +1030,20 @@ impl<'a> Para<'a> {
             return;
         }
         let range = self.to_ptext(a)..self.to_ptext(z);
-        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri], env.vertical) {
+        for p in style_props(&env.styles[ri], env.k, &self.fallback, ri as u32, env.small_caps[ri]) {
             b.push(p, range.clone());
         }
         for p in self.spacing_props(ri).into_iter().flatten() {
             b.push(p, range.clone());
         }
         if env.vertical {
-            let piece = VerticalPiece { style: &env.styles[ri], run: ri, small_caps: env.small_caps[ri], start: range.start };
+            let piece = VerticalPiece {
+                style: &env.styles[ri],
+                run: ri,
+                small_caps: env.small_caps[ri],
+                start: range.start,
+                upright_spacing: self.upright_spacing(ri),
+            };
             piece.push_all(b, self.text_of(range));
         } else if proportional_metrics(&env.styles[ri]) {
             push_proportional(b, feature_list(&env.styles[ri], env.small_caps[ri]), range.start, self.text_of(range));
