@@ -57,6 +57,19 @@ fn sync_gives_the_held_raws_the_ticked_groups() {
     assert_eq!(kept(&app, 2).map(|s| s.exposure), Some(1.5), "redo gives it back");
 }
 
+/// A synced edit redraws the thumbnail of a raw that was never shown under that raw's camera tone curve, as the preview
+/// and Open do, though the raw holds no decode.
+#[test]
+fn a_synced_edit_redraws_a_never_shown_raws_thumbnail_with_its_tone_curve_stage() {
+    let (mut app, ctx) = three_raws();
+    assert!(app.raw_shelf[2].thumb_stage.is_none(), "nothing is decoded before an edit reaches the raw");
+    ui(&mut app, &ctx, json!({"set": {"exposure": 1.0}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"select": [2]}})).unwrap();
+    ui(&mut app, &ctx, json!({"set": {"syncSettings": ["light"]}})).unwrap();
+    assert!(matches!(app.raw_shelf[2].thumb_stage, Some(Some(_))), "the thumbnail was redrawn with the raw's stage");
+    assert!(app.raw_shelf[2].raw.decoded.is_none(), "the sensor data is not kept for it");
+}
+
 #[test]
 fn copy_on_one_raw_pastes_onto_the_next_shown() {
     let (mut app, ctx) = three_raws();

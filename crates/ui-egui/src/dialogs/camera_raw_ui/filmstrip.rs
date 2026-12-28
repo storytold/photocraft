@@ -29,6 +29,10 @@ pub struct HeldRaw {
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
     /// raw redraws its thumbnail from it.
     thumb_px: Option<std::sync::Arc<ThumbPixels>>,
+    /// The raw-stage preview of this raw's file, made when an edit synced to it first redraws its thumbnail (outer
+    /// `None`: not tried yet; inner `None`: the file did not decode). A queued raw holds no decode, and the sensor data
+    /// is not kept for this, only what the preview needs.
+    pub(super) thumb_stage: Option<Option<std::sync::Arc<photocraft_io::raw::RawStage>>>,
     // PLAN: the framework tile takes a `SizedTexture`, which does not own its texture: the handle stays here so the texture lives as long as the raw is held.
     tex: Option<egui::TextureHandle>,
 }
@@ -44,7 +48,7 @@ impl HeldRaw {
     pub(super) fn new(app: &PhotocraftApp, raw: RawOpen) -> Self {
         let px = super::open::document_index(app, raw.document).and_then(|i| thumbnail_pixels(app, i));
         let thumb = px.as_ref().and_then(|t| thumb_image(app, raw.document, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), thumb_stage: None, tex: None }
     }
 }
 
@@ -260,8 +264,9 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     };
     let document = held.raw.document;
     // Exposure and white balance act before the camera's tone curve in the preview and in Open: so in the thumbnail.
-    let stage = held.raw.decoded.as_ref().map(|d| std::sync::Arc::new(d.raw_stage()));
-    let thumb = held.thumb_px.clone().filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, stage, &settings));
+    let thumb_px = held.thumb_px.clone();
+    let stage = if thumbnail { thumb_stage(app, index) } else { None };
+    let thumb = thumb_px.filter(|_| thumbnail).and_then(|base| synced_thumb(app, document, &base, stage, &settings));
     let Some(held) = app.raw_shelf.get_mut(index) else { return };
     held.kept = Some((settings, original));
     held.raw.crop = crop;
@@ -274,6 +279,18 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
         held.thumb = Some(thumb);
         held.tex = None;
     }
+}
+
+/// The raw-stage preview of filmstrip raw `index`'s file: from its decode when it holds one, else from one made now
+/// (a raw that was never shown has none) and dropped again, so only the small stage stays on the raw.
+fn thumb_stage(app: &mut PhotocraftApp, index: usize) -> Option<std::sync::Arc<photocraft_io::raw::RawStage>> {
+    let held = app.raw_shelf.get_mut(index)?;
+    if held.thumb_stage.is_none() {
+        let mut raw = held.raw.clone();
+        super::open::attach_decode(&mut raw);
+        held.thumb_stage = Some(raw.decoded.as_ref().map(|d| std::sync::Arc::new(d.raw_stage())));
+    }
+    held.thumb_stage.clone().flatten()
 }
 
 /// While Ignore is on, the sidecar settings tile `index` was loaded with, when it was loaded from one (its settings

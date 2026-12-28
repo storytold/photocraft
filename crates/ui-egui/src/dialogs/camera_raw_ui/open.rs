@@ -161,7 +161,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
 
 /// Gives `raw` the decode (the open's kept one, else one made now) the dialog's preview curve and Open's re-develop
 /// share, so the file is decoded once. A raw that already holds its decode, or whose file is gone, is left as it is.
-fn attach_decode(raw: &mut RawOpen) {
+pub(super) fn attach_decode(raw: &mut RawOpen) {
     if raw.decoded.is_some() {
         return;
     }
