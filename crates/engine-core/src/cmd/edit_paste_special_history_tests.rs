@@ -53,10 +53,10 @@ fn paste_outside_is_named_paste_outside() {
     one_step_named("edit.pasteSpecial.pasteOutside", "Paste Outside");
 }
 
-/// Whole layers copied without a selection (#29650) are pasted by the layer path, which names its step "Paste"; Paste
-/// Into and Paste Outside leave that name alone.
+/// A group copied whole, without a selection, stays "Paste" with Paste Into and Paste Outside (#29650). One pixel or
+/// type layer copied so is refused (#29692).
 #[test]
-fn whole_layers_pasted_into_a_selection_stay_paste() {
+fn a_whole_group_pasted_into_a_selection_stays_paste() {
     for command in ["edit.pasteSpecial.pasteInto", "edit.pasteSpecial.pasteOutside"] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();

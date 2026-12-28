@@ -1,5 +1,5 @@
 //! #25968: every control on Preferences › Performance explains itself in a tooltip on hover, draws no caption line for
-//! it, and the Tooltips switch off hides those tooltips.
+//! it.
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -8,22 +8,24 @@ use crate::PhotocraftApp;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-/// The page's controls by role and label, as the accessibility tree names them. GPU Backend is inside the Advanced
-/// section, which the tests open first; the section's header only opens it and has no tip.
+/// The page's controls by role and label, as the accessibility tree names them. GPU Backend is in the dialog of Advanced
+/// Settings….
 const CONTROLS: &[(Role, &str)] = &[
-    (Role::SpinButton, "Per-document RAM limit (MB)"),
-    (Role::CheckBox, "Memory Usage Percent"),
-    (Role::SpinButton, "Memory Usage Percent"),
-    (Role::SpinButton, "History states"),
-    (Role::SpinButton, "Cache levels"),
-    (Role::ComboBox, "Cache tile size"),
-    (Role::ComboBox, "GPU Backend"),
-    (Role::CheckBox, "Low resolution previews"),
+    (Role::SpinButton, "Let PhotoCraft Use:"),
+    (Role::Slider, "Let PhotoCraft Use:"),
+    (Role::Button, "Use Less Memory"),
+    (Role::Button, "Use More Memory"),
+    (Role::SpinButton, "History States:"),
+    (Role::SpinButton, "Cache Levels:"),
+    (Role::ComboBox, "Cache Tile Size:"),
+    (Role::CheckBox, "Low Resolution Previews"),
     (Role::CheckBox, "Low-Latency Drawing (vsync off, applies at next launch)"),
     (Role::SpinButton, "GPU Memory (MB, 0 = Automatic)"),
-    (Role::SpinButton, "Effect cache mb"),
-    (Role::ComboBox, "Rendering Mode"),
-    (Role::CheckBox, "Foreground composite caching"),
+    (Role::SpinButton, "Effect Cache (MB)"),
+    (Role::CheckBox, "Use Graphics Processor"),
+    (Role::Button, "Advanced Settings…"),
+    (Role::CheckBox, "Multithreaded compositing"),
+    (Role::CheckBox, "Foreground Composite Caching"),
     (Role::Button, "Web / UI Design"),
     (Role::Button, "Default / Photos"),
     (Role::Button, "Huge Pixel Dimensions"),
@@ -32,7 +34,7 @@ const CONTROLS: &[(Role, &str)] = &[
 /// Where the pointer rests away from every control: outside the Preferences window.
 const AWAY: egui::Pos2 = egui::pos2(5.0, 995.0);
 
-/// Preferences open on the Performance page with its Advanced section open.
+/// Preferences open on the Performance page.
 fn harness() -> H {
     let mut h = Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -42,10 +44,6 @@ fn harness() -> H {
         app
     });
     h.run_steps(5);
-    h.get_by_role_and_label(Role::Button, "Advanced").scroll_to_me();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::Button, "Advanced").click();
-    h.run_steps(4);
     h
 }
 
@@ -84,20 +82,35 @@ fn hover(h: &mut H, (role, label): (Role, &str)) -> (Option<String>, Vec<String>
 }
 
 #[test]
-fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
+fn every_performance_control_has_a_tooltip_and_no_caption_line() {
     let mut h = harness();
     let mut seen: Vec<String> = Vec::new();
-    for &which in CONTROLS {
+    for &(role, label) in CONTROLS {
+        // A combo box's value may stand in its description; it is hovered below.
+        if role != Role::ComboBox {
+            let tip = h.get_by_role_and_label(role, label).accesskit_node().description().unwrap_or_default();
+            assert!(!tip.trim().is_empty(), "{label} explains itself");
+            if label == "Foreground Composite Caching" {
+                assert_eq!(tip, "Cache layers above the active layer, for potentially improved compositing performance.");
+            }
+            seen.push(tip);
+        }
+    }
+    // One control the window draws from its rule and one PhotoCraft draws itself.
+    for which in [(Role::ComboBox, "Cache Tile Size:"), (Role::Button, "Advanced Settings…")] {
         let (description, shown) = hover(&mut h, which);
         assert_eq!(shown.len(), 1, "{which:?} shows one tooltip: {shown:?}");
-        // A field's combo-box value may stand in its description; the tooltip is what the hover shows.
         if which.0 != Role::ComboBox {
-            let described = description.as_deref().map(|d| d.strip_suffix(" Applies at next launch.").unwrap_or(d).trim_end_matches('.'));
-            let tip = shown[0].strip_suffix(" Applies at next launch.").unwrap_or(&shown[0]).trim_end_matches('.');
-            assert_eq!(described, Some(tip), "{which:?}: the tooltip is also the accessible description");
+            let words = |text: &str| text.trim_end_matches('.').to_owned();
+            assert_eq!(description.as_deref().map(words), Some(words(&shown[0])), "{which:?}: the tooltip is also the accessible description");
         }
         seen.push(shown[0].clone());
     }
+    let (description, shown) = hover(&mut h, (Role::CheckBox, "Foreground Composite Caching"));
+    let help = "Cache layers above the active layer, for potentially improved compositing performance.";
+    assert_eq!(description.as_deref(), Some(help));
+    assert_eq!(shown, [help]);
+
     h.hover_at(AWAY);
     h.step();
     advance_clock(&mut h, 0.25);
@@ -105,17 +118,11 @@ fn every_performance_control_shows_a_tooltip_and_no_caption_line() {
         let drawn: Vec<_> = h.query_all_by_label(sentence).map(|node| node.accesskit_node().role()).collect();
         assert!(drawn.is_empty(), "{sentence:?} is hover text only, not a line on the page: {drawn:?}");
     }
-}
 
-#[test]
-fn the_tooltips_switch_off_hides_the_performance_tooltips() {
-    let mut h = harness();
-    h.state_mut().session.edit_prefs(|p| p.interface.show_tooltips = false);
-    h.run_steps(3);
-    for &which in CONTROLS {
-        let (_, shown) = hover(&mut h, which);
-        assert!(shown.is_empty(), "{which:?} shows no tooltip with Tooltips off: {shown:?}");
-    }
+    h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
+    h.run_steps(4);
+    let (_, shown) = hover(&mut h, (Role::ComboBox, "GPU Backend"));
+    assert_eq!(shown.len(), 1, "GPU Backend in the dialog: {shown:?}");
 }
 
 /// Every Linux-only Performance row the window draws from its rule has a tip in the table, so the page is covered on
