@@ -42,6 +42,31 @@ pub struct SelectedGuide {
     pub doc: usize,
     pub vertical: bool,
     pub position: f64,
+    /// Set once Clear Selected Guides removed the guide: it is selected again only while that step is undone (#30844).
+    #[serde(default)]
+    pub cleared: Option<Cleared>,
+}
+
+/// The step of Clear Selected Guides, by the ids of the history states around it, which the history never gives out twice.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cleared {
+    /// The document's id.
+    pub document: u64,
+    /// The state with the guide.
+    pub before: u64,
+    /// The state the step made.
+    pub after: u64,
+}
+
+/// Whether the step `cleared` of the active document is undone: the state before it is still in the history, and the
+/// current document was not made from the state the step made. That is the history's account of the steps taken, not
+/// the order of its rows, which in non-linear history lists a step made after an Undo behind the states Undo took back,
+/// and keeps a row deleted in the History panel from reading as an Undo. When the history can't say, the guide is not
+/// selected.
+fn undone(app: &PhotocraftApp, cleared: Cleared) -> bool {
+    app.session.active().is_some_and(|st| {
+        st.doc.id.0 == cleared.document && st.history.row_of(cleared.before).is_some() && st.history.is_made_from(cleared.after) == Some(false)
+    })
 }
 
 /// The selected guide's orientation and index in the active document, while guides can be
@@ -49,6 +74,9 @@ pub struct SelectedGuide {
 pub fn selected(app: &PhotocraftApp) -> Option<(bool, usize)> {
     let sel = app.ui.selected_guide?;
     if !interactive(app) || app.session.active_index() != Some(sel.doc) {
+        return None;
+    }
+    if sel.cleared.is_some_and(|cleared| !undone(app, cleared)) {
         return None;
     }
     let guides = &app.session.active()?.doc.guides;
@@ -69,7 +97,7 @@ pub fn select(app: &mut PhotocraftApp, vertical: bool, index: usize) {
     let Some(doc) = app.session.active_index() else { return };
     let Some(guides) = app.session.active().map(|st| &st.doc.guides) else { return };
     let list = if vertical { &guides.vertical } else { &guides.horizontal };
-    app.ui.selected_guide = list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position });
+    app.ui.selected_guide = list.get(index).map(|position| SelectedGuide { doc, vertical, position: *position, cleared: None });
 }
 
 pub fn clear(app: &mut PhotocraftApp) {
@@ -84,11 +112,17 @@ pub fn lock_changed(app: &mut PhotocraftApp, locked: bool) {
     }
 }
 
-/// Delete the selected guide (Delete, Clear Selected Guides). False when no guide is selected.
+/// View › Guides › Clear Selected Guides: delete the selected guide. False when no guide is selected. Nothing is
+/// selected afterwards; Undo brings the guide back selected (#30844).
 pub fn delete_selected(app: &mut PhotocraftApp) -> Result<bool, String> {
     let Some((vertical, index)) = selected(app) else { return Ok(false) };
+    let state = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.id.0, st.history.current_id()));
+    let before = state(app);
     app.run("view.deleteGuide", delete_params(vertical, index))?;
-    clear(app);
+    match (before, state(app), &mut app.ui.selected_guide) {
+        (Some((document, before)), Some((_, after)), Some(guide)) => guide.cleared = Some(Cleared { document, before, after }),
+        _ => clear(app),
+    }
     Ok(true)
 }
 
@@ -96,5 +130,8 @@ pub fn delete_params(vertical: bool, index: usize) -> serde_json::Value {
     json!({"orientation": if vertical { "vertical" } else { "horizontal" }, "index": index})
 }
 
+#[cfg(test)]
+#[path = "guide_undo_selection_tests.rs"]
+mod guide_undo_selection_tests;
 #[cfg(test)]
 mod tests;
