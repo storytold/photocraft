@@ -46,6 +46,9 @@ fn has_one_ink(doc: &Document) -> bool {
 /// current in `st`: the target and the eyes stay with their own channels, and a channel that the jump brings back has its
 /// eye off (#28048). If the target is not there, the composite is, with every colour channel shown. Returns whether the
 /// target stayed.
+///
+/// Multichannel has no composite: there, every ink becomes the target instead (the first ink, with `all_inks` set), and an
+/// ink that the jump brings back is shown if every ink or the composite was the target.
 fn carry_view(st: &mut DocState, start: &Document, layer: Option<LayerId>, v: ChannelView) -> bool {
     use ChannelTarget::{Alpha, Color, Composite, LayerMask, VectorMask};
     let doc = st.doc.clone();
@@ -209,7 +212,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Select History State",
         menu: &[],
         shortcut: None,
-        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,targetKept?}: returns the document to that state in one step; the states after it stay redoable; targetKept: false if the channel that was the target is not in that state, so that the composite is, or if another layer is active there"##,
+        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,targetKept?}: returns the document to that state in one step; the states after it stay redoable; targetKept: false if the channel that was the target is not in that state, so that the composite is (in Multichannel, which has no composite, every ink is, and an ink that comes back is shown along with every ink), or if another layer is active there"##,
         enabled: can_select,
         run: select_state,
         journal: true,

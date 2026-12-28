@@ -1016,7 +1016,8 @@ impl Guides {
 }
 
 /// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
-/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// a history state, is the same one, and a channel made or loaded is another (File › Revert is the exception: it gives the
+/// channels it loads the identities of the saved channels of the same names). Not part of what a channel holds: channels
 /// compare equal whatever it is, and no file keeps it.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct ChannelId(Arc<()>);
