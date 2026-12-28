@@ -237,6 +237,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         channels,
         guides: _,
         ruler_origin: _,
+        artboard_origin: _,
         selection: _,
         metadata: _,
         global_light,
@@ -401,6 +402,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         channels: _,
         guides,
         ruler_origin,
+        artboard_origin,
         selection: _,
         metadata,
         global_light: _,
@@ -441,6 +443,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
+        && *artboard_origin == b.artboard_origin
         && *metadata == b.metadata
         && *paths == b.paths
         && *work_path == b.work_path

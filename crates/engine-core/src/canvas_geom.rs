@@ -242,6 +242,10 @@ fn transform_layer_geometry_with_artboards(l: &mut Layer, a: &Affine, content: b
 /// Document-level geometry: paths, notes, Count/Ruler marks, slices and guides. Guides survive
 /// axis-aligned maps (and swap orientation under 90° turns); any other map clears them.
 pub(crate) fn transform_doc_marks(doc: &mut Document, a: &Affine) {
+    // Artboards of a scaled, turned or flipped document count from its canvas corner again (#31362).
+    if a.m[..4] != [1.0, 0.0, 0.0, 1.0] {
+        doc.artboard_origin = [0, 0];
+    }
     for p in &mut doc.paths {
         p.path = p.path.transform(a);
     }

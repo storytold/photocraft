@@ -884,7 +884,11 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pr) = preset {
             a.preset = pr;
         }
-        Ok(fit_canvas(doc))
+        let shift = fit_canvas(doc);
+        // The position Properties shows stays the typed one (#31362).
+        let [x, y] = doc.artboard_origin;
+        doc.artboard_origin = [x.saturating_add(shift.0), y.saturating_add(shift.1)];
+        Ok(shift)
     })?;
     follow_shift(s, shift);
     Ok(json!({"layer": id.0, "rect": [rect.x0, rect.y0, rect.width(), rect.height()]}))
