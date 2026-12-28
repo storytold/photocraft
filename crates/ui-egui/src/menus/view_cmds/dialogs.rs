@@ -2855,20 +2855,29 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             let start_path = if item_name.is_some() { item_path.as_deref() } else { linked };
             // A stored `file:` URL is percent-encoded: the file is named by the path it resolves to,
             // and by the stored text only where it does not resolve (a relative path of an unsaved document).
-            let resolved = start_path.and_then(|path| photocraft_io::doc_path::resolve(path, st.path.as_deref().map(std::path::Path::new)).ok());
+            let document = st.path.as_deref().map(std::path::Path::new);
+            let resolved = start_path.and_then(|path| photocraft_io::doc_path::resolve(path, document).ok());
+            // The item's location relative to the document, tried where its absolute path has no folder
+            // here (a PSD saved on another machine, or moved together with its assets).
+            let resolved_relative = linked
+                .filter(|_| item_name.is_some())
+                .and_then(|uuid| photocraft_io::linked::external_item_relative_path(&st.doc.metadata, uuid))
+                .and_then(|path| photocraft_io::doc_path::resolve(&path, document).ok());
             let name = item_name
                 .clone()
                 .filter(|name| !name.is_empty())
                 .or_else(|| resolved.as_deref().and_then(std::path::Path::file_name).map(|name| name.to_string_lossy().into_owned()))
+                .or_else(|| resolved_relative.as_deref().and_then(std::path::Path::file_name).map(|name| name.to_string_lossy().into_owned()))
                 .or_else(|| start_path.and_then(|path| path.rsplit(['/', '\\']).next()).map(str::to_owned));
             let title = match name.filter(|name| !name.is_empty()) {
                 Some(name) => crate::i18n::fmt(crate::i18n::t("Replace {name}"), &[("name", &name)]),
                 None => tl!("Replace File").to_string(),
             };
-            let initial_dir = resolved
-                .as_deref()
-                .and_then(std::path::Path::parent)
-                .filter(|dir| dir.is_dir())
+            let initial_dir = [resolved.as_deref(), resolved_relative.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(std::path::Path::parent)
+                .find(|dir| dir.is_dir())
                 .map(|dir| dir.to_string_lossy().into_owned())
                 .or_else(|| crate::file_dialog::last_used_dir(&app.ui.recent_files));
             // A link needs a file on disk: the desktop picker answers its full path, the web

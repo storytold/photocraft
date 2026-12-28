@@ -79,6 +79,20 @@ pub fn external_item_name(meta: &Metadata, uuid: &str) -> Option<String> {
 /// [`crate::doc_path::resolve`]). `None` when there is no such item, it is a library link or its
 /// descriptor holds no path.
 pub fn external_item_path(meta: &Metadata, uuid: &str) -> Option<String> {
+    external_item_link_text(meta, uuid, "fullPath")
+}
+
+/// The location relative to the document that an external (`liFE`) item with `uuid` records for its
+/// file (`relPath` of its linked-file descriptor), to be resolved against the document's folder
+/// through [`crate::doc_path::resolve`]. `None` under the same conditions as [`external_item_path`].
+pub fn external_item_relative_path(meta: &Metadata, uuid: &str) -> Option<String> {
+    external_item_link_text(meta, uuid, "relPath")
+}
+
+/// The non-empty text `key` of the linked-file descriptor of the external file item `uuid`: `None`
+/// for a missing or empty uuid, an item that is not an external file link (a library link included)
+/// or a descriptor without that text.
+fn external_item_link_text(meta: &Metadata, uuid: &str, key: &str) -> Option<String> {
     if uuid.is_empty() {
         return None;
     }
@@ -93,7 +107,7 @@ pub fn external_item_path(meta: &Metadata, uuid: &str) -> Option<String> {
             if link.get_text("elementReference").is_some_and(|reference| !reference.is_empty()) {
                 return None;
             }
-            link.get_text("fullPath")
+            link.get_text(key)
         })
         .map(|path| path.trim_end_matches('\0').to_owned())
         .filter(|path| !path.is_empty())
@@ -268,9 +282,18 @@ pub fn encode_library_linked_file(uuid: &str, file_name: &str, link: &LibraryLin
 /// descriptor holds the file's path (`fullPath`) rather than a library address.
 #[cfg(any(test, feature = "testgen"))]
 pub fn encode_file_linked_file(uuid: &str, file_name: &str, full_path: &str) -> Vec<u8> {
+    encode_file_linked_file_with_relative(uuid, file_name, full_path, "")
+}
+
+/// [`encode_file_linked_file`] whose descriptor also records `rel_path` (`relPath`), unless it is empty.
+#[cfg(any(test, feature = "testgen"))]
+pub fn encode_file_linked_file_with_relative(uuid: &str, file_name: &str, full_path: &str, rel_path: &str) -> Vec<u8> {
     use craft_psd::descriptor::{Descriptor, UnicodeString, Value};
-    let descriptor =
+    let mut descriptor =
         Descriptor::new("ExternalFileLink").with("descVersion", Value::Integer(2)).with("fullPath", Value::Text(UnicodeString::new_nul(full_path)));
+    if !rel_path.is_empty() {
+        descriptor = descriptor.with("relPath", Value::Text(UnicodeString::new_nul(rel_path)));
+    }
     encode_external_item(uuid, file_name, &descriptor)
 }
 
@@ -622,6 +645,21 @@ mod tests {
             assert_eq!(external_item_path(&meta, uuid), None, "{uuid:?}");
         }
         assert_eq!(external_item_name(&meta, "bare").as_deref(), Some("bare.png"));
+    }
+
+    #[test]
+    fn external_items_record_the_relative_location_of_their_file() {
+        let mut data = encode_file_linked_file_with_relative("ext", "logo.png", "/art/logo.png", "assets/logo.png");
+        data.extend(encode_file_linked_file("abs", "abs.png", "/art/abs.png"));
+        data.extend(encode_file_linked_file_with_relative("only", "only.png", "", "assets/only.png"));
+        let mut meta = Metadata::default();
+        meta.psd_global_blocks.push((*b"8BIM", *b"lnk2", Arc::new(data)));
+        assert_eq!(external_item_relative_path(&meta, "ext").as_deref(), Some("assets/logo.png"));
+        assert_eq!(external_item_path(&meta, "ext").as_deref(), Some("/art/logo.png"));
+        assert_eq!(external_item_relative_path(&meta, "only").as_deref(), Some("assets/only.png"));
+        for uuid in ["abs", "missing", ""] {
+            assert_eq!(external_item_relative_path(&meta, uuid), None, "{uuid:?}");
+        }
     }
 
     #[test]

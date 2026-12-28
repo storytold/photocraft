@@ -104,3 +104,30 @@ fn an_external_psd_item_starts_in_the_folder_of_the_path_it_records() {
         assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item(path)).directory.as_deref(), Some(recent_dir.as_path()), "{path:?}");
     }
 }
+
+#[test]
+fn an_external_psd_item_falls_back_to_its_relative_location() {
+    let dir = tempfile::tempdir().unwrap();
+    let doc = dir.path().join("poster.pcraft");
+    let recent_dir = dir.path().join("recent");
+    let assets = dir.path().join("assets");
+    for folder in [&recent_dir, &assets] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let recent = recent_dir.join("last.pcraft");
+    let gone = dir.path().join("gone").join("logo.png");
+    let item = |full: &str, rel: &str| Some(photocraft_io::linked::encode_file_linked_file_with_relative("uuid-1", "logo.png", full, rel));
+    // The absolute path is from another machine: its folder is missing here.
+    let picked = request_with(&doc, &recent, Some("uuid-1"), item(gone.to_str().unwrap(), "assets/logo.png"));
+    assert_eq!(picked.title.as_deref(), Some("Replace logo.png"));
+    assert_eq!(picked.directory.as_deref(), Some(assets.as_path()));
+    // No absolute path at all.
+    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item("", "assets/logo.png")).directory.as_deref(), Some(assets.as_path()));
+    // An existing absolute folder wins over the relative one.
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let full = other.join("logo.png");
+    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item(full.to_str().unwrap(), "assets/logo.png")).directory.as_deref(), Some(other.as_path()));
+    // Neither folder exists: the recent folder.
+    assert_eq!(request_with(&doc, &recent, Some("uuid-1"), item(gone.to_str().unwrap(), "nowhere/logo.png")).directory.as_deref(), Some(recent_dir.as_path()));
+}
