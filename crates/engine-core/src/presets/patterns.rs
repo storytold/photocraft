@@ -168,6 +168,34 @@ pub(crate) fn drop_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
     s.active().is_some_and(|st| drop_point(at).map_or(true, |(x, y)| !st.doc.bounds().contains(x, y)))
 }
 
+/// The layer a drop at the canvas pixel `(x, y)` goes to and what it does there, `None` where the command works on the
+/// active layer.
+fn drop_at(doc: &Document, x: i32, y: i32) -> Option<(LayerId, Drop)> {
+    let id = super::gradients::drop_target(doc, x, y)?;
+    Some((id, drop_effect(doc, id)?))
+}
+
+/// Asks the session's authorization hook for the command that makes the edit `pattern.presets.apply` with `p` would make
+/// on a drop inside the canvas, before a floating selection is placed: a refused drop then leaves the piece floating and
+/// adds no History step. `apply` asks again for the layer it finds once the piece is placed.
+pub(crate) fn authorize_drop(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let Some(gate) = s.authorize.filter(|_| id == APPLY) else { return Ok(()) };
+    let Some(at) = p.get("at").filter(|at| !at.is_null()) else { return Ok(()) };
+    let (Some(st), Ok((x, y)), Ok(pat)) = (s.active(), drop_point(at), pattern_key(s, p, APPLY)) else { return Ok(()) };
+    if !st.doc.bounds().contains(x, y) {
+        return Ok(());
+    }
+    let mut q = p.clone();
+    q["pattern"] = json!(pat.id);
+    match drop_at(&st.doc, x, y) {
+        Some((layer, effect)) => {
+            q["layer"] = json!(layer.0);
+            gate(effect.command(), &q)
+        }
+        None => gate(crate::pattern_fill_cmds::CREATE, &q),
+    }
+}
+
 /// Applies `pat` to layer `id` as `effect` says, in one History step with the measured name.
 fn drop_on(s: &mut Session, id: LayerId, effect: &Drop, pat: &Pattern, p: &Value) -> Result<LayerId> {
     let (scale, angle, link, phase) = crate::pattern_cmds::placement(APPLY, p)?;
@@ -230,7 +258,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
         if !doc.bounds().contains(x, y) {
             return Ok(json!({"layer": null}));
         }
-        if let Some((id, effect)) = super::gradients::drop_target(doc, x, y).and_then(|id| Some((id, drop_effect(doc, id)?))) {
+        if let Some((id, effect)) = drop_at(doc, x, y) {
             let pat = crate::pattern_cmds::resolve_param(s, APPLY, &q)?;
             // The drop answers to the session's authorization hook like the command that makes the same edit.
             if let Some(gate) = s.authorize {
