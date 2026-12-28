@@ -1116,6 +1116,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             }
             ask_subject(app).map(dialog_reply).map_err(EngineError::Other)
         }
+        // Select › Inverse from the menu or its shortcut warns when nothing is left selected (#31843); a script gets the
+        // `noPixels` reply without a dialog (`engine.execute` doesn't come here).
+        "select.inverse" if params.as_object().is_none_or(|o| o.is_empty()) => run_inverse(app, id, params),
         "select.sky" if params.as_object().is_none_or(|o| o.is_empty()) => {
             let result = app.run_typed(id, params)?;
             let no_sky = tl!("No sky was detected");
@@ -1316,6 +1319,18 @@ fn invoke_export_command(app: &mut PhotocraftApp, id: &str, params: &Value) -> R
     };
     Ok(result)
 }
+
+/// Select › Inverse, warning when it leaves nothing selected (#31843).
+fn run_inverse(app: &mut PhotocraftApp, id: &str, params: Value) -> EngineResult<Value> {
+    let result = app.run_typed(id, params)?;
+    if result.get("noPixels").and_then(Value::as_bool) == Some(true) {
+        let _ = crate::dialogs::alerts::warning_once(app, tl!("No pixels are selected."), INVERSE_NO_PIXELS_PREF);
+    }
+    Ok(result)
+}
+
+/// Preference key for the warning after Select › Inverse leaves nothing selected (#31843).
+pub(crate) const INVERSE_NO_PIXELS_PREF: &str = "select.inverse.noPixelsSelected";
 
 /// Preference key for the Select › Subject question about the current selection (#31850).
 pub(crate) const SUBJECT_PREF: &str = "select.subject.discardSelection";
@@ -2031,6 +2046,10 @@ fn boundary_step(app: &mut PhotocraftApp, ctx: &egui::Context, params: &Value, u
 #[cfg(test)]
 #[path = "select_sky_status_tests.rs"]
 mod select_sky_status_tests;
+
+#[cfg(test)]
+#[path = "inverse_empty_warning_tests.rs"]
+mod inverse_empty_warning_tests;
 
 #[cfg(test)]
 #[path = "subject_confirm_tests.rs"]
