@@ -92,6 +92,43 @@ fn a_short_slanted_ramp_across_a_long_shape_is_not_turned() {
 }
 
 #[test]
+fn a_ramp_of_a_pixel_or_two_that_the_renderer_would_turn_is_not_left_to_it() {
+    // The ends (100, 100) and (101, 100.6) snap to (100, 100) and (101, 100): the renderer would
+    // draw the edge upright at x = 100, where the drawing has it slanted across the top near x = 161.
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="100" y1="100" x2="101" y2="100.6"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect width="200" height="200" fill="url(#g)"/>
+    </svg>"##;
+    let opened = open_like_the_drawing(svg, Rect::new(1, 1, 199, 199), 0.02);
+    assert!(!is_shape(&opened));
+    assert!(opened.warnings.iter().any(|w| w.contains("not editable")), "{:?}", opened.warnings);
+}
+
+#[test]
+fn a_ramp_of_a_pixel_or_two_that_the_renderer_keeps_in_place_stays_editable() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="100" y1="100" x2="101" y2="100"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <rect width="200" height="200" fill="url(#g)"/>
+    </svg>"##;
+    let opened = import_svg("gradient.svg", svg.as_bytes()).unwrap();
+    assert!(is_shape(&opened));
+    assert!(opened.warnings.is_empty(), "{:?}", opened.warnings);
+}
+
+#[test]
+fn shapes_taken_for_their_geometry_keep_a_gradient_that_would_be_rasterised() {
+    let reflected = drawing(r#"x2="0.25" spreadMethod="reflect""#, SQUARE);
+    let thin_bar = drawing(r#"x2="1" y2="1""#, r##"<rect y="50" width="200" height="6" fill="url(#g)"/>"##);
+    for svg in [reflected, thin_bar] {
+        let opened = import_svg_bounded_shapes("gradient.svg", svg.as_bytes(), 24_000_000).unwrap();
+        assert!(is_shape(&opened), "{svg}");
+        assert_eq!(opened.document.layers.len(), 1);
+        assert!(opened.warnings.iter().any(|w| w.contains("approximated")), "{:?}", opened.warnings);
+        assert!(!opened.warnings.iter().any(|w| w.contains("not editable")), "{:?}", opened.warnings);
+    }
+}
+
+#[test]
 fn a_repeated_gradient_too_large_to_rasterise_keeps_its_shape() {
     let svg = drawing(r#"x2="0.25" spreadMethod="reflect""#, SQUARE);
     let opened = import_parsed_with_budget("gradient.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, 1).unwrap();
@@ -142,6 +179,7 @@ fn a_stroked_gradient_is_not_rasterised_where_its_cache_would_be_left_out() {
         counts: [0; 4],
         pixel_budget,
         retained_pixel_bytes: 0,
+        editable_gradients: false,
     };
     let layers = conv.convert_children(parsed.tree.root().children(), 0, 0, parsed.tree.root().abs_transform());
     assert!(matches!(layers.as_slice(), [Layer { content: LayerContent::Shape(shape), .. }] if shape.cache.is_none()), "{:?}", conv.warnings);

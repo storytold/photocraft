@@ -943,6 +943,25 @@ fn import_svg_bounded_with_work_mode(name: &str, bytes: &[u8], max_work: u64, st
     })
 }
 
+/// [`import_svg_bounded`] for callers that take the geometry of the shapes and not their paint
+/// (the clipboard's Paste as Path and Paste as Shape): a linear gradient the shape model can't
+/// lay out as drawn stays an approximated fill on its editable shape, with a warning, instead of
+/// turning the shape into pixels.
+pub fn import_svg_bounded_shapes(name: &str, bytes: &[u8], max_cached_pixels: u64) -> Result<ImportResult, IoError> {
+    on_svg_stack(|| {
+        let parsed = parse_bounded(bytes, max_cached_pixels)?;
+        import_parsed_with_limits(
+            name,
+            parsed,
+            MAX_GROUP_DEPTH,
+            Some(max_cached_pixels),
+            false,
+            MAX_PIXEL_BYTES,
+            Policy { omission: OmissionPolicy::Warn, editable_gradients: true },
+        )
+    })
+}
+
 /// The same cache bound without a lossy aggregate-budget fallback. Smart-object operations
 /// use this variant so editing contents or changing Stack Mode fails before excessive caches
 /// are rendered, rather than silently changing the source's layer structure.
@@ -977,7 +996,7 @@ fn import_svg_bounded_images_strict_with_source_limit(name: &str, bytes: &[u8], 
         if omitted_image_count(parsed.image_usage) != 0 {
             return Err(IoError::Svg("embedded images were unreadable or exceeded image limits; cannot import incomplete smart object contents".into()));
         }
-        import_parsed_with_limits(name, parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, OmissionPolicy::Reject)
+        import_parsed_with_limits(name, parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, Policy::REJECT)
     })
 }
 
@@ -1021,17 +1040,30 @@ fn import_parsed(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
 ) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES, OmissionPolicy::Warn)
+    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES, Policy::WARN)
 }
 
 #[cfg(test)]
 fn import_parsed_with_budget(name: &str, parsed: Parsed, max_group_depth: usize, pixel_budget: u64) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget, OmissionPolicy::Warn)
+    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget, Policy::WARN)
 }
 
 enum OmissionPolicy {
     Warn,
     Reject,
+}
+
+/// How a conversion treats what the shape model can't show as it is drawn.
+struct Policy {
+    omission: OmissionPolicy,
+    /// Keep a linear gradient the shape model can't lay out as an approximated fill, instead of
+    /// rasterising the shape, for callers that need its geometry and not its paint.
+    editable_gradients: bool,
+}
+
+impl Policy {
+    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false };
+    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false };
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -1045,7 +1077,7 @@ fn import_parsed_with_limits(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
     pixel_budget: u64,
-    omission_policy: OmissionPolicy,
+    policy: Policy,
 ) -> Result<ImportResult, IoError> {
     let Parsed { tree, fontless_text, image_usage } = parsed;
     let mut warnings = Vec::new();
@@ -1091,6 +1123,7 @@ fn import_parsed_with_limits(
         counts: [0; 4],
         pixel_budget,
         retained_pixel_bytes: 0,
+        editable_gradients: policy.editable_gradients,
     };
     if nodes > MAX_NODES || over_cache_budget {
         if over_cache_budget {
@@ -1112,7 +1145,7 @@ fn import_parsed_with_limits(
     } else {
         doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
     }
-    if conv.content_omitted && matches!(omission_policy, OmissionPolicy::Reject) {
+    if conv.content_omitted && matches!(policy.omission, OmissionPolicy::Reject) {
         return Err(IoError::Svg("SVG conversion omitted drawing content; cannot import incomplete smart object contents".into()));
     }
     if doc.layers.is_empty() && !conv.noted.contains(&"raster-panic") {
@@ -1393,6 +1426,9 @@ struct Conv {
     pixel_budget: u64,
     /// Successfully retained raster surface memory; rejected nodes are never counted.
     retained_pixel_bytes: u64,
+    /// A shape whose linear gradient the shape model can't lay out keeps an approximated fill,
+    /// where otherwise it would be rasterised.
+    editable_gradients: bool,
 }
 
 impl Conv {
@@ -1584,20 +1620,22 @@ impl Conv {
         let mut name = None;
         if !self.holds_gradients(p, ts, &path, data.bounds()) {
             let label = self.name(p.id(), 0);
-            let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
-            // The box its optional cache would cover, as that cache is sized below.
-            let cache = self.cache_pixels(data.bounds(), p.stroke().map_or(0.0, |s| stroke_width(s.width().get(), ts)));
-            if let Some(layer) = self.raster_layer(node, label.clone(), parent, Some(cache)) {
-                self.note(
-                    "gradient",
-                    "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
-                );
-                return Some(layer);
+            if !self.editable_gradients {
+                let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
+                // The box its optional cache would cover, as that cache is sized below.
+                let cache = self.cache_pixels(data.bounds(), p.stroke().map_or(0.0, |s| stroke_width(s.width().get(), ts)));
+                if let Some(layer) = self.raster_layer(node, label.clone(), parent, Some(cache)) {
+                    self.note(
+                        "gradient",
+                        "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
+                    );
+                    return Some(layer);
+                }
+                // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
+                self.warnings.truncate(warnings);
+                self.noted.truncate(noted);
+                self.content_omitted = omitted;
             }
-            // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
-            self.warnings.truncate(warnings);
-            self.noted.truncate(noted);
-            self.content_omitted = omitted;
             self.note("gradient-approximated", "SVG: a linear gradient was approximated to fit the editable shape model".to_string());
             name = Some(label);
         }
@@ -1926,15 +1964,19 @@ impl LinearRamp {
         let bounds = (frame.0, frame.1, frame.0 + frame.2, frame.1 + frame.3);
         let paint = Paint::from_fill(&probe, bounds, bounds);
         // The difference peaks at a corner, or where the start, middle or end band leaves the area.
-        let mut points = vec![(x0, y0), (x1, y0), (x0, y1), (x1, y1)];
-        for t in [0.0, 0.5, 1.0] {
-            points.extend([y0, y1].map(|y| (self.start.0 + (t - (y - self.start.1) * self.slope.1) / self.slope.0, y)));
-            points.extend([x0, x1].map(|x| (x, self.start.1 + (t - (x - self.start.0) * self.slope.0) / self.slope.1)));
+        // On a ramp of two pixels or less the clamped position is never more than two pixels off,
+        // so that tolerance judges nothing there: the bands two pixels before the start and past
+        // the end must show nothing and all of the ramp, which a turned or moved ramp does not.
+        let margin = 2.0 / self.length();
+        let mut points = vec![(x0, y0, false), (x1, y0, false), (x0, y1, false), (x1, y1, false)];
+        for (t, strict) in [(-margin, true), (0.0, false), (0.5, false), (1.0, false), (1.0 + margin, true)] {
+            points.extend([y0, y1].map(|y| (self.start.0 + (t - (y - self.start.1) * self.slope.1) / self.slope.0, y, strict)));
+            points.extend([x0, x1].map(|x| (x, self.start.1 + (t - (x - self.start.0) * self.slope.0) / self.slope.1, strict)));
         }
-        points.into_iter().filter(|&(x, y)| x >= x0 && x <= x1 && y >= y0 && y <= y1).all(|(x, y)| {
+        points.into_iter().filter(|&(x, y, _)| x >= x0 && x <= x1 && y >= y0 && y <= y1).all(|(x, y, strict)| {
             let [.., drawn] = paint.at(x, y);
             let off = (self.at(x, y).clamp(0.0, 1.0) - f64::from(drawn)).abs();
-            off <= 0.05 || off * self.length() <= 2.0
+            off <= 0.05 || (!strict && off * self.length() <= 2.0)
         })
     }
 }
