@@ -236,11 +236,15 @@ mod empty_type_tests;
 #[cfg(test)]
 mod find_tests;
 #[cfg(test)]
+mod group_arrow_tests;
+#[cfg(test)]
 mod hidden_target_row_edit_tests;
 #[cfg(test)]
 mod locked_group_tests;
 #[cfg(test)]
 mod selection_tests;
+#[cfg(test)]
+mod tab_key_tests;
 #[cfg(test)]
 mod tests;
 
@@ -256,5 +260,10 @@ mod smart_linked_excludes_missing_tests;
 
 #[cfg(test)]
 mod smart_library_button_tests;
+
+pub(crate) mod nav;
+pub(crate) mod settle;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod smart_out_of_date_button_tests;

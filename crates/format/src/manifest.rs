@@ -89,6 +89,9 @@ pub struct DocM {
     /// The JPEG quality / WebP encoding File › Save reuses.
     #[serde(default, skip_serializing_if = "photocraft_doc::FileEncoding::is_empty")]
     pub file_encoding: photocraft_doc::FileEncoding,
+    /// Content Credentials on for the document (#16838); off in older files.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content_credentials: bool,
     /// Image › Analysis: measurement scale, count groups, ruler.
     #[serde(default)]
     pub measurement: photocraft_doc::Measurement,
@@ -327,6 +330,15 @@ pub enum ContentM {
         /// Dynamic Text layout (missing in older files = ordinary type).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dynamic: Option<text::DynamicText>,
+        /// Whether `paragraphs` hold every hyphenation limit (#29151). Written only when so; files
+        /// from before the limits existed lack it, and the load then reads a type layer's limits
+        /// from its `psd_raw` and the document's shared text block, as they held them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hyphenation_limits: bool,
+        /// Whether `paragraphs` hold hanging punctuation (#31472). Written only when so; the load
+        /// reads the setting of a file without it from the type layer's `psd_raw`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hanging_punctuation: bool,
     },
     Shape {
         fill: Option<Fill>,
@@ -382,6 +394,9 @@ pub enum ContentM {
         stack_mode: Option<photocraft_doc::StackMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         interpolation: Option<Interpolation>,
+        /// The Image Interpolation preference the cached pixels were drawn with; older files have none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drawn_interpolation: Option<Interpolation>,
         /// Distort / Perspective placement (row-major 3×3); absent for affine placements.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         perspective: Option<[f64; 9]>,

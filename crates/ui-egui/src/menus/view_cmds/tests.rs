@@ -161,6 +161,23 @@ fn place_embedded_enablement_does_not_require_native_doc() {
     }
 }
 
+/// #30968: with a picker at hand the menu greys both place entries by colour mode.
+#[test]
+fn place_entries_are_greyed_in_indexed_and_bitmap_documents() {
+    for (steps, enabled) in
+        [(&["image.mode.grayscale"][..], true), (&["image.mode.indexedColor"][..], false), (&["image.mode.grayscale", "image.mode.bitmap"][..], false)]
+    {
+        let (mut app, _) = app_with(1);
+        app.services.files = Some(std::sync::Arc::new(craft::host::ScriptedFiles::new()));
+        for step in steps {
+            app.session.execute(step, json!({})).unwrap();
+        }
+        for id in ["file.placeEmbedded", "file.placeLinked"] {
+            assert_eq!(super::super::is_enabled(&app, id), enabled, "{id} after {steps:?}");
+        }
+    }
+}
+
 /// Menu ids that open a form: the hosted form's key is the command, a refusal says why, and nothing edits the
 /// document before OK.
 #[test]
@@ -428,15 +445,22 @@ fn opentype_rows_follow_the_runs_language() {
     photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
     let layer = app.run("type.create", json!({"x": 10, "y": 50, "text": "Breuk 1/2", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
     let enabled = |app: &PhotocraftApp, id: &str| settled(|| crate::menus::is_enabled(app, id));
-    let rows =
-        ["type.openType.fractions", "type.openType.ordinals", "type.openType.swash", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
-    // No language: the rows stay as they were, Swash included.
-    for id in rows {
-        assert!(enabled(&app, id), "{id} without a language");
-    }
+    let rows = ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"];
+    // No language, as in an opened PSD: every feature the face lists, and no other (#32343).
+    let without_language = |app: &PhotocraftApp| {
+        for id in rows {
+            assert!(enabled(app, id), "{id} without a language");
+        }
+        for id in ["type.openType.swash", "type.openType.standardLigatures", "type.openType.numerals.tabular", "type.openType.stylisticSets.set18"] {
+            assert!(!enabled(app, id), "{id}: the face does not list it");
+        }
+        assert_eq!(checked(app, "type.openType.standardLigatures"), Some(true), "a greyed row keeps its check");
+        assert_eq!(opentype_submenu_enabled(app), Some(true));
+    };
+    without_language(&app);
     // English has no entry of its own in the face: its default language system decides.
     app.run("type.setStyle", json!({"layer": layer, "language": "en"})).unwrap();
-    for id in ["type.openType.fractions", "type.openType.ordinals", "type.openType.numerals.default", "type.openType.stylisticSets.set1"] {
+    for id in rows {
         assert!(enabled(&app, id), "{id} in English");
     }
     assert!(!enabled(&app, "type.openType.swash"), "the face has no Swash for English");
@@ -451,10 +475,9 @@ fn opentype_rows_follow_the_runs_language() {
     }
     // The native menu reads only the submenu's own state, so the submenu itself must be greyed too.
     assert_eq!(opentype_submenu_enabled(&app), Some(false), "the OpenType submenu in Dutch");
-    // Back to no language: today's rows again.
+    // Back to no language: the face's whole feature list again.
     app.run("type.setStyle", json!({"layer": layer, "language": null})).unwrap();
-    assert!(enabled(&app, "type.openType.swash"));
-    assert_eq!(opentype_submenu_enabled(&app), Some(true));
+    without_language(&app);
 }
 
 /// The held menu model follows the font engine: a run whose face is not registered yet leaves the rows to the
@@ -528,11 +551,11 @@ fn a_menu_click_that_names_its_layer_is_checked_against_that_layer_not_the_selec
     assert_ne!(typo["errorCode"], "command_disabled", "{typo}");
 }
 
-/// A selection that mixes languages keeps a row that any of its runs has the feature for, since the command formats all
-/// of them: two selected layers, one Dutch (the active one) and one English; and one layer with a Dutch run before an
-/// English one (#18314).
+/// With several type layers selected the rows follow the one selected first, and the command formats all of them
+/// (#32342); one layer with a Dutch run before an English one keeps a row that any of its runs has the feature for
+/// (#18314).
 #[test]
-fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
+fn the_rows_follow_the_type_layer_selected_first_and_any_run_of_it() {
     const FAMILY: &str = "OpenType Mixed Languages Mono";
     let (mut app, ctx) = app_with(1);
     photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
@@ -545,11 +568,11 @@ fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
     let dutch = make(&mut app, 150, "Breuk 1/2", "nl");
     let enabled = |app: &PhotocraftApp| settled(|| crate::menus::is_enabled(app, "type.openType.fractions"));
     assert!(!enabled(&app), "the Dutch layer alone greys Fractions");
-    // Both selected, the Dutch one active: the command formats both, and English has Fractions.
+    // English selected first, the Dutch one active: English has Fractions, and the command formats both.
     app.run("layer.select", json!({"layer": english})).unwrap();
     app.run("layer.select", json!({"layer": dutch, "mode": "add"})).unwrap();
     assert_eq!(app.session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(dutch)));
-    assert!(enabled(&app), "a selected English layer keeps Fractions");
+    assert!(enabled(&app), "the English layer was selected first");
     assert_eq!(opentype_submenu_enabled(&app), Some(true));
     wait_for_free_font_engine();
     let (request, _response) = crate::control::ControlRequest::new("ui.menu.invoke", json!({"id": "type.openType.fractions", "params": {}}));
@@ -559,10 +582,18 @@ fn a_selection_that_mixes_languages_keeps_the_rows_any_run_offers() {
         photocraft_doc::LayerContent::Text(t) => photocraft_engine::type_extra_cmds::feature_on_at(t, 0, "frac"),
         _ => panic!("a type layer"),
     };
-    assert!(frac_in(&app, english), "the English layer got Fractions");
-    // Only the Dutch layer selected again: greyed.
+    assert!(frac_in(&app, english) && frac_in(&app, dutch), "both layers got Fractions");
+    // Dutch first: greyed, also once a third layer joins (the English one is the lowest, so not by document order).
+    let third = make(&mut app, 200, "Fraction 3/4", "en");
     app.run("layer.select", json!({"layer": dutch})).unwrap();
-    assert!(!enabled(&app));
+    for (added, mode) in [(english, "toggle"), (third, "add")] {
+        app.run("layer.select", json!({"layer": added, "mode": mode})).unwrap();
+        assert!(!enabled(&app), "the Dutch layer was selected first");
+    }
+    // A Shift-click range has no click order: any of its layers offers the row.
+    app.run("layer.select", json!({"layer": dutch})).unwrap();
+    app.run("layer.select", json!({"layer": english, "mode": "range"})).unwrap();
+    assert!(enabled(&app), "the range holds an English layer");
     // One layer in two languages: Dutch first, English after.
     let mixed = make(&mut app, 250, "Breuk Fraction", "nl");
     app.run("type.setStyle", json!({"layer": mixed, "range": [6, 14], "language": "en"})).unwrap();
@@ -624,6 +655,38 @@ fn the_rows_do_not_wait_for_a_busy_font_engine() {
     assert_ne!(super::dispatch::opentype_deferral(), pending, "the menu is built again once the engine is free");
     assert!(!settled(|| crate::menus::is_enabled(&app, "type.openType.fractions")), "greyed again once the engine is free");
     assert_eq!(settled(|| submenu_enabled_in(&crate::menus::model(&mut app, &ctx).bar)), Some(false), "the held menu is built with the face's Dutch entry");
+    // The Japanese form rows look the font up for a Japanese run, and don't wait either.
+    app.run("type.setStyle", json!({"layer": layer, "language": "ja"})).unwrap();
+    let japanese = "type.openType.japanese78";
+    assert!(!settled(|| crate::menus::is_enabled(&app, japanese)), "the face has no Japanese 78 forms");
+    let _busy = photocraft_text::shared().lock().unwrap();
+    assert!(crate::menus::is_enabled(&app, japanese), "left to the engine while the font engine is busy");
+}
+
+/// The Japanese 78 row reads the type layer selected first, not the active one (#32342). A busy font engine tells the
+/// layers apart without a font that has the form: a Japanese run is left to the engine, a Latin one is greyed at once.
+#[test]
+fn the_japanese_form_rows_follow_the_type_layer_selected_first() {
+    const FAMILY: &str = "OpenType Japanese First Mono";
+    let (mut app, _ctx) = app_with(1);
+    photocraft_text::shared().lock().unwrap().register_font_data_as(photocraft_text::fonts::JETBRAINS_MONO_REGULAR.to_vec(), FAMILY);
+    let make = |app: &mut PhotocraftApp, y: u32, language: &str| {
+        let layer = app.run("type.create", json!({"x": 10, "y": y, "text": "abc", "size": 24, "font": FAMILY})).unwrap()["layer"].as_u64().unwrap();
+        app.run("type.setStyle", json!({"layer": layer, "language": language})).unwrap();
+        layer
+    };
+    let japanese = make(&mut app, 50, "ja");
+    let latin = make(&mut app, 150, "en");
+    let row = "type.openType.japanese78";
+    for (first, second, offered) in [(japanese, latin, true), (latin, japanese, false)] {
+        app.run("layer.select", json!({"layer": first})).unwrap();
+        app.run("layer.select", json!({"layer": second, "mode": "add"})).unwrap();
+        assert_eq!(app.session.active().unwrap().active_layer, Some(photocraft_doc::LayerId(second)), "the layer selected last is the active one");
+        // The same thread holds the engine: a blocking lock would never return here.
+        let busy = photocraft_text::shared().lock().unwrap();
+        assert_eq!(crate::menus::is_enabled(&app, row), offered, "the row reads the layer selected first (Japanese first: {offered})");
+        drop(busy);
+    }
 }
 
 /// Whether the Type › OpenType submenu itself is enabled in the bar both menu renderers lay out.
@@ -689,11 +752,12 @@ fn submenu_enabled_in(bar: &craft::menu::MenuBar) -> Option<bool> {
 #[test]
 fn numerals_checkmark_follows_the_selection() {
     let (mut app, ctx) = app_with(1);
-    let id = "type.openType.numerals.tabularLining";
+    // The default font has tabular figures, but no lining ones.
+    let id = "type.openType.numerals.tabular";
     assert!(!crate::menus::is_enabled(&app, id));
     assert_eq!(checked(&app, id), None, "no type layer");
     app.run("type.create", json!({"x": 10, "y": 50, "text": "Type", "size": 24})).unwrap();
-    assert!(crate::menus::is_enabled(&app, id));
+    assert!(settled(|| crate::menus::is_enabled(&app, id)));
     assert_eq!(checked(&app, "type.openType.numerals.default"), Some(true));
     assert_eq!(checked(&app, id), Some(false));
     menu(&mut app, &ctx, id, json!({})).unwrap();
@@ -978,6 +1042,43 @@ fn batch_pdf_save_option_is_forwarded_for_same_folder_format_only() {
     super::dialogs::batch_playback_params(&app, &fields_for_source("open"), &mut opened_params);
     assert!(!opened_params.contains_key("pdfSpotPlates"), "Opened Files does not inherit the folder-only option");
     assert!(!opened_params.contains_key("overrideSaveAs"), "Opened Files does not redirect recorded Save As");
+}
+
+/// Folder Batch takes over the destination of a recorded PDF/X save, not its print choices.
+#[test]
+fn batch_writes_the_actions_pdf_x() {
+    let (mut app, _) = app_with(0);
+    let dir = tempfile::tempdir().unwrap();
+    let (input, output) = (dir.path().join("in"), dir.path().join("out"));
+    std::fs::create_dir(&input).unwrap();
+    app.session.execute("file.new", json!({"width": 72, "height": 72})).unwrap();
+    app.session.execute("channel.newSpot", json!({"name": "Varnish"})).unwrap();
+    app.session.execute("file.saveACopy", json!({"path": input.join("source.psd").to_string_lossy()})).unwrap();
+    let recorded = json!({"path": "r.pdf", "pdfStandard": "x4-2008", "pdfOutputProfile": "working-cmyk", "pdfBleedMm": 3.0, "pdfConvert": false});
+    app.session.actions_mut().list.push(Action::new("Print", vec![ActionStep::new("file.saveAs", recorded)])).unwrap();
+    let mut params = serde_json::Map::new();
+    params.insert("action".into(), json!("Print"));
+    params.insert("input".into(), json!(input.to_string_lossy()));
+    params.insert("output".into(), json!(output.to_string_lossy()));
+    let fields = craft::ui::patterns::form_dialogs::DialogFields::from_pairs([
+        ("source", FieldValue::from("folder")),
+        ("__batchFormatExplicit", FieldValue::Bool(false)),
+    ]);
+    super::dialogs::batch_playback_params(&app, &fields, &mut params);
+    let result = app.session.execute("file.automate.batch", Value::Object(params)).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    let pdf = std::fs::read(output.join("source.pdf")).unwrap();
+    let has = |text: &str| pdf.windows(text.len()).any(|window| window == text.as_bytes());
+    assert!(has("GTS_PDFX") && has("/ICCBased"), "PDF/X-4 with the colour kept");
+    assert!(has("/TrimBox [8.50"), "the 3 mm bleed is outside the trim");
+    // The spot ink has no plate there, and the window says so.
+    crate::dialogs::batch_result(&mut app, &result);
+    assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Varnish"))));
+    // Stopped after that file, the run reads as canceled, not as failed.
+    let mut stopped = result;
+    stopped["cancelled"] = json!(true);
+    crate::dialogs::batch_result(&mut app, &stopped);
+    assert!(app.ui.status.contains("Canceled") && !app.ui.status_error, "{}", app.ui.status);
 }
 
 /// A fresh form leaves the documented `same` default when an action has multiple save points.
@@ -1567,10 +1668,10 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
     crate::canvas::testing::frame(&mut app);
     let default_frame = |app: &PhotocraftApp| crate::crop_ui::frame(app).is_some() && crate::crop_ui::is_default_frame(app);
     assert!(default_frame(&app));
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
+    for (mode, after) in [("fullScreen", "standard"), ("fullScreenWithMenuBar", "fullScreenWithMenuBar")] {
         screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
         press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
+        assert_mode(&app, after);
         assert!(default_frame(&app), "{mode}: the default frame stays");
     }
     // With Straighten armed, Esc drops it first and the mode stays.
@@ -1586,14 +1687,12 @@ fn esc_leaves_full_screen_with_the_crop_tool_showing_its_default_frame() {
 }
 
 #[test]
-fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
+fn esc_leaves_full_screen_mode_unless_something_else_owns_it() {
     let (mut app, ctx) = app_with(1);
-    // Both full screen modes return to Standard, and the menu check follows (#4116).
-    for mode in ["fullScreen", "fullScreenWithMenuBar"] {
-        screen_mode(&mut app, &ctx, &format!("view.screenMode.{mode}"));
-        press_esc(&mut app, &ctx);
-        assert_mode(&app, "standard");
-    }
+    // Full Screen Mode returns to Standard, and the menu check follows (#4116).
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreen");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "standard");
     // In Standard, Esc leaves the mode alone.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
@@ -1614,16 +1713,31 @@ fn esc_leaves_full_screen_modes_unless_something_else_owns_it() {
     press_esc(&mut app, &ctx);
     assert!(app.ui.transform.is_none());
     assert_mode(&app, "fullScreen");
-    // A selection stays while Esc leaves full screen; the next Esc deselects.
+    // A selection stays while Esc leaves full screen.
     press_esc(&mut app, &ctx);
     assert_mode(&app, "standard");
     assert!(app.session.active().unwrap().doc.selection.is_some());
 }
 
-/// A selection command that makes a new selection shows Extras again; anything else leaves them as the user set
-/// them, and a new selection keeps the individual Show choices.
+/// Full Screen Mode With Menu Bar keeps the mode on Esc (#31531); the key does there what it does in Standard.
 #[test]
-fn selection_outcomes_restore_hidden_extras() {
+fn esc_in_full_screen_with_menu_bar_deselects_and_keeps_the_mode() {
+    let (mut app, ctx) = app_with(1);
+    // A marquee and the Lasso keep the selection on an idle Esc (#33060, #34073); the Eyedropper still deselects.
+    app.ui.tool = crate::Tool::Eyedropper;
+    app.run("select.all", json!({})).unwrap();
+    screen_mode(&mut app, &ctx, "view.screenMode.fullScreenWithMenuBar");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
+    assert!(app.session.active().unwrap().doc.selection.is_none(), "the first Esc deselects");
+    press_esc(&mut app, &ctx);
+    assert_mode(&app, "fullScreenWithMenuBar");
+}
+
+/// With Extras off, a selection command that makes a new selection shows its outline and leaves Extras off (#5597,
+/// #21684); anything else shows nothing, and a new selection keeps the individual Show choices.
+#[test]
+fn selection_outcomes_with_extras_hidden() {
     type Setup = fn(&mut PhotocraftApp);
     let fill: Setup = |app| {
         app.run("edit.fill", json!({"color": "#cc4422"})).unwrap();
@@ -1650,29 +1764,34 @@ fn selection_outcomes_restore_hidden_extras() {
         app.ui.view.show.pixel_grid = false;
     };
     let tri = json!([[10, 10], [30, 10], [20, 30]]);
-    // (name, prepare, command, params, Extras shown after, selection edges shown after)
-    let cases: Vec<(&str, Setup, &str, Value, bool, bool)> = vec![
-        ("rect", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true, true),
-        ("ellipse", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20, "ellipse": true}), true, true),
-        ("lasso", fill, "select.lasso", json!({"points": tri}), true, true),
-        ("wand", fill, "select.magicWand", json!({"x": 10, "y": 10}), true, true),
-        ("load", fill, "select.loadSelection", json!({"channel": "transparency"}), true, true),
-        ("luminosity", fill, "select.loadLuminosity", json!({}), true, true),
-        ("failed", selected, "select.rect", json!({"x": "invalid"}), false, false),
-        ("fill under selection", selected, "edit.fill", json!({"color": "#cc4422"}), false, false),
-        ("deselect", selected, "select.deselect", json!({}), false, false),
-        ("object finds nothing", white_selected, "select.object", json!({"point": [3, 3]}), false, false),
-        ("object finds one", object_scene, "select.object", json!({"rect": [45, 25, 110, 110]}), true, true),
-        ("show choices kept", edges_off, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true, false),
+    // (name, prepare, command, params, selection edges shown after)
+    let cases: Vec<(&str, Setup, &str, Value, bool)> = vec![
+        ("rect", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), true),
+        ("ellipse", fill, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20, "ellipse": true}), true),
+        ("lasso", fill, "select.lasso", json!({"points": tri}), true),
+        ("wand", fill, "select.magicWand", json!({"x": 10, "y": 10}), true),
+        ("load", fill, "select.loadSelection", json!({"channel": "transparency"}), true),
+        ("luminosity", fill, "select.loadLuminosity", json!({}), true),
+        ("failed", selected, "select.rect", json!({"x": "invalid"}), false),
+        ("fill under selection", selected, "edit.fill", json!({"color": "#cc4422"}), false),
+        ("deselect", selected, "select.deselect", json!({}), false),
+        ("object finds nothing", white_selected, "select.object", json!({"point": [3, 3]}), false),
+        ("object finds one", object_scene, "select.object", json!({"rect": [45, 25, 110, 110]}), true),
+        ("show choices kept", edges_off, "select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20}), false),
     ];
-    for (name, prepare, command, params, extras, edges) in cases {
+    for (name, prepare, command, params, edges) in cases {
         let (mut app, ctx) = app_with(1);
         prepare(&mut app);
         menu(&mut app, &ctx, "view.extras", json!({})).unwrap();
         assert!(!app.ui.view.extras, "{name}: Extras hidden before the command");
         let _ = app.run(command, params);
-        assert_eq!(app.ui.view.extras, extras, "{name}");
-        assert_eq!(app.ui.view.shows(app.ui.view.show.selection_edges), edges, "{name}");
+        assert!(!app.ui.view.extras, "{name}: Extras stays off (#21684)");
+        assert_eq!(
+            crate::canvas::document_display::selection_look(&app, crate::canvas::document_display::CanvasHost::main(app.session.active_index().unwrap()))
+                != (None, false),
+            edges,
+            "{name}"
+        );
         if name == "show choices kept" {
             assert!(!app.ui.view.show.pixel_grid, "{name}: the pixel grid stays off");
         }

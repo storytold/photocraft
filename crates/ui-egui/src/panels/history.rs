@@ -18,8 +18,12 @@ pub(super) fn history(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         let st = shown.session.active();
         let rows = shown_rows(shown);
         let thumbs = st.map(|st| SnapshotThumbs::new(shown, st.doc.id));
-        let mut panel =
-            HistoryPanel::new(&rows, current_key(shown)).source(st.and_then(source_key)).can_delete(|key| can_delete(shown, key)).footer(footer(shown));
+        // With no document open the panel takes no input, so its buttons stay in place, greyed (#30375).
+        let mut panel = HistoryPanel::new(&rows, current_key(shown))
+            .source(st.and_then(source_key))
+            .can_delete(|key| can_delete(shown, key))
+            .footer(footer(shown))
+            .enabled(st.is_some());
         if let Some(key) = reveal {
             panel = panel.reveal(key);
         }
@@ -109,13 +113,15 @@ pub(crate) fn can_delete(app: &PhotocraftApp, key: &HistoryKey) -> bool {
     }
 }
 
-/// The footer buttons: with a snapshot selected the trash deletes it; otherwise it needs a past state.
+/// The footer buttons. They stay in place, as in the reference (#30375): with no document open all three show, greyed
+/// by the disabled panel, and the trash always shows, greyed while the current row is one it cannot delete ([`can_delete`]:
+/// only the first state, or a Type Mask being typed). With a snapshot selected it deletes that.
 fn footer(app: &PhotocraftApp) -> HistoryFooter {
-    let Some(st) = app.session.active() else { return HistoryFooter::default() };
-    HistoryFooter::default()
-        .delete(selected_snapshot(app).is_some() || (st.history.past_len() > 0 && crate::type_tool::typing_mask_rows(app, st) == 0))
-        .new_snapshot(app.session.is_enabled("history.newSnapshot"))
-        .new_document(app.session.is_enabled("history.newDocument"))
+    let all = HistoryFooter::default().delete(true);
+    if app.session.active().is_none() {
+        return all.new_snapshot(true).new_document(true);
+    }
+    all.new_snapshot(app.session.is_enabled("history.newSnapshot")).new_document(app.session.is_enabled("history.newDocument"))
 }
 
 /// The active document and where its history stands at one moment: what [`file`] compares across a
@@ -136,7 +142,7 @@ pub(crate) fn mark(app: &PhotocraftApp) -> HistoryMark {
 /// Undo, a state row) or another document came up, files the current state's row for the panel's next
 /// draw, which scrolls it into view only if it is hidden (#5909). Other changes (a layer click, a
 /// channel eye) and a selected snapshot leave the list where the user put it. The command dispatch
-/// calls this beside `layer_reveal::file`.
+/// and the frame's job poll (`jobs_ui::tick`) call this beside `layer_reveal::file`.
 pub(crate) fn file(app: &mut PhotocraftApp, before: HistoryMark) {
     if before != mark(app) && selected_snapshot(app).is_none() {
         app.ui.history_reveal = current_key(app);
@@ -227,7 +233,8 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
             ("history.newSnapshot", json!({}))
         }
         HistoryEvent::NewDocument => {
-            if waits {
+            // Held before its picker opens, not only when the picked state runs.
+            if waits || crate::retouch_ui::wait::blocks(app, "history.newDocument") {
                 return;
             }
             // Keep the existing recordable command while Actions is recording. A picker
@@ -243,6 +250,10 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
         }
         _ => return,
     };
+    // Waiting Remove strokes hold what would change the image under them; the status bar keeps their hint (#33029).
+    if crate::retouch_ui::wait::blocks(app, cmd) {
+        return;
+    }
     match app.run(cmd, params) {
         Err(e) => {
             app.ui.status = e;
@@ -260,13 +271,19 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 /// The icon of a History step, from its name.
 pub(crate) fn step_icon(step: &str) -> IconId {
     IconId::new(match step {
+        // A smart-filter edit carries the filter's own name ("Selective Color", "Fill Light"…), which must not pick the icon.
+        s if s.starts_with("Edit Filter Effect") => "adjustments",
         s if s.contains("Brush") || s.contains("Eraser") => "brush",
         // Applying a patch or a content-aware move edits pixels; only these tools' lassos are selection steps.
         "Patch Selection" | "Content-Aware Move Selection" => "adjustments",
         // The Layers panel's controls (layer.setProps).
         "Master Opacity Change" | "Fill Opacity Change" | "Blending Change" => "layers",
+        // The Layers panel's fx drag (layer.layerStyle.transferEffects).
+        "Move all layer effects" | "Duplicate all layer effects" => "layers",
         s if s.contains("Layer") => "layers",
         s if s.contains("Select") || s.contains("Marquee") || s.contains("Deselect") || s.contains("Lasso") => "rect_dashed",
+        // Select > Modify > Border's and Feather's steps are named without "Select" in them (#26943, #29826).
+        "Border" | "Feather" => "rect_dashed",
         // The selections the Patch and Content-Aware Move tools draw (select.lasso's historyName).
         "Patch Tool" | "Content-Aware Move Tool" => "rect_dashed",
         s if s.contains("Fill") => "paint_bucket",

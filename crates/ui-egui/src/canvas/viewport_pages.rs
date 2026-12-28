@@ -23,8 +23,8 @@ use photocraft_geom::Rect as DRect;
 use super::textures::texture_buffer;
 use craft::behavior::CanvasView;
 
-use super::display::{LiveProposal, display_doc_live};
-use super::{canvas_display, damage_since, effect_reach, texture_key, visible_doc_rect};
+use super::display::{LiveProposal, active_only_key, display_doc_live};
+use super::{canvas_display, damage_since, texture_key, visible_doc_rect};
 use crate::PhotocraftApp;
 
 /// Document pixels per page side at the page's reduction.
@@ -626,14 +626,9 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, can
     if app.ui.view.pattern_preview || app.ui.view.pixel_art_preview || gpu.fault().is_some() {
         return false;
     }
-    let Some((revision, last_damage, id, size)) = app.session.documents().get(idx).map(|st| {
-        (
-            st.revision,
-            (st.damage_from(), st.last_damage.map(|r| if r.is_empty() { r } else { r.inflate(effect_reach(&st.doc.layers)) })),
-            st.doc.id,
-            st.doc.size,
-        )
-    }) else {
+    let Some((revision, last_damage, id, size)) =
+        app.session.documents().get(idx).map(|st| (st.revision, super::textures::committed_damage(st), st.doc.id, st.doc.size))
+    else {
         return false;
     };
     let size = [size.width, size.height];
@@ -662,7 +657,8 @@ pub(super) fn show(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usize, can
         return false;
     }
     let (display, _) = canvas_display(app, &doc, None);
-    let display_key = texture_key(display.as_deref(), &doc);
+    // View › Show Active Layer Only changes what the pages hold (#9705).
+    let display_key = texture_key(display.as_deref(), &doc) ^ active_only_key(app, &doc);
     let now = Identity { revision, preview: raw_key, display: display_key, size };
     let seen = app.streams.get(&id).and_then(|s| s.seen);
     if seen != Some(now) {

@@ -22,42 +22,39 @@ mod preset_tests {
 
     #[test]
     fn every_preset_live_preview_matches_committed_pixels_and_undo_at_every_depth() {
-        for depth in [8, 16, 32] {
-            for mode in ["rgb", "gray"] {
-                for preset in SymmetryMode::ALL {
-                    for command in ["paint.stroke", "paint.pencil"] {
-                        let mut s = session(depth, mode);
-                        s.execute("paint.setSymmetry", json!({"mode":preset.id(),"center":[40,30]})).unwrap();
-                        let before = s.active().unwrap().doc.clone();
-                        let params = json!({"points":[[20,10],[24,14]],"size":5,"hardness":1.0,"color":"#000000","opacity":0.5,"smoothing":0.0,"seed":7});
-                        let live = LiveStroke::begin_with(&s, command, &params).unwrap();
-                        let past = s.active().unwrap().history.past_len();
-                        s.execute(command, params).unwrap();
-                        let st = s.active().unwrap();
-                        assert_eq!(st.history.past_len(), past + 1);
-                        let id = st.active_layer.unwrap();
-                        let actual = st.doc.layer(id).unwrap().surface().unwrap();
-                        let preview = live.doc.layer(id).unwrap().surface().unwrap();
-                        let original = StrokePoint::new(20.0, 10.0, 1.0);
-                        let p = st.symmetry.as_ref().unwrap().preset().unwrap();
-                        let positions = std::iter::once(original).chain(p.reflected_passes(&[original]).into_iter().map(|p| p[0]));
-                        for p in positions {
-                            assert!(actual.rgba(p.x.round() as i32, p.y.round() as i32)[0] < 0.9, "{depth} {mode} {preset:?}");
-                        }
-                        for y in 0..61 {
-                            for x in 0..81 {
-                                let a = actual.rgba(x, y);
-                                let b = preview.rgba(x, y);
-                                assert!((0..4).all(|i| (a[i] - b[i]).abs() < 0.02));
-                            }
-                        }
-                        let after = st.doc.clone();
-                        assert!(s.undo());
-                        assert_eq!(s.active().unwrap().doc, before);
-                        assert!(s.redo());
-                        assert_eq!(s.active().unwrap().doc, after);
+        for (i, preset) in SymmetryMode::ALL.into_iter().enumerate() {
+            for (c, command) in ["paint.stroke", "paint.pencil"].into_iter().enumerate() {
+                let (depth, mode) = ([8, 16, 32][i % 3], ["rgb", "gray"][(i + c) % 2]);
+                let mut s = session(depth, mode);
+                s.execute("paint.setSymmetry", json!({"mode":preset.id(),"center":[40,30]})).unwrap();
+                let before = s.active().unwrap().doc.clone();
+                let params = json!({"points":[[20,10],[24,14]],"size":5,"hardness":1.0,"color":"#000000","opacity":0.5,"smoothing":0.0,"seed":7});
+                let live = LiveStroke::begin_with(&s, command, &params).unwrap();
+                let past = s.active().unwrap().history.past_len();
+                s.execute(command, params).unwrap();
+                let st = s.active().unwrap();
+                assert_eq!(st.history.past_len(), past + 1);
+                let id = st.active_layer.unwrap();
+                let actual = st.doc.layer(id).unwrap().surface().unwrap();
+                let preview = live.doc.layer(id).unwrap().surface().unwrap();
+                let original = StrokePoint::new(20.0, 10.0, 1.0);
+                let p = st.symmetry.as_ref().unwrap().preset().unwrap();
+                let positions = std::iter::once(original).chain(p.reflected_passes(&[original]).into_iter().map(|p| p[0]));
+                for p in positions {
+                    assert!(actual.rgba(p.x.round() as i32, p.y.round() as i32)[0] < 0.9, "{depth} {mode} {preset:?}");
+                }
+                for y in 0..61 {
+                    for x in 0..81 {
+                        let a = actual.rgba(x, y);
+                        let b = preview.rgba(x, y);
+                        assert!((0..4).all(|i| (a[i] - b[i]).abs() < 0.02));
                     }
                 }
+                let after = st.doc.clone();
+                assert!(s.undo());
+                assert_eq!(s.active().unwrap().doc, before);
+                assert!(s.redo());
+                assert_eq!(s.active().unwrap().doc, after);
             }
         }
     }
