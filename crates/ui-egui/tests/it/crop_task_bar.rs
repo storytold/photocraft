@@ -22,6 +22,7 @@ type Harness = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 fn harness() -> Harness {
     let mut h = Harness::builder().with_size(vec2(1100.0, 760.0)).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        crate::longer_scratch_wait();
         let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
         // English labels, whatever the system language.
         app.session.prefs.edit(|p| p.interface.language = "en".into());

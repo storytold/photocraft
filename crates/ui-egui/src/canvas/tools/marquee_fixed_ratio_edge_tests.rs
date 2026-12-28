@@ -18,7 +18,7 @@ fn app(style: &str, ratio: (f32, f32)) -> Box<PhotocraftApp> {
     app.ui.extras.snap = false;
     app.ui.tool = Tool::RectMarquee;
     let o = &mut app.ui.tool_options;
-    (o.marquee_style, o.marquee_width, o.marquee_height) = (style.into(), ratio.0, ratio.1);
+    (o.rect_marquee.style, o.rect_marquee.width, o.rect_marquee.height) = (style.into(), ratio.0, ratio.1);
     app
 }
 
