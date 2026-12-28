@@ -302,8 +302,11 @@ impl PhotocraftApp {
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             crate::vector_ui::save_draft(self)?;
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
-            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            // Contents with a file of their own are still unsaved there (#27790): go on to save that too.
+            if !self.session.active().is_some_and(|st| st.path.is_some() && st.is_dirty()) {
+                let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+                return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            }
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -1129,6 +1132,14 @@ impl PhotocraftApp {
     pub(crate) fn changed_on_disk(&self, doc: photocraft_doc::DocId, path: &str) -> bool {
         let Some((own, then)) = self.disk_stamps.get(&doc) else { return false };
         own == path && self.services.file_stamp.as_ref().and_then(|stamp| stamp(path)).is_some_and(|now| now != *then)
+    }
+
+    /// The active document's own file is not the one it was opened from or last saved to: another app changed it, or it
+    /// is gone. A file never stamped counts as unchanged.
+    pub(crate) fn own_file_moved_on(&self) -> bool {
+        let Some((st, path)) = self.session.active().and_then(|st| Some((st, st.path.as_deref()?))) else { return false };
+        let Some((own, then)) = self.disk_stamps.get(&st.doc.id) else { return false };
+        own == path && self.services.file_stamp.as_ref().is_some_and(|stamp| stamp(path) != Some(*then))
     }
 
     /// TIFF, Targa, DDS or JPEG Options is waiting on an answer before a save is written.

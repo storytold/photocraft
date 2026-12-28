@@ -104,6 +104,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("Zone".into(), real(p.hyphenation_zone)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
+        ("Hanging".into(), E::Bool(p.hanging_punctuation)),
     ];
     items.extend(super::spacing::engine_items(p));
     E::Dict(items)

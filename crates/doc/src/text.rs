@@ -266,6 +266,9 @@ pub struct ParagraphStyle {
     pub auto_leading: f32,
     pub direction: TextDirection,
     pub hyphenate: bool,
+    /// Roman hanging punctuation: in box text, the punctuation mark at either end of a line stands
+    /// outside the text edge and takes no room when lines are broken (#31472).
+    pub hanging_punctuation: bool,
     /// A word hyphenates when it has more letters than this. The reference shows one less.
     pub hyphenate_word_size: u32,
     /// Fewest letters before the hyphen.
@@ -319,6 +322,7 @@ impl Default for ParagraphStyle {
             auto_leading: 1.2,
             direction: TextDirection::Auto,
             hyphenate: false,
+            hanging_punctuation: false,
             hyphenate_word_size: 6,
             hyphenate_after_first: 2,
             hyphenate_before_last: 2,

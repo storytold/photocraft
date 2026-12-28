@@ -14,6 +14,9 @@ mod paste_enabled_by_clipboard_tests;
 #[path = "close_others_enabled_tests.rs"]
 mod close_others_enabled_tests;
 #[cfg(test)]
+#[path = "save_unchanged_file_tests.rs"]
+mod save_unchanged_file_tests;
+#[cfg(test)]
 #[path = "transform_type_selection_tests.rs"]
 mod transform_type_selection_tests;
 #[cfg(test)]
@@ -44,10 +47,50 @@ fn kinds_id() -> egui::Id {
     egui::Id::unique("photocraft-clipboard-kinds")
 }
 
+fn purged_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-purged")
+}
+
+fn may_be_newer_id() -> egui::Id {
+    egui::Id::unique("photocraft-clipboard-may-be-newer")
+}
+
+/// Whether something else may have reached the OS clipboard since the app put its own copy there or last found it
+/// empty of anything newer: the window was away, or the app copied text or another image (#29695).
+pub(crate) fn os_clipboard_may_be_newer(app: &PhotocraftApp) -> bool {
+    app.ctx().data(|d| d.get_temp(may_be_newer_id())).unwrap_or(false)
+}
+
+/// The app's own copy reached the OS clipboard: what the probes said before is outdated, and nothing newer is there.
+pub(crate) fn note_clipboard_exported(app: &PhotocraftApp) {
+    forget_clipboard_kinds(app.ctx());
+    app.ctx().data_mut(|d| d.remove::<bool>(may_be_newer_id()));
+}
+
+/// Edit › Purge emptied the clipboard and no other application's image is on the OS clipboard: Paste stays grey until
+/// the app copies again or [`forget_clipboard_kinds`] says something else may be there (#29695).
+pub(crate) fn note_clipboard_purged(app: &PhotocraftApp) {
+    let revision = app.session.clipboard.revision();
+    app.ctx().data_mut(|d| {
+        d.insert_temp(purged_id(), revision);
+        d.remove::<bool>(may_be_newer_id());
+    });
+}
+
+/// Whether the clipboard is known to be empty since a purge ([`note_clipboard_purged`]).
+pub(crate) fn clipboard_purged(app: &PhotocraftApp) -> bool {
+    let revision = app.session.clipboard.revision();
+    app.session.clipboard.is_none() && app.ctx().data(|d| d.get_temp::<Revision>(purged_id())) == Some(revision)
+}
+
 /// Drop the probed clipboard kinds: the next menu read probes again. The shell calls it when the window gains focus,
-/// the one moment another application's copy shows up (#18253).
+/// the one moment another application's copy shows up (#18253). It ends the purged state for the same reason (#29695).
 pub(crate) fn forget_clipboard_kinds(ctx: &egui::Context) {
-    ctx.data_mut(|d| d.remove::<ClipboardKinds>(kinds_id()));
+    ctx.data_mut(|d| {
+        d.remove::<ClipboardKinds>(kinds_id());
+        d.remove::<Revision>(purged_id());
+        d.insert_temp(may_be_newer_id(), true);
+    });
 }
 
 /// [`forget_clipboard_kinds`] when this pass copied text or an image to the OS clipboard (Copy Color's Hex Code, a
@@ -88,10 +131,17 @@ pub(crate) fn type_edit_paste_enabled(app: &PhotocraftApp) -> bool {
     app.session.clipboard.is_none() || app.ctx().data(|d| d.get_temp::<Revision>(newer_text_id())) == Some(revision)
 }
 
-/// Whether the OS clipboard holds (text, content the image getter pastes beside text). The probes read the OS
-/// clipboard, so the answer is kept until the window gains focus or the app's own copy changes: the menu model is
-/// built from it (`MenuFacts`), and the clipboard is never read on idle frames (#18253).
+/// Whether the OS clipboard holds (text, an image to paste). The menu model is built from the answer (`MenuFacts`).
+/// The image is the host's hint (copied image files and SVG source beside text), else today's "getter installed" rule,
+/// except when the text probe says the clipboard holds text (#18253) or a purge emptied the clipboard (#29695).
 pub(crate) fn clipboard_kinds(app: &PhotocraftApp) -> (bool, bool) {
+    let (text, image) = probed_kinds(app);
+    (text, !clipboard_purged(app) && (image || (app.services.clipboard_get_image.is_some() && !text)))
+}
+
+/// What the host's probes say: (text, content the image getter pastes beside text). They read the OS clipboard, so
+/// the answer is kept until the window gains focus or the app's own copy changes: never on idle frames (#18253).
+fn probed_kinds(app: &PhotocraftApp) -> (bool, bool) {
     let ctx = app.ctx();
     let revision = app.session.clipboard.revision();
     if let Some(kept) = ctx.data(|d| d.get_temp::<ClipboardKinds>(kinds_id())).filter(|kept| kept.revision == revision) {
@@ -108,10 +158,9 @@ fn os_clipboard_has_text(app: &PhotocraftApp) -> bool {
     clipboard_kinds(app).0
 }
 
-/// Whether the OS clipboard should enable image paste (#18253): the host's image hint (copied image files and SVG
-/// source beside text), else today's "getter installed" rule, except when the text probe says the clipboard holds text.
+/// Whether the OS clipboard should enable image paste (#18253).
 fn os_clipboard_has_image(app: &PhotocraftApp) -> bool {
-    clipboard_kinds(app).1 || (app.services.clipboard_get_image.is_some() && !os_clipboard_has_text(app))
+    clipboard_kinds(app).1
 }
 
 #[cfg(test)]
@@ -265,13 +314,54 @@ fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
-    can_run(app, id) && !crate::view_cmds::nothing_to_correct(app, id) && !crate::enable_rules::layer_mask_menu_blocks(app, id)
+    can_run(app, id)
+        && !crate::view_cmds::nothing_to_correct(app, id)
+        && !crate::enable_rules::layer_mask_menu_blocks(app, id)
+        && !(id == "file.save" && nothing_to_save(app, || own_file_moved_on(app)))
 }
 
-/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and Pixel Aspect Ratio Correction also while its
-/// row is greyed at a factor of 1, where the command still changes the stored switch (#27926). The Layers panel's row
-/// menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole does not hold them
-/// (#30512).
+/// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
+/// unchanged since it was opened or saved (#29977). Its row is greyed then and its key quiet, as in the reference;
+/// scripted and recorded steps still save. An open transform box with a change counts, since Save applies it first, and so does a Pen drawing the document lacks, which Save writes first. A document
+/// whose file another app changed or removed (`moved_on`, asked only when it decides) can be saved, and so can one a
+/// command made with content of its own (Split Channels, Edit Contents): it has no file yet.
+pub(crate) fn nothing_to_save(app: &PhotocraftApp, moved_on: impl FnOnce() -> bool) -> bool {
+    let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
+    if crate::transform_tool::unsaved_transform(app) == Some(st.doc.id) || crate::vector_ui::draft_unsaved(app) {
+        return false;
+    }
+    if st.path.is_some() {
+        return !moved_on();
+    }
+    // Without a path: a new document, as its first History state tells, or one opened from bytes, which has its
+    // source's name.
+    st.history.entries().first().is_some_and(|first| first == "New") || st.source_filename.is_some()
+}
+
+/// [`PhotocraftApp::own_file_moved_on`] of the active document for the menus, which ask every frame: the disk is read
+/// again only when the window gains or loses the focus, another document comes to the front or a new stamp is recorded.
+/// Ask it every frame, also while an open transform box decides alone: a frame without it misses a focus change.
+pub(crate) fn own_file_moved_on(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active().filter(|st| !st.is_dirty()) else { return false };
+    let Some(path) = st.path.as_deref() else { return false };
+    let ctx = app.ctx();
+    // The time as an offset from the epoch with its sign: a time before 1970 keeps its own key, not a shared one.
+    let stamp = app.disk_stamps.get(&st.doc.id).map(|(_, stamp)| {
+        let modified = stamp.modified.map(|at| match at.duration_since(std::time::UNIX_EPOCH) {
+            Ok(after) => (false, after),
+            Err(before) => (true, before.duration()),
+        });
+        (stamp.len, modified)
+    });
+    let key = (st.doc.id.0, path, stamp, ctx.input(|input| input.focused));
+    *craft::ui::runtime::derived::derived(ctx, egui::Id::unique("photocraft-own-file-moved-on"), &key, || app.own_file_moved_on())
+}
+
+/// Whether a shortcut or a direct request may run `id`: [`is_enabled`], and two commands also while their rows are
+/// greyed: Pixel Aspect Ratio Correction at a factor of 1, where the command still changes the stored switch (#27926),
+/// and Save with nothing to save (#29977), which a script may still run; its key asks [`nothing_to_save`] itself. The
+/// Layers panel's row menu and the Delete key on a targeted mask ask this too, so Layer › Layer Mask greyed as a whole
+/// does not hold them (#30512).
 pub(crate) fn can_run(app: &PhotocraftApp, id: &str) -> bool {
     !crate::transform_tool::greys_layer_menu(app, id) && !crate::view_cmds::opentype_greyed_by_pixel_layer(app, id) && is_enabled_after_transform(app, id)
 }
@@ -412,9 +502,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         "edit.pasteSpecial.pasteInPlace" | "edit.pasteSpecial.pasteInto" | "edit.pasteSpecial.pasteOutside" if app.ui.text_edit.is_some() => false,
         // Path components selected or copied last (#7321): Copy, Cut and Paste act on them.
         "edit.copy" | "edit.cut" if crate::path_components::takes(app, id) => true,
-        "edit.paste" if crate::path_components::pastes(app) => true,
+        "edit.paste" | "edit.pasteSpecial.pasteInPlace" if crate::path_components::pastes(app) => true,
         // An image copied in another app can only be seen by reading the OS clipboard, which happens
-        // on an explicit paste. The two Edit commands require an open document; New from Clipboard
+        // on an explicit paste or purge. The two Edit commands require an open document; New from Clipboard
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
@@ -534,6 +624,10 @@ pub(super) fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
     // and switched on (#18186).
     if id == "select.isolateLayers" {
         return Some(app.session.active().is_some() && crate::layer_filter_ui::selected::isolating(&app.ui));
+    }
+    // View › Show Active Layer Only is the active document's view (#9705).
+    if id == "view.showActiveLayerOnly" {
+        return Some(app.session.active().is_some_and(|d| d.active_layer_only));
     }
     // Select › Edit in Quick Mask Mode carries a check while the active document is in Quick Mask;
     // the mode is the document's, so switching documents switches the mark (#17792).
@@ -665,7 +759,7 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
         return crate::i18n::fmt(crate::i18n::tr(lang, "New Window for {name}"), &[("name", name)]);
     }
     // Its own text, not the command id's Free Transform (#19685).
-    if id == "edit.freeTransform" && label == "Free Transform Path" {
+    if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_PATH {
         return crate::i18n::tr(lang, label).to_string();
     }
     if id == "edit.fade" {

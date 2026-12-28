@@ -101,8 +101,8 @@ impl Session {
     /// refused command leaves it floating) and again after: a hidden layer the Edit commands and
     /// filters would change, the precondition (on a named layer for commands that take one), a job
     /// running on the document, a hidden target of the painting tools and Move, a refusal
-    /// that would otherwise come after the drop (Black & White, Shadows/Highlights, a Levels
-    /// pick in CMYK or Lab), then the
+    /// that would otherwise come after the drop (such as Black & White, a Levels pick in CMYK
+    /// or Lab, or Warp Text on a locked position), then the
     /// engine crates' `admit` hooks (the Magic Eraser's colour-mode alert). The run params (the Channels panel's target filled in) when it
     /// may run.
     pub(crate) fn admit(&mut self, id: &str, spec: &commands::CommandSpec, params: &Value) -> Result<Value> {
@@ -185,6 +185,13 @@ impl Session {
         // Content-Aware Fill on a locked layer likewise (#23469).
         if id == "edit.contentAwareFill" && crate::float_cmds::drops_for(self, id) {
             crate::edit_menu_cmds::content_aware_fill_refusal(self, &run_params)?;
+        }
+        // Warp Text on a layer with a locked position likewise (#32434).
+        if id == "type.warpText"
+            && crate::float_cmds::drops_for(self, id)
+            && let Some(why) = crate::type_extra_cmds::warp_text_refusal(self, &run_params)
+        {
+            return Err(EngineError::Other(why.into()));
         }
         // Type › Orientation on a locked type layer, named or selected, likewise (#32350).
         if crate::float_cmds::drops_for(self, id) {
@@ -428,6 +435,9 @@ impl Session {
         if let Some(why) = bitmap_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
+        if let Some(why) = deinterlace_mode_refusal(self, spec.id, params) {
+            return Err(why.into());
+        }
         if let Some(why) = filter_mode_refusal(self, spec.id, params) {
             return Err(why.into());
         }
@@ -522,6 +532,7 @@ impl Session {
             .or_else(|| smart_cmds::explicit_filter_lock_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_replace_enabled(self, spec.id, params))
             .or_else(|| smart_cmds::explicit_export_enabled(self, spec.id, params))
+            .or_else(|| smart_cmds::explicit_filter_edit_enabled(self, spec.id, params))
             .or_else(|| crate::layer_menu_cmds::explicit_mask_from_transparency_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::combine_enabled(self, spec.id, params))
             .or_else(|| crate::slice_cmds::arrange_enabled(self, spec.id, params))
@@ -594,6 +605,15 @@ impl Session {
     /// Apply an undoable edit to the active document.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Document, &mut Option<LayerId>) -> Result<R>) -> Result<R> {
         self.edit_with(label, true, f)
+    }
+
+    /// Lets a playing action that makes one history state take the active document as the one its state starts from,
+    /// before a change that adds no history state of its own (such an edit through [`Self::edit_with`] with `record`
+    /// off does not). Without one, the action's state would start from the document after that change and its Undo
+    /// would leave the change in place. Nothing outside an action; a change that then fails leaves the document as
+    /// it was, and the action adds no state for it.
+    pub fn begin_unrecorded_action_edit(&mut self) {
+        crate::actions_cmds::before_action_edit(self);
     }
 
     /// Apply a change of layer visibility (and nothing else): a history state when History
@@ -881,6 +901,23 @@ fn bitmap_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static
         "image.adjustments.colorBalance" => r#"The command "Color Balance" is not currently available."#,
         _ => "not available in Bitmap mode",
     })
+}
+
+/// CMYK and Indexed Color documents refuse De-Interlace on a layer's pixels, also when Last Filter
+/// would repeat it (#28024). A targeted mask, alpha channel or Quick Mask still takes it.
+fn deinterlace_mode_refusal(s: &Session, id: &str, params: &Value) -> Option<&'static str> {
+    let repeated = crate::filters::repeat_last_filter(s, id, params);
+    let (id, params) = repeated.as_ref().map_or((id, params), |(id, params)| (id.as_str(), params));
+    if id != "filter.video.deInterlace" {
+        return None;
+    }
+    let why = match s.active()?.doc.mode {
+        photocraft_color::ColorMode::Cmyk => "not available in CMYK Color mode",
+        photocraft_color::ColorMode::Indexed => "not available in Indexed Color mode",
+        _ => return None,
+    };
+    let target = channel_cmds::target_of(&channel_cmds::inject_target(s, id, params.clone()));
+    (target == channel_cmds::Target::Pixels).then_some(why)
 }
 
 /// Difference Clouds is not available in a Lab document, nor is a Last Filter that would repeat it (#30233). A targeted
