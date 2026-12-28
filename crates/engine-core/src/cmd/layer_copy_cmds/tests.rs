@@ -39,6 +39,31 @@ fn copied(r: &Value) -> LayerId {
     LayerId(r["layers"][0].as_u64().unwrap())
 }
 
+/// #34352: the source pixel lies outside its own board, so Duplicate Layer must centre it on the active board.
+#[test]
+fn a_centred_pixel_overlaps_the_active_artboard_on_both_axes() {
+    for (width, height, x, y) in [(1, 1, 10, 10), (1, 5, 10, 11), (5, 1, 11, 10)] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+        s.execute("layer.new.artboard", json!({"rect": [100, 100, 50, 50]})).unwrap();
+        let pixel = LayerId(s.execute("layer.new.layer", json!({"name": "Pixel"})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("Paint", |doc, _| {
+            crate::pixels_mut(doc.layer_mut(pixel).unwrap())?.write_pixel(0, 0, &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("file.new", json!({"width": 50, "height": 50})).unwrap();
+        let board = s.execute("layer.new.artboard", json!({"rect": [10, 10, width, height]})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "Inside"})).unwrap();
+        s.set_active(0);
+        let reply = s.execute("layer.copyToDocument", json!({"document": 1, "layers": [pixel.0], "centerOutside": true, "activate": false})).unwrap();
+        let id = copied(&reply);
+        assert_eq!(doc(&s, 1).artboard_of(id), Some(LayerId(board["layer"].as_u64().unwrap())));
+        // On the longer axis the measured move still stops one pixel short of the centre (#27139).
+        assert_eq!(bounds(&s, 1, id), Rect::from_xywh(x, y, 1, 1));
+    }
+}
+
 #[test]
 fn copying_linked_layers_does_not_join_an_unrelated_destination_group() {
     let mut s = crate::session();

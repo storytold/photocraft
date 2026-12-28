@@ -3,7 +3,9 @@ use super::planes::{channel_format, color_count, edit_mode, next_alpha_name, pla
 use super::refs::{ChanRef, alpha_index, bad, doc_index, gray_plane, parse_ref};
 use super::selection::{selects_nothing, unselected_surface};
 use super::targeting::{invert_region, target};
-use super::view::{ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo_and_redo, touch, view_before_step};
+use super::view::{
+    ChannelTarget, QuickMaskOptions, RedoView, color_names, composite_name, fix_view, keep_view_for_undo, keep_view_for_undo_and_redo, touch, view_before_step,
+};
 use super::{
     AlphaChannel, Color, ColorIndicates, ColorMode, DocState, Document, EngineError, LAST_CHANNEL, Layer, PixelFormat, Result, Session, Surface, Value,
     is_last_channel, json, list, sel,
@@ -185,8 +187,12 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "the destination document must have the same size"));
             }
             let prev = s.active_index();
+            // A copy made inside the document becomes its active channel; copying the Quick Mask leaves the target as it is
+            // (#27478).
+            let activates = prev == Some(di) && r != ChanRef::QuickMask;
             let used = s.use_order();
             s.set_active(di);
+            let before = if activates { view_before_step(s) } else { None };
             let r = s.edit("Duplicate Channel", |doc, _| {
                 admit_channel(doc)?;
                 let fmt = channel_format(doc);
@@ -196,6 +202,16 @@ pub(super) fn duplicate_channel(s: &mut Session, p: &Value) -> Result<Value> {
                 doc.channels.push(ch);
                 Ok(doc.channels.len() - 1)
             });
+            if let (true, Ok(copy)) = (activates, &r) {
+                keep_view_for_undo(s, before);
+                if let Some(st) = s.active_mut() {
+                    // Unlike `target`, which shows a channel alone: no eye changes, so the copy's stays off.
+                    let v = &mut st.channel_view;
+                    (v.target, v.all_inks, v.adjustment_icon) = (ChannelTarget::Alpha(*copy), false, None);
+                    fix_view_now(st);
+                }
+                s.set_tools_mask_target(false);
+            }
             if let Some(i) = prev {
                 s.set_active(i);
             }
@@ -455,12 +471,24 @@ pub(super) fn options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     };
     match r {
-        ChanRef::Alpha(i) if i < doc.channels.len() => {
-            s.edit("Channel Options", |doc, _| {
+        ChanRef::Alpha(i) => {
+            let current = doc.channels.get(i).ok_or_else(|| bad(cmd, "unknown channel"))?;
+            let mut updated = current.clone();
+            apply(&mut updated)?;
+            // Alpha options and conversions always record a step. Only a spot-to-spot edit can be a no-op.
+            let label = if current.spot.is_some() && updated.spot.is_some() {
+                if current.name == updated.name && current.spot == updated.spot {
+                    return Ok(list(s));
+                }
+                "Spot Channel Options"
+            } else {
+                "Channel Options"
+            };
+            let before = (current.spot.is_none(), current.indicates);
+            s.edit(label, |doc, _| {
                 let area = doc.bounds();
-                let ch = &mut doc.channels[i];
-                let before = (ch.spot.is_none(), ch.indicates);
-                apply(ch)?;
+                let ch = doc.channels.get_mut(i).ok_or_else(|| bad(cmd, "unknown channel"))?;
+                *ch = updated;
                 // The plane stores the gray it shows, so switching which areas it marks inverts
                 // it and the saved selection stays (#17641).
                 // A spot channel stores ink density and its thumbnail and ink read it the other way

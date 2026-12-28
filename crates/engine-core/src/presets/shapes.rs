@@ -29,6 +29,10 @@ mod custom_shape_layer_name_tests;
 mod custom_shape_duplicate_tests;
 
 #[cfg(test)]
+#[path = "shapes_name_length_tests.rs"]
+mod shapes_name_length_tests;
+
+#[cfg(test)]
 #[path = "define_custom_shape_picker_tests.rs"]
 mod define_custom_shape_picker_tests;
 
@@ -561,9 +565,21 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": name, "group": group}))
 }
 
+/// `name` cut to the length Define Custom Shape stores, never inside a character; `None` when it is short enough.
+fn cut_name(name: &str) -> Option<&str> {
+    name.char_indices().nth(crate::edit_menu_cmds::MAX_SHAPE_NAME).and_then(|(end, _)| name.get(..end))
+}
+
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "shape.presets.edit";
     let action = req_str(p, "action", CMD)?.to_string();
+    // A renamed shape's name is cut where Define Custom Shape cuts it, before anything looks at it (#31963).
+    let cut = (action == "rename").then(|| str_param(p, "name").and_then(cut_name)).flatten().map(|name| {
+        let mut cut = p.clone();
+        cut["name"] = json!(name);
+        cut
+    });
+    let p = cut.as_ref().unwrap_or(p);
     // Define Custom Shape results live in the edit state; rename/delete them there. They are the last group of
     // `all_groups`, and may share a name, so a `position` picks one of them (#14291); a name alone is the first. A
     // `position` picks a preset of a group the same way: a preset can share its name with a custom shape, or with a

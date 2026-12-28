@@ -63,7 +63,8 @@ fn the_next_opening_starts_from_the_defaults() {
     new_doc(&mut app, &["Alpha 1", "Alpha 2"]);
     let id = open(&mut app, LOAD);
     let (channel, invert, operation) = (field(&app, id, "channel"), field(&app, id, "invert"), field(&app, id, "operation"));
-    assert_eq!((invert.clone(), operation.clone()), (json!(false), json!("new")));
+    assert_eq!(channel, json!("Alpha 1"), "the first entry on the first opening");
+    assert_eq!((invert, operation), (json!(false), json!("new")));
 
     set(&mut app, id, "channel", json!("Alpha 2"));
     set(&mut app, id, "invert", json!(true));
@@ -71,7 +72,7 @@ fn the_next_opening_starts_from_the_defaults() {
     ok(&mut app, id);
 
     let again = open(&mut app, LOAD);
-    assert_eq!(field(&app, again, "channel"), channel, "the first entry again");
+    assert_eq!(field(&app, again, "channel"), json!("Alpha 1"), "the first entry again");
     assert_eq!(field(&app, again, "invert"), json!(false));
     assert_eq!(field(&app, again, "operation"), json!("new"));
 }
@@ -81,7 +82,6 @@ fn the_same_in_another_document() {
     let mut app = app();
     new_doc(&mut app, &["Alpha 1", "Alpha 2"]);
     let id = open(&mut app, LOAD);
-    let channel = field(&app, id, "channel");
     set(&mut app, id, "channel", json!("transparency"));
     set(&mut app, id, "invert", json!(true));
     set(&mut app, id, "operation", json!("intersect"));
@@ -89,10 +89,9 @@ fn the_same_in_another_document() {
 
     new_doc(&mut app, &["Beta"]);
     let other = open(&mut app, LOAD);
-    assert_ne!(field(&app, other, "channel"), json!("transparency"), "a chosen Transparency does not come back");
+    assert_eq!(field(&app, other, "channel"), json!("Beta"), "the first entry; a chosen Transparency does not come back");
     assert_eq!(field(&app, other, "invert"), json!(false));
     assert_eq!(field(&app, other, "operation"), json!("new"));
-    let _ = channel;
 }
 
 /// Other dialogs keep what they remember today: Apply Image's Invert comes back as it was left.

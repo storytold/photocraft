@@ -116,6 +116,7 @@ fn a_text_only_os_clipboard_does_not_create_a_document_from_home() {
         source: None,
         svg: None,
         board: None,
+        canvas: None,
     });
     h.state_mut().clip_unmirrored = true;
     h.state_mut().os_clip_sig = Some(123);
@@ -157,6 +158,7 @@ fn a_failed_os_clipboard_read_does_not_trust_an_old_signature() {
         source: None,
         svg: None,
         board: None,
+        canvas: None,
     });
     h.state_mut().clip_unmirrored = true;
     h.state_mut().os_clip_sig = Some(123);

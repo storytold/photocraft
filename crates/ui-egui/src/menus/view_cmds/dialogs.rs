@@ -2836,12 +2836,18 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.replaceContents" => {
+            // The engine's rule first, as the greyed item applies it: several selected smart objects open no picker.
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
             // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
             let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
             Some(app.pick_file_bytes_titled(&[], start, Some(tl!("Replace File")), None, None, move |app, name, bytes| {
                 app.with_document(doc, |app| {
+                    // The desktop picker names the file by its full path; the contents and the layer names follow the file's own name.
+                    let name = crate::file_open::display_name(&name);
                     let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
                     if let Ok(value) = &result {
@@ -3033,7 +3039,9 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+    // A copy is not Save or Save As: no Content Credentials warning (#16838).
+    let settings = crate::ExportSettings { document_save: false, ..choices.apply(app.save_settings()) };
+    let settings = app.with_pdf_choice(&choices, doc, path, settings, false)?;
     write_copy_with(app, doc, path, &settings)
 }
 
@@ -3047,6 +3055,10 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
+    if let Some(st) = app.session.document_mut(doc.id) {
+        // Over the document's own file, Revert goes back to the canvas that was written, not to the live one.
+        st.copied_to(path, doc.canvas_state);
+    }
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;
