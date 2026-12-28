@@ -42,7 +42,7 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
             return Err(());
         }
         let start = (band.rect.y0 - canvas.y0) as usize * w;
-        let ranges = crate::pixels::bands(band.px.len());
+        let ranges = crate::pixels::bands_sized(band.px.len(), planes.len());
         let mut slots: Vec<Vec<&mut [u8]>> = ranges.iter().map(|_| Vec::with_capacity(cc + 1)).collect();
         for chunk in planes.chunks_mut(plane.max(1)).take(cc + 1) {
             let Some(mut rest) = chunk.get_mut(start * bps..(start + band.px.len()) * bps) else { continue };
@@ -52,7 +52,8 @@ fn merged_planes_in_bands(doc: &Document, fmt: &PixelFormat, cmyk: bool, matte: 
                 rest = tail;
             }
         }
-        // Converted and encoded on all cores. The composite came through the document's CMYK
+        // Converted and encoded, on all cores when the whole image is large. The composite came
+        // through the document's CMYK
         // profile: convert back through it too.
         let flags = crate::pixels::par_map(ranges.into_iter().zip(slots).collect(), |(range, mut out)| {
             let px = band.px.get(range).unwrap_or(&[]);
@@ -157,7 +158,7 @@ fn merged_ink_planes(doc: &Document, sample: SampleType, matte: bool, ctl: &Inte
         });
         translucent |= band.px.iter().any(|p| p[4] < 1.0);
         let start = (band.rect.y0 - canvas.y0) as usize * w;
-        let parts = crate::pixels::par_map(crate::pixels::bands(band.px.len()), |range| {
+        let parts = crate::pixels::par_map(crate::pixels::bands_sized(band.px.len(), planes.len()), |range| {
             let mut out: Vec<Vec<u8>> = (0..5).map(|_| Vec::with_capacity(range.len() * bps)).collect();
             for p in band.px.get(range.clone()).unwrap_or(&[]) {
                 for (c, o) in out.iter_mut().enumerate() {
