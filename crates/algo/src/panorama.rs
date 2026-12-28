@@ -418,7 +418,8 @@ pub fn match_pairs(feats: &[ImageFeatures]) -> Vec<PairMatch> {
 
 /// Keep the planar Auto layout for crops that share an integer translation. The feature fit
 /// proposes the displacement, and the pixels confirm it independently of gain and offset.
-/// If any verified pair disagrees, keep the ordinary projective fit.
+/// If any verified pair disagrees, or a correspondence that disagrees with the offset lies
+/// beyond the extent of those that agree, keep the ordinary projective fit.
 pub fn align_translated_crops(imgs: &[PreparedImage], feats: &[ImageFeatures], matches: &[PairMatch], opts: &AlignOptions) -> Option<Alignment> {
     if opts.layout != Layout::Auto || opts.geometric || imgs.len() != feats.len() {
         return None;
@@ -454,7 +455,22 @@ pub fn align_translated_crops(imgs: &[PreparedImage], feats: &[ImageFeatures], m
                 }
             }
         }
-        if !confirms_translation(a, b, dx, dy) {
+        // Dropping correspondences that disagree is only safe where the kept ones cover the
+        // same ground. A disagreeing one beyond their extent may be the only evidence of a
+        // scale change, so leave it to the ordinary registration.
+        let mut extent: Option<[[f64; 2]; 2]> = None;
+        for (_, p) in pair.pts_a.iter().zip(&pair.pts_b).filter(|(a, b)| supports(a, b)) {
+            let [lo, hi] = extent.get_or_insert([*p, *p]);
+            for axis in [0, 1] {
+                lo[axis] = lo[axis].min(p[axis]);
+                hi[axis] = hi[axis].max(p[axis]);
+            }
+        }
+        let beyond_support = pair.pts_a.iter().zip(&pair.pts_b).any(|(pa, pb)| {
+            let offset = ((pa[0] - pb[0]).round() as i32, (pa[1] - pb[1]).round() as i32);
+            offset != (dx, dy) && extent.is_none_or(|[lo, hi]| (0..2).any(|axis| pb[axis] < lo[axis] || pb[axis] > hi[axis]))
+        });
+        if beyond_support || !confirms_translation(a, b, dx, dy) {
             return None;
         }
         let (pts_a, pts_b) = pair.pts_a.iter().zip(&pair.pts_b).filter(|(a, b)| supports(a, b)).map(|(&a, &b)| (a, b)).unzip();
