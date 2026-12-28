@@ -5,11 +5,14 @@
 use craft::behavior::IconId;
 use craft::behavior::{DisplayOrder, ItemSource, SelectionChange};
 use craft::ui::contract::{CollectionEvent, ShowCollection as _};
+use craft::ui::menu::PanelRow;
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::Label;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId};
@@ -17,11 +20,44 @@ use photocraft_doc::{Layer, LayerContent, LayerId};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::app::framework::SourceStates;
 
 pub(super) mod adjustments;
 
 #[path = "properties_masks_flyout.rs"]
 pub(super) mod masks_flyout;
+
+#[cfg(test)]
+#[path = "photo_filter_layer_flyout_tests.rs"]
+mod photo_filter_layer_flyout_tests;
+
+#[cfg(test)]
+#[path = "posterize_layer_properties_flyout_tests.rs"]
+mod posterize_layer_properties_flyout_tests;
+
+/// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else the entries
+/// of a Photo Filter (#25851) or Posterize (#25890) layer.
+pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let rows = masks_flyout::panel_rows(app);
+    if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
+}
+
+/// The menu's entries of every selection state, for the shortcut list: the mask entries, then the adjustment layers'.
+pub(super) fn shortcut_rows() -> Vec<PanelRow> {
+    let mut rows = masks_flyout::shortcut_rows();
+    rows.extend(adjustments::shortcut_rows());
+    rows
+}
+
+/// The states of the menu's own entries. The mask entries' are derived under a name of their own, as both are derived.
+pub(super) fn flyout_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
+    adjustments::source_states(app, name, || masks_flyout::source_states(app, "properties.masks"))
+}
+
+/// Runs a fired entry of the menu; `false` for another command.
+pub(super) fn run_flyout(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    masks_flyout::run_fired(app, ctx, command) || adjustments::run_fired(app, ctx, command)
+}
 
 #[cfg(test)]
 mod combine_shapes_tests;
@@ -104,7 +140,7 @@ enum Body {
     Layer,
 }
 
-/// The two pages available for an Invert adjustment layer.
+/// The two pages of an adjustment layer whose Properties have Adjustment and Mask tabs ([`tabbed_title`]).
 struct InvertPages;
 
 impl DisplayOrder<usize> for InvertPages {
@@ -123,6 +159,16 @@ impl DisplayOrder<usize> for InvertPages {
 }
 
 impl ItemSource<usize> for InvertPages {}
+
+/// The Properties title of an adjustment layer shown with Adjustment and Mask tabs, as in the reference application:
+/// the kind's name, never the layer's (Invert #25677, Posterize #25888). `None` for every other layer.
+fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
+    match content {
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Invert) => Some(tl!("Invert")),
+        LayerContent::Adjustment(photocraft_doc::Adjustment::Posterize { .. }) => Some(tl!("Posterize")),
+        _ => None,
+    }
+}
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
 fn kind_icon(layer: &Layer) -> IconId {
@@ -205,8 +251,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // with Align and Distribute above them when the Background is one of several (#4608).
     let shown = match layer {
         Some(l) if crate::mask_props_ui::targeted(app, l) => Body::Mask,
-        // New Invert layers open on Adjustment even if creation supplied a vector mask.
-        Some(l) if matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
+        // New Invert and Posterize layers open on Adjustment even if creation supplied a vector mask.
+        Some(l) if tabbed_title(&l.content).is_some() && app.ui.properties_layer == Some(l.id.0) => Body::Layer,
         Some(l) if crate::mask_props_ui::vector_targeted(app, l) => Body::VectorMask,
         _ if crate::doc_props_ui::shows_document(&doc, active) => Body::Document,
         _ => Body::Layer,
@@ -215,8 +261,8 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if shown != Body::Document && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
-            inspector.header(tl!("Invert")).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
+        Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
+            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
         }
         Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
@@ -346,8 +392,8 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
 /// of selected path components is already shown, in place of the layer's. `several`: [`several_layers_box`].
 fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if let LayerContent::Adjustment(adj) = &layer.content {
-        if matches!(adj, photocraft_doc::Adjustment::Invert) {
-            invert_properties(app, ui, layer, adj);
+        if tabbed_title(&layer.content).is_some() {
+            tabbed_adjustment_properties(app, ui, layer, adj);
         } else {
             adjustment_controls(app, ui, layer.id, adj);
         }
@@ -361,11 +407,13 @@ fn layer_body(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, compone
     }
 }
 
-/// Invert's adjustment page has no controls, while its mask page reuses the regular mask editor.
-fn invert_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
+/// The Adjustment and Mask tabs of an Invert or Posterize layer: the Adjustment page is the kind's editor (Invert has no
+/// controls, only its note), the Mask page the regular mask editor.
+fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, adj: &photocraft_doc::Adjustment) {
     let tab_id = ui.scope_id().with(("invert-properties-tabs", layer.id.0));
     let mut page = ui.ctx().data(|data| data.get_temp::<usize>(tab_id)).unwrap_or(0).min(1);
-    let strip = TabStrip::new(Label::from(tl!("Invert properties")))
+    let name = if matches!(adj, photocraft_doc::Adjustment::Posterize { .. }) { tl!("Posterize properties") } else { tl!("Invert properties") };
+    let strip = TabStrip::new(Label::from(name))
         .kind(TabKind::Text)
         .shown(page)
         .show_items(ui, &InvertPages, &mut |key, _| Tab::new(Label::from(if *key == 0 { tl!("Adjustment") } else { tl!("Mask") })));
