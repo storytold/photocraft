@@ -1409,7 +1409,6 @@ dependencies = [
  "craft-settings",
  "craft-table",
  "craft-text",
- "craft-texture",
  "craft-theme",
  "craft-theme-store",
  "craft-timeline",
