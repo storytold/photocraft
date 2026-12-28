@@ -813,9 +813,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = radial_blur_amount_row(command, p);
             p = crystallize_size_row(command, p);
-            if whole_slider(command) == Some(p.key.as_str()) {
-                p = p.decimals(0);
-            }
+            p = whole_slider_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -2279,7 +2277,11 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
-/// The filter dialog shows these sliders in whole percent or pixels.
+fn whole_slider_row(command: &str, p: Param) -> Param {
+    if whole_slider(command) == Some(p.key.as_str()) { p.decimals(0) } else { p }
+}
+
+/// These sliders display whole percentages or pixels.
 fn whole_slider(command: &str) -> Option<&'static str> {
     match command {
         "filter.distort.spherize" | "filter.distort.ripple" => Some("amount"),
