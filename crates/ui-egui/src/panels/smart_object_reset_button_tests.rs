@@ -67,3 +67,17 @@ fn a_pixel_layer_gets_no_button() {
     let h = harness("pixel");
     assert!(h.query_by_label("Reset Transform").is_none());
 }
+
+#[test]
+fn the_button_is_disabled_while_a_transform_box_is_open() {
+    let mut h = harness("smart");
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some(), "the box is open");
+    let button = h.get_by_label("Reset Transform");
+    assert!(button.accesskit_node().is_disabled(), "greyed under the box, as the fields are");
+    button.click();
+    h.run_steps(4);
+    assert!((scale_x(&h) - 2.0).abs() < 1e-6, "a click does nothing");
+}
