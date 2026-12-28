@@ -331,8 +331,9 @@ fn tile_length(at: i32, cell: i32, len: i32) -> i32 {
     }
 }
 
-/// Tiles: the bounds are cut into square cells, the shorter side over `count` rounded down. Each cell's picture without its
-/// last two columns and rows is a tile, which moves by a random number of whole pixels to the right and down, up to
+/// Tiles: the bounds are cut into square cells, the shorter side over `count` rounded down. Each full cell's picture without its
+/// last two columns and rows is a tile (for a cell that the right or bottom edge cuts off, see `tile_length`: one pixel less
+/// than what is left if that is 5 px or more, else no tile). A tile moves by a random number of whole pixels to the right and down, up to
 /// `max_offset` % of the cell. Later tiles, row by row, cover earlier ones, and the chosen fill takes the rest. With cells of
 /// 5 px or less there is only the first tile (#32164, #32165, #32166).
 /// Every pixel keeps its own alpha, and the background colour shows where a moved tile brings transparent pixels along (#32168).
