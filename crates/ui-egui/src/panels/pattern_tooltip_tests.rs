@@ -4,6 +4,16 @@ use super::*;
 use photocraft_doc::ColorMode;
 
 #[test]
+fn a_builtin_tooltip_uses_the_same_translation_as_the_row() {
+    let dots = photocraft_engine::pattern_cmds::builtin().into_iter().find(|pattern| pattern.name == "Dots").unwrap();
+    let pattern = Arc::new(dots);
+    crate::i18n::with_language(crate::i18n::fixture_lang("fr", "\tDots\tPoints\n"), || {
+        let swatch = panel_pattern_swatch(&pattern, &PatternLibrary::default());
+        assert!(swatch.name.starts_with("Points ("));
+    });
+}
+
+#[test]
 fn pattern_rows_keep_the_name_and_report_size_and_mode() {
     let mut library = PatternLibrary::default();
     let mut tile = library.items[0].clone();

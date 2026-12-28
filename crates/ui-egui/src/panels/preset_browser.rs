@@ -734,8 +734,9 @@ fn pattern_panel_rows(inputs: &PanelInputs<Vec<Swatch>>, env: &Env) -> Vec<Prese
 
 fn panel_pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>, library: &PatternLibrary) -> Swatch {
     let size = library.stored.get(&pattern.id).copied().unwrap_or((pattern.width, pattern.height));
-    let name = super::options_bar::fill::pattern_tip_at(pattern, size);
-    Swatch { name, ..pattern_swatch(pattern) }
+    let mut swatch = pattern_swatch(pattern);
+    swatch.name = super::options_bar::fill::pattern_tip_at(pattern, size, &swatch.name);
+    swatch
 }
 
 #[cfg(test)]
