@@ -543,6 +543,14 @@ impl StackDialog for VariablesDialog {
         match field {
             "defs" => {
                 self.state.defs = serde_json::from_value(value).map_err(bad)?;
+                // Match the engine aliases before selecting an editor or resetting a value.
+                for def in &mut self.state.defs {
+                    match def.ty.as_str() {
+                        "pixel" => "pixelReplacement".clone_into(&mut def.ty),
+                        "text" => "textReplacement".clone_into(&mut def.ty),
+                        _ => {}
+                    }
+                }
                 self.state.sync_values(false);
             }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
