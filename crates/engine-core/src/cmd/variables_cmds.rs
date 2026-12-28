@@ -299,7 +299,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         std::io::ErrorKind::NotFound => EngineError::Other(format!("{DATA_SET_FILE_MISSING} ({path})")),
         _ => EngineError::Other(format!("read `{path}`: {e}")),
     })?;
-    let src = crate::file_cmds::import(path, &bytes)?;
+    let src = crate::file_cmds::import_placed(path, &bytes)?;
     let img = crate::file_cmds::flattened(&src, fmt);
     let (iw, ih) = (src.size.width.max(1) as f64, src.size.height.max(1) as f64);
     let (tw, th) = (target.width() as f64, target.height() as f64);
@@ -432,7 +432,7 @@ pub fn data_set_preview(s: &Session, index: usize) -> Result<Document> {
     authorize_pixel_paths(s, &set)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
-    let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+    let _document = crate::doc_path::scope(st.link_path().map(std::path::Path::new));
     // The command refuses a set that replaces locked text and applies none of it (#14499).
     if replaces_locked_text(&st.doc, &st.doc.variables, &set) {
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
@@ -950,7 +950,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, write: impl FnMut(&s
     // and the document's path into `encode` and `apply_to_doc`: a PSD embeds no file a linked
     // smart object names, and stored relative paths resolve as they do through the command.
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
-    let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+    let _document = crate::doc_path::scope(st.link_path().map(std::path::Path::new));
     export.run(|_, _| Ok(()), write)
 }
 
