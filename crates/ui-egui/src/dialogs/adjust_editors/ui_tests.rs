@@ -40,6 +40,8 @@ mod light_ui_tests;
 mod photo_filter_layer_history_merge_tests;
 #[path = "photo_filter_preset_dropdown_tests.rs"]
 mod photo_filter_preset_dropdown_tests;
+#[path = "../../panels/posterize_layer_properties_layout_tests.rs"]
+mod posterize_layer_properties_layout_tests;
 #[path = "vibrance_use_legacy_ui_tests.rs"]
 mod vibrance_use_legacy_ui_tests;
 #[path = "vibrance_white_balance_ui_tests.rs"]
@@ -56,6 +58,7 @@ fn refused_layer(mode: &str, depth: u32, kind: &str) -> bool {
             | ("lab", "channelMixer")
             | ("cmyk" | "lab", "exposure")
             | ("gray" | "cmyk" | "lab", "vibrance" | "blackWhite")
+            | ("gray" | "lab", "selectiveColor")
     ) || (matches!(kind, "invert" | "threshold" | "gradientMap") && mode == "rgb" && depth == 32)
         || (matches!(kind, "invert" | "threshold" | "posterize" | "gradientMap") && mode == "gray" && depth == 32)
         || (kind == "vibrance" && depth == 32)
@@ -572,6 +575,7 @@ fn vibrance_reset_in_properties_is_its_own_state() {
     let at = |f: f32| Pos2::new(track.left() + track.width() * f, track.center().y);
     let entries = |h: &Harness<'_, Box<PhotocraftApp>>| h.state().session.active().unwrap().history.entries();
     click(&mut h, at(0.75));
+    assert_ne!(vib(&h), (0.0, 0.0), "an edit for Reset to clear");
     let reset = h.get_by_label("Reset to defaults").rect();
     let before = history_len(&h);
     click(&mut h, reset.center());

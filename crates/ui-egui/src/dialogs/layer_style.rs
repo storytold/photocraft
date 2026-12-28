@@ -78,6 +78,8 @@ mod gradient_overlay_group_tests;
 #[cfg(test)]
 mod gradient_overlay_last_values_tests;
 #[cfg(test)]
+mod gradient_overlay_method_menu_tests;
+#[cfg(test)]
 mod gradient_overlay_reset_alignment_tests;
 #[cfg(test)]
 mod inner_shadow_last_values_tests;
@@ -1170,13 +1172,17 @@ fn gradient_presets(app: &PhotocraftApp) -> Vec<(String, GradientStops)> {
 #[derive(craft::ui::contract::MemoProps)]
 struct StylePresets {
     groups: Vec<(String, Vec<String>)>,
+    /// The styles outside the groups, after the last one as in the Styles panel (#32118).
+    outside: Vec<String>,
     library: std::sync::Arc<Tracked<StyleLibrary>>,
 }
 
 /// The Styles page's presets.
 fn style_presets(app: &mut PhotocraftApp) -> PresetSource<'static, String> {
-    let groups = app.session.presets().styles.iter().map(|group| (group.name.clone(), group.items.iter().map(|st| st.name.clone()).collect())).collect();
-    let inputs = StylePresets { groups, library: StyleLibrary::held(app) };
+    let (groups, outside) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
+    let groups = groups.iter().map(|group| (group.name.clone(), group.items.iter().map(|st| st.name.clone()).collect())).collect();
+    let outside = outside.iter().map(|st| st.name.clone()).collect();
+    let inputs = StylePresets { groups, outside, library: StyleLibrary::held(app) };
     PresetSource::new(inputs, PresetFns::new(style_rows).thumb(style_thumb))
 }
 
@@ -1187,6 +1193,7 @@ fn style_rows(inputs: &StylePresets, _: &Env) -> Vec<PresetRow<String>> {
         rows.push(PresetRow::group(format!("group/{group}"), group.clone(), 0).count(styles.len()));
         rows.extend(styles.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 1)));
     }
+    rows.extend(inputs.outside.iter().map(|name| PresetRow::item(name.clone(), name.clone(), 0)));
     rows
 }
 

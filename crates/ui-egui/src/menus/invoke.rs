@@ -83,12 +83,16 @@ pub fn invoke(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Va
     invoke_typed(app, ctx, id, params).map_err(|error| error.to_string())
 }
 
-pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: Value) -> EngineResult<Value> {
+pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, mut params: Value) -> EngineResult<Value> {
+    let picked = crate::delete_layer_prompt::take_pick(&mut params);
     if crate::perspective_crop_ui::blocks_menu(app, id) || crate::discard_ui::kept_by_perspective_crop(app, id, &params) {
         return Err(EngineError::Automation {
             code: AutomationErrorCode::CommandDisabled,
             message: tl!("This command is unavailable while a Perspective Crop is pending.").into(),
         });
+    }
+    if crate::canvas::compare_split::blocks(app, id) {
+        return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: crate::canvas::compare_split::refusal() });
     }
     if crate::retouch_ui::wait::blocks(app, id) {
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: tl!("Apply or reset the Remove strokes first").into() });
@@ -118,6 +122,10 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
+    // Layer › Delete asks first (#30494), before a held Type box is applied, so that No changes nothing.
+    if let Some(asked) = crate::delete_layer_prompt::before_menu_delete(app, id, &params, picked) {
+        return asked.map_err(EngineError::Other);
+    }
     // A held Type box handle applies its box before any command that may read or edit the
     // document runs; a command that edits it first would make the drag's box stale and lose it.
     // Flatten Image's and Purge's questions come first, so that their Cancel leaves the box alone.
@@ -144,6 +152,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         tell_missing_revert_file(app);
         return Err(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message });
     }
+    crate::canvas::compare_split::end_before_close(app, id, &params);
     if crate::discard_ui::intercept(app, id, &params) {
         return Ok(Value::Null);
     }
@@ -196,7 +205,7 @@ fn clears_work_path(app: &PhotocraftApp) -> bool {
         && app.ui.pen.is_none()
         && crate::path_components::selected(app).is_none()
         && !(app.layer_mask_targeted() || app.vector_mask_targeted() || app.filter_mask_targeted())
-        && app.session.is_enabled("edit.clear")
+        && app.session.is_enabled_with("edit.clear", &app.with_mask_target("edit.clear", Value::Null))
 }
 
 /// The frame size the Convert to Frame dialog takes, in pixels, as in the reference (#17324).
@@ -459,6 +468,11 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
         let committed = crate::crop_ui::apply(app);
         return Some(Ok(json!({"committed": committed})));
     }
+    // Character/Paragraph Styles with `options`, Edit › Check Spelling dialog: before the panel ids, which would only
+    // show or hide the panel.
+    if let Some(r) = crate::type_panels_ui::menu(app, id, params) {
+        return Some(r);
+    }
     if let Some(result) = crate::panel_docking::command(app, id, params) {
         return Some(result);
     }
@@ -475,10 +489,6 @@ fn invoke_early_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
     }
     // Workspace Select, Modifier Keys, custom pixel aspect, Extras/32-bit options.
     if let Some(r) = crate::workspace_ui::menu(app, id, params) {
-        return Some(r);
-    }
-    // Character/Paragraph Styles, Glyphs, Edit › Check Spelling dialog.
-    if let Some(r) = crate::type_panels_ui::menu(app, id, params) {
         return Some(r);
     }
     // Image > Variables (Define / Data Sets), Apply Data Set.
@@ -570,6 +580,9 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
             p.insert("mode".into(), json!(mode));
             crate::vector_ui::path_to_selection(app, Value::Object(p))
         }
+        "image.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) && !ctx.input(|i| i.modifiers.alt) => {
+            crate::duplicate_image_ui::open(app, false).map(dialog_reply)
+        }
         "layer.duplicate" if params.as_object().is_none_or(|o| o.is_empty()) => crate::duplicate_layer_ui::open(app).map(dialog_reply),
         // Type › Manage Missing Fonts asks in a dialog; with no missing font it does nothing (#18322).
         "type.resolveMissingFonts" if params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -650,18 +663,21 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                     // drawn adds a layer, which its own file can't hold if it doesn't hold the document now: the Save
                     // dialog then comes first, as with no file, and the shape goes in once a file is chosen.
                     let mut defer = false;
-                    if app.session.active().is_some_and(|d| d.path.is_some()) {
+                    if app.session.active().is_some_and(|d| d.file_to_save().is_some()) {
                         // Another save waiting on its format options refuses this one: before the drawing goes in.
                         if app.save_options_open() {
                             return Err(crate::SAVE_OPTIONS_OPEN.into());
                         }
                         defer = crate::vector_ui::draft_adds_layer(app)
-                            && app.session.active().is_some_and(|d| d.path.as_deref().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
+                            && app.session.active().is_some_and(|d| d.file_to_save().is_some_and(|p| !photocraft_engine::file_cmds::holds_at(&d.doc, p)));
                         if !defer {
                             crate::vector_ui::save_draft(app)?;
                         }
                     }
-                    let own = app.session.active().and_then(|d| d.path.clone().map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
+                    let own = app
+                        .session
+                        .active()
+                        .and_then(|d| d.file_to_save().map(str::to_owned).map(|p| (photocraft_engine::file_cmds::holds_at(&d.doc, &p), p, d)));
                     // Before a prompt asks about its own file: a print standard can't go there.
                     if let (Some(pdf), Some((holds, path, d))) = (&choices.pdf, &own)
                         && (*holds || crate::saves_flat_in_place(&d.doc, path))
@@ -1085,8 +1101,10 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Channels › New Spot Channel… without params: its dialog (with params: the engine).
         crate::channel_options_ui::NEW_SPOT if params.as_object().is_none_or(|o| o.is_empty()) => {
-            let dialog = crate::channel_options_ui::open_new_spot(app).ok_or_else(|| no_document("no document is open"))?;
-            Ok(dialog_reply(dialog))
+            if app.session.active().is_none() {
+                return Err(no_document("no document is open"));
+            }
+            crate::channel_options_ui::open_new_spot(app).map(dialog_reply).map_err(disabled)
         }
         // Select › Find Layers: the Layers panel's Name filter (#10884).
         "select.findLayers" => crate::layer_filter_ui::find::invoke(app, params).map_err(EngineError::Other),
@@ -1125,7 +1143,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             Ok(dialog_reply(crate::fill_ui::open(app)))
         }
         // Photoshop's workspace (select_mask_ui); `distort_ui::menu` routes it first.
-        "select.selectAndMask" => crate::select_mask_ui::open(app)
+        "select.selectAndMask" => crate::select_mask_ui::open_routed(app, &params)
             .map(|_| json!({"selectAndMask": crate::distort_ui::workspace_fields(app, "select.selectAndMask")}))
             .map_err(EngineError::Other),
         // Select › Transform Selection from the menu: the interactive box (with params: the engine).
@@ -1136,34 +1154,7 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         "edit.copy" | "edit.cut" if params.as_object().is_none_or(|o| o.is_empty()) && crate::path_components::takes(app, id) => {
             crate::path_components::copy_or_cut(app, id)
         }
-        "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
-            // An image copied in another app since the path components is newer: it is read first.
-            let read = app.import_os_clipboard();
-            // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
-            // it (the busy error from the read) rather than pasting the older components.
-            if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
-                return crate::path_components::paste(app);
-            }
-            read.map_err(EngineError::Other)?;
-            // The engine centres on an active selection first. Without one, a visible in-app
-            // copy keeps its origin and anything else is centred in the view.
-            app.clip_read_for_paste = true;
-            let external = app.clip_external;
-            let visible = !external
-                && app.session.active_index().zip(app.session.clipboard.as_ref()).is_some_and(|(i, clip)| {
-                    let v = &app.ui.views[i];
-                    let pz = app.point_zoom();
-                    let (hw, hh) = (app.last_canvas_rect.width() / 2.0 / pz / app.ui.view.display_aspect(), app.last_canvas_rect.height() / 2.0 / pz);
-                    let r =
-                        photocraft_geom::Rect::new((v.center[0] - hw) as i32, (v.center[1] - hh) as i32, (v.center[0] + hw) as i32, (v.center[1] + hh) as i32);
-                    !clip.bounds.intersect(&r).is_empty()
-                });
-            let p = match app.session.active_index() {
-                Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
-                _ => json!({}),
-            };
-            app.run_typed("edit.paste", p)
-        }
+        "edit.paste" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => paste_from_menu(app),
         // Components copied after any pixels paste in place here too (they always paste in place);
         // otherwise the engine's Paste in Place runs as before.
         "edit.pasteSpecial.pasteInPlace" if app.session.active().is_some() && params.as_object().is_none_or(|o| o.is_empty()) => {
@@ -1411,6 +1402,15 @@ fn invoke_type_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             Some(app.run(id, params))
         }
         "type.pasteLoremIpsum" if app.ui.text_edit.is_none() && params.as_object().is_none_or(|object| object.is_empty()) => Some(Ok(Value::Null)),
+        // Edit › Paste Special › Paste Text Attributes acts on the edit's selection with the copied style, as its
+        // right-click row does (#29697), but not in a type mask edit, whose right-click menu has no such row; with
+        // params (anything but null or an empty object) or in a mask edit the engine command runs as is.
+        crate::canvas_tool_menu::PASTE_TEXT_ATTRIBUTES
+            if crate::type_tool::active_edit(app).is_some_and(|ed| !ed.mask)
+                && (params.is_null() || params.as_object().is_some_and(|object| object.is_empty())) =>
+        {
+            Some(crate::canvas_tool_menu::paste_text_attributes(app, ctx).map(|()| Value::Null))
+        }
         // Type › Match Font… without params: its window (with params: the engine searches or applies).
         crate::dialogs::match_font_ui::COMMAND if params.as_object().is_none_or(|object| object.is_empty()) => Some(crate::dialogs::match_font_ui::open(app)),
         command if steps_type_size(command) && params.as_object().is_none_or(|object| object.is_empty()) => Some((|| {
@@ -1525,6 +1525,85 @@ fn type_command_target(app: &PhotocraftApp) -> Option<Value> {
         params["coalesce"] = json!(session);
     }
     Some(params)
+}
+
+/// Edit > Paste without parameters: reads the OS clipboard first, then picks where the pixels land.
+fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
+    // An image copied in another app since the path components is newer: it is read first.
+    let read = app.import_os_clipboard();
+    // While a Copy job still runs, the pixels it makes are the newer copy: Paste waits for
+    // it (the busy error from the read) rather than pasting the older components.
+    if app.session.clipboard_busy().is_none() && crate::path_components::pastes(app) {
+        return crate::path_components::paste(app);
+    }
+    read.map_err(EngineError::Other)?;
+    // The engine centres on an active selection first. Without one, a copy from this document
+    // goes to the middle of the canvas while the whole canvas shows (#29661). In a view of a
+    // part of it, such a copy keeps its origin while that is visible. What is not visible, or
+    // comes from another application, is centred in the view. A copy from another open
+    // document whose old place is in view is centred on the canvas.
+    app.clip_read_for_paste = true;
+    let external = app.clip_external;
+    let visible = !external && drawn_view(app).zip(app.session.clipboard.as_ref()).is_some_and(|(shown, clip)| shows_any_of(&shown, &clip.bounds));
+    let own = !external && app.session.active().zip(app.session.clipboard.as_ref()).is_some_and(|(st, clip)| clip.source == Some(st.doc.id));
+    // Where the engine would not centre the paste on the canvas (a selection, artboards, a targeted mask or channel,
+    // content larger than the canvas) there is no origin to keep, and a recorded step stays a plain Paste, which an
+    // action file can hold. The params are the ones the engine gets: with the targeted mask or channel.
+    let engine_params = photocraft_engine::channel_cmds::inject_target(&app.session, "edit.paste", app.with_mask_target("edit.paste", json!({})));
+    let centred = photocraft_engine::edit_cmds::paste_centres_on_canvas(&app.session, &engine_params);
+    let p = match app.session.active_index() {
+        Some(_) if own && whole_canvas_shows(app) => json!({}),
+        Some(i) if !visible => json!({"viewportCenter": app.ui.views[i].center}),
+        Some(_) if own && centred => json!({"keepPosition": true}),
+        _ => json!({}),
+    };
+    app.run_typed("edit.paste", p)
+}
+
+/// The camera the active document's canvas draws now: its last pass's view, which is the eased one while an animated
+/// zoom runs (the stored view already holds the zoom's target). Without a drawn pass, the stored view over the last
+/// canvas rect.
+fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
+    crate::canvas::active_view(app).or_else(|| {
+        let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
+        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+    })
+}
+
+/// Whether `shown` draws any part of the document rectangle `bounds`, a pixel it covers by a fraction included. The
+/// canvas rect, turned and mirrored back into the document, is a parallelogram: it is tested against the rectangle
+/// on the axes of both (a turned view's bounding box would count a corner it does not show). Rectangles that only
+/// touch do not overlap.
+pub(crate) fn shows_any_of(shown: &craft::behavior::CanvasView, bounds: &photocraft_geom::Rect) -> bool {
+    let (x0, y0, x1, y1) = (f64::from(bounds.x0), f64::from(bounds.y0), f64::from(bounds.x1), f64::from(bounds.y1));
+    if x0 >= x1 || y0 >= y1 {
+        return false;
+    }
+    let r = shown.rect;
+    let quad = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|corner| shown.to_doc(corner));
+    if quad.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return false;
+    }
+    let rect = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+    let range = |points: &mut dyn Iterator<Item = f64>| points.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let mut axes = [(1.0, 0.0), (0.0, 1.0)].into_iter().chain((0..4).map(|i| {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        (b.y - a.y, a.x - b.x)
+    }));
+    axes.all(|(ax, ay)| {
+        let (q_lo, q_hi) = range(&mut quad.iter().map(|p| p.x * ax + p.y * ay));
+        let (r_lo, r_hi) = range(&mut rect.iter().map(|&(x, y)| x * ax + y * ay));
+        q_hi > r_lo && r_hi > q_lo
+    })
+}
+
+/// Whether the active document's canvas shows all of the document. A corner may lie half a point
+/// outside, as a view fitted to the canvas rounds.
+fn whole_canvas_shows(app: &PhotocraftApp) -> bool {
+    let Some((shown, doc)) = drawn_view(app).zip(app.session.active().map(|st| &st.doc)) else { return false };
+    let rect = shown.rect;
+    let (w, h) = (f64::from(doc.size.width), f64::from(doc.size.height));
+    [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].into_iter().all(|corner| rect.expand(0.5).contains(shown.to_screen(corner.into())))
 }
 
 /// Insert clipboard text into the open type edit (#18254). Reads text now when the craft clipboard or the OS
@@ -1656,7 +1735,11 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
             {
                 return Ok(dialog_reply(prompt));
             }
-            crate::transform_tool::begin_warp(app, ctx)?;
+            if id == "layer.smartObjects.warp" {
+                crate::transform_tool::begin_layer_warp(app, ctx)?;
+            } else {
+                crate::transform_tool::begin_warp(app, ctx)?;
+            }
             Ok(transform_reply(app))
         })()),
         "edit.transform.toggleWarpGuides" => Some(if super::enable_rules::disabled(app, id) {
@@ -1817,6 +1900,8 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
             let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
             crate::view_cmds::limit_activated_tab(app, &before);
+            // Switching back before the next frame must not bring the comparison back.
+            crate::canvas::compare_split::settle(app);
             crate::canvas::document_windows::request_raise(app, ctx, true);
             app.jobs.focus = None;
             // Choosing a document shows it, so it leaves the Home screen opened over the documents (#16802).
