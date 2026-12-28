@@ -271,6 +271,33 @@ fn the_filter_prompt_refuses_a_document_that_is_no_longer_active() {
     assert_eq!(app.session.documents()[mine].doc.layer(text).unwrap().content.kind_name(), "Type", "and keeps its text");
 }
 
+/// A document change while the filter prompt is open that makes the engine refuse the filter (Wind in a 16-bit RGB
+/// document, #32466): OK says why and leaves the type layer as it was, instead of rasterizing or converting it first.
+#[test]
+fn the_filter_prompt_changes_nothing_when_the_filter_is_refused_by_the_time_it_is_answered() {
+    const WIND: &str = "filter.stylize.wind";
+    for choice in ["proceed", "alternate"] {
+        let mut app = app_with(Kind::Type);
+        menu(&mut app, WIND).unwrap();
+        let id = prompt(&app).expect("Wind asks first in an 8-bit RGB document");
+        app.session
+            .edit("depth", |doc, _| {
+                doc.depth = photocraft_color::SampleType::U16;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!app.session.is_enabled(WIND), "Wind is refused in the 16-bit document");
+        let before = (past(&app), app.session.active().unwrap().revision);
+        choose(&mut app, id, choice).unwrap();
+        answer(&mut app, id);
+        assert!(app.ui.status_error, "{choice}: OK says why nothing ran: {}", app.ui.status);
+        assert!(app.ui.status.contains("16-bit"), "{choice}: {}", app.ui.status);
+        assert_eq!(active_content(&app), "Type", "{choice}: the layer keeps its text");
+        assert_eq!((past(&app), app.session.active().unwrap().revision), before, "{choice}: no history step");
+        assert!(filter_dialog(&app, WIND).is_none(), "{choice}: Wind did not open");
+    }
+}
+
 #[test]
 fn the_control_channel_sees_and_confirms_the_prompt() {
     let mut app = app_with(Kind::Shape);
@@ -454,7 +481,8 @@ fn the_gallery_does_not_offer_to_rasterize_in_an_unsupported_document() {
     assert!(prompt(&app).is_some());
 }
 
-/// Last Filter asks only when there is a filter to repeat, then repeats it on the rasterized layer.
+/// Last Filter is live only when there is a filter to repeat. It asks nothing: it rasterizes the layer and filters it in
+/// one step (#30213).
 #[test]
 fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     let mut app = app_with(Kind::Type);
@@ -468,12 +496,24 @@ fn last_filter_on_a_type_layer_needs_a_filter_to_repeat() {
     assert!(crate::menus::is_enabled(&app, "filter.lastFilter"));
     let before = past(&app);
     menu(&mut app, "filter.lastFilter").unwrap();
-    let id = prompt(&app).expect("the prompt");
-    answer(&mut app, id);
+    assert!(prompt(&app).is_none(), "Last Filter does not ask");
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(active_content(&app), "Pixel");
-    assert_eq!(past(&app), before + 2, "rasterize, then Blur More again");
+    assert_eq!(past(&app), before + 1, "rasterizing is part of the Blur More step");
+    assert_eq!(app.session.active().unwrap().history.current_label(), "Blur More");
     assert_eq!(app.session.journal.iter().filter(|(id, _)| id == "filter.blur.blurMore").count(), 2);
+    // After Picture Frame it does nothing on a type layer, also with an older filter to repeat.
+    app.run("filter.render.pictureFrame", json!({})).unwrap();
+    app.run("type.create", json!({"x": 10, "y": 40, "text": "Hello"})).unwrap();
+    let before = past(&app);
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_none());
+    assert_eq!((active_content(&app), past(&app)), ("Type", before));
+    // After another filter it can't repeat, it asks before an older one changes the text.
+    app.session.journal.push(("filter.render.flame".into(), json!({})));
+    menu(&mut app, "filter.lastFilter").unwrap();
+    assert!(prompt(&app).is_some());
+    assert_eq!(active_content(&app), "Type");
 }
 
 /// Every Filter menu item live on a pixel layer is live on a type layer and gets there through the

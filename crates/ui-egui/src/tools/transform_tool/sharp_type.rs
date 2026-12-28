@@ -47,6 +47,8 @@ struct Want {
     bare: bool,
     /// Whether the texels go back into the layer's place in the live document ([`super::preview::Flat::in_place`]).
     in_place: bool,
+    /// The layer View › Show Active Layer Only shows ([`super::preview::view_of`]).
+    view: Option<LayerId>,
 }
 
 impl Want {
@@ -59,6 +61,7 @@ impl Want {
             && Arc::ptr_eq(&self.moving, &other.moving)
             && self.bare == other.bare
             && self.in_place == other.in_place
+            && self.view == other.view
     }
 }
 
@@ -193,7 +196,17 @@ fn wanted(app: &PhotocraftApp, max_side: usize) -> Option<Want> {
         return None;
     }
     let in_place = super::in_place::needed(&st.doc, id);
-    Some(Want { id, scale: k, area, live: st.doc.clone(), revision: st.revision, moving: pv.doc.clone(), bare: pv.bare, in_place })
+    Some(Want {
+        id,
+        scale: k,
+        area,
+        live: st.doc.clone(),
+        revision: st.revision,
+        moving: pv.doc.clone(),
+        bare: pv.bare,
+        in_place,
+        view: super::preview::view_of(st),
+    })
 }
 
 /// The moving type set again at `want.scale`, its texels covering `want.area` scaled by it. Runs
@@ -230,9 +243,11 @@ fn render(want: &Want, max_side: usize, canceled: &dyn Fn() -> bool) -> Result<T
     let a = want.area;
     let at = photocraft_geom::Rect::new(a.x0 * k, a.y0 * k, a.x1 * k, a.y1 * k);
     // As the box reads its texels now: without the opacity and fill, which the composite or the canvas's tint lays on,
-    // and bare under a composite that lays the style on itself.
+    // and bare under a composite that lays the style on itself. Under View › Show Active Layer Only only the adjustments
+    // it draws reach them.
     let flat = super::preview::Flat::box_phase(want.bare).in_place(want.in_place);
-    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, flat, &[]);
+    let how = super::preview::Texels { view: want.view, ..super::preview::Texels::flat(flat) };
+    let ((image, uv), _) = super::preview::moving_preview_image(&scaled, want.id, None, at, max_side, how, &[]);
     Ok((image, uv))
 }
 

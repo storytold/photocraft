@@ -1,8 +1,6 @@
 //! The History Brush's, the Art History Brush's and Fill › History's source document, checked
 //! against the document they paint on.
 
-use std::sync::Arc;
-
 use photocraft_color::ColorMode;
 use photocraft_doc::{ColorTable, Document, Layer, LayerContent, LayerId};
 use photocraft_raster::Surface;
@@ -39,7 +37,8 @@ pub enum MissingMask {
 /// The Eraser's availability rule on a layer's or group's mask (#28521), or with `filter` on a smart object's filter
 /// mask (#28514): what a source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is
 /// not in the source reads as a missing filter mask, as measured. `None` when the source has the mask, and for a
-/// source whose filter mask was never painted ([`filter_mask_deleted`]): that keeps the command's own handling.
+/// source whose filter mask was never painted ([`photocraft_doc::SmartObject::filter_mask_deleted`]), which includes a
+/// smart object that has no smart filters in the source: that keeps the command's own handling.
 pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
     let source = checked_source(st, &Value::Null, "paint.historyBrush").ok()?.ok()?;
     if source.mode != st.doc.mode {
@@ -54,7 +53,9 @@ pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Opt
     }
     let missing = match layer.map(|layer| &layer.content) {
         Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
-        Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => filter_mask_deleted(st, &source, id),
+        // No smart filters in the source: its filter mask was never painted either, so it keeps the command's refusal.
+        Some(LayerContent::Smart(smart)) if smart.smart_filters.is_empty() => false,
+        Some(LayerContent::Smart(smart)) => smart.filter_mask_deleted,
         _ => true,
     };
     missing.then_some(MissingMask::Mask)
@@ -74,22 +75,6 @@ pub fn eraser_source_lacks_channel(st: &DocState, target: &Value) -> bool {
         Target::QuickMask => source.quick_mask.is_none(),
         Target::Pixels | Target::Mask | Target::FilterMask => false,
     }
-}
-
-/// Whether the filter mask that smart object `id` lacks in `source` was deleted. A filter mask is stored only once it
-/// is painted, so a deleted one and one never painted look the same in `source` itself: the states before it tell them
-/// apart. Unknown (`false`) once those states are gone.
-fn filter_mask_deleted(st: &DocState, source: &Arc<Document>, id: LayerId) -> bool {
-    let rows = st.history.row_ids().count();
-    let Some(row) = (0..rows).find(|row| st.history.row_doc(*row, &st.doc).is_some_and(|doc| Arc::ptr_eq(&doc, source))) else { return false };
-    for doc in (0..row).rev().filter_map(|row| st.history.row_doc(row, &st.doc)) {
-        match doc.layer(id).map(|layer| &layer.content) {
-            Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => return true,
-            Some(LayerContent::Smart(smart)) if !smart.smart_filters.is_empty() => {}
-            _ => return false,
-        }
-    }
-    false
 }
 
 /// Shown by the Eraser when its history source is in another document colour mode.
@@ -112,6 +97,28 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
         return Err(EngineError::Other("Could not use the history brush because the current bit depth does not match that of the history state.".into()));
     }
     Ok(())
+}
+
+/// `p` for reading `source`, an older state or a snapshot of `current`: a saved or spot channel target names its place
+/// there ([`Document::channel_in`]). New Spot Channel puts one in front of the alpha channels (#27562), so the index in
+/// `current` can be another channel's, and `source` holds no channel made since.
+pub fn source_params<'a>(current: &Document, source: &Document, p: &'a Value) -> std::borrow::Cow<'a, Value> {
+    use crate::channel_cmds::{Target, target_of};
+    if let Target::Alpha(i) = target_of(p) {
+        let at = current.channel_in(i, source).unwrap_or(source.channels.len());
+        if at != i {
+            let mut moved = p.clone();
+            moved["target"]["channel"] = serde_json::json!(at);
+            return std::borrow::Cow::Owned(moved);
+        }
+    }
+    std::borrow::Cow::Borrowed(p)
+}
+
+/// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
+/// a snapshot of `current`: a saved or spot channel target is read from its place there ([`source_params`]).
+pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
+    crate::channel_cmds::read_target_surface(source, layer, &source_params(current, source, p))
 }
 
 /// The History Brush's source layer of an Indexed document, repainted with the current colour table

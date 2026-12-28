@@ -271,7 +271,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
-        // On a small pool of its own: in the shared one its tiles queued ahead of the redraw
+        // On a small pool apart: in the shared one its tiles queued ahead of the redraw
         // thread's uploads, and the canvas blocks drawn meanwhile took 100–260 ms each.
         let picture = match snapshot_pool() {
             Some(pool) => pool.install(|| snapshot_picture(&only, rect, (w, h), proxy)),
@@ -382,14 +382,16 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// The thread pool drag snapshots render on: half the cores, so the redraw thread's work on the
-/// shared pool goes on meanwhile. `None` if it couldn't be built (the shared pool is used).
+/// The thread pool drag snapshots render on, and drag steps during a redraw: half the cores, so the
+/// redraw thread's work on the shared pool goes on meanwhile. `None` if it couldn't be built (the
+/// shared pool is used).
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
+        // The stack of the main thread, on which a drag step runs otherwise.
+        rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(8 << 20).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
     })
     .as_ref()
 }
@@ -497,7 +499,7 @@ impl MovePreview {
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
 pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> serde_json::Value {
-    if app.ui.view.pattern_preview
+    if crate::view_cmds::pattern_preview_on(app)
         && let Some(obj) = args.as_object_mut()
     {
         obj.insert("wrap".into(), json!(true));
@@ -543,7 +545,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc_id));
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
     if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
@@ -657,8 +659,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
     // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
     // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
-    // would redraw for the step, as `damage` and `damage_since` size it: where the layers are shown and
-    // would be, widened by the effects' reach, not on one position alone.
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
     if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
         && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
     {
@@ -666,14 +668,28 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
-        let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
+        let wrap = app.ui.view.pattern_preview_of(Some(doc_id)).then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved = if p.whole.is_empty() {
-            moved_wrapping(&doc, &p.alone, offset.0, offset.1, aim, wrap)
-        } else {
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap)
-                .and_then(|d| if p.alone.is_empty() { Ok(d) } else { moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap) })
+        let (whole, alone) = (&p.whole, &p.alone);
+        let shift = || {
+            if whole.is_empty() {
+                return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
+            }
+            let d = moved_wrapping(&doc, whole, offset.0, offset.1, MoveAim::Layer, wrap)?;
+            if alone.is_empty() { Ok(d) } else { moved_wrapping(&d, alone, offset.0, offset.1, aim, wrap) }
         };
+        // A running redraw, of any document, keeps the shared pool full, and the UI thread would wait
+        // behind its blocks. The slot: nor may it wait behind a snapshot still rendering.
+        #[cfg(not(target_arch = "wasm32"))]
+        let moved = {
+            let slot = if app.redraws.is_empty() { None } else { SnapshotSlot::take() };
+            match slot.as_ref().and_then(|_| snapshot_pool()) {
+                Some(pool) => pool.install(shift),
+                None => shift(),
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let moved = shift();
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -714,8 +730,10 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
 /// a target or a group holding it is clipped to a base that stays put, or is the base of visible
-/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
-/// than Normal, that stays put applies to a target from above.
+/// clipped layers that stay put; when a visible adjustment layer, or a layer blending other than
+/// Normal, that stays put applies to a target from above; or when a mask that stays put cuts
+/// them: that of a group holding a target (the group stays, so its mask does, linked or not), or
+/// a moving layer's unlinked mask.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -731,8 +749,18 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
                 _ => false,
             }
     }
+    /// Whether `l` has an enabled mask, of pixels or a vector one, that stays put while the layers
+    /// in it move (`holder`: any) or while it moves itself (an unlinked one).
+    fn mask_stays(l: &photocraft_doc::Layer, holder: bool) -> bool {
+        l.mask.as_ref().is_some_and(|m| m.enabled && (holder || !m.linked)) || l.vector_mask.as_ref().is_some_and(|v| v.enabled && (holder || !v.linked))
+    }
     let walk = doc.walk();
     let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    // The drop leaves such a mask cutting the layers where it is; the snapshot, cut by it, would
+    // carry it along.
+    if walk.iter().any(|(_, _, l)| l.visible && moving.contains(&l.id) && mask_stays(l, false)) {
+        return false;
+    }
     let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
     let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
     // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
@@ -757,6 +785,10 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
         // The groups holding it: one blending other than Normal blends the picture against nothing.
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // The groups holding it that stay put keep their masks where they are.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !moving.contains(&g.id) && mask_stays(g, true)) {
             return false;
         }
         // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
@@ -904,7 +936,8 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
 
 /// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
 /// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
-/// `reach` unless empty (as `damage_since` does). `None` when the area is not known.
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
 fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
     let (a, b) = (p.area(from)?, p.area(to)?);
     let r = if a.is_empty() {
@@ -914,7 +947,7 @@ fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) ->
     } else {
         a.union(&b)
     };
-    Some(if r.is_empty() { r } else { r.inflate(reach) })
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
 }
 
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
@@ -1010,7 +1043,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // The raw drag, including a whole number of canvases. `layer.translate` drops that only
     // when every target is raster samples folding back onto themselves.
     let at = (dx as i32, dy as i32);
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = crate::view_cmds::pattern_preview_on(app);
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it
     // differs only where they land, so that is all the drop redraws (not one rectangle around

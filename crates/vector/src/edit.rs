@@ -331,7 +331,7 @@ pub fn delete_anchor(path: &mut Path, k: [usize; 2]) -> Result<bool, String> {
 }
 
 /// [`delete_anchor`] that also takes the path's only anchor, leaving a path with no subpaths: a
-/// saved path, which Photoshop keeps in the Paths panel empty (#12764).
+/// saved path, which Photoshop keeps in the Paths panel empty (#12764), the Work Path or a shape's path (#33463).
 pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<bool, String> {
     knot_mut(path, [s, k])?;
     let sp = path.subpaths.get_mut(s).ok_or_else(|| format!("no subpath {s}"))?;
@@ -350,6 +350,17 @@ pub fn delete_anchor_allow_empty(path: &mut Path, [s, k]: [usize; 2]) -> Result<
     }
     sp.knots.remove(k);
     Ok(false)
+}
+
+/// ⌫ / Delete with the Curvature Pen: [`delete_anchor`], or with `allow_empty` [`delete_anchor_allow_empty`],
+/// then the subpath's smooth knots get their handles solved again, as after [`move_anchors_curvature`], so the
+/// curve closes up over the gap.
+pub fn delete_anchor_curvature(path: &mut Path, [s, k]: [usize; 2], allow_empty: bool) -> Result<bool, String> {
+    let removed = if allow_empty { delete_anchor_allow_empty(path, [s, k])? } else { delete_anchor(path, [s, k])? };
+    if !removed {
+        move_anchors_curvature(path, &[[s, 0]], [0.0, 0.0])?;
+    }
+    Ok(removed)
 }
 
 /// ⌫ / Delete on a selected anchor: removes the knot and the two segments that meet at it, where
@@ -374,11 +385,66 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
     } else if sp.knots.is_empty() {
         sp.knots = after;
     } else if !after.is_empty() {
-        let rest = Subpath { closed: false, knots: after, op: sp.op };
+        let rest = Subpath { closed: false, knots: after, op: split_op(s, sp.op) };
         let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
         path.subpaths.insert(at, rest);
     }
     Ok(false)
+}
+
+/// The operation of the half split off subpath `s`, which stores `op`. A first subpath stored as
+/// exclude (a traced selection outline) is applied as combine, so its second half combines too.
+fn split_op(s: usize, op: PathOp) -> PathOp {
+    if s == 0 && op == PathOp::Exclude { PathOp::Combine } else { op }
+}
+
+/// [`delete_anchor_and_segments`] for several anchors at once, addressed as `path` has them before the
+/// edit: a subpath keeps each run of anchors left between the removed ones as an open subpath with its
+/// operation (the runs after the first of the path's first subpath, stored as exclude, combine: see
+/// [`split_op`]), a closed one starting after its last removed anchor, and goes with its last anchor. When a
+/// component loses its whole first subpath, the next one of it takes over the operation instead of
+/// joining the component before. May leave the path empty; a bad index changes nothing. Returns the anchors
+/// left of the subpaths that lost one.
+pub fn delete_anchors_and_segments(path: &mut Path, anchors: &[[usize; 2]]) -> Result<Vec<[usize; 2]>, String> {
+    let mut removed: Vec<Vec<bool>> = path.subpaths.iter().map(|sp| vec![false; sp.knots.len()]).collect();
+    for [s, k] in anchors {
+        *removed.get_mut(*s).and_then(|sp| sp.get_mut(*k)).ok_or_else(|| format!("no knot {k} in subpath {s}"))? = true;
+    }
+    let mut lost_head = None;
+    let mut left: Vec<Subpath> = Vec::with_capacity(path.subpaths.len());
+    let mut touched = Vec::new();
+    for (mut sp, removed) in std::mem::take(&mut path.subpaths).into_iter().zip(removed) {
+        if sp.op != PathOp::Join {
+            lost_head = None;
+        }
+        if !removed.is_empty() && removed.iter().all(|r| *r) {
+            if sp.op != PathOp::Join {
+                lost_head = Some(sp.op);
+            }
+            continue;
+        }
+        if let Some(op) = lost_head.take() {
+            sp.op = op;
+        }
+        let Some(last) = removed.iter().rposition(|r| *r) else {
+            left.push(sp);
+            continue;
+        };
+        let mut knots: Vec<(Knot, bool)> = sp.knots.into_iter().zip(removed).collect();
+        if sp.closed {
+            knots.rotate_left(last);
+        }
+        let head = left.is_empty();
+        let runs = knots.split(|(_, removed)| *removed).filter(|run| !run.is_empty());
+        for (n, run) in runs.enumerate() {
+            touched.extend((0..run.len()).map(|k| [left.len(), k]));
+            // The runs after the first of the path's first subpath: see `split_op`.
+            let op = if head && n > 0 { split_op(0, sp.op) } else { sp.op };
+            left.push(Subpath { closed: false, knots: run.iter().map(|(k, _)| *k).collect(), op });
+        }
+    }
+    path.subpaths = left;
+    Ok(touched)
 }
 
 /// Why open subpath `s` can't split in two before knot `end`, the second half keeping its op,
@@ -387,7 +453,7 @@ pub fn delete_anchor_and_segments(path: &mut Path, [s, k]: [usize; 2]) -> Result
 /// [`PathOp::Join`] subpath after the first (both halves stay in its component), or a Combine
 /// subpath that is a component of its own and whose halves don't overlap. Not a subpath that
 /// subtracts, intersects or excludes, the first subpath with another stored op (it acts as
-/// Combine, the copy wouldn't), or one a Join subpath after it belongs with. Overlapping halves
+/// Combine, the copy wouldn't; one stored as Exclude can, see [`split_op`]), or one a Join subpath after it belongs with. Overlapping halves
 /// are refused because one component sums their winding numbers while two are each filled on
 /// their own and united: where their windings cancel (a reversed half inside the other) or,
 /// under even-odd, wherever they overlap, the fill would change.
@@ -397,7 +463,7 @@ fn split_refusal(path: &Path, s: usize, end: usize) -> Option<&'static str> {
         return None;
     }
     let next_joins = s.checked_add(1).and_then(|n| path.subpaths.get(n)).is_some_and(|n| n.op == PathOp::Join);
-    if sp.op != PathOp::Combine || next_joins {
+    if split_op(s, sp.op) != PathOp::Combine || next_joins {
         return Some(
             "deleting this segment would split a shape component that subtracts, intersects, excludes or joins other subpaths; that isn't supported yet",
         );
@@ -441,7 +507,7 @@ pub fn delete_segment(path: &mut Path, [s, k]: [usize; 2]) -> Result<(), String>
         return Err(why.into());
     }
     // Open: `end` = `k + 1` < len.
-    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: sp.op };
+    let rest = Subpath { closed: false, knots: sp.knots.split_off(end), op: split_op(s, sp.op) };
     let at = s.checked_add(1).ok_or_else(|| format!("no subpath after {s}"))?;
     path.subpaths.insert(at, rest);
     Ok(())
@@ -1020,6 +1086,10 @@ mod tests {
             assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Combine, op, op], "{op:?}");
             assert_eq!(p.components().iter().map(|r| r.end).collect::<Vec<_>>(), ends, "{op:?}");
         }
+        // A traced outline stores exclude on its first subpath, which still splits.
+        let mut p = Path::new(vec![line(PathOp::Exclude)]);
+        delete_segment(&mut p, [0, 0]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
@@ -1065,6 +1135,39 @@ mod tests {
         let mut p = line();
         delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
         assert_eq!(p, Path::new(vec![Subpath::polyline(&[(0.0, 0.0)]), Subpath::polyline(&[(20.0, 0.0), (30.0, 0.0)])]));
+        // The half split off a traced outline, which stores exclude on its first subpath, combines.
+        let mut p = line();
+        p.subpaths[0].op = PathOp::Exclude;
+        delete_anchor_and_segments(&mut p, [0, 1]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
+    }
+
+    /// #33233: the indices are those before the edit, although the first removal opens and renumbers a closed subpath.
+    #[test]
+    fn deleting_several_anchors_keeps_the_runs_between_them() {
+        let square = Subpath::polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let line = Subpath::polyline(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)]).with_op(PathOp::Subtract);
+        let hole = square.clone().with_op(PathOp::Join);
+        let before = Path::new(vec![square, line, hole.clone()]);
+        let mut p = before.clone();
+        let touched = delete_anchors_and_segments(&mut p, &[[0, 1], [0, 2], [1, 1]]).unwrap();
+        assert_eq!(touched, [[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]], "every anchor left but the hole's");
+        let left = |pts: &[(f64, f64)]| Subpath::polyline(pts).with_op(PathOp::Subtract);
+        assert_eq!(
+            p.subpaths,
+            [Subpath::polyline(&[(0.0, 10.0), (0.0, 0.0)]), left(&[(0.0, 0.0)]), left(&[(20.0, 0.0), (30.0, 0.0)]), hole.clone()],
+            "the closed square opens after its last removed anchor, the line splits"
+        );
+        let mut p = before.clone();
+        delete_anchors_and_segments(&mut p, &[[1, 3], [1, 0], [1, 2], [1, 1]]).unwrap();
+        assert_eq!(p.subpaths.get(1), Some(&hole.with_op(PathOp::Subtract)), "the hole still subtracts, it does not join the square");
+        let mut p = before.clone();
+        assert!(delete_anchors_and_segments(&mut p, &[[0, 1], [0, 4]]).is_err());
+        assert_eq!(p, before, "a bad index changes nothing");
+        // The runs split off a traced outline, which stores exclude on its first subpath, combine.
+        let mut p = Path::new(vec![Subpath::polyline(&[(0.0, 0.0), (10.0, 0.0), (20.0, 0.0), (30.0, 0.0)]).with_op(PathOp::Exclude)]);
+        delete_anchors_and_segments(&mut p, &[[0, 1]]).unwrap();
+        assert_eq!(p.subpaths.iter().map(|sp| sp.op).collect::<Vec<_>>(), [PathOp::Exclude, PathOp::Combine]);
     }
 
     #[test]
