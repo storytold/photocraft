@@ -599,12 +599,21 @@ pub(crate) fn keep_inactive_row_for_undo(s: &mut Session, before: Option<(u64, C
     }
 }
 
+/// The change gives channels other indices.
+fn moves_channels(change: &RedoView) -> bool {
+    matches!(change, RedoView::DeleteAlpha(_) | RedoView::MoveAlpha { .. })
+}
+
 /// `history.selectState` just passed from the state `left` to the next one: a deletion in Quick Mask, or the end of Quick
 /// Mask after one, that it takes back or makes again moves the active row as Undo and Redo do (#28363). Reads the view
 /// only, as the document follows later. `session_changed`: the step turned Quick Mask on or off, which ends the Quick Mask
 /// session the inactive row belonged to (a jump installs only its last document, so `fix_view` never sees the states in
-/// between); the step's own saved view, if any, then applies on top.
-pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing: bool, session_changed: bool) {
+/// between); the step's own saved view, if any, then applies on top. A step that moved channels to other
+/// indices (Delete Channel, Channel Order, Multichannel to Grayscale) keeps the channels' identity, so a
+/// target or eye does not land on the channel that took the index: going back brings the saved view
+/// back, going forward makes the step's change to the view, as Undo and Redo do. `doc` is the document
+/// the step reached.
+pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Option<u64>, undoing: bool, session_changed: bool) {
     if session_changed {
         st.channel_view.activate_quick_mask();
     }
@@ -621,15 +630,21 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, left: Option<u64>, undoing:
             RedoView::ExitQuickMask | RedoView::Whole(_) => was_inactive,
             _ => false,
         };
+        let moves = redo.iter().any(moves_channels);
         if let Some(before) = before
-            && redo.iter().any(leaves)
+            && (moves || redo.iter().any(leaves))
         {
             v.clone_from(before);
+            if moves {
+                // An eye switched off from here on is the user's choice, which the redo keeps.
+                v.alpha_hidden_by_user.clear();
+            }
         }
         return;
     }
     for change in redo {
         match change {
+            RedoView::DeleteAlpha(_) | RedoView::MoveAlpha { .. } => change.apply(v, doc),
             RedoView::ActivateColors => v.activate_colors_in_quick_mask(),
             // Redoing a step that set the whole view brings that view back, as `restore_view_after_redo` does.
             RedoView::Whole(view) if was_inactive => v.clone_from(view),

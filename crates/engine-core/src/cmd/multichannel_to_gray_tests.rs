@@ -44,3 +44,24 @@ fn gray_uses_the_first_plate_and_keeps_the_other_two() {
     assert_eq!(rgb.rgba(2, 2)[..3], [1.0, 0.0, 0.0]);
     assert_eq!(rgb.rgba(12, 2)[..3], [0.0, 0.0, 1.0]);
 }
+
+#[test]
+fn a_history_jump_over_the_step_keeps_each_plate_targeted() {
+    let mut s = triplet();
+    let steps = s.active().unwrap().history.past_len();
+    let view = s.active().unwrap().channel_view.clone();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("history.selectState", json!({"state": steps + 1})).unwrap();
+    // Magenta is the first channel left, and still the target.
+    let d = s.active().unwrap();
+    assert_eq!(d.doc.channels[0].name, "Magenta");
+    assert_eq!(d.channel_view.target, ChannelTarget::Alpha(0));
+    // Back to the three channels: the view is the one Undo brings back, not an index of the two.
+    s.execute("history.selectState", json!({"state": steps})).unwrap();
+    let d = s.active().unwrap();
+    assert_eq!(d.doc.channels.len(), 3);
+    assert_eq!(d.channel_view.target, view.target);
+    assert_eq!(d.channel_view.all_inks, view.all_inks);
+}
