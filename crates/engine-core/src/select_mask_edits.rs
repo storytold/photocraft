@@ -422,22 +422,24 @@ mod tests {
         let mut small = Surface::new(photocraft_color::PixelFormat::GRAY8);
         small.fill_rect(Rect::new(10, 10, 20, 20), &[1.0]);
         let t = std::time::Instant::now();
-        let one = apply(&doc, None, Some(small.clone()), &[SelectionEdit::Invert]).expect("almost everything selected");
-        assert!(one.sample_channel(15, 15, 0) < 0.01 && one.sample_channel(99_999, 99_999, 0) > 0.99 && one.sample_channel(50_000, 5, 0) > 0.99);
         let odd = apply(&doc, None, Some(small.clone()), &vec![SelectionEdit::Invert; 4095]).expect("inverted");
-        assert!(odd.sample_channel(15, 15, 0) < 0.01 && odd.sample_channel(99_999, 99_999, 0) > 0.99);
+        assert!(odd.sample_channel(15, 15, 0) < 0.01 && odd.sample_channel(99_999, 99_999, 0) > 0.99 && odd.sample_channel(50_000, 5, 0) > 0.99);
         let even = apply(&doc, None, Some(small.clone()), &vec![SelectionEdit::Invert; 4096]).expect("the selection itself");
         assert!(even.sample_channel(15, 15, 0) > 0.99 && even.sample_channel(50_000, 50_000, 0) < 0.01);
-        // Runs split by another edit invert on each side of it.
-        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Clear, SelectionEdit::Invert];
-        let all = apply(&doc, None, Some(small), &split).expect("cleared, then everything");
+        let all = apply(&doc, None, Some(small.clone()), &[SelectionEdit::Clear, SelectionEdit::Invert]).expect("everything");
         assert!(all.sample_channel(15, 15, 0) > 0.99 && all.sample_channel(70_000, 3, 0) > 0.99);
         assert_huge_canvas_time(t);
+        // Runs split by another edit invert on each side of it; that needs no huge canvas.
+        let doc = Document::new("small", photocraft_doc::Size::new(100, 40), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
+        let erase = SelectionEdit::Brush { points: vec![(70.0, 5.0)], size: 6.0, hardness: 100.0, add: false };
+        let split = [SelectionEdit::Invert, SelectionEdit::Invert, SelectionEdit::Invert, erase, SelectionEdit::Invert];
+        let s = apply(&doc, None, Some(small), &split).expect("the selection and the erased spot");
+        assert!(s.sample_channel(15, 15, 0) > 0.99 && s.sample_channel(70, 5, 0) > 0.99 && s.sample_channel(50, 30, 0) < 0.01);
     }
 
     /// The #8783 review: a size-1 Brush edit from corner to corner of a 100,000 px canvas sweeps
-    /// about 141,000 px but its bounding box is 10 billion; it, a Lasso sliver along it and their
-    /// subtraction paint only the tiles they cross, and keep the selection there was.
+    /// about 141,000 px but its bounding box is 10 billion; it, a Lasso sliver and an erasing
+    /// stroke paint only the tiles they cross, and keep the selection there was.
     #[test]
     fn thin_edits_across_a_huge_canvas_paint_only_their_tiles() {
         let doc = Document::new("huge", photocraft_doc::Size::new(100_000, 100_000), photocraft_doc::ColorMode::Rgb, photocraft_color::SampleType::U8);
@@ -445,18 +447,28 @@ mod tests {
         let mut small = Surface::new(photocraft_color::PixelFormat::GRAY8);
         small.fill_rect(Rect::new(10, 60, 20, 70), &[1.0]);
         let diagonal = vec![(0.0, 0.0), (99_999.0, 99_999.0)];
-        let brush = SelectionEdit::Brush { points: diagonal.clone(), size: 1.0, hardness: 100.0, add: true };
-        let lasso = SelectionEdit::Lasso { points: vec![(0.0, 0.0), (99_999.0, 99_999.0), (0.0, 1.5)], add: true };
-        assert!(check_size(&[brush.clone(), lasso.clone()], canvas).is_ok());
+        let brush = |size: f32, add: bool| SelectionEdit::Brush { points: diagonal.clone(), size, hardness: 100.0, add };
+        // The other diagonal, from the top right corner.
+        let lasso = SelectionEdit::Lasso { points: vec![(99_999.0, 0.0), (0.0, 99_999.0), (99_999.0, 1.5)], add: true };
+        let edits = [brush(1.0, true), lasso, brush(9.0, false)];
+        assert!(check_size(&edits, canvas).is_ok());
         let t = std::time::Instant::now();
-        for edit in [&brush, &lasso] {
-            let s = apply(&doc, None, Some(small.clone()), std::slice::from_ref(edit)).expect("painted");
-            assert!(s.tile_count() < 1500, "{}", s.tile_count());
-            assert!(s.sample_channel(15, 65, 0) > 0.99 && s.sample_channel(50_000, 50_000, 0) > 0.0 && s.sample_channel(50_000, 40_000, 0) == 0.0);
-        }
-        let erased =
-            apply(&doc, None, Some(small.clone()), &[brush, SelectionEdit::Brush { points: diagonal, size: 9.0, hardness: 100.0, add: false }]).expect("kept");
-        assert!(erased.sample_channel(15, 65, 0) > 0.99 && erased.sample_channel(50_000, 50_000, 0) == 0.0);
+        // One after the other, each on what the one before left.
+        let mut s = small;
+        let mut painted = |edit: &SelectionEdit| {
+            let before = s.tile_count();
+            s = apply(&doc, None, Some(s.clone()), std::slice::from_ref(edit)).expect("painted");
+            assert!(s.tile_count() < before + 1500, "{before} tiles, then {}", s.tile_count());
+            let at = |x: i32, y: i32| s.sample_channel(x, y, 0);
+            assert!(at(15, 65) > 0.99 && at(50_000, 40_000) == 0.0, "the selection there was stays, and nothing beside the lines is painted");
+            (at(20_000, 20_000), (-2..=2).any(|d| at(70_000 + d, 29_999) > 0.0))
+        };
+        let (on_brush, on_lasso) = painted(&edits[0]);
+        assert!(on_brush > 0.0 && !on_lasso, "the brush's line");
+        let (on_brush, on_lasso) = painted(&edits[1]);
+        assert!(on_brush > 0.0 && on_lasso, "both lines");
+        let (on_brush, on_lasso) = painted(&edits[2]);
+        assert!(on_brush == 0.0 && on_lasso, "the eraser takes the brush's line back");
         assert_huge_canvas_time(t);
         // A zigzag across more tiles than one edit may paint is refused before painting.
         let zigzag: Vec<(f32, f32)> = (0..20).map(|i| (if i % 2 == 0 { 0.0 } else { 99_999.0 }, i as f32 * 5000.0)).collect();

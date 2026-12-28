@@ -243,11 +243,11 @@ fn channel_commands_follow_the_target() {
     fire(&mut app, &ctx, Duplicate);
     assert_eq!(alpha_names(&app), ["Ink", "Ink copy"]);
     fire(&mut app, &ctx, Delete);
-    assert_eq!(alpha_names(&app), ["Ink copy"], "the targeted channel is deleted");
+    assert_eq!(alpha_names(&app), ["Ink"], "the targeted channel, the copy, is deleted");
     app.run("channel.target", json!({"channel": {"color": 1}})).unwrap();
     assert!(!enabled(&app, Delete), "colour channels aren't deleted here");
     fire(&mut app, &ctx, Duplicate);
-    assert_eq!(alpha_names(&app), ["Ink copy", "Green copy"]);
+    assert_eq!(alpha_names(&app), ["Ink", "Green copy"]);
 
     // The gray composite is its one channel; the RGB composite has nothing to duplicate.
     assert!(!enabled(&app_with("rgb"), Duplicate));

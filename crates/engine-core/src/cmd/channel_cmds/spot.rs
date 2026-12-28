@@ -146,17 +146,20 @@ pub fn merge_misfit(doc: &Document, like: &Document) -> Option<&'static str> {
     }
 }
 
-/// The documents Merge Channels takes ([`merge_misfit`] against the active one), active first;
-/// none when the active document itself does not qualify.
+/// The documents Merge Channels takes ([`merge_misfit`] against the active one), in the order they were
+/// opened, as the reference fills Merge Channels (#32095): after Split Channels that is the channel order,
+/// whichever document is active. None when the active document itself does not qualify.
 pub fn mergeable(s: &Session) -> Vec<usize> {
-    let (Some(a), Some(ai)) = (s.active(), s.active_index()) else { return Vec::new() };
+    let Some(a) = s.active() else { return Vec::new() };
     if merge_misfit(&a.doc, &a.doc).is_some() {
         return Vec::new();
     }
     let ok = |d: &DocState| merge_misfit(&d.doc, &a.doc).is_none();
-    let mut v = vec![ai];
-    v.extend(s.documents().iter().enumerate().filter(|(i, d)| *i != ai && ok(d)).map(|(i, _)| i));
-    v
+    let docs = s.documents();
+    let opened = s.document_opening_order().iter().filter_map(|id| docs.iter().position(|d| d.doc.id == *id));
+    // Every open document is in the opening order; one that is not would follow in tab order.
+    let rest = (0..docs.len()).filter(|i| !s.document_opening_order().contains(&docs[*i].doc.id));
+    opened.chain(rest).filter(|i| ok(&docs[*i])).collect()
 }
 
 /// Merge Channels: flat grayscale documents of one size and depth become the channels of an RGB, CMYK or Lab

@@ -81,7 +81,7 @@ fn opening_mode(count: usize, deep: bool) -> &'static str {
 
 /// The documents that can be merged, by document id and name: the engine's rule
 /// ([`channel_cmds::mergeable`]: flat grayscale documents of the active document's size and bit
-/// depth, #32099), the active one first, as the engine picks them without params.
+/// depth, #32099), in the order they were opened, as the engine picks them without params (#32095).
 fn sources(app: &PhotocraftApp) -> Vec<Source> {
     let docs = app.session.documents();
     channel_cmds::mergeable(&app.session).into_iter().filter_map(|i| docs.get(i)).map(|d| (d.doc.id.0, d.doc.name.clone())).collect()
@@ -311,14 +311,14 @@ mod tests {
         app.run("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
         app.run("layer.new.layer", json!({})).unwrap();
         app.session.set_active(2);
-        let ids = [id(&app, 2), id(&app, 0), id(&app, 1)];
+        let ids = [id(&app, 0), id(&app, 1), id(&app, 2)];
         let offered = sources(&app);
-        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "the active one first");
+        assert_eq!(offered.iter().map(|s| s.0).collect::<Vec<_>>(), ids, "in the order they opened, the active one too (#32095)");
         let f = open_fields(&offered, false);
         // #32100: the dialog opens on Multichannel, one channel per document.
         assert_eq!(f.text("mode"), Some(MULTICHANNEL));
         assert_eq!(picks(&f, offered.len()), ids, "one each, none repeated");
-        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": MULTICHANNEL, "documents": [2, 0, 1]}));
+        assert_eq!(params(&app, &offered, &f).unwrap(), json!({"mode": MULTICHANNEL, "documents": [0, 1, 2]}));
         assert!(open(&mut PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default())).is_none());
     }
 
