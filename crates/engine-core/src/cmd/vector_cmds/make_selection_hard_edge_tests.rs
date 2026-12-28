@@ -105,6 +105,8 @@ fn coordinates_far_outside_the_canvas_keep_the_pixels_right() {
     let mask = hard(json!({"subpaths": [polygon(&[[-1e20, -1e20], [100.0, 100.0], [-1e20, 100.0]])]}));
     for y in [0, 50, 99] {
         assert_eq!([mask[y * 400], mask[y * 400 + y + 1]], [1.0, 0.0], "row {y}");
+        // The centre of pixel (y, y) lies exactly on the right edge, so it counts.
+        assert_eq!(mask[y * 400 + y], 1.0, "row {y}");
     }
     // The slanted edge crosses the canvas at y = 4: row 3 is outside and row 4 inside, as with Anti-aliased on (#5195).
     // `path.set` refuses such a path, so it is put into the document directly.

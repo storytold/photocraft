@@ -701,15 +701,35 @@ fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
     mask
 }
 
+/// `a - b` rounded, and what the rounding lost (exact for finite results: `a - b = difference + lost`).
+fn two_difference(a: f64, b: f64) -> (f64, f64) {
+    let difference = a - b;
+    let virtual_b = a - difference;
+    (difference, (a - (difference + virtual_b)) + (virtual_b - b))
+}
+
 /// Where the edge from `top` to `bottom` (`top.1 < bottom.1`, all finite) crosses the line `y = centre`, which lies
 /// between them. The edge keeps its own slope however far its ends lie outside the canvas.
 fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
     // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
     let near = if centre - top.1 <= bottom.1 - centre { top } else { bottom };
-    let (dx, dy, rise) = (bottom.0 - top.0, bottom.1 - top.1, centre - near.1);
-    let scaled = dx * rise;
-    if dx.is_finite() && dy.is_finite() && scaled.is_finite() {
-        return near.0 + scaled / dy;
+    let rise = centre - near.1;
+    let ((dx, dx_lost), (dy, dy_lost)) = (two_difference(bottom.0, top.0), two_difference(bottom.1, top.1));
+    if dx.is_finite() && dy.is_finite() {
+        if dx_lost == 0.0 && dy_lost == 0.0 {
+            let scaled = dx * rise;
+            if scaled.is_finite() {
+                return near.0 + scaled / dy;
+            }
+        } else {
+            // A difference that rounded (an end far outside next to one inside) would move a crossing off a pixel
+            // centre. The slope with the rounding put back is exact where the true slope is, as for a diagonal.
+            let relative = |lost: f64, whole: f64| if lost == 0.0 { 0.0 } else { lost / whole };
+            let slope = dx / dy * (1.0 + (relative(dx_lost, dx) - relative(dy_lost, dy)));
+            if slope.is_finite() && (rise * slope).is_finite() {
+                return near.0 + rise * slope;
+            }
+        }
     }
     // Extreme coordinates: halve every difference so that none overflows, and take the ratio first. The nearer end is
     // at most half way, so the offset is at most half of `dx` and the crossing stays between the two ends.
