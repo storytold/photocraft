@@ -125,7 +125,9 @@ fn smart_objects_and_filters_survive_psd() {
         s.execute("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 64})).unwrap();
         s.execute("filter.noise.addNoise", json!({"amount": 20, "seed": 3, "distribution": "gaussian"})).unwrap();
         s.execute("select.deselect", json!({})).unwrap();
-        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": "screen"})).unwrap();
+        // RGB 32-bit documents refuse Screen (#26619).
+        let blend = if depth == 32 { "multiply" } else { "screen" };
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "blend": blend})).unwrap();
         s.execute("filter.stylize.emboss", json!({"angle": 120, "height": 2, "amount": 80})).unwrap();
         s.execute("layer.smartFilter.setVisible", json!({"index": 2, "visible": false})).unwrap();
         let id = s.active().unwrap().active_layer.unwrap().0;

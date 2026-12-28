@@ -123,6 +123,11 @@ const OPENABLE: &[&str] = &[
     "nrw", "arw", "pef", "tx",
 ];
 
+/// `path` as an absolute path (as given when the working directory can't be told).
+pub(super) fn absolute_path(path: &str) -> String {
+    std::path::absolute(path).map_or_else(|_| path.to_string(), |a| a.to_string_lossy().into_owned())
+}
+
 pub(crate) fn file_name(path: &str) -> String {
     path.rsplit(['/', '\\']).next().unwrap_or(path).to_string()
 }
@@ -147,12 +152,25 @@ pub fn layered_extension(ext: &str) -> bool {
 }
 
 /// Whether a file in format `ext` (lower-case) holds the whole of `doc`, so it can be the
-/// document's own file: .pcraft always; PSD and PSB unless they drop a layer kind only .pcraft
-/// keeps (surface mockups, Clarity and dehaze layers); OpenRaster only when it drops nothing (no
-/// adjustment layers, styles, masks…, [`photocraft_io::ora_losses`]). A save to a format that
-/// doesn't hold the document is a copy, and File › Save goes through Save As, so an editable
-/// original is never overwritten with less than it had (#3806).
+/// document's own file: its layers ([`holds_layers`]) and its Content Credentials setting, which
+/// only .pcraft stores ([`loses_content_credentials`]). A save to a format that doesn't hold the
+/// document is a copy, and File › Save goes through Save As, so an editable original is never
+/// overwritten with less than it had (#3806).
 pub fn holds(doc: &photocraft_doc::Document, ext: &str) -> bool {
+    !loses_content_credentials(doc, Some(ext)) && holds_layers(doc, ext)
+}
+
+/// Whether a save of `doc` in format `ext` (lower-case) leaves its Content Credentials setting out:
+/// it is on and the format isn't .pcraft. Such a save must not leave the document saved (#16838).
+pub fn loses_content_credentials(doc: &photocraft_doc::Document, ext: Option<&str>) -> bool {
+    doc.content_credentials && ext != Some(photocraft_format::EXTENSION)
+}
+
+/// Whether a file in format `ext` (lower-case) keeps the layers of `doc`: .pcraft always; PSD and
+/// PSB unless they drop a layer kind only .pcraft keeps (surface mockups, Clarity and dehaze
+/// layers); OpenRaster only when it drops nothing (no adjustment layers, styles, masks…,
+/// [`photocraft_io::ora_losses`]).
+pub fn holds_layers(doc: &photocraft_doc::Document, ext: &str) -> bool {
     match ext {
         "pcraft" => true,
         "psd" | "psb" => layered_losses(doc).is_empty(),
@@ -167,14 +185,20 @@ pub fn holds_at(doc: &photocraft_doc::Document, path: &str) -> bool {
 }
 
 /// What a save of `doc` to `path` would leave out when its format can't hold it: OpenRaster's
-/// [`photocraft_io::ora_losses`], and what PSD, PSB and layered TIFF have no block for; empty for
-/// other formats.
+/// [`photocraft_io::ora_losses`], what PSD, PSB and layered TIFF have no block for, and, in any
+/// format but .pcraft, a Content Credentials setting that is on. Empty otherwise, and for a path
+/// without an extension.
 pub fn losses_at(doc: &photocraft_doc::Document, path: &str) -> Vec<String> {
-    match extension(path).as_deref() {
+    let ext = extension(path);
+    let mut out = match ext.as_deref() {
         Some("ora") => photocraft_io::ora_losses(doc),
         Some("psd" | "psb" | "tif" | "tiff") => layered_losses(doc),
         _ => Vec::new(),
+    };
+    if ext.is_some() && loses_content_credentials(doc, ext.as_deref()) {
+        out.push("the Content Credentials setting".into());
     }
+    out
 }
 
 /// What PSD's layer blocks (also a layered TIFF's) can't keep of `doc`.
@@ -289,6 +313,15 @@ pub fn untitled_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     (1..).map(|i| format!("{base}-{i}")).find(|n| !taken(n)).unwrap_or_default()
 }
 
+/// "`base`-N" with N one above the highest number of that form among the `open` names, or the next
+/// one above it that isn't `taken` (#28389). With no number left above it, the first free one.
+pub(super) fn name_after_highest<'a>(base: &str, open: impl Iterator<Item = &'a str>, taken: impl Fn(&str) -> bool) -> String {
+    let number = |name: &str| name.strip_prefix(base)?.strip_prefix('-')?.parse::<u64>().ok();
+    let highest = open.filter_map(number).max().unwrap_or(0);
+    let above = highest.checked_add(1).and_then(|next| (next..=u64::MAX).map(|i| format!("{base}-{i}")).find(|n| !taken(n)));
+    above.unwrap_or_else(|| untitled_name(base, taken))
+}
+
 /// The name a document opened from `path` gets when `path` is a template: the first "Untitled-N"
 /// no open document has.
 pub fn template_name(s: &Session, path: &str) -> Option<String> {
@@ -305,31 +338,62 @@ pub fn stem(path: &str) -> String {
 
 /// Whether `a` and `b` name the same file: the same text, or, when both exist, the same file on
 /// disk (a hard link, a different case on a case-insensitive volume, `./` or `..` in one of them).
+/// Files that could not be read count as different; [`same_file_checked`] tells them apart.
 pub fn same_file(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    same_file_checked(a, b).unwrap_or(false)
+}
+
+/// [`same_file`], with `None` when the answer is not known: a file exists but could not be read (a share that dropped, a
+/// folder that is not allowed), so it may be the same file. A file that is not there is known to be another one.
+pub fn same_file_checked(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> Option<bool> {
     let (a, b) = (a.as_ref(), b.as_ref());
     if a == b {
-        return true;
+        return Some(true);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
-            return x.dev() == y.dev() && x.ino() == y.ino();
+    same_file_on_disk(a, b)
+}
+
+/// What a failed read of two files says: `Some(false)` when one of them is not there, as it cannot be the other one
+/// whatever happened to that one; else `None`, not known.
+#[cfg(any(unix, windows))]
+fn unread(errors: [Option<std::io::Error>; 2]) -> Option<bool> {
+    // ERROR_BAD_NETPATH and ERROR_BAD_NET_NAME are `NotFound` too, though they only say that the server or share is off.
+    let unreachable = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(53 | 67));
+    let gone = |e: &std::io::Error| !unreachable(e) && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    errors.iter().flatten().any(gone).then_some(false)
+}
+
+#[cfg(unix)]
+fn same_file_on_disk(a: &std::path::Path, b: &std::path::Path) -> Option<bool> {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => Some(x.dev() == y.dev() && x.ino() == y.ino()),
+        (x, y) => unread([x.err(), y.err()]),
+    }
+}
+
+#[cfg(windows)]
+fn same_file_on_disk(a: &std::path::Path, b: &std::path::Path) -> Option<bool> {
+    // The volume serial number and file index of each, as unix compares dev and inode, so a
+    // hard link (another name for the file) is the same file.
+    match same_file::is_same_file(a, b) {
+        Ok(same) => return Some(same),
+        Err(e) => {
+            if let Some(known) = unread([Some(e), None]) {
+                return Some(known);
+            }
         }
     }
-    #[cfg(windows)]
-    {
-        // The volume serial number and file index of each, as unix compares dev and inode, so a
-        // hard link (another name for the file) is the same file.
-        if let Ok(same) = same_file::is_same_file(a, b) {
-            return same;
-        }
-        // Should a file not open: NTFS and FAT compare names without case.
-        if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-            return x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase();
-        }
+    // Should a file not open: NTFS and FAT compare names without case. Other names may still be hard links to one file.
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => (x.to_string_lossy().to_lowercase() == y.to_string_lossy().to_lowercase()).then_some(true),
+        (x, y) => unread([x.err(), y.err()]),
     }
-    false
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file_on_disk(_: &std::path::Path, _: &std::path::Path) -> Option<bool> {
+    Some(false)
 }
 
 /// Resolve a future output path component by component. Existing symlinks are followed before
@@ -384,6 +448,14 @@ fn resolved_paths_match(a: &std::path::Path, b: &std::path::Path, case_sensitive
         (Some(a_text), Some(b_text)) if a_text.to_lowercase() == b_text.to_lowercase() => !case_sensitive().unwrap_or(false),
         _ => false,
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn a_server_that_is_off_does_not_prove_a_file_is_not_there() {
+    let error = |code| Some(std::io::Error::from_raw_os_error(code));
+    assert_eq!([53, 67].map(|code| unread([error(code), None])), [None, None]);
+    assert_eq!(unread([error(53), error(2)]), Some(false), "the other file is known not to be there");
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "windows")))]

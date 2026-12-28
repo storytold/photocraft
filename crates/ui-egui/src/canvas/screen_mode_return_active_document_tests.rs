@@ -258,8 +258,15 @@ fn f_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
 }
 
 #[test]
-fn escape_from_full_screen_with_menu_bar_preserves_document_and_native_focus() {
-    return_to_standard_preserves_document_and_native_focus("fullScreenWithMenuBar", true);
+fn escape_in_full_screen_with_menu_bar_keeps_the_mode_and_the_hidden_windows() {
+    let (mut h, desktop) = floating_pair();
+    mode(&mut h, &desktop, "fullScreenWithMenuBar");
+    let shown = h.state().session.active().unwrap().doc.id;
+    key(&mut h, &desktop, egui::Key::Escape);
+    steps(&mut h, &desktop, 4);
+    assert_eq!(h.state().ui.view.screen_mode, ScreenMode::FullScreenWithMenuBar);
+    assert_eq!(h.state().session.active().unwrap().doc.id, shown);
+    assert!(desktop.borrow().windows.is_empty(), "the native windows stay hidden");
 }
 
 #[test]

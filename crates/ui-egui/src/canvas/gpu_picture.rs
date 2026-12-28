@@ -6,12 +6,12 @@ use std::sync::Arc;
 use craft::behavior::CanvasView;
 use craft::ui::canvas::AppPaint;
 
-use super::display::{LiveProposal, hdr_preview, sync_display_lut};
+use super::display::{LiveProposal, active_only_key, hdr_preview, sync_display_lut};
 use super::document_display::CanvasHost;
 use super::filter_preview::{ensure_adjust_proxy, ensure_filter_preview, ensure_proxy_preview, filter_preview_display_doc};
 use super::textures::{ensure_gpu, preview_bounds, redraw_focus};
 use super::{Document, PhotocraftApp, viewport_pages};
-use crate::gpu_canvas::ViewParams;
+use crate::gpu_canvas::{CheckerUnder, ViewParams};
 use photocraft_geom::Rect as DRect;
 
 #[cfg(test)]
@@ -98,6 +98,11 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
         app.navigator_gpu.remove(&doc.id);
+        // These textures hold the document's every layer: under View › Show Active Layer Only (#9705) the CPU canvas
+        // draws the filtered preview instead (`canvas_picture`).
+        if active_only_key(app, doc) != 0 {
+            return None;
+        }
         let k = k.max(1);
         let reduced = [doc.size.width.div_ceil(k), doc.size.height.div_ceil(k)];
         let shown = filter_preview_display_doc(app, doc, key);
@@ -153,13 +158,14 @@ impl GpuPicture {
 
     /// The picture as the app's paint of a framework `RasterDisplay`, which calls it once for the document and once
     /// for each View › Pattern Preview copy, with the view shifted to the copy. Each call is its own draw, keyed by
-    /// its place in the pass, so the copies reuse the same few uniform buffers as the view pans.
-    pub(crate) fn into_paint<'a>(self) -> AppPaint<'a, CanvasView> {
+    /// its place in the pass, so the copies reuse the same few uniform buffers as the view pans. `checker` is the one
+    /// checkerboard under them all.
+    pub(crate) fn into_paint<'a>(self, checker: Option<CheckerUnder>) -> AppPaint<'a, CanvasView> {
         let mut n = 0u64;
         AppPaint::new(move |cx, view: CanvasView| {
             let key = if n == 0 { self.params.view_key } else { egui::Id::unique((self.params.view_key, "copy", n)).value() };
             n += 1;
-            crate::gpu_canvas::GpuCanvas::paint(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) });
+            crate::gpu_canvas::GpuCanvas::paint_over(&cx.painter, view.rect, ViewParams { view_key: key, ..self.params(&view) }, checker);
         })
     }
 }

@@ -36,6 +36,10 @@ the commit in `craft-i18n.rev`; without it PhotoCraft builds and runs in English
 | Srpski (latinica) | `sr-latn` | one / few / other (teens use other) |
 | Bosanski | `bs` | one / few / other (teens use other) |
 | हिन्दी | `hi` | one (0 and 1) / other |
+| ગુજરાતી | `gu` | one (0 and 1) / other |
+| ಕನ್ನಡ | `kn` | one (0 and 1) / other |
+| മലയാളം | `ml` | one / other |
+| ଓଡ଼ିଆ | `or` | one / other |
 | Svenska | `sv` | one / other |
 | Suomi | `fi` | one / other (partitive after every count but 1) |
 | Dansk | `da` | one / other |
@@ -106,8 +110,8 @@ The native-only, pinned `sys-locale` dependency provides safe Rust access to the
 override falls back to English. Empty overrides use the system. Unix locale variables do not
 override Windows/macOS UI-language preferences. Tags are read once per process (at most 64,
 128 bytes each) and matched against the supported language registry. Changes to the
-OS language list itself take effect at the next launch. The web build keeps its existing
-English Auto fallback until browser-locale detection is implemented.
+OS language list itself take effect at the next launch. The web build follows the browser's
+language list.
 
 API implementation and licensing: [sys-locale](https://github.com/1Password/sys-locale).
 
@@ -161,8 +165,10 @@ Other languages retain the system's CJK fallback preference for document names a
 
 Font files are not added to this repository. Native rendering uses installed system fonts
 and the optional craft-fonts build input; see [Fonts](development.md#fonts-craft-fonts).
-The web build can select every catalog, but CJK glyph delivery and automatic browser-locale
-detection remain separate outstanding work. Switching catalogs does not supply missing fonts.
+The web build has no system fonts: a script outside Inter and JetBrains Mono needs a font the host
+serves ([Fonts](../packaging/web/README.md#fonts)). Gujarati, Kannada, Malayalam and Odia are offered
+there only while the host serves one for their script; until then the interface stays in English.
+The other languages are always offered, and switching catalogs does not supply missing fonts.
 
 ## Add or maintain a catalog
 

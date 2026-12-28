@@ -28,7 +28,8 @@ fn text(s: &Session) -> &TextLayer {
 }
 
 fn text_box(s: &Session) -> [f64; 4] {
-    photocraft_text::shared().lock().unwrap().layout(text(s), 72.0).bounds().unwrap().map(f64::from)
+    let layout = photocraft_text::shared().lock().unwrap().layout(text(s), 72.0);
+    photocraft_text::render::warp_box(&layout, text(s)).unwrap().map(f64::from)
 }
 
 fn doc_box(s: &Session) -> [f64; 4] {

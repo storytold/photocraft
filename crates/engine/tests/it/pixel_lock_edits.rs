@@ -30,6 +30,7 @@ fn locked_layer_edits_are_refused() {
         ("image.autoColor", json!({})),
     ] {
         let mut s = locked();
+        s.execute("select.all", json!({})).unwrap();
         let before = px(&s);
         let r = s.execute(cmd, p);
         assert!(r.is_err(), "{cmd} edited a locked layer: {r:?}");
@@ -56,6 +57,7 @@ fn unlocked_layer_edits_still_work() {
     s.execute("layer.lockLayers", json!({"pixels": false})).unwrap();
     s.execute("image.adjustments.invert", json!({})).unwrap();
     assert_eq!(px(&s), [0.0, 1.0, 1.0, 1.0]);
+    s.execute("select.all", json!({})).unwrap();
     s.execute("edit.clear", json!({})).unwrap();
     assert_eq!(px(&s)[3], 0.0);
 }

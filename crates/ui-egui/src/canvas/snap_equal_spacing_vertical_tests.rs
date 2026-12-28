@@ -1,8 +1,8 @@
 //! #19830: equal gaps between layers stacked in a column are marked as in a row (#16854), turned: an arrow down each
 //! gap at the mean of the two neighbours' centre x, whatever their widths, labelled with its length. Each neighbouring
 //! pair must overlap in x; gaps must be equal to the pixel. The arrowheads and the pill left of the line are drawn by
-//! craft-libs' smart guides and tested there. Runs of four or more objects and zooms other than 100 % were not
-//! measured: the three-object rule stays.
+//! craft-libs' smart guides and tested there. Every equal gap of a longer run is marked, in a column as in a row
+//! (#28968); longer columns and zooms other than 100 % were not measured.
 
 use craft::behavior::kurbo::Point;
 use craft::ui::canvas_controls::Measure;
@@ -126,7 +126,7 @@ fn the_gaps_stay_shown_while_the_drag_rests() {
 }
 
 #[test]
-fn holding_the_suspend_key_mid_drag_hides_the_gaps() {
+fn holding_the_suspend_key_mid_drag_keeps_the_gaps() {
     let mut app = column(true);
     let none = egui::Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 610.0, y: 510.0, pressure: 1.0 }, none);
@@ -136,6 +136,6 @@ fn holding_the_suspend_key_mid_drag_hides_the_gaps() {
     let suspend = if cfg!(target_os = "macos") { egui::Modifiers::CTRL } else { egui::Modifiers::COMMAND };
     crate::canvas::testing::modifiers(&mut app, suspend);
     let held = app.canvas_tools.last_response.take().unwrap_or_default().measures;
-    assert!(held.is_empty(), "the suspend key held shows no gaps: {held:?}");
+    assert_eq!(column_ends(&held).len(), 2, "the suspend key stops the pull, not the marks (#28342): {held:?}");
     tool_event(&mut app, ToolEvent::Up { x: 155.0, y: 420.0 }, suspend);
 }
