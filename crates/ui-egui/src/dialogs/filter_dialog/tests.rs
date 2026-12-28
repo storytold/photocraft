@@ -1521,6 +1521,27 @@ fn proxy_previews_scale_only_lengths() {
     let (k, diff) = error("filter.other.offset", json!({"horizontal": 10, "vertical": -5, "undefinedAreas": "wrap"}));
     assert_eq!(k, 1, "Offset by an odd distance previews at full size");
     assert!(diff < 0.01, "Offset by an odd distance: {diff}");
+    // What OK applies, from a session of its own: the preview must not be compared with itself.
+    let applied_offset = |p: &Value| {
+        let mut s = photocraft_engine::Session::new();
+        s.add_document(doc.clone(), None);
+        s.execute("filter.other.offset", p.clone()).unwrap();
+        photocraft_compose::flatten(&s.active().unwrap().doc)
+    };
+    for p in [
+        json!({"horizontal": 10, "vertical": -5, "undefinedAreas": "wrap"}),
+        json!({"horizontal": -5, "vertical": 0, "undefinedAreas": "wrap"}),
+        json!({"horizontal": 40, "vertical": -24, "undefinedAreas": "wrap"}),
+    ] {
+        let k = preview_factor("filter.other.offset", &p, 4);
+        let shown = photocraft_compose::flatten(&preview_document(&doc, Some(bg), "filter.other.offset", &p, k).unwrap());
+        let diff = mean_abs(&sample_every_kth(&applied_offset(&p), k), &sample_every_kth(&shown, 1));
+        assert!(diff < 0.01, "Offset {p}: the preview differs from what OK applies ({diff})");
+    }
+    // Where a full-size preview is too slow (the web build), a shift with no divisor above 1 keeps the reduced factor;
+    // shifts that divide evenly are as exact as on the desktop.
+    let inline = |h: i32, v: i32| planned_factor("filter.other.offset", &json!({"horizontal": h, "vertical": v}), 4, false);
+    assert_eq!((inline(5, 0), inline(10, -5), inline(40, -24), inline(-6, 4), inline(0, 0)), (4, 4, 4, 2, 4));
     // Roundness at a fractional radius: at 6.5 px, k = 3 reaches floor(2.17) = 2 proxy px along an
     // axis (6 px), where k = 4 reached floor(1.63) = 1 (4 px), so the chosen factor previews closer
     // to what OK applies than k = 4 did (#10474).
