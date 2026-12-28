@@ -9,6 +9,7 @@ use super::dialogs::front;
 use super::options::{pixel_aspect_ratio, show_slot, snap_slot};
 use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
+use crate::canvas::compare_split::COMMAND as COMPARE;
 
 /// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
 const PANEL_IDS: [&str; 30] = [
@@ -104,7 +105,7 @@ pub fn handles(id: &str) -> bool {
         return FontPreview::parse(k).is_some();
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k);
+        return LANGUAGE.contains(&k) || crate::type_tool::language_options::handles(k);
     }
     if let Some(k) = id.strip_prefix("window.arrange.") {
         return arrange_command(k).is_some();
@@ -121,6 +122,7 @@ pub fn handles(id: &str) -> bool {
                 | "view.pixelArtPreview"
                 | "view.rotateView"
                 | "view.actualSize"
+                | COMPARE
         )
 }
 
@@ -137,6 +139,7 @@ pub fn needs_document(id: &str) -> bool {
             | "view.extras"
             | "view.flipHorizontal"
             | "view.patternPreview"
+            | COMPARE
             | "view.pixelAspectRatioCorrection"
             | "view.pixelAspectRatio.custom"
             | "view.pixelAspectRatio.reset"
@@ -286,6 +289,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         "view.screenMode.cycle" | "view.screenMode.cycleBack" => app.ui.text_edit.is_none() && doc,
         "view.screenMode.fullScreen" | "view.screenMode.fullScreenWithMenuBar" => doc,
         "view.rotateView" | "view.actualSize" => doc,
+        COMPARE => crate::canvas::compare_split::on(app) || crate::canvas::compare_split::available(app),
         // The tile bounds outline the document among the Pattern Preview copies, so there is nothing to show without them.
         TILE_BOUNDS => doc && app.ui.view.pattern_preview,
         // None has something to clear only while a Snap To target is checked (#19606).
@@ -314,6 +318,7 @@ pub(super) fn is_enabled_with_engine(app: &PhotocraftApp, id: &str, engine_enabl
         #[cfg(target_arch = "wasm32")]
         "file.export.dataSetsAsFiles" => false,
         i if i.starts_with("type.fontPreviewSize.") => app.ui.text_edit.is_none(),
+        i if i.starts_with("type.languageOptions.") => crate::type_tool::language_options::is_enabled(app, &i["type.languageOptions.".len()..]),
         i if wraps(i) => engine_enabled(),
         _ => true,
     })
@@ -393,7 +398,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         return FontPreview::parse(k).map(|size| app.session.prefs().type_.font_preview == size);
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
-        return LANGUAGE.contains(&k).then(|| o.language_features == k);
+        return if LANGUAGE.contains(&k) { Some(o.language_features == k) } else { crate::type_tool::language_options::checked(app, k) };
     }
     if let Some(k) = id.strip_prefix("window.arrange.")
         && let Some(on) = layout_checked(app, k)
@@ -417,6 +422,7 @@ pub fn checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         "view.flipHorizontal" => o.flip_horizontal,
         "view.pixelAspectRatioCorrection" => o.pixel_aspect_correction,
         "view.patternPreview" => o.pattern_preview,
+        COMPARE => crate::canvas::compare_split::on(app),
         "view.pixelArtPreview" => o.pixel_art_preview,
         _ => return None,
     })
@@ -444,7 +450,7 @@ pub fn show_dashed(app: &PhotocraftApp, id: &str) -> bool {
 
 /// Checkmarks of the Type menu's anti-aliasing, orientation and OpenType items, for the layer the
 /// options bar and Properties show: the one being edited, else the active or a selected type layer.
-/// With several selected, anti-aliasing reads the topmost type layer instead (#32316).
+/// With several selected, anti-aliasing and orientation read the topmost type layer instead (#32316, #32349).
 /// Anti-aliasing and orientation stay check items (`Some(false)`) without a type layer: a native
 /// menu can't change an item's kind in place.
 fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -453,13 +459,13 @@ fn type_checked(app: &PhotocraftApp, id: &str) -> Option<bool> {
         let single = app.ui.text_edit.is_none() && app.session.active().is_some_and(|state| state.selected_layers().len() == 1);
         return Some(single && t.and_then(|text| text.warp.as_ref()).is_some_and(|warp| warp.style != "warpNone"));
     }
+    // Selected layers come in bottom-to-top order.
+    let topmost = || crate::type_tool::formatting_targets(app).pop().map(|(t, _)| t);
     if let Some(k) = id.strip_prefix("type.antiAlias.") {
-        // Selected layers come in bottom-to-top order.
-        let topmost = crate::type_tool::formatting_targets(app).pop();
-        return Some(topmost.is_some_and(|(t, _)| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
+        return Some(topmost().is_some_and(|t| photocraft_engine::type_extra_cmds::aa_name(t.antialias) == k));
     }
     if let Some(k) = id.strip_prefix("type.orientation.") {
-        return Some(t.is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
+        return Some(topmost().is_some_and(|t| (t.orientation == photocraft_doc::text::Orientation::Vertical) == (k == "vertical")));
     }
     // The reference shows Justification Alternates unchecked in every state measured, also with
     // `jalt` on (#18313).
@@ -805,6 +811,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
     if id == "view.rotateView" {
         return rotate_command(app, p);
     }
+    if id == COMPARE {
+        return crate::canvas::compare_split::command(app, p);
+    }
     // One store: the font picker reads the same preference.
     if let Some(k) = id.strip_prefix("type.fontPreviewSize.") {
         app.run("prefs.set", json!({"values": {"type.fontPreview": k}}))?;
@@ -941,6 +950,9 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
         return Ok(json!({"pixelAspectRatio": pixel_aspect_ratio(k)}));
     }
     if let Some(k) = id.strip_prefix("type.languageOptions.") {
+        if crate::type_tool::language_options::handles(k) {
+            return crate::type_tool::language_options::run(app, k, p);
+        }
         o.language_features = k.to_string();
         return Ok(json!(k));
     }
@@ -1069,3 +1081,7 @@ mod snap_to_none_tests;
 #[cfg(test)]
 #[path = "../view_show_enabled_states_tests.rs"]
 mod view_show_enabled_states_tests;
+
+#[cfg(test)]
+#[path = "../type_orientation_check_tests.rs"]
+mod type_orientation_check_tests;

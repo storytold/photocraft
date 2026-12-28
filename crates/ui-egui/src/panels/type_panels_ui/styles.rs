@@ -9,7 +9,7 @@ use craft::ui::contract::Bind;
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use photocraft_doc::text::{CharStyle, ParagraphStyle};
-use photocraft_engine::type_styles_cmds::LOAD_CHARACTER_STYLES;
+use photocraft_engine::type_styles_cmds::{LOAD_CHARACTER_STYLES, LOAD_PARAGRAPH_STYLES};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -52,7 +52,7 @@ pub(crate) fn character_source_states(app: &PhotocraftApp, name: &'static str) -
 }
 
 /// The Paragraph Styles panel menu's rows, in the reference application's groups (#31500). Rename Style (#31499) goes
-/// before Duplicate Style and Load Paragraph Styles… (#31490) after Redefine Style.
+/// before Duplicate Style.
 pub(crate) fn paragraph_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
     let command = |command: TextStyleCommand| PanelRow::Command(command.into());
     let [load, save] = DEFAULT_TYPE_STYLES.map(paragraph_row);
@@ -63,6 +63,7 @@ pub(crate) fn paragraph_panel_rows(_app: &PhotocraftApp) -> Vec<PanelRow> {
         command(TextStyleCommand::Duplicate),
         command(TextStyleCommand::Delete),
         command(TextStyleCommand::Redefine),
+        PanelRow::Labelled(tl!("Load Paragraph Styles…").to_string().into(), CommandRef::new(LOAD_PARAGRAPH_STYLES)),
         PanelRow::Separator,
         command(TextStyleCommand::ClearOverride),
         PanelRow::Separator,
@@ -78,11 +79,14 @@ fn paragraph_row(id: &str) -> CommandRef {
     CommandRef::with_params(id, json!({ "panel": "paragraphStyles" }))
 }
 
-/// The states of the [`paragraph_row`]s: enabled when the Type menu's entries are.
+/// The states of the [`paragraph_row`]s, enabled when the Type menu's entries are, and of Load Paragraph Styles…, off
+/// while several paragraph styles are selected too.
 pub(crate) fn paragraph_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let enabled = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
-    derived_states(app, name, &enabled, || {
-        DEFAULT_TYPE_STYLES.into_iter().zip(enabled).map(|(id, on)| (paragraph_row(id), CommandState::new().enabled(on))).collect()
+    let defaults = DEFAULT_TYPE_STYLES.map(|id| crate::menus::is_enabled(app, id));
+    let load = app.ui.type_panels.style_selection[1].items.len() <= 1 && crate::menus::is_enabled(app, LOAD_PARAGRAPH_STYLES);
+    derived_states(app, name, &(defaults, load), || {
+        let rows = DEFAULT_TYPE_STYLES.map(paragraph_row).into_iter().zip(defaults);
+        rows.chain([(CommandRef::new(LOAD_PARAGRAPH_STYLES), load)]).map(|(command, on)| (command, CommandState::new().enabled(on))).collect()
     })
 }
 
@@ -98,6 +102,18 @@ pub(crate) fn paragraph_run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, 
 // panel kind and the panel's `Facts` (picked row, selection) are private, so the panel's own scope delivers it.
 pub(crate) fn run_fired(_app: &mut PhotocraftApp, _ctx: &egui::Context, _command: &CommandRef) -> bool {
     false
+}
+
+/// Deletes the paragraph style `id`. During a text edit it is part of the edit's state, so Cancel takes it back with
+/// the rest (#31560).
+fn delete_paragraph_style(app: &mut PhotocraftApp, id: u64) {
+    let mut p = json!({ "id": id });
+    if let Some(ed) = crate::type_tool::active_edit(app) {
+        p["coalesce"] = json!(ed.session);
+    }
+    if super::run(app, "type.paragraphStyle.delete", p).is_some() {
+        crate::type_tool::name_edit_history(app);
+    }
 }
 
 /// Whether the runs, each a length and a value, that reach into `start..end` all have the same value.
@@ -190,15 +206,15 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
     };
 
     let mut selection = app.ui.type_panels.style_selection[kind_index].clone();
-    // Two documents share style ids, so a selection and the list's keyboard row, which Delete falls back to, count only
-    // in the document they were made in (#27582).
-    let document = app.session.active_tracked().map(|st| st.source()).filter(|_| !paragraph);
-    if !paragraph && app.ui.type_panels.style_selection_document != document {
-        app.ui.type_panels.style_selection_document = document;
+    // Two documents share style ids, so a selection and the list's keyboard row count only in the
+    // document they were made in (#27582, #31492).
+    let document = app.session.active_tracked().map(|st| st.source());
+    if app.ui.type_panels.style_selection_document[kind_index] != document {
+        app.ui.type_panels.style_selection_document[kind_index] = document;
         selection = Default::default();
     }
     // Deleted styles no longer count as selected (#27582).
-    if !paragraph && list.is_some() && !selection.items.is_empty() {
+    if list.is_some() && !selection.items.is_empty() {
         selection.items.retain(|id| rows.iter().any(|row| row.id == *id));
         if selection.lead.is_none_or(|lead| !selection.items.contains(&lead)) {
             selection.lead = selection.items.last().copied();
@@ -213,9 +229,13 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         .target(has_target)
         .text_selected(text_selected)
         .four_button_footer(!paragraph)
-        .pick_several(!paragraph)
+        .pick_several(true)
         .empty(tl!("No document"));
-    let output = if paragraph { list_panel.show(ui) } else { ui.push_id(document, |ui| list_panel.show(ui)).inner };
+    // The runtime's events also hold a key it gave to the list, which egui's input does not.
+    let delete_key = craft::ui::runtime::keys::pass_events(ui.ctx())
+        .iter()
+        .any(|(_, event)| matches!(event, egui::Event::Key { key: egui::Key::Delete | egui::Key::Backspace, pressed: true, .. }));
+    let output = ui.push_id(document, |ui| list_panel.show(ui)).inner;
     let highlighted: Vec<u64> = rows.iter().map(|r| r.id).filter(|id| selection.contains(id)).collect();
     app.ui.type_panels.style_selection[kind_index] = selection;
 
@@ -223,7 +243,10 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         app.ui.status = message.text.as_str().to_owned();
         app.ui.status_error = matches!(message.tone, craft::theme::variant::Tone::Bad);
     }
-    match output.action {
+    // After a delete the list's keyboard row moves to a neighbour that nobody selected: the next Delete key leaves it alone
+    // (#31492), unless the text uses it. A Delete from a row's menu acts on that row, selected or not.
+    let deletable = |id: u64| !delete_key || highlighted.contains(&id) || (highlighted.is_empty() && cur_id == Some(id));
+    match output.action.filter(|action| !matches!(action, TextStyleAction::Delete(id) if !deletable(*id))) {
         Some(TextStyleAction::Apply { id, clear_overrides, .. }) => {
             let mut p = tgt.clone();
             p["id"] = json!(id);
@@ -278,7 +301,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         Some(TextStyleAction::Delete(id)) if !paragraph => delete_character_styles_prompt::request(app, &[id]),
         Some(TextStyleAction::DeleteHighlighted) if !paragraph => delete_character_styles_prompt::request(app, &highlighted),
         Some(TextStyleAction::Delete(id)) => {
-            super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+            delete_paragraph_style(app, id);
             app.ui.type_panels.options = None;
         }
         Some(TextStyleAction::Options(id)) if !paragraph => {
@@ -295,7 +318,7 @@ pub fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui, paragraph: bool) {
         }
         Some(TextStyleAction::DeleteHighlighted) => {
             for id in highlighted.iter().filter(|id| **id != 0) {
-                super::run(app, &format!("{prefix}.delete"), json!({ "id": id }));
+                delete_paragraph_style(app, *id);
             }
             app.ui.type_panels.options = None;
         }

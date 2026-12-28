@@ -1786,7 +1786,12 @@ fn selection_outcomes_with_extras_hidden() {
         assert!(!app.ui.view.extras, "{name}: Extras hidden before the command");
         let _ = app.run(command, params);
         assert!(!app.ui.view.extras, "{name}: Extras stays off (#21684)");
-        assert_eq!(crate::canvas::document_display::selection_look(&app, app.session.active_index().unwrap(), None) != (None, false), edges, "{name}");
+        assert_eq!(
+            crate::canvas::document_display::selection_look(&app, crate::canvas::document_display::CanvasHost::main(app.session.active_index().unwrap()))
+                != (None, false),
+            edges,
+            "{name}"
+        );
         if name == "show choices kept" {
             assert!(!app.ui.view.show.pixel_grid, "{name}: the pixel grid stays off");
         }

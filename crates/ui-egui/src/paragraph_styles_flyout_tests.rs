@@ -9,7 +9,8 @@ use crate::character_styles_flyout_tests::{LOAD, SAVE, entries, harness, open_me
 
 const PANEL: &str = "paragraphStyles";
 /// The panel's own entries, in order.
-const ENTRIES: [&str; 8] = ["New Paragraph Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", "Clear Override", LOAD, SAVE];
+const ENTRIES: [&str; 9] =
+    ["New Paragraph Style", "Style Options…", "Duplicate Style", "Delete Style", "Redefine Style", "Load Paragraph Styles…", "Clear Override", LOAD, SAVE];
 
 #[test]
 fn the_entries_come_in_order_and_are_greyed_without_a_document() {
@@ -17,7 +18,7 @@ fn the_entries_come_in_order_and_are_greyed_without_a_document() {
     let mut h = harness(PANEL, false);
     let rows = crate::panels::panel_docking::customized_rows(h.state(), PANEL);
     let groups: Vec<usize> = rows.split(|row| matches!(row, PanelRow::Separator)).map(<[_]>::len).collect();
-    assert_eq!(groups, [2, 3, 1, 2], "a separator between the groups");
+    assert_eq!(groups, [2, 4, 1, 2], "a separator between the groups");
     open_menu(&mut h);
     let shown = entries(&h, ENTRIES[0]);
     let (own, docks) = shown.split_at(ENTRIES.len());
