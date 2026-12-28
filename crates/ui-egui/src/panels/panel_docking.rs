@@ -105,23 +105,18 @@ pub(crate) fn focus_panel_body(app: &mut PhotocraftApp, ui: &egui::Ui, panel: &'
 /// one to the front, expanding its minimized group; `Some(false)` closes it; `None` shows a panel that is hidden,
 /// minimized or behind another tab and closes one that is in front. A panel in a column collapsed to icons opens and
 /// closes its flyout instead, and stays in the layout. The exception is `None` on Brush Settings or a style panel in
-/// front: that closes the panel from the layout (a locked workspace refuses it, and only the flyout closes).
-/// Returns whether the panel shows.
+/// front: that closes the panel from the layout. Lock Workspace keeps panels from moving, not from hiding: a toggle
+/// hides a panel under the lock too (#28310). Returns whether the panel shows.
 pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) -> Result<bool, String> {
     let panel = registry::normalize(id).ok_or_else(|| format!("`{id}` is not a registered panel"))?;
     let owned = panel.to_owned();
     // Brush Settings is a transient window (#17659): it shares the Brushes tab group, which is an icon, so a toggle
-    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout. A locked
-    // workspace refuses the close: in a flyout the toggle then closes only the flyout, as for any panel of icons.
+    // (F5) that finds it in front closes it as it did when it floated, and does not only close the flyout.
     // The style panels start closed too, so their menu entries hide them the same way (#27594).
     if show.is_none() && (panel == TRANSIENT_PANEL || registry::STYLE_GROUP.contains(&panel)) && is_front(app, panel) {
         // The flyout id outlives an expanded column until the next dock pass: only a column of icons opens it.
         let in_flyout = app.ui.docking.layout().opens_in_flyout(&owned) && app.ui.flyout.as_ref() == Some(&owned);
-        if let Err(error) = apply(app, vec![Action::close(owned)])
-            && !in_flyout
-        {
-            return Err(error);
-        }
+        hide(app, owned)?;
         if in_flyout {
             app.ui.flyout = None;
         }
@@ -138,31 +133,52 @@ pub(crate) fn show_panel(app: &mut PhotocraftApp, id: &str, show: Option<bool>) 
     if !show && !is_shown(app, panel) {
         return Ok(false);
     }
-    let (action, reveal) = if show { (Action::open(owned.clone(), None), Some(owned)) } else { (Action::close(owned), None) };
-    apply_during(app, vec![action], false, reveal)?;
+    if show {
+        // The later command wins over a hide that waits for the end of the running dock pass.
+        app.dock_model.hides.retain(|hidden| *hidden != owned);
+        apply_revealing(app, vec![Action::open(owned.clone(), None)], Some(owned))?;
+    } else {
+        hide(app, owned)?;
+    }
     Ok(show)
 }
 
+/// Closes `panel` for [`show_panel`], whether or not the workspace is locked. A close from the panel's tab or menu, or
+/// by `window.panel.close`, goes through [`apply`], which the lock refuses.
+fn hide(app: &mut PhotocraftApp, panel: String) -> Result<(), String> {
+    if !app.workspaces.set.locked {
+        return apply(app, vec![Action::close(panel)]).map(drop);
+    }
+    let (next, closed) = planned(app, &[Action::close(panel.clone())], false)?;
+    // An empty request only asks whether the dock pass runs: it then hides the panel when it ends ([`show`]).
+    if request_actions(app.ctx(), Vec::<Action<String>>::new()).is_ok() {
+        app.dock_model.hides.push(panel);
+    } else {
+        commit(app, next, &closed);
+    }
+    Ok(())
+}
+
 /// Applies `actions` to the workspace in order, all or none, under the lock: every change of the workspace from the
-/// menus, the rail, the control protocol, the dock pass and the migration goes through here. A closed Timeline stops
-/// playing, and the layout is remembered. Returns the panels the actions closed.
+/// menus, the rail, the control protocol, the dock pass and the migration goes through here, except a panel that
+/// [`show_panel`] hides under the lock ([`hide`]). A closed Timeline stops playing, and the layout is remembered.
+/// Returns the panels the actions closed.
 ///
 /// While the dock pass runs on the app's context, the workspace is on screen: actions that pass the checks go to the
 /// pass, which hands them back to [`show`] to apply here when it ends, in the same frame.
 pub(crate) fn apply(app: &mut PhotocraftApp, actions: Vec<Action<String>>) -> Result<Vec<String>, String> {
-    apply_during(app, actions, false, None)
+    apply_revealing(app, actions, None)
 }
 
-/// [`apply`], for the actions of a dock pass whose divider drag or window move is still `dragging`: the steps of a
-/// drag change the workspace, and the layout is remembered once, when the drag commits ([`show`]).
-fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragging: bool, reveal: Option<String>) -> Result<Vec<String>, String> {
+/// [`apply`], which also opens the flyout of panel `reveal` when its column is collapsed to icons.
+fn apply_revealing(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, reveal: Option<String>) -> Result<Vec<String>, String> {
     if let Some(width) = named_collapse(app, &actions).or_else(|| icon_rail_expand(app, &actions)) {
         actions.push(width);
     }
     if let Some(size) = new_dock_size(app, &actions) {
         actions.push(size);
     }
-    let (next, closed) = planned(app, &actions)?;
+    let (next, closed) = planned(app, &actions, app.workspaces.set.locked)?;
     // Window › Agent opens only with the AI-MCP flag, by whichever route would bring it into the layout (its menu
     // item, `window.toggle.agent`, `window.panel.activate`, `ui.dock`, a group, a move); one already there may still
     // move or close.
@@ -178,14 +194,22 @@ fn apply_during(app: &mut PhotocraftApp, mut actions: Vec<Action<String>>, dragg
     if request_actions(app.ctx(), actions).is_ok() {
         return Ok(closed);
     }
+    commit(app, next, &closed);
+    Ok(closed)
+}
+
+/// Makes `next` the live workspace, with the panels it `closed`. The layout is remembered, but not while a divider drag or
+/// window move runs, whoever asks for the change: the workspace then holds a step of the drag, and its end remembers the
+/// layout once ([`show`]). A drag that the dock never saw end (the Home screen drew no dock when the button went up)
+/// is over once no button is down, so the change is remembered then.
+fn commit(app: &mut PhotocraftApp, next: Workspace, closed: &[String]) {
     let before = std::mem::replace(&mut app.ui.docking, Arc::new(next));
     keep_layers_name(app, before);
-    stop_closed_timeline(app, &closed);
-    crate::tools::analysis::panels_closed(app, &closed);
-    if !dragging {
+    stop_closed_timeline(app, closed);
+    crate::tools::analysis::panels_closed(app, closed);
+    if !(app.dock_model.dragging && app.ctx().input(|i| i.pointer.any_down())) {
         crate::dock::persist(app);
     }
-    Ok(closed)
 }
 
 /// When the column arrow or iconic command collapses an expanded dock, start wide enough for the
@@ -267,7 +291,7 @@ fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Acti
         }
         _ => return None,
     };
-    let (next, _) = planned(app, actions).ok()?;
+    let (next, _) = planned(app, actions, app.workspaces.set.locked).ok()?;
     let layout = next.layout();
     if layout.same_arrangement(app.ui.docking.layout()) {
         return None;
@@ -301,21 +325,24 @@ fn new_dock_size(app: &PhotocraftApp, actions: &[Action<String>]) -> Option<Acti
     }
 }
 
-/// Whether a workspace gesture of the pass (a divider drag, a window move) is still running after it: its last
-/// event is its begin or a step, not its commit or cancel. The area's own one-step edits belong to no gesture.
-fn dragging(edit: &EditEvents<Arc<Workspace>>) -> bool {
-    edit.iter().rfind(|event| event.id().is_some()).is_some_and(|event| matches!(event, EditEvent::Begin { .. } | EditEvent::Update { .. }))
+/// Whether a workspace gesture (a divider drag, a window move) is still running after a pass with these events: the last
+/// one is its begin or a step, not its commit or cancel. `None` for a pass without a gesture event, as while the pointer
+/// rests. The area's own one-step edits belong to no gesture.
+fn dragging(edit: &EditEvents<Arc<Workspace>>) -> Option<bool> {
+    let last = edit.iter().rfind(|event| event.id().is_some())?;
+    Some(matches!(last, EditEvent::Begin { .. } | EditEvent::Update { .. }))
 }
 
 /// Whether [`apply`] would take `actions`: the same refusals, on a copy of the workspace. Changes nothing.
 pub(crate) fn check(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(), String> {
-    planned(app, actions).map(|_| ())
+    planned(app, actions, app.workspaces.set.locked).map(|_| ())
 }
 
-/// The workspace `actions` make of the live one, and the panels they close; the refusals of [`apply`] and [`check`].
-fn planned(app: &PhotocraftApp, actions: &[Action<String>]) -> Result<(Workspace, Vec<String>), String> {
+/// The workspace `actions` make of the live one, `locked` or not, and the panels they close; the refusals of [`apply`],
+/// [`check`] and [`hide`].
+fn planned(app: &PhotocraftApp, actions: &[Action<String>], locked: bool) -> Result<(Workspace, Vec<String>), String> {
     let mut next = Workspace::clone(&app.ui.docking);
-    let closed = next.apply_all(actions.iter().cloned(), app.workspaces.set.locked, |panel: &String| permissions(panel)).map_err(|error| error.to_string())?;
+    let closed = next.apply_all(actions.iter().cloned(), locked, |panel: &String| permissions(panel)).map_err(|error| error.to_string())?;
     registry::keep_glyphs_apart(&app.ui.docking, actions, &mut next);
     // The model leaves the panel registry to the application: an action may not bring in an unknown panel.
     if let Some(unknown) = next.layout().panels().into_iter().find(|panel| !registry::registered(panel)) {
@@ -403,6 +430,10 @@ pub(crate) struct DockModel {
     drops_toolbar: Arc<Tracked<BTreeSet<PanelKey>>>,
     /// A panel command changed the flyout while the dock was drawing. The same press can dismiss the old flyout.
     flyout_requested: bool,
+    /// The panels a command hid under the lock while the dock was drawing, to close when the pass ends ([`hide`]).
+    hides: Vec<String>,
+    /// A divider drag or window move runs, so [`commit`] leaves the layout unsaved.
+    dragging: bool,
     flyout_focus: Option<(&'static str, DocKey)>,
     /// The flyout the last pass showed and left open ([`renamed_layer`]).
     flyout_shown: Option<String>,
@@ -441,6 +472,8 @@ impl Default for DockModel {
             keeps_toolbar: Arc::new(Tracked::new(BTreeSet::from([PanelKey::of(TOOLBAR)]))),
             drops_toolbar: Arc::default(),
             flyout_requested: false,
+            hides: Vec::new(),
+            dragging: false,
             flyout_focus: None,
             flyout_shown: None,
             flyout_layer: None,
@@ -821,7 +854,13 @@ impl DockPanels<String> for Panels<'_> {
             CANVAS => Some(super::region_versions::canvas_dock(self.app)),
             TOOLBAR => Some(super::region_versions::toolbar(self.app)),
             id if !is_front(self.app, id) => Some(super::region_versions::hidden_panel(self.app)),
-            id => Some(super::region_versions::panel(self.app, id)),
+            id => {
+                // The dock feeds the version of every panel body it shows, replayed or run, in each pass.
+                if id == "properties" {
+                    super::properties_shown(self.app.ctx());
+                }
+                Some(super::region_versions::panel(self.app, id))
+            }
         }
     }
 
@@ -1011,21 +1050,12 @@ fn shortcut_flyout_commands(app: &PhotocraftApp) -> Vec<(String, String, String,
             "properties" => super::properties::shortcut_rows(),
             "layers" => super::layers_panel_ui::shortcut_rows(app),
             "actions" => super::actions::menu::shortcut_rows(),
+            // A saved set's row is a file-specific UI action that opens a replace prompt, not an engine command: it
+            // stays in the live flyout and the Menus tab, and this list never reads the sets from disk.
+            id if id == super::preset_browser::TOOL_PRESETS.id => super::preset_browser::tool_presets_fixed_rows(),
             _ => (entry.rows)(app),
         };
-        let first = rows.len();
         walk(&items, entry.id, &(entry.label)(), "", app, &mut rows);
-        if entry.id == super::preset_browser::TOOL_PRESETS.id {
-            // SavedSet is a file-specific UI action that opens a replace prompt,
-            // not an engine command. Keep it in the live flyout and Menus tab.
-            use super::preset_browser::ToolPresetsCommand;
-            use craft::ui::runtime::commands::CommandSet as _;
-            rows.drain(first..)
-                .filter(|(_, _, _, command)| ToolPresetsCommand::from_ref(command) != Some(ToolPresetsCommand::SavedSet))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .for_each(|row| rows.push(row));
-        }
     }
     rows
 }
@@ -1106,9 +1136,9 @@ fn all_but_toolbar(app: &mut PhotocraftApp, ui: &egui::Ui) -> Option<Arc<Tracked
 /// writes none of it; the actions the area itself reads in that one pass are dropped, as they were read against a
 /// workspace that is no longer live. Every change of the pass reaches [`apply`] once, after
 /// the pass: the area's own (tab picks, drops, menu rows, divider drags, window moves), then what the bodies asked
-/// for while it ran (`show_panel` and the other [`apply`] callers). Each pass applies only its own input: the area
-/// reads the pass's pointer and the files dropped on it, and a second pass in the same frame gets neither again, so
-/// nothing applies twice. A divider drag or window move changes the workspace at each step and remembers the layout
+/// for while it ran (`show_panel` and the other [`apply`] callers), then the panels hidden under the lock ([`hide`]).
+/// Each pass applies only its own input: the area reads the pass's pointer and the files dropped on it, and a second pass
+/// in the same frame gets neither again, so nothing applies twice. A divider drag or window move changes the workspace at each step and remembers the layout
 /// once, when it commits: the area's `edit` says whether its gesture is still running.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bool) {
     let ctx = ui.ctx().clone();
@@ -1224,10 +1254,13 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
     if let Some(error) = error {
         app.ui.status = format!("{}: {}", tl!("Invalid panel layout"), error.error);
     }
-    let dragging = dragging(&edit);
+    // A gesture whose divider or window went away can stop without an end event: it is over once no button is down.
+    let dragged = app.dock_model.dragging;
+    let dragging = dragging(&edit).unwrap_or_else(|| dragged && ctx.input(|i| i.pointer.any_down()));
+    app.dock_model.dragging = dragging;
     let changes: Vec<Action<String>> = actions.into_iter().chain(requested).collect();
     let applied = !changes.is_empty()
-        && match apply_during(app, changes, dragging, None) {
+        && match apply(app, changes) {
             Ok(_) => true,
             Err(error) => {
                 app.ui.status = error;
@@ -1235,8 +1268,15 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
             }
         };
     // A drag that ends with no change of its own in this pass still saves the steps it held.
-    if !applied && !dragging && edit.ended().is_some() {
+    if !applied && !dragging && (dragged || edit.ended().is_some()) {
         crate::dock::persist(app);
+    }
+    for panel in std::mem::take(&mut app.dock_model.hides) {
+        if is_shown(app, &panel)
+            && let Err(error) = hide(app, panel)
+        {
+            app.ui.status = error;
+        }
     }
     for event in events {
         match event {
@@ -1549,12 +1589,17 @@ fn minimize_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, St
 }
 
 /// `window.panel.iconic {panel, iconic?}`: collapses the column holding the panel, docked or floating, to icons, or
-/// expands it; without `iconic`, toggles.
+/// expands it; without `iconic`, toggles. A hidden panel is an error, and so is a shown panel that stands in a split of
+/// the docked tree, which has no column to collapse.
 fn iconic_command(app: &mut PhotocraftApp, params: &Value) -> Result<Value, String> {
     let fields = fields(params)?;
     let panel = required_panel(&fields)?;
     let layout = app.ui.docking.layout();
-    let current = layout.place(&panel).and_then(|place| layout.column(&place)).map(|column| column.iconic).ok_or("panel is hidden")?;
+    let place = layout.place(&panel).ok_or("panel is hidden")?;
+    let current = layout
+        .column(&place)
+        .map(|column| column.iconic)
+        .ok_or("panel is not in a dock column or a floating window, so it has no column to collapse or expand")?;
     let on = match fields.get("iconic") {
         None | Some(Value::Null) => !current,
         Some(value) => value.as_bool().ok_or("iconic must be a boolean")?,
@@ -2058,6 +2103,10 @@ mod dock_resize_limits_tests;
 mod layers_min_width_tests;
 
 #[cfg(test)]
+#[path = "locked_workspace_toggle_tests.rs"]
+mod locked_workspace_toggle_tests;
+
+#[cfg(test)]
 #[path = "brush_settings_opening_width_tests.rs"]
 mod brush_settings_opening_width_tests;
 
@@ -2080,6 +2129,10 @@ mod dock_bottom_row_above_tests;
 #[cfg(test)]
 #[path = "dock_collapsed_column_names_tests.rs"]
 mod dock_collapsed_column_names_tests;
+
+#[cfg(test)]
+#[path = "dock_column_beside_documents_tests.rs"]
+mod dock_column_beside_documents_tests;
 
 #[cfg(test)]
 #[path = "dock_drop_mark_tests.rs"]

@@ -18,6 +18,7 @@ fn app_with_print() -> Box<PhotocraftApp> {
 
 /// As `app_with_print`, with `last` as the settings of the last print, which Print opens with.
 fn app_with_print_after(last: Option<Value>) -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), photocraft_ui_egui::Services::default());
     app.session.file_menu.last_print = last;
     // Print lists this printer and does not ask the spooler.

@@ -1202,6 +1202,8 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 assert!(app.ui.extras.snap, "on by default");
+                // Snap needs an open document (#32394).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 assert!(!app.ui.extras.snap);
                 crate::view_cmds::persist(app, ctx);
@@ -1209,6 +1211,7 @@ fn restart_cases() -> Vec<Case> {
             check: Box::new(|app, ctx, stored| {
                 assert_eq!(stored["viewExtras"], json!({"snap": false}));
                 assert!(!app.ui.extras.snap, "still off after a restart");
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 crate::view_cmds::persist(app, ctx);
                 assert!(app.session.prefs().view_extras.is_null());
