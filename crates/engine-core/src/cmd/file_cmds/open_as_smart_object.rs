@@ -81,9 +81,10 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
 }
 
 /// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
-/// its embedded source upright, so its first contents must be upright too.
+/// its embedded source upright, so its first contents must be upright too. Its JPEG contents keep their Background
+/// layer (#31680).
 fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
-    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
+    photocraft_io::ImportOptions { ignore_rotation: false, jpeg_without_background: false, ..crate::jobs::import_options(prefs) }
 }
 
 /// What the job's worker hands to its apply step.

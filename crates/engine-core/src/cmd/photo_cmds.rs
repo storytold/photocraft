@@ -215,6 +215,7 @@ impl SourceLoad {
         let mut opts = crate::jobs::import_options(s.prefs());
         // Photomerge loads its files upright, as Merge to HDR Pro does without a budget (#25913).
         opts.ignore_rotation = false;
+        opts.jpeg_without_background = false;
         if available == 0 {
             return Err(crate::allocation::error(
                 cmd,
