@@ -61,6 +61,27 @@ fn layer_px(s: &Session, id: LayerId) -> Vec<f32> {
     }
 }
 
+#[test]
+fn painting_after_insert_or_duplicate_changes_only_the_new_frame() {
+    for command in ["layer.videoLayers.insertBlankFrame", "layer.videoLayers.duplicateFrame"] {
+        let mut s = session();
+        let id = LayerId(s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap()["layer"].as_u64().unwrap());
+        s.execute("edit.fill", json!({"color":"#ff0000"})).unwrap();
+        let original = layer_px(&s, id);
+        let before = s.active().unwrap().history.past_len();
+        s.execute(command, json!({})).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+        assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().current, 1);
+        s.execute("edit.fill", json!({"color":"#0000ff"})).unwrap();
+        let painted = layer_px(&s, id);
+        assert_ne!(painted, original);
+        s.execute("timeline.setFrame", json!({"frame":0})).unwrap();
+        assert_eq!(layer_px(&s, id), original);
+        s.execute("timeline.setFrame", json!({"frame":1})).unwrap();
+        assert_eq!(layer_px(&s, id), painted);
+    }
+}
+
 /// #1288: a fill on a video frame survives scrubbing away and back, and reaches Render Video.
 #[test]
 fn edits_to_a_frame_survive_scrubbing_and_render() {
@@ -221,7 +242,8 @@ fn reload_frame_refreshes_an_unpainted_current_frame() {
 
 /// A layer from a document saved before footage frames were stored has none. Reload Frame fills
 /// the footage of the other frames from the file, not from the painted frames, so Restore Frame
-/// still discards their paint.
+/// still discards their paint. Nothing says whether the frame at the playhead is painted, so it
+/// stays as shown and Restore Frame brings the new footage.
 #[test]
 fn reload_frame_on_a_layer_without_stored_footage_fills_it_from_the_file() {
     let mut s = session();
@@ -239,8 +261,10 @@ fn reload_frame_on_a_layer_without_stored_footage_fills_it_from_the_file() {
     }
     s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
     assert_eq!(stack_px(&s, id, true), [CYAN, MAGENTA], "the footage comes from the file");
-    assert_eq!(stack_px(&s, id, false), [CYAN, BLUE], "the painted frame stays");
+    assert_eq!(stack_px(&s, id, false), [RED, BLUE], "the frames shown stay, painted or not");
 
+    s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
+    assert_eq!(layer_px(&s, id), CYAN, "Restore Frame shows the reloaded footage");
     s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
     s.execute("layer.videoLayers.restoreFrame", json!({})).unwrap();
     assert_eq!(layer_px(&s, id), MAGENTA, "Restore Frame discards the paint");

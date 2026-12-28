@@ -277,6 +277,12 @@ pub(crate) fn scale_readout(f: &DialogFields, decimal: char, last_units: &str) -
         let units = f.text("units").filter(|units| !units.trim().is_empty()).unwrap_or(last_units);
         (f.number("pixelLength").unwrap_or(1.0), f.number("logicalLength").unwrap_or(1.0), units)
     };
+    scale_text(pixels, length, units, decimal)
+}
+
+/// `<px> pixel(s) = <length, 4 decimals> <units>`, with `decimal` as the decimal mark. The dialog readout and the status
+/// bar share it.
+pub(crate) fn scale_text(pixels: f64, length: f64, units: &str, decimal: char) -> String {
     let mark = |n: String| if decimal == '.' { n } else { n.replace('.', &decimal.to_string()) };
     format!("{} pixel(s) = {} {units}", mark(pixels.to_string()), mark(format!("{length:.4}")))
 }
@@ -399,10 +405,11 @@ fn form(kind: Kind, fields: &mut DialogFields, scale_canvas: Option<egui::Id>) -
                 Param::new(
                     "textPosition",
                     tl!("Text Position:"),
-                    ParamKind::choice(options(&[("bottom", tl!("Bottom")), ("top", tl!("Top"))]), Some("bottom".into())),
+                    ParamKind::radio(options(&[("bottom", tl!("Bottom")), ("top", tl!("Top"))]), Some("bottom".into())),
                 )
+                .enabled_when("displayText", true)
                 .not_remembered(),
-                Param::new("color", tl!("Color:"), ParamKind::choice(options(&[("black", tl!("Black")), ("white", tl!("White"))]), Some("black".into())))
+                Param::new("color", tl!("Color:"), ParamKind::radio(options(&[("black", tl!("Black")), ("white", tl!("White"))]), Some("black".into())))
                     .not_remembered(),
             ];
             ParamDialog::command(key, tl!("Measurement Scale Marker"), rows)
@@ -434,3 +441,7 @@ mod scale_dialog_open_tests;
 #[cfg(test)]
 #[path = "scale_empty_units_tests.rs"]
 mod scale_empty_units_tests;
+
+#[cfg(test)]
+#[path = "scale_marker_dialog_keys_tests.rs"]
+mod scale_marker_dialog_keys_tests;

@@ -3,7 +3,7 @@
 use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show, ShowContainer};
+use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
 use craft::ui::form::SliderField;
 use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
@@ -134,9 +134,9 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 fn refine_row(ui: &mut egui::Ui, greyed: bool) {
     Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
         ui.add_enabled_ui(!greyed, |ui| {
-            Button::command(CommandRef::new("select.selectAndMask")).show(ui);
-            Button::command(CommandRef::new("select.colorRange")).show(ui);
-            Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).show(ui);
+            Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
+            Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
+            Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
         });
     });
 }

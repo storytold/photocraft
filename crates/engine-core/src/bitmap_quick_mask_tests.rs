@@ -12,7 +12,7 @@ fn entering_quick_mask_in_bitmap_reports_no_channels_and_leaves_the_document_alo
     assert!(session.is_enabled(QUICK_MASK), "the menu and shortcut can show the refusal");
     for params in [json!({"on": true}), json!({})] {
         let result = session.execute(QUICK_MASK, params);
-        assert_eq!(result.unwrap_err().to_string(), "Could not complete the command because there are no channels available.");
+        assert_eq!(result.unwrap_err().to_string(), "Quick Mask requires channels, and Bitmap documents have none.");
     }
     assert_eq!(session.execute(QUICK_MASK, json!({"on": false})).unwrap(), json!({"quickMask": false}));
     assert_eq!(session.execute("channel.list", json!({})).unwrap(), before);

@@ -1,5 +1,46 @@
 use super::*;
 
+/// Synthetic descriptor proof, not an authored-file interoperability oracle.
+/// GdFl descriptor: https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/#50577409_39240
+/// The dimensionless `doub` mapping is corroborated by ag-psd (MIT), descriptor.ts at
+/// https://github.com/Agamnentzar/ag-psd/blob/78f9bf6379f85463d0ff0ef8533ae86ba077b205/src/descriptor.ts#L248-L256
+#[test]
+fn elliptical_gradient_ratio_is_a_plain_double_and_round_trips() {
+    for style in [photocraft_doc::GradientStyle::Radial, photocraft_doc::GradientStyle::Diamond] {
+        let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 0.5, style, false);
+        for ratio in [1.0, 200.0 / 151.0, 20.0] {
+            if let Fill::Gradient { aspect_ratio, .. } = &mut fill {
+                *aspect_ratio = ratio;
+            }
+            let (_, descriptor) = fill_to_desc(&fill);
+            match ratio {
+                1.0 => assert!(descriptor.get("gradientAspectRatio").is_none(), "old default descriptor stays unchanged"),
+                _ => assert_eq!(descriptor.get("gradientAspectRatio"), Some(&Value::Double(f64::from(ratio)))),
+            }
+            let (key, bytes) = write_fill(&fill);
+            assert_eq!(parse_fill(&key, &bytes), Some(fill.clone()));
+        }
+    }
+}
+
+#[test]
+fn unsupported_or_invalid_psd_ratio_keeps_the_legacy_default() {
+    let fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, photocraft_doc::GradientStyle::Radial, false);
+    let (_, base) = fill_to_desc(&fill);
+    for invalid in [
+        Value::Double(f64::NAN),
+        Value::Double(f64::INFINITY),
+        Value::Double(0.5),
+        Value::Double(21.0),
+        Value::Integer(2),
+        Value::Boolean(true),
+        Value::UnitFloat { unit: *b"#Prc", value: 200.0 },
+    ] {
+        let descriptor = base.clone().with("gradientAspectRatio", invalid);
+        assert_eq!(fill_from_desc(b"GdFl", &descriptor), Some(fill.clone()));
+    }
+}
+
 fn noise_gradient_fill(min: [i32; 4], max: [i32; 4], add_transparency: bool) -> Descriptor {
     let values = |v: [i32; 4]| Value::List(v.into_iter().map(Value::Integer).collect());
     let gradient = Descriptor::new("Grdn")
@@ -155,6 +196,7 @@ fn gradient_stop_alpha_round_trips_once() {
     use photocraft_color::Color;
     use photocraft_doc::Fill;
     let fill = Fill::Gradient {
+        aspect_ratio: 1.0,
         stops: vec![(0.0, Color::rgba(1.0, 0.0, 0.0, 0.5)), (1.0, Color::WHITE)],
         angle: 90.0,
         scale: 1.0,
@@ -315,6 +357,7 @@ fn fills_roundtrip() {
         Fill::gradient(vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))], 45.0, 1.0, GradientStyle::Reflected, true),
         // A live gradient (Gradient tool): canvas-aligned, offset, midpoints, opacity, dither.
         Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(0.0, Color::rgb(1.0, 0.0, 0.0)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))],
             angle: -33.5,
             scale: 2.25,
@@ -559,6 +602,28 @@ fn gradient_fill_keeps_translucent_stop_colours_on_save() {
         for k in 0..=10 {
             let t = k as f32 / 10.0;
             assert!((a.sample(t)[3] - b.sample(t)[3]).abs() < 1e-3, "{method} {smoothness} at {t}: {:?} before, {:?} after the save", a.sample(t), b.sample(t));
+        }
+    }
+}
+
+/// Stripes has no PSD method code: a save writes the stripes themselves, so the reopened fill doesn't draw a Classic ramp,
+/// and the last colour survives the file's 4096ths.
+#[test]
+fn gradient_fill_keeps_stripes_on_save() {
+    use photocraft_compose::gradient_fill::Ramp;
+    use photocraft_doc::effects::GradientInterpolation;
+    for alpha in [1.0, 0.5] {
+        let colours = vec![(0.0, Color::rgba(1.0, 0.0, 0.0, alpha)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))];
+        let src = GradientInterpolation::new("stripes", 100.0, colours);
+        let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { interpolation, .. } = &mut f {
+            *interpolation = Some(Box::new(src));
+        }
+        let back = rewritten(&f);
+        let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+        // Pixel centres of a 600 px drag, the exact stop position (a 601 px drag's centre), and past its end.
+        for t in (0..600).map(|x| (x as f32 + 0.5) / 600.0).chain([0.5, 1.0]) {
+            assert_eq!(a.sample(t), b.sample(t), "alpha {alpha} at {t}");
         }
     }
 }

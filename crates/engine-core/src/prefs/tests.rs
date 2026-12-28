@@ -18,6 +18,20 @@ fn system_title_bar_defaults_to_integrated_and_preserves_saved_choices() {
     }
 }
 
+#[test]
+fn foreground_composite_caching_defaults_on_and_round_trips() {
+    let path = "performance.foregroundCompositeCaching";
+    let old: Preferences = serde_json::from_value(json!({"performance": {}})).unwrap();
+    assert!(old.performance.foreground_composite_caching);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    assert_eq!(s.execute("prefs.get", json!({"path": path})).unwrap(), json!(false));
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.foreground_composite_caching);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.foreground_composite_caching);
+}
+
 fn session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -324,15 +338,16 @@ fn get_set_reset_by_path() {
     assert_eq!(s.execute("prefs.get", json!({"path": "performance.historyStates"})).unwrap(), json!(50));
     s.execute("prefs.set", json!({"path": "performance.historyStates", "value": 3})).unwrap();
     assert_eq!(s.prefs().performance.history_states, 3);
-    // Applied to open documents: only three undo steps remain.
+    // Applied to open documents: three states remain (two undo steps back from the current state).
     for i in 0..6 {
         s.execute("layer.new.layer", json!({"name": format!("L{i}")})).unwrap();
     }
+    assert_eq!(s.active().unwrap().history.entries().len(), 3);
     let mut n = 0;
     while s.undo() {
         n += 1;
     }
-    assert_eq!(n, 3);
+    assert_eq!(n, 2);
     // New documents too.
     s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
     assert_eq!(s.active().unwrap().history.max_states, 3);
@@ -571,7 +586,58 @@ fn whole_section_set_merges_keys() {
     let t = &s.prefs().transparency_and_gamut;
     assert_eq!(t.square(), Some(16.0));
     assert_eq!(t.colors()[1], [0x33, 0x66, 0x99]);
-    assert_eq!(t.gamut_warning_color, "#808080", "untouched keys keep their values");
+    assert_eq!(t.gamut_warning_color, TransparencyAndGamut::default().gamut_warning_color, "untouched keys keep their values");
+}
+
+#[test]
+fn spring_timing_requires_valid_milliseconds_in_leaf_and_section_edits() {
+    let mut prefs = Preferences::default();
+    let timing = "tools.springLoadedTimingMs";
+    prefs.set(timing, json!(1500)).unwrap();
+    let before = prefs.tools.clone();
+
+    for invalid in [json!(199), json!(5000), json!(333.7), json!("300")] {
+        assert!(prefs.set(timing, invalid.clone()).is_err(), "leaf accepted {invalid}");
+        assert!(prefs.set("tools", json!({"springLoadedTimingMs": invalid, "springLoadedToolShortcuts": false})).is_err(), "section accepted {invalid}");
+        assert_eq!(prefs.tools, before, "a rejected edit leaves all tool preferences intact");
+    }
+
+    prefs.set("tools", json!({"springLoadedTimingMs": 700})).unwrap();
+    assert_eq!(prefs.get(timing), Some(json!(700)));
+    prefs.set("tools", json!({"springLoadedToolShortcuts": false})).unwrap();
+    assert!(!prefs.tools.spring_loaded_tool_shortcuts);
+}
+
+#[test]
+fn spring_timing_section_command_keeps_other_members_and_rejects_invalid_edits() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedTimingMs": 700, "overscroll": false}})).unwrap();
+    s.execute("prefs.set", json!({"path": "tools", "value": {"springLoadedToolShortcuts": false}})).unwrap();
+    let before = s.prefs().tools.clone();
+    assert_eq!(before.spring_loaded_timing_ms, 700);
+    assert!(!before.overscroll);
+    assert!(!before.spring_loaded_tool_shortcuts);
+
+    assert!(s.execute("prefs.set", json!({"path": "tools", "value": {"overscroll": true, "springLoadedTimingMs": 333.7}})).is_err());
+    assert_eq!(s.prefs().tools, before, "an invalid timing rolls back the entire command");
+}
+
+#[test]
+fn autosave_requires_background_saving_and_keeps_its_interval() {
+    let mut s = session();
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosaveMinutes": 30, "fileHandling.saveInBackground": false}})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.autosave", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"path": "fileHandling.saveInBackground", "value": true})).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    assert_eq!(s.prefs().file_handling.autosave_minutes, 30);
+
+    // Older files could store this combination. A single request can still turn both back on.
+    s.load_prefs_json(r#"{"fileHandling":{"saveInBackground":false,"autosave":true}}"#).unwrap();
+    assert!(!s.prefs().file_handling.autosave);
+    s.execute("prefs.set", json!({"values": {"fileHandling.autosave": true, "fileHandling.saveInBackground": true}})).unwrap();
+    assert!(s.prefs().file_handling.autosave);
 }
 
 #[test]
@@ -856,6 +922,14 @@ fn linux_only_preferences_show_only_on_linux() {
     assert!(LINUX_ONLY.contains(&"performance.gpuAdapter"));
     let free_text = ["performance.gpuAdapter"];
     assert!(LINUX_ONLY.iter().all(|p| free_text.contains(p) || choices(p).is_some()), "every Linux-only preference is a real one");
+}
+
+/// #21967: the system Color Picker is the Windows colour dialog, so the choice shows only there.
+#[test]
+fn windows_only_preferences_show_only_on_windows() {
+    assert_eq!(is_hidden("general.colorPicker"), !cfg!(target_os = "windows"));
+    let defaults = Preferences::default().to_json();
+    assert!(WINDOWS_ONLY.iter().all(|p| get_path(&defaults, p).is_some()), "every Windows-only preference is a real one");
 }
 
 #[test]
@@ -1285,6 +1359,39 @@ fn the_removed_enable_animations_preference_still_loads_and_is_unknown() {
 }
 
 #[test]
+fn resetting_a_tooltips_reader_keeps_the_page_key_and_turns_tooltips_on() {
+    // #17388 review: a file with the page key on and one older reader off loads with tooltips off.
+    // Resetting that older key (or its section) to its default on must turn tooltips back on and must
+    // not write the merged off back over the page's own value.
+    for path in ["interface.showTooltips", "interface"] {
+        let mut s = crate::session();
+        s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "interface": {"showTooltips": false}}"#).unwrap();
+        assert!(s.prefs().notifications.show_tooltips, "the page key loaded on");
+        assert!(!s.prefs().tooltips_on(), "the older reader off keeps tooltips off");
+        s.execute("prefs.reset", json!({"path": path})).unwrap();
+        assert!(s.prefs().interface.show_tooltips, "the reset key is on again");
+        assert!(s.prefs().notifications.show_tooltips, "the page key stays on through an unrelated reset");
+        assert!(s.prefs().tooltips_on(), "resetting {path} leaves tooltips on");
+    }
+}
+
+#[test]
+fn a_tooltips_reset_never_collapses_the_page_value_and_a_notifications_reset_still_syncs() {
+    // Neighbours: an unrelated reset keeps the raw page value instead of the merged one, and a reset
+    // on the Notifications page still moves the two older readers with it.
+    let mut s = crate::session();
+    s.load_prefs_json(r#"{"notifications": {"showTooltips": true}, "tools": {"showTooltips": false}}"#).unwrap();
+    assert!(!s.prefs().tooltips_on(), "a reader off keeps tooltips off");
+    s.execute("prefs.reset", json!({"path": "performance.historyStates"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips, "an unrelated reset keeps the page value raw");
+    s.execute("prefs.set", json!({"path": "notifications.showTooltips", "value": false})).unwrap();
+    assert!(!s.prefs().interface.show_tooltips, "writing the page key moves the older readers");
+    s.execute("prefs.reset", json!({"path": "notifications"})).unwrap();
+    assert!(s.prefs().notifications.show_tooltips && s.prefs().interface.show_tooltips, "resetting the page syncs the older readers back on");
+    assert!(s.prefs().tooltips_on());
+}
+
+#[test]
 fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
     let mut s = crate::session();
     let invalid = s
@@ -1309,14 +1416,13 @@ fn a_wrongly_typed_section_or_colour_setting_resets_only_that_part() {
     assert!(s.load_prefs_json(r#"{"interface": {"theme": 3, "uiScale": [1]}, "workspaces": {"x": 1}, "menus": 1}"#).is_ok());
 }
 
-/// A saved Memory Usage is kept as stored, and means the same on desktop; only the web build
-/// caps what it honours (and History, the machine's memory: `history_budget_stays_within_the_machine`).
+/// Where the machine's memory is unknown, a saved Memory Usage in MB is the limit as stored; only the web build
+/// caps what it honours. A known machine: `history_budget_stays_within_the_machine`.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn the_history_budget_is_the_stored_memory_usage_on_native() {
     for mb in [0u32, 1, 1536, 8192, 65536, u32::MAX] {
         let p = Performance { memory_usage_mb: mb, ..Performance::default() };
-        assert_eq!(p.effective_memory_usage_mb(), mb);
         assert_eq!(p.history_budget_for(None), (mb as usize).saturating_mul(1 << 20), "{mb} MB");
     }
     let mut s = crate::session();
@@ -1339,6 +1445,44 @@ fn the_web_build_caps_memory_usage() {
         assert_eq!(honoured_memory_usage_mb(stored, true), honoured, "web, {stored} MB");
         assert_eq!(honoured_memory_usage_mb(stored, false), stored, "desktop, {stored} MB");
     }
+}
+
+/// A wide map with one unreadable entry first re-read everything laid over so far for every key
+/// (quadratic); the check budget stops that and reports the rest as invalid.
+#[test]
+fn lenient_prefs_reading_is_bounded_on_a_wide_map_with_a_bad_entry() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Wide {
+        m: std::collections::BTreeMap<String, String>,
+    }
+    let mut m = serde_json::Map::new();
+    m.insert("a-bad".into(), json!(1));
+    for i in 0..4_000 {
+        m.insert(format!("k{i:05}"), json!("v"));
+    }
+    let mut invalid = Vec::new();
+    let wide: Wide = read_lenient(json!({"m": m}), &[], &mut invalid);
+    assert!(wide.m.len() <= 2048, "{}", wide.m.len());
+    assert!(invalid.len() > 1_900, "the keys past the budget are reported, not silently dropped");
+}
+
+#[test]
+fn exhausted_lenient_budget_keeps_restored_required_sections() {
+    #[derive(Default, Serialize, Deserialize)]
+    struct Sections {
+        a: std::collections::BTreeMap<String, String>,
+        z: std::collections::BTreeMap<String, String>,
+    }
+
+    let mut a = serde_json::Map::new();
+    a.insert("bad".into(), json!(1));
+    for i in 0..2_100 {
+        a.insert(format!("key{i:04}"), json!("saved"));
+    }
+    let sections: Sections = super::store::read_section(json!({"a": a, "z": {"later": "default after exhaustion"}}));
+    assert_eq!(sections.a.get("key0000").map(String::as_str), Some("saved"));
+    assert!(!sections.a.contains_key("bad"));
+    assert!(sections.z.is_empty());
 }
 
 #[test]
@@ -1461,8 +1605,8 @@ fn workflow_presets_sharing_a_name_are_refused() {
 }
 
 /// History is capped at the Memory Usage percent of the machine's memory (70 % by default and
-/// when unset): the 8 GB default holds on a 16 GB machine, an 8 GB one gets 5.6 GB (3.2 GB at
-/// 40 %), and an unknown machine the preference as set. Expected values are literal byte counts
+/// when unset): an 8 GB machine gets 5.6 GB (3.2 GB at 40 %), a lower limit in MB still holds, and
+/// an unknown machine gets the limit in MB. Expected values are literal byte counts
 /// in `u64`, fitted to `usize` so 32-bit targets saturate. Native only: the web build caps the
 /// preference itself.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1478,12 +1622,12 @@ fn history_budget_stays_within_the_machine() {
     for (ram, expected) in [
         (None, default),
         (Some(0), default),
-        (Some(64 * gib), default),
-        (Some(16 * gib), default),          // 70 % is 12_025_908_370
+        (Some(64 * gib), 48_103_633_690), // 68_719_476_736 / 100 * 70, rounded down first
+        (Some(16 * gib), 12_025_908_370),
         (Some(8 * gib), 6_012_954_150),     // 8_589_934_592 / 100 * 70, rounded down first
         (Some(1_000_000_007), 700_000_000), // not divisible by 100
         (Some(1000), 700),                  // very small
-        (Some(u64::MAX), default),          // 70 % is past a 32-bit usize
+        (Some(u64::MAX), 12_912_720_851_596_686_120),
     ] {
         assert_eq!(p.history_budget_for(ram), fit(expected), "{ram:?}");
     }
@@ -1494,17 +1638,17 @@ fn history_budget_stays_within_the_machine() {
     assert_eq!(huge.history_budget_for(Some(8 * gib)), fit(6_012_954_150));
     let forty = Performance { memory_usage_percent: Some(40), ..Performance::default() };
     assert_eq!(forty.history_budget_for(Some(8 * gib)), fit(3_435_973_800));
-    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640), "below the 8 GB preference");
+    assert_eq!(forty.history_budget_for(Some(16 * gib)), fit(6_871_947_640));
     let unset = Performance { memory_usage_percent: None, ..Performance::default() };
     assert_eq!(unset.history_budget_for(Some(8 * gib)), fit(6_012_954_150), "unset falls back to 70 %");
 }
 
-/// The public budget is the testable one on this machine, and never past the default 70 % of its
-/// memory.
+/// The public budget is the testable one on this machine, and never past the default 70 % of the
+/// memory the process can reach.
 #[test]
 fn history_budget_bytes_uses_this_machine() {
     let p = Performance::default();
-    let ram = crate::memory::physical_memory();
+    let ram = crate::memory::reachable_memory();
     assert_eq!(p.history_budget_bytes(), p.history_budget_for(ram));
     if let Some(ram) = ram.filter(|&r| r > 0) {
         assert!(p.history_budget_bytes() as u64 <= ram / 100 * 70);
@@ -1569,6 +1713,30 @@ fn the_workspace_menu_commands_refuse_a_bare_key() {
     }
 }
 
+/// A workspace's tool takes a letter key only, as a toolbar tool does, by `set` and by `alternates`; a workspace property
+/// command keeps any key.
+#[test]
+fn a_workspace_tool_refuses_a_key_that_is_not_a_letter() {
+    let mut s = session();
+    let e = s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Cmd+K"}})).unwrap_err().to_string();
+    assert!(e.contains("Cmd+K"), "{e}");
+    assert!(s.execute("edit.keyboardShortcuts", json!({"alternates": {"selectMask.hand": ["F6"]}})).is_err());
+    s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "Cmd+K"}})).expect("a property command takes it");
+    s.execute("edit.keyboardShortcuts", json!({"set": {"selectMask.hand": "Shift+H"}})).expect("a letter with Shift");
+}
+
+/// Two commands of one workspace given the same key in one call are a conflict in the reply, and the same key in two
+/// workspaces is not.
+#[test]
+fn a_clash_inside_one_workspace_is_reported() {
+    let mut s = session();
+    let none = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F6", "fill.smaller": "F6"}})).unwrap();
+    assert!(none["conflicts"].as_array().is_some_and(|c| c.is_empty()), "other workspaces do not clash: {none}");
+    let both = s.execute("edit.keyboardShortcuts", json!({"set": {"maskView.on_black": "F7", "maskView.on_white": "F7"}})).unwrap();
+    let found = both["conflicts"].as_array().expect("conflicts");
+    assert!(found.iter().any(|c| c["shortcut"] == "F7" && c["commands"].as_array().is_some_and(|ids| ids.len() == 2)), "{both}");
+}
+
 /// `alternates` refuses a menu command a further key with neither Ctrl nor an F-key, as `set` does (#14307), and
 /// changes nothing. Ctrl and F-keys, a command's own default further key, tools and `checkMenuKeys: false` keep today's
 /// handling.
@@ -1597,4 +1765,18 @@ fn an_inline_set_refuses_a_menu_command_a_bare_key() {
     }
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "F9", "tools.select.move": "K"}}}})).unwrap();
     s.execute("edit.keyboardShortcuts", json!({"sets": {"Mine": {"shortcuts": {"file.open": "A"}}}, "checkMenuKeys": false})).unwrap();
+}
+
+/// #25961: on by default and for older settings files, whatever they say about the older key.
+#[test]
+fn multithreaded_compositing_defaults_on_and_round_trips() {
+    let path = "performance.multithreadedCompositing";
+    let old: Preferences = serde_json::from_value(json!({"performance": {"legacyCompositing": true}})).unwrap();
+    assert!(old.performance.multithreaded_compositing);
+    let mut s = crate::session();
+    s.execute("prefs.set", json!({"path": path, "value": false})).unwrap();
+    let restored: Preferences = serde_json::from_value(s.prefs().to_json()).unwrap();
+    assert!(!restored.performance.multithreaded_compositing);
+    s.execute("prefs.reset", json!({"path": path})).unwrap();
+    assert!(s.prefs().performance.multithreaded_compositing);
 }

@@ -512,8 +512,13 @@ fn a_preview_computed_mid_drag_reaches_the_canvas_and_then_converges() {
     // The pointer moves on before the frame lands.
     let moved = first + 4.0;
     set_field(&mut app, &ctx, "radius", json!(moved));
+    // Publishing the first frame can start the next job in the same call. The
+    // canvas check below polls again, so keep that job from replacing the frame.
+    let (resume, wait) = std::sync::mpsc::channel();
+    app.filter_preview_worker.wait_before_next_job = Some(wait);
     release.send(()).expect("released");
-    drive_until(&mut app, &ctx, "the mid-drag frame", |a| a.filter_preview.is_some());
+    app.filter_preview_worker.wait_for_result();
+    ensure_filter_preview(&mut app, 0, &ctx);
 
     // The finished frame is painted even though the dialog has moved on.
     let shown = app.filter_preview.as_ref().expect("the mid-drag frame was published");
@@ -523,6 +528,8 @@ fn a_preview_computed_mid_drag_reaches_the_canvas_and_then_converges() {
     // The display gate lets it through, so the canvas has something to draw: this is what
     // re-adding `params` to that gate would break.
     assert!(ensure_filter_preview(&mut app, 0, &ctx).is_some(), "the canvas draws the mid-drag frame");
+
+    resume.send(()).expect("release the current preview");
 
     // And the preview still converges on the value the dialog holds. `fresh` has to stay an
     // exact match for that: relaxed, the canvas would believe it already had the current
@@ -682,5 +689,79 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
         let mut other = key.clone();
         other.params[name] = value;
         assert!(!same_target(&app, &other), "another {name} is another session");
+    }
+}
+
+/// Round Corners' preview, like OK, rounds every selected path shape or, with one of them locked, none (#9820).
+#[test]
+fn round_corners_preview_refuses_a_selection_that_ok_refuses() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    let square = |s: &mut photocraft_engine::Session, x: i32| {
+        let knots = json!([[x, 10], [x + 30, 10], [x + 30, 40], [x, 40]]);
+        s.execute("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": knots}]}, "fill": "#ff0000"})).unwrap()["layer"]
+            .as_u64()
+            .unwrap()
+    };
+    let (a, b) = (square(&mut s, 10), square(&mut s, 60));
+    let path = |doc: &photocraft_doc::Document, id: u64| match &doc.layer(photocraft_doc::LayerId(id)).unwrap().content {
+        photocraft_doc::LayerContent::Shape(sh) => sh.path.subpaths[0].knots.len(),
+        _ => panic!("a shape layer"),
+    };
+    let color = s.color().settings.clone();
+    let preview = |doc: &photocraft_doc::Document| {
+        crate::filter_dialog::preview_document_for_target(
+            doc,
+            Some(photocraft_doc::LayerId(b)),
+            "shape.roundCorners",
+            &json!({"radius": 5, "layers": [a, b]}),
+            1,
+            None,
+            photocraft_engine::channel_cmds::ChannelTarget::Composite,
+            &[],
+            &color,
+            None,
+        )
+    };
+    let doc = s.active().unwrap().doc.clone();
+    let rounded = preview(&doc).expect("both shapes preview rounded");
+    assert!(path(&rounded, a) > path(&doc, a) && path(&rounded, b) > path(&doc, b), "every selected path shape is rounded");
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    let locked = s.active().unwrap().doc.clone();
+    assert!(preview(&locked).is_none(), "OK refuses the whole selection with a locked layer in it, so the preview shows no rounding");
+}
+
+/// With a live shape active among the selected layers, Round Corners' preview still rounds the selected path
+/// shapes, as OK does (#9820).
+#[test]
+fn round_corners_preview_rounds_the_paths_when_a_live_shape_is_active() {
+    let mut s = photocraft_engine::Session::new();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    let knots = json!([[10, 10], [40, 10], [40, 40], [10, 40]]);
+    let a = s.execute("shape.create", json!({"kind": "path", "path": {"subpaths": [{"closed": true, "knots": knots}]}, "fill": "#ff0000"})).unwrap()["layer"]
+        .as_u64()
+        .unwrap();
+    let live = s.execute("shape.create", json!({"kind": "rect", "rect": [60, 60, 90, 90]})).unwrap()["layer"].as_u64().unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let corners = |doc: &photocraft_doc::Document| match &doc.layer(photocraft_doc::LayerId(a)).unwrap().content {
+        photocraft_doc::LayerContent::Shape(sh) => sh.path.subpaths[0].knots.len(),
+        _ => panic!("a shape layer"),
+    };
+    let color = s.color().settings.clone();
+    for layers in [json!([a, live]), json!([a])] {
+        let rounded = crate::filter_dialog::preview_document_for_target(
+            &doc,
+            Some(photocraft_doc::LayerId(live)),
+            "shape.roundCorners",
+            &json!({"radius": 5, "layers": layers}),
+            1,
+            None,
+            photocraft_engine::channel_cmds::ChannelTarget::Composite,
+            &[],
+            &color,
+            None,
+        )
+        .unwrap_or_else(|| panic!("layers {layers}: the selected path shape previews rounded"));
+        assert!(corners(&rounded) > corners(&doc), "layers {layers}: the path shape is rounded");
     }
 }

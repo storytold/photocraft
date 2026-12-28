@@ -47,8 +47,9 @@ impl CropRows {
         }
         let st = app.session.active()?;
         let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-        let layers = super::layers_tree::PhotoLayers::new(app, st, &app.ui.layer_filter, false, picked);
-        let mut shown = first_rows(&layers, &app.ui.layer_filter, None, 2).into_iter();
+        let filter = crate::layer_filter_ui::listing(&app.ui);
+        let layers = super::layers_tree::PhotoLayers::new(app, st, filter, false, picked);
+        let mut shown = first_rows(&layers, filter, None, 2).into_iter();
         let keys = [shown.next().unwrap_or(CROP_PREVIEW), shown.next().unwrap_or(CROP_BACKGROUND)];
         // The options the tool crops with: Indexed, Bitmap and Multichannel force Delete Cropped Pixels on.
         Some(Self { background: crate::crop_ui::settings(app).delete_pixels && st.doc.background().is_some(), keys })
@@ -101,7 +102,7 @@ impl LayerTree for CropRows {
         false
     }
 
-    fn effects_open(&self, _id: &LayerId) -> bool {
+    fn sub_rows_open(&self, _id: &LayerId, _group: SubRowGroup) -> bool {
         false
     }
 

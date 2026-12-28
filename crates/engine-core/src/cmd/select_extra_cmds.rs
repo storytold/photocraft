@@ -2,26 +2,35 @@
 //!
 //! * `select.sky` runs the classical sky segmentation of `photocraft_algo::segment::sky` on the
 //!   composite (or the active layer) and combines it with the selection.
-//! * `select.isolateLayers` toggles the Layers panel's isolation filter: only the layers selected
-//!   when it was turned on are listed ([`crate::DocState::isolated_layers`], view state).
+//! * `select.isolateLayers` toggles the Layers panel filter's Selected type (#10882): it takes the
+//!   selected layers as the set that type lists ([`crate::DocState::isolated_layers`], view state).
+//! * `view.showActiveLayerOnly` toggles the canvas counterpart (#9705): the canvas draws only the
+//!   active layer ([`active_layer_only`]) while the Layers panel keeps every row
+//!   ([`crate::DocState::active_layer_only`], view state).
 //! * `select.transformSelection` transforms the selection outline/mask only (not pixels): a
 //!   quad (distort / perspective), an affine matrix, scale / rotate / skew / move about a
 //!   reference point, or a warp (same params as `edit.transform.warp`).
+
+use std::collections::HashSet;
 
 use photocraft_algo::segment::sky::{self, SkyParams};
 use photocraft_algo::segment::{Sampler, SurfaceSampler};
 use photocraft_algo::selection::{SelectionMode, combine_region};
 use photocraft_algo::transform::{Homography, Interp};
-use photocraft_algo::warp::warp_mesh_gray;
-use photocraft_doc::{Document, LayerId};
+use photocraft_algo::warp::{Fold, warp_mesh_gray_checked};
+use photocraft_doc::{Document, Layer, LayerId};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
-fn has_doc(s: &Session) -> std::result::Result<(), String> {
-    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+pub(crate) fn subject_or_sky_enabled(s: &Session) -> std::result::Result<(), String> {
+    match s.active().ok_or("no document open")?.doc.mode {
+        photocraft_doc::ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        photocraft_doc::ColorMode::Bitmap => Err("not available in Bitmap mode".into()),
+        _ => Ok(()),
+    }
 }
 fn has_selection(s: &Session) -> std::result::Result<(), String> {
     s.active().filter(|d| d.doc.selection.is_some()).map(|_| ()).ok_or_else(|| "no selection".into())
@@ -79,6 +88,7 @@ fn isolate_layers(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     let on = p.get("on").and_then(Value::as_bool).unwrap_or(st.isolated_layers.is_empty());
     st.isolated_layers = if on { st.selected_layers().to_vec() } else { Vec::new() };
+    st.isolated_removed.clear();
     // A filter of the Layers panel's rows, but turning it on or off marks the document modified.
     st.bump_view_revision(false);
     Ok(json!({ "isolated": !st.isolated_layers.is_empty(), "layers": st.isolated_layers.iter().map(|l| l.0).collect::<Vec<_>>() }))
@@ -95,18 +105,87 @@ pub fn isolation_shows(doc: &Document, isolated: &[LayerId], id: LayerId) -> boo
     isolated.iter().any(|&iso| std::iter::successors(index.parent(iso), |&p| index.parent(p)).any(|p| p == id))
 }
 
+/// Add the layers the document holds and `before` did not to the isolation list (#27799): a layer an edit makes
+/// is listed with the isolated ones. Runs before [`prune_isolation`], so an edit that replaces the
+/// last isolated layer (Convert to Smart Object) keeps the isolation. Does nothing while the list is empty (off).
+pub(crate) fn isolate_new_layers(st: &mut DocState, before: &Document) {
+    if st.isolated_layers.is_empty() {
+        return;
+    }
+    let doc = st.doc.clone();
+    st.isolated_layers.extend(doc.walk().into_iter().map(|(_, _, l)| l.id).filter(|id| before.layer(*id).is_none()));
+}
+
 /// Drop the ids of layers the document no longer holds from the isolation list (#23516): removing
 /// an isolated layer drops it from the isolation, and the isolation ends when its last one went,
 /// so the Layers panel never filters to rows that are gone. Isolation is view state keyed on layer
 /// ids, like the Layers panel's selection, which [`crate::fix_selection`] keeps valid; it runs
-/// there after the document or a history state replaced it.
+/// there after the document or a history state replaced it. A dropped layer that is back (undo of
+/// its delete, redo of its creation) is listed again (#27800): ids are never reused, so it is the
+/// same layer.
 pub(crate) fn prune_isolation(st: &mut DocState) {
-    if st.isolated_layers.is_empty() {
+    if st.isolated_layers.is_empty() && st.isolated_removed.is_empty() {
         return;
     }
-    // The Arc clone keeps the borrow of the document apart from the list's mutable one.
-    let doc = st.doc.clone();
-    st.isolated_layers.retain(|id| doc.layer(*id).is_some());
+    let mut seen = std::collections::HashSet::new();
+    let listed = std::mem::take(&mut st.isolated_layers).into_iter().chain(std::mem::take(&mut st.isolated_removed)).filter(|id| seen.insert(*id));
+    (st.isolated_layers, st.isolated_removed) = listed.partition(|id| st.doc.layer(*id).is_some());
+}
+
+// ---------------------------------------------------------------- Show Active Layer Only
+
+/// View › Show Active Layer Only (#9705): the canvas draws only the active layer, and follows it
+/// when another layer becomes active. The layers keep their own visibility, so nothing is added to
+/// the history, the document is not marked modified, and a save is unchanged; the Layers panel
+/// keeps listing every layer (Select › Isolate Layers is the one that filters its rows).
+fn show_active_layer_only(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active_mut().ok_or(EngineError::NoDocument)?;
+    let on = match p.get("on") {
+        None | Some(Value::Null) => !st.active_layer_only,
+        Some(v) => v.as_bool().ok_or_else(|| bad("view.showActiveLayerOnly", "`on` must be true or false"))?,
+    };
+    st.active_layer_only = on;
+    Ok(json!({ "on": on, "layer": st.active_layer.map(|l| l.0) }))
+}
+
+/// `doc` as the canvas draws it under View › Show Active Layer Only: every layer hidden but
+/// `active`, the groups that hold it and the base of each of their clipping groups, so the active
+/// layer draws in place, through its groups and onto its clipping base. Layers inside `active` (a
+/// group) keep their own visibility, and no hidden layer is shown. `doc` is the session document
+/// `session_doc` or a preview of it: a layer only the preview has (an adjustment preview's
+/// temporary layer, a gradient's new layer, the inks of a Duotone document) is not one of the
+/// document's layers and stays as the preview has it. `None` when `doc` has no layer `active`.
+pub fn active_layer_only(doc: &Document, session_doc: &Document, active: LayerId) -> Option<Document> {
+    let path = doc.path_of(active)?;
+    let known: HashSet<LayerId> = session_doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
+    let mut shown = doc.clone();
+    hide_beside(shown.layers.as_mut_slice(), &path, &known);
+    Some(shown)
+}
+
+/// Hide every layer of `level` (one stack, bottom to top) that is one of the `known` layers but
+/// the one at `path`'s first index and its clipping base, then do the same inside it along the
+/// rest of `path`.
+fn hide_beside(level: &mut [Layer], path: &[usize], known: &HashSet<LayerId>) {
+    let Some((&at, rest)) = path.split_first() else { return };
+    let base = clip_base(level, at);
+    for (i, layer) in level.iter_mut().enumerate() {
+        if i != at && Some(i) != base && known.contains(&layer.id) {
+            layer.visible = false;
+        }
+    }
+    if let Some(children) = level.get_mut(at).and_then(Layer::children_mut) {
+        hide_beside(children, rest, known);
+    }
+}
+
+/// The base of the clipping group the layer at `at` of `level` (bottom to top) belongs to: the
+/// nearest unclipped layer below it. `None` when that layer is not clipped.
+fn clip_base(level: &[Layer], at: usize) -> Option<usize> {
+    if !level.get(at)?.clipped {
+        return None;
+    }
+    level.get(..at)?.iter().rposition(|l| !l.clipped)
 }
 
 // ---------------------------------------------------------------- Transform Selection
@@ -172,10 +251,15 @@ fn affine_params(cmd: &str, p: &Value, r: [f64; 4]) -> Result<Homography> {
 
 /// Select › Transform Selection: warps the selection outline by the params' matrix, quad or
 /// scale/rotate/move, refused when the result would not fit the transform budget.
+/// The History step of Select > Transform Selection: a committed box, a warp, the box's Rotate and Flip, and an
+/// arrow-key nudge of the outline, as the reference names a committed box (#31859). A drag of the outline sends
+/// "Move Selection".
+const TRANSFORM_SELECTION_STEP: &str = "Free Transform Selection";
+
 fn transform_selection(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "select.transformSelection";
     let step_name = match p.get("stepName") {
-        None | Some(Value::Null) => "Transform Selection",
+        None | Some(Value::Null) => TRANSFORM_SELECTION_STEP,
         Some(Value::String(n)) if n == "Move Selection" => "Move Selection",
         Some(_) => return Err(bad(CMD, "`stepName` must be \"Move Selection\"")),
     };
@@ -197,9 +281,12 @@ fn transform_selection(s: &mut Session, p: &Value) -> Result<Value> {
         if w.is_identity() {
             return Ok(json!({"changed": false}));
         }
-        let selected = s.edit("Transform Selection", |doc, _| {
+        let selected = s.edit(TRANSFORM_SELECTION_STEP, |doc, _| {
             if let Some(sel) = &doc.selection {
-                doc.selection = Some(warp_mesh_gray(sel, &|x, y| w.map(x, y), interp)).filter(|s| !s.content_bounds().is_empty());
+                doc.selection = Some(
+                    warp_mesh_gray_checked(sel, &|x, y| w.map(x, y), Fold::Rows, interp, &photocraft_raster::Interrupt::NONE)?.ok_or(EngineError::Cancelled)?,
+                )
+                .filter(|s| !s.content_bounds().is_empty());
             }
             Ok(doc.selection.is_some())
         })?;
@@ -247,7 +334,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &["Select"],
             shortcut: None,
             params: r##"{"mode":"replace|add|subtract|intersect"="replace","sampleAllLayers":bool=true,"threshold":0..100=50 (higher = stricter),"softness":0..100=50 (edge softness)} → {selected, changed, coverage (0–1 of the canvas), bounds [x,y,w,h]}"##,
-            enabled: has_doc,
+            enabled: subject_or_sky_enabled,
             run: select_sky,
             journal: true,
         },
@@ -262,11 +349,21 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: false,
         },
         CommandSpec {
+            id: "view.showActiveLayerOnly",
+            label: "Show Active Layer Only",
+            menu: &["View"],
+            shortcut: None,
+            params: r##"{"on":bool? (default: toggle)} — the canvas draws only the active layer (view state; the Layers panel lists every layer) → {on, layer}"##,
+            enabled: super::enabled::has_doc,
+            run: show_active_layer_only,
+            journal: false,
+        },
+        CommandSpec {
             id: "select.transformSelection",
             label: "Transform Selection",
             menu: &["Select"],
             shortcut: None,
-            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"x":px? (move when dx is omitted),"y":px? (move when dy is omitted),"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","warp":json? (serialized warp),"style":str? (warp style),"mesh":json?,"grid":[cols,rows]?,"bend":num=50,"hDistort":num=0,"vDistort":num=0,"vertical":bool=false,"values":[num;7]? (cylinder, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
+            params: r##"{"rect":[x0,y0,x1,y1]? (frame; default = selection bounds),"quad"|"corners":[[x,y]×4]? (where the frame's corners go: distort/perspective),"matrix":[a,b,c,d,e,f]?,"scaleX":%=100,"scaleY":%=100,"rotate":deg=0,"skewX":deg=0,"skewY":deg=0,"dx":px=0,"dy":px=0,"x":px? (move when dx is omitted),"y":px? (move when dy is omitted),"stepName":"Move Selection"? (History step name for a plain move; the UI sends it for a drag of the outline; default "Free Transform Selection"; any other value is refused),"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center","warp":json? (serialized warp),"style":str? (warp style),"mesh":json?,"grid":[cols,rows]?,"bend":num=50,"hDistort":num=0,"vDistort":num=0,"vertical":bool=false,"values":[num;7]? (cylinder, as edit.transform.warp),"interpolation":"bilinear|bicubic|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"="bilinear" (Photoshop's bicubic variants render as Bicubic)}"##,
             enabled: has_selection,
             run: transform_selection,
             journal: true,
@@ -316,7 +413,7 @@ mod tests {
     /// #8697: Photoshop's bicubic variants are accepted and render as Bicubic, for a selection
     /// and for a layer (an imported action keeps them).
     #[test]
-    fn photoshop_bicubic_variants_transform_as_bicubic() {
+    fn transform_selection_draws_the_bicubic_variants_as_bicubic_and_free_transform_with_their_filters() {
         let run = |id: &str, interpolation: &str| {
             let mut s = landscape(8);
             s.execute("select.rect", json!({"x": 20, "y": 10, "width": 60, "height": 40, "feather": 3})).unwrap();
@@ -327,8 +424,15 @@ mod tests {
         for id in ["select.transformSelection", "edit.transform"] {
             let bicubic = run(id, "bicubic");
             assert_ne!(bicubic, run(id, "bilinear"), "{id}: the interpolation matters here");
-            for variant in ["bicubicSharper", "bicubicSmoother", "bicubicAutomatic"] {
-                assert_eq!(run(id, variant), bicubic, "{id} {variant}");
+            // A rotated box: Automatic is Bicubic for both; Transform Selection draws Smoother and
+            // Sharper as Bicubic too, Free Transform with their own filters.
+            assert_eq!(run(id, "bicubicAutomatic"), bicubic, "{id} bicubicAutomatic");
+            for variant in ["bicubicSharper", "bicubicSmoother"] {
+                if id == "edit.transform" {
+                    assert_ne!(run(id, variant), bicubic, "{id} {variant}");
+                } else {
+                    assert_eq!(run(id, variant), bicubic, "{id} {variant}");
+                }
             }
         }
     }
@@ -370,11 +474,25 @@ mod tests {
         assert_eq!(r["isolated"], json!(true));
         assert_eq!(r["layers"], json!([active.0]));
         let d = s.active().unwrap();
-        let bg = d.doc.layers[0].id;
-        assert!(isolation_shows(&d.doc, &d.isolated_layers, active));
-        assert!(!isolation_shows(&d.doc, &d.isolated_layers, bg));
+        assert_eq!(d.isolated_layers, [active]);
         assert_eq!(crate::inspect::document(d)["isolatedLayers"], json!([active.0]));
         let r = s.execute("select.isolateLayers", json!({})).unwrap();
+        assert_eq!(r["isolated"], json!(false));
+        assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
+    /// #10882: dropping the set (`{"on": false}`) runs with no active layer; taking one still needs it.
+    #[test]
+    fn isolate_layers_drops_its_set_without_an_active_layer() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        s.execute("select.deselectLayers", json!({})).unwrap();
+        assert!(s.active().unwrap().active_layer.is_none());
+        assert!(!s.is_enabled("select.isolateLayers"), "the menu item needs an active layer");
+        assert!(s.execute("select.isolateLayers", json!({"on": true})).is_err());
+        let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
         assert_eq!(r["isolated"], json!(false));
         assert!(s.active().unwrap().isolated_layers.is_empty());
     }
@@ -430,36 +548,228 @@ mod tests {
         assert!(isolation_shows(&d.doc, &d.isolated_layers, second));
     }
 
-    /// Isolation lists a layer's groups around it, as the subtree scan it replaced did, on a
-    /// nested stack: the isolated layer, every group that holds it, nothing else.
+    /// View › Show Active Layer Only (#9705): the canvas draws only the active layer and follows it
+    /// to another layer, while the document keeps every layer shown, gets no history step and is
+    /// not modified by it, and the Layers panel stays unfiltered.
     #[test]
-    fn isolation_lists_the_groups_around_an_isolated_layer() {
-        use photocraft_doc::{Layer, PixelFormat};
-        fn by_scan(doc: &Document, isolated: &[LayerId], id: LayerId) -> bool {
-            fn contains(l: &Layer, set: &[LayerId]) -> bool {
-                l.children().is_some_and(|ch| ch.iter().any(|c| set.contains(&c.id) || contains(c, set)))
-            }
-            isolated.is_empty() || isolated.contains(&id) || doc.layer(id).is_some_and(|l| contains(l, isolated))
+    fn show_active_layer_only_draws_the_active_layer_alone() {
+        fn at(doc: &Document, x: i32) -> [f32; 4] {
+            photocraft_compose::render(doc, Rect::new(x, 10, x + 1, 11)).into_px()[0]
+        }
+        fn shown(s: &Session) -> Document {
+            let d = s.active().unwrap();
+            active_layer_only(&d.doc, &d.doc, d.active_layer.unwrap()).unwrap()
         }
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
-        let (inner, deep, side) =
-            (Layer::raster("deep", PixelFormat::RGBA8), Layer::raster("side", PixelFormat::RGBA8), Layer::raster("loose", PixelFormat::RGBA8));
-        let ids = [inner.id, deep.id, side.id];
-        s.edit("nest", |doc, _| {
-            let mid = Layer::group("mid", vec![deep, side]);
-            doc.layers.push(Layer::group("outer", vec![mid, Layer::group("empty", Vec::new())]));
-            doc.layers.push(inner);
+        s.execute("file.new", json!({"width": 20, "height": 20, "background": "white"})).unwrap();
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let top = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(0, 0, 10, 20), &[1.0, 0.0, 0.0, 1.0]);
             Ok(())
         })
         .unwrap();
-        let doc = &s.active().unwrap().doc;
-        let all: Vec<LayerId> = doc.walk().into_iter().map(|(_, _, l)| l.id).collect();
-        for isolated in [vec![], vec![ids[1]], vec![ids[0], ids[2]], vec![LayerId(u64::MAX)]] {
-            for &id in &all {
-                assert_eq!(isolation_shows(doc, &isolated, id), by_scan(doc, &isolated, id), "{id:?} under {isolated:?}");
+        let (steps, dirty) = {
+            let d = s.active().unwrap();
+            (d.history.past_len(), d.is_dirty())
+        };
+        let doc = s.active().unwrap().doc.clone();
+        assert!(at(&doc, 15)[3] > 0.99 && at(&doc, 5)[1] < 0.01, "red on the left over a white Background");
+
+        let r = s.execute("view.showActiveLayerOnly", json!({})).unwrap();
+        assert_eq!(r["on"], json!(true));
+        let d = s.active().unwrap();
+        assert!(d.active_layer_only);
+        assert_eq!(crate::inspect::document(d)["activeLayerOnly"], json!(true));
+        assert_eq!(d.history.past_len(), steps, "a view adds no history step");
+        assert_eq!(d.is_dirty(), dirty, "a view does not modify the document");
+        assert!(d.doc.walk().iter().all(|(_, _, l)| l.visible), "every layer keeps its eye");
+        assert!(isolation_shows(&d.doc, &d.isolated_layers, bg), "the Layers panel still lists the Background");
+        let only_top = shown(&s);
+        assert!(at(&only_top, 15)[3] < 0.01, "the Background is not drawn beside the active layer");
+        assert!(at(&only_top, 5)[0] > 0.99 && at(&only_top, 5)[1] < 0.01, "the active layer is drawn");
+
+        s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+        let only_bg = shown(&s);
+        assert!(at(&only_bg, 5)[1] > 0.99, "with the Background active, the layer above it is not drawn");
+        assert!(only_bg.layer(top).is_some_and(|l| !l.visible));
+        assert!(s.active().unwrap().doc.layer(top).is_some_and(|l| l.visible), "only the canvas copy hides it");
+
+        assert_eq!(s.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap()["on"], json!(false));
+        assert!(!s.active().unwrap().active_layer_only);
+        assert!(s.execute("view.showActiveLayerOnly", json!({"on": "yes"})).is_err());
+    }
+
+    /// Show Active Layer Only keeps what the active layer needs to draw in place and hides the
+    /// rest: the groups that hold it (not their other layers), the base of its clipping group, and
+    /// inside an active group every layer as it was (a hidden one stays hidden).
+    #[test]
+    fn show_active_layer_only_keeps_the_groups_and_clipping_base_of_the_active_layer() {
+        use photocraft_doc::PixelFormat;
+        let px = || Layer::raster("px", PixelFormat::RGBA8);
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let base = px();
+        let mut between = px();
+        between.clipped = true;
+        let mut clipped = px();
+        clipped.clipped = true;
+        let sibling = px();
+        let mut hidden = px();
+        hidden.visible = false;
+        let inner = px();
+        let above = px();
+        let [base_id, between_id, clipped_id, sibling_id, hidden_id, inner_id, above_id] =
+            [base.id, between.id, clipped.id, sibling.id, hidden.id, inner.id, above.id];
+        let outer = Layer::group("outer", vec![base, between, clipped, sibling]);
+        let group = Layer::group("group", vec![hidden, inner]);
+        let (outer_id, group_id) = (outer.id, group.id);
+        s.edit("stack", |doc, _| {
+            doc.layers.push(outer);
+            doc.layers.push(group);
+            doc.layers.push(above);
+            Ok(())
+        })
+        .unwrap();
+        let d = s.active().unwrap();
+        let bg = d.doc.layers[0].id;
+        let all = [bg, outer_id, base_id, between_id, clipped_id, sibling_id, group_id, hidden_id, inner_id, above_id];
+        let drawn = |active: LayerId| -> Vec<LayerId> {
+            let shown = active_layer_only(&d.doc, &d.doc, active).unwrap();
+            shown.walk().into_iter().filter(|(p, _, _)| shown.shown_at(p)).map(|(_, _, l)| l.id).collect()
+        };
+        let check = |active: LayerId, want: &[LayerId]| {
+            let got = drawn(active);
+            for id in all {
+                assert_eq!(got.contains(&id), want.contains(&id), "{id:?} drawn with {active:?} active");
             }
+        };
+        check(clipped_id, &[outer_id, base_id, clipped_id]);
+        check(group_id, &[group_id, inner_id]);
+        check(above_id, &[above_id]);
+        check(bg, &[bg]);
+        assert!(active_layer_only(&d.doc, &d.doc, LayerId(u64::MAX)).is_none());
+    }
+
+    /// A preview of the document adds layers the document does not have (an adjustment preview's
+    /// clipped layer, a gradient's new layer): they stay as the preview has them, while the
+    /// document's own layers are hidden but the active one.
+    #[test]
+    fn show_active_layer_only_keeps_the_layers_only_a_preview_has() {
+        use photocraft_doc::PixelFormat;
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let d = s.active().unwrap();
+        let (bg, top) = (d.doc.layers[0].id, d.active_layer.unwrap());
+        let mut preview = (*d.doc).clone();
+        let mut temp = Layer::raster("temp", PixelFormat::RGBA8);
+        temp.clipped = true;
+        let temp_id = temp.id;
+        preview.insert_above(Some(top), temp);
+        let shown = active_layer_only(&preview, &d.doc, top).unwrap();
+        assert!(shown.layer(temp_id).is_some_and(|l| l.visible), "the preview's own layer is drawn");
+        assert!(shown.layer(top).is_some_and(|l| l.visible), "the active layer is drawn");
+        assert!(shown.layer(bg).is_some_and(|l| !l.visible), "the document's other layer is not");
+    }
+
+    /// #27799: a layer made while layers are isolated joins them and Undo takes it out. Undoing the deletion of a
+    /// layer that was not isolated does not add that one.
+    #[test]
+    fn a_layer_made_while_isolated_joins_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let other = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        for command in ["layer.new.layer", "layer.duplicate"] {
+            s.execute(command, json!({})).unwrap();
+            let made = s.active().unwrap().active_layer.unwrap();
+            assert_eq!(s.active().unwrap().isolated_layers, [first, made], "{command}");
+            assert!(s.undo());
+            assert_eq!(s.active().unwrap().isolated_layers, [first], "{command}, undone");
         }
+        s.execute("layer.delete", json!({"layer": other.0})).unwrap();
+        assert!(s.undo());
+        assert!(s.active().unwrap().doc.layer(other).is_some());
+        assert_eq!(s.active().unwrap().isolated_layers, [first]);
+    }
+
+    /// #27799: an edit that puts a new layer in the place of the only isolated one keeps the isolation, on the new one.
+    #[test]
+    fn replacing_the_only_isolated_layer_keeps_the_isolation() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        let background = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let smart = s.active().unwrap().active_layer.unwrap();
+        assert_ne!(smart, background, "the smart object is a new layer");
+        assert_eq!(s.active().unwrap().isolated_layers, [smart]);
+    }
+
+    /// #10882: the set is a snapshot of the selection taken each time Isolate Layers (the Layers panel's Selected
+    /// type) is turned on: a later selection change keeps it, `{"on": true}` again takes the new selection, and
+    /// `{"on": false}` drops it.
+    #[test]
+    fn isolate_layers_takes_a_new_snapshot_each_time_it_is_turned_on() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let second = s.active().unwrap().active_layer.unwrap();
+        assert_ne!(first, second);
+        let bg = s.active().unwrap().doc.layers[0].id;
+        s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+        assert_eq!(s.active().unwrap().isolated_layers, [first, second], "a new selection keeps the set");
+        s.execute("layer.select", json!({"layer": second.0})).unwrap();
+        let r = s.execute("select.isolateLayers", json!({"on": true})).unwrap();
+        assert_eq!((r["isolated"].clone(), r["layers"].clone()), (json!(true), json!([second.0])));
+        assert_eq!(s.active().unwrap().isolated_layers, [second], "turned on again: the selection now");
+        let r = s.execute("select.isolateLayers", json!({"on": false})).unwrap();
+        assert_eq!(r["isolated"], json!(false));
+        assert!(s.active().unwrap().isolated_layers.is_empty());
+    }
+
+    /// #27800: undoing the delete of an isolated layer lists it again and redo drops it again, also when
+    /// it was the last one and with other steps in between; turning the isolation off forgets it.
+    #[test]
+    fn undoing_the_delete_of_an_isolated_layer_lists_it_again() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 20, "height": 20})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let first = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let second = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
+        s.execute("select.isolateLayers", json!({})).unwrap();
+        let listed = |s: &Session| {
+            let mut ids = s.active().unwrap().isolated_layers.clone();
+            ids.sort();
+            ids
+        };
+        s.execute("layer.delete", json!({"layer": first.0})).unwrap();
+        s.execute("layer.delete", json!({"layer": second.0})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        assert!(listed(&s).is_empty());
+        assert!(s.undo(), "the New Layer step undoes");
+        assert!(listed(&s).is_empty(), "neither layer is back yet");
+        assert!(s.undo(), "the second delete undoes");
+        assert_eq!(listed(&s), [second]);
+        assert!(s.undo(), "the first delete undoes");
+        assert_eq!(listed(&s), [first, second]);
+        assert!(s.redo(), "the first delete redoes");
+        assert_eq!(listed(&s), [second]);
+
+        s.execute("select.isolateLayers", json!({"on": false})).unwrap();
+        assert!(s.undo(), "the first delete undoes again");
+        assert!(listed(&s).is_empty(), "the isolation was turned off, so nothing comes back into it");
     }
 
     fn rect_sel() -> Session {
@@ -563,7 +873,7 @@ mod tests {
         s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
         let last = |s: &Session| s.active().unwrap().history.entries().last().cloned().unwrap();
         s.execute("select.transformSelection", json!({"dx": 5, "dy": 0})).unwrap();
-        assert_eq!(last(&s), "Transform Selection");
+        assert_eq!(last(&s), "Free Transform Selection");
         s.execute("select.transformSelection", json!({"dx": 5, "dy": 0, "stepName": "Move Selection"})).unwrap();
         assert_eq!(last(&s), "Move Selection");
         let n = s.active().unwrap().history.past_len();

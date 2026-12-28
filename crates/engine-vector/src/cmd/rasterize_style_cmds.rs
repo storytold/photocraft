@@ -1,15 +1,20 @@
 //! Layer › Rasterize › Layer Style (#2245): bake a layer's effects into its pixels.
 //!
-//! The layer is rendered alone by the compositor (the same path as the canvas) at 100 % opacity
-//! in Normal mode, so its effects, fill opacity and masks end up in the pixels; its own opacity,
-//! blend mode, knockout and Blend If stay layer properties and apply to the baked pixels. For a
-//! Normal layer whose effects blend Normal the document looks the same before and after. An
+//! The layer is rendered alone by the compositor (the same path as the canvas) in Normal mode (in
+//! Dissolve for a Dissolve layer), so its effects, opacity, fill opacity, masks and the This Layer
+//! ranges of Blend If end up in the pixels. What is left is a plain Normal layer at 100 %
+//! (#30587): the blend mode, knockout, excluded channels and the Underlying Layer ranges need the
+//! layers beneath and are dropped, so an outside stroke on a Multiply layer keeps its colour.
+//! Dissolve is baked as its dither. Blend If and excluded channels are dropped only in the modes
+//! that apply them (RGB, Grayscale, Duotone); in other modes they never reached the pixels and
+//! stay on the layer. For a Normal layer without knockout, excluded channels or Underlying Layer
+//! ranges, whose effects blend Normal, the document looks the same before and after. An
 //! effect in another mode (a Multiply shadow, a Screen glow) is evaluated against the
 //! transparent backdrop of the isolated layer, so it can look different afterwards; no single
 //! layer of pixels can blend one part Multiply and another Screen.
 
 use photocraft_color::BlendMode;
-use photocraft_doc::{Knockout, Layer, LayerContent, LayerId};
+use photocraft_doc::{BlendRange, Knockout, Layer, LayerContent, LayerId};
 use photocraft_raster::{Surface, from_rgba_into};
 use serde_json::{Value, json};
 
@@ -31,13 +36,72 @@ fn enabled(s: &Session) -> std::result::Result<(), String> {
     if ids.filter_map(|id| d.doc.layer(id)).any(can_bake) { Ok(()) } else { Err("no selected layer has layer effects to rasterize".into()) }
 }
 
+/// The area rendered while baking `l`, with room for its effects.
+fn render_area(doc: &photocraft_doc::Document, l: &Layer) -> photocraft_geom::Rect {
+    photocraft_compose::layer_bounds(l, doc.bounds()).inflate(photocraft_compose::effects::margin(l).max(0))
+}
+
+/// Refuse an area the compositor cannot render: past its pixel cap the render returns an empty
+/// buffer, which used to reach the region length assert (#25695). Up to the cap it returns a full
+/// buffer, so every size the compositor still renders keeps baking. On 32-bit targets, where a
+/// buffer past `isize::MAX` bytes cannot be allocated, each of the two buffers the bake holds (the
+/// render at 16 bytes a pixel and the converted data at 4 bytes a channel) must also fit one
+/// allocation (the allocator is asked for each separately, as a trial reservation cannot exceed
+/// `isize::MAX` bytes), and both together must fit what is left of the module's linear memory.
+fn check_render_area(area: photocraft_geom::Rect, fmt: photocraft_color::PixelFormat) -> Result<()> {
+    const PURPOSE: &str = "Rasterize Layer Style";
+    if area.is_empty() {
+        return Ok(());
+    }
+    let channel_bytes = 4 * fmt.channels() as u64;
+    let bytes = 16 + channel_bytes;
+    crate::allocation::check_dense_within(area, bytes, photocraft_compose::MAX_RENDER_PIXELS * bytes, PURPOSE)?;
+    if cfg!(target_pointer_width = "32") {
+        crate::allocation::check_dense_within(area, 16.max(channel_bytes), isize::MAX as u64, PURPOSE)?;
+        let px = u64::from(area.width()) * u64::from(area.height());
+        let (render, data) = (16 * px, channel_bytes * px);
+        // One trial reservation each, as the two buffers are allocated one after the other; one
+        // trial for their sum would fail past `isize::MAX` bytes whatever memory is free.
+        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", render)?;
+        photocraft_engine_core::memory_gate::ensure("rasterize the layer style", data)?;
+        // Both are live at once: they must fit the linear memory left (a reading, not a reservation).
+        let both = render + data;
+        if photocraft_raster::headroom::below(both + photocraft_raster::headroom::RESERVE) {
+            return Err(crate::allocation::error(PURPOSE, &format!("about {} MB for the render and the converted pixels", both.div_ceil(1 << 20))));
+        }
+    }
+    Ok(())
+}
+
 /// Bake one layer (type, shape, fill and Smart Object content is rasterized first, in the same
 /// history step). Returns false when the layer has nothing to bake.
 fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    if !d.doc.layer(id).is_some_and(can_bake) {
-        return Ok(false);
-    }
+    let (pre_area, pre_bake_area, fmt, unlock) = {
+        let d = s.active().ok_or(EngineError::NoDocument)?;
+        let Some(l) = d.doc.layer(id).filter(|l| can_bake(l)) else { return Ok(false) };
+        // Check the source before rasterization replaces the type layer. A locked group
+        // and a partial lock keep their existing behavior (#30589).
+        let unlock = l.locks.all
+            && matches!(l.content, LayerContent::Text(_))
+            && d.doc.layers.index().parent(id).is_none_or(|parent| !d.doc.effective_locks(parent).any());
+        // Fill content is rendered over the whole canvas by the preliminary step; a smart object
+        // without a cache falls back to the same render. A shape or type layer renders only its own
+        // pixels, clipped to the canvas, and its area (path bounds included) is measured by the
+        // bake below, after the pixels exist.
+        let whole_canvas = match &l.content {
+            LayerContent::Fill(_) => true,
+            LayerContent::Smart(sm) => sm.cache.is_none(),
+            _ => false,
+        };
+        let area = if whole_canvas { d.doc.bounds() } else { photocraft_geom::Rect::EMPTY };
+        // A fill layer's bake also covers its effects; refusing that area here saves rendering and
+        // converting the whole canvas first. The check after rasterization still covers every kind.
+        let bake = if matches!(l.content, LayerContent::Fill(_)) { render_area(&d.doc, l) } else { photocraft_geom::Rect::EMPTY };
+        (area, bake, d.doc.pixel_format(), unlock)
+    };
+    // Preliminary rasterization renders the canvas on its own, before the bake below.
+    check_render_area(pre_area, fmt)?;
+    check_render_area(pre_bake_area, fmt)?;
     if let Some(kind) = crate::extra_cmds::kind_of(s, id) {
         crate::extra_cmds::rasterize_one(s, id, Some(kind), key)?;
     }
@@ -47,45 +111,64 @@ fn bake_one(s: &mut Session, id: LayerId, key: &str) -> Result<bool> {
         if !matches!(l.content, LayerContent::Raster(_)) {
             return Err(EngineError::Other("the layer could not be rasterized".into()));
         }
-        let canvas = doc.bounds();
         let fmt = doc.pixel_format();
+        // Only some modes apply Blend If and excluded channels (the compositor leaves them out in
+        // CMYK, Lab and Multichannel). Where they never reached the pixels, they stay on the layer.
+        let blend_if_applied = photocraft_compose::blend_if_active(&l, doc.mode);
+        let channels_applied = photocraft_compose::channel_weights(&l, doc.mode).is_some();
         // The pixels (also those past the canvas) and everything the effects reach from them.
-        let area = photocraft_compose::layer_bounds(&l, canvas).inflate(photocraft_compose::effects::margin(&l).max(0));
+        let area = render_area(doc, &l);
+        check_render_area(area, fmt)?;
         let mut alone = l.clone();
         alone.visible = true;
-        alone.opacity = 1.0;
-        alone.blend = BlendMode::Normal;
+        // Dissolve needs no backdrop: its dither goes into the pixels.
+        if alone.blend != BlendMode::Dissolve {
+            alone.blend = BlendMode::Normal;
+        }
         alone.clipped = false;
-        // These depend on the layers beneath and stay on the layer, applied to the baked pixels.
+        // These depend on the layers beneath.
         alone.advanced.knockout = Knockout::None;
-        alone.blend_if = Default::default();
+        for [_, underlying] in &mut alone.blend_if.ranges {
+            *underlying = BlendRange::FULL;
+        }
         alone.excluded_channels = 0;
-        let mut data = Vec::new();
+        let mut px = Surface::new(fmt);
         if !area.is_empty() {
             // Render the layer on its own with the document's settings (mode, depth, global
             // light, patterns), then put the real stack back.
             let stack = std::mem::replace(&mut doc.layers, vec![alone].into());
             let buf = photocraft_compose::render(doc, area);
             doc.layers = stack;
-            let n = fmt.channels();
-            data = vec![0.0f32; buf.px.len() * n];
-            // Separate CMYK through the document's profile, the one the render read it with.
-            photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
-                for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-                    from_rgba_into(&fmt, *p, out);
-                }
-            });
-        }
-        let mut px = Surface::new(fmt);
-        if !area.is_empty() {
-            px.write_region(area, &data);
+            if !buf.rect.is_empty() {
+                let n = fmt.channels();
+                let mut data = vec![0.0f32; buf.px.len() * n];
+                // Separate CMYK through the document's profile, the one the render read it with.
+                photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
+                    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
+                        from_rgba_into(&fmt, *p, out);
+                    }
+                });
+                px.write_region(buf.rect, &data);
+            }
         }
         px.prune();
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         l.content = LayerContent::Raster(px);
+        if unlock {
+            l.locks = Default::default();
+        }
         l.fill_cache = None;
-        // Fill opacity, the masks and the effects are in the pixels now.
+        // All of these are in the pixels now, or gone with the backdrop they needed.
+        l.blend = BlendMode::Normal;
+        l.opacity = 1.0;
         l.fill_opacity = 1.0;
+        if blend_if_applied {
+            l.blend_if = Default::default();
+        }
+        if channels_applied {
+            l.excluded_channels = 0;
+        }
+        l.advanced.knockout = Knockout::None;
         l.mask = None;
         l.vector_mask = None;
         l.effects.items.clear();
@@ -123,7 +206,12 @@ fn bake_layers(s: &mut Session, ids: Vec<LayerId>, bake: impl Fn(&mut Session, L
     let (first, done) = crate::analysis_cmds::compound(s, "Rasterize Layer Style", |s| {
         let mut done = Vec::new();
         for id in ids {
-            if bake(s, id, &key)? {
+            // Once a styled layer qualifies the selection, plain shapes also become
+            // pixels (#30588). Leave hidden effects and other unstyled kinds alone.
+            let plain_shape =
+                many && s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Shape(_)) && l.effects.items.is_empty());
+            let converted = if plain_shape { crate::extra_cmds::rasterize_one(s, id, Some("shape"), &key)? } else { bake(s, id, &key)? };
+            if converted {
                 done.push(id.0);
             }
         }
@@ -140,7 +228,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Layer Style",
         menu: &["Layer", "Rasterize"],
         shortcut: None,
-        params: r##"{"layer":id?} (no layer: every selected layer with effects; bakes the effects, fill opacity and masks into the pixels)"##,
+        params: r##"{"layer":id?} (no layer: selected layers with effects and any plain shapes selected with them; bakes the effects, fill opacity and masks into the pixels)"##,
         enabled,
         run: rasterize_layer_style,
         journal: true,

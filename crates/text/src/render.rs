@@ -6,6 +6,7 @@ use photocraft_geom::{Affine, Rect, TILE_SIZE};
 use photocraft_raster::Surface;
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
 use skrifa::outline::DrawSettings;
+use skrifa::string::StringId;
 use skrifa::{GlyphId, MetadataProvider};
 
 use crate::bitmap_glyphs;
@@ -170,6 +171,46 @@ pub(crate) fn shape_antialias_coverage(cv: f32, mode: AntiAlias) -> f32 {
     }
 }
 
+// Calibrated against the horizontal Arial 48 pt reference at 72 ppi (#32319).
+// Other sizes, fonts, transforms and warps keep their existing coverage.
+fn calibrated_edge_range(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>, mode: AntiAlias) -> Option<(f32, f32)> {
+    if layout.vertical
+        || warp.is_some()
+        || layout.px_per_pt != 1.0
+        || transform.m[..4] != Affine::IDENTITY.m[..4]
+        || format != PixelFormat::RGBA8
+        || layout.glyphs.is_empty()
+        || !layout.styles.iter().all(|style| {
+            effective_horizontal_scale(style) == 1.0
+                && (style.vertical_scale == 1.0 || style.vertical_scale <= 0.0)
+                && style.baseline_shift_pt == 0.0
+                && !style.faux_italic
+                && !style.faux_bold
+        })
+        || !layout.faces.iter().all(|face| {
+            // Synthetic small caps have their own smaller face size. Font aliases and
+            // fallbacks are resolved in the face data, independently of the run's family.
+            face.size_px == 48.0
+                && face.skew_deg == 0.0
+                && !face.embolden
+                && skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index).is_ok_and(|font| {
+                    font.localized_strings(StringId::POSTSCRIPT_NAME).english_or_first().is_some_and(|name| name.chars().eq("ArialMT".chars()))
+                })
+        })
+    {
+        return None;
+    }
+    match mode {
+        AntiAlias::None => None,
+        AntiAlias::Sharp => Some((0.04, 0.88)),
+        AntiAlias::Crisp => Some((0.08, 0.955)),
+        AntiAlias::Strong => Some((0.0, 0.80)),
+        AntiAlias::Smooth => Some((0.08, 0.90)),
+        AntiAlias::WindowsLcd => Some((0.09, 0.84)),
+        AntiAlias::Windows => Some((0.07, 0.80)),
+    }
+}
+
 /// Rendered text: pixels in document space plus the covered rectangle.
 pub struct Rendered {
     pub surface: Surface,
@@ -181,6 +222,9 @@ struct WarpSink<'a, S: LineSink> {
     inner: &'a mut S,
     warp: &'a Warp,
     post: Xform,
+    /// The baseline of the line the lines belong to, when it is not their own y (a decoration
+    /// shifted off its line): path text on two runs places them by it.
+    baseline: Option<f64>,
 }
 
 impl<S: LineSink> LineSink for WarpSink<'_, S> {
@@ -188,7 +232,8 @@ impl<S: LineSink> LineSink for WarpSink<'_, S> {
         let len = ((p1.0 - p0.0).powi(2) + (p1.1 - p0.1).powi(2)).sqrt();
         let n = ((len / self.warp.max_segment()).ceil() as usize).clamp(1, 256);
         let map = |t: f64| {
-            let (x, y) = self.warp.apply(p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t);
+            let (x, y) = (p0.0 + (p1.0 - p0.0) * t, p0.1 + (p1.1 - p0.1) * t);
+            let (x, y) = self.baseline.map_or_else(|| self.warp.apply(x, y), |baseline| self.warp.apply_on_line(x, y, baseline));
             self.post.apply(x, y)
         };
         let mut a = map(0.0);
@@ -208,8 +253,7 @@ fn is_bold(layout: &TextLayout, g: &PlacedGlyph) -> bool {
 /// Whether a path boundary hides any drawable glyph.
 /// Uses the same glyph centers and placement rules as rasterization.
 pub fn path_overflows(layout: &TextLayout, shape: &photocraft_doc::text::TextShape) -> bool {
-    let left = layout.line_bounds().map_or(0.0, |bounds| f64::from(bounds[0]));
-    let Some(warp) = Warp::on_path_oriented(shape, left, layout.vertical) else { return false };
+    let Some(warp) = Warp::on_path_for_layout(shape, layout) else { return false };
     layout.glyphs.iter().any(|glyph| glyph_is_placed(layout, glyph, None) && !glyph_is_placed(layout, glyph, Some(&warp)))
 }
 
@@ -227,7 +271,7 @@ fn glyph_is_placed(layout: &TextLayout, g: &PlacedGlyph, warp: Option<&Warp>) ->
         return false;
     }
     if let Some(w) = warp
-        && matches!(w.place_glyph(glyph_center(layout, g, &font, face.size_px, &coords)), Placement::Hidden)
+        && matches!(w.place_glyph_at(glyph_center(layout, g, &font, face.size_px, &coords), f64::from(g.y)), Placement::Hidden)
     {
         return false;
     }
@@ -302,20 +346,28 @@ fn draw(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, only: 
         None => Box::new(layout.decorations.iter()),
     };
     for d in decorations {
-        match warp {
-            Some(w) => {
-                let (x0, y0, x1, y1) = if layout.vertical {
-                    let Some((y0, y1)) = w.clip_decoration(d.y0 as f64, d.y1 as f64) else { continue };
-                    (d.x0 as f64, y0, d.x1 as f64, y1)
-                } else {
-                    let Some((x0, x1)) = w.clip_decoration(d.x0 as f64, d.x1 as f64) else { continue };
-                    (x0, d.y0 as f64, x1, d.y1 as f64)
-                };
-                let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform };
-                rect_to(&mut ws, &Xform::IDENTITY, x0, y0, x1, y1);
-            }
-            None => rect_to(sink, transform, d.x0 as f64, d.y0 as f64, d.x1 as f64, d.y1 as f64),
+        draw_decoration(layout, transform, sink, warp, d);
+    }
+}
+
+/// One underline or strikethrough of [`draw`] into `sink`: a closed outline, or nothing where the
+/// path of `warp` leaves no room for it.
+fn draw_decoration(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, warp: Option<&Warp>, d: &DecorationRect) {
+    match warp {
+        Some(w) => {
+            let (x0, y0, x1, y1) = if layout.vertical {
+                let Some((y0, y1)) = w.clip_decoration(d.y0 as f64, d.y1 as f64) else { return };
+                (d.x0 as f64, y0, d.x1 as f64, y1)
+            } else {
+                let Some((x0, x1)) = w.clip_decoration(d.x0 as f64, d.x1 as f64) else { return };
+                (x0, d.y0 as f64, x1, d.y1 as f64)
+            };
+            // Its line's own baseline, not where the decoration sits after baseline shift.
+            let baseline = (!layout.vertical).then(|| f64::from((d.y0 + d.y1) / 2.0 + layout.run_shift(d.style as usize)));
+            let mut ws = WarpSink { inner: sink, warp: w, post: *transform, baseline };
+            rect_to(&mut ws, &Xform::IDENTITY, x0, y0, x1, y1);
         }
+        None => rect_to(sink, transform, d.x0 as f64, d.y0 as f64, d.x1 as f64, d.y1 as f64),
     }
 }
 
@@ -460,7 +512,7 @@ fn draw_one(layout: &TextLayout, transform: &Xform, sink: &mut impl LineSink, bo
     let settings = settings();
     match bend {
         Some(w) => {
-            let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform };
+            let mut ws = WarpSink { inner: &mut *sink, warp: w, post: *transform, baseline: None };
             draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut ws, glyph));
         }
         None => draw_glyph(&outline, settings, bold.as_ref(), &mut Pen::new(&mut *sink, transform.mul(&glyph))),
@@ -480,7 +532,7 @@ fn place<'w>(
     let face_skew = layout.faces.get(g.face as usize).map_or(0.0, |f| f.skew_deg);
     let glyph = glyph_xform(layout, g, face_skew);
     // Type on a path moves each glyph rigidly: turned to the curve at its centre.
-    match warp.map(|w| w.place_glyph(glyph_center(layout, g, font, size_px, coords))) {
+    match warp.map(|w| w.place_glyph_at(glyph_center(layout, g, font, size_px, coords), f64::from(g.y))) {
         None | Some(Placement::Bend) => Some((glyph, warp)),
         Some(Placement::Hidden) => None,
         Some(Placement::Frame(m)) => Some((Xform(m).mul(&glyph), None)),
@@ -506,7 +558,7 @@ fn draw_outline(
 ) {
     match bend {
         Some(w) => {
-            let mut ws = WarpSink { inner: sink, warp: w, post: *transform };
+            let mut ws = WarpSink { inner: sink, warp: w, post: *transform, baseline: None };
             let mut pen = Pen::new(&mut ws, local);
             if outline.draw(settings, &mut pen).is_ok() {
                 skrifa::outline::OutlinePen::close(&mut pen);
@@ -550,7 +602,7 @@ fn shape_into(
         Shape::Box(b) => {
             let (x0, y0, x1, y1) = (f64::from(b.x_min), f64::from(b.y_min), f64::from(b.x_max), f64::from(b.y_max));
             match bend {
-                Some(w) => rect_to(&mut WarpSink { inner: sink, warp: w, post: *transform }, &local, x0, y0, x1, y1),
+                Some(w) => rect_to(&mut WarpSink { inner: sink, warp: w, post: *transform, baseline: None }, &local, x0, y0, x1, y1),
                 None => rect_to(sink, &transform.mul(&local), x0, y0, x1, y1),
             }
         }
@@ -754,13 +806,20 @@ fn glyph_center(layout: &TextLayout, g: &PlacedGlyph, font: &skrifa::FontRef, si
 /// The deformation of a type layer: the path it runs along, or its Warp Text settings (None
 /// when neither applies).
 pub fn layout_deform(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
-    let text_start = layout.line_bounds().map_or(0.0, |bounds| f64::from(bounds[0]));
-    Warp::on_path_oriented(&layer.shape, text_start, layout.vertical).or_else(|| layout_warp(layout, layer.warp.as_ref()))
+    Warp::on_path_for_layout(&layer.shape, layout).or_else(|| layout_warp(layout, layer))
 }
 
-/// The warp to apply to `layout` (None when `warp` is absent, `warpNone` or flat).
-pub fn layout_warp(layout: &TextLayout, warp: Option<&photocraft_doc::text::TextWarp>) -> Option<Warp> {
-    Warp::new(warp?, layout.bounds()?)
+/// The Warp Text of `layer` to apply to its `layout` (None when it has none, `warpNone` or a flat one).
+pub fn layout_warp(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<Warp> {
+    Warp::new(layer.warp.as_ref()?, warp_box(layout, layer)?)
+}
+
+/// The box Warp Text bends `layer` over (x0, y0, x1, y1), text space. For one horizontal line of point type it is
+/// the text box ([`TextLayout::type_box`]), as measured in the reference application (#32423); for any other text
+/// the laid-out lines.
+pub fn warp_box(layout: &TextLayout, layer: &photocraft_doc::TextLayer) -> Option<[f32; 4]> {
+    let point = matches!(layer.shape, photocraft_doc::text::TextShape::Point);
+    point.then(|| layout.type_box()).flatten().or_else(|| layout.bounds())
 }
 
 /// Colour components in `format`'s model (without alpha).
@@ -838,6 +897,39 @@ pub(crate) fn rasterize_checked(
     rasterize_passes(layout, transform, format, antialias, warp, true, MAX_PASS_PIXELS)
 }
 
+/// Whether [`rasterize_warped`] is known, without rasterizing, to draw these arguments: they have
+/// visible ink, pass the pixel, byte and pass-work budgets (the checks [`rasterize_passes`] makes
+/// before allocating) and paint no colour glyphs.
+/// `false` for a render it refuses or one with no visible ink, and also for text with colour
+/// glyphs: their budgets can only be checked by painting them, so only rasterizing tells. An
+/// allocation that fails while rasterizing is not foreseen.
+pub fn renders(layout: &TextLayout, transform: &Affine, format: PixelFormat, warp: Option<&Warp>) -> bool {
+    let format = PixelFormat { alpha: true, ..format };
+    let Ok(rect) = checked_ink_rect(layout, transform, warp) else { return false };
+    if rect.is_empty() || !fits_pixel_budget(rect) {
+        return false;
+    }
+    let colors = visible_color_passes(layout, warp);
+    !colors.is_empty()
+        && raster_budget(rect, format, colors.iter().any(|(_, bold, _)| *bold)).is_some()
+        && plan_color_passes(layout, transform, warp, rect, &colors, true).is_some()
+        && !paints_color_glyphs(layout, warp)
+}
+
+/// Whether [`paint_color_glyphs`] has a glyph to paint.
+fn paints_color_glyphs(layout: &TextLayout, warp: Option<&Warp>) -> bool {
+    layout.glyphs.iter().any(|g| {
+        let (Some(st), Some(face)) = (layout.styles.get(g.style as usize), layout.faces.get(g.face as usize)) else { return false };
+        let opacity = st.color.alpha.clamp(0.0, 1.0);
+        if opacity.is_nan() || opacity <= 0.0 {
+            return false;
+        }
+        let Ok(font) = skrifa::FontRef::from_index(face.font.data.as_ref(), face.font.index) else { return false };
+        let coords: Vec<NormalizedCoord> = face.coords.iter().map(|&c| NormalizedCoord::from_bits(c)).collect();
+        color_glyph(&font, GlyphId::new(g.id), &coords).is_some() && place(layout, g, &font, face.size_px, &coords, warp).is_some()
+    })
+}
+
 /// [`rasterize_warped`] with every colour's coverage either confined to that colour's own ink
 /// (`per_colour`) or spanning the whole text, the oracle the tests compare it with (#8602).
 pub(crate) fn rasterize_passes(
@@ -878,6 +970,7 @@ pub(crate) fn rasterize_passes(
     // what remains, and are painted first so decorations still cover them.
     let before_bitmaps = limits.work;
     let painted_bitmaps = paint_bitmap_glyphs(layout, &xf, warp, &format, (acc.as_mut_slice(), (w, h)), &mut limits, &mut dirty_rows);
+    let edges = calibrated_edge_range(layout, transform, format, warp, antialias);
     for ((c, _, pass), sub) in colors.iter().zip(pass_rects) {
         if sub.is_empty() {
             continue;
@@ -896,7 +989,7 @@ pub(crate) fn rasterize_passes(
                 *dirty = true;
             }
         }
-        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias);
+        composite(&mut acc, w, sub, &cov, stride, &comps, a, antialias, edges);
     }
     // A bitmap can also use work that COLR painting otherwise would have had. Keep completed
     // ink rather than blanking the entire layer in that case.
@@ -915,7 +1008,7 @@ pub(crate) fn rasterize_passes(
 /// accumulator, after [`shape_antialias_coverage`]. A pixel's maths reads and writes only its own
 /// slots, so the rows are done in any order — one per thread — for exactly the same bytes.
 #[allow(clippy::too_many_arguments)]
-fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias) {
+fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usize, comps: &[f32], a: f32, antialias: AntiAlias, edges: Option<(f32, f32)>) {
     let n = comps.len();
     let (x0, x1) = (sub.x0.max(0) as usize * stride, sub.x1.max(0) as usize * stride);
     let (y0, sw, sh) = (sub.y0.max(0) as usize, sub.width() as usize, sub.height() as usize);
@@ -928,7 +1021,12 @@ fn composite(acc: &mut [f32], width: usize, sub: Rect, cov: &[f32], stride: usiz
         }
         let Some(acc) = acc.get_mut(x0..x1) else { return };
         for (cv, px) in cov.iter().zip(acc.chunks_exact_mut(stride)) {
-            let cv = shape_antialias_coverage(*cv, antialias);
+            let cv = if let Some((transparent, opaque)) = edges {
+                let coverage = ((*cv - transparent) / (opaque - transparent)).clamp(0.0, 1.0);
+                if antialias == AntiAlias::Strong { coverage.sqrt() } else { coverage }
+            } else {
+                shape_antialias_coverage(*cv, antialias)
+            };
             let s = cv * a;
             if s <= 0.0 {
                 continue;
@@ -1040,7 +1138,7 @@ pub fn glyph_outlines(layout: &TextLayout, transform: &Affine, warp: Option<&War
         let mut glyph = glyph_xform(layout, g, face.skew_deg);
         let mut bend = warp;
         if let Some(w) = warp {
-            match w.place_glyph(glyph_center(layout, g, &font, face.size_px, &coords)) {
+            match w.place_glyph_at(glyph_center(layout, g, &font, face.size_px, &coords), f64::from(g.y)) {
                 Placement::Bend => {}
                 Placement::Hidden => continue,
                 Placement::Frame(m) => {
@@ -1067,11 +1165,48 @@ pub fn outlines(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) ->
     glyph_outlines(layout, transform, warp).into_iter().map(|g| g.elements).collect()
 }
 
+/// The start point of every line drawn into it: the corners of a closed outline.
+#[derive(Default)]
+struct Corners(Vec<[f64; 2]>);
+
+impl LineSink for Corners {
+    fn line(&mut self, p0: (f64, f64), _: (f64, f64)) {
+        self.0.push([p0.0, p0.1]);
+    }
+}
+
+/// The underlines and strikethroughs of `layout` in document space, one closed outline each, where
+/// the rendered text draws them. The companion of [`outlines`], which has the glyphs only.
+pub fn decoration_outlines(layout: &TextLayout, transform: &Affine, warp: Option<&Warp>) -> Vec<Vec<PathEl>> {
+    let has_area = |d: &&DecorationRect| d.x0 != d.x1 && d.y0 != d.y1;
+    let outline = |d: &DecorationRect| {
+        let mut corners = Corners::default();
+        draw_decoration(layout, &Xform(transform.m), &mut corners, warp, d);
+        let (first, rest) = corners.0.split_first()?;
+        let mut elements = vec![PathEl::MoveTo(*first)];
+        elements.extend(rest.iter().map(|p| PathEl::LineTo(*p)));
+        elements.push(PathEl::Close);
+        Some(elements)
+    };
+    layout.decorations.iter().filter(has_area).filter_map(outline).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{MAX_PIXELS, fits_raster_budget, fits_tile_budget, rect_from_bounds, zeroed};
     use photocraft_color::{PixelFormat, SampleType};
     use photocraft_geom::Rect;
+
+    #[test]
+    fn disabled_antialiasing_produces_only_binary_coverage() {
+        use super::{AntiAlias, shape_antialias_coverage};
+
+        for step in 0..=1024 {
+            let coverage = step as f32 / 1024.0;
+            let shaped = shape_antialias_coverage(coverage, AntiAlias::None);
+            assert!(shaped == 0.0 || shaped == 1.0, "partial coverage at {coverage}");
+        }
+    }
 
     /// Verifies underline and strikethrough decoration drawing bounds clip strictly to the text shape's explicit path span.
     #[test]
@@ -1086,7 +1221,7 @@ mod tests {
             let layout = TextLayout { decorations: vec![DecorationRect { x0: 0.0, y0: y, x1: 40.0, y1: y + 1.0, style: 0 }], ..Default::default() };
             for flip in [false, true] {
                 for (end, expected) in [(Some(30.0), Some((20.0, 30.0))), (Some(20.0), None), (None, Some((20.0, 60.0)))] {
-                    let shape = TextShape::Path { path: path.clone(), start: 20.0, end, flip };
+                    let shape = TextShape::Path { path: path.clone(), start: 20.0, end, flip, lower_half: false };
                     let warp = Warp::on_path(&shape).unwrap();
                     let mut bounds = Bounds::default();
                     draw(&layout, &Xform::IDENTITY, &mut bounds, None, Some(&warp), &[]);

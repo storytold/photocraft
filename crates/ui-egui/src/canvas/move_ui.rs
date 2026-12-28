@@ -3,7 +3,7 @@
 //! recomposites only where they were and where they are. Releasing commits one `layer.translate`
 //! (one history step) whose damage rect refreshes the same area.
 //!
-//! With a selection, the Move tool drags the selected pixels instead (#578): they float
+//! Pressed inside a selection, the Move tool drags the selected pixels instead (#578): they float
 //! (`select.float`, the canvas shows the piece at the pointer) until ↩, Deselect or any other
 //! command drops them, as one "Move" history step.
 
@@ -21,7 +21,7 @@ use crate::state::Tool;
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
 /// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
-/// moves alone. The canvas cursor asks before the
+/// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made
 /// with ⌘ held, also when ⌘ comes with the event (#2768).
 pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> bool {
@@ -34,7 +34,27 @@ pub(crate) fn moves_selected_pixels_with(app: &PhotocraftApp, tool: Tool) -> boo
             .active_layer
             .and_then(|id| st.doc.layer(id))
             .is_some_and(|l| l.visible && !(app.vector_mask_targeted() && photocraft_engine::layer_multi_cmds::moves_mask_alone(l, MoveAim::VectorMask)))
-        && app.session.is_enabled("select.float")
+        && app.session.is_enabled_with("select.float", &app.with_mask_target("select.float", serde_json::Value::Null))
+}
+
+/// Is document point `p` inside the selection, where it is shown: moved along with a floating piece?
+pub(crate) fn inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    let Some(selection) = st.doc.selection.as_ref() else { return false };
+    let (outline, (dx, dy)) = match photocraft_engine::float_cmds::floating(st) {
+        Some(f) => (f.parts.outline().unwrap_or(selection), f.offset),
+        None => (selection, (0, 0)),
+    };
+    let mut v = [0.0f32];
+    outline.read_pixel((p[0].floor() as i32).saturating_sub(dx), (p[1].floor() as i32).saturating_sub(dy), &mut v);
+    v[0] > 0.0
+}
+
+/// Does a press at document point `p` count as inside the selection for Auto-Select's pick? Only with an active layer
+/// to keep: with none (after Deselect Layers) the press picks the layer under the pointer as outside a selection, and its
+/// selected pixels then float.
+pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
+    app.session.active().is_some_and(|st| st.active_layer.is_some()) && inside_selection(app, p)
 }
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
@@ -106,6 +126,18 @@ fn shift_bytes(s: &photocraft_raster::Surface) -> u64 {
     written.min(reach).saturating_mul(t * t).saturating_mul(s.format().bytes_per_pixel() as u64)
 }
 
+/// The most pixel memory clearing the canvas an ink plate's move uncovers can write (`shift_inks`): none for a plate that
+/// is empty where it stores no tile. One stored as solid ink gets a horizontal and a vertical strip, whose fully covered
+/// tiles share one, so only the tiles along each strip's two long edges are written.
+fn cleared_bytes(ink: &photocraft_raster::Surface, canvas: Rect) -> u64 {
+    if ink.default_pixel().iter().all(|v| *v == 0.0) {
+        return 0;
+    }
+    let t = photocraft_geom::TILE_SIZE as u64;
+    let along = u64::from(canvas.width()).div_ceil(t) + u64::from(canvas.height()).div_ceil(t);
+    (along * 2).saturating_mul(t * t).saturating_mul(ink.format().bytes_per_pixel() as u64)
+}
+
 /// The pixel memory a live drag frame writes for the move targets `ids` of `doc`, counting what
 /// `moved_target` shifts: a target whose unlinked mask is dragged alone (`aim`) copies that mask
 /// only (a vector mask is a path, no pixels) and its descendants stay put; any other target shifts
@@ -115,6 +147,10 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
     let mut total = 0u64;
     for id in ids {
         let Some(root) = doc.layer(*id) else { continue };
+        if photocraft_engine::layer_multi_cmds::moves_inks(doc, *id) {
+            let inks = doc.channels.iter().filter(|c| c.spot.is_some());
+            total = inks.fold(total, |sum, c| sum.saturating_add(shift_bytes(&c.surface)).saturating_add(cleared_bytes(&c.surface, doc.bounds())));
+        }
         let moving = if photocraft_engine::layer_multi_cmds::moves_mask_alone(root, aim) {
             let mask = root.mask.as_ref().filter(|_| aim == MoveAim::Mask);
             total = total.saturating_add(mask.map_or(0, |m| shift_bytes(&m.surface)));
@@ -191,6 +227,9 @@ pub(crate) struct MovePreview {
 pub(crate) struct Snapshot {
     /// The document area it shows, at offset (0, 0).
     rect: Rect,
+    /// Where it may show wherever it is dragged: the artboard holding the layers, or the canvas
+    /// ([`snapshot_clip`]).
+    clip: Rect,
     /// The render, until it arrives from its thread.
     rx: Option<std::sync::mpsc::Receiver<photocraft_compose::Buffer>>,
     /// The render once arrived, as composited: each display converts its own texture from it.
@@ -211,19 +250,19 @@ const SNAPSHOT_SIDE: u32 = 2048;
 /// thread. `None` (the drag shows its outline and arrow) when the area is empty, the thread can't
 /// start, another drag's render is still running ([`SnapshotSlot`]), or on the web, which has no
 /// thread to render it on without stopping the pointer.
-fn start_snapshot(doc: &Document, moving: &[LayerId], rect: Rect) -> Option<Snapshot> {
+fn start_snapshot(doc: &Document, moving: &[LayerId], rect: Rect, clip: Rect) -> Option<Snapshot> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (doc, moving, rect);
+        let _ = (doc, moving, rect, clip);
         None
     }
     #[cfg(not(target_arch = "wasm32"))]
-    start_snapshot_thread(doc, moving, rect)
+    start_snapshot_thread(doc, moving, rect, clip)
 }
 
 /// [`start_snapshot`] off the web.
 #[cfg(not(target_arch = "wasm32"))]
-fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Option<Snapshot> {
+fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: Rect) -> Option<Snapshot> {
     if rect.is_empty() {
         return None;
     }
@@ -232,7 +271,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Opti
     let (rect, w, h, proxy) = snapshot_plan(rect);
     let (tx, rx) = std::sync::mpsc::channel();
     let started = std::thread::Builder::new().name("photocraft-drag-snapshot".into()).spawn(move || {
-        // On a small pool of its own: in the shared one its tiles queued ahead of the redraw
+        // On a small pool apart: in the shared one its tiles queued ahead of the redraw
         // thread's uploads, and the canvas blocks drawn meanwhile took 100–260 ms each.
         let picture = match snapshot_pool() {
             Some(pool) => pool.install(|| snapshot_picture(&only, rect, (w, h), proxy)),
@@ -243,7 +282,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Opti
         let _ = tx.send(picture);
     });
     started.ok()?;
-    Some(Snapshot { rect, rx: Some(rx), picture: None, textures: Vec::new() })
+    Some(Snapshot { rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
 }
 
 /// What a drag snapshot of the layers `moving` renders: `doc` with every other layer hidden (and
@@ -251,7 +290,8 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect) -> Opti
 /// them. An artboard holding them but not moving with them neither clips them nor paints its
 /// background into the picture: the picture is of the layers, wherever they reach. With the
 /// board's clip a storyboard dragged while partly off its board showed the board's empty area
-/// moving and left its own off-board part behind.
+/// moving and left its own off-board part behind. The board cuts the picture where it is drawn
+/// instead ([`snapshot_clip`]).
 fn snapshot_document(doc: &Document, moving: &[LayerId]) -> Document {
     let walk = doc.walk();
     let paths: Vec<_> = walk.iter().filter(|(_, _, l)| moving.contains(&l.id)).map(|(p, _, _)| p.clone()).collect();
@@ -342,14 +382,16 @@ impl Drop for SnapshotSlot {
     }
 }
 
-/// The thread pool drag snapshots render on: half the cores, so the redraw thread's work on the
-/// shared pool goes on meanwhile. `None` if it couldn't be built (the shared pool is used).
+/// The thread pool drag snapshots render on, and drag steps during a redraw: half the cores, so the
+/// redraw thread's work on the shared pool goes on meanwhile. `None` if it couldn't be built (the
+/// shared pool is used).
 #[cfg(not(target_arch = "wasm32"))]
 fn snapshot_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
         let n = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).max(1));
-        rayon::ThreadPoolBuilder::new().num_threads(n).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
+        // The stack of the main thread, on which a drag step runs otherwise.
+        rayon::ThreadPoolBuilder::new().num_threads(n).stack_size(8 << 20).thread_name(|i| format!("photocraft-snapshot-{i}")).build().ok()
     })
     .as_ref()
 }
@@ -366,7 +408,6 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     let doc = app.move_preview.as_ref().and_then(|p| app.session.documents().iter().find(|st| st.doc.id == p.doc)).map(|st| st.doc.clone());
     let display = doc.and_then(|d| super::display::canvas_display(app, &d, crate::monitor_status::view_display(app, ctx)).0);
     let Some(p) = app.move_preview.as_mut() else { return Vec::new() };
-    let canvas = p.canvas;
     let Some(s) = p.snapshot.as_mut() else { return Vec::new() };
     if let Some(rx) = &s.rx {
         match rx.try_recv() {
@@ -397,7 +438,7 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     }
     let texture = s.textures.iter().find(|(k, _)| *k == key).map(|(_, t)| t);
     let (Some(texture), Some((dx, dy))) = (texture, offset) else { return Vec::new() };
-    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), canvas) else { return Vec::new() };
+    let Some((r, uvs)) = snapshot_quad(s.rect.translate(dx, dy), s.clip) else { return Vec::new() };
     let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)];
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for ((x, y), uv) in corners.into_iter().zip(uvs) {
@@ -411,11 +452,12 @@ pub(crate) fn snapshot_shapes(app: &mut PhotocraftApp, ctx: &egui::Context, view
     vec![egui::Shape::mesh(mesh)]
 }
 
-/// The part of a snapshot drawn at `full` that lies on `canvas`, and the texture coordinates of its
-/// corners (clockwise from the top left): the layers' pixels beyond the canvas stay hidden, as
-/// in the live preview and the result. In document space, so rotated views clip it too.
-fn snapshot_quad(full: Rect, canvas: Rect) -> Option<(Rect, [egui::Pos2; 4])> {
-    let r = full.intersect(&canvas);
+/// The part of a snapshot drawn at `full` that lies on `clip` (the canvas, or the artboard holding
+/// the layers), and the texture coordinates of its corners (clockwise from the top left): the
+/// layers' pixels beyond it stay hidden, as in the live preview and the result. In document space,
+/// so rotated views clip it too.
+fn snapshot_quad(full: Rect, clip: Rect) -> Option<(Rect, [egui::Pos2; 4])> {
+    let r = full.intersect(&clip);
     if r.is_empty() || full.is_empty() {
         return None;
     }
@@ -495,7 +537,12 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
         return None;
     };
-    let aim = if app.vector_mask_targeted() { MoveAim::VectorMask } else { MoveAim::from(app.layer_mask_targeted()) };
+    // The target the release's `layer.translate` gets.
+    let aim = match app.with_mask_target("layer.translate", json!({})).get("target").and_then(serde_json::Value::as_str) {
+        Some("vectorMask") => MoveAim::VectorMask,
+        Some("mask") => MoveAim::Mask,
+        _ => MoveAim::Layer,
+    };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
     let pattern = app.ui.view.pattern_preview;
@@ -518,16 +565,46 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         let canvas = doc.bounds();
         let moving = with_descendants(&doc, &ids);
         let bounds = bounds.map(|b| moving.iter().filter_map(|id| shape_reach(doc.layer(*id)?, canvas)).fold(b, |acc, r| acc.union(&r)));
+        // A surface mockup can extend differently on either side at its new position.
+        let reach = moving
+            .iter()
+            .filter_map(|id| doc.layer(*id))
+            .filter_map(|layer| match &layer.content {
+                photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled => Some(sm),
+                _ => None,
+            })
+            .flat_map(|sm| sm.smart_filters.iter())
+            .filter(|f| f.visible && f.params["__mockupSurface"] == true)
+            .flat_map(|f| [&f.params["horizontal"], &f.params["vertical"]])
+            .filter_map(serde_json::Value::as_f64)
+            .map(|scale| (scale.abs().min(999.0) * 2.56).ceil() as i32)
+            .max()
+            .unwrap_or(0);
+        let mockups = photocraft_engine::layer_multi_cmds::affected_mockups(&doc, &ids, false);
+        let dependent = mockups.iter().any(|id| !moving.contains(id));
+        // A Multichannel Background moves the inks, which print anywhere on the canvas.
+        let inks = ids.iter().any(|id| photocraft_engine::layer_multi_cmds::moves_inks(&doc, *id));
+        let bounds = if dependent || inks { None } else { bounds };
+        let bounds = bounds.map(|b| if b.is_empty() { b } else { b.inflate(reach) });
         let too_big = over_live_limit(&doc, &whole, &alone, aim, LIVE_LIMIT) || costly_to_redraw(&doc, bounds);
         // The drag's snapshot: the layers' area as they paint it, wherever it reaches. Pattern
         // Preview tiles the canvas, which one picture can't follow: those drags keep the outline.
         // A picture of the layers alone, drawn over the canvas with plain alpha, can't show them
         // blending with what lies under them or under an adjustment above them: those drags keep
         // the outline too (#16770).
-        let snapshot = if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) {
-            bounds.and_then(|b| start_snapshot(&doc, &moving, b))
-        } else {
-            None
+        // Layers on different boards (or some on a board, some loose) are cut by different
+        // edges, which one picture can't follow: those drags keep the outline too.
+        let live_mockup = mockups.iter().filter_map(|id| doc.layer(*id)).any(|layer| {
+            matches!(&layer.content, photocraft_doc::LayerContent::Smart(sm) if sm.filters_enabled && sm.smart_filters.iter().any(|f|
+                f.visible && f.params["__mockupSurface"] == true
+            ))
+        });
+        let clip = if live_mockup { None } else { snapshot_clip(&doc, &ids, canvas) };
+        let snapshot = match clip {
+            Some(clip) if too_big && aim == MoveAim::Layer && !pattern && snapshot_composites_alike(&doc, &ids, &moving) => {
+                bounds.and_then(|b| start_snapshot(&doc, &moving, b, clip))
+            }
+            _ => None,
         };
         if too_big {
             let shown = if snapshot.is_some() { "as a snapshot of the layers" } else { "as an outline" };
@@ -551,6 +628,8 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
             pattern,
         });
     }
+    // The size from which the canvas redraws a step in the background, while such a redraw has shown nothing yet.
+    let pending = app.gpu.as_ref().filter(|_| crate::background_redraw::view_pending(app, doc_id)).map(|gpu| gpu.defer_px());
     let p = app.move_preview.as_mut()?;
     if p.too_big {
         // Once its snapshot is ready (and the pointer has moved), the canvas shows the document
@@ -577,12 +656,40 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if offset == (0, 0) && p.offsets.is_empty() {
         return None;
     }
+    // A step would start the running redraw over: faster than it draws, the drag showed nothing until it
+    // stopped. The canvas stays at the last step until its picture (or, with none to come, the blocks
+    // in view of its change) lands, which asks for the next frame. The wait is sized on what the canvas
+    // would redraw for the step, as `damage`, `damage_since` and the refresh size it: where the layers are
+    // shown and would be, widened by the effects' reach and cut at the canvas, not on one position alone.
+    if let (Some(limit), Some(shown), Some(&last)) = (pending, &p.shown, p.offsets.last())
+        && step_redraw(p, last, offset, crate::canvas::textures::effect_reach(&doc.layers)).is_none_or(|r| r.size().area() >= limit)
+    {
+        return Some((shown.clone(), p.key()));
+    }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
         let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
-        let moved =
-            moved_wrapping(&doc, &p.whole, offset.0, offset.1, MoveAim::Layer, wrap).and_then(|d| moved_wrapping(&d, &p.alone, offset.0, offset.1, aim, wrap));
+        let (whole, alone) = (&p.whole, &p.alone);
+        let shift = || {
+            if whole.is_empty() {
+                return moved_wrapping(&doc, alone, offset.0, offset.1, aim, wrap);
+            }
+            let d = moved_wrapping(&doc, whole, offset.0, offset.1, MoveAim::Layer, wrap)?;
+            if alone.is_empty() { Ok(d) } else { moved_wrapping(&d, alone, offset.0, offset.1, aim, wrap) }
+        };
+        // A running redraw, of any document, keeps the shared pool full, and the UI thread would wait
+        // behind its blocks. The slot: nor may it wait behind a snapshot still rendering.
+        #[cfg(not(target_arch = "wasm32"))]
+        let moved = {
+            let slot = if app.redraws.is_empty() { None } else { SnapshotSlot::take() };
+            match slot.as_ref().and_then(|_| snapshot_pool()) {
+                Some(pool) => pool.install(shift),
+                None => shift(),
+            }
+        };
+        #[cfg(target_arch = "wasm32")]
+        let moved = shift();
         match moved {
             Ok(d) => {
                 // Duotone documents display through their inks.
@@ -623,8 +730,10 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
 /// a target or a group holding it is clipped to a base that stays put, or is the base of visible
-/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
-/// than Normal, that stays put applies to a target from above.
+/// clipped layers that stay put; when a visible adjustment layer, or a layer blending other than
+/// Normal, that stays put applies to a target from above; or when a mask that stays put cuts
+/// them: that of a group holding a target (the group stays, so its mask does, linked or not), or
+/// a moving layer's unlinked mask.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -640,8 +749,18 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
                 _ => false,
             }
     }
+    /// Whether `l` has an enabled mask, of pixels or a vector one, that stays put while the layers
+    /// in it move (`holder`: any) or while it moves itself (an unlinked one).
+    fn mask_stays(l: &photocraft_doc::Layer, holder: bool) -> bool {
+        l.mask.as_ref().is_some_and(|m| m.enabled && (holder || !m.linked)) || l.vector_mask.as_ref().is_some_and(|v| v.enabled && (holder || !v.linked))
+    }
     let walk = doc.walk();
     let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    // The drop leaves such a mask cutting the layers where it is; the snapshot, cut by it, would
+    // carry it along.
+    if walk.iter().any(|(_, _, l)| l.visible && moving.contains(&l.id) && mask_stays(l, false)) {
+        return false;
+    }
     let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
     let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
     // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
@@ -666,6 +785,10 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
         // The groups holding it: one blending other than Normal blends the picture against nothing.
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // The groups holding it that stay put keep their masks where they are.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !moving.contains(&g.id) && mask_stays(g, true)) {
             return false;
         }
         // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
@@ -703,13 +826,25 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
     true
 }
 
+/// Where a drag snapshot of the layers `ids` (the move targets) of `doc` may show on `canvas`
+/// wherever it is dragged: the artboard holding them, which stays put and clips them there as the
+/// document does (#13078), or the whole canvas for loose layers and for a board that moves itself.
+/// `None` when they lie on different boards, or some on a board and some loose.
+fn snapshot_clip(doc: &Document, ids: &[LayerId], canvas: Rect) -> Option<Rect> {
+    let mut clips = ids.iter().map(|&id| {
+        let board = doc.artboard_of(id).filter(|b| !ids.contains(b)).and_then(|b| doc.layer(b)?.artboard());
+        board.map_or(canvas, |ab| ab.rect.intersect(&canvas))
+    });
+    let first = clips.next().unwrap_or(canvas);
+    clips.all(|c| c == first).then_some(first)
+}
+
 /// Where shape layer `l` paints, effects included, not cut at the canvas as its rendered pixels
 /// are: a drag brings the rest of it into view (#3946). `None` for other layers.
 fn shape_reach(l: &photocraft_doc::Layer, canvas: Rect) -> Option<Rect> {
     let photocraft_doc::LayerContent::Shape(sh) = &l.content else { return None };
     let b = photocraft_vector::CompiledShape::new(sh, photocraft_vector::DEFAULT_TOLERANCE, canvas).bounds()?;
-    let m = if photocraft_compose::effects::has_effects(l) { photocraft_compose::effects::margin(l) } else { 0 };
-    Some(b.inflate(m))
+    Some(photocraft_compose::effects::output_bounds(l, b))
 }
 
 /// `ids` and every layer inside them (groups move their contents), in document order. Only the
@@ -799,6 +934,22 @@ fn floating_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u
     Some((p.shown.clone()?, p.key()))
 }
 
+/// The region the canvas redraws for a step of the drag from the layers at offset `from` to the ones at
+/// `to`: the union of where they are at both (an empty side skipped, as in [`damage`]), widened by
+/// `reach` unless empty (as `damage_since` does) and cut at the canvas (as `GpuCanvas::refresh_with` does).
+/// `None` when the area is not known.
+fn step_redraw(p: &MovePreview, from: (i32, i32), to: (i32, i32), reach: i32) -> Option<Rect> {
+    let (a, b) = (p.area(from)?, p.area(to)?);
+    let r = if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.union(&b)
+    };
+    Some(if r.is_empty() { r } else { r.inflate(reach).intersect(&p.canvas) })
+}
+
 /// What changed between preview (or document) key `seen` and `now` of the current Move drag on
 /// document `doc` at `revision`: where the moving layers were in both. `None` when either key
 /// isn't one of this drag's (the canvas then recomposites everything).
@@ -871,12 +1022,15 @@ pub(crate) fn is_preview_key(key: u64) -> bool {
 
 /// Does a Move drag of whole layers take the selection along? With several layers selected, as
 /// in Photoshop (#7538), or a lone layer that moves whole (a shape or type layer, #21860): their
-/// selected pixels can't float, so the layers move and the marching ants follow them.
+/// selected pixels can't float, so the layers move and the marching ants follow them. So does any
+/// layer dragged from outside the selection (#27053).
 pub(crate) fn carries_selection(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| {
         let selected = st.selected_layers();
         st.doc.selection.is_some()
-            && (selected.len() > 1 || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
+            && (app.move_mods.takes_selection()
+                || selected.len() > 1
+                || selected.iter().filter_map(|&id| st.doc.layer(id)).any(photocraft_engine::transform_cmds::moves_whole))
     })
 }
 

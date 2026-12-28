@@ -1,7 +1,7 @@
 //! Spring-loaded tool keys (#2672): hold a tool's letter for a temporary tool.
 //!
 //! A tool letter switches tools when its command fires (`shortcut_dispatch::run_fired`). If the key is
-//! then held for [`SPRING_HOLD_SECS`] or longer, or the canvas is used while it is down, the switch
+//! then held for the configured Timing Sensitivity or longer, or the canvas is used while it is down, the switch
 //! was only temporary: releasing the key gives back the tool in effect before the press, with its
 //! options. A quick tap with no canvas use stays a permanent switch.
 //!
@@ -27,9 +27,6 @@ use serde::{Deserialize, Serialize};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
-/// How long (seconds) a tool letter must stay down for its tool to be temporary.
-pub const SPRING_HOLD_SECS: f64 = 0.3;
-
 /// A tool switch made by a letter that is still down (or whose drag is still finishing).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Spring {
@@ -53,6 +50,11 @@ pub struct Spring {
     pub used: bool,
     /// Every letter is up and the switch is temporary, but a drag is still in progress.
     pub released: bool,
+    /// The first press gave up the Pencil on a target that refuses Behind and Clear: a tap commits Normal (#28572),
+    /// whatever the target is by the time the letter comes up. So does any other end of the hold that keeps the new tool
+    /// (a type edit, a tool picked another way, the pen's eraser end) unless the Pencil is the tool in hand again.
+    #[serde(default)]
+    pub commits_pencil_normal: bool,
 }
 
 /// The egui key of a tool letter (`None` for the tools without one), for the tests that press it.
@@ -92,9 +94,11 @@ pub fn command_released(app: &mut PhotocraftApp, command: &str, letter: char, at
 
 /// A tool letter switched the tool from `before` (the switch is already made). `plain` is false
 /// when ⇧ or ⌥ was held: those switches are permanent. `at` is the press's input time (`Fired::time`).
-pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool, at: f64) {
+/// `leaving` is the tool really given up (`tool_memory::given_up` before the switch): not `before` while the pen's
+/// eraser end stands in for it.
+pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, leaving: Tool, plain: bool, at: f64) {
     let active = app.ui.spring.as_ref().is_some_and(|s| !s.released);
-    if !plain {
+    if !plain || !app.session.prefs().tools.spring_loaded_tool_shortcuts {
         app.ui.spring = None;
         return;
     }
@@ -108,9 +112,11 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         }
         return;
     }
-    // The current group's own key cycles it (or keeps it), as a tap always has.
+    // H also records a hold when Hand is selected: the canvas needs its press order for Bird's Eye View.
     let tool = app.ui.tool;
-    app.ui.spring = (crate::tool_shortcuts::letter(app, before) != Some(letter)).then(|| Spring {
+    let hand_overview = tool == Tool::Hand && letter == 'H';
+    let commits_pencil_normal = leaving != tool && crate::brush_mode_menu::leaving_commits_normal(app, leaving);
+    app.ui.spring = (!crate::tool_shortcuts::picks(app, before, letter) || hand_overview).then(|| Spring {
         previous: before,
         tool,
         keys: vec![letter],
@@ -119,6 +125,7 @@ pub fn pressed(app: &mut PhotocraftApp, letter: char, before: Tool, plain: bool,
         up: None,
         used: false,
         released: false,
+        commits_pencil_normal,
     });
 }
 
@@ -141,7 +148,15 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(mut s) = app.ui.spring.take() else { return };
     // Type editing begun with the temporary Type tool keeps it: the edit owns the tool now. So
     // does a tool picked another way while the letter is down.
-    if app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+    let prefs = &app.session.prefs().tools;
+    if !prefs.spring_loaded_tool_shortcuts || app.ui.text_edit.is_some() || app.ui.tool != s.tool {
+        // The Pencil is given up for good unless it is the tool in hand again: settle it as a tapped letter does. The
+        // pen's eraser end stands in for the tool it will give back, so that tool decides.
+        let in_hand = if app.ui.tool == Tool::Eraser { app.stylus.tool_before_eraser.unwrap_or(app.ui.tool) } else { app.ui.tool };
+        if s.commits_pencil_normal && in_hand != Tool::Pencil {
+            crate::brush_mode_menu::set_pencil_normal(app);
+        }
+        crate::preset_panels::tool_presets::clear_other_tool_selection(app);
         return;
     }
     let button = ctx.input(|i| i.pointer.any_down());
@@ -155,9 +170,14 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
             app.ui.spring = Some(s);
             return;
         };
-        if !s.used && up - s.since < SPRING_HOLD_SECS {
+        let hold_seconds = f64::from(prefs.spring_loaded_timing_ms) / 1000.0;
+        if !s.used && up < s.since + hold_seconds {
             // A tap: the switch stands.
+            if s.commits_pencil_normal {
+                crate::brush_mode_menu::set_pencil_normal(app);
+            }
             crate::tool_memory::switch_stands(app, s.tool);
+            crate::preset_panels::tool_presets::clear_other_tool_selection(app);
             return;
         }
         s.released = true;
@@ -167,8 +187,16 @@ pub fn tick(app: &mut PhotocraftApp, ctx: &egui::Context) {
         ctx.request_repaint();
         return;
     }
+    // Waiting Remove strokes keep the held tool: springing back would drop them without a word. It goes back once they
+    // are applied or reset (#33029).
+    if crate::retouch_ui::bar::strokes_wait(app) {
+        app.ui.spring = Some(s);
+        return;
+    }
     crate::panels::options_bar::fill::commit_bucket_mode(app);
-    app.ui.tool = s.previous;
+    // Springing back is a tool switch: the held tool's stroke end is not the restored tool's Shift-click anchor (#17669).
+    app.last_stroke_end = None;
+    crate::tool_memory::set_tool_and_sync_stroke(app, s.previous);
 }
 
 #[cfg(test)]

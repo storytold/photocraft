@@ -115,3 +115,19 @@ fn settings_changed_while_forced_keep_the_stored_mode() {
     state.take(reported, false);
     assert_eq!(state.panel.mode, ColorPanelMode::LabSliders);
 }
+
+#[test]
+fn inks_edited_in_the_panel_stay_the_colours_inks() {
+    use craft::behavior::EditEvent;
+    use craft::color_ui::ui::{PanelTarget, PickedColor};
+
+    let mut app = app();
+    app.run("tools.setColors", json!({"foreground": [1.0, 0.0, 0.5], "foregroundCmyk": [0.0, 1.0, 0.0, 0.0]})).unwrap();
+    let before = PickedColor::in_model(super::srgba(app.session.tools.foreground), crate::color_picker_ui::inks_model([0.0, 1.0, 0.0, 0.0]));
+    // The same display colour with another K: only the inks differ.
+    let edited = [0.0, 1.0, 0.0, 0.1];
+    let after = PickedColor::in_model(super::srgba(app.session.tools.foreground), crate::color_picker_ui::inks_model(edited));
+    super::set_color(&mut app, PanelTarget::Foreground, &EditEvent::set(craft::behavior::Mixed::Same(before), after, "Color".into(), None));
+    let kept = app.session.tools.picked_role_cmyk(0).expect("the edited inks are kept");
+    assert!(crate::color_picker_ui::same_inks(kept, edited), "{kept:?}");
+}

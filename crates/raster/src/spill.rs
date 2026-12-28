@@ -146,8 +146,15 @@ impl Cell {
         let slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let bytes = match slot {
             Some((file, extent)) => {
+                // Declared first so the meter is released after the Vec, on success or error.
+                #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+                let mut measurement = None;
                 let mut packed = Vec::new();
-                match file.read_into(extent, &mut packed).map_err(|e| e.to_string()).and_then(|()| unpack(&packed, self.len)) {
+                #[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+                let read = file.read_into_measured(extent, &mut packed, &mut measurement);
+                #[cfg(not(all(feature = "testgen", not(target_arch = "wasm32"))))]
+                let read = file.read_into(extent, &mut packed);
+                match read.map_err(|e| e.to_string()).and_then(|()| unpack(&packed, self.len)) {
                     Ok(b) => b,
                     Err(e) => {
                         let error = format!("scratch read failed ({e}); editing and saving are blocked until the tile is readable");
@@ -214,6 +221,81 @@ thread_local! {
     /// of the tile's length, to make that allocation fail.
     static RELOAD_ALLOC_LEN: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
+
+/// Upper bound on the encoded scratch bytes read during one tile reload. The
+/// decoded native tile outlives this buffer and must be accounted for separately.
+pub fn packed_tile_reload_bytes(format: &photocraft_color::PixelFormat) -> Option<usize> {
+    let bytes = usize::try_from(crate::stored_tiles_bytes(1, format)).ok()?;
+    // lz4_flex's bound uses a multiplication; tile formats have a small fixed
+    // channel count, but check before calling it rather than allowing wraparound.
+    bytes.checked_mul(110)?;
+    Some(lz4_flex::block::get_maximum_output_size(bytes))
+}
+
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+mod packed_measurement {
+    use std::sync::{Mutex, PoisonError};
+
+    #[derive(Default)]
+    struct Counters {
+        active: bool,
+        live: usize,
+        peak: usize,
+    }
+    static COUNTERS: Mutex<Counters> = Mutex::new(Counters { active: false, live: 0, peak: 0 });
+
+    /// One measurement for an isolated native spill fixture. The measured quantity
+    /// is the sum of simultaneous packed Vec lengths, not allocator capacity or RSS.
+    pub struct PackedReloadMeter(());
+
+    impl PackedReloadMeter {
+        pub fn start() -> Option<Self> {
+            let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            if counters.active || counters.live != 0 {
+                return None;
+            }
+            *counters = Counters { active: true, ..Counters::default() };
+            Some(Self(()))
+        }
+
+        pub fn peak_and_live(&self) -> (usize, usize) {
+            let counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            (counters.peak, counters.live)
+        }
+    }
+
+    impl Drop for PackedReloadMeter {
+        fn drop(&mut self) {
+            COUNTERS.lock().unwrap_or_else(PoisonError::into_inner).active = false;
+        }
+    }
+
+    pub(crate) struct PackedReloadBytes(usize);
+
+    impl PackedReloadBytes {
+        pub(crate) fn enter(bytes: usize) -> Option<Self> {
+            let mut counters = COUNTERS.lock().unwrap_or_else(PoisonError::into_inner);
+            if !counters.active {
+                return None;
+            }
+            counters.live += bytes;
+            counters.peak = counters.peak.max(counters.live);
+            Some(Self(bytes))
+        }
+    }
+
+    impl Drop for PackedReloadBytes {
+        fn drop(&mut self) {
+            COUNTERS.lock().unwrap_or_else(PoisonError::into_inner).live -= self.0;
+        }
+    }
+}
+
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+pub(crate) use packed_measurement::PackedReloadBytes;
+#[cfg(all(feature = "testgen", not(target_arch = "wasm32")))]
+#[doc(hidden)]
+pub use packed_measurement::PackedReloadMeter;
 
 /// Decode a tile read back from the scratch file. A buffer that can't be allocated is an error
 /// (the tile is then unreadable, like a failed read), never an abort.
@@ -301,6 +383,12 @@ const RESERVE_MIN: u64 = 1 << 30;
 /// How long a caller waits for the scratch folder to answer. A healthy disk answers in far less;
 /// the query goes on after this and its answer still counts when it comes.
 const QUERY_WAIT: Duration = Duration::from_secs(2);
+static QUERY_WAIT_OVERRIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn query_wait() -> Duration {
+    let ms = QUERY_WAIT_OVERRIDE_MS.load(Ordering::Relaxed);
+    if ms == 0 { QUERY_WAIT } else { Duration::from_millis(ms) }
+}
 /// Most folder queries in flight at once. A system call on a dead hard mount can't be cancelled,
 /// so each stuck one keeps its thread, and every other folder tried on that mount adds one.
 const MAX_QUERIES: usize = 16;
@@ -487,7 +575,7 @@ impl Manager {
 
     /// Measure the volume's free space, waiting up to [`QUERY_WAIT`]. The caller holds no lock.
     fn measure(&self, dir: &Path) {
-        let done = ask(dir, false, QUERY_WAIT);
+        let done = ask(dir, false, query_wait());
         let mut c = self.config();
         if c.dir.as_deref() != Some(dir) || done.as_ref().is_some_and(|d| d.finished()) {
             return;
@@ -525,7 +613,7 @@ impl Manager {
             p.retry_at = Instant::now().checked_add(wait).unwrap_or_else(Instant::now);
         }
         drop(c);
-        self.prepare(&dir, QUERY_WAIT);
+        self.prepare(&dir, query_wait());
     }
 
     /// The scratch file, if spilling is on and the volume still has room.
@@ -549,7 +637,7 @@ impl Manager {
         if used < self.space_limit.load(Ordering::Relaxed) {
             // Ask in the background: this can be any thread, the UI's too. The answer moves the limit.
             drop(c);
-            let query = start_query(&dir, false, QUERY_WAIT);
+            let query = start_query(&dir, false, query_wait());
             let c = self.config();
             // A rejected request must remain due. Don't overwrite a new folder's state or an
             // answer that arrived before this lock was reacquired.
@@ -772,7 +860,7 @@ fn no_room(dir: &Path, cap: Option<u64>) -> String {
 /// of zero, as some FUSE and WebDAV mounts do), which disables only the free-space check, not
 /// spilling; [`free_space_unmeasured`] tells the user.
 #[cfg(any(unix, windows))]
-fn free_space(dir: &Path) -> Option<(u64, u64)> {
+pub(crate) fn free_space(dir: &Path) -> Option<(u64, u64)> {
     let dir = std::fs::canonicalize(dir).ok()?;
     let (available, total) = volume_space(&dir)?;
     known_space(with_purgeable_space(&dir, available, total), total)
@@ -878,7 +966,10 @@ fn maybe_evict() {
     let worker = MAINTENANCE.load(Ordering::Acquire) > 0;
     // Far over budget (or no worker thread): this thread helps.
     if !worker || resident > budget.saturating_add(budget / 4) {
-        M.sweep(low_water(budget), 1 << 16);
+        // Beside the worker one pass is enough: when all that is left is in use, searching every
+        // tile again for each one read back only keeps the readers waiting for the registry.
+        // A buffer that needs the memory now searches longer ([`make_room_pass`]).
+        M.sweep(low_water(budget), if worker { 4096 } else { 1 << 16 });
     }
 }
 
@@ -907,12 +998,22 @@ impl Drop for Maintenance {
 /// One bounded clock pass, plus a due retry of a paused scratch disk. The caller owns
 /// scheduling and shutdown.
 pub fn maintain_budget() -> usize {
+    evict_over_budget(4096)
+}
+
+/// One pass of [`crate::memory::make_room`]: like [`maintain_budget`], but it searches up to
+/// 65,536 tiles, because the buffer is refused when the passes free too little.
+pub(crate) fn make_room_pass() -> usize {
+    evict_over_budget(1 << 16)
+}
+
+fn evict_over_budget(max_scan: usize) -> usize {
     M.retry();
     let budget = M.budget.load(Ordering::Relaxed);
     if budget == 0 || M.resident.load(Ordering::Relaxed) <= budget {
         return 0;
     }
-    M.sweep(low_water(budget), 4096)
+    M.sweep(low_water(budget), max_scan)
 }
 
 /// Change the memory budget of a configured scratch disk (the memory limit moved). A paused
@@ -952,7 +1053,7 @@ pub fn set_size_cap(cap: Option<u64>) {
 /// retried with backoff (spilling stays paused meanwhile); the error is returned and reported.
 /// Waits up to 2 s for the folder; a folder that doesn't answer counts as unusable until it does.
 pub fn configure(dir: Option<&Path>, budget_bytes: usize) -> Result<(), String> {
-    configure_with_wait(dir, budget_bytes, QUERY_WAIT)
+    configure_with_wait(dir, budget_bytes, query_wait())
 }
 
 fn configure_with_wait(dir: Option<&Path>, budget_bytes: usize, wait: Duration) -> Result<(), String> {
@@ -1166,8 +1267,8 @@ pub fn configure_for_tests(dir: &Path, budget_bytes: usize) -> Result<(), String
 
 /// Use a volume with ample space for scratch tests. Missing folders still report unknown space.
 #[doc(hidden)]
-pub fn use_test_volume_space() {
-    M.config().query_space = |dir| dir.is_dir().then_some((32 << 30, 64 << 30));
+pub fn use_test_volume_space() -> fn(&Path) -> Option<(u64, u64)> {
+    std::mem::replace(&mut M.config().query_space, |dir| dir.is_dir().then_some((32 << 30, 64 << 30)))
 }
 
 /// Substitute a volume-space query in an isolated test process.
@@ -1180,6 +1281,13 @@ pub fn set_volume_space_for_tests(query: fn(&Path) -> Option<(u64, u64)>) {
 #[doc(hidden)]
 pub fn set_query_hook_for_tests(hook: Option<fn(&Path)>) {
     *QUERY_HOOK.write().unwrap_or_else(PoisonError::into_inner) = hook;
+}
+
+/// Overrides [`QUERY_WAIT`] in isolated tests so stalled-folder waits finish in milliseconds.
+#[doc(hidden)]
+pub fn set_query_wait_for_tests(wait: Option<Duration>) {
+    let ms = wait.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX).max(1));
+    QUERY_WAIT_OVERRIDE_MS.store(ms, Ordering::Relaxed);
 }
 
 /// Query threads still alive, so a test can wait until a stalled query has fully settled.
@@ -1215,7 +1323,7 @@ fn log_error(msg: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1433,8 +1541,9 @@ mod tests {
     }
 
     /// Held by tests that make a tile unreadable: the process-wide failure count they assert on
-    /// must not see another such test's tile.
-    static READ_FAILURES: Mutex<()> = Mutex::new(());
+    /// must not see another such test's tile. Tests elsewhere in the crate that need
+    /// [`any_failed`] to stay false (the solid-selection proof) take it too (#24481).
+    pub(crate) static READ_FAILURES: Mutex<()> = Mutex::new(());
 
     #[test]
     fn failed_read_retains_backing_and_blocks_commit_until_repaired() {
@@ -1477,6 +1586,65 @@ mod tests {
         assert!(check_integrity().is_ok());
         assert!(check_since(dropped_generation).is_err(), "dropping the failed tile must also reject its placeholder result");
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    // #22295: a moved copy of a surface records which pixels it holds, moved, so the GPU
+    // compositor reuses effect maps without reading them. A source tile that read as placeholder
+    // zeros makes the copy something else, so it must claim nothing.
+    #[test]
+    fn a_shift_that_read_an_unreadable_tile_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-unreadable-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let content = s.content_bounds();
+        let tile = s.tiles.values().next().unwrap().clone();
+        assert!(tile.cell.evict(&file).unwrap() > 0);
+        let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+
+        let moved = s.shifted(3, 2, |_| content);
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a copy of placeholder pixels is not the original moved");
+        assert_ne!(moved.shifted_from().0, start);
+
+        tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+        assert!(tile.try_bytes().is_ok(), "the scratch copy reads again");
+        let healthy = s.shifted(3, 2, |_| content);
+        assert_eq!(healthy.shifted_from(), (start, 3, 2), "readable again, the copy is the original moved");
+        drop((moved, healthy, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // #22295: the content scan runs before the copy, and reads the tiles too. A tile that failed
+    // and recovered while it ran may have cropped the scan, so the copy must claim nothing,
+    // although the copy itself read healthy pixels.
+    #[test]
+    fn a_shift_whose_content_scan_saw_a_failure_claims_no_move() {
+        let _serial = READ_FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = std::env::temp_dir().join(format!("photocraft-shift-scan-{}", std::process::id()));
+        let file = Arc::new(ScratchFile::create(&dir).unwrap());
+        let mut s = crate::Surface::new(crate::PixelFormat::RGBA8);
+        s.fill_rect(photocraft_geom::Rect::new(10, 20, 90, 70), &[0.2, 0.4, 0.6, 1.0]);
+        let start = s.generation();
+        let tile = s.tiles.values().next().unwrap().clone();
+        // The scan: the tile's scratch copy fails to read, then reads again.
+        let scan = |s: &crate::Surface| {
+            assert!(tile.cell.evict(&file).unwrap() > 0);
+            let good = tile.cell.slot.lock().unwrap().as_ref().unwrap().1;
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1.crc32 ^= 1;
+            assert!(tile.try_bytes().is_err());
+            tile.cell.slot.lock().unwrap().as_mut().unwrap().1 = good;
+            assert!(tile.try_bytes().is_ok());
+            s.content_bounds()
+        };
+        let moved = s.shifted(3, 2, scan);
+        assert!(check_integrity().is_ok(), "the copy read healthy pixels");
+        assert_eq!(moved.shifted_from(), (moved.generation(), 0, 0), "a scan that crossed a read failure proves nothing");
+        assert_eq!(s.shifted(3, 2, crate::Surface::content_bounds).shifted_from(), (start, 3, 2), "a healthy scan does");
+        drop((moved, tile, s, file));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // #22716: the reload got its buffer from the infallible `scratch::take_exact`, so an

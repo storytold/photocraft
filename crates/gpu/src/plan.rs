@@ -36,7 +36,7 @@ use planner::Planner;
 use planner::blend_if_params;
 pub use planner::{
     F_ADD_DIFF, F_ATOP, F_BLEND_IF, F_CHANNELS, F_COVER, F_EIGHT_BIT, F_FIRST, F_GATE, F_HDR, F_KNOCKOUT, F_LAB, F_LAYER_SHAPE, F_MIX_C, F_NO_LAYER, F_OUTLINE,
-    F_QUANT, F_REL, F_REPLACE, F_SHAPELESS, F_STROKE_OUT, F_TEXT_GAMMA, F_VECTOR, INIT_ALPHA, INIT_COVER, INIT_INSIDE, INIT_OPAQUE, INIT_OUTLINE,
+    F_PREMERGE, F_QUANT, F_REL, F_REPLACE, F_SHAPELESS, F_STROKE_OUT, F_TEXT_GAMMA, F_VECTOR, INIT_ALPHA, INIT_COVER, INIT_INSIDE, INIT_OPAQUE, INIT_OUTLINE,
     INIT_RELATIVE, INIT_SCALE, INIT_VSTROKE, SHAPE_MAP,
 };
 pub use types::{Checkpoint, DocCtx, FxLayer, Kernel, MapRef, MaskUse, Pass, Role, SurfaceRef, TexUse, Unsupported};
@@ -59,6 +59,13 @@ pub struct Plan<'a> {
 pub fn plan(doc: &Document) -> Result<Plan<'_>, Unsupported> {
     if doc.mode == photocraft_color::ColorMode::Multichannel {
         return Err(Unsupported("Multichannel inks (printed on the CPU)".into()));
+    }
+    // A filter runs on the CPU, on the composite beneath its layer (#11408).
+    if photocraft_compose::has_filter_layers(doc) {
+        return Err(Unsupported("filter layers (composited on the CPU)".into()));
+    }
+    if photocraft_compose::cmyk::blends_on_inks(doc) {
+        return Err(Unsupported("CMYK ink blending (composited on the CPU)".into()));
     }
     let mut p = Planner::new(DocCtx::of(doc));
     let root = p.clear();

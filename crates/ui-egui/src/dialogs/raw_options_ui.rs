@@ -165,22 +165,27 @@ pub(crate) fn poll(app: &mut PhotocraftApp) {
 pub(crate) fn open(app: &mut PhotocraftApp, asked: Value, name: &str, len: u64) -> DialogId {
     let layout = RawLayout::defaults_for(len);
     let describe = describe(name, len);
-    params::open_param_unsaved(app, KIND, fields_of(&layout), asked, move |fields: &mut DialogFields| {
-        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout)).values(Bind::bound(fields))
+    let captured = json!({"asked": asked, "bytes": len});
+    params::open_param_unsaved(app, KIND, fields_of(&layout), captured, move |fields: &mut DialogFields| {
+        ParamDialog::command(KIND, tl!("Raw Options"), rows(&describe, &layout, len)).values(Bind::bound(fields))
     })
 }
 
-/// The form's rows. What [`RawLayout::check`] refuses in every file is greyed: the reader takes one
+/// The form's rows. Width, Height and Header Size stop at what a file of `len` bytes can hold.
+/// What [`RawLayout::check`] refuses in every file is greyed: the reader takes one
 /// channel at 8 bits, where the reference application greys Interleaved, Last Channel is Transparency,
 /// Byte Order and Retain When Saving as well.
-fn rows(describe: &str, layout: &RawLayout) -> Vec<Param> {
-    let side = i64::from(MAX_SIDE);
+fn rows(describe: &str, layout: &RawLayout, len: u64) -> Vec<Param> {
+    let size = i64::try_from(len).unwrap_or(i64::MAX);
+    // An empty file fits no size: its rows keep the open ranges, as a range with no value in it can't be held to.
+    let (least, side) = if size > 0 { (1, size.min(i64::from(MAX_SIDE))) } else { (0, i64::from(MAX_SIDE)) };
+    let last_header = (size > 0).then(|| size - 1);
     let options = |pairs: &[(&str, &str)]| pairs.iter().map(|(id, label)| ((*id).to_owned(), Label::from((*label).to_owned()))).collect::<Vec<_>>();
     vec![
         Param::read_only_text("describe", Label::Empty, describe.to_owned()).full_width(),
         Param::section(tl!("Dimensions")),
-        Param::new("width", tl!("Width (pixels)"), ParamKind::int(Some(0), Some(side), i64::from(layout.width))),
-        Param::new("height", tl!("Height (pixels)"), ParamKind::int(Some(0), Some(side), i64::from(layout.height))),
+        Param::new("width", tl!("Width (pixels)"), ParamKind::int(Some(least), Some(side), i64::from(layout.width))),
+        Param::new("height", tl!("Height (pixels)"), ParamKind::int(Some(least), Some(side), i64::from(layout.height))),
         Param::section(tl!("Channels")),
         Param::new("channels", tl!("Count"), ParamKind::int(Some(1), Some(1), i64::from(layout.channels))).disabled(),
         Param::new("interleaved", tl!("Interleaved"), ParamKind::bool(layout.interleaved)).disabled(),
@@ -195,19 +200,43 @@ fn rows(describe: &str, layout: &RawLayout) -> Vec<Param> {
             .options_in_row()
             .disabled(),
         Param::section(tl!("Header")),
-        Param::new("header", tl!("Size (bytes)"), ParamKind::int(Some(0), None, 0)),
+        Param::new("header", tl!("Size (bytes)"), ParamKind::int(Some(0), last_header, 0)),
         Param::new("retain", tl!("Retain When Saving"), ParamKind::bool(false)).disabled(),
     ]
 }
 
-/// OK: opens the file with the fields as set, reporting a refusal (a size the file can't fill,
-/// a layout not read yet) on the status line. The dialog closes either way.
+/// OK is held while the width or height is missing (0) or the image and its header take more bytes than the file has.
+/// An image smaller than the file is left to [`run`] (#29370).
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    let opened = params::captured(app, &result.key);
+    let layout = answer(&json!({}), &result.fields);
+    let value = |key: &str| u128::from(layout[key].as_u64().unwrap_or(0));
+    let (width, height) = (value("width"), value("height"));
+    if width == 0 || height == 0 {
+        return Err(Label::from(tl!("Enter both a width and a height.")));
+    }
+    let needed = value("header") + width * height * value("channels") * (value("depth") / 8);
+    if opened["bytes"].as_u64().is_some_and(|len| needed > u128::from(len)) {
+        return Err(Label::from(tl!("The image is larger than the file. Enter a smaller size or header.")));
+    }
+    Ok(())
+}
+
+/// OK: opens the file with the fields as set, reporting what [`check`] let through and the engine refuses (an image
+/// smaller than the file, a file that changed meanwhile) on the status line. The dialog has closed by then.
 pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
-    let params = answer(&params::captured(app, &result.key), &result.fields);
+    let params = answer(&params::captured(app, &result.key)["asked"], &result.fields);
     let outcome = app.run("file.openAs", params);
     crate::dialogs::alerts::report(app, outcome);
 }
 
 #[cfg(test)]
+#[path = "raw_options_ranges_tests.rs"]
+mod range_tests;
+#[cfg(test)]
 #[path = "raw_options_ui_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "raw_options_stays_open_tests.rs"]
+mod stays_open_tests;

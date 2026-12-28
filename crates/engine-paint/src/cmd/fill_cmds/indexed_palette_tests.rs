@@ -224,7 +224,8 @@ fn a_whole_canvas_fill_keeps_its_shared_solid_tiles() {
     s.execute("file.new", json!({"width": 512, "height": 512, "background": "transparent"})).unwrap();
     s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10, "antiAlias": false})).unwrap();
     s.execute("edit.fill", json!({"color": "#000000"})).unwrap();
-    s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "transparency": true})).unwrap();
+    // An Adaptive palette: since #20107 a transparent Exact conversion makes a Background, and this fixture needs an ordinary layer.
+    s.execute("image.mode.indexedColor", json!({"palette": "adaptive", "dither": "none", "transparency": true})).unwrap();
     s.execute("select.deselect", json!({})).unwrap();
     let st = s.active().unwrap();
     assert!(!st.doc.is_background(st.active_layer.unwrap()), "the conversion keeps a layer, not a Background");
