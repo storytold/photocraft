@@ -342,6 +342,10 @@ pub enum ContentM {
         /// load instead: the ranges are the layer's own.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paragraph_spacing: bool,
+        /// Whether `paragraphs` hold hanging punctuation (#31472). Written only when so; the load
+        /// reads the setting of a file without it from the type layer's `psd_raw`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hanging_punctuation: bool,
     },
     Shape {
         fill: Option<Fill>,

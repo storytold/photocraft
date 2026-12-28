@@ -158,9 +158,10 @@ impl Para<'_> {
         self.may_squeeze() && self.fits_to_limits(layout)
     }
 
-    /// Whether the paragraph's lines may be squeezed, if none of its text runs right to left.
+    /// Whether the paragraph's lines may be squeezed, if none of its text runs right to left. Not when it hangs its
+    /// punctuation: those lines are broken by the width the marks leave (see [`super::hanging`]).
     pub(super) fn may_squeeze(&self) -> bool {
-        self.may_fit() && self.env.is_box && !self.least.is_zero()
+        self.may_fit() && self.env.is_box && !self.hangs_punctuation() && !self.least.is_zero()
     }
 
     fn may_fit(&self) -> bool {

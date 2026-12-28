@@ -175,6 +175,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
             hyphenation_limits: true,
             paragraph_spacing: true,
+            hanging_punctuation: true,
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -582,6 +583,7 @@ impl Loader<'_> {
                 dynamic,
                 hyphenation_limits: _,
                 paragraph_spacing: _,
+                hanging_punctuation: _,
             } => {
                 let cache = self.opt_surface(cache)?;
                 let psd_raw = self.opt_blob(psd_raw)?;
@@ -874,7 +876,8 @@ impl Loader<'_> {
         };
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing
         // and glyph scaling, holds the defaults in them; the values are in its kept type data and the document's shared
-        // text block, which an unedited PSD export compares them with (#29151, #29156).
+        // text block, which an unedited PSD export compares them with (#29151, #29156). One saved before they
+        // kept hanging punctuation has it off, and its type data says what the file had (#31472).
         let mut legacy = Vec::new();
         legacy_paragraph_layers(&m.layers, &mut legacy);
         if !legacy.is_empty() {
@@ -908,12 +911,17 @@ impl Loader<'_> {
 }
 
 /// The ids of the type layers in `layers` (and their groups) that carry type data but were saved
-/// before paragraphs kept their hyphenation limits or their spacing ranges, with what each lacks.
+/// before paragraphs kept their hyphenation limits, spacing ranges or hanging punctuation, with what they lack.
 fn legacy_paragraph_layers(layers: &[LayerM], out: &mut Vec<(u64, crate::legacy_hyphenation::Missing)>) {
     for l in layers {
         match &l.content {
-            ContentM::Text { psd_raw: Some(_), hyphenation_limits, paragraph_spacing, .. } if !(*hyphenation_limits && *paragraph_spacing) => {
-                out.push((l.id, crate::legacy_hyphenation::Missing { limits: !hyphenation_limits, spacing: !paragraph_spacing }));
+            ContentM::Text { psd_raw: Some(_), hyphenation_limits, paragraph_spacing, hanging_punctuation, .. }
+                if !(*hyphenation_limits && *paragraph_spacing && *hanging_punctuation) =>
+            {
+                out.push((
+                    l.id,
+                    crate::legacy_hyphenation::Missing { limits: !hyphenation_limits, spacing: !paragraph_spacing, hanging: !hanging_punctuation },
+                ));
             }
             ContentM::Group { children, .. } => legacy_paragraph_layers(children, out),
             _ => {}

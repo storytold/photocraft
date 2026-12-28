@@ -302,8 +302,11 @@ impl PhotocraftApp {
         if path.is_none() && self.session.is_enabled("layer.smartObjects.saveContents") {
             crate::vector_ui::save_draft(self)?;
             let reply = self.run("layer.smartObjects.saveContents", serde_json::json!({}))?;
-            let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
-            return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            // Contents with a file of their own are still unsaved there (#27790): go on to save that too.
+            if !self.session.active().is_some_and(|st| st.path.is_some() && st.is_dirty()) {
+                let warnings = reply.get("warnings").cloned().unwrap_or_else(|| serde_json::json!([]));
+                return Ok(serde_json::json!({"path": "smart object", "warnings": warnings}));
+            }
         }
         if let Some(path) = path {
             return self.save_to(path, choices);
@@ -976,6 +979,14 @@ impl PhotocraftApp {
         }
         // The file was written, copy or not: another tab bound to it no longer matches it.
         self.detach_others_from_file(path, doc);
+        if (copy || !arm)
+            && let Some(st) = self.session.document_mut(doc).filter(|st| st.revision == revision)
+        {
+            // Over the document's own file, Revert goes back to the canvas that was written. The live canvas is that one
+            // unless an edit came since: then none is known.
+            let written = st.doc.canvas_state;
+            st.copied_to(path, written);
+        }
         if !copy {
             // A background save may finish while another document is active (or after its
             // document was closed, when there is nothing left to record).
@@ -999,15 +1010,12 @@ impl PhotocraftApp {
                     app.automation_document_saved(doc);
                     // History Options › Automatically Create New Snapshot When Saving (#2966).
                     photocraft_engine::history_options_cmds::snapshot_on_save(&mut app.session);
-                } else if !arm {
-                    // A flat automation save is a copy of the document: over the document's own file, Revert goes back
-                    // to the canvas that was written, unless an edit came since (then none is known).
-                    if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
-                        let written = st.doc.canvas_state;
-                        st.copied_to(path, written);
-                    }
                 }
-                // "Save Document" script events and File › Generate › Image Assets.
+                // "Save Document" script events and File › Generate › Image Assets. Their scripts may edit the document, so
+                // a comparison with the opened image of it ends first.
+                if hooks {
+                    crate::canvas::compare_split::end_before_scripts(app, "saveDocument");
+                }
                 if hooks && let Some(r) = photocraft_engine::automate_cmds::document_saved(&mut app.session, doc) {
                     let files = r["files"].as_array().map_or(0, Vec::len);
                     asset_ok = files;
@@ -1039,15 +1047,6 @@ impl PhotocraftApp {
             }
         } else {
             self.restamp_own_file(doc, path);
-            // Over the document's own file, Revert goes back to the canvas that was written. The job locked the document,
-            // so the live canvas is the written one unless an edit came since: then none is known.
-            let _ = self.with_document(doc, |app| {
-                if let Some(st) = app.session.active_mut().filter(|st| st.revision == revision) {
-                    let written = st.doc.canvas_state;
-                    st.copied_to(path, written);
-                }
-                Ok(())
-            });
         }
         self.thumbnail_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).invalidate(path);
         self.ui.status_error = false;

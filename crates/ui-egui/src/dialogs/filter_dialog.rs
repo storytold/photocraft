@@ -1484,12 +1484,17 @@ pub(crate) fn title_of(label: &str) -> Label {
     Label::from(crate::i18n::t(label).trim_end_matches('…').to_string())
 }
 
-/// Feather's and Smooth's texts, not the ones made from their parameter keys (#27217, #32008).
+/// The texts of Feather, Smooth, Expand and Contract, not the ones made from their parameter keys (#27217, #32008,
+/// #26986, #26974).
 fn name_feather_row(command: &str, p: &mut Param) {
     let label = match (command, p.key.as_str()) {
         ("select.modify.feather", "radius") => tl!("Feather Radius"),
         ("select.modify.smooth", "radius") => tl!("Sample Radius"),
-        ("select.modify.feather" | "select.modify.smooth", "applyAtCanvasBounds") => tl!("Apply effect at canvas bounds"),
+        ("select.modify.expand", "radius") => tl!("Expand By"),
+        ("select.modify.contract", "radius") => tl!("Contract By"),
+        ("select.modify.feather" | "select.modify.smooth" | "select.modify.expand" | "select.modify.contract", "applyAtCanvasBounds") => {
+            tl!("Apply effect at canvas bounds")
+        }
         _ => return,
     };
     p.label = Label::from(label);
@@ -1509,6 +1514,12 @@ fn dialog_title(command: &str, label: &str) -> Label {
     }
     if command == "select.modify.smooth" {
         return Label::from(tl!("Smooth Selection"));
+    }
+    if command == "select.modify.expand" {
+        return Label::from(tl!("Expand Selection"));
+    }
+    if command == "select.modify.contract" {
+        return Label::from(tl!("Contract Selection"));
     }
     if command == super::rotate_canvas_ui::COMMAND { super::rotate_canvas_ui::title() } else { title_of(label) }
 }
@@ -2180,10 +2191,13 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let mut opening = base;
     // A Color Lookup filter recorded without interpolation or dither renders with the engine's defaults, not the
     // dialog's (#14419); OK replaces the params, so it opens on what it renders with.
-    let lookup;
+    let as_rendered;
     let recorded = if command == "image.adjustments.colorLookup" {
-        lookup = photocraft_engine::adjust_cmds::lookup_filter_params(recorded);
-        &lookup
+        as_rendered = photocraft_engine::adjust_cmds::lookup_filter_params(recorded);
+        &as_rendered
+    } else if command == photocraft_engine::lens_cmds::LENS {
+        as_rendered = lens_scale_as_rendered(&mut params, recorded);
+        &as_rendered
     } else {
         recorded
     };
@@ -2210,6 +2224,21 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     let build = builder(app, command, dialog_title(command, spec.label), params, reset, previews(command), true);
     // PLAN: assumed `open_param_unsaved`, as in `open_with_spec`.
     Ok(crate::dialogs::params::open_param_unsaved(app, command, opening, target, build))
+}
+
+/// A Lens Correction smart filter renders its Scale within a limit, past the Scale row's track after
+/// an Auto Scale that went there. The row's field takes that limit, and the `recorded` Scale comes
+/// back within it, so the dialog opens on, and OK sends, what the filter renders.
+fn lens_scale_as_rendered(params: &mut [Param], recorded: &Map<String, Value>) -> Map<String, Value> {
+    let max = photocraft_engine::lens_cmds::scale_limit(recorded.get(photocraft_engine::lens_cmds::RESOLVED_SCALE));
+    if let Some(p) = params.iter_mut().find(|p| p.key == "scale") {
+        *p = p.clone().numeric_range(50.0..=max);
+    }
+    let mut recorded = recorded.clone();
+    if let Some(scale) = recorded.get("scale").and_then(Value::as_f64) {
+        recorded.insert("scale".into(), json!(scale.clamp(50.0, max)));
+    }
+    recorded
 }
 
 /// [`open_smart_edit`] for a dialog generated from `spec` rather than `command`'s engine spec (a plug-in's own
@@ -3625,6 +3654,9 @@ mod color_halftone_angle_range_tests;
 #[path = "color_halftone_labels_tests.rs"]
 mod color_halftone_labels_tests;
 #[cfg(test)]
+#[path = "contract_selection_labels_tests.rs"]
+mod contract_selection_labels_tests;
+#[cfg(test)]
 #[path = "convert_profile_options_tests.rs"]
 mod convert_profile_options_tests;
 #[cfg(test)]
@@ -3633,6 +3665,9 @@ mod custom_filter_remember_tests;
 #[cfg(test)]
 #[path = "define_brush_name_length_tests.rs"]
 mod define_brush_name_length_tests;
+#[cfg(test)]
+#[path = "expand_selection_labels_tests.rs"]
+mod expand_selection_labels_tests;
 #[cfg(test)]
 #[path = "fade_layout_tests.rs"]
 mod fade_layout_tests;

@@ -649,6 +649,10 @@ pub fn open(app: &mut PhotocraftApp, ctx: &egui::Context) -> Result<(), String> 
 /// a Camera Raw smart filter does in Photoshop.
 pub fn open_smart_filter(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, index: usize) -> Result<(), String> {
     use photocraft_engine::lens_cmds::{RAW, raw_params};
+    // The Control Protocol opens it without the Layers panel: a locked layer refuses the edit on OK, so it stays closed.
+    if let Some(why) = crate::smart_ui::locked_refusal(app, layer) {
+        return Err(why);
+    }
     let st = app.session.active().ok_or("no document")?;
     let Some(photocraft_doc::LayerContent::Smart(sm)) = st.doc.layer(layer).map(|l| &l.content) else {
         return Err("the layer is not a smart object".into());

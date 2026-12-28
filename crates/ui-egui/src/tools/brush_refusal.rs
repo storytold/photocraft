@@ -28,8 +28,8 @@ pub const TARGET_GROUP: &str = "Could not use the {tool} because the target is a
 /// The Remove tool's one measured alert, Lock All (#12552): it doesn't name the tool.
 pub const REMOVE_LOCKED: &str = "Can't use the tool because the layer is locked.";
 /// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264), the History
-/// Brush's (#33975), the Healing Brush's (#33978) and the Color Replacement tool's (#33324) alert when more than one layer
-/// is selected.
+/// Brush's (#33975), the Healing Brush's (#33978), the Color Replacement tool's (#33324) and the Burn tool's (#33250)
+/// alert when more than one layer is selected.
 pub const SEVERAL_LAYERS: &str = "Could not use the {tool} because more than one layer is selected.";
 
 /// The colour-mode alerts (#12686); `{tool}` is [`mode_tool_name`]. The engine refuses the
@@ -457,10 +457,11 @@ pub(crate) fn mask_target(target: &serde_json::Value) -> bool {
 }
 
 /// The Brush's (#31937), the Eraser's (#28517), the Background Eraser's (#33251), the Clone Stamp's (#33264), the History
-/// Brush's (#33975) and the Healing Brush's (#33978) alert when more than one layer is selected: there is no single layer
-/// to paint, so it comes before the alerts about the active layer, a group's included. The History Brush's comes after its
-/// hidden, group, source and lock alerts (`alert_for_press`). An alpha channel, the Quick Mask or a filter mask as the
-/// target keeps each tool's own behaviour.
+/// Brush's (#33975), the Healing Brush's (#33978) and the Burn tool's (#33250) alert when more than one layer is selected:
+/// there is no single layer to paint, so it comes before the alerts about the active layer, a group's included. The History
+/// Brush's comes after its hidden, group, source and lock alerts (`alert_for_press`). An alpha channel, the Quick Mask or a
+/// filter mask as the target keeps each tool's own behaviour. For Burn only two pixel layers were measured; the rest follows
+/// the Eraser.
 fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
     let name = match tool {
         // #33526: measured with two pixel layers only; the order and the mask target follow the Brush.
@@ -471,6 +472,7 @@ fn several_layers_alert(app: &PhotocraftApp, tool: Tool) -> Option<String> {
         Tool::Eraser => tl!("eraser"),
         Tool::BackgroundEraser => tl!("background eraser"),
         Tool::CloneStamp => tl!("clone stamp tool"),
+        Tool::Burn => tl!("burn tool"),
         Tool::HistoryBrush => tl!("history brush"),
         Tool::Healing => tl!("healing brush"),
         _ => return None,
