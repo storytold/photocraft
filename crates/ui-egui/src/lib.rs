@@ -1912,6 +1912,8 @@ mod selection_move_step_tests;
 mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
+#[cfg(test)]
+mod wave_slider_whole_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
