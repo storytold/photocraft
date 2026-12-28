@@ -36,7 +36,7 @@ mod photo_filter_layer_flyout_tests;
 mod posterize_layer_properties_flyout_tests;
 
 /// The Properties panel menu's own rows, before the dock's: the mask entries while a mask is targeted, else the entries
-/// of a Photo Filter (#25851) or Posterize (#25890) layer.
+/// of a Vibrance (#19661), Photo Filter (#25851) or Posterize (#25890) layer.
 pub(super) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
     let rows = masks_flyout::panel_rows(app);
     if rows.is_empty() { adjustments::flyout_rows(app) } else { rows }
@@ -123,6 +123,10 @@ fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage
     }
 }
 
+#[cfg(test)]
+#[path = "properties_flyout_vibrance_tests.rs"]
+mod properties_flyout_vibrance_tests;
+
 /// What the panel's body shows, from what is targeted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Body {
@@ -201,6 +205,30 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // runs none of its content.
     if !body(app, ui) {
         app.properties_hidden = app.properties_hidden.saturating_add(2);
+        // A selection made while a mask, the document or another layer kind shows is not Auto-Select Parameter's to
+        // answer later, when a Vibrance editor next draws (#19661).
+        adjustments::answer_selection(app, ui.ctx());
+    }
+}
+
+/// Before the frame's passes: the Properties panel has not been asked for yet (see [`shown`]).
+pub(crate) fn frame_start(ctx: &egui::Context) {
+    adjustments::set_shown(ctx, false);
+}
+
+/// The dock asked for the Properties panel's body in a pass of this frame: it is in front, and no dock the shell hides
+/// holds it. The body itself may replay (it is a memoized view) or be measured, so this is not the body's own run.
+pub(crate) fn shown(ctx: &egui::Context) {
+    adjustments::set_shown(ctx, true);
+}
+
+/// After the frame's passes: when no pass asked for the Properties panel (another tab is in front, Home is up, or the
+/// shell hid its dock: Tab, Shift+Tab, Full Screen), a selection made now is answered without a focus move, as a later
+/// reopening of the panel is not a selection (#19661). A dock the shell reveals for the pointer at the window edge asks
+/// for the panel, so a selection made there still moves the focus.
+pub(crate) fn frame_end(app: &PhotocraftApp, ctx: &egui::Context) {
+    if !adjustments::was_shown(ctx) {
+        adjustments::answer_selection(app, ctx);
     }
 }
 
@@ -427,6 +455,8 @@ fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, laye
         }
     }
     ui.ctx().data_mut(|data| data.insert_temp(tab_id, page));
+    // These layers' editors are no Vibrance editor: a selection made while one shows is not Auto-Select Parameter's.
+    adjustments::answer_selection(app, ui.ctx());
     if page == 0 {
         crate::adjust_editors::layer_editor(app, ui, layer.id, adj);
     } else if layer.mask.is_none() && layer.vector_mask.is_some() {
@@ -441,7 +471,9 @@ fn tabbed_adjustment_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, laye
 /// An adjustment layer's controls: its editor, then the row of icon buttons (clip, view previous state, reset,
 /// visibility, delete) the reference application ends them with (#18411).
 fn adjustment_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj: &photocraft_doc::Adjustment) {
+    let mark = adjustments::widget_mark(ui);
     crate::adjust_editors::layer_editor(app, ui, id, adj);
+    adjustments::auto_select_field(app, ui, adj, mark);
     ui.add_space(6.0);
     super::adjustment_bottom_row::row(app, ui, id, adj);
 }
