@@ -120,6 +120,10 @@ pub struct FadeSource {
     /// The Fade applied to this step: its history id and the document revision right after it.
     /// Fading again right after it replaces it (#13804).
     pub faded: Option<(u64, u64)>,
+    /// The step changed the whole layer whatever was selected (Lens Correction and Adaptive Wide
+    /// Angle on a pixel layer, with no set of colour channels targeted): Fade then blends without
+    /// the selection's weight, which the step never had.
+    pub ignored_selection: bool,
 }
 
 /// What the faded command changed, and so what Fade blends back.
@@ -174,6 +178,11 @@ pub struct FindSelection {
 #[derive(Clone, Debug, Default)]
 pub struct EditState {
     pub fade: Option<FadeSource>,
+    /// Per document, whether its latest Lens Correction or Adaptive Wide Angle run was started with no set of colour
+    /// channels targeted, as it was when it started: a background job commits later, the Channels view may have changed
+    /// meanwhile, and another document can run the same commands in between. Each entry is read once, by Fade's
+    /// bookkeeping of that document ([`FadeSource::ignored_selection`]).
+    pub(crate) whole_layer_hints: Vec<(DocId, bool)>,
     /// Last Preserve Luminosity edit on a Photo Filter layer, for new layers in this session.
     pub photo_filter_preserve_luminosity: Option<bool>,
     /// Custom shape library (the vector tools read it).

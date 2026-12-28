@@ -141,6 +141,8 @@ fn changed(o: &ToolOptions) -> Value {
     };
     forget_reference_point(&mut now);
     forget_reference_point(&mut def);
+    forget_content_aware(&mut now);
+    forget_content_aware(&mut def);
     let mut diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
     // A null is dropped by the settings writer. Give the legacy shared state a durable marker.
     if o.shape_stroke_memory.is_none() {
@@ -160,6 +162,14 @@ fn changed(o: &ToolOptions) -> Value {
 fn forget_reference_point(options: &mut Map<String, Value>) {
     if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
         transform.remove("showReferencePoint");
+    }
+}
+
+/// Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones last for the running app only: the issue
+/// (#30921) left a restart unmeasured, so a launch opens at today's 100 %, None and off.
+fn forget_content_aware(options: &mut Map<String, Value>) {
+    for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+        options.remove(key);
     }
 }
 
@@ -717,6 +727,7 @@ pub fn restore(app: &mut PhotocraftApp) {
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            forget_content_aware(saved);
             drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
@@ -1266,6 +1277,38 @@ mod tests {
         let mut preset = json!({"crop_ratio": "whr", "crop_width": "1 furlong"});
         upgrade(&mut preset);
         assert_eq!(preset, json!({"crop": {"ratio": "size"}}), "a length that does not read is dropped");
+    }
+
+    /// Content-Aware Scale's remembered options last for the running app only (#30921 left a restart unmeasured): a
+    /// save leaves them out, and a launch ignores them in preferences an earlier build wrote.
+    #[test]
+    fn content_aware_scale_options_do_not_survive_a_restart() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.tool_options.content_aware_amount = 30.0;
+        app.ui.tool_options.content_aware_protect = Some("Mask".into());
+        app.ui.tool_options.content_aware_skin_tones = true;
+        app.ui.tool_options.magic_wand_tolerance = 42.5;
+        let ctx = app.ctx().clone();
+        persist(&mut app, &ctx);
+        let saved = app.session.prefs().tool_options.clone();
+        assert_eq!(saved["magic_wand_tolerance"], Value::from(42.5), "the other options are still saved");
+        for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+            assert!(saved.get(key).is_none(), "{key} is saved");
+        }
+
+        let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        restored.session.prefs.edit(|p| {
+            p.tool_options = json!({
+                "content_aware_amount": 30.0,
+                "content_aware_protect": "Mask",
+                "content_aware_skin_tones": true,
+                "magic_wand_tolerance": 42.5,
+            });
+        });
+        restore(&mut restored);
+        let o = &restored.ui.tool_options;
+        assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (100.0, None, false));
+        assert_eq!(o.magic_wand_tolerance, 42.5);
     }
 
     #[test]

@@ -521,6 +521,8 @@ mod group_modes_gray_lab16_tests;
 #[cfg(test)]
 mod group_modes_rgb32_lab8_tests;
 #[cfg(test)]
+mod guides_from_shape_tests;
+#[cfg(test)]
 mod image_assets_default_sizes_tests;
 #[cfg(test)]
 mod image_assets_duplicate_order_tests;
@@ -528,6 +530,8 @@ mod image_assets_duplicate_order_tests;
 mod image_assets_empty_layer_tests;
 #[cfg(test)]
 mod image_assets_extension_case_tests;
+#[cfg(test)]
+mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
@@ -614,11 +618,20 @@ mod black_white_layer_unclamped_weights_tests;
 #[cfg(test)]
 mod color_halftone_script_radius_tests;
 #[cfg(test)]
+mod crystallize_seed_tests;
+#[cfg(test)]
+mod diffuse_empty_layer_tests;
+#[cfg(test)]
 mod dust_and_scratches_script_values_tests;
 #[cfg(test)]
 mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
+#[cfg(test)]
+mod smart_blur_bit_depth_tests;
+
+#[cfg(test)]
+mod smart_blur_quality_default_tests;
 
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
@@ -635,3 +648,6 @@ mod place_bitmap_refused_tests;
 mod place_menu_mode_tests;
 #[cfg(test)]
 mod vector_mask_load_empty_tests;
+
+#[cfg(test)]
+mod median_lock_transparency_tests;

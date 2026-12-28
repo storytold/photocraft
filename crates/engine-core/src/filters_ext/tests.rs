@@ -156,6 +156,10 @@ fn new_filters_work_at_16_and_32_bit() {
         })
         .unwrap();
         for id in IDS {
+            if id == "filter.blur.smartBlur" && depth != 8 {
+                assert!(!s.is_enabled(id));
+                continue;
+            }
             // Reduce Noise is refused in RGB 32-bit documents (#31762); reduce_noise_modes_tests covers it.
             if id == "filter.noise.reduceNoise" && depth == 32 && mode == "rgb" {
                 continue;
@@ -522,7 +526,7 @@ fn clouds_resolve_seed_zero_to_a_fresh_seed_and_keep_explicit_seeds() {
         }
     }
     // Other seeded filters keep seed 0 as a seed: Photoshop records and replays theirs.
-    for id in ["filter.render.fibers", "filter.stylize.diffuse", "filter.pixelate.crystallize"] {
+    for id in ["filter.render.fibers", "filter.stylize.diffuse"] {
         let mut p = json!({});
         resolve_render_seed(id, &mut p);
         assert_eq!(p, json!({}), "{id}");
