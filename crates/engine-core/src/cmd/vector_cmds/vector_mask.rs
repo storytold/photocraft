@@ -299,12 +299,31 @@ fn apply_refusal(layer: &photocraft_doc::Layer) -> Result<()> {
     Ok(())
 }
 
-/// [`apply_refusal`] for the layer the call targets, asked before dispatch drops a floating
-/// selection: a refused Apply leaves the piece floating, with no Move step (#13169).
+/// The pixels Apply scales (checked against the dense budget): where the surface differs from its
+/// default pixel, plus the canvas when that default is not clear and so shows everywhere.
+fn apply_area(doc: &Document, layer: &photocraft_doc::Layer) -> Result<Rect> {
+    let r = layer.surface().map_or(Rect::EMPTY, |surf| {
+        let bounds = surf.content_bounds();
+        if surf.default_is_clear() { bounds } else { bounds.union(&doc.bounds()) }
+    });
+    let n = layer.surface().map_or(4, |surf| surf.channels() as u64);
+    // Native samples and the mask's coverage over the area.
+    crate::allocation::check_dense(r, n.saturating_mul(4).saturating_add(8), "applying the vector mask")?;
+    Ok(r)
+}
+
+/// What refuses Apply for the layer the call targets, asked before dispatch drops a floating
+/// selection: a refused Apply leaves the piece floating, with no Move step (#13169). Besides
+/// [`apply_refusal`], the pixel locks the layer is under (its own, its group's) and the dense
+/// budget, which the command meets later. The drop may still change the pixels' bounds a little,
+/// so the command checks the budget again.
 pub(crate) fn vector_mask_apply_refusal(s: &Session, p: &Value) -> Result<()> {
     let Some(st) = s.active() else { return Ok(()) };
     let id = layer_id(s, p)?;
-    st.doc.layer(id).map_or(Ok(()), apply_refusal)
+    let Some(layer) = st.doc.layer(id) else { return Ok(()) };
+    apply_refusal(layer)?;
+    crate::commands::check_pixels_unlocked(&st.doc, id)?;
+    apply_area(&st.doc, layer).map(|_| ())
 }
 
 /// Apply Vector Mask: multiplies the pixels' alpha by the vector mask as the compositor shows it,
@@ -317,15 +336,7 @@ pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Apply Vector Mask", |doc, _| {
         let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
         apply_refusal(layer)?;
-        // A default pixel that is not clear shows everywhere, so the canvas is part of the pixels
-        // to scale too: `content_bounds` holds only what differs from that default.
-        let r = layer.surface().map_or(Rect::EMPTY, |surf| {
-            let bounds = surf.content_bounds();
-            if surf.default_is_clear() { bounds } else { bounds.union(&doc.bounds()) }
-        });
-        let n = layer.surface().map_or(4, |surf| surf.channels() as u64);
-        // Native samples and the mask's coverage over the pixels' content bounds.
-        crate::allocation::check_dense(r, n.saturating_mul(4).saturating_add(8), "applying the vector mask")?;
+        let r = apply_area(doc, layer)?;
         // The vector mask alone (a layer mask stays on the layer), over the canvas and any
         // off-canvas pixels: outside its area the result is only the mask's outside value.
         let mut vector_only = layer.clone();
@@ -363,8 +374,24 @@ pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
                     *a *= k;
                 }
             }
-            surf.write_region(r, &px);
-            surf.prune();
+            if surf.default_is_clear() {
+                surf.write_region(r, &px);
+                surf.prune();
+            } else {
+                // The default pixel shows past `r` too, and a surface cannot change it in place:
+                // build the surface again with the default's alpha taken to the mask's outside value
+                // (the coverage's own default), so that band, and the rest of every edge tile, is
+                // masked as the vector mask showed it. Everything outside `r` was the old default.
+                let mut default = surf.default_pixel();
+                let outside = coverage.default_pixel().first().copied().unwrap_or(1.0);
+                if let Some(a) = default.get_mut(alpha) {
+                    *a *= outside;
+                }
+                let mut masked = photocraft_raster::Surface::with_default(format, &default);
+                masked.write_region(r, &px);
+                masked.prune();
+                *surf = masked;
+            }
         }
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.vector_mask = None;
         Ok(())

@@ -165,6 +165,13 @@ fn a_layer_opaque_through_its_default_pixel_is_masked() {
         let surf = layer.surface().unwrap();
         // Far from the mask's path the default pixel's alpha is now the mask's outside value.
         assert!(surf.sample_channel(60, 50, 3) < 0.6, "tile {tile}");
+        // Past the canvas the default pixel is masked too (the mask's outside value, as the vector
+        // mask showed it): in the rest of a tile Apply wrote, and in a tile it never reached. Enlarging
+        // the canvas or moving the layer must not show an opaque band.
+        for (x, y) in [(200, 200), (-50, -50), (5000, 5000)] {
+            let a = surf.sample_channel(x, y, 3);
+            assert!((0.45..0.55).contains(&a), "tile {tile}: alpha {a} at {x},{y}");
+        }
         s.undo();
         assert_eq!(doc(&s), &before, "tile {tile}");
     }
@@ -239,4 +246,24 @@ fn off_canvas_pixels_leave_the_feather_on_the_canvas_alone() {
     s.execute(APPLY, json!({})).unwrap();
     let off = worst(&before, doc(&s));
     assert!(off <= 1e-3, "the composite changed by {off}");
+}
+
+/// A pixel lock the layer is under, or its dense budget, refuses before a floating selection drops:
+/// the call may name another layer than the one the piece floats on.
+#[test]
+fn an_apply_refused_by_a_pixel_lock_leaves_a_floating_selection_floating() {
+    let (mut s, first) = setup("rgb", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let locked = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.vectorMask.currentPath", json!({})).unwrap();
+    s.execute("layer.lockLayers", json!({"pixels": true})).unwrap();
+    s.execute("layer.select", json!({"layer": first.0})).unwrap();
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(APPLY, json!({"layer": locked.0})).unwrap_err().to_string();
+    assert!(err.contains("locked"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
 }
