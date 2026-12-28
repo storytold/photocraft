@@ -92,6 +92,65 @@ fn deletes_after_an_anchor_stay_on_the_path_it_was_deleted_from() {
     delete_twice_more(&mut app);
 }
 
+/// With the components of the other path deleted, the selection stays on that path for the next ⌫ / Delete, but it holds
+/// nothing a box could transform: Free Transform takes the target path again.
+#[test]
+fn free_transform_takes_the_target_path_once_the_components_of_the_other_path_are_deleted() {
+    let mut app = app();
+    // B's second square, so that the path is still there with one of them gone.
+    let square = |x: i32, w: i32| json!({"closed": true, "knots": [[x, 300], [x + w, 300], [x + w, 300 + w], [x, 300 + w]]});
+    app.run("path.set", json!({"name": "B", "path": {"subpaths": [square(100, 200), square(400, 200)]}})).unwrap();
+    app.sync_views();
+    app.ui.tool = Tool::PathSelection;
+    testing::press(&mut app, [100.0, 400.0], Modifiers::NONE);
+    testing::release(&mut app, [100.0, 400.0], Modifiers::NONE);
+    delete(&mut app);
+    assert_eq!(path(&app, "B").unwrap().subpaths.len(), 1, "one square of B is gone");
+    assert_eq!(app.ui.direct_selection.target, Some(PathRef::Saved(1)), "the selection stays on B");
+    assert!(app.ui.direct_selection.anchors.is_empty() && app.ui.direct_selection.segment.is_none());
+    let (params, _) = crate::vector_ui::free_transform_path(&app).expect("a path to transform");
+    assert_eq!(params["name"], json!("A"));
+}
+
+/// A component selected on a path selected with the target path belongs to that path: once a document edit removes it
+/// or an unselected path before it, the paths shift and the component selection is gone, not on the path that took
+/// its place (#29911).
+#[test]
+fn components_selected_on_another_path_do_not_move_to_the_path_that_takes_its_place() {
+    for removed in ["B", "Before"] {
+        let mut app = app();
+        // "Before" is not selected and comes first; "C" is selected with A and B and has the geometry of B.
+        let square = json!({"subpaths": [{"closed": true, "knots": [[100, 300], [300, 300], [300, 500], [100, 500]]}]});
+        app.run("path.set", json!({"name": "C", "path": square})).unwrap();
+        app.run("path.set", json!({"name": "Before", "path": {"subpaths": [{"knots": [[500, 500], [600, 500]]}]}})).unwrap();
+        app.session
+            .edit("Reorder", |doc, _| {
+                doc.paths.rotate_right(1);
+                Ok(())
+            })
+            .unwrap();
+        app.sync_views();
+        let index = |app: &PhotocraftApp, name: &str| app.session.active().unwrap().doc.paths.iter().position(|p| p.name == name).unwrap();
+        let rows = vec![PathRef::Saved(index(&app, "A")), PathRef::Saved(index(&app, "B")), PathRef::Saved(index(&app, "C"))];
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::select_several(rows, None));
+        app.ui.tool = Tool::PathSelection;
+        testing::press(&mut app, [100.0, 400.0], Modifiers::NONE);
+        testing::release(&mut app, [100.0, 400.0], Modifiers::NONE);
+        let picked = app.ui.direct_selection.target;
+        assert_eq!(picked, Some(PathRef::Saved(index(&app, "B"))), "{removed}: the component of B is selected");
+        app.session
+            .edit("Remove", |doc, _| {
+                doc.paths.retain(|p| p.name != removed);
+                Ok(())
+            })
+            .unwrap();
+        app.sync_views();
+        // B and C share their geometry: with B gone C sits at its index, and with "Before" gone both moved down one.
+        let selected = crate::path_components::selected(&app);
+        assert!(selected.is_none(), "{removed}: no component is selected on the path now at that index: {selected:?}");
+    }
+}
+
 /// The first Esc of the Add, Delete and Convert Point tools clears the anchors selected on a path selected with the
 /// target path, then the next one deselects the path, as with one path.
 #[test]
@@ -104,6 +163,7 @@ fn escape_with_an_anchor_tool_clears_the_anchors_selected_on_another_selected_pa
         testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
         assert!(app.ui.direct_selection.anchors.is_empty(), "{tool:?}: the anchors of B are deselected");
         assert_eq!(app.ui.selected_path.as_deref(), Some("A"), "{tool:?}: the paths stay selected");
+        assert!(crate::vector_ui::also_editable_paths(&app).any(|(r, _)| r == PathRef::Saved(1)), "{tool:?}: B stays selected with A");
         testing::key(&mut app, egui::Key::Escape, Modifiers::NONE);
         assert_eq!(app.ui.selected_path, None, "{tool:?}: the next Esc deselects");
     }

@@ -686,8 +686,10 @@ pub(crate) fn tool_free_transform_path(app: &PhotocraftApp) -> Option<(Value, Pa
     if !tool_transforms_path(app) {
         return None;
     }
-    // Anchors selected on another of the selected paths are the ones the box transforms, on that path.
-    let (target, path) = acting_path(app)?;
+    // Anchors or a segment selected on another of the selected paths are the ones the box transforms, on that path. A
+    // selection left empty there (⌫ / Delete keeps the path for the next press) is no such selection: the target is.
+    let ds = &app.ui.direct_selection;
+    let (target, path) = if ds.anchors.is_empty() && ds.segment.is_none() { target_path(app) } else { acting_path(app) }?;
     path.control_bounds()?;
     let mut params = target.params(app);
     if let Some(anchors) = free_transform_anchor_selection(app, target, &path) {

@@ -283,7 +283,7 @@ fn component_selection_matches(app: &PhotocraftApp, ds: &DirectSelection) -> boo
             return cached.matches;
         }
     }
-    let matches = path_of(app, target).is_some_and(|p| crate::path_components::selection_signature(&p) == *sig);
+    let matches = crate::path_components::signature_of(app, target).is_some_and(|signed| signed == *sig);
     let mut cached = owner.validation.borrow_mut();
     cached.revision = Some(st.revision);
     cached.matches = matches;

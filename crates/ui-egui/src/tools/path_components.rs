@@ -172,7 +172,7 @@ pub(crate) fn run_keeping_selection(app: &mut PhotocraftApp, run: impl FnOnce(&m
 pub(crate) fn run_move(app: &mut PhotocraftApp, r: PathRef, run: impl FnOnce(&mut PhotocraftApp) -> Result<serde_json::Value, String>) -> Result<(), String> {
     let moved = run_keeping_selection(app, run);
     if moved.is_ok() {
-        app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        app.ui.direct_selection.signature = signature_of(app, &r);
     }
     moved
 }
@@ -229,6 +229,10 @@ pub(crate) struct SelectionSignature {
     subpaths: Vec<u64>,
     /// The component partition as `(start, end)` subpath ranges.
     components: Vec<(usize, usize)>,
+    /// The name of the saved path the selection is on: its index addresses the selection, but a document edit that
+    /// removes a saved path moves the others into its place, so a path with the same structure at that index is not the
+    /// selected one (#29911).
+    saved: Option<String>,
 }
 
 /// The signature of `path` that a component selection binds to.
@@ -236,7 +240,22 @@ pub(crate) fn selection_signature(path: &photocraft_doc::Path) -> SelectionSigna
     SelectionSignature {
         subpaths: path.subpaths.iter().map(subpath_id).collect(),
         components: path.components().into_iter().map(|c| (c.start, c.end)).collect(),
+        saved: None,
     }
+}
+
+/// [`selection_signature`] of `path`, the path `r` addresses: a saved path's signature also holds its name.
+pub(crate) fn signed(app: &PhotocraftApp, r: &PathRef, path: &photocraft_doc::Path) -> SelectionSignature {
+    let saved = match r {
+        PathRef::Saved(i) => app.session.active().and_then(|st| st.doc.paths.get(*i)).map(|named| named.name.clone()),
+        _ => None,
+    };
+    SelectionSignature { saved, ..selection_signature(path) }
+}
+
+/// The signature of the path `r` addresses now, if it is there.
+pub(crate) fn signature_of(app: &PhotocraftApp, r: &PathRef) -> Option<SelectionSignature> {
+    crate::direct_select::path_of(app, r).map(|p| signed(app, r, &p))
 }
 
 /// A subpath's identity: its knot count and the knot geometry (anchors and handles). Deliberately
@@ -302,16 +321,11 @@ fn select(app: &mut PhotocraftApp, r: PathRef, path: &Path, heads: &[usize]) {
         .flat_map(|c| c.clone())
         .flat_map(|s| (0..path.subpaths.get(s).map_or(0, |sp| sp.knots.len())).map(move |k| [s, k]))
         .collect::<Vec<_>>();
+    let signature = signed(app, &r, path);
     app.ui.direct_selection = if anchors.is_empty() {
         DirectSelection::default()
     } else {
-        DirectSelection {
-            target: Some(r),
-            anchors,
-            owner: crate::direct_select::Owner::current(app),
-            signature: Some(selection_signature(path)),
-            ..Default::default()
-        }
+        DirectSelection { target: Some(r), anchors, owner: crate::direct_select::Owner::current(app), signature: Some(signature), ..Default::default() }
     };
 }
 
@@ -417,7 +431,7 @@ pub(crate) fn run_cut(app: &mut PhotocraftApp, r: PathRef, params: serde_json::V
     settle_older_copies(app)?;
     let result = app.run_typed(CUT, params)?;
     let anchors = result.get("anchors").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-    let signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+    let signature = signature_of(app, &r);
     app.ui.direct_selection = DirectSelection { target: Some(r), anchors, owner: crate::direct_select::Owner::current(app), signature, ..Default::default() };
     Ok(result)
 }
@@ -495,7 +509,7 @@ pub(crate) fn move_selected_with(
 pub(crate) fn keep_selection_after_move(app: &mut PhotocraftApp, mut selection: DirectSelection, moved: bool) {
     if moved {
         let Some(r) = selection.target else { return };
-        selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        selection.signature = signature_of(app, &r);
     } else if !crate::direct_select::still_valid(app, &selection) {
         return;
     }
@@ -519,7 +533,7 @@ pub(crate) fn duplicate_selected(app: &mut PhotocraftApp, d: [f64; 2]) -> Option
     if duplicated.is_ok()
         && let Ok(copies) = copies
     {
-        let signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        let signature = signature_of(app, &r);
         app.ui.direct_selection =
             DirectSelection { target: Some(r), anchors: copies, owner: crate::direct_select::Owner::current(app), signature, ..Default::default() };
     }
@@ -623,7 +637,7 @@ pub(crate) fn transform_selected(app: &mut PhotocraftApp, matrix: [f64; 6]) -> O
     let result = run_selected_command(app, "path.transform", params);
     if result.is_ok() {
         // The geometry changed: re-sign the selection, as `move_selected` does, so it stays.
-        app.ui.direct_selection.signature = crate::direct_select::path_of(app, &r).map(|p| selection_signature(&p));
+        app.ui.direct_selection.signature = signature_of(app, &r);
     }
     Some(result)
 }
