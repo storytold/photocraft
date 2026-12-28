@@ -79,7 +79,7 @@ pub fn decode_source(file_name: &str, bytes: &[u8]) -> Result<Document> {
     }
     // Non-SVG sources must keep the common engine admission path, including its
     // allocation checkpoint, typed memory refusals and preview-only rejection.
-    crate::file_cmds::import(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
+    crate::file_cmds::import_placed(file_name, bytes).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
 /// Reuse the central format decision made by this render operation.
@@ -91,7 +91,7 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
             .map(|imported| imported.document)
             .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
     }
-    crate::file_cmds::import(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
+    crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
         None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
     })

@@ -2,9 +2,8 @@
 //! size, resolution, colour mode, bit depth and profile, holding one embedded smart object layer.
 //!
 //! The layer is built as File › Place Embedded builds one (an embedded smart object at the file's own
-//! size and position `0, 0`; an SVG whose page has a physical size is scaled to fill the document)
-//! and put into the document before it is admitted, so the opening
-//! snapshot already shows it.
+//! size and position `0, 0`; an SVG whose page has a physical size is scaled to fill the document) and put
+//! into the document before it is admitted, so the opening snapshot already shows it.
 
 use super::open::import_result_for_open;
 use super::paths::{file_name, read_file, stem, untitled_name};
@@ -121,30 +120,26 @@ fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::I
     ctx.check()?;
     ctx.progress(0.9, "Flattening");
     let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
-    let placement = svg_fit_placement(&bytes, r.document.size);
+    let placement = svg_fit_placement(name, &bytes, r.document.size)?;
     Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, placement, damaged: interactive && damaged })))
 }
 
-/// The placement that makes an SVG smart object fill its document. File › Open sizes a page given
-/// in inches, centimetres, millimetres, points or picas at 72 pixels to the inch, but the smart
-/// object's source box is the bounded render's, one pixel to each unit, so the identity placement
-/// would draw the artwork larger than the document. Every other source, and an SVG whose box
-/// can't be read or already has the document's size, keeps the identity.
-fn svg_fit_placement(bytes: &[u8], document: photocraft_geom::Size) -> Affine {
+/// The placement that makes an SVG or SVGZ smart object fill its document. File › Open sizes a page given in inches,
+/// centimetres, millimetres, points or picas at 72 pixels to the inch, but the smart object measures its source at one
+/// pixel to each unit, so the identity placement would draw the artwork larger than the document. Every other source
+/// keeps the identity. The source's size comes from the parse File › Open did, so a page too large for the smart
+/// object's render budget at one pixel to each unit is fitted too; a failure to read it is an error, not the identity.
+fn svg_fit_placement(name: &str, bytes: &[u8], document: photocraft_geom::Size) -> Result<Affine> {
     let identity = Affine { m: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0] };
-    if !photocraft_io::svg::is_svg(bytes) {
-        return identity;
+    if !photocraft_io::is_svg_input(name, bytes) {
+        return Ok(identity);
     }
-    let Ok(source) = photocraft_io::svg::bounded_canvas_bounds(bytes, 24_000_000) else {
-        return identity;
-    };
-    let (box_width, box_height) = (source.width(), source.height());
-    if box_width == 0 || box_height == 0 || document.is_empty() || source.size() == document {
-        return identity;
-    }
-    let sx = f64::from(document.width) / f64::from(box_width);
-    let sy = f64::from(document.height) / f64::from(box_height);
-    Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] }
+    let source = photocraft_io::svg::physical_page_unit_size(bytes).map_err(|e| crate::error::io_open_error(name, e))?;
+    Ok(source.filter(|source| !source.is_empty()).map_or(identity, |source| {
+        let sx = f64::from(document.width) / f64::from(source.width);
+        let sy = f64::from(document.height) / f64::from(source.height);
+        Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] }
+    }))
 }
 
 /// The job's apply step: admit (or hold) the document, or queue the memory prompt.

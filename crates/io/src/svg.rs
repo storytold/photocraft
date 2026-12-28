@@ -22,7 +22,7 @@ use photocraft_doc::{Document, Fill, Group, Layer, LayerContent, MAX_GROUP_DEPTH
 use photocraft_geom::{Point, Rect, Size};
 use photocraft_raster::Surface;
 
-use crate::{ImportResult, IoError};
+use crate::{ImportOptions, ImportResult, IoError};
 
 #[cfg(test)]
 mod xml_reuse_tests;
@@ -728,7 +728,7 @@ fn parse_bounded_work_with_source_limit(
     let counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let decoded = max_pixels.min(MAX_RASTER_PIXELS).saturating_sub(counter.pixels);
     Ok(ParsedWork {
-        // Placed and pasted drawings keep a pixel for each unit.
+        // Smart-object contents and pasted drawings keep a pixel for each unit.
         parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage(), page_scale: 1.0 },
         svg_images: counter.svg_images,
         svg_chain: counter.svg_chain,
@@ -921,6 +921,28 @@ pub fn import_svg(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
 /// layers. The document's hard nesting limit remains [`MAX_GROUP_DEPTH`].
 pub fn import_svg_with_group_depth(name: &str, bytes: &[u8], max_group_depth: usize) -> Result<ImportResult, IoError> {
     on_svg_stack(|| import_svg_inner(name, bytes, max_group_depth, None, false))
+}
+
+/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`] included.
+pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
+    on_svg_stack(|| {
+        let mut parsed = parse(bytes)?;
+        if opts.svg_unit_pixels {
+            parsed.page_scale = 1.0;
+        }
+        import_parsed(name, parsed, opts.max_group_depth, None, false)
+    })
+}
+
+/// The size in pixels, one to each unit of the drawing, of an SVG or SVGZ whose page has a physical size: the source box
+/// of a smart object holding it, which the document [`crate::import`] opens (72 pixels to the inch) does not share.
+/// `None` for any other page, which opens at one pixel to each unit. Parsed as [`import_svg`] parses it, and no pixels
+/// are rendered, so no layer cache budget applies.
+pub fn physical_page_unit_size(bytes: &[u8]) -> Result<Option<Size>, IoError> {
+    on_svg_stack(|| {
+        let parsed = parse(bytes)?;
+        Ok((parsed.page_scale != 1.0).then(|| canvas(&parsed.tree, &mut Vec::new()).size))
+    })
 }
 
 /// Opens an SVG with a conservative budget for eagerly rendered layer caches. A canvas above

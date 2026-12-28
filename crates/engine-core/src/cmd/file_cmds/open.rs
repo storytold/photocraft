@@ -42,6 +42,12 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
     import_with_options(name, bytes, &photocraft_io::ImportOptions::default())
 }
 
+/// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
+/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
+pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
+}
+
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
 /// so a frame import cannot bypass the admission the rest of the open path applies.
 pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Document> {
@@ -626,6 +632,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // A placed SVG has one pixel to each unit, the size its smart object renders it at.
+        opts.svg_unit_pixels = true;
         Ok(Self {
             name: name.to_string(),
             canvas,

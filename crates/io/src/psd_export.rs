@@ -1234,7 +1234,7 @@ impl Ex<'_> {
                     };
                     crate::linked::find_linked_file(&meta, uuid)
                 });
-                file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
+                file.and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()).map(|r| r.document)
             }
         };
         let c = doc.map(|d| {

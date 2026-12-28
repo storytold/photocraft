@@ -72,4 +72,15 @@ fn a_placed_drawing_keeps_its_size() {
     assert_eq!((pixels.width(), pixels.height()), (192, 116));
     let contents = import_svg_bounded_images_strict("page.svg", svg.as_bytes(), 24_000_000).unwrap().document;
     assert_eq!((contents.size.width, contents.size.height), (192, 115));
+    let opts = crate::ImportOptions { svg_unit_pixels: true, ..Default::default() };
+    let placed = crate::import_with_options("page.svg", svg.as_bytes(), &opts).unwrap().document;
+    assert_eq!((placed.size.width, placed.size.height), (192, 115));
+}
+
+/// A smart object's source box, which Open as Smart Object fits to its document.
+#[test]
+fn only_a_physical_page_has_a_unit_size_of_its_own() {
+    assert_eq!(physical_page_unit_size(drawing("2in", "1.2in").as_bytes()).unwrap(), Some(Size::new(192, 115)));
+    assert_eq!(physical_page_unit_size(drawing("192", "115").as_bytes()).unwrap(), None);
+    assert!(physical_page_unit_size(b"<svg").is_err());
 }
