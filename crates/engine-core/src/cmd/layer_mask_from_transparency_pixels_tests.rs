@@ -148,7 +148,7 @@ fn from_transparency_refuses_an_area_past_the_memory_budget() {
         let fmt = doc.pixel_format();
         let red = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
         let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
-        *surf = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 1.0]);
+        surf.fill_rect(Rect::from_xywh(1, 1, 4, 4), &red);
         surf.fill_rect(Rect::from_xywh(1_000_000, 1_000_000, 4, 4), &red);
         Ok(())
     })
@@ -180,4 +180,70 @@ fn from_transparency_keeps_the_layer_one_apply_layer_mask_can_bake() {
     assert_eq!(layer.surface().unwrap().rgba(16, 11), [1.0; 4], "white within the layer's bounds");
     assert_eq!(layer.surface().unwrap().rgba(13_000, 13_000)[3], 0.0, "the canvas past them is not filled");
     s.execute("layer.layerMask.apply", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+    assert!(layer.mask.is_none());
+    let surf = layer.surface().unwrap();
+    assert_eq!(surf.rgba(11, 11), [1.0, 0.0, 0.0, 1.0], "the red stays opaque red");
+    assert_eq!(surf.rgba(16, 11)[3], 0.0, "the gap is transparent again, as the mask hid it");
+}
+
+/// A partly transparent default pixel on a canvas too large for Apply Layer Mask to bake: the mask is
+/// still added, the default stays under it, and Apply still works.
+#[test]
+fn from_transparency_adds_a_mask_over_a_partly_transparent_default_on_a_huge_canvas() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 14_000, "height": 14_000, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let fmt = doc.pixel_format();
+        *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = photocraft_raster::Surface::with_default(fmt, &[0.0, 0.0, 1.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    let alpha = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(13_000, 13_000)[3]
+    };
+    let before = alpha(&s);
+    s.execute("layer.layerMask.fromTransparency", json!({})).unwrap();
+    let st = s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    assert_eq!(mask.value(13_000, 13_000), 1.0);
+    assert_eq!(alpha(&s), before, "the default pixel is unchanged");
+    s.execute("layer.layerMask.apply", json!({})).unwrap();
+    assert_eq!(alpha(&s), before);
+}
+
+/// Whitening a hole can make it equal the surface's default pixel: Apply Layer Mask must still bake the
+/// mask's coverage there, also where no other pixel differs from the default.
+#[test]
+fn apply_after_from_transparency_keeps_a_hole_in_an_opaque_white_default_transparent() {
+    for with_content in [false, true] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 12, "depth": 32, "background": "transparent"})).unwrap();
+        s.edit("setup", |doc, active| {
+            let fmt = doc.pixel_format();
+            let mut surf = photocraft_raster::Surface::with_default(fmt, &[1.0; 4]);
+            surf.fill_rect(Rect::from_xywh(2, 2, 3, 3), &photocraft_raster::from_rgba(&fmt, [0.0; 4]));
+            surf.fill_rect(Rect::from_xywh(8, 8, 2, 2), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 0.5]));
+            if with_content {
+                surf.fill_rect(Rect::from_xywh(9, 1, 2, 2), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            }
+            *doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap() = surf;
+            Ok(())
+        })
+        .unwrap();
+        let before = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+        for command in ["layer.layerMask.fromTransparency", "layer.layerMask.apply"] {
+            s.execute(command, json!({})).unwrap();
+            let after = photocraft_compose::flatten(&s.active().unwrap().doc).into_px();
+            assert_eq!(before.len(), after.len());
+            for (a, b) in before.iter().zip(&after) {
+                assert!((0..4).all(|c| (a[c] - b[c]).abs() < 0.005), "content: {with_content}, after {command}: {a:?} -> {b:?}");
+            }
+        }
+        let st = s.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        assert_eq!(surf.rgba(3, 3)[3], 0.0, "the hole is transparent after Apply");
+    }
 }
