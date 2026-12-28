@@ -429,6 +429,33 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
     }
 }
 
+/// OK on a vector mask's Trash prompt over a layer with Lock All is refused like the command it runs: the reply is
+/// an error, the prompt stays open, the mask stays, and Cancel (or OK once unlocked) still answers it (#30653).
+#[test]
+fn confirming_a_vector_mask_trash_prompt_on_a_locked_layer_is_refused_and_keeps_the_prompt() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    let layer = app.session.active().and_then(|state| state.active_layer).expect("an active layer");
+    let has_mask = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(layer)).is_some_and(|l| l.vector_mask.is_some());
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Vector, false);
+    crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
+    let prompt = top_dialog(&mut app, &ctx)["id"].clone();
+    let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("is locked")), "{refused}");
+    assert!(has_mask(&app), "the mask stays");
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], prompt, "the prompt stays open");
+
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}))["ok"], true);
+    assert!(!has_mask(&app), "unlocked, the same prompt deletes the mask");
+    assert!(top_dialog(&mut app, &ctx).is_null(), "and closes");
+}
+
 /// `"top"` names the topmost hosted dialog in `ui.dialog.*` (dl.K9), and a field keyed as the
 /// production dialog keys it (cx.P7) reaches the hosted dialog's value.
 #[test]
@@ -3069,6 +3096,41 @@ fn preferences_replies_with_the_id_it_is_listed_under() {
     crate::canvas::testing::frame(&mut app);
     assert!(dialogs(&mut app, &ctx).is_empty());
     assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], true);
+}
+
+/// #29115: invoking the menu item without parameters must respect the same mode check as the command.
+#[test]
+fn color_range_menu_checks_the_document_mode_before_opening() {
+    for (mode, depth) in [("bitmap", 1), ("rgb", 8), ("grayscale", 8)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        if mode == "bitmap" {
+            let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.colorRange"}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|why| why.contains("Bitmap mode")), "{reply}");
+            assert!(dialogs(&mut app, &ctx).is_empty());
+        } else {
+            let id = invoked_dialog(&mut app, &ctx, "select.colorRange");
+            let dialog = top_dialog(&mut app, &ctx);
+            assert_eq!(dialog["key"], "select.colorRange", "{mode}");
+            assert_eq!(dialog["id"], id, "{mode}");
+        }
+    }
+}
+
+/// #29115: the menu handler itself, reached without the control dispatcher's availability check (a shortcut, the palette
+/// or the Mask properties button), refuses Color Range… on a Bitmap document and opens no dialog.
+#[test]
+fn color_range_menu_handler_refuses_bitmap_mode_itself() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "select.colorRange", json!({})).unwrap_err();
+    assert!(error.contains("Bitmap mode"), "{error}");
+    assert!(app.framework.dialogs.stack().top().is_none(), "no dialog opened");
 }
 
 /// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.
