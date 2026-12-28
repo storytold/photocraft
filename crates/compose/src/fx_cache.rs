@@ -448,7 +448,8 @@ fn bevel_textures(layer: &Layer) -> impl Iterator<Item = &photocraft_doc::BevelT
 /// map pixel samples the texture at the same tile coordinates as before. The texture places
 /// pixel `x` at `x + 0.5 − origin`, where the origin is the placement's own
 /// ([`effects::bevel_texture_placement`]): `anchor + phase`, less the half-texel shift of a
-/// measured bevel at a scale above 100 %, which is not an exact float at scales such as 110 %.
+/// measured bevel at a scale above 100 %. At some scales (148 %, say) the shift has so many
+/// fraction bits that the shifted origin rounds when moved even where `anchor + phase` would not.
 /// Both `x` and the origin moved by `d` without rounding, so each difference rounds from the same
 /// real number to the same float: that holds only when `old + d` is exact and equals `new`, which
 /// the error term of a two-sum checks. The origins compared are the shifted ones.
