@@ -119,17 +119,17 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     let refused =
         crate::automation_preview::refusal(app, id, &cmd, &params).or_else(|| photocraft_engine::channel_cmds::ink_filter_refusal(&app.session, &cmd, &params));
     // Legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts: a downscaled proxy
-    // would measure box-averaged pixels, so the desktop's worker previews it at full size (#14346).
+    // would measure box-averaged pixels, so the preview carries the pivot measured on the full-size
+    // pixels (#14346).
     let mean_pivot_layer = cmd.strip_prefix("image.adjustments.").and_then(|kind| {
         photocraft_engine::commands::layer_param(&app.session, &params)
             .ok()
             .filter(|layer| crate::dialogs::adjust_preview::mean_pivot_command(app, idx, *layer, kind, &params))
     });
-    // Web and explicitly inline desktop sessions compute on the UI thread. Keep the proxy and
-    // reuse the full-size pivot until the document, layer or selection changes.
-    let proxy_pivot = mean_pivot_layer
-        .filter(|_| (cfg!(target_arch = "wasm32") || !app.background_jobs) && refused.is_none())
-        .map(|layer| crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, &params));
+    // Every session, the desktop worker's included, keeps the proxy and reuses the full-size pivot,
+    // measured once, until the document, layer or selection changes.
+    let proxy_pivot =
+        mean_pivot_layer.filter(|_| refused.is_none()).map(|layer| crate::dialogs::adjust_preview::mean_pivot_at_full_size(app, idx, layer, &params));
     let st = app.session.documents().get(idx)?;
     let bounds = st.doc.bounds();
     // Fade previews at full size: it blends one area, like OK does, and has no proxy (#8230).

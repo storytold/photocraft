@@ -693,9 +693,10 @@ fn an_addressed_layer_or_mask_is_its_own_preview_session() {
 }
 
 /// #14346: legacy Brightness/Contrast pivots at the mean luma of the pixels it adjusts, so its
-/// worker runs at full size, but only when the command edits the layer's pixels. An alpha channel
-/// (or the Quick Mask) keeps the fixed pivot and the document's proxy; a vector-mask target, which
-/// the engine routes to the pixels, gets the full-size mean-pivot preview.
+/// preview, the worker's too, takes a pivot measured once at full size and draws on the proxy, but
+/// only when the command edits the layer's pixels. An alpha channel (or the Quick Mask) keeps the
+/// fixed pivot and needs no measurement; a vector-mask target, which the engine routes to the
+/// pixels, gets the measured pivot.
 #[test]
 fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_mean() {
     use photocraft_engine::channel_cmds::ChannelTarget;
@@ -730,7 +731,7 @@ fn legacy_brightness_contrast_previews_at_full_size_only_where_it_pivots_at_the_
             app.background_jobs = true;
             drive_until(&mut app, &ctx, "the worker preview", |a| a.filter_preview.is_some());
             let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("a worker preview");
-            assert_eq!(k, if mean_pivot { 1 } else { direct }, "worker resolution for {target:?}, {more:?}, legacy={legacy}");
+            assert_eq!(k, direct, "the worker keeps the proxy too: {target:?}, {more:?}, legacy={legacy}");
         }
     };
     case(true, None, &[], true);
@@ -769,7 +770,7 @@ fn legacy_mean_preview_uses_the_recorded_layer_when_another_layer_is_active() {
         app.background_jobs = true;
         drive_until(&mut app, &ctx, "the named raster preview", |a| a.filter_preview.is_some());
         let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the named raster gets a worker preview");
-        assert_eq!(k, 1, "the worker previews the named raster at full size");
+        assert!(k > 1, "the worker previews the named raster on the proxy with the cached pivot");
     }
 }
 
