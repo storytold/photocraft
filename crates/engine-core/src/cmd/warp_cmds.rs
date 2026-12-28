@@ -27,9 +27,15 @@ fn has_layer(s: &Session) -> std::result::Result<(), String> {
     s.active().and_then(|d| d.active_layer).map(|_| ()).ok_or_else(|| "no active layer".into())
 }
 
+/// Whether other layers are linked to `targets`, the Background too. A box over other layers leaves a linked Background
+/// out ([`crate::transform_cmds::box_targets`]), but Warp is refused for that link as for any other (#28320).
+pub fn linked_to_others(doc: &Document, targets: &[LayerId]) -> bool {
+    crate::layer_multi_cmds::move_targets(doc, targets).iter().any(|id| !targets.contains(id))
+}
+
 /// Edit › Transform › Warp takes one layer: not several (whatever their kind), not one that linked layers move with
-/// (visible or not, locked or not), and not a group or an artboard, the targets the menu greys (#18500, #25370,
-/// #25371).
+/// (visible or not, locked or not, the Background too), and not a group or an artboard, the targets the menu greys
+/// (#18500, #25370, #25371).
 fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     const ONE_LAYER: &str = "Warp works on one layer at a time: select a single layer";
     has_layer(s)?;
@@ -43,7 +49,7 @@ fn one_warp_target(s: &Session) -> std::result::Result<(), String> {
     if targets.len() > 1 || targets.first() != st.active_layer.as_ref() {
         return Err(ONE_LAYER.into());
     }
-    if crate::transform_cmds::box_targets(doc, &targets).iter().any(|id| !targets.contains(id)) {
+    if linked_to_others(doc, &targets) {
         return Err(ONE_LAYER.into());
     }
     Ok(())

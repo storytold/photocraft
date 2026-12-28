@@ -644,7 +644,12 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
                     named(run, key, &what);
                 }
-                named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
+                let layer = s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone());
+                if *kind == "selectiveColor" && mode == "lab" {
+                    assert!(matches!(layer, Err(EngineError::Disabled(..))), "{what}: {layer:?}");
+                } else {
+                    named(layer, key, &what);
+                }
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
                 assert_eq!(rgba(&s, 3, 3), px, "{what}: pixels unchanged");
@@ -824,6 +829,49 @@ fn adjustments_on_a_smart_object_record_a_smart_filter() {
     s.undo();
     assert!(smart_filters_of(&s).is_empty(), "the filter is gone");
     assert_eq!(flatten(&s), original);
+}
+
+/// A Desaturate smart filter limited by a selection keeps the Hue/Saturation path, as the command
+/// with that selection does; without one it takes the rounded-down midpoint, so the two differ.
+#[test]
+fn a_masked_desaturate_smart_filter_renders_like_the_command_with_that_selection() {
+    let selection = json!({"x": 0, "y": 0, "width": 24, "height": 32});
+    let mut plain = session(8, "rgb");
+    plain.execute("select.rect", selection.clone()).unwrap();
+    plain.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let mut masked = smart_session();
+    masked.execute("select.rect", selection).unwrap();
+    masked.execute("image.adjustments.desaturate", json!({})).unwrap();
+    assert_eq!(max_diff(&flatten(&masked), &flatten(&plain)), 0.0, "the masked smart filter renders the selected command's result");
+
+    let mut whole = smart_session();
+    whole.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let (whole, masked) = (flatten(&whole), flatten(&masked));
+    let inside = |px: &[[f32; 4]]| (0..32).flat_map(|y| (0..24).map(move |x| px[y * 48 + x])).collect::<Vec<_>>();
+    assert!(max_diff(&inside(&whole), &inside(&masked)) > 0.0, "the unmasked filter rounds the midpoint down");
+}
+
+/// The pixels a dialog edits below a smart filter are what that filter gets when the stack renders: a
+/// Desaturate under a filter mask keeps its Hue/Saturation path there too.
+#[test]
+fn the_pixels_below_a_smart_filter_keep_a_masked_desaturate_on_its_path() {
+    let desaturated_in = |width: u32| {
+        let mut s = smart_session();
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": width, "height": 32})).unwrap();
+        s.execute("image.adjustments.desaturate", json!({})).unwrap();
+        s
+    };
+    let smart_of = |s: &Session| match &doc(s).layer(s.active().unwrap().active_layer.unwrap()).unwrap().content {
+        LayerContent::Smart(sm) => sm.clone(),
+        other => panic!("not a smart object: {}", other.kind_name()),
+    };
+    // A mask over the whole canvas shows the filter's result unblended; one over half of it does not.
+    let unblended = smart_of(&desaturated_in(48)).cache.clone().unwrap();
+    let mut s = desaturated_in(24);
+    s.execute("image.adjustments.invert", json!({})).unwrap();
+    let below = crate::smart_cmds::render_below_filter(doc(&s), &smart_of(&s), 1).unwrap().unwrap();
+    let canvas = doc(&s).bounds();
+    assert_eq!(below.read_region(canvas), unblended.read_region(canvas), "the filter below sees the masked Desaturate result, without the mask");
 }
 
 /// A selection becomes the smart filter's mask, and the adjustment with its own command
@@ -1729,4 +1777,27 @@ fn match_color_neutralize_keeps_the_lab_path_for_a_colour_component_target() {
     let component = red(8, json!({"neutralize": true, "target": {"color": 0}}));
     assert!((component - lab).abs() < 0.01, "Red alone should take the Lab result {lab}, got {component}");
     assert!((component - composite).abs() > 0.02, "Red alone should differ from the composite result {composite}");
+}
+
+/// A clear default with a colour is invisible in the gaps, so a sparse layer over the allocation
+/// budget still desaturates the tiles it stores instead of being refused.
+#[test]
+fn desaturate_edits_the_stored_tiles_of_a_sparse_layer_with_a_clear_coloured_default() {
+    let mut s = session(8, "rgb");
+    s.edit("setup", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &[1.0, 0.5, 0.0, 0.0]);
+        surface.write_pixel(0, 0, &[1.0, 0.5, 0.0, 1.0]);
+        surface.write_pixel(20_000, 20_000, &[1.0, 0.5, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.adjustments.desaturate", json!({})).unwrap();
+    let d = s.active().unwrap();
+    let surface = d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap();
+    for (x, y) in [(0, 0), (20_000, 20_000)] {
+        let [r, g, b, a] = surface.rgba(x, y);
+        assert_eq!([r, g, b], [127.0 / 255.0; 3], "pixel ({x}, {y}) is not the rounded-down midpoint");
+        assert_eq!(a, 1.0);
+    }
 }

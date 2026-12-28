@@ -8,6 +8,7 @@ use crate::cmd::{
 use photocraft_color::BlendMode;
 
 mod replace_adjustment;
+mod reset_adjustment;
 
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
@@ -16,7 +17,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec(), reset_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -634,6 +635,8 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
     clipping_refusal(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    crate::extra_cmds::admit_hiding_index_layer(s, "layer.setProps", p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
@@ -649,9 +652,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let background = doc.background().map(|layer| layer.id);
         let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
-            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
-                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
-            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
@@ -674,7 +674,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
-fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+pub(crate) fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
         Some(Value::String(target)) if target == "selectedNonBackground" => {

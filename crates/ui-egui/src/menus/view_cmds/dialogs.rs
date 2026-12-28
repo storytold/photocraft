@@ -89,12 +89,12 @@ fn check_footage_file(path: &str) -> Result<(), EngineError> {
 }
 
 /// After a footage command: its warnings and the Timeline panel, when it worked.
-fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>, show_timeline: bool) {
     if let Some(value) = result {
         // #11113: footage salvaged from a truncated GIF or WebP must say so.
         let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
         crate::notices::footage_warnings(app, value, &what);
-        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+        if show_timeline && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
             let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
         }
     }
@@ -1666,7 +1666,8 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    let alphas: Vec<String> = std::iter::once("new".to_string()).chain(d.channels.iter().map(|c| c.name.clone())).collect();
+    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
+    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();
@@ -1689,12 +1690,31 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
             // doesn't offer it; Apply Image and Calculations keep it as a source.
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
-            let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+            let mut load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
+            // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738). That
+            // was measured with no entries of the active layer's own (no layer, or the Background without a mask);
+            // with a normal or masked layer active the case is unmeasured, so the list and default stay as before.
+            let offers_quick_mask = d.quick_mask.is_some() && layer.is_none_or(|l| d.is_background(l.id) && l.mask.is_none());
+            let first = if offers_quick_mask {
+                // A saved alpha channel the engine reads as the Quick Mask (`quickMask`, "Quick Mask", any case; refs.rs) already put
+                // such a name in the list: list the Quick Mask once, last.
+                load.retain(|c| !matches!(c.to_ascii_lowercase().as_str(), "quickmask" | "quick mask"));
+                load.push("quickMask".into());
+                "quickMask".to_owned()
+            } else {
+                first
+            };
+            // Only the Quick Mask's own entry reads "Quick Mask": an alpha channel saved as `quickMask` keeps its name
+            // whenever that entry is not offered.
+            let mut load_options = channels(&load);
+            if offers_quick_mask && let Some((_, label)) = load_options.last_mut() {
+                *label = Label::from(tl!("Quick Mask"));
+            }
             vec![
                 // Nothing is remembered: every opening starts on the first channel with Invert off and New
                 // Selection, as in the reference application (#30739).
-                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                choice("channel", tl!("Channel"), load_options, &first).not_remembered(),
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 Param::new(
@@ -1980,6 +2000,9 @@ mod calculations_source_document_tests;
 #[cfg(test)]
 #[path = "apply_image_channel_list_tests.rs"]
 mod apply_image_channel_list_tests;
+#[cfg(test)]
+#[path = "../../load_selection_quick_mask_tests.rs"]
+mod load_selection_quick_mask_tests;
 
 #[cfg(test)]
 #[path = "apply_image_remember_tests.rs"]
@@ -2940,7 +2963,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), false);
                     r.map_err(|e| app.footage_read_failed(&path, &e))
                 })
             }))
@@ -2954,7 +2977,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok());
+                    footage_imported(app, &path, r.as_ref().ok(), true);
                     r
                 })
             }))

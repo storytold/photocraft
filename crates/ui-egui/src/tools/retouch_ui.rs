@@ -73,7 +73,7 @@ fn clone_params_for(app: &PhotocraftApp, stroke_tool: Tool) -> Option<Value> {
     // View › Pattern Preview: both tools carry a stroke on across the canvas edges (#8883).
     let sample = if clone_stamp_indexed(app) { "current" } else { o.clone_sample.as_str() };
     let aligned = if stroke_tool == Tool::Healing { o.healing_aligned } else { o.clone_aligned };
-    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": app.ui.view.pattern_preview});
+    let mut p = json!({"aligned": aligned, "sampleLayer": sample, "mode": mode, "wrap": crate::view_cmds::pattern_preview_on(app)});
     if stroke_tool == Tool::Healing {
         p["ignoreAdjustments"] = json!(o.healing_ignore_adjustments);
     }
@@ -762,6 +762,13 @@ fn art_history_points(app: &PhotocraftApp, points: &[[f64; 3]], o: &crate::state
 /// painted into: its fill always goes to a new layer above it (#12555).
 fn remove_params(o: &crate::state::ToolOptions, composite: bool, smart_object: bool) -> Value {
     json!({"sampleAllLayers": o.sample_all.remove, "newLayer": (o.remove_new_layer || smart_object) && composite})
+}
+
+/// The `paint.remove` params a press with the Remove tool leads to (without the strokes).
+pub(crate) fn remove_press_params(app: &PhotocraftApp) -> Value {
+    let mut params = remove_params(&app.ui.tool_options, crate::canvas::paint_target(app).as_str() == Some("pixels"), remove_on_smart_object(app));
+    params["target"] = remove_paint_target(app);
+    params
 }
 
 /// What a Remove stroke fills: the paint target, except that a pixel layer's selected mask stays as it is and the
