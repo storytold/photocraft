@@ -147,6 +147,7 @@ fn a_spring_loaded_move_over_brush_keeps_the_spring() {
         up: None,
         used: true,
         released: false,
+        commits_pencil_normal: false,
     });
     row_click(&mut app, &[board]);
     assert_eq!(active(&app), Some(LayerId(board)), "the board is selected");
