@@ -28,6 +28,57 @@ pub(super) fn edge_strength(mode: ColorMode, method: WindMethod, source: f32, ne
     }
 }
 
+/// Monotonic convex fade at step `k` (1-indexed) of `max_k`, starting from `w0` and stepping
+/// unevenly downward so every pixel moves nearer to the dark colour.
+fn wind_fade(s: i32, y: i32, k: i32, max_k: i32, w0: f32, seed: u32) -> f32 {
+    let curve = |step: i32| {
+        if step > max_k { 0.0 } else { w0 * (1.0 - (step - 1) as f32 / max_k as f32).powf(1.2) }
+    };
+    let cur = curve(k);
+    if k <= 1 {
+        return cur;
+    }
+    let prev = curve(k - 1);
+    let u = 0.15 + 0.7 * hash01(s, y, 100 + k as u32, seed);
+    cur * (1.0 - u) + prev * u
+}
+
+/// Length in pixels of a streak starting at `(s, y)`, or `None` when that row stays unchanged.
+pub(super) fn streak_len(method: WindMethod, s: i32, y: i32, drop: f32, lmax: i32, seed: u32) -> Option<f32> {
+    match method {
+        WindMethod::Wind => {
+            if hash01(s, y, 43, seed) < 0.37 {
+                return None;
+            }
+            let contrast = if drop.is_nan() { 0.0 } else { (drop * 2.0).clamp(0.0, 1.0).powf(0.72) };
+            let full = 7.0 + hash01(s, y, 44, seed).powf(1.6) * 34.0;
+            Some((full * contrast).clamp(1.0, lmax as f32))
+        }
+        WindMethod::Blast => Some((hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0)),
+        WindMethod::Stagger => None,
+    }
+}
+
+/// Weight of a streak from `(s, y)` at `k` pixels downwind (`1 <= k <= len.floor()`).
+pub(super) fn streak_weight(method: WindMethod, s: i32, y: i32, k: i32, len: f32, edge: f32, seed: u32) -> f32 {
+    match method {
+        WindMethod::Wind => {
+            let r = hash01(s, y, 45, seed);
+            let w0 = if r < 0.25 {
+                0.5
+            } else if r < 0.75 {
+                0.75
+            } else {
+                0.875
+            };
+            let max_k = (len.floor() as i32).max(1);
+            edge * wind_fade(s, y, k, max_k, w0, seed)
+        }
+        WindMethod::Blast => edge * (1.0 - k as f32 / (len + 1.0)),
+        WindMethod::Stagger => 0.0,
+    }
+}
+
 pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right: bool, seed: u32) -> Option<Vec<f32>> {
     if method == WindMethod::Stagger || src.ch == 0 || src.ch > MAXC {
         return None;
@@ -62,23 +113,26 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
             read_px(src, next, y, &mut tmp[..n]);
             let next_luma = luma(ctx, &tmp[..n]);
             let bright = std::mem::replace(&mut source, next_luma);
+            let drop = bright - next_luma;
             let edge = edge_strength(ctx.mode, method, bright, next_luma);
             if edge <= 0.0 {
                 continue;
             }
+            let Some(len) = streak_len(method, s, y, drop, lmax, seed) else {
+                continue;
+            };
             if targets.is_empty() {
                 for x in out.x0..out.x1 {
                     read_px(src, x, y, &mut tmp[..n]);
                     targets.push(luma(ctx, &tmp[..n]));
                 }
             }
-            let len = (hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0);
             for k in 1..=(len.floor() as i32).min(lmax) {
                 let x = s.checked_add(d * k)?;
                 if x < out.x0 || x >= out.x1 {
                     continue;
                 }
-                let weight = edge * (1.0 - k as f32 / (len + 1.0));
+                let weight = streak_weight(method, s, y, k, len, edge, seed);
                 let i = (x - out.x0) as usize;
                 let gain = weight * (bright - *targets.get(i)?);
                 let hit = best.get_mut(i)?;
