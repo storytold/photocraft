@@ -718,11 +718,20 @@ impl PhotocraftApp {
         // `None`: a scripted save whose file has no recordable location.
         let file = if automation { location } else { Some(path) };
         let confirmed = automation || !self.services.write_unconfirmed;
-        let Some(st) = self.session.document_mut(doc) else { return };
+        let Some(st) = self.session.documents().iter().find(|st| st.doc.id == doc) else { return };
         let replaced = file.is_some_and(|file| st.path.as_deref().is_some_and(|own| same_file(own, file)));
         let becomes_own = !replaced && !copy && (!automation || holds_at(&st.doc, path));
         if becomes_own || replaced && confirmed {
-            st.note_merged_image(path, merged);
+            // A path being drawn on the document stays the Pen's (#33131), also when a background save ends while another
+            // document is active.
+            let _ = self.with_document(doc, |app| {
+                crate::vector_ui::keeping_draft(app, |app| {
+                    if let Some(st) = app.session.active_mut() {
+                        st.note_merged_image(path, merged);
+                    }
+                });
+                Ok(())
+            });
         }
     }
 
