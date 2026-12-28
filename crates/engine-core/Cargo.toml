@@ -19,7 +19,7 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
 # PCTIP codec from craft-libs#1564; kept at the same shared revision as the workspace.
-craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "ecd3e1e8e5110ef6c3e4767d39c589cc3a4bbbea" }
+craft-pcraft-tip = { package = "craft-pcraft-format", git = "https://github.com/storytold/craft-libs", rev = "a7a019e1a4b923a2cd3d75f367214e3d56f92c6f" }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-ops = { workspace = true }
@@ -40,6 +40,7 @@ craft-font-manager = { workspace = true }
 photocraft-vector = { workspace = true }
 photocraft-io = { workspace = true }
 craft-xml = { workspace = true }
+roxmltree = "0.21"
 craft-psd = { workspace = true }
 photocraft-format = { workspace = true }
 photocraft-plugins = { workspace = true }
@@ -53,9 +54,9 @@ flate2 = { workspace = true }
 craft-print = { workspace = true }
 # The framework through its facade: the actions model (`craft::automation`), the `.kys` model
 # (`craft::keymap`), the palette (`craft::color_ui`), preferences storage and autosave
-# (`craft::settings`, `craft::platform`), and `craft::theme::ThemeId`, the theme ids the
-# appearance preferences hold.
-craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "webp"] }
+# (`craft::settings`, `craft::platform`), `craft::theme::ThemeId`, the theme ids the appearance
+# preferences hold, and the offsets of artwork on a mockup's surface (`craft::texture`).
+craft = { workspace = true, features = ["automation", "color-ui", "imaging", "keymap", "palette", "platform", "settings", "texture", "webp"] }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"
@@ -72,6 +73,10 @@ tempfile = "3"
 # Quick Export's assets folder is named after the user's Documents folder as the platform says it (a
 # Windows known folder moved off the profile, the XDG documents directory). Already in the lock file.
 dirs = "7"
+
+# Document fonts open without following a link or waiting on a FIFO (the rustix already in the tree).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["std", "fs"] }
 
 # `file_cmds::same_file` on Windows: the volume serial number and file index, so a hard link to a
 # file is that file (std's `MetadataExt::file_index` is unstable).

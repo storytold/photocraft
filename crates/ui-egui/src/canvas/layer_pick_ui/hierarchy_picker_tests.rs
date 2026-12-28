@@ -75,7 +75,9 @@ fn board_app() -> (Box<PhotocraftApp>, u64, u64, u64, u64) {
 fn move_picker_lists_artboard_then_group_then_layer() {
     let (mut app, board, folder, red, _) = board_app();
     testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::NONE);
-    let rows = nesting(&app);
+    let mut rows = nesting(&app);
+    assert_eq!(rows.pop().map(|row| row.0).as_deref(), Some("Isolate Layers"));
+    rows.pop(); // the separator
     assert_eq!(names(&rows), ["Board", "Folder", "Red", "Blue"], "the board first, each layer after its parents");
     assert!(indent(&rows, "Folder") > indent(&rows, "Board"), "the group is one level in from the board");
     assert!(indent(&rows, "Red") > indent(&rows, "Folder"), "the layer is one level in from its group");
@@ -94,7 +96,9 @@ fn move_picker_lists_artboard_then_group_then_layer() {
 fn an_empty_spot_of_the_board_lists_the_board_alone() {
     let (mut app, _, _, _, _) = board_app();
     testing::secondary_click(&mut app, [250.0, 250.0], Modifiers::NONE);
-    assert_eq!(labels(&app), ["Board"]);
+    let labels = labels(&app);
+    assert_eq!(labels.len(), 3, "the board, a separator, Isolate Layers: {labels:?}");
+    assert_eq!((labels[0].as_str(), labels[2].as_str()), ("Board", "Isolate Layers"));
 }
 
 /// Without artboards, ⌘/Ctrl+right-click with another tool lists nested groups the same way; a
@@ -121,4 +125,34 @@ fn command_picker_lists_nested_groups_outermost_first() {
     // Where no grouped layer has pixels, no group is listed.
     testing::secondary_click(&mut app, [10.0, 10.0], Modifiers::COMMAND);
     assert_eq!(labels(&app), ["Background"]);
+}
+
+/// #33167: the Artboard tool's plain right-click inside a board opens the same list, ended by a separator and Isolate
+/// Layers. With Shift held, or outside the boards, it lists nothing.
+#[test]
+fn artboard_tool_right_click_in_a_board_lists_the_board_and_its_layers() {
+    let (mut app, board, _, red, _) = board_app();
+    // With no layer selected the new layer goes above the board, not into it.
+    app.run("select.deselectLayers", json!({})).unwrap();
+    let loose = id(app.run("layer.new.layer", json!({"name": "Loose"})).unwrap());
+    fill(&mut app, [400, 50, 100, 100], "#00ff00");
+    app.run("layer.select", json!({"layer": board})).unwrap();
+    app.ui.tool = Tool::Artboard;
+    app.sync_views();
+    assert!(layers_at(&mut app, 450.0, 100.0).iter().any(|l| l.0 == loose), "a layer is under the point outside the board");
+    for (at, mods) in [([450.0, 100.0], Modifiers::NONE), ([100.0, 100.0], Modifiers::SHIFT)] {
+        testing::secondary_click(&mut app, at, mods);
+        assert!(app.ui.canvas_tool_menu.is_none(), "{at:?} {mods:?}");
+    }
+    testing::secondary_click(&mut app, [100.0, 100.0], Modifiers::NONE);
+    let rows = nesting(&app);
+    assert_eq!(names(&rows[..4]), ["Board", "Folder", "Red", "Blue"]);
+    assert!(indent(&rows, "Folder") > indent(&rows, "Board"), "the board's layers are indented");
+    let menu = app.ui.canvas_tool_menu.as_ref().expect("the layer picker");
+    let entries = canvas_tool_menu::entries(&app, menu);
+    assert!(entries.len() == 6 && entries[4].is_separator());
+    assert_eq!(entries[5].value().map(String::as_str), Some(ISOLATE));
+    let ctx = app.ctx().clone();
+    canvas_tool_menu::choose(&mut app, &ctx, &row_id(red));
+    assert_eq!(app.session.active().unwrap().active_layer.map(|l| l.0), Some(red), "choosing selects the row's layer");
 }

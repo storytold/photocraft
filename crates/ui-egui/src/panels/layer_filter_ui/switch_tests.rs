@@ -9,11 +9,11 @@ use photocraft_doc::{Layer, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, row_drawn};
+use crate::layers_panel_nodes::{H, click, layer_id, panel_harness, row_drawn};
 
 const SWITCH: &str = "Turn layer filtering on or off";
 
-/// Background, "Loose" and "Other" on top; "Loose" selected and active, in the real window.
+/// Background, "Loose" and "Other" on top; "Loose" selected and active, in the Layers panel.
 fn fixture() -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -23,7 +23,7 @@ fn fixture() -> H {
         Ok(())
     })
     .unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     select(&mut h, "Loose");
     h
 }
@@ -51,11 +51,6 @@ fn toggle(h: &mut H) {
     let at = h.get_by_label(SWITCH).rect().center();
     click(h, at, Modifiers::NONE);
     h.run_steps(4);
-}
-
-fn checked(h: &H) -> Option<bool> {
-    let rows = crate::menus::menu_rows(h.state());
-    crate::menus::row(&rows, "select.isolateLayers").expect("the Select menu's Isolate Layers row").kind.checked()
 }
 
 /// The switch in the panel turns the filter off (every row listed, the Name text kept, `ui.inspect` says `on: false`)
@@ -92,30 +87,6 @@ fn the_switch_lists_every_layer_while_off_and_each_document_keeps_its_own() {
     assert_eq!(rows(&h).len(), 3);
 }
 
-/// Isolate Layers turned off switches the filter off and keeps Selected (it no longer goes back to Kind); the switch
-/// turned on again takes a new snapshot of the selection and checks Isolate Layers again.
-#[test]
-fn isolate_layers_off_switches_the_filter_off_and_the_switch_takes_a_new_snapshot() {
-    let mut h = fixture();
-    assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "select.isolateLayers"}))["ok"], true);
-    assert_eq!(rows(&h), ["Loose"]);
-    assert_eq!(checked(&h), Some(true));
-
-    let off = control(&mut h, "ui.menu.invoke", json!({"id": "select.isolateLayers"}));
-    assert_eq!(off["ok"], true, "{off}");
-    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Selected, "the type stays Selected");
-    assert!(h.state().ui.layer_filter_off, "the switch is off");
-    assert_eq!(rows(&h).len(), 3, "every row: {:?}", rows(&h));
-    assert_eq!(checked(&h), Some(false));
-    assert!(h.state().session.active().unwrap().isolated_layers.is_empty(), "the set is dropped");
-
-    select(&mut h, "Other");
-    toggle(&mut h);
-    assert!(!h.state().ui.layer_filter_off);
-    assert_eq!(rows(&h), ["Other"], "a new snapshot of the selection now");
-    assert_eq!(checked(&h), Some(true), "Isolate Layers is on again");
-}
-
 /// With no layer selected, switching a Selected filter off and on again takes the empty selection as its snapshot:
 /// the old set is dropped, the filter stays Selected and on, and no row is listed; through `ui.set` and the switch.
 #[test]
@@ -123,6 +94,7 @@ fn switching_selected_on_with_nothing_selected_takes_the_empty_selection() {
     let mut h = fixture();
     assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "select.isolateLayers"}))["ok"], true);
     assert_eq!(rows(&h), ["Loose"]);
+    assert!(h.query_by_label("No layers match the filter.").is_none(), "no message over a listed layer");
     h.state_mut().run("select.deselectLayers", json!({})).unwrap();
     h.run_steps(4);
 
@@ -133,11 +105,18 @@ fn switching_selected_on_with_nothing_selected_takes_the_empty_selection() {
     assert!(!h.state().ui.layer_filter_off, "the filter stays on");
     assert_eq!(h.state().ui.layer_filter.by, FilterBy::Selected);
     assert!(rows(&h).is_empty(), "the empty selection lists nothing: {:?}", rows(&h));
+    assert!(h.query_by_label("No layers match the filter.").is_some(), "the list says nothing matches");
 
-    // The same through the panel's switch, after a set was taken again.
+    // Picking the type with nothing selected does the same.
+    for by in ["kind", "selected"] {
+        assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"by": by}}))["ok"], true);
+    }
+    assert!(rows(&h).is_empty(), "{:?}", rows(&h));
+
+    // The same through the panel's switch, which takes the selection of the moment.
     select(&mut h, "Other");
     assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"on": false}}))["ok"], true);
-    assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"on": true}}))["ok"], true);
+    toggle(&mut h);
     assert_eq!(rows(&h), ["Other"]);
     h.state_mut().run("select.deselectLayers", json!({})).unwrap();
     h.run_steps(4);

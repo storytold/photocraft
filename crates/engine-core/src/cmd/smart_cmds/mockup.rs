@@ -1,4 +1,5 @@
 use super::{BlendMode, ColorMode, EngineError, LayerContent, LayerId, Rect, Result, Session, SmartFilter, Value, json, other};
+use craft::texture::relief::{ReliefError, SurfaceOffsets};
 use photocraft_algo::Image;
 
 const DISPLACE: &str = "filter.distort.displace";
@@ -74,7 +75,7 @@ pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
             let map = depth_map(doc, depth, area, &ctx)?.ok_or_else(|| other("The depth map has no pixels on the canvas."))?;
             (map, "layer")
         } else {
-            (fold_map(&pixels, false, &ctx)?, "image")
+            (surface_map(&pixels, false, &ctx)?.ok_or_else(|| other("The base layer has no visible pixels on the canvas."))?, "image")
         };
         // Displace samples in canvas coordinates, so moving the artwork keeps the folds fixed.
         let scale = (area.width().min(area.height()) as f32 * 0.045 / 1.28).clamp(12.0, 120.0);
@@ -113,106 +114,29 @@ pub(super) fn convert(s: &mut Session, legacy_request: bool) -> Result<Value> {
     Ok(json!({"layer": id.0, "depthSource": source}))
 }
 
-/// Resample the supplied height map or the luminance fallback onto a small grid.
-fn fold_map(base: &photocraft_compose::Buffer, explicit_depth: bool, ctx: &super::JobCtx) -> Result<Image> {
-    let width = base.rect.width() as usize;
-    let height = base.rect.height() as usize;
-    let step = width.max(height).div_ceil(192);
-    let w = width.div_ceil(step);
-    let h = height.div_ceil(step);
-    let mut luma = vec![0.0; w * h];
-    let mut weights = vec![0.0; w * h];
-    for (i, p) in base.px.iter().enumerate() {
-        if i % 65_536 == 0 {
-            ctx.check()?;
-        }
-        let cell = (i / width / step) * w + (i % width) / step;
-        luma[cell] += luminance(p) * p[3];
-        weights[cell] += p[3];
-    }
-    let blur = |values: &[f32]| photocraft_algo::matting::gaussian_blur(values, w, h, 3.0);
-    let weights = blur(&weights);
-    let mut height_field = blur(&luma);
-    for (value, weight) in height_field.iter_mut().zip(weights) {
-        let height = if weight > 0.001 { (*value / weight).clamp(0.0, 1.0) } else { 0.5 };
-        *value = if explicit_depth { height } else { height.sqrt() };
-    }
+/// The Displace map of a depth picture, or of the folds in the base image's light and dark.
+/// Pixels that are transparent or not finite are left out. `None` when no other pixel remains.
+pub(super) fn surface_map(picture: &photocraft_compose::Buffer, explicit_depth: bool, ctx: &super::JobCtx) -> Result<Option<Image>> {
+    let width = picture.rect.width() as usize;
+    let height = picture.rect.height() as usize;
+    let pixel = |x: usize, y: usize| {
+        let i = y * width + x;
+        if i.is_multiple_of(65_536) && ctx.cancelled() { None } else { picture.px.get(i).copied() }
+    };
+    let offsets = if explicit_depth { SurfaceOffsets::from_height(width, height, pixel) } else { SurfaceOffsets::from_shading(width, height, pixel) };
     ctx.check()?;
-    Ok(if explicit_depth { project_surface(w, h, &height_field) } else { fold_surface(w, h, &height_field) })
-}
-
-/// Estimate fold relief at two scales and attenuate patches without a consistent
-/// orientation. Removing the broad illumination component keeps a light gradient
-/// from bending the artwork across the whole photograph.
-fn fold_surface(w: usize, h: usize, luma: &[f32]) -> Image {
-    let blur = |values: &[f32], sigma| photocraft_algo::matting::gaussian_blur(values, w, h, sigma);
-    let medium = blur(luma, 6.0);
-    let broad = blur(&medium, 15.0);
-    // Retain broad folds while rejecting a smooth illumination ramp.
-    let ambient = blur(&broad, 25.0);
-    let folds: Vec<_> = luma
-        .iter()
-        .zip(&medium)
-        .zip(&broad)
-        .zip(&ambient)
-        .map(|(((&fine, &medium), &broad), &ambient)| 0.55 * (fine - medium) + 0.8 * (medium - broad) + 0.45 * (broad - ambient))
-        .collect();
-    let mut xx = vec![0.0; folds.len()];
-    let mut xy = vec![0.0; folds.len()];
-    let mut yy = vec![0.0; folds.len()];
-    for (i, _) in folds.iter().enumerate() {
-        let (x, y) = (i % w, i / w);
-        let dx = folds[y * w + (x + 1).min(w - 1)] - folds[y * w + x.saturating_sub(1)];
-        let dy = folds[(y + 1).min(h - 1) * w + x] - folds[y.saturating_sub(1) * w + x];
-        xx[i] = dx * dx;
-        xy[i] = dx * dy;
-        yy[i] = dy * dy;
+    let offsets = match offsets {
+        Ok(offsets) => offsets,
+        Err(ReliefError::Transparent) => return Ok(None),
+        Err(error) => return Err(other(error.to_string())),
+    };
+    // Displace moves nothing at level 128 of 255, and an offset of 1 is 240 levels.
+    let encode = |offset: f32| (128.0 + 240.0 * offset).clamp(0.0, 255.0) / 255.0;
+    let mut map = Image::new(Rect::new(0, 0, offsets.width() as i32, offsets.height() as i32), 3);
+    for (to, [x, y]) in map.data.as_chunks_mut::<3>().0.iter_mut().zip(offsets.offsets()) {
+        *to = [encode(*x), encode(*y), 0.0];
     }
-    let xx = blur(&xx, 4.0);
-    let xy = blur(&xy, 4.0);
-    let yy = blur(&yy, 4.0);
-    let height = blur(&folds, 1.5);
-    let mut map = Image::new(Rect::new(0, 0, w as i32, h as i32), 3);
-    let radius = (w.min(h) / 15).clamp(3, 12) as i32;
-    let encode = |offset: f32| (128.0 + 240.0 * offset.clamp(-0.49, 0.49)) / 255.0;
-    for (i, dst) in map.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        let x = (i % w) as f32;
-        let y = (i / w) as f32;
-        let coherence = (xx[i] - yy[i]).hypot(2.0 * xy[i]) / (xx[i] + yy[i] + 0.000_03);
-        // The major axis is normal to the local fold. Allow the direction to
-        // change across the image so diagonal and curved folds steer the warp.
-        let angle = 0.5 * (2.0 * xy[i]).atan2(xx[i] - yy[i]);
-        let (ny, nx) = angle.sin_cos();
-        let sample = |t: i32| {
-            let u = (x + nx * t as f32).clamp(0.0, (w - 1) as f32);
-            let v = (y + ny * t as f32).clamp(0.0, (h - 1) as f32);
-            let (left, top) = (u as usize, v as usize);
-            let right = (left + 1).min(w - 1);
-            let bottom = (top + 1).min(h - 1);
-            let row = |j| height[j * w + left] * (1.0 - u.fract()) + height[j * w + right] * u.fract();
-            row(top) * (1.0 - v.fract()) + row(bottom) * v.fract()
-        };
-        let arc = |direction: i32| {
-            let mut previous = height[i];
-            (1..=radius)
-                .map(|t| {
-                    let current = sample(t * direction);
-                    let slope = (current - previous) * 20.0;
-                    previous = current;
-                    (1.0 + slope * slope).sqrt() - 1.0
-                })
-                .sum::<f32>()
-                / radius as f32
-        };
-        // Transport along the surface, then project its tilt into the image.
-        // Reversing the unsigned normal reverses both terms and leaves the vector intact.
-        let tilt = (sample(radius / 2) - sample(-radius / 2)) * 3.2;
-        let compression = (arc(-1) - arc(1)) * 1.4;
-        let offset = 0.49 * (coherence * (tilt + compression) / 0.49).tanh();
-        dst[0] = encode(nx * offset);
-        dst[1] = encode(ny * offset);
-    }
-    map
+    Ok(Some(map))
 }
 
 fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect, ctx: &super::JobCtx) -> Result<Option<Image>> {
@@ -221,7 +145,7 @@ fn depth_map(doc: &super::Document, depth: LayerId, canvas: Rect, ctx: &super::J
     layer.visible = true;
     let height = photocraft_compose::render_layer_in(doc, &layer, canvas);
     ctx.check()?;
-    (height.rect == canvas && height.px.iter().any(|pixel| pixel[3] > 0.0)).then(|| fold_map(&height, true, ctx)).transpose()
+    if height.rect == canvas { surface_map(&height, true, ctx) } else { Ok(None) }
 }
 
 fn calibrate_image(doc: &super::Document, bounds: Rect, params: &Value, ctx: &super::JobCtx) -> Result<Option<Value>> {
@@ -236,11 +160,11 @@ fn calibrate_image(doc: &super::Document, bounds: Rect, params: &Value, ctx: &su
         return Ok(None);
     }
     let map = if let Some(depth) = params["__mockupDepthLayer"].as_u64().map(LayerId) {
-        let Some(map) = depth_map(doc, depth, canvas, ctx)? else { return Ok(None) };
-        map
+        depth_map(doc, depth, canvas, ctx)?
     } else {
-        fold_map(&pixels, false, ctx)?
+        surface_map(&pixels, false, ctx)?
     };
+    let Some(map) = map else { return Ok(None) };
     let mut params = params.clone();
     params["__mockupFrame"] = frame_json(canvas);
     if let Some(fields) = params.as_object_mut() {
@@ -398,46 +322,13 @@ pub(crate) fn refresh_changed_calibration(before: &super::Document, doc: &mut su
     Ok(())
 }
 
-fn project_surface(w: usize, h: usize, height_field: &[f32]) -> Image {
-    let mut map = Image::new(Rect::new(0, 0, w as i32, h as i32), 3);
-    let radius = (w.min(h) / 13).clamp(3, 14);
-    // Orthographic surface projection: use the arc length of the estimated
-    // height field along both grid axes to compress the artwork on steep slopes.
-    let relief = w.min(h) as f32 * 0.32;
-    let arc = |a: f32, b: f32| (1.0 + ((b - a) * relief).powi(2)).sqrt() - 1.0;
-    let mut along_x = vec![0.0; w * h];
-    let mut along_y = vec![0.0; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let i = y * w + x;
-            if x > 0 {
-                along_x[i] = along_x[i - 1] + arc(height_field[i - 1], height_field[i]);
-            }
-            if y > 0 {
-                along_y[i] = along_y[i - w] + arc(height_field[i - w], height_field[i]);
-            }
-        }
-    }
-    for (i, dst) in map.data.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-        let x = i % w;
-        let y = i / w;
-        let sample = |x: usize, y: usize| height_field[y * w + x];
-        let dx = sample((x + radius).min(w - 1), y) - sample(x.saturating_sub(radius), y);
-        let dy = sample(x, (y + radius).min(h - 1)) - sample(x, y.saturating_sub(radius));
-        let encode = |slope: f32| (128.0 + 240.0 * slope).clamp(0.0, 255.0) / 255.0;
-        let x_center = along_x[y * w + w / 2];
-        let y_center = along_y[h / 2 * w + x];
-        let x_wrap = (along_x[i] - x_center) / w as f32;
-        let y_wrap = (along_y[i] - y_center) / h as f32;
-        dst[0] = encode(dx * 0.45 + x_wrap * 9.0);
-        dst[1] = encode(dy * 0.45 + y_wrap * 9.0);
-    }
-    map
-}
-
 pub(super) fn amount(params: &Value, key: &str, default: f32, max: f32) -> f32 {
     params[key].as_f64().filter(|v| v.is_finite()).map_or(default, |v| v.clamp(0.0, f64::from(max)) as f32) / 100.0
 }
+
+/// Retired Mockup Settings keys sent before #25509; accepted and dropped on replay so recorded
+/// steps keep working (#26100).
+const LEGACY_SETTINGS: [&str; 2] = ["__mockupMode", "__mockupPerspective"];
 
 /// Only Convert to Mockup can create private calibration and input references.
 pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bool) -> Result<()> {
@@ -456,12 +347,23 @@ pub(crate) fn validate_filter_edit(current: &Value, request: &Value, replace: bo
         "__mockupMaskColor",
         "__mockupColorTolerance",
     ];
-    let reserved =
-        request.as_object().is_some_and(|params| params.keys().any(|key| key.starts_with("__mockup") && (!mockup || !adjustable.contains(&key.as_str()))));
+    let reserved = request.as_object().is_some_and(|params| {
+        params.keys().any(|key| key.starts_with("__mockup") && (!mockup || (!adjustable.contains(&key.as_str()) && !LEGACY_SETTINGS.contains(&key.as_str()))))
+    });
     if reserved || (mockup && replace) {
         return Err(other("Mockup inputs and calibration can only be set by Convert to Mockup."));
     }
     Ok(())
+}
+
+/// Drops retired Mockup Settings keys from a validated edit patch so replaying pre-#25509 steps
+/// does not write unused keys into the filter (#26100).
+pub(super) fn strip_legacy_settings(params: &mut Value) {
+    if let Some(map) = params.as_object_mut() {
+        for key in LEGACY_SETTINGS {
+            map.remove(key);
+        }
+    }
 }
 
 pub(super) fn check_render_extent(canvas: Rect) -> Result<()> {
