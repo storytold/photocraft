@@ -371,6 +371,26 @@ fn edited_flame_steps_rewrite_only_the_changed_values() {
     assert_eq!((q["flameType"].clone(), q["length"].clone(), q["color"].clone()), (json!("candleLight"), json!(250), json!("#0080ff")));
 }
 
+/// The settings dialog also sends the seed, new layer and path rows with their defaults: those change
+/// nothing when the step runs, so an edited step still saves as `decoRenderFlame`.
+#[test]
+fn defaults_the_settings_dialog_adds_do_not_stop_an_edited_step_saving_as_flame() {
+    let loaded = import(&file(flame(PATH, DEFAULT_TEXT))).unwrap();
+    let mut p = loaded.actions[0].steps[0].params.clone();
+    p["length"] = json!(250.0);
+    p["seed"] = json!(0.0);
+    p["newLayer"] = json!(false);
+    p["path"] = json!("");
+    let item = export_item("filter.render.flame", &p, "S").unwrap();
+    assert_eq!(item.event, AtnEvent::name("decoRenderFlame"));
+    assert_eq!(script_of(&item.descriptor.unwrap()), with(&[("fLength1", "250")]));
+    // Unedited, with the defaults, the descriptor is written back as recorded.
+    let mut q = loaded.actions[0].steps[0].params.clone();
+    q["seed"] = json!(0);
+    let item = export_item("filter.render.flame", &q, "S").unwrap();
+    assert_eq!(item.descriptor, Some(flame(PATH, DEFAULT_TEXT)));
+}
+
 /// Done when 7: a Flame step that can't be written exactly saves as it does today.
 #[test]
 fn flame_steps_that_cant_be_written_exactly_save_as_today() {
