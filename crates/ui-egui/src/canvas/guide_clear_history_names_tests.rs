@@ -53,6 +53,31 @@ fn the_menu_commands_name_their_steps() {
     assert_eq!(step(choose("view.clearSelectedGuides"), 1), "Clear Selected Guides");
 }
 
+/// Opens the guide's right-click menu.
+fn open_guide_menu(app: &mut PhotocraftApp) {
+    let kind = crate::canvas_tool_menu::MenuKind::Guide;
+    assert!(crate::canvas_tool_menu::open(app, crate::state::Tool::Move, kind, egui::pos2(10.0, 10.0), [50.0, 70.0], None));
+}
+
+#[test]
+fn the_guide_menu_names_its_clear_selected_guides_step() {
+    let mut app = app();
+    open_guide_menu(&mut app);
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    let (command, params) = crate::canvas_tool_menu::engine_call(&app, &menu, crate::canvas_tool_menu::GUIDE_CLEAR);
+    assert_eq!(command, "view.deleteGuide");
+    assert_eq!(params, json!({"orientation": "vertical", "index": 0, "selected": true}));
+    let name = step(
+        |app| {
+            open_guide_menu(app);
+            let ctx = app.ctx().clone();
+            crate::canvas_tool_menu::choose(app, &ctx, crate::canvas_tool_menu::GUIDE_CLEAR);
+        },
+        1,
+    );
+    assert_eq!(name, "Clear Selected Guides");
+}
+
 #[test]
 fn the_delete_key_keeps_its_step_name() {
     assert_eq!(step(|app| testing::key(app, Key::Delete, Modifiers::NONE), 1), "Delete Guide");
