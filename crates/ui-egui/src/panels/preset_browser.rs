@@ -2553,6 +2553,11 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
                     app.ui.tool_options.pattern_stamp_pattern = Some(id.to_string());
                 }
                 let Some(reply) = run(app, &command, params) else { continue };
+                if command == "pattern.presets.select" {
+                    // The Paint Bucket and Patch follow the panel's pick, which is the shared selection now (#31097).
+                    app.ui.tool_options.bucket_pattern = None;
+                    app.ui.tool_options.patch_pattern = None;
+                }
                 after(app, ctx, panel, &event, &reply, rows);
                 if let Some(chosen) = chosen {
                     keep_chosen_shapes(app, chosen);

@@ -238,11 +238,19 @@ fn a_pattern_panel_pick_sets_the_pattern_stamps_choice_with_any_tool() {
         app.ui.tool = tool;
         app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
         app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+        app.ui.tool_options.bucket_pattern = Some(held.clone());
+        app.ui.tool_options.patch_pattern = Some(held.clone());
         apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
         assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()), "{tool:?}");
         assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()), "{tool:?}");
     }
-    // What the options bars of the other tools run.
+    // The Paint Bucket and Patch had the shared selection before they kept a pattern of their own (#31097).
+    let options = &app.ui.tool_options;
+    for own in [&options.bucket_pattern, &options.patch_pattern] {
+        let pattern = crate::panels::options_bar::fill::tool_pattern(&app, own.as_deref());
+        assert_eq!(pattern.map(|p| p.id.as_str()), Some(other.as_str()));
+    }
+    // A change of the shared selection alone.
     app.ui.tool = Tool::PaintBucket;
     app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
     assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));

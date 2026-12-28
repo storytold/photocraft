@@ -14,7 +14,7 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::style::TypeRole;
 use craft::ui::text::RangeAlert;
 use photocraft_engine::presets::PresetsExt;
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 
 use crate::PhotocraftApp;
 use crate::option_cells::{hint, number};
@@ -273,12 +273,12 @@ pub(super) fn patch(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeA
 
 /// Normal Patch's Use Pattern button and pattern picker (#12126), after Transparent and before
 /// Diffusion; Content-Aware hides both with the rest of Normal. Both are greyed without a
-/// selection (the picker's swatch is then empty). Picking sets the shared current pattern
-/// (`pattern.presets.select`, as Pattern Stamp's bar does — app state, no History step); the
+/// selection (the picker's swatch is then empty). A pick is the tool's own
+/// pattern, as the Pattern Stamp's is (#31097: app state, no History step); the
 /// button runs `paint.patch` with that pattern on the active layer.
 fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let has_selection = crate::tool_feedback::has_selection(app);
-    let current = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone());
+    let current = crate::panels::options_bar::fill::tool_pattern(app, app.ui.tool_options.patch_pattern.as_deref()).map(|p| p.id.clone());
     let pressed = Button::new(tl!("Use Pattern"))
         .tooltip(tl!("Use pattern to fill the selected area and patch it").to_owned())
         .enabled(has_selection && current.is_some())
@@ -288,7 +288,7 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         .add_enabled_ui(has_selection, |ui| crate::panels::preset_browser::pattern_picker(app, ui, current.as_deref().filter(|_| has_selection).unwrap_or("")))
         .inner;
     if let Some(id) = picked.filter(|_| has_selection) {
-        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id }));
+        app.ui.tool_options.patch_pattern = Some(id);
     } else if pressed
         && has_selection
         && let Some(id) = current
@@ -372,18 +372,16 @@ pub(super) fn healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<Rang
 /// The Healing Brush's Source pair: the Sampled · Pattern segmented control and the pattern
 /// swatch after it (#12104). The swatch is greyed and empty while Source reads Sampled, as
 /// measured. The pattern is the tool's own option, which Reset Tool keeps while it puts Source
-/// back to Sampled; a pick also makes it the library's current pattern, as the Patch's picker
-/// does, without touching a selected Pattern Fill layer.
+/// back to Sampled; a pick leaves the other tools' patterns and the library's current one alone (#31097).
 fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let sources = string_entries(&[("sampled", tl!("Sampled")), ("pattern", tl!("Pattern"))]);
     Field::new(tl!("Source")).side(SideLabel::new().tooltip(tl!("Choose where the healing texture comes from"))).sizing(Sizing::Content).show(ui, |ui, _| {
         Segmented::new(tl!("Source"), bind_tracked!(app.ui.tool_options => healing_source), &sources).show(ui);
     });
     let on_pattern = app.ui.tool_options.healing_source == "pattern";
-    let held = photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first()).map(|p| p.id.clone()).unwrap_or_default();
     // The tool's last pick while the library still has it; else the library's current pattern.
     let own = &app.ui.tool_options.healing_pattern;
-    let shown = if app.session.patterns.items.iter().any(|p| &p.id == own) { own.clone() } else { held.clone() };
+    let shown = crate::panels::options_bar::fill::tool_pattern(app, Some(own)).map(|p| p.id.clone()).unwrap_or_default();
     let face = if on_pattern { shown.clone() } else { String::new() };
     let tip = on_pattern.then(|| tl!("Choose the pattern to heal with").to_owned());
     let picked = ui.add_enabled_ui(on_pattern, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip)).inner;
@@ -394,10 +392,7 @@ fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     if chosen.is_empty() || app.ui.tool_options.healing_pattern == chosen {
         return;
     }
-    app.ui.tool_options.healing_pattern = chosen.clone();
-    if chosen != held {
-        let _ = app.run("pattern.presets.select", json!({"pattern": chosen, "applyToLayer": false}));
-    }
+    app.ui.tool_options.healing_pattern = chosen;
 }
 
 /// The options of Clone Stamp and Healing Brush. In an Indexed Color document the Clone Stamp's

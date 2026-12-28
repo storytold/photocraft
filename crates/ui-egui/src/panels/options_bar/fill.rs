@@ -6,8 +6,6 @@ use craft::ui::patterns::blend_keys::{BlendKeyEntry, blend_entries};
 use craft::ui::pickers::Select;
 use photocraft_doc::BlendMode;
 
-use serde_json::json;
-
 use super::labelled;
 use super::paint::PaintMode;
 use crate::PhotocraftApp;
@@ -191,13 +189,20 @@ pub(crate) fn pattern_tip(p: &photocraft_doc::Pattern) -> String {
     }
 }
 
-/// The pattern a Pattern fill uses: the library's current one, or its first while none is chosen.
-pub(crate) fn bucket_pattern(app: &PhotocraftApp) -> Option<&photocraft_doc::Pattern> {
-    photocraft_engine::presets::patterns::current(&app.session).or(app.session.patterns.items.first())
+/// The pattern a tool uses whose own pick is `own` (#31097): that one while the library has it, else the library's
+/// current one, or its first while none is chosen.
+pub(crate) fn tool_pattern<'a>(app: &'a PhotocraftApp, own: Option<&str>) -> Option<&'a photocraft_doc::Pattern> {
+    let items = &app.session.patterns.items;
+    own.and_then(|id| items.iter().find(|pattern| pattern.id == id)).or_else(|| photocraft_engine::presets::patterns::current(&app.session)).or(items.first())
 }
 
-/// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick selects
-/// the pattern in the library, which is the one the fill takes (#12532).
+/// The pattern a Pattern fill of the Paint Bucket uses.
+pub(crate) fn bucket_pattern(app: &PhotocraftApp) -> Option<&photocraft_doc::Pattern> {
+    tool_pattern(app, app.ui.tool_options.bucket_pattern.as_deref())
+}
+
+/// The swatch of the pattern a Pattern fill uses, with its picker. Greyed while the Source is Foreground. A pick is
+/// the tool's own (#31097), and the fill takes it (#12532).
 fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let held = bucket_pattern(app);
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
@@ -209,10 +214,11 @@ fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Makes `pattern` the one the Paint Bucket fills with. It stays off the active Pattern Fill layer: this picks a
-/// source for the next fill, it does not edit the document.
+/// Makes `pattern` (an id, or a name) the one the Paint Bucket fills with. No other tool's pattern changes, nor
+/// does the document: this picks a source for the next fill.
 pub(crate) fn select_bucket_pattern(app: &mut PhotocraftApp, pattern: &str) {
-    let _ = app.run("pattern.presets.select", json!({"pattern": pattern, "applyToLayer": false}));
+    let id = photocraft_engine::pattern_cmds::resolve_id(&app.session, pattern).unwrap_or_else(|| pattern.to_owned());
+    app.ui.tool_options.bucket_pattern = Some(id);
 }
 
 /// The Paint Bucket's members: Fill source, Mode, Opacity, Tolerance, Anti-alias, Contiguous and All Layers. Opacity
