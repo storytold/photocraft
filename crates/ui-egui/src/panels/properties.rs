@@ -100,7 +100,8 @@ pub(super) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Properties panel is not shown this frame (another tab is in front, or Home): a selection made now is answered
+/// The Properties panel is not shown this frame (another tab is in front, Home is up, or Tab or Shift+Tab hides the
+/// panels): a selection made now is answered
 /// without a focus move, as a later reopening of the panel is not a selection (#19661).
 pub(crate) fn hidden(app: &PhotocraftApp, ctx: &egui::Context) {
     adjustments::answer_selection(app, ctx);

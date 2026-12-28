@@ -227,6 +227,9 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // Whether the shell hid the panels (Shift+Tab) or the chrome (Tab) this pass: the dock layout still says which
+        // panel is in front, but no panel body runs.
+        let mut shell_hides_panels = false;
         // The body is the dock layout whose canvas panel draws the document area, or Home.
         AppShell::new(WindowKey::main())
             .window_title(window_title)
@@ -242,6 +245,7 @@ impl PhotocraftApp {
                 } else {
                     // Shift+Tab hides the panels and keeps the tools: the toolbar is a panel of the dock.
                     let panels_hidden = cx.shell().is_some_and(|shell| shell.panels_hidden());
+                    shell_hides_panels = panels_hidden || cx.shell().is_some_and(|shell| shell.chrome_hidden());
                     crate::panel_docking::show(app, ui, panels_hidden);
                 }
                 notices::show(app, ui);
@@ -251,8 +255,13 @@ impl PhotocraftApp {
         self.ui.view.screen_mode = mode;
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
-        if home || !crate::panel_docking::is_front(self, "properties") {
+        let not_front = home || !crate::panel_docking::is_front(self, "properties");
+        if not_front {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
+        }
+        // No selection made while the panel is out of sight is Auto-Select Parameter's to answer later: also while Tab
+        // or Shift+Tab hides the panels, which leaves the dock layout's front panel as it was.
+        if not_front || shell_hides_panels {
             panels::properties_hidden(self, &ctx);
         }
         // Over the window: the background job and update dialogs before the host runs, then every
