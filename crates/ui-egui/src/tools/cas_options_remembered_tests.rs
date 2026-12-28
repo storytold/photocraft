@@ -264,15 +264,18 @@ fn move_presets_neither_store_nor_apply_the_remembered_options() {
         assert!(!stored.contains_key(key), "{key} stored: {stored:?}");
     }
     // A preset that holds them (an older build's) leaves them alone.
+    let auto_select = app.ui.tool_options.move_auto_select;
     app.run(
         "tool.presets.new",
         json!({"name": "Old Move", "tool": "move", "options": {"toolOptions": {
-            "content_aware_amount": 10.0, "content_aware_protect": "Other", "content_aware_skin_tones": false
+            "content_aware_amount": 10.0, "content_aware_protect": "Other", "content_aware_skin_tones": false,
+            "move_auto_select": !auto_select
         }}}),
     )
     .unwrap();
-    select(&mut app, "Old Move");
+    assert!(select(&mut app, "Old Move"), "the preset is chosen");
     let o = &app.ui.tool_options;
+    assert_eq!(o.move_auto_select, !auto_select, "the preset's own Move option applies");
     assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (30.0, Some("Mask"), true));
 }
 
