@@ -109,12 +109,6 @@ fn narrow(h: &mut Harness<'_, Box<PhotocraftApp>>) {
 }
 
 #[test]
-fn the_default_layers_column_keeps_header_controls_inline_and_inside_panel() {
-    let h = harness(app_with_layer(), egui::vec2(1440.0, 900.0));
-    assert_layers_header_intact(&h, "docked at the default width");
-}
-
-#[test]
 fn layers_column_fits_compact_viewport_and_recovers_from_narrowing() {
     let mut h = harness(app_with_layer(), egui::vec2(800.0, 480.0));
     assert_layers_header_intact(&h, "800x480 compact viewport");

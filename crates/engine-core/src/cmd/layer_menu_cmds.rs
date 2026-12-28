@@ -47,12 +47,37 @@ fn has_raster(s: &Session) -> Enabled {
 
 fn can_mask_from_transparency(s: &Session) -> Enabled {
     has_raster(s)?;
-    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    unlocked_for_transparency_mask(&d.doc, active_layer(s)?)
+}
+
+/// From Transparency's lock rule: the layer's own locks, not a group's.
+fn unlocked_for_transparency_mask(doc: &Document, layer: &Layer) -> Enabled {
     // The Background's built-in transparency lock goes away when this command converts it.
-    if layer.locks.pixels || (layer.locks.transparency && !s.active().is_some_and(|d| d.doc.is_background(layer.id))) {
+    if layer.locks.pixels || layer.locks.all || (layer.locks.transparency && !doc.is_background(layer.id)) {
         return Err("the layer's pixels or transparency are locked".into());
     }
     Ok(())
+}
+
+/// From Transparency naming its layer is judged on that layer, not on the active one, as the run
+/// is. `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_mask_from_transparency_enabled(s: &Session, id: &str, p: &Value) -> Option<Enabled> {
+    if id != "layer.layerMask.fromTransparency" {
+        return None;
+    }
+    let target = match explicit_layer(s, p) {
+        Ok(target) => target?,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let doc = &s.active()?.doc;
+    let Some(layer) = doc.layer(target) else {
+        return Some(Err(format!("no layer with id {}", target.0)));
+    };
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return Some(Err(format!("the layer is {} {} layer, not a pixel layer", layer.content.article(), layer.content.kind_name())));
+    }
+    Some(unlocked_for_transparency_mask(doc, layer))
 }
 
 fn has_raster_with_mask(s: &Session) -> Enabled {
@@ -157,9 +182,14 @@ fn edit_rgba(s: &mut Session, label: &str, grow: i32, f: impl FnOnce(&mut Vec<[f
 // ---------- layer masks ----------
 
 /// Layer › Layer Mask › Apply: multiply the pixels' alpha by the mask, then delete the mask.
+/// A disabled mask cuts like an enabled one, as measured in the reference (#30521).
 fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Apply Layer Mask", |doc, _| {
+        // Readers of a disabled mask see it as all white. Undo brings it back disabled.
+        if let Some(mask) = doc.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+            mask.enabled = true;
+        }
         // Applying a feathered mask must bake the same softened coverage the compositor
         // displays. LayerMask::values_into accounts for density but not feather (#3044).
         let feathered = {
@@ -535,7 +565,7 @@ fn reveal_in_finder(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The path is stored in the document: shown only when it would be followed.
     let file =
-        crate::doc_path::resolve_in(path, d.path.as_deref().map(std::path::Path::new)).map_err(|why| crate::doc_path::refusal("the linked file", path, why))?;
+        crate::doc_path::resolve_in(path, d.link_path().map(std::path::Path::new)).map_err(|why| crate::doc_path::refusal("the linked file", path, why))?;
     reveal(&file.to_string_lossy(), p.get("dryRun").and_then(Value::as_bool).unwrap_or(false))
 }
 
@@ -1547,6 +1577,9 @@ mod export_clipping_tests;
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_disabled_tests.rs"]
+mod layer_mask_apply_disabled_tests;
 #[cfg(test)]
 #[path = "layer_mask_apply_pixel_lock_tests.rs"]
 mod layer_mask_apply_pixel_lock_tests;
