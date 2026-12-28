@@ -1692,8 +1692,9 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             // with a normal or masked layer active the case is unmeasured, so the list and default stay as before.
             let offers_quick_mask = d.quick_mask.is_some() && layer.is_none_or(|l| d.is_background(l.id) && l.mask.is_none());
             let first = if offers_quick_mask {
-                // A saved alpha channel named like it already put that id in the list: list it once, last.
-                load.retain(|c| c != "quickMask");
+                // A saved alpha channel the engine reads as the Quick Mask (`quickMask`, "Quick Mask", any case; refs.rs) already put
+                // such a name in the list: list the Quick Mask once, last.
+                load.retain(|c| !matches!(c.to_ascii_lowercase().as_str(), "quickmask" | "quick mask"));
                 load.push("quickMask".into());
                 "quickMask".to_owned()
             } else {

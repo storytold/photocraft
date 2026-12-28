@@ -87,9 +87,14 @@ fn with_the_mode_off_the_entry_is_not_there_and_the_first_channel_is_chosen() {
 
 /// `app(false)` plus an alpha channel saved under the Quick Mask's id, `quickMask`, and the mode turned on when asked.
 fn with_an_alpha_named_quick_mask(quick_mask: bool) -> Box<PhotocraftApp> {
+    with_an_alpha_named(quick_mask, "quickMask")
+}
+
+/// `app(false)` plus an alpha channel saved as `name`, and the mode turned on when asked.
+fn with_an_alpha_named(quick_mask: bool, name: &str) -> Box<PhotocraftApp> {
     let mut app = app(false);
     app.run("select.rect", json!({"x": 40, "y": 0, "width": 10, "height": 10})).unwrap();
-    app.run("select.saveSelection", json!({"name": "quickMask"})).unwrap();
+    app.run("select.saveSelection", json!({"name": name})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 20})).unwrap();
     if quick_mask {
         app.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
@@ -106,6 +111,18 @@ fn an_alpha_channel_named_like_the_quick_mask_gives_one_row() {
     let list = entries(&mut app);
     assert_eq!(list.iter().filter(|(id, _)| id == "quickMask").count(), 1, "{list:?}");
     assert_eq!(list.last().map(|(id, label)| (id.as_str(), label.as_str())), Some(("quickMask", "Quick Mask")), "{list:?}");
+}
+
+/// The engine reads "Quick Mask" in any case as the Quick Mask too, so an alpha channel saved so does not give a second row.
+#[test]
+fn an_alpha_channel_named_quick_mask_with_a_space_gives_one_row() {
+    for name in ["Quick Mask", "quick mask", "QUICKMASK"] {
+        let mut app = with_an_alpha_named(true, name);
+        let list = entries(&mut app);
+        assert_eq!(list.iter().filter(|(_, label)| label == "Quick Mask").count(), 1, "{name}: {list:?}");
+        assert_eq!(list.last().map(|(id, label)| (id.as_str(), label.as_str())), Some(("quickMask", "Quick Mask")), "{name}: {list:?}");
+        assert!(list.iter().all(|(id, _)| !id.eq_ignore_ascii_case(name) || id == "quickMask"), "{name}: {list:?}");
+    }
 }
 
 /// With the mode off, an alpha channel named `quickMask` keeps its own name in Load Selection and Save Selection.
