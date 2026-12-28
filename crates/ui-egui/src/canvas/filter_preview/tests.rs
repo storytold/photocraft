@@ -833,6 +833,101 @@ fn a_cancelled_desktop_pivot_measurement_is_not_cached() {
     assert!(app.mean_pivot.is_none(), "a cancelled measurement is not cached");
 }
 
+/// #21590: a Brightness/Contrast change while the first full-size measurement runs (a cold slider) does not measure
+/// again. The measurement is keyed by everything but Brightness and Contrast, so it serves the newer values: the
+/// newer request is previewed on the cached pivot and starts nothing further.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cold_slider_change_measures_the_legacy_pivot_once() {
+    let (mut app, ctx) = desktop_legacy_bc_dialog();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    app.filter_preview_worker.wait_before_next_job = Some(wait);
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the first request starts its measurement");
+    assert!(app.filter_preview_worker.busy());
+
+    let id = top_dialog(&app);
+    assert!(crate::adjust_dialog::apply_params(&mut app, id, &legacy_bc(0, 60)), "the dialog takes the new contrast");
+    // No request is asked for until the first job has finished: the settle window cannot cancel that measurement.
+    release.send(()).unwrap();
+    app.filter_preview_worker.wait_for_result();
+    drive_until(&mut app, &ctx, "the preview of the new contrast", |a| {
+        a.filter_preview.as_ref().is_some_and(|p| p.result.is_some() && p.key.params.get("contrast").and_then(Value::as_f64) == Some(60.0))
+    });
+
+    assert_eq!(app.filter_preview_worker.reduction_count(), 1, "one full-size measurement serves both values");
+    let expected = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &legacy_bc(0, 60));
+    assert_eq!(app.mean_pivot.as_ref().map(|(_, pivot)| *pivot), Some(expected), "the pivot is cached");
+    let shown = app.filter_preview.as_ref().expect("a preview").key.params.get(crate::filter_dialog::LEGACY_PIVOT_PARAM).and_then(Value::as_f64);
+    assert_eq!(shown.map(|p| p as f32), expected, "the frame is keyed by the pivot it was drawn with");
+
+    let (k, _, _) = ensure_filter_preview(&mut app, 0, &ctx).expect("the same request shows its preview");
+    assert!(k > 1, "the preview stays on the proxy");
+    assert!(!app.filter_preview_worker.busy(), "the cached pivot starts no further preview");
+    assert_eq!(app.filter_preview_worker.reduction_count(), 1, "nothing measured again");
+}
+
+/// #21590: a selection change while the first measurement runs makes that measurement obsolete. It finishes, but is
+/// neither cached nor shown; the current selection is measured under its own key instead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_obsolete_desktop_pivot_is_neither_cached_nor_shown() {
+    let (mut app, ctx) = desktop_legacy_bc_dialog();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    app.filter_preview_worker.wait_before_next_job = Some(wait);
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the first request starts its measurement");
+
+    app.session.execute("select.rect", json!({"x": 100, "y": 0, "width": 1200, "height": 1100})).unwrap();
+    release.send(()).unwrap();
+    app.filter_preview_worker.wait_for_result();
+    // The first ensure after the change is the first to see the new request, so the settle window cannot cancel the
+    // obsolete job: what follows is the disposition of its result, not its cancellation.
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none());
+    assert!(app.mean_pivot.is_none(), "the obsolete measurement is not cached");
+    assert!(app.filter_preview.as_ref().and_then(|p| p.result.as_ref()).is_none(), "nor shown");
+    assert!(app.filter_preview_worker.busy(), "the current selection is measured under its own key");
+
+    drive_until(&mut app, &ctx, "the preview of the current selection", |a| a.filter_preview.as_ref().is_some_and(|p| p.result.is_some()));
+    let expected = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &legacy_bc(0, 40));
+    assert_eq!(app.mean_pivot.as_ref().map(|(_, pivot)| *pivot), Some(expected), "the current selection's pivot is cached");
+    assert_eq!(app.filter_preview_worker.reduction_count(), 2, "one measurement per selection, none repeated");
+}
+
+/// #21590: a cold desktop measurement of partly transparent, nonuniform pixels under a partial selection pivots where
+/// OK does: at the full-size mean of the selected pixels, not at the proxy's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_cold_desktop_pivot_matches_ok_for_partial_alpha_under_a_partial_selection() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 2400, "height": 2200, "background": "white"})).unwrap();
+    app.session
+        .edit("varied", |doc, active| {
+            let surf = doc.layer_mut(active.expect("a layer")).expect("the layer").surface_mut().expect("pixels");
+            for (rect, rgba) in [
+                (photocraft_geom::Rect::new(0, 0, 1200, 1100), [0.1_f32, 0.2, 0.3, 1.0]),
+                (photocraft_geom::Rect::new(1200, 0, 2400, 1100), [0.9, 0.8, 0.7, 0.5]),
+                (photocraft_geom::Rect::new(0, 1100, 2400, 2200), [0.4, 0.4, 0.4, 0.25]),
+            ] {
+                surf.fill_rect(rect, &rgba);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.session.execute("select.rect", json!({"x": 300, "y": 200, "width": 1800, "height": 1700})).unwrap();
+    crate::adjust_dialog::open_with_params(&mut app, "image.adjustments.brightnessContrast", &legacy_bc(0, 40)).unwrap();
+    app.ui.views.get_mut(0).expect("the new document's view").zoom = 0.25;
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+
+    let expected = photocraft_engine::adjust_cmds::legacy_contrast_pivot_at_full_size(&app.session, &legacy_bc(0, 40)).expect("a mean, not the fixed pivot");
+    assert!(expected > 0.0 && expected < 1.0, "a distinct mean, not an end of the range: {expected}");
+    assert!(ensure_filter_preview(&mut app, 0, &ctx).is_none(), "the first frame hands the preview to the worker");
+    drive_until(&mut app, &ctx, "the worker preview", |a| a.filter_preview.as_ref().is_some_and(|p| p.result.is_some()));
+
+    assert_eq!(app.mean_pivot.as_ref().and_then(|(_, pivot)| *pivot), Some(expected), "the cold worker pivot is OK's pivot");
+    assert_eq!(app.filter_preview_worker.reduction_count(), 1, "one cold measurement");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn switching_to_the_layer_preview_releases_obsolete_worker_output() {

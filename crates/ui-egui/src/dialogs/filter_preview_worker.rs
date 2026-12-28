@@ -55,11 +55,20 @@ pub(crate) struct Worker {
     /// The latest request and when it was first seen (ms).
     latest: Option<(FilterPreviewKey, f64)>,
     first_frame: Option<(egui::ViewportId, u64)>,
+    /// Full-size legacy pivot measurements the preview jobs have started, for the tests that count them.
+    #[cfg(test)]
+    pub(crate) reductions: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Worker {
     pub fn busy(&self) -> bool {
         self.running.is_some()
+    }
+
+    /// How many full-size pivot measurements this worker's jobs have started.
+    #[cfg(test)]
+    pub(crate) fn reduction_count(&self) -> usize {
+        self.reductions.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Wait for the channel handoff before the test starts the slider's settle timer.
