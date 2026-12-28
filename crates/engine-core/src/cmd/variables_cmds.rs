@@ -175,6 +175,14 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// Drops from every data set the values whose variable has no definition in `vars.defs`.
+fn drop_undefined_values(vars: &mut Variables) {
+    let defined: HashSet<&str> = vars.defs.iter().map(|d| d.name.as_str()).collect();
+    for set in &mut vars.data_sets {
+        set.values.retain(|v| defined.contains(v.variable.as_str()));
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -198,17 +206,16 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
-    // The values of a variable held for a deleted layer go with it, so a later variable of that name does not take
-    // them up (#26707).
-    let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
     let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    // Drop any data set value whose variable is not in `defs` (renamed, deleted, or held for a missing layer), so a
+    // later variable of that name does not inherit stale values (#26707, #34801).
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
             v.data_sets = sets;
         }
-        drop_values_of(v, stale);
+        drop_undefined_values(v);
     })?;
     list(s)
 }
@@ -1314,3 +1321,6 @@ mod smart_object_pixels_tests;
 
 #[cfg(test)]
 mod delete_layer_tests;
+
+#[cfg(test)]
+mod define_drop_stale_tests;
