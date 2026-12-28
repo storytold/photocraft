@@ -7,7 +7,7 @@ use craft::ui::dialog::{Alert, HostedAlert};
 use craft::ui::runtime::env::Env;
 use craft::ui::shell::{RecentSort, RecentView};
 use craft::ui::text::InvalidZoom;
-use photocraft_doc::{ColorMode, Document, LayerContent};
+use photocraft_doc::{ColorMode, DocId, Document, LayerContent};
 use serde::{Deserialize, Serialize};
 
 use crate::PhotocraftApp;
@@ -17,8 +17,12 @@ use crate::render_path::CpuReason;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ChromeState {
-    /// What the status bar shows next to the zoom field: one of the keys [`status_item`] reads.
+    /// The status bar item picked last, in any document: one of the keys [`status_item`] reads. A new document starts
+    /// with it, and it is what is saved (#27867).
     pub status_info: String,
+    /// Each open document's own status bar item, by document (#27867): session only, a closed document's is dropped.
+    #[serde(skip)]
+    status_items: std::collections::HashMap<DocId, String>,
     /// Home screen shown over the open documents (Options bar › Home); holds the document count
     /// when it was opened, so opening or creating a document leaves it.
     pub home: Option<usize>,
@@ -80,6 +84,7 @@ impl Default for ChromeState {
     fn default() -> Self {
         Self {
             status_info: "dimensions".into(),
+            status_items: std::collections::HashMap::new(),
             home: None,
             empty_home_dismissed: false,
             empty_auto_home_visible: false,
@@ -108,15 +113,36 @@ pub(crate) fn status_item_of(key: &str) -> Option<StatusItem> {
     STATUS_KEYS.iter().find(|(saved, _)| *saved == key).map(|(_, item)| *item)
 }
 
-/// The status bar item the chrome state remembers; an unknown key shows the dimensions.
-pub(crate) fn status_item(chrome: &ChromeState) -> StatusItem {
-    status_item_of(&chrome.status_info).unwrap_or(StatusItem::DocumentDimensions)
+/// The key of the status bar item `doc` shows: its own, or for no document (or one not seen yet) the item picked last.
+pub(crate) fn status_key(chrome: &ChromeState, doc: Option<DocId>) -> &str {
+    doc.and_then(|doc| chrome.status_items.get(&doc)).unwrap_or(&chrome.status_info)
 }
 
-/// Remembers the status bar item the user picked.
-pub(crate) fn set_status_item(chrome: &mut ChromeState, item: StatusItem) {
+/// The status bar item `doc` shows, as in the reference application each document keeps its own (#27867); an unknown
+/// key shows the dimensions.
+pub(crate) fn status_item(chrome: &ChromeState, doc: Option<DocId>) -> StatusItem {
+    status_item_of(status_key(chrome, doc)).unwrap_or(StatusItem::DocumentDimensions)
+}
+
+/// Remembers the status bar item the user picked in `doc`'s status bar: that document's item, and the item picked last,
+/// which a new document starts with. With no document only the latter.
+pub(crate) fn set_status_item(chrome: &mut ChromeState, doc: Option<DocId>, item: StatusItem) {
     if let Some((key, _)) = STATUS_KEYS.iter().find(|(_, shown)| *shown == item) {
         chrome.status_info = (*key).to_owned();
+        if let Some(doc) = doc {
+            chrome.status_items.insert(doc, (*key).to_owned());
+        }
+    }
+}
+
+/// Gives each of the `open` documents not seen yet the item picked last, so a later pick in another document leaves it
+/// alone, and drops the items of closed documents. [`PhotocraftApp::sync_views`] calls it.
+pub(crate) fn follow_status_items(chrome: &mut ChromeState, open: &[DocId]) {
+    chrome.status_items.retain(|doc, _| open.contains(doc));
+    for doc in open {
+        if !chrome.status_items.contains_key(doc) {
+            chrome.status_items.insert(*doc, chrome.status_info.clone());
+        }
     }
 }
 
@@ -437,13 +463,13 @@ mod tests {
     #[test]
     fn the_status_item_is_saved_by_its_key() {
         let mut chrome = ChromeState::default();
-        assert_eq!(status_item(&chrome), StatusItem::DocumentDimensions);
+        assert_eq!(status_item(&chrome, None), StatusItem::DocumentDimensions);
         for item in StatusItem::ALL {
-            set_status_item(&mut chrome, item);
-            assert_eq!(status_item(&chrome), item);
+            set_status_item(&mut chrome, None, item);
+            assert_eq!(status_item(&chrome, None), item);
         }
         chrome.status_info = "not a key".into();
-        assert_eq!(status_item(&chrome), StatusItem::DocumentDimensions);
+        assert_eq!(status_item(&chrome, None), StatusItem::DocumentDimensions);
     }
 
     #[test]

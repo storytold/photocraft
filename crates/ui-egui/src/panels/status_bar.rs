@@ -151,7 +151,8 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The bar of [`status_bar`] over `readout`. Returns the zoom its field set.
 fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) -> Option<f64> {
     let job = crate::jobs_ui::status_job(app);
-    let item = chrome_ui::status_item(&app.ui.chrome);
+    let active = app.session.active().map(|st| st.doc.id);
+    let item = chrome_ui::status_item(&app.ui.chrome, active);
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
     let render_path = chrome_ui::render_path_label(app)
@@ -193,7 +194,7 @@ fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) ->
         }
     }
     if let Some(picked) = picked {
-        chrome_ui::set_status_item(&mut app.ui.chrome, picked);
+        chrome_ui::set_status_item(&mut app.ui.chrome, active, picked);
     }
     if cancelled && let Some((id, _)) = &job {
         crate::jobs_ui::cancel(app, *id);
@@ -306,8 +307,8 @@ fn file_size_readout(ui: &mut egui::Ui, item: StatusItem, bytes: Option<u64>) {
     }
 }
 
-/// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then the item
-/// picked in the main status bar's menu, which picking here changes too), as the reference application's floating
+/// The status bar of a floating document window: the readout of its own document `doc` (the zoom field, then that
+/// document's item, which the main status bar shows too while it is active, #27867), as the reference application's floating
 /// document windows have along their bottom (#16415). `view` is the window's canvas as its last pass showed it; a window
 /// not shown yet has an empty bar. Returns a view the zoom field set.
 pub(crate) fn document_window_status(
@@ -318,7 +319,8 @@ pub(crate) fn document_window_status(
 ) -> Option<CanvasView> {
     let doc = host.idx;
     let values = chrome_ui::status_values_of(app, doc);
-    let item = chrome_ui::status_item(&app.ui.chrome);
+    let id = app.session.documents().get(doc).map(|st| st.doc.id);
+    let item = chrome_ui::status_item(&app.ui.chrome, id);
     let document = app.session.documents().get(doc);
     let size = document.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
     let file_size = document.and_then(|st| app.document_file_size(st));
@@ -338,7 +340,7 @@ pub(crate) fn document_window_status(
         }
     });
     if let Some(picked) = picked {
-        chrome_ui::set_status_item(&mut app.ui.chrome, picked);
+        chrome_ui::set_status_item(&mut app.ui.chrome, id, picked);
     }
     chrome_ui::zoom_alert(app, invalid_zoom);
     edited

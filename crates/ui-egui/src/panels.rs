@@ -106,6 +106,8 @@ pub(crate) mod registry;
 pub mod smart_ui;
 pub(crate) mod status_bar;
 #[cfg(test)]
+mod status_bar_item_per_document_tests;
+#[cfg(test)]
 mod status_bar_profile_lab_bitmap_tests;
 #[cfg(test)]
 mod styles_panel_none_thumbnail_tests;

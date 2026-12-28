@@ -150,7 +150,7 @@ pub(crate) fn search_panel(app: &PhotocraftApp) -> u64 {
 /// status bar. The language its labels are in reaches the slot's view through its place.
 pub(crate) fn status_bar(app: &PhotocraftApp) -> u64 {
     let values = MemoKey::of(&super::chrome_ui::status_values(app));
-    let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome));
+    let item = MemoKey::of(&super::chrome_ui::status_item(&app.ui.chrome, app.session.active().map(|st| st.doc.id)));
     let zoom = crate::canvas::active_view(app).map(|view| view.zoom.to_bits());
     let message = (&app.ui.status, app.ui.status_error);
     let progress = MemoKey::of(&(crate::background_redraw::progress(app), crate::jobs_ui::status_job(app).map(|(_, progress)| progress)));
@@ -747,8 +747,8 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
     // accessibility and keyboard input in the running pass, rather than replaying its old overlay.
     let shape_picker_frame = super::preset_browser::shape_popover_at(app).map(|_| app.ctx().cumulative_frame_nr());
     let gpu = app.gpu.as_ref().map(|gpu| gpu.canvas_budget());
-    // The arranged panes' status bars show the item picked in any status bar's menu, the window's own included.
-    let status_item = MemoKey::of(&super::chrome_ui::status_item(&ui.chrome));
+    // The arranged panes' status bars show their documents' own items (#27867): every shown document's counts.
+    let status_item = MemoKey::of(&app.session.documents().iter().map(|st| super::chrome_ui::status_item(&ui.chrome, Some(st.doc.id))).collect::<Vec<_>>());
     // One of those bars also shows the status message and the running jobs, as the window's single bar does.
     let pane_status = (super::status_bar::shown(app) && crate::canvas::document_area::panes_show(app)).then(|| status_bar(app));
     // The canvas shows a stroke at once, so its version never waits with the panels' (`finish_stroke`).
