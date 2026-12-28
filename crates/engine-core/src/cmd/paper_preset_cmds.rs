@@ -33,13 +33,19 @@ impl PaperPreset {
 }
 
 /// Whether two preset names are the same preset, so the Paper menu never lists two entries that read alike: equal as
-/// craft-i18n's search folding makes them with accents kept (`Folder::key`). That is lower case plus its own mappings,
-/// not the full Unicode case folding table: `Étiquette` and `étiquette`, `ΟΣ` and `ος`, `İnvoice` and `Invoice`,
-/// full-width `Ａ4` and `A4`, `١` and `1`, and names that differ only by an invisible character such as a zero-width
-/// joiner all match. Accents still count: `é` is not `e`.
+/// [`name_key`] makes them. That is lower case plus the search folding's own mappings, not the full Unicode case
+/// folding table: `Étiquette` and `étiquette`, `ΟΣ` and `ος`, `İnvoice` and `Invoice`, full-width `Ａ4` and `A4`, `١`
+/// and `1`, and names that differ only by an invisible character such as a zero-width joiner all match. Accents still
+/// count: `é` is not `e`.
 pub fn same_name(a: &str, b: &str) -> bool {
-    let folder = craft_i18n::Folder::new("und").keep_accents();
-    folder.key(a) == folder.key(b)
+    name_key(a) == name_key(b)
+}
+
+/// What a name reads as, for comparing names: craft-i18n's search folding with accents kept (`Folder::key`), without
+/// the default-ignorable characters that folding keeps (the Khmer inherent vowels, the Hangul fillers).
+pub(crate) fn name_key(name: &str) -> String {
+    let key: String = craft_i18n::Folder::new("und").keep_accents().key(name).chars().filter(|c| !default_ignorable(*c)).collect();
+    key.trim().to_string()
 }
 
 fn checked_name(name: &str) -> std::result::Result<String, String> {
@@ -47,10 +53,9 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
     if name.is_empty() || name.chars().count() > crate::brush_preset_cmds::MAX_NAME {
         return Err("Preset names must contain 1–255 characters after trimming".into());
     }
-    // A name of only invisible characters would show as a blank entry in the Paper menu. The folding drops some of
-    // them but keeps others (the Khmer inherent vowels, the Hangul fillers), so a name needs a character that is
-    // neither white space, default-ignorable nor the blank Braille pattern.
-    if craft_i18n::Folder::new("und").keep_accents().key(name).chars().all(|c| c.is_whitespace() || draws_blank(c)) {
+    // A name of only invisible characters would show as a blank entry in the Paper menu. The blank Braille pattern
+    // draws as a space too.
+    if name_key(name).chars().all(|c| c.is_whitespace() || c == '\u{2800}') {
         return Err("Preset names must contain a visible character".into());
     }
     // A built-in paper (its key, an alias or the label the Paper menu shows) and the dialog's Custom entry keep their
@@ -62,12 +67,11 @@ fn checked_name(name: &str) -> std::result::Result<String, String> {
     Ok(name.into())
 }
 
-/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt, Unicode 16), which draw nothing,
-/// and the blank Braille pattern U+2800, which draws as a space.
-fn draws_blank(c: char) -> bool {
+/// Unicode's Default_Ignorable_Code_Point characters (DerivedCoreProperties.txt, Unicode 16), which draw nothing.
+fn default_ignorable(c: char) -> bool {
     matches!(c as u32,
         0x00AD | 0x034F | 0x061C | 0x115F..=0x1160 | 0x17B4..=0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F
-        | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
+        | 0x202A..=0x202E | 0x2060..=0x206F | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFF8
         | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
 }
 
@@ -87,13 +91,16 @@ fn checked(preset: &PaperPreset) -> std::result::Result<PaperPreset, String> {
 pub(crate) fn load(value: Value) -> Vec<PaperPreset> {
     let Some(entries) = value.as_array() else { return Vec::new() };
     let mut presets: Vec<PaperPreset> = Vec::new();
-    for entry in entries.iter().take(MAX_PRESETS) {
+    let mut names = std::collections::HashSet::new();
+    for entry in entries {
+        if presets.len() >= MAX_PRESETS {
+            break;
+        }
         let Ok(preset) = serde_json::from_value::<PaperPreset>(entry.clone()) else { continue };
         let Ok(preset) = checked(&preset) else { continue };
-        if presets.iter().any(|p| same_name(&p.name, &preset.name)) {
-            continue;
+        if names.insert(name_key(&preset.name)) {
+            presets.push(preset);
         }
-        presets.push(preset);
     }
     presets
 }
@@ -297,8 +304,16 @@ mod tests {
         assert!(save(&mut s, json!({"name": "\u{200D} \u{200B}", "width": 300, "height": 400})).is_err(), "only invisible characters and a space");
         assert!(save(&mut s, json!({"name": "\u{3164}\u{2800}", "width": 300, "height": 400})).is_err(), "only characters that draw as blanks");
         assert!(save(&mut s, json!({"name": "\u{17B4}\u{17B5}", "width": 300, "height": 400})).is_err(), "only default-ignorable characters");
+        assert!(save(&mut s, json!({"name": "Cus\u{17B4}tom", "width": 300, "height": 400})).is_err(), "Custom with a retained ignorable");
+        assert!(save(&mut s, json!({"name": "A\u{3164}4", "width": 300, "height": 400})).is_err(), "a built-in name with a Hangul filler");
         save(&mut s, json!({"name": "\u{17B4}Card", "width": 300, "height": 400})).expect("a name with visible text is free");
+        save(&mut s, json!({"name": "Card", "width": 310, "height": 400})).unwrap();
+        assert_eq!(s.presets().paper_presets.len(), 1, "names that read alike are one preset");
         s.execute("file.print.paperPresets.delete", json!({"name": "\u{17B4}Card"})).unwrap();
+
+        let mut damaged = vec![json!("not an object"); MAX_PRESETS];
+        damaged.push(json!({"name": "after the damaged ones", "width": 300.0, "height": 400.0}));
+        assert_eq!(load(Value::Array(damaged)).len(), 1, "rejected entries do not use up the cap");
         assert!(save(&mut s, json!({"name": "4 × 6 İn", "width": 300, "height": 400})).is_err(), "a menu label that reads alike");
         assert!(save(&mut s, json!({"name": "x", "width": 36, "height": 400})).is_err(), "smaller than file.print prints");
         assert!(save(&mut s, json!({"name": "x", "width": 300, "height": 20_000})).is_err());

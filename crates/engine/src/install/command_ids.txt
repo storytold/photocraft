@@ -1045,6 +1045,11 @@ file.scripts.scriptEventsManager
 file.print
 file.print.printers
 file.print.page
+file.print.paperPresets.list
+file.print.paperPresets.get
+file.print.paperPresets.save
+file.print.paperPresets.delete
+file.print.paperPresets.rename
 file.printers
 file.printOneCopy
 file.package

@@ -173,4 +173,14 @@ fn a_driver_paper_of_a_saved_presets_size_shows_as_the_preset() {
     choose(&mut app, paper_settings(300, Some((1000, 1500))));
     turn(&mut app);
     assert_eq!(paper_rows(&mut app, id), ("preset:Photo 10 x 15".to_string(), 283.5, 425.25));
+    // One saved as landscape would turn a portrait print, so it stands for the paper only under Landscape.
+    app.run("file.print.paperPresets.save", json!({"name": "Photo 10 x 15", "width": 425.25, "height": 283.5})).unwrap();
+    choose(&mut app, paper_settings(300, Some((1000, 1500))));
+    turn(&mut app);
+    assert_eq!(paper_rows(&mut app, id).0, "custom");
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "orientation", json!("landscape")).unwrap();
+    choose(&mut app, paper_settings(300, Some((1000, 1500))));
+    turn(&mut app);
+    assert_eq!(paper_rows(&mut app, id), ("preset:Photo 10 x 15".to_string(), 425.25, 283.5));
 }

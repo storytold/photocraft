@@ -346,8 +346,8 @@ fn paper_preset_action(app: &mut PhotocraftApp, action: &str) {
             if let Some(key) = chosen {
                 dialog.fields_mut().set("paper", FieldValue::Text(key));
                 dialog.fields_mut().set(PRESET_NAME, FieldValue::Text(String::new()));
+                dialog.set_message(None);
             }
-            dialog.set_message(None);
         }
         Err(e) => dialog.set_message(Some(Label::from(e))),
     }
@@ -448,7 +448,11 @@ fn driver_paper(printer: &str, settings: &craft_print::rgb::DevMode) -> Option<(
 fn set_paper(fields: &mut DialogFields, (w, h): (f64, f64), presets: &[PaperPreset]) {
     let near = |a: f64, b: f64| (a - b).abs() <= 0.3;
     let named = photocraft_engine::print_cmds::PAPERS.iter().find(|p| near(p.1, w) && near(p.2, h));
-    let preset = presets.iter().find(|p| near(p.width, w) && near(p.height, h));
+    // A preset saved as landscape matches only under Orientation: Landscape, which prints either way round as the same
+    // page; under Portrait its size would turn the print, so the driver's paper stays Custom.
+    let landscape = fields.text("orientation") == Some("landscape");
+    let preset =
+        presets.iter().find(|p| near(p.width, w) && near(p.height, h)).or_else(|| presets.iter().find(|p| landscape && near(p.width, h) && near(p.height, w)));
     let round = |v: f64| (v * 100.0).round() / 100.0;
     let (name, w, h) = match (named, preset) {
         (Some(p), _) => (p.0.to_string(), p.1, p.2),
