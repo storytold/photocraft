@@ -122,6 +122,23 @@ fn the_prompt_is_one_step_when_the_filter_runs_as_a_job() {
     }
 }
 
+/// Last Filter right after either answer is a step of its own: undoing it keeps the first run, and the journal holds no
+/// history key for it to repeat.
+#[test]
+fn last_filter_after_the_prompt_is_a_step_of_its_own() {
+    for choice in ["proceed", "alternate"] {
+        let mut app = app_with(Kind::Type);
+        let from = app.session.journal.len();
+        through_prompt(&mut app, "filter.blur.blurMore", choice);
+        assert!(app.session.journal[from..].iter().all(|(_, p)| p.get("coalesce").is_none()), "{choice}: {:?}", &app.session.journal[from..]);
+        let (before, first) = (past(&app), app.session.active().unwrap().doc.clone());
+        app.run("filter.lastFilter", json!({})).unwrap();
+        assert_eq!((past(&app), label(&app)), (before + 1, "Blur More".to_owned()), "{choice}");
+        undo(&mut app);
+        assert!(*app.session.active().unwrap().doc == *first, "{choice}: undo keeps the first run");
+    }
+}
+
 /// Two runs in a row on two type layers are two steps, by either way in.
 #[test]
 fn two_runs_on_two_type_layers_are_two_steps() {
