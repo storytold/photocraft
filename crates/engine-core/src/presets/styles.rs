@@ -281,7 +281,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                     let fx = effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
                     // Colour midpoints are refused here as the layer commands refuse them, not stored for the
                     // renderer to drop or fill in (#14911).
-                    crate::layer_style::check_overlay_midpoints(&fx, params, CMD)?;
+                    crate::layer_style::check_midpoints(&fx, params, CMD)?;
                     Ok(fx)
                 })
                 .collect()

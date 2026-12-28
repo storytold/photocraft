@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::sync::Arc;
 
+use craft::color_ui::gradient::GradientStops;
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::imaging::layer_style::{
     BlendIf, BlendIfRange, Blending, EffectField, EffectId, EffectInstance, EffectKind, EffectSpec, FieldKind, FieldUnit, Knockout, LayerStyle,
@@ -35,6 +36,7 @@ use photocraft_doc::effects::{FxPaint, GlowSource, GlowTechnique, StrokePosition
 use photocraft_doc::{Document, Effect, Layer, LayerId};
 use photocraft_engine::Session;
 use photocraft_engine::pattern_cmds::PatternLibrary;
+use photocraft_engine::presets::gradients::GradientPreset;
 use photocraft_engine::presets::styles::StylePreset;
 use serde_json::{Map, Value, json};
 
@@ -1175,21 +1177,27 @@ fn gradient_library(app: &PhotocraftApp) -> Vec<GradientPresetGroup> {
         .gradients
         .iter()
         .map(|g| {
-            let presets = g
-                .items
-                .iter()
-                .filter_map(|p| {
-                    let (stops, opacity) = p.fill_stops(fg, bg);
-                    // An imported preset's colour midpoints go with it, so a pick applies the gradient it holds. The
-                    // preset keeps one per stop as a .grd does, each for the segment that ends at its stop; the page
-                    // takes one per segment, for the segment after each stop.
-                    let midpoints = p.color_midpoints.get(1..).unwrap_or_default();
-                    (stops.len() >= 2).then(|| (p.name.clone(), gradient_field::with_midpoints(gradient_field::stops_of_doc(&stops, &opacity), midpoints)))
-                })
-                .collect();
+            let presets = g.items.iter().filter_map(|p| popup_stops(p, fg, bg).map(|stops| (p.name.clone(), stops))).collect();
             GradientPresetGroup::new(g.name.clone(), presets)
         })
         .collect()
+}
+
+/// The gradient the popup shows for the preset `p`; `None` when it shows no row for it (fewer than two colour stops).
+fn popup_stops(p: &GradientPreset, fg: [f32; 4], bg: [f32; 4]) -> Option<GradientStops> {
+    let (stops, opacity) = p.fill_stops(fg, bg);
+    // An imported preset's colour midpoints go with it, so a pick applies the gradient it holds. The preset keeps one
+    // per stop as a .grd does, each for the segment that ends at its stop; the page takes one per segment, for the
+    // segment after each stop.
+    let midpoints = p.color_midpoints.get(1..).unwrap_or_default();
+    (stops.len() >= 2).then(|| gradient_field::with_midpoints(gradient_field::stops_of_doc(&stops, &opacity), midpoints))
+}
+
+/// Where each row of [`gradient_library`]'s folders sits in its folder of the library.
+fn gradient_positions(app: &PhotocraftApp) -> Vec<Vec<usize>> {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let places = |items: &[GradientPreset]| items.iter().enumerate().filter_map(|(i, p)| popup_stops(p, fg, bg).map(|_| i)).collect();
+    app.session.presets().gradients.iter().map(|g| places(&g.items)).collect()
 }
 
 /// What the Styles page's presets are built from: each style group's name and its styles' names, and the library the
@@ -1256,12 +1264,8 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
     if kind == "stroke" {
         return stroke_fill::entry(fx, params);
     }
-    // Custom uses the stops as they are and bakes no midpoints, which the command refuses without a method.
-    if kind == "gradientOverlay"
-        && params.get("method").and_then(Value::as_str) == Some("custom")
-        && let Some(edits) = params.as_object_mut()
-    {
-        edits.remove(gradient_field::MIDPOINTS_KEY);
+    if kind == "gradientOverlay" {
+        drop_custom_midpoints(&mut params);
     }
     match fx {
         Some(fx) => {
@@ -1345,6 +1349,16 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
         // A new instance: the page shows the factory defaults merged with the edits, and the engine
         // builds from the full set.
         None => json!({"kind": kind, "params": with_defaults(kind, &params)}),
+    }
+}
+
+/// Custom uses a gradient's stops as they are and bakes no midpoints, which the commands refuse without a method: the
+/// Gradient Overlay's or Stroke's `params` with Custom go without them.
+fn drop_custom_midpoints(params: &mut Value) {
+    if params.get("method").and_then(Value::as_str) == Some("custom")
+        && let Some(o) = params.as_object_mut()
+    {
+        o.remove(gradient_field::MIDPOINTS_KEY);
     }
 }
 
@@ -1682,16 +1696,13 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
         .iter()
         .filter(|e| e.on)
         .map(|e| {
-            let mut params = style_params_json(&e.params);
-            // Custom uses the stops as they are and bakes no midpoints, which the command refuses there: as on OK
-            // ([`effect_entry`]), they stay out, so the style is saved instead of refused.
-            if e.kind == EffectKind::GradientOverlay
-                && params.get("method").and_then(Value::as_str) == Some("custom")
-                && let Some(o) = params.as_object_mut()
-            {
-                o.remove(gradient_field::MIDPOINTS_KEY);
+            let mut params = with_defaults(e.kind.key(), &style_params_json(&e.params));
+            // As on OK ([`effect_entry`]), so the style is saved instead of refused. After the defaults: a stroke's
+            // hold midpoints of their own.
+            if matches!(e.kind, EffectKind::GradientOverlay | EffectKind::Stroke) {
+                drop_custom_midpoints(&mut params);
             }
-            json!([e.kind.key(), with_defaults(e.kind.key(), &params)])
+            json!([e.kind.key(), params])
         })
         .collect();
     let b = &style.blending;

@@ -634,3 +634,107 @@ fn a_midpoint_on_a_recorded_gradient_with_many_stops_applies() {
     assert_eq!(source.stops, stops, "the overlay keeps its recorded stops");
     assert!((source.midpoints[0] - 0.25).abs() < 1e-6, "and takes the midpoint: {:?}", &source.midpoints[..2]);
 }
+
+/// A gradient stroke's midpoints are refused where the command would not bake them, as an overlay's are.
+#[test]
+fn the_command_refuses_stroke_midpoints_it_would_not_bake() {
+    let mut app = app_with_layer(32);
+    let stops = json!([[0, "#000000"], [1, "#ffffff"]]);
+    for params in [
+        json!({"fillType": "gradient", "stops": stops, "midpoints": [0.3]}),
+        json!({"fillType": "gradient", "stops": stops, "method": "classic", "midpoints": [0.3, 0.7]}),
+        json!({"fillType": "gradient", "method": "classic", "midpoints": [0.3, 0.7]}),
+        json!({"stops": stops, "method": "classic", "midpoints": [0.3]}),
+    ] {
+        assert!(app.run("layer.layerStyle.stroke", params.clone()).is_err(), "{params} is refused");
+    }
+    let params = json!({"fillType": "gradient", "stops": stops, "method": "classic", "midpoints": [0.3]});
+    assert!(app.run("layer.layerStyle.stroke", params).is_ok(), "a midpoint with a method is taken");
+}
+
+/// Custom chosen on the Stroke page after a pick with midpoints: New Style and OK leave the midpoints out, which
+/// Custom does not bake, instead of being refused.
+#[test]
+fn custom_chosen_on_a_stroke_after_a_pick_with_midpoints_applies() {
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.stroke", json!({"size": 4, "fillType": "gradient", "stops": [[0, "#000000"], [1, "#0000ff"]]})).unwrap();
+    let mut imported = GradientPreset::new("Imported", &["#000000", "#808080", "#ffffff"]);
+    imported.color_midpoints = vec![0.5, 0.25, 0.7];
+    app.session.presets_mut().gradients = vec![Group::new("Imports", vec![imported])];
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let id = open(&mut app, Some(EffectKind::Stroke.key())).unwrap();
+    let stroke = first_of(&app, id, EffectKind::Stroke);
+    let mut h = harness(app);
+    let field = gradient_field(&h);
+    click_at(&mut h, arrow(field));
+    h.query_all_by_label("Imported").next().expect("the Imported row").click();
+    h.run_steps(4);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+    edit(h.state_mut(), id, |d| d.set_param(stroke, "method", StyleValue::Text("custom".into())));
+    h.run_steps(4);
+
+    let app = h.state_mut();
+    super::save_new_style(app, id, layer);
+    assert!(!app.ui.status_error, "New Style saves the style: {}", app.ui.status);
+    ok(app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let applied = layer_effects(&app.session).into_iter().find_map(|e| match e {
+        Effect::Stroke(s) => Some(s.paint),
+        _ => None,
+    });
+    let Some(photocraft_doc::FxPaint::Gradient(gradient)) = applied else { panic!("a gradient stroke: {applied:?}") };
+    assert_eq!(gradient.stops.len(), 3, "OK applies the picked stops: {:?}", gradient.stops);
+}
+
+/// Delete removes the row that was clicked, not an earlier preset of the same name nor one of its name in a subfolder.
+#[test]
+fn delete_in_the_popup_removes_the_clicked_row_and_no_like_named_one() {
+    let mut app = app_with_layer(32);
+    let preset = |color: &str| GradientPreset::new("Same", &[color, "#ffffff"]);
+    let mut folder = Group::new("Mine", vec![preset("#ff0000"), preset("#00ff00")]);
+    folder.subgroups = vec![Group::new("Nested", vec![preset("#0000ff")])];
+    app.session.presets_mut().gradients = vec![folder.clone()];
+    let _ = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+
+    preset_action(&mut app, GradientAction::Delete(GradientKey::preset(1, 1)));
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    folder.items.pop();
+    assert_eq!(app.session.presets().gradients, [folder]);
+}
+
+/// Smoothness on a gradient without a method that holds more stops than a command takes cannot be applied: the editor
+/// leaves the gradient as it was and says so, and OK still applies the dialog's other edits.
+#[test]
+fn smoothness_on_too_many_stops_without_a_method_leaves_ok_working() {
+    use photocraft_color::Color;
+    use photocraft_engine::layer_style::MAX_STOPS;
+
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.gradientOverlay", json!({"stops": [[0, "#000000"], [1, "#ffffff"]]})).unwrap();
+    let n = MAX_STOPS + 1;
+    let at = |i: usize| i as f32 / (n - 1) as f32;
+    let stops: Vec<(f32, Color)> = (0..n).map(|i| (at(i), Color::rgb(at(i), 0.0, 1.0 - at(i)))).collect();
+    let state = app.session.active_mut().unwrap();
+    let active_layer = state.active_layer.unwrap();
+    let loaded = &mut std::sync::Arc::make_mut(state.doc_mut()).layer_mut(active_layer).unwrap().effects.items[0];
+    let Effect::GradientOverlay { gradient, .. } = loaded else { panic!("an overlay") };
+    gradient.stops = stops.clone();
+
+    let id = open(&mut app, Some(EffectKind::GradientOverlay.key())).unwrap();
+    let overlay = first_of(&app, id, EffectKind::GradientOverlay);
+    let child = ask_for_editor(&mut app, id, overlay);
+    set_in_editor(&mut app, child, "smoothness", json!(50));
+    ok(&mut app, child);
+    let ctx = app.ctx().clone();
+    take(&mut app, &ctx);
+    assert!(app.ui.status_error, "the status line says why Smoothness is not taken");
+    app.ui.status_error = false;
+    edit(&mut app, id, |d| d.set_param(overlay, "opacity", StyleValue::Number(50.0)));
+    ok(&mut app, id);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let Effect::GradientOverlay { common, gradient, interpolation, .. } = overlay_effect(&app) else { panic!("an overlay") };
+    assert!((common.opacity - 0.5).abs() < 1e-6, "the other edit applies");
+    assert_eq!(gradient.stops, stops, "the gradient keeps every stop");
+    assert!(interpolation.is_none());
+}

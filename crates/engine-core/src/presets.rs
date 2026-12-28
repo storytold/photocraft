@@ -598,6 +598,18 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
     }
 }
 
+/// The preset a `position` names exactly: the one at that index of the top group `group`, which must be `name`. A
+/// name alone can reach a subgroup's preset, or an earlier one of the same name.
+fn find_position<T: Named>(groups: &[Group<T>], name: &str, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
+    let group = req_str(p, "group", cmd)?;
+    let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
+    let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
+    if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
+        return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
+    }
+    Ok(Loc::Top(gi, ii))
+}
+
 /// The preset named `name` in `groups` or their subgroups, optionally within `group`.
 pub(crate) fn find_item<'a, T: Named>(groups: &'a [Group<T>], name: &str, group: Option<&str>) -> Option<&'a T> {
     find_loc(groups, name, group).map(|loc| loc.item(groups))
@@ -673,6 +685,11 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             Ok(json!({"name": to}))
         }
         "delete" => {
+            // A `position` names one row exactly, as it does for a move.
+            if let Some(position) = p.get("position").filter(|value| !value.is_null()) {
+                find_position(groups, req_str(p, "preset", cmd)?, position, p, cmd)?.take(groups);
+                return Ok(json!({"deleted": 1}));
+            }
             let names: Vec<String> = match p.get("preset") {
                 Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
                 _ => vec![req_str(p, "preset", cmd)?.to_string()],
@@ -698,13 +715,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             // A `position` names the source exactly: the preset at that index of the top group `group`.
             let source_position = p.get("position").filter(|value| !value.is_null());
             let loc = if let Some(position) = source_position {
-                let group = req_str(p, "group", cmd)?;
-                let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
-                let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
-                if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
-                    return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
-                }
-                Loc::Top(gi, ii)
+                find_position(groups, name, position, p, cmd)?
             } else {
                 find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?
             };
@@ -794,7 +805,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
 }
 
 /// Params doc for the generic group commands.
-pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"presetPath":[names]? (exact row path),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"parent":name? (the top group holding a subgroup destination/target: move/renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
+pub(crate) const GROUP_EDIT_PARAMS: &str = r##"{"action":"rename|delete|move|newGroup|renameGroup|deleteGroup","preset":name|[names] (rename/delete/move),"presetPath":[names]? (exact row path),"group":name? (narrows the lookup; the group for renameGroup/deleteGroup),"parent":name? (the top group holding a subgroup destination/target: move/renameGroup/deleteGroup),"name":str (rename: new name; newGroup/renameGroup: group name),"to":group (move),"position":n? (move source, or the one gradient or style preset to delete, zero-based, requires group and matching preset),"index":n? (move destination, zero-based after removing the source)}"##;
 
 /// Every preset-panel command.
 pub fn specs() -> Vec<CommandSpec> {

@@ -345,12 +345,22 @@ struct Opened {
 /// shows as opened goes back to what the instance held, so an unchanged or cancelled editor leaves the draft as it was.
 /// A value already in the draft is not written again. An overlay without a recorded method (shown as `custom`, whose
 /// stops are used as they are) takes Classic, with the Smoothness the editor shows, once the editor changes a midpoint
-/// or Smoothness, which only a method bakes, so the edit reaches the document instead of being dropped.
+/// or Smoothness, which only a method bakes, so the edit reaches the document instead of being dropped. Classic bakes
+/// the stops sent with it, and a command takes at most `MAX_STOPS`: on a longer list the gradient stays as it opened
+/// and the status line says why, instead of an OK that refuses the whole dialog.
 fn write_back(app: &mut PhotocraftApp, parent: DialogId, instance: EffectId, field: &str, edited: &EditedGradient, opened: &Opened) {
+    let custom = matches!(&opened.method, Some(StyleValue::Text(method)) if method == "custom");
+    let baked = !same_midpoints(&edited.stops, &opened.initial.stops) || edited.smoothness != opened.initial.smoothness;
+    let max = photocraft_engine::layer_style::MAX_STOPS;
+    let too_long = custom && baked && edited.stops.color.len() > max;
+    if too_long {
+        app.ui.status_error = true;
+        app.ui.status = crate::i18n::fmt(tl!("Smoothness and colour midpoints need at most {count} colour stops"), &[("count", &max.to_string())]);
+    }
+    let edited = if too_long { &opened.initial } else { edited };
+    let converted = custom && baked && !too_long;
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(parent) else { return };
     let stops = if edited.stops == opened.initial.stops { opened.stops.clone() } else { Some(StyleValue::Gradient(edited.stops.clone())) };
-    let baked = !same_midpoints(&edited.stops, &opened.initial.stops) || edited.smoothness != opened.initial.smoothness;
-    let converted = matches!(&opened.method, Some(StyleValue::Text(method)) if method == "custom") && baked;
     // The Smoothness goes with an automatic Classic: it marks the conversion as the editor's, so OK bakes the stops
     // the editor showed even after a later session puts the midpoints back halfway, instead of rebuilding from the
     // end colours as a method chosen on the page does.
@@ -431,6 +441,8 @@ struct Shown {
     groups: std::sync::Arc<Vec<GradientPresetGroup>>,
     /// How many folders lead the list outside the library (the factory gradient).
     lead: usize,
+    /// Where each library folder's rows sit in the library ([`super::gradient_positions`]).
+    places: std::sync::Arc<Vec<Vec<usize>>>,
 }
 
 /// Where the popup's [`Shown`] folders are kept.
@@ -450,15 +462,17 @@ fn stamp(app: &PhotocraftApp) -> u64 {
     hasher.finish()
 }
 
-/// The preset the gradient popup's `key` names: its folder's name and its own, from the folders the dialog shows, so an
-/// action acts on the preset that was clicked even when the library moved since. `None` for the factory gradient,
-/// which is no preset.
-fn preset_at(app: &PhotocraftApp, key: GradientKey) -> Option<(String, String)> {
+/// The preset the gradient popup's `key` names: its folder's name, its own and its place in the folder, from the
+/// folders the dialog shows, so an action acts on the preset that was clicked even when the library moved since, and
+/// never on a like-named one. `None` for the factory gradient, which is no preset.
+fn preset_at(app: &PhotocraftApp, key: GradientKey) -> Option<(String, String, usize)> {
     let GradientKey::Preset { group, index, .. } = key else { return None };
     let shown = app.ctx().data(|d| d.get_temp::<Shown>(shown_id()))?;
-    let folder = shown.groups.get(group).filter(|_| group >= shown.lead)?;
+    let at = group.checked_sub(shown.lead)?;
+    let folder = shown.groups.get(group)?;
     let (name, _) = folder.presets.get(index)?;
-    Some((folder.name.clone(), name.clone()))
+    let position = *shown.places.get(at)?.get(index)?;
+    Some((folder.name.clone(), name.clone(), position))
 }
 
 /// `gradient.presets.new` params for `stops`: the colours as `#rrggbb` and the transparency in percent.
@@ -475,7 +489,8 @@ fn preset_params(stops: &GradientStops) -> Value {
 fn refresh(app: &mut PhotocraftApp) {
     let groups = super::gradient_presets(app);
     let lead = groups.len() - super::gradient_library(app).len();
-    let shown = Shown { stamp: stamp(app), groups: std::sync::Arc::new(groups.clone()), lead };
+    let places = std::sync::Arc::new(super::gradient_positions(app));
+    let shown = Shown { stamp: stamp(app), groups: std::sync::Arc::new(groups.clone()), lead, places };
     if let Some((id, ..)) = app.layer_style_target
         && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedLayerStyle>(id)
     {
@@ -514,7 +529,9 @@ pub(super) fn preset_action(app: &mut PhotocraftApp, action: GradientAction) {
             app.ui.status = crate::i18n::fmt(message, &[("name", name)]);
         }),
         GradientAction::Delete(key) => match preset_at(app, key) {
-            Some((group, name)) => app.run("gradient.presets.edit", json!({"action": "delete", "preset": name, "group": group})),
+            Some((group, name, position)) => {
+                app.run("gradient.presets.edit", json!({"action": "delete", "preset": name, "group": group, "position": position}))
+            }
             None => Err(tl!("That gradient is not a preset").to_string()),
         },
         GradientAction::AppendDefaults => app.run("gradient.presets.reset", json!({"append": true})),

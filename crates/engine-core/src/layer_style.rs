@@ -216,7 +216,7 @@ fn midpoints_param(p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
     let Some(v) = p.get("midpoints") else { return Ok(None) };
     let bad = |msg: String| EngineError::BadParams { cmd: cmd.into(), msg };
     // No cap of its own: a recorded gradient can hold more stops than a command takes, and the count is checked
-    // against the stops the midpoints divide ([`check_overlay_midpoints`]).
+    // against the stops the midpoints divide ([`check_midpoints`]).
     let a = v.as_array().ok_or_else(|| bad("\"midpoints\" must be an array of numbers in 0.05..0.95".into()))?;
     let mut midpoints = Vec::with_capacity(a.len());
     for (i, m) in a.iter().enumerate() {
@@ -233,18 +233,26 @@ fn midpoints_param(p: &Value, cmd: &str) -> Result<Option<Vec<f32>>> {
 }
 
 /// `Err` when the `midpoints` of `p` are malformed ([`midpoints_param`]) or do not hold one entry per segment between
-/// the stops of the Gradient Overlay `fx` holds after the edit: its recorded source's stops, the given ones or those
-/// already there. A gradient without a recorded method uses its stops as they are and keeps no midpoints, so any but
-/// halfway ones are refused there instead of being dropped.
-pub(crate) fn check_overlay_midpoints(fx: &Effect, p: &Value, cmd: &str) -> Result<()> {
-    let (Effect::GradientOverlay { gradient, interpolation, .. }, Some(given)) = (fx, p.get("midpoints").and_then(Value::as_array)) else {
-        return Ok(());
+/// the stops of the gradient `fx` (a Gradient Overlay or a gradient Stroke) holds after the edit: its recorded source's
+/// stops, the given ones or those already there. A gradient without a recorded method uses its stops as they are and
+/// keeps no midpoints, so any but halfway ones are refused there instead of being dropped. So are they on a Stroke
+/// whose params do not name the Gradient Fill Type, which alone applies them.
+pub(crate) fn check_midpoints(fx: &Effect, p: &Value, cmd: &str) -> Result<()> {
+    let Some(given) = p.get("midpoints").and_then(Value::as_array) else { return Ok(()) };
+    let (gradient, interpolation) = match fx {
+        Effect::GradientOverlay { gradient, interpolation, .. } => (gradient, interpolation),
+        Effect::Stroke(StrokeFx { paint: FxPaint::Gradient(gradient), fill, .. }) => (gradient, &fill.interpolation),
+        _ => return Ok(()),
     };
     let midpoints = midpoints_param(p, cmd)?;
+    let off_halfway = midpoints.is_some_and(|m| !m.is_empty());
+    if off_halfway && matches!(fx, Effect::Stroke(_)) && p.get("fillType").and_then(Value::as_str) != Some("gradient") {
+        return Err(bad(cmd, "\"midpoints\" on a stroke need \"fillType\": \"gradient\""));
+    }
     let stops = match interpolation {
         Some(source) => &source.stops,
         None => {
-            if midpoints.is_some_and(|m| !m.is_empty()) {
+            if off_halfway {
                 return Err(bad(cmd, "\"midpoints\" need a \"method\" other than custom: a gradient without one uses its stops as they are"));
             }
             // Halfway ones are taken there, as many as the segments between the stops it uses.
@@ -1322,7 +1330,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 }
                 let opening = if let Effect::Satin(satin) = &fx { Some([satin.angle, satin.distance, satin.size]) } else { None };
                 overlay_effect(&mut fx, &params);
-                check_overlay_midpoints(&fx, &params, CMD)?;
+                check_midpoints(&fx, &params, CMD)?;
                 clamp_satin_edit(&mut fx, opening);
                 fx
             }
@@ -1333,7 +1341,7 @@ fn replace_effects(s: &mut Session, p: &Value) -> Result<Value> {
                     check_stroke_style(&params, CMD)?;
                 }
                 let mut fx = effect_from_params(kind, &params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
-                check_overlay_midpoints(&fx, &params, CMD)?;
+                check_midpoints(&fx, &params, CMD)?;
                 clamp_satin_edit(&mut fx, None);
                 fx
             }
@@ -1434,7 +1442,7 @@ fn set_effect(s: &mut Session, p: &Value, kind: &str) -> Result<Value> {
         check_stroke_style(p, &format!("layer.layerStyle.{kind}"))?;
     }
     let mut fx = effect_from_params(kind, p).ok_or_else(|| EngineError::Other(format!("unknown effect {kind}")))?;
-    check_overlay_midpoints(&fx, p, &format!("layer.layerStyle.{kind}"))?;
+    check_midpoints(&fx, p, &format!("layer.layerStyle.{kind}"))?;
     clamp_satin_edit(&mut fx, None);
     let (fx, pattern) = crate::pattern_cmds::resolve_effect(s, fx)?;
     let (fx, stroke_pattern) = crate::pattern_cmds::resolve_stroke_pattern(s, fx, p)?;
@@ -1581,7 +1589,7 @@ pub fn specs() -> Vec<CommandSpec> {
         style_cmd!(
             "stroke",
             "Stroke…",
-            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
+            r##"{"layer":id|name|reference? (default: active layer),"size":px=1,"position":"inside|outside|center","fillType":"color|gradient|pattern"? (the stroke's paint; without it from/stops build a gradient and color a solid colour. This command builds the stroke anew, so a key left out takes its default; layer.layerStyle.replace with the stroke's fx edits its paint in place),"color":"#rrggbb","from":"#rrggbb","to":"#rrggbb","stops":[[0..1,"#rrggbb"],.]?,"opacityStops":[[0..1,0..100],.]?,"midpoints":[0.05..0.95,.]? (one per segment between the colour stops; 0.5 is halfway; others need fillType gradient and a method other than custom),"method":"classic|perceptual|linear|smooth|custom"?,"smoothness":0..100=100,"style":"linear|radial|angle|reflected|diamond|shapeburst","angle":deg,"scale":10..150=100,"reverse":bool,"offset":[x,y]?,"align":bool=true,"dither":bool=false,"pattern":id|name? (pattern fill; when none, the Patterns panel's selected pattern, else the first library pattern),"patternScale":1..1000=100,"link":bool=true,"phaseX":px,"phaseY":px,"opacity":0..100,"blend":str,"overprint":bool,"add":bool}"##
         ),
         style_cmd!(
             "colorOverlay",

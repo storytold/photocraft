@@ -302,7 +302,14 @@ fn gradient_values(values: &mut Value, g: &Gradient, source: Option<&GradientInt
 /// value of the new type's rows goes too, as for a new instance. The gradient's values go only with a Gradient Fill
 /// Type.
 pub(super) fn entry(fx: Option<&Value>, mut params: Value) -> Value {
-    let Some(fx) = fx else { return json!({"kind": "stroke", "params": super::with_defaults("stroke", &params)}) };
+    let Some(fx) = fx else {
+        // After the defaults, which hold midpoints of their own.
+        let mut params = super::with_defaults("stroke", &params);
+        super::drop_custom_midpoints(&mut params);
+        return json!({"kind": "stroke", "params": params});
+    };
+    // Before the unchanged values go: an unchanged Custom is one of them.
+    super::drop_custom_midpoints(&mut params);
     if let Ok(original) = serde_json::from_value::<Effect>(fx.clone()) {
         drop_unchanged(&mut params, &super::values_of(&original, 0.0));
     }
