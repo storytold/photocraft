@@ -199,11 +199,7 @@ fn bounded_coverage(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRender
     if require_complete && r.budget_exhausted() {
         return None;
     }
-    let b = r.bounds();
-    if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
-        return None;
-    }
-    Some(r.dense_coverage())
+    r.try_dense_coverage(max_pixels)
 }
 
 /// A lower bound on the pixels [`stroke_coverage_within`] will cover: the box the stroke's input
