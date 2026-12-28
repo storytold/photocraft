@@ -485,8 +485,12 @@ fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> ApplyOutcome {
     if let Some(target) = &commit.target {
         params["targetWidth"] = json!(px(target.width));
         params["targetHeight"] = json!(px(target.height));
-        // A paused action's step keeps the method it recorded; the preference stands in only where none was.
-        let resample = paused.and_then(|p| p.resample).unwrap_or_else(|| crate::sizing::pref_resample(app.session.prefs().general.image_interpolation));
+        // A paused action's step keeps the method it recorded; the preference stands in only where none was, and where
+        // the step recorded "none" (no resampling) before the user gave it a target size, which needs a method.
+        let resample = paused
+            .and_then(|p| p.resample)
+            .filter(|method| *method != "none")
+            .unwrap_or_else(|| crate::sizing::pref_resample(app.session.prefs().general.image_interpolation));
         params["resample"] = json!(resample);
         if let Some(resolution) = target.resolution {
             params["resolution"] = json!(resolution);
@@ -543,6 +547,12 @@ fn upright_view(app: &mut PhotocraftApp, key: CropDocKey) {
 /// A crop is pending: a frame was drawn, moved, resized, turned or keyed, not just the untouched default one.
 pub fn pending(app: &PhotocraftApp) -> bool {
     app.ui.tool == Tool::Crop && (app.canvas_tools.crop.tool.session().pending() || app.paused_playbacks.crop.is_some())
+}
+
+/// An action is paused at its Crop step. The Esc route calls this after the overlay's chance to take Esc, so a pass that
+/// has no frame for the overlay yet (the first one after the pause) still cancels the playback.
+pub(crate) fn paused_at_crop(app: &PhotocraftApp) -> bool {
+    app.ui.tool == Tool::Crop && app.paused_playbacks.crop.is_some()
 }
 
 /// A pending crop in default mode: the document shows the Crop Preview layer in place of its layers, as Photoshop

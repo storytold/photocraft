@@ -370,6 +370,12 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
+    // An action paused at its Crop step cancels on an Esc the overlay did not take, as in the first pass after the
+    // pause, before the Crop tool has a frame to take it.
+    if !esc_taken && crate::crop_ui::paused_at_crop(app) && crate::window_keys::take_escape(ctx) {
+        crate::crop_ui::discard(app);
+        return;
+    }
     // The Brush and the Selection Brush leave the selection alone on an idle Esc, as the reference
     // application does (#17609, #20341).
     if !esc_taken

@@ -403,3 +403,44 @@ fn a_refused_crop_commit_after_the_gate_keeps_the_action_history_suspended() {
     assert!(layer_names(&app).contains(&"AfterRefused".to_string()));
     assert!(app.paused_playbacks.paused.is_empty());
 }
+
+#[test]
+fn escape_right_after_the_pause_cancels_the_crop_step_and_keeps_the_selection() {
+    let mut app = new_doc_app(200, 100);
+    app.run("select.rect", json!({"x": 20, "y": 15, "width": 80, "height": 50})).unwrap();
+    add_action(
+        &mut app,
+        "CropEarlyEsc",
+        vec![("image.crop", json!({"x": 20, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterCrop"}))],
+        &[0],
+    );
+    let v = play(&mut app, &json!({"action": "CropEarlyEsc"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    assert!(app.canvas_tools.crop.tool.frame().is_none(), "no canvas pass has made a frame yet");
+
+    crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
+    assert!(app.paused_playbacks.crop.is_none(), "Esc ends the paused crop");
+    assert!(app.paused_playbacks.paused.is_empty());
+    assert!(!layer_names(&app).contains(&"AfterCrop".to_string()));
+    assert_eq!(app.ui.status, "Action playback stopped");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "Esc cancelled the crop, not the selection");
+}
+
+#[test]
+fn a_recorded_no_resample_crop_takes_the_preference_once_the_user_adds_a_target_size() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "NoneThenSize",
+        vec![("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 100, "resample": "none"})), ("layer.new.layer", json!({"name": "AfterNone"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "NoneThenSize"})).unwrap();
+    app.ui.tool_options.crop.ratio = CropRatio::Size;
+    app.ui.tool_options.crop.size.width = Some(CropLength::new(50.0, UnitKind::Pixels));
+    app.ui.tool_options.crop.size.height = Some(CropLength::new(25.0, UnitKind::Pixels));
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert_eq!(doc_size(&app), (50, 25));
+    assert!(layer_names(&app).contains(&"AfterNone".to_string()));
+}
