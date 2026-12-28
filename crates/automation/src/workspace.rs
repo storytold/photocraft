@@ -877,6 +877,12 @@ pub fn authorize_engine_command(id: &str, params: &Value) -> Result<(), Automati
             | "file.scripts.flattenAllMasks"
             | "file.scripts.deleteAllEmptyLayers"
             | "file.export.exportPreferences"
+            // Saved paper sizes: a name and two lengths, kept with the other presets.
+            | "file.print.paperPresets.list"
+            | "file.print.paperPresets.get"
+            | "file.print.paperPresets.save"
+            | "file.print.paperPresets.rename"
+            | "file.print.paperPresets.delete"
     );
     if id.starts_with("file.") && !safe_file_command {
         return Err(command_error(id));

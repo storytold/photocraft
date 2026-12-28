@@ -934,6 +934,18 @@ fn filesystem_commands_fail_closed() {
 }
 
 #[test]
+fn paper_presets_are_managed_over_automation_but_printing_stays_refused() {
+    for name in ["list", "get", "save", "rename", "delete"] {
+        let id = format!("file.print.paperPresets.{name}");
+        assert!(authorize_engine_command(&id, &serde_json::json!({"name": "Card"})).is_ok(), "{id}");
+        assert!(authorize_desktop_engine_command(&id, &serde_json::json!({"name": "Card"})).is_ok(), "{id}");
+    }
+    for id in ["file.print", "file.printOneCopy", "file.print.printers"] {
+        assert!(authorize_engine_command(id, &serde_json::json!({})).is_err(), "{id}");
+    }
+}
+
+#[test]
 fn measurement_log_export_authorization_requires_a_path_free_headless_request() {
     const ID: &str = "measurementLog.export";
     for params in [serde_json::Value::Null, serde_json::json!({}), serde_json::json!({"rows": []})] {
