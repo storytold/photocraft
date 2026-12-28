@@ -267,3 +267,25 @@ fn an_apply_refused_by_a_pixel_lock_leaves_a_floating_selection_floating() {
     assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
     assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
 }
+
+/// A generative layer is refused, and before a floating selection on another layer drops.
+#[test]
+fn a_generative_layer_is_refused_before_a_floating_selection_drops() {
+    let (mut s, first) = setup("rgb", 8);
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let generative = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.vectorMask.currentPath", json!({})).unwrap();
+    let l = Arc::make_mut(s.active_mut().unwrap().doc_mut()).layer_mut(generative).unwrap();
+    let shown = l.surface().unwrap().clone();
+    l.generative = Some(Arc::new(photocraft_doc::Generative::new("a cloud", vec![shown])));
+    refused(&mut s, json!({"layer": generative.0}), "generative layer");
+    s.execute("layer.select", json!({"layer": first.0})).unwrap();
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    assert!(s.active().unwrap().floating.is_some());
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute(APPLY, json!({"layer": generative.0})).unwrap_err().to_string();
+    assert!(err.contains("generative layer"), "{err}");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no Move step");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+}

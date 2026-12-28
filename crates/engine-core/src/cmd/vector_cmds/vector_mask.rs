@@ -286,6 +286,15 @@ fn apply_refusal(layer: &photocraft_doc::Layer) -> Result<()> {
     if layer.locks.all {
         return Err(EngineError::Other(format!("layer \"{}\" is locked", layer.name)));
     }
+    // What `paint_surface` refuses once the command runs: pixels that are one of a generative
+    // layer's variations, and a surface with no transparency to scale. Asked here too, so a call
+    // that cannot bake is refused before dispatch drops a floating selection.
+    if layer.generative.is_some() {
+        return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    if layer.surface().is_some_and(|surf| !surf.format().alpha) {
+        return Err(EngineError::Other("the layer has no transparency to apply the vector mask to".into()));
+    }
     // Effects laid out from the pixels would move with the new alpha: a vector mask that hides
     // the effects is not part of what they are built from, and an aligned Gradient Overlay spans
     // the bounds of the half-opaque pixels. Baking either would change the composite.
@@ -329,7 +338,7 @@ pub(crate) fn vector_mask_apply_refusal(s: &Session, p: &Value) -> Result<()> {
 /// Apply Vector Mask: multiplies the pixels' alpha by the vector mask as the compositor shows it,
 /// density and feather included, then removes the vector mask in one step. A layer mask stays as
 /// it was. Measured in the reference on pixel layers; every other kind of layer, a frame, a
-/// disabled vector mask, the layer's own Lock All, a mask that hides the layer's effects and an
+/// disabled vector mask, the layer's own Lock All, a generative layer, a surface without transparency, a mask that hides the layer's effects and an
 /// aligned Gradient Overlay are refused with a reason (#31380).
 pub(super) fn vector_mask_apply(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_id(s, p)?;
