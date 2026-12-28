@@ -25,7 +25,12 @@ fn reduce_noise_hints_reach_both_controls() {
         PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
         h.run_steps(4);
         for (role, label, phrase) in [(Role::SpinButton, "Strength", "smooth grain"), (Role::CheckBox, "Remove JPEG Artifact", "block edges")] {
-            let node = h.get_by_role_and_label(role, label);
+            // The label capitalization changes separately in #31746. Check the hint with either spelling.
+            let node = if role == Role::CheckBox {
+                h.query_by_role_and_label(role, label).unwrap_or_else(|| h.get_by_role_and_label(role, "Remove Jpeg Artifact"))
+            } else {
+                h.get_by_role_and_label(role, label)
+            };
             let description = node.accesskit_node().description().unwrap_or_default();
             assert!(description.contains(phrase), "{label} exposes {description:?}");
         }

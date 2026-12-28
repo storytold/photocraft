@@ -232,3 +232,23 @@ fn svg_stack_and_source_caches_refuse_omitted_images() {
     }
     assert!(stack_image("Complete.svg", SVG, PixelFormat::RGBA32F, photocraft_doc::StackMode::Mean).is_ok());
 }
+
+/// The commands that turn SVG contents into layers say which shapes came out as pixels.
+#[test]
+fn commands_that_open_svg_contents_say_what_is_no_longer_editable() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><linearGradient id="g" x2="0.25" spreadMethod="reflect"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/></svg>"##;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    crate::file_cmds::place_bytes(&mut s, "Bands.svg", svg.to_vec(), None, &json!({"smartObject": true})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let export = json!({"path": dir.path().join("Bands.pcraft").to_str().unwrap()});
+    // Edit Contents last: it makes the contents the active document.
+    for (id, params) in [("exportContents", export), ("convertToLayers", json!({})), ("editContents", json!({}))] {
+        if id == "editContents" {
+            s.execute("edit.undo", json!({})).unwrap();
+        }
+        let reply = s.execute(&format!("layer.smartObjects.{id}"), params).unwrap();
+        let told = reply["warnings"].as_array().is_some_and(|w| w.iter().any(|w| w.as_str().is_some_and(|w| w.contains("not editable"))));
+        assert!(told, "{id}: {reply}");
+    }
+}

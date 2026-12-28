@@ -195,6 +195,7 @@ pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
 pub use dialogs::distort_ui;
+pub use dialogs::duplicate_image_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
@@ -961,6 +962,9 @@ pub struct PhotocraftApp {
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
+    /// The outcome of the Convert to Profile smart object question that a control `ui.dialog.confirm` reports: a
+    /// refused question or an answer's conversion. Cleared at each control confirm.
+    pub(crate) convert_smart_reply: Option<Result<serde_json::Value, String>>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,
     /// Set once the user has agreed to quit, so the resulting close request goes through.
     pub(crate) allow_close: bool,
@@ -1056,6 +1060,8 @@ mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
 #[cfg(test)]
+mod displace_dialog_reset_tests;
+#[cfg(test)]
 mod displace_scale_unit_tests;
 #[cfg(test)]
 mod dodge_airbrush_bar_tests;
@@ -1102,6 +1108,8 @@ mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
 mod motion_blur_angle_fold_tests;
 #[cfg(test)]
+mod oil_paint_lighting_rows_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
@@ -1136,6 +1144,10 @@ mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_percent_sign_tests;
+#[cfg(test)]
+mod ripple_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
 mod shape_blur_reset_tests;
@@ -1151,6 +1163,10 @@ mod smudge_alt_finger_tests;
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
+#[cfg(test)]
+mod wave_script_values_tests;
+#[cfg(test)]
+mod zigzag_last_values_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1482,6 +1498,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod free_transform_video_layer_tests;
 #[cfg(test)]
+mod free_transform_zone_size_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_auto_hide_tests;
@@ -1524,6 +1542,8 @@ mod content_credentials_save_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_selection_channel_order_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -1660,6 +1680,8 @@ mod options_bar_label_drag_focus_tests;
 #[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
+mod options_bar_size_empty_text_tests;
+#[cfg(test)]
 mod options_bar_size_stroke_rounding_tests;
 #[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
@@ -1777,6 +1799,9 @@ mod clone_source_angle_range_tests;
 mod view_sync_tests;
 
 #[cfg(test)]
+mod wave_min_max_tests;
+
+#[cfg(test)]
 mod stamp_tests;
 
 #[cfg(test)]
@@ -1887,6 +1912,10 @@ mod artboards_include_name_dialog_tests;
 #[cfg(test)]
 mod doc_tab_menu_tests;
 #[cfg(test)]
+mod guides_menu_no_document_tests;
+#[cfg(test)]
+mod image_adjustments_menu_separator_tests;
+#[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_snap_tests;
@@ -1896,6 +1925,8 @@ mod selection_move_step_tests;
 mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
+#[cfg(test)]
+mod wave_slider_whole_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
@@ -2021,7 +2052,13 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod clone_source_temporary_overlay_tests;
+
+#[cfg(test)]
 mod view_compare_split_mode_tests;
+
+#[cfg(test)]
+mod view_compare_views_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
@@ -2031,6 +2068,9 @@ mod character_style_options_preview_tests;
 
 #[cfg(test)]
 mod polar_coordinates_radio_tests;
+
+#[cfg(test)]
+mod layer_comps_delete_confirm_tests;
 
 #[cfg(test)]
 mod view_pixel_aspect_label_tests;
@@ -2046,3 +2086,6 @@ mod warp_session_undo_tests;
 
 #[cfg(test)]
 mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;

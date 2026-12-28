@@ -2913,18 +2913,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather and Smooth with Apply Effect at Canvas Bounds (Expand and Contract carry
-/// that choice), and #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or
-/// phase, can't be written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase can't be
+/// written, so strict export refuses it. Its defaults still export and round-trip. (Feather and
+/// Smooth with Apply Effect at Canvas Bounds, #7540-#7542, now carry that choice: see
+/// `feather_canvas_bounds_tests` and `smooth_canvas_bounds_tests`.)
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.smooth"] {
-        assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
-        let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
-        let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new(id, json!({"radius": 2}))]);
-    }
     let bucket = |extra: Value| {
         let mut p = json!({"x": 5, "y": 5, "contents": "pattern", "opacity": 70, "tolerance": 80});
         if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -7379,6 +7374,21 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     ] {
         assert!(export_item("layer.layerStyle.blendingOptions", &p, "S").is_none(), "{p}");
     }
+}
+
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
 }
 
 /// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is
