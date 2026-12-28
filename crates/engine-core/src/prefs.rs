@@ -303,7 +303,7 @@ impl PathOptionsColor {
     }
 }
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
-choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
+choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Large);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
@@ -313,6 +313,10 @@ choice!(
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
     /// fastest and softest. Photoshop's Camera Raw has no such choice.
     RawDemosaic { Ahd = "ahd", Mhc = "mhc", Bilinear = "bilinear" } default Ahd
+);
+choice!(
+    /// RAW Defaults › Intent: the rendering intent a raw is converted to a CMYK space with (#17772).
+    RawIntent { Perceptual = "perceptual", Relative = "relative" } default Relative
 );
 
 impl Unit {
@@ -1823,7 +1827,7 @@ impl Default for TypePrefs {
             show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
-            font_preview: FontPreview::Medium,
+            font_preview: FontPreview::Large,
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
@@ -1879,6 +1883,12 @@ pub struct RawDefaults {
     pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
+    /// The rendering intent of the conversion to a CMYK [`Self::color_space`]; the other spaces
+    /// convert Relative Colorimetric whatever it holds (#17772).
+    pub intent: RawIntent,
+    /// Simulate Paper & Ink for a CMYK [`Self::color_space`]. It is stored only: the conversion
+    /// is the same with it on or off (#17772).
+    pub simulate_paper_ink: bool,
     /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
@@ -1895,19 +1905,22 @@ pub struct RawDefaults {
     pub open_in_camera_raw: bool,
     /// The demosaic method raws are developed with; the open-time Camera Raw dialog starts from it.
     pub demosaic: RawDemosaic,
-    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
-    /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off disables automatic writes.
+    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`).
+    /// The older preference name remains readable and writable alongside `ignore_xmp_sidecars`.
     pub write_xmp_sidecars: bool,
-    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
-    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
-    /// selects the historical sidecar/read-only behavior and clears this flag.
+    /// Ignore adjacent XMP sidecars when opening raws and leave them alone on Open or Done.
     pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Apply one sidecar policy through both the current and legacy preference keys.
+    pub(super) fn set_ignore_sidecars(&mut self, ignore: bool) {
+        self.ignore_xmp_sidecars = ignore;
+        self.write_xmp_sidecars = !ignore;
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
@@ -1950,11 +1963,13 @@ pub enum RawColorSpace {
     DisplayP3,
     Rec2020,
     Lab,
+    /// The built-in Coated CMYK profile (`coated-cmyk`).
+    CoatedCmyk,
     Installed(String),
 }
 
 impl RawColorSpace {
-    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab"];
+    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab", "coatedCmyk"];
 
     const INSTALLED_PREFIX: &str = "installed:";
 
@@ -1966,6 +1981,7 @@ impl RawColorSpace {
             "displayP3" => Self::DisplayP3,
             "rec2020" => Self::Rec2020,
             "lab" => Self::Lab,
+            "coatedCmyk" => Self::CoatedCmyk,
             path => Self::Installed(path.strip_prefix(Self::INSTALLED_PREFIX).filter(|p| !p.is_empty())?.to_owned()),
         })
     }
@@ -1978,6 +1994,7 @@ impl RawColorSpace {
             Self::DisplayP3 => "displayP3".into(),
             Self::Rec2020 => "rec2020".into(),
             Self::Lab => "lab".into(),
+            Self::CoatedCmyk => "coatedCmyk".into(),
             Self::Installed(path) => format!("{}{path}", Self::INSTALLED_PREFIX).into(),
         }
     }
@@ -1991,13 +2008,34 @@ impl RawColorSpace {
             Self::DisplayP3 => "display-p3",
             Self::Rec2020 => "rec2020",
             Self::Lab => "lab-d50",
+            Self::CoatedCmyk => "coated-cmyk",
             Self::Installed(path) => path,
         }
     }
 
     /// The same eligible installed RGB destinations as Convert to Profile.
     pub fn installed_rgb() -> Vec<crate::installed_profiles::InstalledProfile> {
-        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft_cms::ColorSpace::Rgb && p.is_destination()).collect()
+        Self::installed_of(craft_cms::ColorSpace::Rgb)
+    }
+
+    /// The same eligible installed CMYK destinations as Convert to Profile (#17772).
+    pub fn installed_cmyk() -> Vec<crate::installed_profiles::InstalledProfile> {
+        Self::installed_of(craft_cms::ColorSpace::Cmyk)
+    }
+
+    fn installed_of(space: craft_cms::ColorSpace) -> Vec<crate::installed_profiles::InstalledProfile> {
+        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == space && p.is_destination()).collect()
+    }
+
+    /// Whether a raw opens as a CMYK document in this space, so Intent and Simulate Paper & Ink
+    /// apply (#17772). A saved installed profile that is no longer installed is not CMYK: the
+    /// raw opens in the factory RGB space then.
+    pub fn is_cmyk(&self) -> bool {
+        match self {
+            Self::CoatedCmyk => true,
+            Self::Installed(path) => Self::installed_cmyk().iter().any(|profile| &profile.path == path),
+            _ => false,
+        }
     }
 }
 
@@ -2043,6 +2081,8 @@ impl Default for RawDefaults {
         Self {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
+            intent: RawIntent::Relative,
+            simulate_paper_ink: false,
             resolution: 300,
             resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
@@ -2638,6 +2678,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// View › Compare with Original: how it shows the opened image and whether its Zoom tool or its Hand was in use,
+    /// kept for the next use. JSON owned by the shell; null before the first change.
+    pub compare_view: Value,
     /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
     /// one key per set so saves of two running instances merge set by set.
     pub collapsed_action_sets: BTreeMap<String, bool>,

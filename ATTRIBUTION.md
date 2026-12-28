@@ -106,6 +106,10 @@ The [Smart Object interpolation regression](crates/engine-core/src/cmd/smart_cmd
 generates its own 8 × 8 black-and-white edge PNG in Rust from constant pixels. It is
 original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
 
+The [Replace Footage frame-rate regression](crates/engine-core/src/cmd/video_cmds/replace_footage_rate_tests.rs)
+generates its own 8 × 8 solid-colour GIFs and PNG in Rust at run time, in a temporary
+directory. It is original work by PhotoCraft contributors, licensed MIT OR Apache-2.0.
+
 `corpus/` is gitignored. Small synthetic fixtures checked into the repository are listed below.
 `cargo xtask corpus --all` fetches every corpus at the pinned commits in `xtask/src/corpus_pins.rs`
 and verifies each file against the sha256 lists in `xtask/*.sha256`, with the upstream licence
@@ -172,6 +176,8 @@ Windows nightly signing-policy tests generate dummy environment values, signatur
 
 ## Shared SDK dependency notices
 
+The Audio and Video Data tests use original, synthetic RDF/XML strings assembled from the published [XMP Dynamic Media schema](https://developer.adobe.com/xmp/docs/xmp-namespaces/xmp-dm/). No external media or metadata is bundled.
+
 | Dependency | Source | Licence |
 |---|---|---|
 | `aes` 0.9.4 (unmodified dependency) | [aes 0.9.4](https://crates.io/crates/aes/0.9.4), [upstream](https://github.com/RustCrypto/block-ciphers) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
@@ -179,6 +185,7 @@ Windows nightly signing-policy tests generate dummy environment values, signatur
 | `cpubits` 0.1.1 (unmodified dependency) | [cpubits 0.1.1](https://crates.io/crates/cpubits/0.1.1), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `inout` 0.2.6 (unmodified dependency) | [inout 0.2.6](https://crates.io/crates/inout/0.2.6), [upstream](https://github.com/RustCrypto/utils) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
 | `md-5` 0.11.0 (unmodified dependency) | [md-5 0.11.0](https://crates.io/crates/md-5/0.11.0), [upstream](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0; package licence files checked, copyright notices in `NOTICE` |
+| `roxmltree` 0.21.2 (unmodified XML dependency) | [roxmltree 0.21.2](https://crates.io/crates/roxmltree/0.21.2) | MIT OR Apache-2.0; package licence files checked, copyright notice in `NOTICE` |
 | `sysinfo` 0.39.6 (unmodified dependency) | [sysinfo 0.39.6](https://crates.io/crates/sysinfo/0.39.6), [upstream](https://github.com/GuillaumeGomez/sysinfo) | MIT; package licence files checked, copyright notices in `NOTICE` |
 
 The Inner Glow anti-aliasing tests (`crates/compose/src/effects/inner_glow_anti_alias_tests.rs` and the GPU parity test) use original quadrilateral coverage and synthetic contours generated in code for PhotoCraft, MIT OR Apache-2.0. No files or samples came from external applications.

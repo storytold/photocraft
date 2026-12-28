@@ -18,6 +18,7 @@ use egui::{Rect, pos2, vec2};
 use std::sync::Arc;
 
 use super::PhotocraftApp;
+use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
 
@@ -177,6 +178,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: crate::type_tool::paragraph_menu_ui::panel_rows,
         states: crate::type_tool::paragraph_menu_ui::source_states,
+        run: crate::type_tool::hyphenation_dialog::run_fired,
         closing_rows_only: true,
         ..panel(
             "paragraph",
@@ -212,6 +214,12 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         states: super::actions::menu::source_states,
         run: super::actions::menu::run_fired,
         ..panel("actions", || tl!("Actions").to_string(), "play", LEAST, super::actions::panel)
+    },
+    // The reference's menu has only Tab Group, its manage entry and the closing rows (#30805).
+    PanelEntry {
+        rows: super::plugins_panel::panel_rows,
+        closing_rows_only: true,
+        ..panel(PLUGINS, || tl!("Plugins").to_string(), super::plugins_panel::ICON, LEAST, |app, ui| scrolled(app, ui, super::plugins_panel::body))
     },
     PanelEntry {
         rows: super::comps_ui::panel_rows,
@@ -392,7 +400,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 
@@ -455,15 +466,23 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
+/// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
+pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
+
+/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group without joining the
+/// legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = match key {
         // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
         "brushes" => &["brushSettings", "brushes"],
         _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
     };
-    let notes = (key == "history").then_some(NOTES);
-    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
+    let mut panels: Vec<String> = panels.iter().copied().map(str::to_owned).collect();
+    if key == "history" {
+        panels.insert(panels.len().min(2), PLUGINS.to_owned());
+        panels.push(NOTES.to_owned());
+    }
+    Group::new(panels, 0)
 }
 
 /// The style panels, one group below the [`LEGACY_GROUPS`] of the column of icons (#27594). They floated in the layouts
@@ -546,13 +565,14 @@ fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
     // Glyphs joins the column of icons in the default workspace; in the others it floats at first (#30298).
     let glyphs_icon = name == DEFAULT_PRESET;
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout(glyphs_icon));
-    // Close Notes separately so restoring a preset's History group leaves Notes closed until requested.
-    let notes = workspace.apply(Action::close(NOTES.to_owned()), false, |panel: &String| permissions(panel));
+    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
+    let separate =
+        STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
-    if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
+    if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
         workspace = Workspace::new(full_layout(glyphs_icon));
     }
     keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);

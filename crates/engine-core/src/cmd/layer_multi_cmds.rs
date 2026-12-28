@@ -29,7 +29,9 @@ pub use moves::{
     MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
     preview_move, set_position, split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{mockup_dependency_order, move_layer_fitting, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{
+    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
@@ -96,7 +98,9 @@ fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     if sel.len() + partners.len() < 3 {
         return Err("select three or more layers to distribute".into());
     }
-    position_locked(&d.doc, &align::linked_taking_part(&d.doc, sel, joining.as_deref()), false).map_or(Ok(()), Err)
+    // A layer with Lock Position that takes part greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured.
+    position_locked(&d.doc, &align::distribute_items(&d.doc, sel, partners), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -271,6 +275,9 @@ mod move_nest_locked_target_tests;
 
 #[cfg(test)]
 mod move_board_position_lock_tests;
+
+#[cfg(test)]
+mod translate_step_name_tests;
 
 #[cfg(test)]
 mod move_board_takes_layers_tests;

@@ -5,7 +5,7 @@ use photocraft_doc::{Layer, LayerContent, LayerId, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::json;
 
-use crate::layers_panel_nodes::{H, harness, layer_id, row_drawn};
+use crate::layers_panel_nodes::{H, layer_id, panel_harness, row_drawn};
 
 /// Bottom to top: Background, "Outer" (a group holding "Inside" and the group "Nested", which holds "Deep") and "Loose".
 fn fixture() -> H {
@@ -18,7 +18,7 @@ fn fixture() -> H {
         Ok(())
     })
     .unwrap();
-    harness(s)
+    panel_harness(s)
 }
 
 /// Select `name` alone and filter by Selected, as a script does.

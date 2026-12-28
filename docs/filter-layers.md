@@ -70,7 +70,8 @@ pixels redraws the whole canvas, since a filter spreads a change beneath it.
 
 ## Current limits
 
-- A filter layer can't be clipped to the layer below it: Create Clipping Mask refuses it.
+- A filter layer can't be clipped to the layer below it: Create Clipping Mask refuses it,
+  and so does `layer.setProps` with `"clipped": true`.
 - Layer effects and knockout on a filter layer are not applied.
 - Each filter layer inside another's input composites the layers beneath it again for every
   tile, so the work doubles with each level. Past four levels (five or more filter layers stacked

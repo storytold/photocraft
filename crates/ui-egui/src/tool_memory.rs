@@ -67,17 +67,27 @@ pub(crate) fn select(app: &mut PhotocraftApp, tool: Tool) {
     if app.ui.tool != tool {
         crate::move_hover::tool_switched(app);
     }
-    app.ui.tool = tool;
+    set_tool_and_sync_stroke(app, tool);
     crate::dialogs::canvas_input::tool_chosen(app);
     ended_by_tool(app);
+    // Picking its Hand again before the next frame must not bring the comparison back.
+    crate::canvas::compare_split::settle(app);
+}
+
+/// Change the active tool and its stroke as one operation, without making a temporary switch permanent.
+pub(crate) fn set_tool_and_sync_stroke(app: &mut PhotocraftApp, tool: Tool) {
+    app.ui.tool = tool;
+    if app.ui.tool_options.needs_shape_stroke_sync(tool) {
+        app.ui.tool_options.sync_shape_stroke(tool);
+    }
 }
 
 /// A switch to `tool` that stands (the toolbar, a menu, a tapped tool letter, a letter with ⇧ or ⌥)
 /// ends the Adjustment Brush's "Choose an object" unless `tool` is the Adjustment Brush itself
 /// (#20043). A held letter that springs back is no such switch, and neither is a new document.
 /// It also forgets where the last stroke ended: a ⇧-click after switching tools (and back) marks only its own
-/// point, not a line from the earlier click (#17669). And it brings back a shape path Escape put away (#33102) at once,
-/// so it returns even when Add Anchor Point is chosen again before the next frame.
+/// point, not a line from the earlier click (#17669). And it brings back a shape path or Work Path Escape put away
+/// (#33102, #12745) at once, so it returns even when the anchor tool is chosen again before the next frame.
 pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     // Written only when set: a write moves the options' revision, which runs the options bar and the canvas.
     if tool != Tool::AdjustmentBrush && app.ui.tool_options.adjustment_brush_choose_object {
@@ -85,6 +95,7 @@ pub(crate) fn switch_stands(app: &mut PhotocraftApp, tool: Tool) {
     }
     app.last_stroke_end = None;
     app.ui.put_away_shape = None;
+    app.ui.put_away_work = None;
 }
 
 /// Add New Artboard's placing mode ends with the Artboard tool (#11386): every place that sets
@@ -101,6 +112,9 @@ pub(crate) fn ended_by_tool(app: &mut PhotocraftApp) {
 /// eraser end do, so remember the tool they will return to instead. A different explicit choice
 /// (or beginning a type edit) owns the tool and stands, just as in `spring_tools::tick`.
 pub(crate) fn selected(app: &PhotocraftApp) -> Tool {
+    if let Some(tool) = crate::canvas::compare_split::tool_before(app) {
+        return tool;
+    }
     let tool = if app.ui.tool == Tool::Eraser { app.stylus.tool_before_eraser.unwrap_or(app.ui.tool) } else { app.ui.tool };
     if let Some(s) = &app.ui.spring
         && tool == s.tool
@@ -127,7 +141,19 @@ fn changed(o: &ToolOptions) -> Value {
     };
     forget_reference_point(&mut now);
     forget_reference_point(&mut def);
-    let diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
+    forget_content_aware(&mut now);
+    forget_content_aware(&mut def);
+    let mut diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
+    // A null is dropped by the settings writer. Give the legacy shared state a durable marker.
+    if o.shape_stroke_memory.is_none() {
+        diff.insert("shape_stroke_memory".into(), json!("legacy-shared"));
+    } else if ToolOptions::STROKE_OPTION_KEYS.iter().any(|key| diff.contains_key(*key))
+        && !diff.contains_key("shape_stroke_memory")
+        && let Some(memory) = def.remove("shape_stroke_memory")
+    {
+        // A current saved stroke with default group memory must not look like a pre-group record.
+        diff.insert("shape_stroke_memory".into(), memory);
+    }
     if diff.is_empty() { Value::Null } else { Value::Object(diff) }
 }
 
@@ -136,6 +162,14 @@ fn changed(o: &ToolOptions) -> Value {
 fn forget_reference_point(options: &mut Map<String, Value>) {
     if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
         transform.remove("showReferencePoint");
+    }
+}
+
+/// Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones last for the running app only: the issue
+/// (#30921) left a restart unmeasured, so a launch opens at today's 100 %, None and off.
+fn forget_content_aware(options: &mut Map<String, Value>) {
+    for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+        options.remove(key);
     }
 }
 
@@ -689,9 +723,11 @@ pub fn restore(app: &mut PhotocraftApp) {
     app.prefs_rt.group_tools = Some(app.ui.group_tools.clone());
     let mut saved = app.session.prefs().tool_options.clone();
     if !saved.is_null() {
+        upgrade_saved_stroke(&mut saved);
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            forget_content_aware(saved);
             drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
@@ -713,9 +749,28 @@ pub fn restore(app: &mut PhotocraftApp) {
             log::warn!("Preferences: the remembered tool options are not an object; using the defaults");
         }
     }
+    app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     app.prefs_rt.tool_options = Some((*app.ui.tool_options).clone());
     restore_colors(app);
     restore_brushes(app);
+}
+
+/// Only whole preference records migrate the old shared stroke; a preset edits one tool's current group.
+fn upgrade_saved_stroke(value: &mut Value) {
+    let Value::Object(o) = value else { return };
+    let readable = |o: &Map<String, Value>, key: &str| o.get(key).is_some_and(|v| reads_back(&Map::from_iter([(key.to_string(), v.clone())]), key));
+    if o.get("shape_stroke_memory").and_then(Value::as_str) == Some("legacy-shared") {
+        o.insert("shape_stroke_memory".into(), Value::Null);
+    } else if !o.contains_key("shape_stroke_memory") && ToolOptions::STROKE_OPTION_KEYS.iter().any(|key| readable(o, key)) {
+        // Readable stroke fields without a group are an older build's one shared stroke. It left
+        // out the values that were its defaults: white, 0 px.
+        o.insert("shape_stroke_memory".into(), Value::Null);
+        for (key, old_default) in [("stroke_width", json!(0.0)), ("shape_stroke_color", json!([1.0, 1.0, 1.0, 1.0]))] {
+            if !readable(o, key) {
+                o.insert(key.into(), old_default);
+            }
+        }
+    }
 }
 
 /// Moves the options an older build saved under their old keys into the sections that replaced
@@ -1102,6 +1157,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     if o.shape_stroke.stroke(3.0, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK)).validate().is_err() {
         o.shape_stroke = d.shape_stroke;
     }
+    o.sanitize_shape_stroke_memory();
 }
 
 /// Does `opts` deserialize, with field `k` coming back as a value? A number out of an `f32`'s
@@ -1221,6 +1277,38 @@ mod tests {
         let mut preset = json!({"crop_ratio": "whr", "crop_width": "1 furlong"});
         upgrade(&mut preset);
         assert_eq!(preset, json!({"crop": {"ratio": "size"}}), "a length that does not read is dropped");
+    }
+
+    /// Content-Aware Scale's remembered options last for the running app only (#30921 left a restart unmeasured): a
+    /// save leaves them out, and a launch ignores them in preferences an earlier build wrote.
+    #[test]
+    fn content_aware_scale_options_do_not_survive_a_restart() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.tool_options.content_aware_amount = 30.0;
+        app.ui.tool_options.content_aware_protect = Some("Mask".into());
+        app.ui.tool_options.content_aware_skin_tones = true;
+        app.ui.tool_options.magic_wand_tolerance = 42.5;
+        let ctx = app.ctx().clone();
+        persist(&mut app, &ctx);
+        let saved = app.session.prefs().tool_options.clone();
+        assert_eq!(saved["magic_wand_tolerance"], Value::from(42.5), "the other options are still saved");
+        for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+            assert!(saved.get(key).is_none(), "{key} is saved");
+        }
+
+        let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        restored.session.prefs.edit(|p| {
+            p.tool_options = json!({
+                "content_aware_amount": 30.0,
+                "content_aware_protect": "Mask",
+                "content_aware_skin_tones": true,
+                "magic_wand_tolerance": 42.5,
+            });
+        });
+        restore(&mut restored);
+        let o = &restored.ui.tool_options;
+        assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (100.0, None, false));
+        assert_eq!(o.magic_wand_tolerance, 42.5);
     }
 
     #[test]
