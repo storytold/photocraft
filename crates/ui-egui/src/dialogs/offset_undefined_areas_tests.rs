@@ -58,7 +58,7 @@ fn radio(h: &App, name: &str) -> (egui::Rect, bool) {
     (node.rect(), node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True))
 }
 
-const NAMES: [&str; 3] = ["Fill with Background", "Repeat Edge Pixels", "Wrap Around"];
+const NAMES: [&str; 3] = ["Transparent", "Repeat Edge Pixels", "Wrap Around"];
 
 fn chosen(h: &App) -> Vec<&'static str> {
     NAMES.into_iter().filter(|name| radio(h, name).1).collect()
@@ -81,7 +81,7 @@ fn the_command_values_stay_and_ok_remembers() {
     let mut h = app();
     let id = open(&mut h);
     assert_eq!(value(&h, id, "undefinedAreas"), json!("wrap"));
-    h.get_by_role_and_label(Role::RadioButton, "Fill with Background").click();
+    h.get_by_role_and_label(Role::RadioButton, "Transparent").click();
     h.run_steps(3);
     assert_eq!(value(&h, id, "undefinedAreas"), json!("transparent"));
     assert!(set(&mut h, id, "undefinedAreas", json!("repeat")));

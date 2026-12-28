@@ -684,7 +684,7 @@ fn de_interlace(params: &mut [Param]) {
 fn offset(params: &mut [Param]) {
     let option = |id: &str, label: &'static str| (id.to_owned(), Label::from(label));
     if let Some(p) = row(params, "undefinedAreas") {
-        let options = vec![option("transparent", tl!("Fill with Background")), option("repeat", tl!("Repeat Edge Pixels")), option("wrap", tl!("Wrap Around"))];
+        let options = vec![option("transparent", tl!("Transparent")), option("repeat", tl!("Repeat Edge Pixels")), option("wrap", tl!("Wrap Around"))];
         *p = Param::new("undefinedAreas", Label::from(tl!("Undefined Areas")), ParamKind::radio(options, Some("wrap".to_owned()))).stacked_options();
     }
 }
