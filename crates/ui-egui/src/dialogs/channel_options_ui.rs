@@ -1,7 +1,8 @@
-//! Channels panel › Channel Options… (double-click an alpha or spot channel's thumbnail, or the
-//! Quick Mask row): name, Color Indicates Masked Areas / Selected Areas / Spot Color, the overlay
-//! or ink colour, and opacity (solidity for spot channels). OK runs the engine's
-//! `channel.options`, which agents can also call directly with params (#3761).
+//! Channels panel › Channel Options… (double-click an alpha channel's thumbnail, or the Quick Mask
+//! row): name, Color Indicates Masked Areas / Selected Areas / Spot Color, the overlay or ink colour,
+//! and opacity (solidity once Spot Color is chosen). A spot channel's thumbnail opens Spot Channel
+//! Options instead: Name and Ink Characteristics (Color, Solidity), no Color Indicates (#32122). OK
+//! runs the engine's `channel.options`, which agents can also call directly with params (#3761).
 //!
 //! On the layer mask (double-click its Channels row, or Mask Options… on its Layers thumbnail)
 //! it is Photoshop's Layer Mask Display Options: just the rubylith's colour and opacity.
@@ -36,7 +37,7 @@ const SAVE_SELECTION: &str = "select.saveSelection";
 /// The most characters the Name field takes (#31188); `channel.new` / `channel.options` params are not limited by it.
 const NAME_MAX_CHARS: usize = 255;
 
-/// Which of the five dialogs a key and captured channel name.
+/// Which of the six dialogs a key and captured channel name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Kind {
     Channel,
@@ -137,7 +138,7 @@ fn title(kind: Kind) -> &'static str {
 }
 
 /// The rows of a dialog of `kind`; `spot` is whether Color Indicates is Spot Color, which turns
-/// Opacity into Solidity.
+/// Opacity into Solidity. Spot Channel Options always shows Solidity.
 fn rows(kind: Kind, spot: bool) -> Vec<Param> {
     let mut rows = Vec::new();
     if matches!(kind, Kind::Channel | Kind::SpotOptions | Kind::New | Kind::Spot) {
