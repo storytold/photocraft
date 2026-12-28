@@ -9,9 +9,23 @@ use crate::PhotocraftApp;
 use crate::menus::{fresh_bar, menu_rows, row};
 use crate::shortcut_dispatch::tests::app_harness;
 
-const UNAVAILABLE_WHILE_EDITING: [&str; 3] = ["type.updateAllTextLayers", "type.replaceAllMissingFonts", "type.resolveMissingFonts"];
-const AVAILABLE_WHILE_EDITING: [&str; 5] =
-    ["type.createWorkPath", "type.convertToShape", "type.rasterizeTypeLayer", "type.pasteLoremIpsum", "type.saveDefaultTypeStyles"];
+// #18322 replaced Replace All Missing Fonts and Resolve Missing Fonts… with one Manage Missing Fonts
+// row (`type.resolveMissingFonts`); Replace All is the dialog's box now, not a Type menu row.
+const UNAVAILABLE_WHILE_EDITING: [&str; 2] = ["type.updateAllTextLayers", "type.resolveMissingFonts"];
+const AVAILABLE_WHILE_EDITING: [&str; 6] = [
+    "type.createWorkPath",
+    "type.convertToShape",
+    "type.rasterizeTypeLayer",
+    "type.pasteLoremIpsum",
+    "type.saveDefaultTypeStyles",
+    "type.loadDefaultTypeStyles",
+];
+
+// The Layer menu during a type edit (#32918): single rows and rows of submenus.
+const LAYER_UNAVAILABLE_WHILE_EDITING: [&str; 5] =
+    ["layer.duplicate", "layer.delete", "layer.newFillLayer.solidColor", "layer.layerMask.revealAll", "layer.smartObjects.convertToSmartObject"];
+const LAYER_AVAILABLE_WHILE_EDITING: [&str; 5] =
+    ["layer.new.layer", "layer.layerStyle.blendingOptions", "layer.createClippingMask", "layer.rasterize.type", "layer.newLayerBasedSlice"];
 
 fn add_text_document(app: &mut PhotocraftApp) {
     app.run("file.new", json!({"width": 320, "height": 240, "background": "white"})).unwrap();
@@ -30,6 +44,12 @@ fn assert_type_menu(app: &PhotocraftApp, editing: bool) {
     for id in UNAVAILABLE_WHILE_EDITING {
         assert!(app.session.is_enabled(id), "engine availability for {id}");
         assert_eq!(row(&rows, id).unwrap().enabled, !editing, "{id}");
+    }
+    for id in LAYER_UNAVAILABLE_WHILE_EDITING {
+        assert_eq!(row(&rows, id).unwrap().enabled, !editing, "{id}");
+    }
+    for id in LAYER_AVAILABLE_WHILE_EDITING {
+        assert!(row(&rows, id).unwrap().enabled, "{id}");
     }
     if editing {
         for id in AVAILABLE_WHILE_EDITING {
@@ -54,6 +74,25 @@ fn assert_type_menu(app: &PhotocraftApp, editing: bool) {
         assert_eq!(item.enabled, !editing, "{}", item.command.id);
     }
     assert_eq!(*enabled, !editing, "Font Preview Size submenu");
+
+    // The native Layer menu reads each submenu's own state, so the submenus whose rows are all greyed go with them.
+    let layer_menu = bar.menus.iter().find(|menu| menu.title == "Layer").unwrap();
+    let layer_submenu = |name: &str| {
+        layer_menu
+            .children
+            .iter()
+            .find_map(|node| match node {
+                Node::Submenu { label, english, enabled, .. } if english.as_deref().unwrap_or(label) == name => Some(*enabled),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Layer submenu {name}"))
+    };
+    for name in ["New Fill Layer", "New Adjustment Layer", "Layer Mask", "Smart Objects", "Arrange"] {
+        assert_eq!(layer_submenu(name), !editing, "{name} submenu");
+    }
+    for name in ["New", "Layer Style"] {
+        assert!(layer_submenu(name), "{name} submenu");
+    }
 }
 
 #[test]
@@ -96,7 +135,7 @@ fn the_drawn_type_menu_exposes_and_refuses_disabled_rows_during_editing() {
     h.run_steps(4);
     let title = h.get_by_label("Type").rect().center();
     click_at(&mut h, title);
-    for label in ["Update All Text Layers", "Replace All Missing Fonts", "Resolve Missing Fonts…", "Font Preview Size"] {
+    for label in ["Update All Text Layers", "Manage Missing Fonts", "Font Preview Size"] {
         assert!(h.get_by_role_and_label(Role::MenuItem, label).accesskit_node().is_disabled(), "{label}");
     }
     assert!(!h.get_by_role_and_label(Role::MenuItem, "Create Work Path").accesskit_node().is_disabled());

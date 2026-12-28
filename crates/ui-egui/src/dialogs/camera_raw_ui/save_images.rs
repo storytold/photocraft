@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use photocraft_engine::file_cmds::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
-use super::filmstrip::first_settings;
+use super::filmstrip::{first_settings, resume_settings, tile_sidecar_start};
 use super::open::document_index;
 use super::sidecar::read_configured_sidecar;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
@@ -80,7 +80,7 @@ fn authorize(app: &PhotocraftApp) -> Result<(), String> {
 
 /// The raws `raws` (filmstrip places) to save: each with its file, the settings the workspace holds for it and its
 /// demosaic.
-fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
+pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
     let (Some(session_raw), Some(hosted)) = (app.raw.as_ref().and_then(|s| s.raw_open.clone()), hosted(app)) else { return Vec::new() };
     let workspace = hosted.workspace();
     let order = raws_in_order(app, &session_raw);
@@ -93,15 +93,32 @@ fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             let mut raw = if shown { session_raw.clone() } else { held.clone() };
             // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
             let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
-            let settings = match workspace.item_settings(*index) {
-                Some(settings) => settings.clone(),
-                None => app
-                    .raw_shelf
-                    .iter()
-                    .find(|held| held.raw.document == raw.document)
-                    .and_then(|held| held.kept.as_ref())
-                    .map_or_else(|| first_settings(app, &mut raw).0, |(settings, _)| settings.clone()),
+            let kept = app.raw_shelf.iter().find(|held| held.raw.document == raw.document).and_then(|held| held.kept.clone());
+            let (settings, original) = match (workspace.item_settings(*index).cloned(), kept) {
+                (Some(settings), Some((_, original))) => (settings, original),
+                (Some(settings), None) => {
+                    // Under Ignore a new read finds no sidecar: a never-shown raw starts from the sidecar settings its
+                    // tile was loaded with, as an edit synced onto it does.
+                    let original = if shown {
+                        app.raw.as_ref().map(|s| s.original.clone())
+                    } else if let Some(came) = tile_sidecar_start(app, *index) {
+                        raw.original_from_sidecar = true;
+                        Some(came)
+                    } else {
+                        first_settings(app, &mut raw).1
+                    };
+                    let original = original.unwrap_or_else(|| settings.clone());
+                    (settings, original)
+                }
+                (None, Some(kept)) => kept,
+                (None, None) => {
+                    let (settings, original) = first_settings(app, &mut raw);
+                    let original = original.unwrap_or_else(|| settings.clone());
+                    (settings, original)
+                }
             };
+            // Under Ignore XMP Sidecars the sidecar's edits move onto the defaults, as Open moves them.
+            let settings = resume_settings(app, &mut raw, (settings.clone(), original)).map_or(settings, |(resumed, _)| resumed);
             let demosaic = if shown {
                 workspace_demosaic(hosted).unwrap_or(raw.demosaic)
             } else {

@@ -1,5 +1,6 @@
 //! Free Transform over a smart object with smart filters, alone or inside a group, says first that
-//! the filters are applied again when the transform is committed (#17909).
+//! the filters are turned off during the preview and applied again when the transform is committed
+//! (#17909, #21137).
 
 use craft::ui::dialog::{StackDialog as _, StandardPrompt};
 use egui::accesskit::Role;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::alerts::{self, AlertOnce};
-use crate::transform_tool::{SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
+use crate::transform_tool::{SMART_FILTERS_GROUP, SMART_FILTERS_ONE, SMART_FILTERS_PREF, SMART_FILTERS_SEVERAL};
 
 /// A document with a filled pixel layer converted to a smart object, blurred as a smart filter when `filtered`.
 fn smart_app(filtered: bool) -> Box<PhotocraftApp> {
@@ -49,7 +50,7 @@ fn notice(app: &PhotocraftApp) -> Option<String> {
     let host = app.framework.host();
     let buttons: Vec<String> = prompt.shown_buttons(host).into_iter().map(|(_, label)| label).collect();
     assert_eq!(buttons, ["OK"], "the notice has OK alone");
-    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL)
+    Some(prompt.shown_message(host)).filter(|m| m == SMART_FILTERS_ONE || m == SMART_FILTERS_SEVERAL || m == SMART_FILTERS_GROUP)
 }
 
 fn confirm(app: &mut PhotocraftApp, skip: bool) {
@@ -179,7 +180,7 @@ fn a_group_and_its_filtered_smart_object_selected_together_get_the_notice() {
     let group = group_active(&mut app);
     app.run("layer.select", json!({"layers": [group, filtered]})).unwrap();
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the box moves the filtered child with its group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the box moves the filtered child with its group");
 }
 
 #[test]
@@ -187,7 +188,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let mut app = smart_app(true);
     let group = group_active(&mut app);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "the group alone");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "the group alone");
     confirm(&mut app, false);
     crate::transform_tool::cancel(&mut app);
 
@@ -195,7 +196,7 @@ fn a_group_holding_a_filtered_smart_object_gets_the_notice_however_deep() {
     let outer = group_active(&mut app);
     assert_ne!(outer, group);
     invoke(&mut app, "edit.freeTransform");
-    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL), "a group nested in the selected group");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_GROUP), "a group nested in the selected group");
 }
 
 #[test]
@@ -252,4 +253,118 @@ fn a_move_controls_handle_drag_on_a_filtered_smart_object_completes_and_then_sho
     assert!(notice(&app).is_none(), "OK closes the notice");
     assert_eq!(quad(&app), dragged, "OK leaves the box where the drag left it");
     assert_eq!(history(&app), steps, "neither the notice nor the preview adds a History step");
+}
+
+/// A notice held for one box belongs to that box: when the press that opened it is still down, the box closes and
+/// another opens over a layer without smart filters, the release shows nothing on the new box.
+#[test]
+fn a_held_notice_is_dropped_when_its_box_is_replaced_before_the_release() {
+    use crate::canvas::testing::control;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 700, "height": 400})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let set = control(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    assert_eq!(set["ok"], true, "{set}");
+    let pointer = |app: &mut PhotocraftApp, kind: &str, at: [f64; 2]| {
+        let reply = control(app, "ui.pointer", json!({"events": [{"kind": kind, "x": at[0], "y": at[1]}]}));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+    };
+    pointer(&mut app, "down", [800.0, 500.0]);
+    pointer(&mut app, "move", [750.0, 470.0]);
+    let first = app.ui.transform.as_ref().expect("the drag opened a box over the filtered smart object").id;
+    assert!(notice(&app).is_none(), "no modal opens while the press is held");
+    crate::transform_tool::cancel(&mut app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("edit.fill", json!({"color": "#bb5522"})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    let second = app.ui.transform.as_ref().expect("Free Transform opened a box over the pixel layer").id;
+    assert_ne!(second, first, "another box is open");
+    pointer(&mut app, "up", [750.0, 470.0]);
+    assert!(notice(&app).is_none(), "the first box's notice does not show on a box over a layer without smart filters");
+}
+
+/// The held notice belongs to its box, not to its layer: when the press that opened it is still down, the box closes
+/// and Transform Selection opens another box on the same document and layer, the release shows nothing.
+#[test]
+fn a_held_notice_is_dropped_when_another_box_opens_on_the_same_layer_before_the_release() {
+    use crate::canvas::testing::control;
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 700, "height": 400})).unwrap();
+    app.run("edit.fill", json!({"color": "#2950b3"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run("filter.blur.gaussianBlur", json!({"radius": 2.0})).unwrap();
+    app.sync_views();
+    crate::canvas::testing::window(&mut app, egui::vec2(1400.0, 900.0));
+    app.ui.tool_options.move_auto_select = false;
+    app.ui.extras.snap = false;
+    app.ui.view.show.smart_guides = false;
+    let set = control(&mut app, "ui.set", json!({"tool": "Move", "moveShowTransform": true, "zoom": 1.0, "center": [500, 350]}));
+    assert_eq!(set["ok"], true, "{set}");
+    let pointer = |app: &mut PhotocraftApp, kind: &str, at: [f64; 2]| {
+        let reply = control(app, "ui.pointer", json!({"events": [{"kind": kind, "x": at[0], "y": at[1]}]}));
+        assert_eq!(reply["ok"], true, "{kind}: {reply}");
+    };
+    pointer(&mut app, "down", [800.0, 500.0]);
+    pointer(&mut app, "move", [750.0, 470.0]);
+    let first = app.ui.transform.as_ref().map(|t| (t.id, t.layer)).expect("the drag opened a box over the filtered smart object");
+    assert!(notice(&app).is_none(), "no modal opens while the press is held");
+    crate::transform_tool::cancel(&mut app);
+    app.run("select.rect", json!({"x": 200, "y": 200, "width": 300, "height": 200})).unwrap();
+    invoke(&mut app, "select.transformSelection");
+    let second = app.ui.transform.as_ref().map(|t| (t.id, t.layer)).expect("Transform Selection opened a box");
+    assert!(second.0 != first.0 && second.1 == first.1, "another box is open on the same layer: {first:?} -> {second:?}");
+    pointer(&mut app, "up", [750.0, 470.0]);
+    assert!(notice(&app).is_none(), "the first box's notice does not show on another box over the same layer");
+}
+
+#[test]
+fn each_notice_says_filters_are_off_during_the_preview_and_applied_on_commit() {
+    let mut single = smart_app(true);
+    invoke(&mut single, "edit.freeTransform");
+    let one = notice(&single).expect("one-layer notice");
+
+    let mut multi = smart_app(true);
+    let filtered = multi.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut multi, false);
+    multi.run("layer.select", json!({"layers": [filtered, plain]})).unwrap();
+    invoke(&mut multi, "edit.freeTransform");
+    let several = notice(&multi).expect("several-layers notice");
+
+    let mut grouped = smart_app(true);
+    group_active(&mut grouped);
+    invoke(&mut grouped, "edit.freeTransform");
+    let group = notice(&grouped).expect("group notice");
+
+    assert!(one != several && one != group && several != group, "the notices differ");
+    for (kind, text) in [("one", &one), ("several", &several), ("group", &group)] {
+        let lower = text.to_ascii_lowercase();
+        assert!(lower.contains("preview") && lower.contains("off"), "{kind} notice says filters are off during preview: {text}");
+        assert!(lower.contains("applied") && lower.contains("commit"), "{kind} notice says filters are applied on commit: {text}");
+    }
+}
+
+/// A group selected with other layers gets the notice over several layers.
+#[test]
+fn a_group_holding_a_filtered_smart_object_and_another_layer_get_the_several_layers_notice() {
+    let mut app = smart_app(true);
+    let filtered = app.session.active().unwrap().active_layer.unwrap().0;
+    let plain = add_smart(&mut app, false);
+    app.run("layer.select", json!({"layer": filtered})).unwrap();
+    let group = group_active(&mut app);
+    app.run("layer.select", json!({"layers": [group, plain]})).unwrap();
+    invoke(&mut app, "edit.freeTransform");
+    assert_eq!(notice(&app).as_deref(), Some(SMART_FILTERS_SEVERAL));
 }

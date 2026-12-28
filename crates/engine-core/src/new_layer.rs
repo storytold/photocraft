@@ -76,9 +76,9 @@ pub(crate) fn enabled(s: &Session) -> std::result::Result<(), String> {
     }
 }
 
-/// The colour modes that can't hold a new layer: Indexed Color (greyed by [`enabled`]), Bitmap and
-/// Multichannel, where the reference's new-layer event fails as "not currently available" (#17370).
-fn mode_refusal(mode: ColorMode) -> Option<&'static str> {
+/// The colour modes that cannot hold a new layer. Indexed Color's menu entry is already greyed,
+/// while Bitmap and Multichannel remain enabled and refuse the new-layer event (#17370).
+pub fn mode_refusal(mode: ColorMode) -> Option<&'static str> {
     match mode {
         ColorMode::Indexed => Some("New Layer is not available in Indexed Color mode"),
         ColorMode::Bitmap => Some("New Layer is not available in Bitmap mode"),
@@ -102,7 +102,8 @@ pub(crate) struct NewLayer {
 }
 
 /// `layer.new.layer`: a pixel layer above the topmost selected layer (or inside it
-/// when it is an open group), joining the clip group it lands in, from the menu and the Layers
+/// when it is an open group; with no layer selected the topmost row counts as selected when it is an
+/// open group), joining the clip group it lands in, from the menu and the Layers
 /// panel's Alt+click dialog alike (#20886). Explicit below keeps its active-layer placement, and so
 /// do the dialog's cases #20886 did not measure: Ctrl+Alt-click and Fill with neutral color.
 pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
@@ -118,6 +119,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // The edit has saved the original selection for Undo. Use the chosen
         // anchor for placement until the new layer becomes active.
         *active = top.or(*active);
+        if active.is_none() && !below && !earlier_footer {
+            *active = crate::layer_place::open_top_group(doc);
+        }
         let place = crate::layer_place::new_plain_layer(doc, *active, below, earlier_footer);
         let name = name.clone().unwrap_or_else(|| doc.next_layer_suggestion());
         let mut layer = Layer::raster(name, doc.pixel_format());

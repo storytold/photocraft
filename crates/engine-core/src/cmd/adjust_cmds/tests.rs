@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../adjust_grain_seed_tests.rs"]
+mod grain_seed_tests;
+
 const DEPTHS: [u64; 3] = [8, 16, 32];
 const MODES: [&str; 4] = ["rgb", "gray", "cmyk", "lab"];
 
@@ -57,9 +60,14 @@ fn destructive_adjustments_all_depths_and_modes_one_undo_step() {
     for (id, params) in &cases {
         for depth in DEPTHS {
             for mode in MODES {
-                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests).
+                // CMYK and Lab documents grey HDR Toning (#14735, hdr_toning_enabled_tests),
+                // 32-bit RGB greys Shadows/Highlights (#26564, shadows_highlights_availability_tests),
+                // and 32-bit RGB greys Replace Color (#26054, replace_color_availability_tests).
                 let mut s = session(depth, mode);
-                if id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab") {
+                let refused = (id.ends_with("hdrToning") && matches!(mode, "cmyk" | "lab"))
+                    || (id.ends_with("shadowsHighlights") && depth == 32 && mode == "rgb")
+                    || (id.ends_with("replaceColor") && depth == 32 && mode == "rgb");
+                if refused {
                     let steps = s.active().unwrap().history.past_len();
                     assert!(s.execute(id, params.clone()).is_err(), "{id} {depth} {mode}: refused");
                     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {depth} {mode}: no history step");
@@ -169,6 +177,125 @@ fn match_color_from_another_document() {
     assert!(changed(now, rgba(&s, 10, 10)) < 2.0 / 255.0);
 }
 
+/// The opponent-space transfer with a source is measured on 8-bit documents (#25763); a 16- or
+/// 32-bit source or target keeps the Lab transfer it had before.
+#[test]
+fn match_color_with_a_source_keeps_the_lab_transfer_past_8_bit() {
+    for (target_depth, source_depth) in [(8, 8), (16, 16), (8, 16), (16, 8), (32, 32)] {
+        let mut s = session(target_depth, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": source_depth})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        let source_px = pixels(&s);
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1})).unwrap();
+        let after = pixels(&s);
+
+        let o = MatchColor::default();
+        let mut lab = before.clone();
+        tone::match_color(&mut lab, &tone::lab_stats(&before, None).unwrap(), Some(&tone::lab_stats(&source_px, None).unwrap()), &o);
+        let mut opponent = before.clone();
+        tone::match_color_to_source(&mut opponent, &tone::lab_stats(&before, None).unwrap(), &tone::lab_stats(&source_px, None).unwrap(), &o);
+        let off = |want: &[[f32; 4]]| after.iter().zip(want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        let case = format!("{target_depth}-bit target, {source_depth}-bit source");
+        // The two transfers give clearly different colours here, so the closer one is the one used.
+        assert!(off(&lab).max(off(&opponent)) > 0.05, "{case}: the transfers differ");
+        if target_depth == 8 && source_depth == 8 {
+            assert!(off(&opponent) < 1.5 / 255.0, "{case}: the measured transfer");
+        } else {
+            assert!(off(&lab) < 1.5 / 255.0, "{case}: the Lab transfer");
+        }
+    }
+}
+
+/// #25759: the measured Color Intensity keeps a one-colour layer's colour (the layer's average
+/// tint is that colour); a selection, a 16-bit or CMYK document, or a colour-component target keeps
+/// the plain Lab multiply, which greys it.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_where_it_was_not_measured() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |depth: u64, mode: &str, select: bool| {
+        let mut s = session(depth, mode);
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        if select {
+            s.execute("select.all", json!({})).unwrap();
+        }
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"intensity": 50})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(8, "rgb", false);
+    assert!((measured - before).abs() < 2.0 / 255.0, "{before} -> {measured}");
+    for (depth, mode, select) in [(8, "rgb", true), (16, "rgb", false), (8, "cmyk", false)] {
+        let (before, after) = run(depth, mode, select);
+        assert!(after < before * 0.75, "{mode}, depth {depth}, selection {select}: {before} -> {after}");
+    }
+    let mut s = session(8, "rgb");
+    paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+    s.execute("image.adjustments.matchColor", json!({"intensity": 50, "target": {"color": 0}})).unwrap();
+    let red = rgba(&s, 5, 5)[0];
+    assert!(red < 0.85, "Red alone should move toward gray, got {red}");
+}
+
+/// An 8-bit document matched to a 16-bit source was not measured: Color Intensity and Neutralize keep
+/// the plain Lab transfer.
+#[test]
+fn match_color_options_with_a_16_bit_source_keep_the_plain_lab_transfer() {
+    for (intensity, neutralize) in [(50.0, false), (100.0, true)] {
+        let mut s = session(8, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": 16})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        let source = tone::lab_stats(&pixels(&s), None).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let mut want = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": intensity, "neutralize": neutralize})).unwrap();
+
+        let target = tone::lab_stats(&want, None).unwrap();
+        tone::match_color_unmeasured(&mut want, &target, Some(&source), &MatchColor { intensity, neutralize, ..MatchColor::default() });
+        let off = pixels(&s).iter().zip(&want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        assert!(off < 1.5 / 255.0, "intensity {intensity}, neutralize {neutralize}: {off} from the Lab transfer");
+    }
+}
+
+/// A CMYK source was not measured either, at 8 bits too.
+#[test]
+fn match_color_options_with_a_cmyk_source_keep_the_plain_lab_transfer() {
+    for (intensity, neutralize) in [(50.0, false), (100.0, true)] {
+        let mut s = session(8, "rgb");
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "cmyk"})).unwrap();
+        paint(&mut s, |x, y| [0.7 - x as f32 / 20.0, 0.3 + y as f32 / 30.0, 0.2, 1.0]);
+        // The composite, as the command reads the source.
+        let source = tone::lab_stats(&photocraft_compose::flatten(doc(&s)).into_px(), None).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let mut want = pixels(&s);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": intensity, "neutralize": neutralize})).unwrap();
+
+        let target = tone::lab_stats(&want, None).unwrap();
+        tone::match_color_unmeasured(&mut want, &target, Some(&source), &MatchColor { intensity, neutralize, ..MatchColor::default() });
+        let off = pixels(&s).iter().zip(&want).map(|(&a, &b)| changed(a, b)).fold(0.0, f32::max);
+        assert!(off < 1.5 / 255.0, "intensity {intensity}, neutralize {neutralize}: {off} from the Lab transfer");
+    }
+}
+
+/// A selection in the source document used for the statistics also keeps the plain Lab multiply.
+#[test]
+fn match_color_intensity_keeps_the_plain_multiply_with_a_source_selection() {
+    let spread = |q: [f32; 4]| q[0].max(q[1]).max(q[2]) - q[0].min(q[1]).min(q[2]);
+    let run = |use_selection_in_source: bool| {
+        let mut s = session(8, "rgb");
+        paint(&mut s, |_, _| [0.9, 0.5, 0.1, 1.0]);
+        s.execute("file.new", json!({"width": 16, "height": 16, "background": "#e05010"})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("document.activate", json!({"document": 0})).unwrap();
+        let before = rgba(&s, 5, 5);
+        s.execute("image.adjustments.matchColor", json!({"source": 1, "intensity": 50, "useSelectionInSource": use_selection_in_source})).unwrap();
+        (spread(before), spread(rgba(&s, 5, 5)))
+    };
+    let (before, measured) = run(false);
+    let (_, plain) = run(true);
+    assert!(plain < measured, "the source selection selects the plain multiply: {before} -> {plain} against {measured}");
+}
+
 #[test]
 fn hdr_toning_rejects_unknown_keys_before_flattening() {
     let mut s = session(16, "rgb");
@@ -234,6 +361,31 @@ fn selective_color_rejects_a_misspelled_channel_before_editing() {
 }
 
 #[test]
+fn photo_filter_layers_remember_only_the_last_preserve_luminosity_edit() {
+    fn create(s: &mut Session, params: Value) -> ([f32; 3], f32, bool) {
+        let result = s.execute("layer.newAdjustmentLayer.photoFilter", params).unwrap();
+        let id = photocraft_doc::LayerId(result["layer"].as_u64().unwrap());
+        match &doc(s).layer(id).unwrap().content {
+            LayerContent::Adjustment(Adjustment::PhotoFilter { color, density, preserve_luminosity }) => (*color, *density, *preserve_luminosity),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    let mut s = session(8, "rgb");
+    let (color, density, on) = create(&mut s, json!({}));
+    assert!(on);
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": false, "filter": "blue", "density": 70})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, false));
+    assert!(create(&mut s, json!({"preserveLuminosity": true})).2);
+    assert!(s.execute("layer.setAdjustment", json!({"preserveLuminosity": true, "filter": "unknown"})).is_err());
+    s.execute("layer.setAdjustment", json!({"density": 40})).unwrap();
+    assert!(!create(&mut s, json!({})).2, "explicit creation, failed and unrelated edits leave the preference alone");
+    assert!(create(&mut session(8, "rgb"), json!({})).2, "a fresh session starts checked");
+    s.execute("layer.setAdjustment", json!({"preserveLuminosity": true})).unwrap();
+    assert_eq!(create(&mut s, json!({})), (color, density, true));
+}
+
+#[test]
 fn selective_color_layer_and_destructive() {
     for depth in DEPTHS {
         for mode in ["rgb", "cmyk", "lab"] {
@@ -241,7 +393,14 @@ fn selective_color_layer_and_destructive() {
             paint(&mut s, |_, _| [0.9, 0.1, 0.1, 1.0]);
             let before = rgba(&s, 1, 1);
             // Reds: −100 % cyan (absolute) makes red redder; +100 % black darkens.
-            s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]})).unwrap();
+            let run = s.execute("image.adjustments.selectiveColor", json!({"method": "absolute", "reds": [0, 0, 0, 60]}));
+            if mode == "lab" {
+                // The command works only in RGB and CMYK documents (#26545).
+                assert!(matches!(run, Err(EngineError::Disabled(..))), "{depth} {mode}: {run:?}");
+                assert_eq!(rgba(&s, 1, 1), before, "{depth} {mode}: pixels unchanged");
+                continue;
+            }
+            run.unwrap();
             let after = rgba(&s, 1, 1);
             assert!(after[0] < before[0] - 0.05, "{depth} {mode}: {before:?} → {after:?}");
         }
@@ -414,6 +573,37 @@ fn adjustment_of(s: &Session, id: photocraft_doc::LayerId) -> Adjustment {
     }
 }
 
+/// A Grain layer (#1748) is made, edited and undone by command at every depth and mode; there is no
+/// destructive Image › Adjustments › Grain.
+#[test]
+fn grain_layer_by_command_at_every_depth_and_mode() {
+    let flat = |s: &Session| photocraft_compose::flatten(doc(s)).px.clone();
+    for depth in DEPTHS {
+        for mode in MODES {
+            let what = format!("{depth} {mode}");
+            let mut s = session(depth, mode);
+            let plain = flat(&s);
+            let made = s.execute("layer.newAdjustmentLayer.grain", json!({"amount": 80, "size": 10})).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let id = photocraft_doc::LayerId(made["layer"].as_u64().unwrap());
+            assert!(matches!(adjustment_of(&s, id), Adjustment::Grain { roughness: 50.0, .. }), "{what}: defaults fill the rest");
+            let grainy = flat(&s);
+            assert!(plain.iter().zip(&grainy).any(|(a, b)| changed(*a, *b) > 1e-3), "{what}: the grain shows");
+            s.execute("layer.setAdjustment", json!({"layer": id.0, "amount": 0})).unwrap();
+            // Within half an 8-bit level: an adjustment layer's result is rounded to the document's depth (in CMYK
+            // and Lab after the trip through screen RGB), with or without grain.
+            let worst = plain.iter().zip(&flat(&s)).map(|(a, b)| changed(*a, *b)).fold(0.0, f32::max);
+            assert!(worst <= 0.5 / 255.0 + 1e-6, "{what}: Amount 0 adds no grain ({worst})");
+
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(flat(&s), grainy, "{what}: undo the edit");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert!(doc(&s).layer(id).is_none(), "{what}: undo the layer");
+        }
+    }
+    let mut s = session(8, "rgb");
+    assert!(matches!(s.execute("image.adjustments.grain", json!({})), Err(EngineError::UnknownCommand(_))));
+}
+
 #[test]
 fn selective_color_and_color_lookup_reject_wrong_typed_params() {
     let cube = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
@@ -448,8 +638,18 @@ fn selective_color_and_color_lookup_reject_wrong_typed_params() {
                 let what = format!("{kind} {p} {depth} {mode}");
                 let mut s = session(depth, mode);
                 let (layers, steps, px) = (doc(&s).layers.len(), s.active().unwrap().history.past_len(), rgba(&s, 3, 3));
-                named(s.execute(&format!("image.adjustments.{kind}"), p.clone()), key, &what);
-                named(s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone()), key, &what);
+                let run = s.execute(&format!("image.adjustments.{kind}"), p.clone());
+                // The command is refused in a Lab document (#26545), before the params its schema
+                // does not check are read.
+                if !(*kind == "selectiveColor" && mode == "lab" && matches!(run, Err(EngineError::Disabled(..)))) {
+                    named(run, key, &what);
+                }
+                let layer = s.execute(&format!("layer.newAdjustmentLayer.{kind}"), p.clone());
+                if *kind == "selectiveColor" && mode == "lab" {
+                    assert!(matches!(layer, Err(EngineError::Disabled(..))), "{what}: {layer:?}");
+                } else {
+                    named(layer, key, &what);
+                }
                 assert_eq!(doc(&s).layers.len(), layers, "{what}: no layer added");
                 assert_eq!(s.active().unwrap().history.past_len(), steps, "{what}: no history step");
                 assert_eq!(rgba(&s, 3, 3), px, "{what}: pixels unchanged");
@@ -887,8 +1087,10 @@ fn curves_on_grey_targets_ignore_the_document_colour_mode() {
     }
 }
 
+/// #26049: Localized Color Clusters changes how the colour matches, not where: the same colour far from the clicked
+/// point changes as the clicked one does, and Range is ignored.
 #[test]
-fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
+fn replace_color_localized_clusters_change_the_colour_far_from_the_sample_too() {
     // The same cream on the left (x < 8) and the right (x ≥ 40), grey between.
     let cream = [0.9, 0.88, 0.79, 1.0];
     let mut s = session(8, "rgb");
@@ -900,24 +1102,24 @@ fn replace_color_localized_clusters_only_change_the_colour_near_the_sample() {
     s.execute("image.adjustments.replaceColor", shift.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05 && changed(rgba(&s, 44, 16), right) > 0.05);
     s.execute("edit.undo", json!({})).unwrap();
-    // Picked on the left with Range 50 % (24 px): only the left cream changes.
+    // Picked on the left with Range 50 % (24 px): the right cream changes too.
     let mut local = shift.clone();
     local["points"] = json!([[2, 16]]);
     local["localized"] = json!(true);
     local["range"] = json!(50);
     s.execute("image.adjustments.replaceColor", local.clone()).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05, "near the sample");
-    assert_eq!(rgba(&s, 44, 16), right, "the same colour far from the sample");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05, "the same colour far from the sample");
     assert_eq!(rgba(&s, 20, 16), grey);
     s.execute("edit.undo", json!({})).unwrap();
-    // Inside a selection that doesn't start at the origin the sample stays where it was picked.
+    // Inside a selection that doesn't start at the origin both creams inside it change.
     s.execute("select.rect", json!({"x": 1, "y": 4, "width": 46, "height": 24})).unwrap();
     s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), left) > 0.05);
-    assert_eq!(rgba(&s, 44, 16), right);
-    // Clusters need a place to be near.
-    let err = s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap_err();
-    assert!(err.to_string().contains("points"), "{err}");
+    assert!(changed(rgba(&s, 44, 16), right) > 0.05);
+    // Without clicked points, localized clusters apply with the sample colour (#26047);
+    // malformed points are still refused.
+    s.execute("image.adjustments.replaceColor", json!({"localized": true})).unwrap();
     let err = s.execute("image.adjustments.replaceColor", json!({"points": [[1]]})).unwrap_err();
     assert!(err.to_string().contains("bad point"), "{err}");
 }
@@ -1071,8 +1273,8 @@ fn replace_color_follows_the_click_order_as_color_range_does() {
     assert_eq!(lifted, covered[3], "Replace Color matches black as Color Range does");
 }
 
-/// FredApps review on #10443: Localized Color Clusters with several samples. A matching colour
-/// is replaced only near one of the samples, as in Select › Color Range.
+/// FredApps review on #10443: Localized Color Clusters with several samples. Since #26049 it has no distance fade:
+/// a matching colour far from both samples is replaced too, as Select › Color Range covers it without clusters.
 #[test]
 fn replace_color_localized_clusters_with_several_samples() {
     // Two creams, sampled at x = 2 and x = 24; the first cream again far right (x ≥ 40).
@@ -1091,15 +1293,16 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
     assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "far cream without clusters");
     s.execute("edit.undo", json!({})).unwrap();
-    // Range 20 % of 48 px: within about 10 px of either sample.
-    p["localized"] = json!(true);
-    p["range"] = json!(20);
-    s.execute("image.adjustments.replaceColor", p.clone()).unwrap();
+    // Range 20 % of 48 px is ignored: the far cream changes too.
+    let mut local = p.clone();
+    local["localized"] = json!(true);
+    local["range"] = json!(20);
+    s.execute("image.adjustments.replaceColor", local).unwrap();
     assert!(changed(rgba(&s, 3, 16), before[0]) > 0.05, "near the first sample");
     assert!(changed(rgba(&s, 24, 16), before[1]) > 0.05, "near the second sample");
-    assert_eq!(rgba(&s, 44, 16), before[2], "the same cream far from both samples");
+    assert!(changed(rgba(&s, 44, 16), before[2]) > 0.05, "the same cream far from both samples");
     assert_eq!(rgba(&s, 14, 16), before[3], "grey isn't sampled");
-    // Select › Color Range agrees for the same clicks.
+    // Select › Color Range without clusters agrees for the same clicks.
     s.execute("edit.undo", json!({})).unwrap();
     for k in ["hue", "saturation"] {
         p.as_object_mut().unwrap().remove(k);
@@ -1107,7 +1310,7 @@ fn replace_color_localized_clusters_with_several_samples() {
     s.execute("select.colorRange", p).unwrap();
     let sel = doc(&s).selection.clone().unwrap();
     let covered: Vec<bool> = at.iter().map(|&(x, y)| sel.read_region(Rect::from_xywh(x, y, 1, 1))[0] > 0.5).collect();
-    assert_eq!(covered, [true, true, false, false]);
+    assert_eq!(covered, [true, true, true, false]);
 }
 
 /// #10443 review: with only Subtract from Sample clicks, the dialog's From colour is what the
@@ -1290,7 +1493,8 @@ fn a_curves_eyedropper_smart_filter_stores_the_resolved_point_curve_not_the_draw
 
 #[test]
 fn replace_color_null_records_foreground_and_bad_color_does_not_edit() {
-    for depth in DEPTHS {
+    // RGB 32-bit refuses Replace Color (#26054).
+    for depth in [8, 16] {
         let mut plain = session(depth, "rgb");
         let mut smart = session(depth, "rgb");
         smart.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
@@ -1492,4 +1696,42 @@ fn black_white_auto_reads_the_whole_input() {
     s.execute("file.new", json!({"width": 40000, "height": 30000, "background": "transparent"})).unwrap();
     let id = s.execute("layer.newAdjustmentLayer.blackWhite", json!({})).unwrap()["layer"].as_u64().unwrap();
     assert!(s.execute("image.adjustments.blackWhite.auto", json!({"layer": id})).is_err());
+}
+
+/// Neutralize's measured path (#25762) applies to 8-bit RGB only; other depths keep the Lab path,
+/// which turns a uniform warm layer gray, while the measured path keeps some of a light pixel's cast.
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_outside_8_bit_rgb() {
+    let warmth = |depth: u64| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", json!({"neutralize": true})).unwrap();
+        let q = rgba(&s, 3, 3);
+        q[0] - q[2]
+    };
+    let eight = warmth(8);
+    for depth in [16, 32] {
+        let other = warmth(depth);
+        assert!(other.abs() < 0.01, "{depth}-bit should come out gray, red minus blue {other}");
+        assert!(eight > other + 0.02, "8-bit should keep part of the cast: {eight} vs {depth}-bit {other}");
+    }
+}
+
+#[test]
+fn match_color_neutralize_keeps_the_lab_path_for_a_colour_component_target() {
+    let red = |depth: u64, params: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth, "mode": "rgb"})).unwrap();
+        paint(&mut s, |_, _| [0.8, 0.6, 0.4, 1.0]);
+        s.execute("image.adjustments.matchColor", params).unwrap();
+        rgba(&s, 3, 3)[0]
+    };
+    // A 16-bit document takes the Lab path (test above); Red alone in 8 bits should land with it,
+    // apart from the 8-bit composite's measured result.
+    let lab = red(16, json!({"neutralize": true}));
+    let composite = red(8, json!({"neutralize": true}));
+    let component = red(8, json!({"neutralize": true, "target": {"color": 0}}));
+    assert!((component - lab).abs() < 0.01, "Red alone should take the Lab result {lab}, got {component}");
+    assert!((component - composite).abs() > 0.02, "Red alone should differ from the composite result {composite}");
 }

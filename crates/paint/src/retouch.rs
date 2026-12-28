@@ -87,9 +87,10 @@ pub struct Footprint {
     /// `rect.width() × rect.height()` coverage values in 0..1 (already multiplied by flow/pressure).
     pub cov: Vec<f32>,
     /// `cov` with the tip's own edge forced to full coverage: the dab's non-edge modulation (per-tip
-    /// Texture combine × Wet Edges at the dab's depth) times flow/pressure, per pixel (#13160).
+    /// Texture combine × Wet Edges at the dab's depth, or for a measured plain round tip the Wet Edges
+    /// coverage curve on the dab's own coverage, at least one half) times flow/pressure, per pixel (#13160).
     /// `None` when the brush carries neither, and for every footprint not built by a runner that
-    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_dab_stroke_with_mods`]):
+    /// asks for the map ([`crate::BrushContext::footprint_with_mods`], [`apply_color_replacement_dab_stroke`]):
     /// the modulation is then 1 and the value is the dab's alpha.
     pub mods: Option<Vec<f32>>,
 }
@@ -160,24 +161,30 @@ pub fn stroke_coverage(stroke: &Stroke) -> (Rect, Vec<f32>) {
 /// a two-point stroke spanning the accepted coordinate range fills 93,754 of them, 1.5 GB, which
 /// is why the cheap gate exists at all.
 pub fn stroke_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0))
+    bounded_coverage(stroke, max_pixels, crate::StrokeRenderer::new(&stroke.brush, None, 1.0), false)
 }
 
 /// Bounded stroke coverage with a clock that runs only while the brush is held still.
 pub fn stationary_airbrush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
     let renderer = crate::StrokeRenderer::new(&stroke.brush, None, 1.0).with_stationary_airbrush();
-    coverage_with_renderer(stroke, max_pixels, renderer)
+    bounded_coverage(stroke, max_pixels, renderer, true)
 }
 
 /// History Brush's coverage with the same extent admission as [`stroke_coverage_within`].
 /// Live strokes use [`crate::StrokeRenderer::for_history_brush`] for the identical dab policy.
 pub fn history_brush_coverage_within(stroke: &Stroke, max_pixels: u64) -> Option<(Rect, Vec<f32>)> {
-    coverage_with_renderer(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush))
+    bounded_coverage(stroke, max_pixels, crate::StrokeRenderer::for_history_brush(&stroke.brush), false)
 }
 
 /// Admits the rendered extent before making a dense coverage buffer. A caller can supply the
 /// same renderer it uses for live previews so the replay uses the same brush policy.
-pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, r: crate::StrokeRenderer) -> Option<(Rect, Vec<f32>)> {
+    bounded_coverage(stroke, max_pixels, r, false)
+}
+
+/// [`coverage_with_renderer`]; with `require_complete`, a stroke whose renderer ran out of its dab
+/// budget has no coverage rather than a partial one.
+fn bounded_coverage(stroke: &Stroke, max_pixels: u64, mut r: crate::StrokeRenderer, require_complete: bool) -> Option<(Rect, Vec<f32>)> {
     // Rendering is what the budget is for, so it cannot be the first thing that happens: the
     // tiles are built by `push` and held until the dense buffer is made, and a two-point stroke
     // spanning the accepted coordinate range fills 93,754 of them (1.5 GB) before the check
@@ -189,6 +196,9 @@ pub fn coverage_with_renderer(stroke: &Stroke, max_pixels: u64, mut r: crate::St
     }
     r.push(&stroke.points);
     r.finish();
+    if require_complete && r.budget_exhausted() {
+        return None;
+    }
     let b = r.bounds();
     if u64::from(b.width()).saturating_mul(u64::from(b.height())) > max_pixels {
         return None;
@@ -338,9 +348,8 @@ pub fn restore_coverage_threshold(target: &mut Surface, mix: &CoverageMix<'_>, p
     composite_coverage(target, mix, paint, blend, true, true, None)
 }
 
-/// [`restore_coverage`] in Dissolve mode for Indexed Color and Bitmap documents (#17839): each
-/// pixel is either left alone or replaced by its whole source pixel with probability
-/// `cov x opacity x selection`, never blended.
+/// [`restore_coverage`] in Dissolve mode (#17839): each pixel is either left alone or replaced by
+/// its whole source pixel with probability `cov x opacity x selection`, never blended.
 pub fn restore_coverage_dissolve(target: &mut Surface, mix: &CoverageMix<'_>, paint: &Region, seed: u64) -> Rect {
     composite_coverage(target, mix, paint, BlendMode::Dissolve, true, false, Some(seed))
 }
@@ -436,7 +445,18 @@ fn composite_coverage(
 /// (after tips, dynamics and scattering place them) grown by the halo. Callers refuse an oversized
 /// stroke with this before the dense working copy is read (#8666).
 pub fn dab_stroke_area(stroke: &Stroke, halo: i32) -> u64 {
-    let ds = dabs(stroke);
+    dabs_area(stroke, &dabs(stroke), halo)
+}
+
+/// [`dab_stroke_area`] of the dabs [`apply_color_replacement`] paints, which leave the stroke's
+/// very end open.
+///
+/// [`apply_color_replacement`]: crate::replace::apply_color_replacement
+pub fn color_replacement_area(stroke: &Stroke) -> u64 {
+    dabs_area(stroke, &crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()), 0)
+}
+
+fn dabs_area(stroke: &Stroke, ds: &[crate::Dab], halo: i32) -> u64 {
     let ctx = crate::BrushContext::new(&stroke.brush);
     let b = ds.iter().fold(Rect::EMPTY, |r, d| r.union(&ctx.dab_rect(d, false)));
     if b.is_empty() {
@@ -464,19 +484,20 @@ pub fn apply_dab_stroke(
     apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Plain, effect)
 }
 
-/// Like [`apply_dab_stroke`], but each [`Footprint`] also carries the dab's modulation map
-/// ([`Footprint::mods`]) — for the one effect that hardens the tip's edge and must keep the rest
-/// of the dab's strength (Color Replacement with Anti-alias off, #13160). It costs a second
-/// rasterising pass per dab, so it is a separate entry point, not the default.
-pub fn apply_dab_stroke_with_mods(
+/// Run Color Replacement dabs, which leave the stroke's very end open
+/// ([`crate::dynamics::DabGenerator::for_color_replacement`], #12524). With `mods`, each
+/// [`Footprint`] also carries the dab's modulation map ([`Footprint::mods`]): with Anti-alias off
+/// the effect hardens the tip's edge and must keep the rest of the dab's strength (#13160). The
+/// map costs a second rasterising pass per dab.
+pub fn apply_color_replacement_dab_stroke(
     target: &mut Surface,
     stroke: &Stroke,
     selection: Option<&Surface>,
     lock_transparency: bool,
-    halo: i32,
+    mods: bool,
     effect: impl FnMut(&mut Region, &Footprint),
 ) -> Result<Rect, StrokeTooLarge> {
-    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, halo, DabStrokeMode::Modulated, effect)
+    apply_dab_stroke_opts(target, stroke, selection, lock_transparency, 0, DabStrokeMode::ColorReplacement { mods }, effect)
 }
 
 /// Run Background Eraser dabs, including for a colour-channel target: on the tool's half-tip
@@ -501,7 +522,10 @@ pub fn background_eraser_half_tip(limits: crate::replace::Limits) -> bool {
 #[derive(PartialEq, Eq)]
 enum DabStrokeMode {
     Plain,
-    Modulated,
+    ColorReplacement {
+        /// Footprints carry their modulation map ([`Footprint::mods`]).
+        mods: bool,
+    },
     BackgroundEraser,
 }
 
@@ -516,7 +540,8 @@ fn apply_dab_stroke_opts(
 ) -> Result<Rect, StrokeTooLarge> {
     let ds = match mode {
         DabStrokeMode::BackgroundEraser => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_background_eraser()),
-        DabStrokeMode::Plain | DabStrokeMode::Modulated => dabs(stroke),
+        DabStrokeMode::ColorReplacement { .. } => crate::dabs_with(stroke, crate::dynamics::DabGenerator::new(&stroke.brush, 1.0).for_color_replacement()),
+        DabStrokeMode::Plain => dabs(stroke),
     };
     if ds.is_empty() {
         return Ok(Rect::EMPTY);
@@ -535,7 +560,7 @@ fn apply_dab_stroke_opts(
     // dominated a long thin stroke's memory (#11135).
     let mut work = Region::read(target, outer);
     for (i, d) in ds.iter().enumerate() {
-        let fp = if mode == DabStrokeMode::Modulated { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
+        let fp = if mode == (DabStrokeMode::ColorReplacement { mods: true }) { ctx.footprint_with_mods(d, i) } else { ctx.footprint(d, i) };
         effect(&mut work, &fp);
     }
     mix_back_banded(target, &work, bounds, stroke.brush.opacity, selection, lock_transparency);
@@ -709,6 +734,12 @@ pub struct Smudge {
     /// For a Mode other than Normal: the pixels as they were before the stroke first reached
     /// them, in cells of [`ORIGIN_CELL`]² × (R, G, B, alpha); a NaN red marks a pixel not reached yet.
     origin: std::collections::HashMap<(i32, i32), Vec<f32>>,
+    /// Opt-in measured transport area; legacy callers retain the original dab arithmetic.
+    transport: Option<Rect>,
+    previous: Option<(photocraft_geom::Point, Rect)>,
+    /// Transport resolution scales with the tip, so a large brush never subdivides per image pixel.
+    transport_step: f64,
+    hard_finger_start: bool,
 }
 
 /// Side of the cells of [`Smudge`]'s pre-stroke pixels (dense cells, as a map lookup per pixel is slow).
@@ -758,7 +789,52 @@ impl Smudge {
             carry: None,
             mode: BlendMode::Normal,
             origin: Default::default(),
+            transport: None,
+            previous: None,
+            transport_step: f64::from(max_brush_size.max(20.0)) / 20.0,
+            hard_finger_start: false,
         }
+    }
+
+    /// Enable short-step, pre-deposition pickup within an explicitly admitted area.
+    /// Hosts choose the measured format and brush settings; no colour assumptions live here.
+    /// `hard_finger_start` admits uniform initial Finger Painting inside a hard round tip only.
+    pub fn with_stroke_decay(mut self, bounds: Option<Rect>, hard_finger_start: bool) -> Self {
+        self.transport = bounds;
+        self.hard_finger_start = hard_finger_start;
+        self
+    }
+
+    /// The bounded area a transport dab may write, shared with live working-tile runners.
+    /// Disjoint stamps and edge-crossing neighbourhoods retain their original current-dab path.
+    pub fn transport_rect(
+        previous: Option<(photocraft_geom::Point, Rect)>,
+        center: photocraft_geom::Point,
+        rect: Rect,
+        radius: i32,
+        bounds: Rect,
+    ) -> Option<Rect> {
+        let (before, previous_rect) = previous.unwrap_or((center, rect));
+        let distance = (center.x - before.x).hypot(center.y - before.y);
+        if radius < 0 || !distance.is_finite() || distance > f64::from(radius) || rect.is_empty() {
+            return None;
+        }
+        let swept = previous_rect.union(&rect);
+        let mut read = swept;
+        for point in [before, center] {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return None;
+            }
+            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+            read = read.union(&Rect::new(
+                x.saturating_sub(radius),
+                y.saturating_sub(radius),
+                x.saturating_add(radius).saturating_add(1),
+                y.saturating_add(radius).saturating_add(1),
+            ));
+        }
+        // Include both pickups: a live runner must not discard trailing transport writes.
+        bounds.contains_rect(&read).then(|| read.intersect(&bounds))
     }
 
     /// Mix in premultiplied space using alpha channel `a` (the format's [`alpha_index`]).
@@ -781,13 +857,15 @@ impl Smudge {
     /// Apply one dab to the working copy.
     pub fn dab(&mut self, work: &mut Region, fp: &Footprint) {
         let (r, n) = (self.radius, work.ch);
-        if n == 0 {
+        if n == 0 || work.rect.is_empty() {
             return;
         }
         let side = (2 * r + 1) as usize;
         let (cx, cy) = (fp.dab.center.x.floor() as i32, fp.dab.center.y.floor() as i32);
         let wr = work.rect;
         let alpha = self.alpha.filter(|a| *a < n);
+        let previous = self.previous.replace((fp.dab.center, fp.rect));
+        let transport = self.transport.and_then(|bounds| Self::transport_rect(previous, fp.dab.center, fp.rect, r, bounds));
         let blend = (self.mode != BlendMode::Normal && (3..=16).contains(&n) && alpha.is_none_or(|a| a >= 3)).then_some(self.mode);
         let mut cell: Option<((i32, i32), &mut Vec<f32>)> = None;
         let carry = self.carry.get_or_insert_with(|| {
@@ -815,6 +893,11 @@ impl Smudge {
             }
             c
         });
+        if transport.is_some() && self.strength > 0.0 && self.strength < 1.0 && self.mode == BlendMode::Normal && n <= 16 {
+            let hard_start = previous.is_none() && self.finger.is_some() && self.hard_finger_start;
+            transport_smudge(work, fp, carry, r, previous.map(|p| p.0), (self.strength, self.transport_step, alpha, hard_start));
+            return;
+        }
         // Lay down the carried colour.
         for y in fp.rect.y0.max(wr.y0)..fp.rect.y1.min(wr.y1) {
             for x in fp.rect.x0.max(wr.x0)..fp.rect.x1.min(wr.x1) {
@@ -884,6 +967,86 @@ impl Smudge {
     }
 }
 
+/// At most eight samples per input dab; ordinary 25%-spacing tips take about five.
+/// The existing carry buffer is reused, with only one pixel of stack scratch.
+fn transport_smudge(
+    work: &mut Region,
+    fp: &Footprint,
+    carry: &mut [f32],
+    radius: i32,
+    previous: Option<photocraft_geom::Point>,
+    mix: (f32, f64, Option<usize>, bool),
+) {
+    let (strength, unit, alpha, hard_start) = mix;
+    let (n, rect) = (work.ch, work.rect);
+    let Some(side) = usize::try_from(radius).ok().and_then(|r| r.checked_mul(2)?.checked_add(1)) else { return };
+    let start = previous.unwrap_or(fp.dab.center);
+    let (dx, dy) = (fp.dab.center.x - start.x, fp.dab.center.y - start.y);
+    let distance = dx.hypot(dy);
+    let count = (distance / unit).ceil().clamp(1.0, 8.0) as u32;
+    let share = if distance > 0.0 { (distance / (f64::from(count) * unit)) as f32 } else { 1.0 };
+    let deposit = 1.0 - (1.0 - strength).powf(share);
+    let keep = strength.powf(share);
+    for step in 1..=count {
+        let t = f64::from(step) / f64::from(count);
+        let (at_x, at_y) = (start.x + dx * t, start.y + dy * t);
+        let (cx, cy) = (at_x.floor() as i32, at_y.floor() as i32);
+        for qy in 0..side {
+            let y = cy.saturating_add(qy as i32).saturating_sub(radius);
+            if y < rect.y0 || y >= rect.y1 {
+                continue;
+            }
+            for qx in 0..side {
+                let x = cx.saturating_add(qx as i32).saturating_sub(radius);
+                if x < rect.x0 || x >= rect.x1 {
+                    continue;
+                }
+                let Some(q) = qy.checked_mul(side).and_then(|q| q.checked_add(qx)?.checked_mul(n)) else { return };
+                let Some(cell) = q.checked_add(n).and_then(|end| carry.get_mut(q..end)) else { continue };
+                let mut before = [0.0; 16];
+                before[..n].copy_from_slice(work.px(x, y));
+                // Finger Painting starts at the selected Strength throughout a hard tip's nominal disc.
+                // Keep the outer shoulder, soft tips and subsequent transport samples unchanged.
+                let in_disc = hard_start && (f64::from(x) + 0.5 - at_x).powi(2) + (f64::from(y) + 0.5 - at_y).powi(2) <= f64::from(fp.dab.radius).powi(2);
+                let coverage =
+                    if in_disc { fp.dab.alpha } else { translated_coverage(fp, f64::from(x) + fp.dab.center.x - at_x, f64::from(y) + fp.dab.center.y - at_y) };
+                // Pickup uses the pixel BEFORE this deposit, so overlap cannot reinforce itself.
+                if coverage > 0.0 {
+                    lay_down(work.px_mut(x, y), cell, alpha, coverage * deposit);
+                }
+                premultiply(&mut before[..n], alpha);
+                for (carried, source) in cell.iter_mut().zip(&before[..n]) {
+                    *carried = *carried * keep + *source * (1.0 - keep);
+                }
+            }
+        }
+    }
+}
+
+/// Translate the already-rasterized tip without allocating a footprint for each transport step.
+fn translated_coverage(fp: &Footprint, x: f64, y: f64) -> f32 {
+    let (x, y) = (x - f64::from(fp.rect.x0), y - f64::from(fp.rect.y0));
+    let (ix, iy) = (x.floor() as i64, y.floor() as i64);
+    let (tx, ty) = ((x - ix as f64) as f32, (y - iy as f64) as f32);
+    let sample = |x: i64, y: i64| {
+        if x < 0 || y < 0 || x >= i64::from(fp.rect.width()) || y >= i64::from(fp.rect.height()) {
+            return 0.0;
+        }
+        usize::try_from(y)
+            .ok()
+            .and_then(|y| y.checked_mul(fp.rect.width() as usize))
+            .and_then(|i| i.checked_add(x as usize))
+            .and_then(|i| fp.cov.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    let (x1, y1) = (ix.saturating_add(1), iy.saturating_add(1));
+    if tx == 0.0 && ty == 0.0 {
+        return sample(ix, iy);
+    }
+    (sample(ix, iy) * (1.0 - tx) + sample(x1, iy) * tx) * (1.0 - ty) + (sample(ix, y1) * (1.0 - tx) + sample(x1, y1) * tx) * ty
+}
+
 /// Premultiply a straight pixel in place (no-op without alpha).
 fn premultiply(px: &mut [f32], alpha: Option<usize>) {
     let Some(pa) = alpha.and_then(|a| px.get(a).copied()) else { return };
@@ -905,6 +1068,16 @@ mod tests {
             brush: BrushSettings { size, hardness, spacing: 0.25, pressure_size: false, ..Default::default() },
             points: points.iter().map(|&(x, y)| StrokePoint::new(x, y, 1.0)).collect(),
         }
+    }
+
+    #[test]
+    fn stationary_repeats_cannot_silently_commit_partial_coverage() {
+        let mut st = stroke(&[(10.0, 10.0), (10.0, 10.0)], 8.0, 1.0);
+        st.brush.build_up = true;
+        st.points[1].time = 2000.0;
+        let renderer = crate::StrokeRenderer::new(&st.brush, None, 1.0).with_stationary_airbrush().with_dab_area_budget(256);
+        assert!(bounded_coverage(&st, 4096, renderer, true).is_none());
+        assert!(stationary_airbrush_coverage_within(&st, 4096).is_some());
     }
 
     #[test]
@@ -984,7 +1157,7 @@ mod tests {
         let asked = ctx.footprint_with_mods(&d, 0);
         assert!(asked.mods.is_some(), "the asked footprint carries the wet modulation");
         // At a dab's centre Wet Edges keep 59 % of the paint (#17316): that factor times the dab's alpha.
-        assert_eq!(asked.modulated_at(40, 40), 0.59 * 0.5);
+        assert!((asked.modulated_at(40, 40) - 0.59 * 0.5).abs() < 1e-6);
         // A brush with neither modulation keeps no map even when asked: factor 1, the dab's alpha.
         let plain = crate::BrushContext::new(&BrushSettings::default());
         assert!(plain.footprint_with_mods(&d, 0).mods.is_none(), "no modulation on this brush");

@@ -2,7 +2,7 @@
 
 use egui::{Color32, Shape, vec2};
 use egui_kittest::Harness;
-use photocraft_engine::prefs::{LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, LineStyle, Unit};
 
 use super::*;
 
@@ -63,7 +63,7 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
             overlay.gridline_every = 80.0;
             overlay.subdivisions = 1;
             overlay.grid_style = LineStyle::Lines;
-            overlay.guide_style = LineStyle::Lines;
+            overlay.guide_style = GuideLineStyle::Lines;
             overlay.show_slice_numbers = true;
         });
         app.run("file.new", json!({"width": 400, "height": 300, "resolution": 72})).unwrap();
@@ -122,5 +122,10 @@ fn open_preferences_redraws_grid_and_slices_until_cancel_or_ok() {
     crate::dialogs::testing::confirm(h.state_mut(), dialog).unwrap();
     h.run_steps(3);
     assert!(marks(&h, DRAFT_GRID) > 0 && marks(&h, DRAFT_SLICE) > 0 && !badge(&h, &slice_number));
-    assert!(marks(&h, DRAFT_GUIDE) > 0, "OK applies the guide colour");
+    // The guide colour applies on OK to guides made afterwards only; the existing guide keeps its own (#18988,
+    // measured, later than this test).
+    assert!(marks(&h, GUIDE) > 0 && marks(&h, DRAFT_GUIDE) == 0, "OK leaves the existing guide its colour");
+    h.state_mut().run("view.newGuide", json!({"orientation": "vertical", "position": 250})).unwrap();
+    h.run_steps(3);
+    assert!(marks(&h, DRAFT_GUIDE) > 0, "a guide made after OK takes the new colour");
 }

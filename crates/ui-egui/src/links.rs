@@ -12,6 +12,12 @@ pub const APP_PAGE: &str = "https://getartcraft.com/apps/photocraft";
 pub const TUTORIALS: &str = "https://getartcraft.com/tutorials";
 pub const GITHUB: &str = "https://github.com/storytold/photocraft";
 pub const ISSUES: &str = "https://github.com/storytold/photocraft/issues";
+/// The user guide page about painting on a Smart Object (`docs/user/guides/paint-on-a-smart-object.md`), which the
+/// Classic gradient's Smart Object alert (#12584) and the painting tools' rasterize question (#28508) open with Learn More.
+pub const SMART_OBJECT_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-smart-object";
+/// The user guide page about painting on a type layer (`docs/user/guides/paint-on-a-type-layer.md`), which the painting
+/// tools' rasterize question opens with Learn More (#28508).
+pub const TYPE_LAYER_HELP: &str = "https://getartcraft.com/docs/photocraft/guides/paint-on-a-type-layer";
 
 /// Help-menu link commands: (id, url). Labels live in `menus::UI_COMMANDS`.
 pub const COMMANDS: &[(&str, &str)] =

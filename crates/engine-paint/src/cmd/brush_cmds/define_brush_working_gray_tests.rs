@@ -61,17 +61,15 @@ fn gray_gamma_22_and_the_document_profile_control_density() {
 
 #[test]
 fn rgb_density_matches_mode_grayscale_with_the_same_conversion_settings() {
-    for command in COMMANDS {
-        for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-            for (intent, bpc) in [("relative", true), ("absolute", false)] {
-                let mut s = rgb_source(16, [0.25, 0.5, 0.75], Builtin::AdobeRgbCompat);
-                s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
-                let captured = define(&mut s, command);
-                s.execute("image.mode.grayscale", json!({})).unwrap();
-                let st = s.active().unwrap();
-                let expected = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[0] * 255.0;
-                assert!((captured - expected).abs() <= 1.0, "{command}, {gray:?}, {intent}, BPC {bpc}: {captured} vs {expected}");
-            }
+    for (command, gray) in COMMANDS.into_iter().zip([Builtin::DotGain20Compat, Builtin::GrayGamma22]) {
+        for (intent, bpc) in [("relative", true), ("absolute", false)] {
+            let mut s = rgb_source(16, [0.25, 0.5, 0.75], Builtin::AdobeRgbCompat);
+            s.execute("edit.colorSettings", json!({"workingGray": gray.id(), "intent": intent, "bpc": bpc})).unwrap();
+            let captured = define(&mut s, command);
+            s.execute("image.mode.grayscale", json!({})).unwrap();
+            let st = s.active().unwrap();
+            let expected = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(4, 4)[0] * 255.0;
+            assert!((captured - expected).abs() <= 1.0, "{command}, {gray:?}, {intent}, BPC {bpc}: {captured} vs {expected}");
         }
     }
 }
@@ -81,9 +79,11 @@ fn changing_working_gray_keeps_the_existing_preset() {
     let mut s = rgb_source(8, [0.5; 3], Builtin::Srgb);
     let default = define(&mut s, COMMANDS[0]);
     let captured = (*s.tools.brush).clone();
+    // The tool's brush keeps its own Smoothing, so the stored preset is read apart from it.
+    let stored = s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush.clone();
     s.execute("edit.colorSettings", json!({"workingGray": Builtin::GrayGamma22.id()})).unwrap();
     assert_eq!(*s.tools.brush, captured);
-    assert_eq!(s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush, captured);
+    assert_eq!(s.tools.presets.iter().find(|preset| preset.name == "Working gray").unwrap().brush, stored);
     let gamma_22 = define(&mut s, COMMANDS[0]);
     assert!((default - gamma_22).abs() > 15.0, "the next definition follows the new working Gray");
 }

@@ -5,19 +5,24 @@
 //! (`userDictionary`). Headless, it lists misspellings with suggestions and changes, changes all,
 //! or adds words to the dictionary; the UI's dialog drives the same actions. Offsets are
 //! character indices. An action records Check Spelling as one `{"allLayers"}` step with its
-//! dialog on, and records none of the corrections.
+//! dialog on, and records none of the corrections. `list` can leave out words in all caps and in
+//! URLs or e-mail addresses (`skipAllCaps`, `skipUrls`: the rules of spell check as you type,
+//! #8204) and names the languages it has no dictionary for (`unchecked`).
 //!
 //! `type.insertText` inserts a string (a glyph) into a type layer at a character position or
-//! over a range.
+//! over a range, optionally in a font and with character settings of its own.
 
 use std::collections::HashSet;
 
 use photocraft_doc::{Document, LayerContent, LayerId};
-use photocraft_text::spell::{Language, misspellings_for_layer};
+use photocraft_text::spell::{self, Language, misspellings_for_layer_with, unchecked_languages_within};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, layer_param};
-use crate::type_cmds::{check_text_unlocked, norm_text, refresh_at, replace_text};
+use crate::type_cmds::{
+    apply_char_props, check_char_metrics, check_kerning, check_text_unlocked, edit_text_renaming, follows_text, forget_typed_name, norm_text, refresh_at,
+    replace_text, style_range,
+};
 use crate::{EngineError, Result, Session};
 
 fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
@@ -54,28 +59,55 @@ fn char_offsets(text: &str, offsets: &[usize]) -> Vec<usize> {
     result
 }
 
-/// Type layers in checking order, skipping fully locked ones: from the type layer `start` up the
-/// stack, then from the bottom up to just below it, as the reference does (#14174). Without a
-/// type layer to start at, top to bottom (Layers panel order).
-fn type_layers(doc: &Document, start: Option<LayerId>) -> Vec<LayerId> {
-    ordered_type_layers(doc, start, false)
+/// Why Check Spelling passes a type layer in its scope without checking it (#14175).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    /// The layer itself is hidden (a hidden group around it is not looked at: not measured).
+    Hidden,
+    /// Lock All is on for it.
+    Locked,
 }
 
-/// [`type_layers`], or with `any_start` the order starts at `start` whatever its kind: the selected
-/// layers of Check All Layers off run upward from the active layer even when it is not a type
-/// layer (#14184).
-fn ordered_type_layers(doc: &Document, start: Option<LayerId>, any_start: bool) -> Vec<LayerId> {
-    let mut layers: Vec<(LayerId, bool, bool)> = doc
+impl Skip {
+    fn reason(self) -> &'static str {
+        match self {
+            Skip::Hidden => "hidden",
+            Skip::Locked => "locked",
+        }
+    }
+}
+
+/// The layers of a scope that are checked: those without a [`Skip`].
+fn checkable(layers: Vec<(LayerId, Option<Skip>)>) -> Vec<LayerId> {
+    layers.into_iter().filter(|(_, skip)| skip.is_none()).map(|(id, _)| id).collect()
+}
+
+/// Every type layer in checking order, with why it is passed when it is (#14175): from the type
+/// layer `start` up the stack, then from the bottom up to just below it, as the reference does
+/// (#14174). Without a type layer to start at, top to bottom (Layers panel order). With
+/// `any_start` the order starts at `start` whatever its kind: the selected layers of Check All
+/// Layers off run upward from the active layer even when it is not a type layer (#14184).
+fn ordered_type_layers(doc: &Document, start: Option<LayerId>, any_start: bool) -> Vec<(LayerId, Option<Skip>)> {
+    let mut layers: Vec<(LayerId, bool, Option<Skip>)> = doc
         .walk()
         .into_iter()
         .filter(|(_, _, l)| any_start || matches!(l.content, LayerContent::Text(_)))
-        .map(|(p, _, l)| (l.id, matches!(l.content, LayerContent::Text(_)), doc.locks_at(&p).all))
+        .map(|(p, _, l)| {
+            let skip = if !l.visible {
+                Some(Skip::Hidden)
+            } else if doc.locks_at(&p).all {
+                Some(Skip::Locked)
+            } else {
+                None
+            };
+            (l.id, matches!(l.content, LayerContent::Text(_)), skip)
+        })
         .collect();
     match start.and_then(|id| layers.iter().position(|(l, _, _)| *l == id)) {
         Some(i) => layers.rotate_left(i),
         None => layers.reverse(),
     }
-    layers.into_iter().filter(|(_, text, locked)| *text && !locked).map(|(id, _, _)| id).collect()
+    layers.into_iter().filter(|(_, text, _)| *text).map(|(id, _, skip)| (id, skip)).collect()
 }
 
 fn text(doc: &Document, id: LayerId) -> Option<&str> {
@@ -95,10 +127,15 @@ fn accepted(s: &Session, p: &Value) -> HashSet<String> {
 }
 
 fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    scope_layers(s, p).map(checkable)
+}
+
+/// The type layers of the check `p` asks for, in checking order, with the ones it passes (#14175).
+fn scope_layers(s: &Session, p: &Value) -> Result<Vec<(LayerId, Option<Skip>)>> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     if p.get("layer").is_some() {
         let active = layer_param(s, p)?;
-        return Ok(type_layers(&st.doc, None).into_iter().filter(|id| *id == active).collect());
+        return Ok(ordered_type_layers(&st.doc, None, false).into_iter().filter(|(id, _)| *id == active).collect());
     }
     // The dialog passes the layer it was opened on (null without one), which stays the start when
     // the active layer changes.
@@ -117,20 +154,80 @@ fn layers_param(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
                 .and_then(|ids| ids.iter().map(|id| id.as_u64().map(LayerId)).collect::<Option<Vec<_>>>())
                 .ok_or_else(|| bad("edit.checkSpelling", "`layers` must be an array of layer ids"))?,
         };
-        return Ok(ordered_type_layers(&st.doc, start, true).into_iter().filter(|id| selected.contains(id)).collect());
+        return Ok(ordered_type_layers(&st.doc, start, true).into_iter().filter(|(id, _)| selected.contains(id)).collect());
     }
-    Ok(type_layers(&st.doc, start))
+    Ok(ordered_type_layers(&st.doc, start, false))
+}
+
+/// The Ignore All words of one layer (#14176): `{"word","layer"}` entries of `ignore`.
+fn layer_ignored(p: &Value, layer: LayerId) -> Vec<String> {
+    let entries = p.get("ignore").and_then(Value::as_array).into_iter().flatten();
+    entries
+        .filter(|entry| entry.get("layer").and_then(Value::as_u64) == Some(layer.0))
+        .filter_map(|entry| entry.get("word").and_then(Value::as_str))
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// The character range `range` of a check of one `layer` (#14186): `[start, end]` within the text, or `None` without
+/// one. Opened while editing type, Check Spelling checks from the caret to the end of the text, or the selection.
+fn char_range(st: &crate::DocState, p: &Value) -> Result<Option<std::ops::Range<usize>>> {
+    let cmd = "edit.checkSpelling";
+    let Some(range) = p.get("range") else { return Ok(None) };
+    let bounds = range.as_array().filter(|a| a.len() == 2).and_then(|a| Some((a[0].as_u64()? as usize, a[1].as_u64()? as usize)));
+    let (start, end) = bounds.ok_or_else(|| bad(cmd, "`range` must be [start, end] in characters"))?;
+    let Some(layer) = p.get("layer").and_then(Value::as_u64).map(LayerId) else { return Err(bad(cmd, "`range` needs the type layer id as `layer`")) };
+    let len = text(&st.doc, layer).ok_or_else(|| bad(cmd, "`layer` is not a type layer"))?.chars().count();
+    if start > end || end > len {
+        return Err(bad(cmd, format!("`range` [{start}, {end}] is outside the layer's {len} characters")));
+    }
+    Ok(Some(start..end))
+}
+
+/// An optional boolean parameter: false when absent, an error when present and not a boolean.
+fn bool_option(p: &Value, key: &str) -> Result<bool> {
+    match p.get(key) {
+        None => Ok(false),
+        Some(v) => v.as_bool().ok_or_else(|| bad("edit.checkSpelling", format!("`{key}` must be a boolean"))),
+    }
 }
 
 fn list(s: &Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let ok = accepted(s, p);
     let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
+    let within = char_range(st, p)?;
+    // Spell check as you type (#8204) leaves out words in all caps, URLs and e-mail addresses.
+    let rules = spell::Skip { all_caps: bool_option(p, "skipAllCaps")?, urls: bool_option(p, "skipUrls")? };
     let mut out = Vec::new();
-    for id in layers_param(s, p)? {
+    let mut skipped = Vec::new();
+    let mut unchecked: Vec<String> = Vec::new();
+    for (id, skip) in scope_layers(s, p)? {
+        if let Some(skip) = skip {
+            // Where the run reaches it: after the misspellings listed so far.
+            skipped.push(json!({ "layer": id.0, "reason": skip.reason(), "at": out.len() }));
+            continue;
+        }
         let Some(LayerContent::Text(layer)) = st.doc.layer(id).map(|layer| &layer.content) else { continue };
         let t = &layer.text;
-        let found = misspellings_for_layer(layer, &ok, max);
+        // The languages of the words the range check reports on, by the same overlap rule as below.
+        let bytes = match &within {
+            Some(r) => byte_at(t, r.start)..byte_at(t, r.end),
+            None => 0..t.len(),
+        };
+        for tag in unchecked_languages_within(layer, rules, bytes) {
+            if !unchecked.contains(&tag) {
+                unchecked.push(tag);
+            }
+        }
+        let own = layer_ignored(p, id);
+        let found = if own.is_empty() {
+            misspellings_for_layer_with(layer, &ok, max, rules)
+        } else {
+            let mut ok = ok.clone();
+            ok.extend(own);
+            misspellings_for_layer_with(layer, &ok, max, rules)
+        };
         // Convert every start/end byte offset to a character offset in one pass over the
         // text, instead of rescanning the prefix with char_at twice per misspelling.
         let mut offsets = Vec::with_capacity(found.len() * 2);
@@ -140,6 +237,10 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
         }
         let chars = char_offsets(t, &offsets);
         for (i, m) in found.iter().enumerate() {
+            // A word that only partly lies in the range was not measured; it keeps being listed, as before (#14186).
+            if within.as_ref().is_some_and(|r| chars[i * 2 + 1] <= r.start || chars[i * 2] >= r.end) {
+                continue;
+            }
             out.push(json!({
                 "layer": id.0, "start": chars[i * 2], "end": chars[i * 2 + 1],
                 "word": m.misspelling.word, "suggestions": m.suggestions,
@@ -147,7 +248,17 @@ fn list(s: &Session, p: &Value) -> Result<Value> {
             }));
         }
     }
-    Ok(json!({ "misspellings": out, "count": out.len() }))
+    let mut result = json!({ "misspellings": out, "count": out.len() });
+    // Only a scope with a hidden or locked type layer reports `skipped`.
+    if !skipped.is_empty() {
+        result["skipped"] = json!(skipped);
+    }
+    // Words in a language with no bundled dictionary are not checked: say which languages, so a
+    // clean list is not taken for correct text.
+    if !unchecked.is_empty() {
+        result["unchecked"] = json!(unchecked);
+    }
+    Ok(result)
 }
 
 /// Replaces one occurrence (verified to still be `word` when given).
@@ -166,14 +277,18 @@ fn change(s: &mut Session, p: &Value) -> Result<Value> {
     {
         return Err(bad(cmd, format!("the text at {start}..{end} is {:?}, not {w:?}", &t[a..b])));
     }
-    s.edit("Check Spelling", |doc, _| {
+    let follows = follows_text(s, id);
+    s.edit("Spell Check", |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            replace_text(t, a, b, &to);
-            refresh_at(dpi, format, t);
+        if let Some(l) = doc.layer_mut(id) {
+            edit_text_renaming(l, follows, |t| {
+                replace_text(t, a, b, &to);
+                refresh_at(dpi, format, t);
+            });
         }
         Ok(())
     })?;
+    forget_typed_name(s, id, follows);
     Ok(json!({ "changed": 1, "layer": id.0, "start": start, "end": start + to.chars().count() }))
 }
 
@@ -193,18 +308,24 @@ fn change_all(s: &mut Session, p: &Value) -> Result<Value> {
         .collect();
     let count: usize = plan.iter().map(|(_, h)| h.len()).sum();
     if count > 0 {
-        s.edit("Check Spelling", |doc, _| {
+        let follows: Vec<bool> = plan.iter().map(|(id, _)| follows_text(s, *id)).collect();
+        s.edit("Spell Check", |doc, _| {
             let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-            for (id, hits) in &plan {
-                if let Some(LayerContent::Text(t)) = doc.layer_mut(*id).map(|l| &mut l.content) {
-                    for (a, b) in hits.iter().rev() {
-                        replace_text(t, *a, *b, &to);
-                    }
-                    refresh_at(dpi, format, t);
+            for ((id, hits), follows) in plan.iter().zip(follows.iter().copied()) {
+                if let Some(l) = doc.layer_mut(*id) {
+                    edit_text_renaming(l, follows, |t| {
+                        for (a, b) in hits.iter().rev() {
+                            replace_text(t, *a, *b, &to);
+                        }
+                        refresh_at(dpi, format, t);
+                    });
                 }
             }
             Ok(())
         })?;
+        for ((id, _), follows) in plan.iter().zip(follows) {
+            forget_typed_name(s, *id, follows);
+        }
     }
     Ok(json!({ "changed": count, "layers": plan.len() }))
 }
@@ -259,26 +380,63 @@ fn check_spelling(s: &mut Session, p: &Value) -> Result<Value> {
         "add" | "addToDictionary" => add_word(s, p),
         "removeFromDictionary" => remove_word(s, p),
         "suggest" => {
+            let cmd = "edit.checkSpelling";
             let w = p.get("word").and_then(Value::as_str).unwrap_or("");
             let ok = accepted(s, p);
-            let language = Language::from_tag(p.get("language").and_then(Value::as_str));
+            // Untagged text is American English; a tag the caller names must have a dictionary, or the word would go
+            // unchecked (#23877).
+            let language = match p.get("language") {
+                None | Some(Value::Null) => Language::English,
+                Some(v) => {
+                    let tag = v.as_str().ok_or_else(|| bad(cmd, "`language` must be a BCP-47 tag such as `en-US` or `de`"))?;
+                    Language::from_tag(Some(tag))
+                        .ok_or_else(|| bad(cmd, format!("no spelling dictionary for language {tag:?}; this build checks en-US (untagged text) and de")))?
+                }
+            };
+            let dictionary = language.dictionary();
             let max = p.get("suggestions").and_then(Value::as_u64).unwrap_or(5) as usize;
-            let (correct, suggestions) = language.map_or_else(
-                || (true, Vec::new()),
-                |language| {
-                    let dictionary = language.dictionary();
-                    (dictionary.check(w, &ok), dictionary.suggest(w, max))
-                },
-            );
-            Ok(json!({ "word": w, "correct": correct, "suggestions": suggestions,
-                    "language": language.map(Language::tag), "languageName": language.map(Language::name) }))
+            Ok(json!({ "word": w, "correct": dictionary.check(w, &ok), "suggestions": dictionary.suggest(w, max),
+                    "language": language.tag(), "languageName": language.name() }))
         }
         other => Err(bad("edit.checkSpelling", format!("unknown action {other:?}"))),
     }
 }
 
+/// The `font` and `fontStyle` of a `type.insertText` call and the character keys of its `style`, as character properties.
+/// `None` without any of them.
+fn inserted_style(cmd: &str, p: &Value) -> Result<Option<Value>> {
+    let mut props = match p.get("style") {
+        None | Some(Value::Null) => serde_json::Map::new(),
+        Some(Value::Object(style)) => style.clone(),
+        Some(_) => return Err(bad(cmd, "`style` must be an object of character keys")),
+    };
+    for key in ["font", "fontStyle"] {
+        match p.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(name)) if !name.trim().is_empty() => {
+                props.insert(key.into(), json!(name));
+            }
+            Some(_) => return Err(bad(cmd, format!("`{key}` must be a name"))),
+        }
+    }
+    if props.is_empty() {
+        return Ok(None);
+    }
+    let props = Value::Object(props);
+    check_kerning(&props).map_err(|e| bad(cmd, e))?;
+    check_char_metrics(&props).map_err(|e| bad(cmd, e))?;
+    Ok(Some(props))
+}
+
+/// The `check_params` hook: a refused `font`, `fontStyle` or `style` is refused before a floating selection drops, so a
+/// refused `type.insertText` leaves it floating and adds no History step. The command checks it again when it runs.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "type.insertText" { inserted_style(id, p).map(|_| ()) } else { Ok(()) }
+}
+
 fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "type.insertText";
+    let style = inserted_style(cmd, p)?;
     let id = layer_param(s, p)?;
     let new = p.get("text").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or_else(|| bad(cmd, "missing `text`"))?.to_string();
     let new = norm_text(&new);
@@ -298,14 +456,23 @@ fn insert_text(s: &mut Session, p: &Value) -> Result<Value> {
     let (a, b) = (a.min(n), b.min(n));
     let (ba, bb) = (byte_at(t, a), byte_at(t, b));
     let label = p.get("label").and_then(Value::as_str).unwrap_or("Insert Glyph").to_string();
+    let follows = follows_text(s, id);
     s.edit(&label, |doc, _| {
         let (dpi, format) = (doc.resolution_dpi, doc.pixel_format());
-        if let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) {
-            replace_text(t, ba, bb, &new);
-            refresh_at(dpi, format, t);
+        if let Some(l) = doc.layer_mut(id) {
+            edit_text_renaming(l, follows, |t| {
+                replace_text(t, ba, bb, &new);
+                if let Some(props) = &style {
+                    style_range(t, ba, ba + new.len(), &|run| {
+                        apply_char_props(run, props);
+                    });
+                }
+                refresh_at(dpi, format, t);
+            });
         }
         Ok(())
     })?;
+    forget_typed_name(s, id, follows);
     let caret = a + new.chars().count();
     Ok(json!({ "layer": id.0, "caret": caret }))
 }
@@ -325,7 +492,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Check Spelling…",
             menu: &["Edit"],
             shortcut: None,
-            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word]? (Ignore All for this check),"suggestions":n=5; change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word"; suggest: "language":BCP-47? (default en-US; unsupported languages are not flagged)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count"} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
+            params: r#"{"action":"list|change|changeAll|addToDictionary|removeFromDictionary|suggest"="list","allLayers":bool=true (false: the selected type layers),"layers":[id]? (with allLayers false: these layers instead of the selected ones),"layer":id|name? (check one layer),"range":[start,end]? (with a layer id: only the words in these characters, as when opened while editing type: from the caret to the end, or the selection),"from":id|null? (all layers: start at this type layer, go up and wrap; default: the active layer; null, or a `from` that is not a type layer: top to bottom),"ignore":[word|{"word","layer"}]? (Ignore All for this check: a word in every layer, or in that layer only),"suggestions":n=5,"skipAllCaps":bool=false (words in all caps),"skipUrls":bool=false (URLs and e-mail addresses); change: "layer"? (default: the active layer),"start","end" (chars),"word"? (verified),"replace"; changeAll: "word","replace"; addToDictionary/removeFromDictionary/suggest: "word","language":str? (suggest only: a BCP-47 tag such as en-US or de; untagged text is en-US; a language with no bundled dictionary is refused)} → list: {"misspellings":[{"layer","start","end","word","suggestions","language","languageName"}],"count","skipped"?:[{"layer","reason":"hidden|locked","at"}] (only when the scope has them: type layers passed unchecked; "at": the misspellings listed before the run reaches it),"unchecked":[language tag]? (languages with no dictionary, whose words are not checked, absent when every word was checked)} (an action records only a call without "action", as {"allLayers"} with its dialog on)"#,
             // Any open document, also one without type layers, where it lists nothing.
             enabled: crate::commands::has_doc,
             journal: true,
@@ -336,7 +503,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Insert Glyph",
             menu: &[],
             shortcut: None,
-            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"label":str?} → {"layer","caret"}"#,
+            params: r#"{"layer":id?,"text":str,"at":char? (default: end of text),"range":[startChar,endChar]? (replaced),"font":str?,"fontStyle":str?,"style":{…type.edit's character keys}? (these three of the inserted text; default: the style at that place),"label":str?} → {"layer","caret"}"#,
             enabled: has_text_layer,
             journal: true,
             run: insert_text,
@@ -531,6 +698,39 @@ mod tests {
         assert_eq!(text_of(&s, id), "€b!");
         assert!(s.execute("type.insertText", json!({"text": ""})).is_err());
     }
+
+    #[test]
+    fn a_refused_font_leaves_a_floating_selection_floating() {
+        let (mut s, id) = session("ab");
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+        s.execute("select.float", json!({"dx": 1})).unwrap();
+        let states = s.active().unwrap().history.entries().len();
+        for params in [json!({"layer": id, "text": "c", "font": " "}), json!({"layer": id, "text": "c", "fontStyle": 5})] {
+            assert!(s.execute("type.insertText", params).is_err());
+            assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+            assert_eq!(s.active().unwrap().history.entries().len(), states);
+            assert_eq!(text_of(&s, id), "ab");
+        }
+    }
+
+    #[test]
+    fn an_inserted_glyph_takes_its_own_character_settings() {
+        let (mut s, id) = session("ab");
+        s.execute("type.insertText", json!({"layer": id, "text": "→", "at": 1, "style": {"size": 30, "baselineShift": 4, "underline": true}})).unwrap();
+        let settings = |s: &Session| -> Vec<(bool, f32, f32)> {
+            let st = s.active().unwrap();
+            let Some(LayerContent::Text(t)) = st.doc.layer(LayerId(id)).map(|l| &l.content) else { panic!("not text") };
+            t.char_runs().iter().map(|r| (r.style.underline, r.style.size_pt, r.style.baseline_shift_pt)).collect()
+        };
+        let runs = settings(&s);
+        assert_eq!(runs.len(), 3, "the glyph is a run of its own: {runs:?}");
+        assert_eq!(runs, [(false, 12.0, 0.0), (true, 30.0, 4.0), (false, 12.0, 0.0)]);
+        for params in [json!({"layer": id, "text": "c", "style": {"size": 0}}), json!({"layer": id, "text": "c", "style": 30})] {
+            assert!(s.execute("type.insertText", params).is_err());
+            assert_eq!(text_of(&s, id), "a→b");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -544,3 +744,15 @@ mod order_tests;
 #[cfg(test)]
 #[path = "type_spell_selected_tests.rs"]
 mod selected_tests;
+
+#[cfg(test)]
+#[path = "type_spell_unsupported_language_tests.rs"]
+mod unsupported_language_tests;
+
+#[cfg(test)]
+#[path = "type_spell_as_you_type_tests.rs"]
+mod as_you_type_tests;
+
+#[cfg(test)]
+#[path = "type_spell_cmds/text_rename_tests.rs"]
+mod text_rename_tests;

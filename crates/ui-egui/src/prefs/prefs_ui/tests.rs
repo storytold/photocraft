@@ -6,9 +6,10 @@ use craft::keymap::{Binding, CommandRef, Policy};
 use craft::menu::{Chord, ItemKind, Node, ThemeChoice, ThemeLabels};
 use craft::settings::testing::{MemoryFiles, retry_delay};
 use craft::settings::{Location, OpenOptions, Settings, SettingsFiles, SettingsStore};
-use craft::theme::ThemeId;
+use craft::theme::{ModeChoice, ThemeId};
 use craft::ui::patterns::preferences::{PrefValue, SettingsDraft};
 use egui::{Color32, vec2};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use photocraft_engine::prefs::SavedPrefsExt;
 use photocraft_engine::prefs::{self, AppearanceMode};
 use photocraft_engine::preset_store::PresetStoreExt;
@@ -173,10 +174,18 @@ pub(super) fn prefs_harness(
     h
 }
 
-/// The Appearance menu's rows (items only).
+/// The Appearance menu's rows (items only), its Light Theme and Dark Theme submenus' included.
 fn theme_rows(app: &PhotocraftApp) -> Vec<craft::menu::Item> {
-    let nodes = theme_menu(app).items(&ThemeLabels::default());
-    nodes.into_iter().filter_map(|node| if let Node::Item(item) = node { Some(item) } else { None }).collect()
+    fn items(node: Node, out: &mut Vec<craft::menu::Item>) {
+        match node {
+            Node::Item(item) => out.push(item),
+            Node::Submenu { children, .. } => children.into_iter().for_each(|child| items(child, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    items(theme_submenu(app, &ThemeLabels::default()), &mut out);
+    out
 }
 
 /// The row of `choice` among `rows`.
@@ -424,7 +433,8 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
     PhotocraftApp::setup_context(&ctx, Default::default());
     app.run("prefs.set", json!({"values": {"interface.darkTheme": "solarizedDark", "interface.lightTheme": "adwaita"}})).unwrap();
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
-    pick_theme(&mut app, &ctx, &ThemeChoice::System);
+    let system = ThemeChoice::Mode(ModeChoice::System);
+    pick_theme(&mut app, &ctx, &system);
     appearance_frame(&mut app, &ctx, Some(egui::Theme::Light));
     let interface = app.session.prefs().interface.clone();
     let saved = saved_text(&store).unwrap();
@@ -432,9 +442,17 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
     for appearance in [Some(egui::Theme::Light), Some(egui::Theme::Dark), None] {
         appearance_frame(&mut app, &ctx, appearance);
         let rows = theme_rows(&app);
-        assert_eq!(theme_row(&rows, &ThemeChoice::System).kind, ItemKind::Radio(true));
-        for item in rows.iter().filter(|item| item.command != ThemeChoice::System.command() && item.command != ThemeChoice::NextMode.command()) {
-            assert_eq!(item.kind, ItemKind::Radio(false), "{}", item.label);
+        assert_eq!(theme_row(&rows, &system).kind, ItemKind::Radio(true));
+        // The fixed modes stay unchecked; each slot keeps its saved theme checked, whatever the system shows.
+        for mode in [ModeChoice::Light, ModeChoice::Dark] {
+            assert_eq!(theme_row(&rows, &ThemeChoice::Mode(mode)).kind, ItemKind::Radio(false), "{mode:?}");
+        }
+        let checked: Vec<_> =
+            rows.iter().filter(|item| item.kind == ItemKind::Radio(true)).filter_map(|item| ThemeChoice::from_command(&item.command)).collect();
+        let slots = [ThemeChoice::theme(AppTheme::solarized_dark().id().clone(), true), ThemeChoice::theme(AppTheme::adwaita().id().clone(), false)];
+        assert_eq!(checked.len(), 3, "the mode and one row per slot: {checked:?}");
+        for slot in &slots {
+            assert!(checked.contains(slot), "{slot:?} in {checked:?}");
         }
         assert_eq!(app.session.prefs().interface.appearance_mode, AppearanceMode::Auto);
         assert_eq!(app.session.prefs().interface, interface);
@@ -448,7 +466,8 @@ fn system_theme_menu_choice_stays_checked_as_the_appearance_changes() {
         assert_palette(&ctx, &AppTheme::solarized_dark());
         let rows = theme_rows(&app);
         assert_eq!(theme_row(&rows, &solarized).kind, ItemKind::Radio(true));
-        assert_eq!(theme_row(&rows, &ThemeChoice::System).kind, ItemKind::Radio(false));
+        assert_eq!(theme_row(&rows, &ThemeChoice::Mode(ModeChoice::Dark)).kind, ItemKind::Radio(true));
+        assert_eq!(theme_row(&rows, &system).kind, ItemKind::Radio(false));
         assert_eq!(stored(&store)["interface"]["appearanceMode"], "dark");
         assert_eq!(app.session.prefs().interface.light_theme, "craft.adwaita");
     }
@@ -490,20 +509,28 @@ fn theme_star_saves_favorite_and_menu_groups_it() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
-    h.get_by_label("Classic").hover();
+    // The shared group's theme list shows the suite's names and reveals the star on the hovered row.
+    // Every row has a star in the accessibility tree; only the hovered row's is drawn.
+    let row = h.get_by_label("Pro Light Gray").rect();
+    h.get_by_label("Pro Light Gray").hover();
     h.run_steps(2);
-    h.get_by_label("Add to Favorites: Classic").click();
+    let star = h.query_all_by_label("Add to Favorites").find(|star| row.y_range().contains(star.rect().center().y));
+    star.expect("the hovered row's star").click();
     h.run_steps(2);
     // The window has no Apply button (#17014): apply as the control channel does and keep it open.
     apply_window(h.state_mut()).unwrap();
     h.run_steps(2);
-    assert_eq!(h.state().session.prefs().interface.favorite_themes, vec!["craft.classic"]);
-    assert!(h.query_by_label("Remove from Favorites: Classic").is_some());
-    let nodes = theme_menu(h.state()).favorite_items(&ThemeLabels::default(), CommandRef::new("edit.preferences.interface"));
-    let listed: Vec<_> = nodes.iter().filter_map(|node| if let Node::Item(item) = node { Some(item.command.clone()) } else { None }).collect();
-    let classic = ThemeChoice::theme(ThemeId::parse("craft.classic").unwrap(), false);
-    assert!(listed.contains(&classic.command()), "{listed:?}");
-    assert_eq!(listed.len(), 2, "the settings row and the one favourite: {listed:?}");
+    assert_eq!(h.state().session.prefs().interface.favorite_themes, vec!["craft.pro-light-gray"]);
+    assert!(h.query_by_label("Remove from Favorites").is_some(), "the star shows the saved favourite");
+    // The menu's Favorites rows are its theme rows outside the Light Theme and Dark Theme submenus.
+    let Node::Submenu { children, .. } = theme_submenu(h.state(), &ThemeLabels::default()) else { panic!("the Appearance submenu") };
+    let listed: Vec<_> = children
+        .iter()
+        .filter_map(|node| if let Node::Item(item) = node { ThemeChoice::from_command(&item.command) } else { None })
+        .filter(|choice| matches!(choice, ThemeChoice::Theme { .. }))
+        .collect();
+    let light_gray = ThemeChoice::theme(ThemeId::parse("craft.pro-light-gray").unwrap(), false);
+    assert_eq!(listed, vec![light_gray], "the one favourite, in the one mode PhotoCraft offers it in");
 }
 
 /// #17096: Comfortable picked in the Appearance page's Size row stays picked, is saved and goes to the suite; before,
@@ -529,7 +556,7 @@ fn appearance_size_row_keeps_comfortable_and_shares_it_with_the_suite() {
     assert_eq!(app.session.prefs().interface.density, prefs::UiDensity::Comfortable);
     assert_eq!(stored(&files)["interface"]["density"], "comfortable");
     app.framework.sync_theme(&mut app.session);
-    assert_eq!(app.framework.suite().shown().size, Some(craft::theme::Size::Comfortable), "the suite has it");
+    assert_eq!(app.framework.suite().shown(&craft::theme_store::Scope::Suite).size, Some(craft::theme::Size::Comfortable), "the suite has it");
 }
 
 // --- the settings store -------------------------------------------------------------------------------------------
@@ -660,6 +687,43 @@ fn an_old_files_shift_tool_switch_migration_is_saved_with_the_new_version() {
         tick(&mut next, &ctx);
         assert!(!next.session.prefs().tools.use_shift_key_for_tool_switch, "{version:?}: turned off, it stays off");
     }
+}
+
+#[test]
+fn an_old_files_font_names_in_english_takes_the_new_default() {
+    // #10321: Show Font Names in English is off by default, as in the reference application, so a non-English
+    // interface lists fonts by their own names. A settings file from before schema version 3, and a legacy file before
+    // version 3, holds `true` only because that was the old default: it loads off, its other type settings kept. A file
+    // at the current version keeps its choice, and turning it on after the migration stays on.
+    let ctx = egui::Context::default();
+    let saved = json!({"type": {"showFontNamesInEnglish": true, "smartQuotes": false}});
+    let (old_file, _) = app_with_json_at(&saved, Some(2));
+    let (old_legacy, _) = app_with_legacy_json(&saved, Some(2));
+    let (no_version, _) = app_with_legacy_json(&saved, None);
+    for (name, app) in [("config.toml", &old_file), ("legacy", &old_legacy), ("legacy without version", &no_version)] {
+        assert!(!app.session.prefs().type_.show_font_names_in_english, "{name}");
+        assert!(!app.session.prefs().type_.smart_quotes, "{name}: the other type settings are kept");
+    }
+    let (current, _) = app_with_json(&saved);
+    assert!(current.session.prefs().type_.show_font_names_in_english, "a file at the current version keeps its choice");
+
+    let (mut app, store) = app_with_json_at(&saved, Some(2));
+    tick(&mut app, &ctx);
+    app.run("prefs.set", json!({"values": {"type.showFontNamesInEnglish": true}})).unwrap();
+    tick(&mut app, &ctx);
+    assert_eq!(stored(&store)["schema_version"], json!(<prefs::SavedPrefs as Settings>::SCHEMA_VERSION));
+    let mut next = app_on(&store);
+    tick(&mut next, &ctx);
+    assert!(next.session.prefs().type_.show_font_names_in_english, "turned on, it stays on");
+}
+
+#[test]
+fn changing_the_layer_mask_double_click_row_answers_the_first_use_question() {
+    let key = "tools.doubleClickLayerMaskLaunchesSelectAndMask";
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![(key.to_string(), Some(true))]);
+    assert_eq!(values["tools.layerMaskDoubleClickAnswered"], true);
+    let (values, _) = super::fields::PrefPages::edits_to_values(vec![("tools.showTooltips".to_string(), Some(false))]);
+    assert!(values.get("tools.layerMaskDoubleClickAnswered").is_none(), "other rows leave the question to come");
 }
 
 #[test]
@@ -1056,16 +1120,16 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 app.ui.tool_options.move_auto_select = false;
-                app.ui.tool_options.feather = 12.0;
+                app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
                 app.ui.tool_options.transform.interpolation = Some(Interpolation::NearestNeighbor);
                 crate::tool_memory::persist(app, ctx);
             }),
             check: Box::new(|app, _, stored| {
                 assert_eq!(stored["toolOptions"]["transform"]["interpolation"], "nearestNeighbor");
                 assert!(!app.ui.tool_options.move_auto_select);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
                 assert_eq!(app.ui.tool_options.transform.interpolation, Some(Interpolation::NearestNeighbor));
-                assert_eq!(app.ui.tool_options.tolerance, crate::state::ToolOptions::default().tolerance, "only what differs is stored");
+                assert_eq!(app.ui.tool_options.magic_wand_tolerance, crate::state::ToolOptions::default().magic_wand_tolerance, "only what differs is stored");
             }),
         },
         Case {
@@ -1138,6 +1202,8 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 assert!(app.ui.extras.snap, "on by default");
+                // Snap needs an open document (#32394).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 assert!(!app.ui.extras.snap);
                 crate::view_cmds::persist(app, ctx);
@@ -1145,6 +1211,7 @@ fn restart_cases() -> Vec<Case> {
             check: Box::new(|app, ctx, stored| {
                 assert_eq!(stored["viewExtras"], json!({"snap": false}));
                 assert!(!app.ui.extras.snap, "still off after a restart");
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 crate::view_cmds::persist(app, ctx);
                 assert!(app.session.prefs().view_extras.is_null());
@@ -1227,13 +1294,13 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for bad in [json!("FutureTool"), json!(42), json!({}), json!([])] {
         cases.push(loaded("selected tool", json!({"selectedTool": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.tool, Tool::Move);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     for bad in [json!("Pencil"), json!(42), json!({"B": "Pencil"})] {
         cases.push(loaded("group tools", json!({"groupTools": bad, "toolOptions": {"feather": 12.0}}), |app| {
             assert_eq!(app.ui.group_tools, [Tool::Move]);
-            assert_eq!(app.ui.tool_options.feather, 12.0);
+            assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
         }));
     }
     cases.push(loaded("group tools that partly read back", json!({"groupTools": ["FutureTool", "Pencil", 7, {}, "PaintBucket", "Pencil"]}), |app| {
@@ -1250,16 +1317,20 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
         move |app| {
             let o = &app.ui.tool_options;
             let d = d();
-            assert_eq!((o.feather, o.tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
+            assert_eq!((o.feather(Tool::Lasso), o.magic_wand_tolerance, o.polygon_sides, o.eyedropper.size), (1000.0, 0.0, 3, d.eyedropper.size));
             assert_eq!((o.crop.guide_orientation, o.fill_opacity, o.magnetic.width), (d.crop.guide_orientation, 1.0, 256.0));
             let ratio_top = *craft::ui::bars::ConstraintFields::RATIO_RANGE.end() as f32;
-            assert_eq!((o.pattern_stamp_angle, o.marquee_width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
+            assert_eq!((o.pattern_stamp_angle, o.rect_marquee.width), (-180.0, ratio_top), "a ratio is cut to the Fixed Ratio top");
             assert_eq!(o.magic_wand_sample_size, d.magic_wand_sample_size, "a size the wand refuses takes the default");
             assert_eq!(o.shape_stroke, d.shape_stroke, "an invalid stroke style takes the default");
         },
     ));
     cases.push(loaded("tool options: a good value is left alone", json!({"toolOptions": {"feather": 12.5}}), move |app| {
-        assert_eq!(*app.ui.tool_options, crate::state::ToolOptions { feather: 12.5, ..d() });
+        let mut want = d();
+        for tool in Tool::ALL {
+            want.set_feather(tool, 12.5);
+        }
+        assert_eq!(*app.ui.tool_options, want);
         let mut def = d();
         crate::tool_memory::sanitize(&mut def);
         assert_eq!(def, d(), "in-range defaults never change");
@@ -1267,8 +1338,8 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
     for (bad, tolerance) in [(json!("junk"), 32.0), (json!({"move_auto_select": "no", "feather": 1e300, "tolerance": 5.0, "unknown": 1}), 5.0)] {
         cases.push(loaded("tool options of the wrong type", json!({"toolOptions": bad}), move |app| {
             let o = &app.ui.tool_options;
-            assert!(o.move_auto_select && o.feather == 0.0);
-            assert_eq!(o.tolerance, tolerance);
+            assert!(o.move_auto_select && o.feather(Tool::RectMarquee) == 0.0);
+            assert_eq!(o.magic_wand_tolerance, tolerance);
         }));
     }
     for bad in [json!("junk"), json!(42), json!({"owner": [1], "brushes": "x"}), json!({"brushes": {"Eraser": 5}})] {
@@ -1310,7 +1381,7 @@ fn damaged_cases() -> (Vec<Loaded>, Vec<Case>) {
             |app| {
                 assert_eq!(app.session.tools.foreground, [0.0, 0.0, 0.0, 1.0]);
                 assert_eq!(app.session.tools.background, [0.2, 0.4, 0.6, 1.0]);
-                assert_eq!(app.ui.tool_options.feather, 12.0);
+                assert_eq!(app.ui.tool_options.feather(crate::state::Tool::RectMarquee), 12.0);
             },
         ));
     }
@@ -1367,7 +1438,7 @@ fn selected_tool_explicit_eraser_survives_exit_during_temporary_switches() {
             app.stylus.tool_before_eraser = Some(Tool::Zoom);
             app.ui.tool = Tool::Eraser;
             if spring {
-                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, true, 0.0);
+                crate::spring_tools::pressed(&mut app, 'E', Tool::Zoom, Tool::Zoom, true, 0.0);
             }
             if menu {
                 crate::menus::invoke(&mut app, &egui::Context::default(), "tools.select.eraser", json!({})).unwrap();
@@ -1392,7 +1463,7 @@ fn selected_tool_excludes_temporary_switches() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     app.ui.tool = Tool::Zoom;
-    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, true, 0.0);
+    crate::spring_tools::pressed(&mut app, 'Z', Tool::Brush, Tool::Brush, true, 0.0);
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     assert_eq!(stored(&store)["selectedTool"], json!("Brush"));
@@ -1553,8 +1624,8 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     let (mut app, store) = app_with_store();
     let ctx = egui::Context::default();
     tick(&mut app, &ctx);
-    app.ui.tool_options.feather = 12.0;
-    app.ui.tool_options.strength = 80.0;
+    app.ui.tool_options.set_feather(crate::state::Tool::RectMarquee, 12.0);
+    app.ui.tool_options.smudge_strength = 80.0;
     app.session.tools.brush.size = 77.0;
     app.session.tools.brush_changed();
     for tool in [Tool::Eraser, Tool::Smudge, Tool::Brush] {
@@ -1567,7 +1638,7 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert_eq!(saved["toolOptions"]["strength"], json!(80.0));
+    assert_eq!(saved["toolOptions"]["smudge_strength"], json!(80.0));
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some() && saved["toolBrushes"]["brushes"].get("Brush").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET, json!({})).unwrap();
@@ -1575,8 +1646,8 @@ fn reset_tools_clear_the_remembered_options_and_brushes() {
     crate::tool_memory::persist(&mut app, &ctx);
     tick(&mut app, &ctx);
     let saved = stored(&store);
-    assert!(saved["toolOptions"].get("strength").is_none(), "the Smudge's Strength is forgotten");
-    assert_eq!(saved["toolOptions"]["feather"], json!(12.0), "the marquee's Feather is not the Smudge's");
+    assert!(saved["toolOptions"].get("smudge_strength").is_none(), "the Smudge's Strength is forgotten");
+    assert_eq!(saved["toolOptions"]["selection_feather"]["rectMarquee"], json!(12.0), "the marquee's Feather is not the Smudge's");
     assert!(saved["toolBrushes"]["brushes"].get("Eraser").is_some());
 
     crate::menus::invoke(&mut app, &ctx, crate::tool_reset::RESET_ALL, json!({"confirmed": true})).unwrap();
@@ -1850,6 +1921,422 @@ fn tool_colors_keep_the_background_profile_across_history_churn_and_restart() {
 }
 
 #[test]
+fn tool_colors_persist_profile_only_cmyk_role_changes_across_restart() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, store) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    let original_rgb = app.session.tools.foreground;
+    let original_inks = app.session.tools.picked_role_cmyk(0);
+    let profile = Builtin::CoatedCmyk;
+    let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, converter);
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    tick(&mut app, &ctx);
+    let revision = app.session.prefs.rev();
+
+    let profile = Builtin::CoatedFogra39;
+    let converter = CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, converter);
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    assert_eq!(app.session.tools.foreground, original_rgb);
+    assert_eq!(app.session.tools.picked_role_cmyk(0), original_inks);
+
+    // A concurrent change to another preference must not discard the picker commit
+    // that has not reached toolColors yet.
+    let previous_tool_colors = app.session.prefs().tool_colors.0.clone();
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.performance.history_states += 1;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous_tool_colors);
+    let (_, _, pending) = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .expect("unrelated settings merge preserves the pending converter");
+    assert!(pending.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert!(app.session.prefs.rev() > revision, "profile-only role change must update preferences");
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let restored = app_on(&store);
+    assert_eq!(restored.session.tools.foreground, original_rgb);
+    assert_eq!(restored.session.tools.picked_role_cmyk(0), original_inks);
+    let (_, _, converter) = restored
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .expect("the swatch profile association is restored");
+    assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+}
+
+#[test]
+fn tool_colors_honor_incoming_tuple_and_aliased_role_profile_during_merge() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": rgb, "backgroundCmyk": inks})).unwrap();
+    let profile = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((rgb, inks, Some(profile.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    // A remote background profile change wins for the aliased role tuple.
+    let previous = app.session.prefs().tool_colors.0.clone();
+    let profile = Builtin::CoatedFogra39;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(Builtin::CoatedFogra39.id());
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    let (_, _, converter) = app
+        .tool_ink_converters
+        .iter()
+        .rev()
+        .find(|(saved_rgb, saved_inks, _)| *saved_rgb == rgb && crate::color_picker_ui::same_inks(*saved_inks, inks))
+        .unwrap();
+    assert!(converter.profile().same_bytes(Builtin::CoatedFogra39.profile()));
+
+    // A changed incoming ink tuple with the same profile ID is also an atomic role edit.
+    let local = CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, local);
+    let previous = app.session.prefs().tool_colors.0.clone();
+    let changed_inks = [0.3, 0.2, 0.1, 0.4];
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.tool_colors.0["cmykRoles"][0][0] = json!([rgb, changed_inks]);
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(changed_inks));
+}
+
+#[test]
+fn tool_colors_replay_only_the_accepted_role_for_an_unchanged_shared_tuple() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": rgb, "backgroundCmyk": inks})).unwrap();
+    let initial = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(initial.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(initial.id().to_owned())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((rgb, inks, Some(initial.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+
+    let previous = app.session.prefs().tool_colors.0.clone();
+    let accepted = Builtin::CoatedFogra39;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(accepted.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(accepted.id().to_owned())));
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.performance.history_states += 1;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    crate::tool_memory::persist(&mut app, &ctx);
+
+    let profiles = &app.session.prefs().tool_colors.0["cmykProfiles"];
+    assert_eq!(profiles["foreground"], accepted.id());
+    assert_eq!(profiles["background"], initial.id(), "unchanged alias keeps its own accepted profile");
+}
+
+#[test]
+fn tool_colors_do_not_schedule_rejected_profile_write_for_unprofiled_alias() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    for incoming_profile in [Some(Builtin::CoatedCmyk), None] {
+        let (mut app, _) = app_with_store();
+        let rgb = [0.2, 0.4, 0.6];
+        let inks = [0.1, 0.2, 0.3, 0.4];
+        let other_rgb = [0.8, 0.7, 0.6];
+        let other_inks = [0.4, 0.3, 0.2, 0.1];
+        let mask_rgb = [0.7, 0.6, 0.5];
+        let mask_inks = [0.2, 0.3, 0.4, 0.5];
+        app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": other_rgb, "backgroundCmyk": other_inks})).unwrap();
+        app.session.tools.other_colors[0] = [mask_rgb[0], mask_rgb[1], mask_rgb[2], 1.0];
+        app.session.tools.remember_cmyk(mask_rgb, mask_inks);
+        app.session.tools.cmyk_roles[1][0] = Some((mask_rgb, mask_inks));
+        remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
+        remember_converter(&mut app, mask_rgb, mask_inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedCmyk.profile().clone())).unwrap());
+        app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(Builtin::CoatedCmyk.id().to_owned())));
+        app.prefs_rt.tool_cmyk_profile_write_roles[2] = Some((mask_rgb, mask_inks, Some(Builtin::CoatedCmyk.id().to_owned())));
+        let ctx = egui::Context::default();
+        crate::tool_memory::persist(&mut app, &ctx);
+        let previous = app.session.prefs().tool_colors.0.clone();
+        remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap());
+        app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(Builtin::CoatedFogra39.id().to_owned())));
+
+        // The other instance adds an alias; an unchanged saved mask role must not authorize
+        // rewriting either incoming role from the pending foreground profile.
+        let mut merged = app.session.saved_prefs();
+        merged.prefs.tool_colors.0["background"] = json!([rgb[0], rgb[1], rgb[2], 1.0]);
+        merged.prefs.tool_colors.0["cmykRoles"][0][1] = json!([rgb, inks]);
+        if let Some(profile) = incoming_profile {
+            merged.prefs.tool_colors.0["cmykProfiles"]["background"] = json!(profile.id());
+        } else {
+            merged.prefs.tool_colors.0["cmykProfiles"].as_object_mut().unwrap().remove("background");
+        }
+        app.session.set_saved_prefs(merged);
+        crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+
+        assert_eq!(app.session.tools.background[..3], rgb);
+        assert_eq!(app.session.tools.picked_role_cmyk(1), Some(inks));
+        assert!(!app.prefs_rt.tool_cmyk_profiles_dirty, "an unrelated unchanged saved role must not schedule a write for the rejected alias");
+        if let Some(profile) = incoming_profile {
+            let (_, _, converter) = app.tool_ink_converters.iter().rev().find(|(r, i, _)| *r == rgb && crate::color_picker_ui::same_inks(*i, inks)).unwrap();
+            assert!(converter.profile().same_bytes(profile.profile()), "the incoming alias profile wins");
+        } else {
+            assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+        }
+    }
+}
+
+#[test]
+fn tool_colors_retain_pending_profile_write_when_merge_omits_saved_id() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, store) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    let previous = app.session.prefs().tool_colors.0.clone();
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(Builtin::CoatedFogra39.id().to_owned())));
+
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.performance.history_states += 1;
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+    assert!(app.prefs_rt.tool_cmyk_profiles_dirty, "missing persisted ID must keep profile change pending");
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], Builtin::CoatedFogra39.id());
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+    let restored = app_on(&store);
+    assert_eq!(restored.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], Builtin::CoatedFogra39.id());
+}
+
+#[test]
+fn tool_colors_do_not_persist_rejected_cache_profile_through_accepted_mask_replay() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, store) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    let other_rgb = [0.8, 0.7, 0.6];
+    let other_inks = [0.4, 0.3, 0.2, 0.1];
+    let mask_rgb = [0.7, 0.6, 0.5];
+    let mask_inks = [0.2, 0.3, 0.4, 0.5];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": other_rgb, "backgroundCmyk": other_inks})).unwrap();
+    app.session.tools.other_colors[0] = [mask_rgb[0], mask_rgb[1], mask_rgb[2], 1.0];
+    app.session.tools.remember_cmyk(mask_rgb, mask_inks);
+    app.session.tools.cmyk_roles[1][0] = Some((mask_rgb, mask_inks));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    let previous = app.session.prefs().tool_colors.0.clone();
+
+    // A local foreground edit is pending but will be rejected because another instance adds
+    // the same tuple as an unprofiled background role. The mask profile change remains accepted.
+    let rejected = CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap();
+    remember_converter(&mut app, rgb, inks, rejected);
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(Builtin::CoatedFogra39.id().to_owned())));
+    let accepted = CmykConverter::new(std::sync::Arc::new(Builtin::CoatedFogra39.profile().clone())).unwrap();
+    remember_converter(&mut app, mask_rgb, mask_inks, accepted);
+    app.prefs_rt.tool_cmyk_profile_write_roles[2] = Some((mask_rgb, mask_inks, Some(Builtin::CoatedFogra39.id().to_owned())));
+    let mut merged = app.session.saved_prefs();
+    merged.prefs.tool_colors.0["background"] = json!([rgb[0], rgb[1], rgb[2], 1.0]);
+    merged.prefs.tool_colors.0["cmykRoles"][0][1] = json!([rgb, inks]);
+    if let Some(profiles) = merged.prefs.tool_colors.0.get_mut("cmykProfiles").and_then(serde_json::Value::as_object_mut) {
+        profiles.remove("background");
+    }
+    app.session.set_saved_prefs(merged);
+    crate::tool_memory::restore_colors_after_merge(&mut app, &previous);
+
+    assert!(app.prefs_rt.tool_cmyk_profiles_dirty, "accepted mask replay requests persistence");
+    assert!(app.prefs_rt.tool_cmyk_profile_write_roles[2].is_some());
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("foreground").is_none());
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["maskForeground"], Builtin::CoatedFogra39.id());
+    crate::tool_memory::save_on_exit(&mut app).unwrap();
+
+    let restored = app_on(&store);
+    assert_eq!(restored.session.tools.picked_role_cmyk(1), Some(inks));
+    assert!(restored.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+    assert!(restored.session.prefs().tool_colors.0["cmykProfiles"].get("foreground").is_none());
+    assert_eq!(restored.session.prefs().tool_colors.0["cmykProfiles"]["maskForeground"], Builtin::CoatedFogra39.id());
+}
+
+#[test]
+fn tool_colors_drop_profile_when_role_changes_to_an_unprofiled_color() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    let profile = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], profile.id());
+
+    app.run("tools.setColors", json!({"foreground": [0.9, 0.8, 0.7]})).unwrap();
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("foreground").is_none());
+}
+
+#[test]
+fn tool_colors_do_not_copy_an_unchanged_role_profile_to_a_new_alias() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    let other_rgb = [0.8, 0.7, 0.6];
+    let other_inks = [0.4, 0.3, 0.2, 0.1];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks, "background": other_rgb, "backgroundCmyk": other_inks})).unwrap();
+    let profile = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(profile.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(profile.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+
+    app.run("tools.setColors", json!({"background": rgb, "backgroundCmyk": inks})).unwrap();
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], profile.id());
+    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("background").is_none());
+}
+
+#[test]
+fn tool_colors_clear_a_stable_id_for_an_accepted_non_builtin_profile() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let rgb = [0.2, 0.4, 0.6];
+    let inks = [0.1, 0.2, 0.3, 0.4];
+    app.run("tools.setColors", json!({"foreground": rgb, "foregroundCmyk": inks})).unwrap();
+    let built_in = Builtin::CoatedCmyk;
+    remember_converter(&mut app, rgb, inks, CmykConverter::new(std::sync::Arc::new(built_in.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, Some(built_in.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], built_in.id());
+
+    let mut custom = built_in.profile().clone();
+    custom.description = "User CMYK profile".into();
+    let custom = CmykConverter::new(std::sync::Arc::new(custom.with_encoded_bytes())).unwrap();
+    assert!(crate::tool_memory::builtin_cmyk_profile_id(&custom).is_none());
+    remember_converter(&mut app, rgb, inks, custom);
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((rgb, inks, None));
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert!(app.session.prefs().tool_colors.0["cmykProfiles"].get("foreground").is_none());
+}
+
+#[test]
+fn tool_colors_keep_profile_ids_attached_to_their_cmyk_roles_when_swapped() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let foreground = ([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4]);
+    let background = ([0.8, 0.7, 0.6], [0.4, 0.3, 0.2, 0.1]);
+    app.run("tools.setColors", json!({"foreground": foreground.0, "foregroundCmyk": foreground.1, "background": background.0, "backgroundCmyk": background.1}))
+        .unwrap();
+    let coated = Builtin::CoatedCmyk;
+    let fogra = Builtin::CoatedFogra39;
+    remember_converter(&mut app, foreground.0, foreground.1, CmykConverter::new(std::sync::Arc::new(coated.profile().clone())).unwrap());
+    remember_converter(&mut app, background.0, background.1, CmykConverter::new(std::sync::Arc::new(fogra.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((foreground.0, foreground.1, Some(coated.id().to_owned())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((background.0, background.1, Some(fogra.id().to_owned())));
+    let ctx = egui::Context::default();
+    crate::tool_memory::persist(&mut app, &ctx);
+
+    app.run("tools.swapColors", json!({})).unwrap();
+    crate::tool_memory::persist(&mut app, &ctx);
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], fogra.id());
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["background"], coated.id());
+}
+
+#[test]
+fn accepted_cmyk_profile_write_follows_swap_before_persist() {
+    use crate::color_picker_ui::remember_converter;
+    use craft::cms::{Builtin, convert::CmykConverter};
+
+    let (mut app, _) = app_with_store();
+    let foreground = ([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4]);
+    let background = ([0.8, 0.7, 0.6], [0.4, 0.3, 0.2, 0.1]);
+    app.run("tools.setColors", json!({"foreground": foreground.0, "foregroundCmyk": foreground.1, "background": background.0, "backgroundCmyk": background.1}))
+        .unwrap();
+    let coated = Builtin::CoatedCmyk;
+    let fogra = Builtin::CoatedFogra39;
+    remember_converter(&mut app, foreground.0, foreground.1, CmykConverter::new(std::sync::Arc::new(coated.profile().clone())).unwrap());
+    remember_converter(&mut app, background.0, background.1, CmykConverter::new(std::sync::Arc::new(fogra.profile().clone())).unwrap());
+    app.prefs_rt.tool_cmyk_profile_write_roles[0] = Some((foreground.0, foreground.1, Some(coated.id().to_owned())));
+    app.prefs_rt.tool_cmyk_profile_write_roles[1] = Some((background.0, background.1, Some(fogra.id().to_owned())));
+
+    app.run("tools.swapColors", json!({})).unwrap();
+    crate::tool_memory::persist(&mut app, &egui::Context::default());
+
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["foreground"], fogra.id());
+    assert_eq!(app.session.prefs().tool_colors.0["cmykProfiles"]["background"], coated.id());
+}
+
+#[test]
+fn pending_profile_swap_routes_only_the_successful_active_pair() {
+    let (mut app, _) = app_with_store();
+    app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Masked"})).unwrap();
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": "mask"})).unwrap();
+    assert_eq!(app.session.active().unwrap().channel_view.target, photocraft_engine::channel_cmds::ChannelTarget::LayerMask);
+    assert!(app.session.tools.mask_swatches_active());
+
+    let write = |name: &str| Some(([0.2, 0.4, 0.6], [0.1, 0.2, 0.3, 0.4], Some(name.to_owned())));
+    let original = [write("pixel-fg"), write("pixel-bg"), write("mask-fg"), write("mask-bg")];
+    app.prefs_rt.tool_cmyk_profile_write_roles = original.clone();
+    app.session.authorize = Some(|id, _| if id == "tools.swapColors" { Err(photocraft_engine::EngineError::Other("denied swap".into())) } else { Ok(()) });
+
+    assert!(app.run("tools.swapColors", json!({})).is_err());
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, original);
+    assert!(app.session.tools.mask_swatches_active(), "a refused swap keeps the mask pair active");
+
+    app.session.authorize = None;
+    assert!(app.session.tools.mask_swatches_active(), "the successful swap starts on the mask pair");
+    app.run("tools.swapColors", json!({})).unwrap();
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, [original[0].clone(), original[1].clone(), original[3].clone(), original[2].clone()]);
+    assert!(app.session.tools.mask_swatches_active(), "the successful swap leaves the mask pair active");
+
+    app.session.tools.quick_mask(true);
+    let mask_swapped = app.prefs_rt.tool_cmyk_profile_write_roles.clone();
+    crate::tool_memory::colors_swapped(&mut app);
+    assert_eq!(app.prefs_rt.tool_cmyk_profile_write_roles, mask_swapped);
+}
+
+#[test]
 fn tool_colors_restore_cmyk_inks_for_picker_and_fill_after_swapping_and_exiting_on_a_mask() {
     let (mut app, store) = app_with_store();
     let cyan = [1.0, 0.0, 0.0, 0.0];
@@ -2013,23 +2500,9 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
 }
 
-/// #19807: the Canvas guide rows and the artboard rows stay at the top of the page, above the smart guide, grid and
-/// slice rows.
-#[test]
-fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
-    use egui_kittest::kittest::Queryable;
-    let (_, store) = app_with_store();
-    let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
-    let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
-    let guides = ["Guide color", "Guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
-    let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
-    for label in ["Smart guide color", "Grid color", "Slice color"] {
-        assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
-    }
-}
-
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
-/// cancelled Browse keeps it, and the system's temporary folder has no Browse.
+/// cancelled Browse keeps it, and the system's temporary folder has no Browse. #17132: that entry names the folder it
+/// resolves to, which on Linux is a disk-backed one in place of a /tmp kept in memory.
 #[test]
 fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     use craft::host::{PickKind, Picked, ScriptedFiles};
@@ -2045,6 +2518,8 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     });
     h.run_steps(4);
     assert!(h.query_by_label("Browse…").is_none(), "the system's temporary folder is not browsed for");
+    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
+    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
     h.get_by_label("Add disk").click();
     h.run_steps(3);
     h.get_by_label("Browse…").click();
@@ -2058,23 +2533,6 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     assert_eq!(paths, ["(system temp)", "/tmp/scratch"], "the pick lands in its own entry and a cancelled Browse keeps it");
     let asked = scripted.requests();
     assert_eq!(asked.iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::Folder, PickKind::Folder]);
-}
-
-/// #17132: the system's temporary folder entry names the folder it resolves to, which on Linux is a disk-backed one
-/// in place of a /tmp kept in memory.
-#[test]
-fn scratch_disks_page_names_the_system_temp_folder() {
-    use egui_kittest::kittest::Queryable;
-    let store = Arc::new(MemoryFiles::new());
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store));
-        open_prefs(&mut app, "scratchDisks");
-        app
-    });
-    h.run_steps(4);
-    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
-    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
 }
 
 /// The agent settings apply at once, so none of them says "Applies at next launch." (they did before the agent link
@@ -2101,46 +2559,81 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
     out
 }
 
-/// #15553: Preferences › Interface labels Appearance Mode once: the Appearance page draws the row with its own label,
-/// and the window adds none.
-#[test]
-fn the_appearance_mode_row_shows_its_label_once() {
-    let (_, files) = app_with_store();
-    let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
-    let shown = painted_texts(&h).into_iter().filter(|(text, _)| text == "Appearance Mode").count();
-    assert_eq!(shown, 1, "\"Appearance Mode\" is painted once");
-}
-
-/// #15554: Preferences › Interface shows Appearance (the mode and the canvas), then Presentation (language, font size,
-/// scale), then Options, and the rows of all three share one label column.
+/// #15554: Preferences › Interface shows Appearance (the shared group's mode and the canvas), then Presentation
+/// (language, scale), then Options, and the rows of all three share one label column. #15553: the appearance mode is
+/// labelled once, by the shared group's own row ("Mode"); the window adds no "Appearance Mode".
 #[test]
 fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_column() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
     let texts = painted_texts(&h);
     let at = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let order = ["Appearance", "Appearance Mode", "Canvas color", "Presentation", "Language", "UI font size", "UI scale", "Options", "Show tooltips"];
+    let order = ["Appearance", "Mode", "Standard Screen Mode", "Presentation", "UI Language", "UI Scaling", "Options"];
     let tops: Vec<f32> = order.iter().map(|name| at(name).top()).collect();
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
-    let ends: Vec<f32> = ["Appearance Mode", "Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
+    let ends: Vec<f32> = ["Mode", "UI Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
     assert!(ends.iter().all(|end| (end - ends[0]).abs() < 0.5), "one right-aligned label column: {ends:?}");
+    let count = |name: &str| texts.iter().filter(|(text, _)| text == name).count();
+    assert_eq!(count("Mode"), 1, "\"Mode\" is painted once");
+    assert_eq!(count("Appearance Mode"), 0, "the window adds no label of its own");
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
-/// "Rendering mode" beside the select's own, and no "Memory usage (MB)" beside the Memory Usage heading. Memory Usage
-/// Percent's check box supplies its label, so the window adds none.
+/// "Graphics Processor Settings" beside the box's title, and no "Memory usage (MB)" beside the Memory Usage title. The one
+/// memory amount has its label once, although a field and a bar change it.
 #[test]
 fn self_labelled_performance_rows_show_their_label_once() {
     let (_, files) = app_with_store();
     let h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
     let texts: Vec<String> = painted_texts(&h).into_iter().map(|(text, _)| text.to_lowercase()).collect();
     let count = |wanted: &dyn Fn(&str) -> bool| texts.iter().filter(|text| wanted(text)).count();
-    assert_eq!(count(&|t| t == "rendering mode"), 1, "Rendering Mode is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t.starts_with("memory usage") && t != "memory usage percent"), 1, "Memory Usage is labelled once: {texts:?}");
-    assert_eq!(count(&|t| t == "memory usage percent"), 1, "Memory Usage Percent is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("graphics processor settings")), 1, "Graphics Processor Settings is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t.starts_with("memory usage")), 1, "Memory Usage is labelled once: {texts:?}");
+    assert_eq!(count(&|t| t == "let photocraft use"), 1, "Let PhotoCraft Use is labelled once: {texts:?}");
 }
 
-/// #18831: Performance shows the Graphics block, and its Advanced section the GPU Backend choice, on every system, not
+#[test]
+fn the_compositing_checkboxes_persist_their_choice() {
+    /// The setting switches the whole process: on again for the tests after this one.
+    struct SwitchOn;
+    impl Drop for SwitchOn {
+        fn drop(&mut self) {
+            photocraft_compose::set_multithreaded(true);
+        }
+    }
+    let _switch_on = SwitchOn;
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT as _, Queryable};
+
+    let (_, files) = app_with_store();
+    let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
+    let read = |app: &PhotocraftApp| {
+        let performance = &app.session.prefs().performance;
+        (performance.foreground_composite_caching, performance.multithreaded_compositing)
+    };
+    // Both are ticked on a new install. Each edits the draft only and OK saves it, one at a time so a mix-up shows.
+    for (label, before, after) in [("Foreground Composite Caching", (true, true), (false, true)), ("Multithreaded compositing", (false, true), (false, false))]
+    {
+        if !crate::prefs_ui::window_open(h.state()) {
+            crate::prefs_ui::open_preferences(h.state_mut(), "performance");
+            h.run_steps(5);
+        }
+        let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
+        assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True), "{label}");
+        checkbox.scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False), "{label}");
+        assert_eq!(read(h.state()), before, "{label} edits the draft");
+        crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
+        save_preferences(h.state_mut()).unwrap();
+        assert_eq!(read(&app_on(&files)), after, "{label}");
+        h.run_steps(3);
+    }
+}
+
+/// #18831: Performance shows the graphics settings, and their advanced dialog the GPU Backend choice, on every system, not
 /// only on Linux where the adapter choice lives. The choice lists the backends the system can use; choosing one and
 /// pressing OK saves it.
 #[test]
@@ -2157,14 +2650,15 @@ fn the_gpu_backend_choice_shows_on_every_system() {
     };
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1280.0, 800.0), |_| {});
-    assert!(painted_texts(&h).iter().any(|(text, _)| text == "Graphics"), "the Graphics block is shown");
-    h.get_by_role_and_label(Role::Button, "Advanced").click();
+    h.get_by_role_and_label(Role::Button, "Advanced Settings…").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ComboBox, "GPU Backend").click();
     h.run_steps(3);
     assert!(h.query_by_label(unlisted).is_none(), "{unlisted} is not offered on this system");
     h.get_by_label(label).click();
     h.run_steps(3);
+    h.get_by_role_and_label(Role::Dialog, "Advanced Graphics Processor Settings").get_by_label("OK").click();
+    h.run_steps(4);
     h.get_by_label("OK").click();
     h.run_steps(4);
     assert_eq!(h.state().session.prefs().performance.gpu_backend, backend, "the chosen backend is saved");
@@ -2194,7 +2688,7 @@ fn preferences_buttons_stand_in_a_column_beside_the_page() {
     }
     // The page is the body labelled with its title that holds its rows; a row's text alone can end well short of the
     // page's right edge.
-    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History states").map(|(_, rect)| rect).expect("the page is shown");
+    let row = painted_texts(&h).into_iter().find(|(text, _)| text == "History States").map(|(_, rect)| rect).expect("the page is shown");
     let page = h
         .query_all_by_label("Performance")
         .map(|node| node.rect())
@@ -2248,11 +2742,11 @@ fn null_tool_options_still_restores_colors_and_per_tool_brushes() {
     );
 }
 
-/// #18833: Memory Usage Percent keeps its label whole, on one line, after the Preferences window is made wider. The
-/// check box went into the control column of the label column without room for its label, which then broke one
+/// #18833: Performance's memory setting keeps its label whole, on one line, after the Preferences window is made wider. Its
+/// former check box went into the control column of the label column without room for its label, which then broke one
 /// letter per line and was clipped to the row: only "M" showed.
 #[test]
-fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
+fn the_memory_setting_keeps_its_label_whole_in_a_wider_window() {
     use egui_kittest::kittest::Queryable;
     let (_, files) = app_with_store();
     let size = vec2(1280.0, 800.0);
@@ -2274,9 +2768,18 @@ fn memory_usage_percent_keeps_its_label_whole_in_a_wider_window() {
     h.run_steps(4);
     let texts = painted_texts(&h);
     let rect = |name: &str| texts.iter().find(|(text, _)| text == name).map(|(_, rect)| *rect).unwrap_or_else(|| panic!("{name:?} is painted"));
-    let line = rect("History states").height();
-    let label = rect("Memory Usage Percent");
-    assert!(label.height() < line * 1.5, "Memory Usage Percent stays on one line: {label:?}, a line is {line}");
+    let line = rect("History States").height();
+    let label = rect("Let PhotoCraft Use");
+    assert!(label.height() < line * 1.5, "Let PhotoCraft Use: stays on one line: {label:?}, a line is {line}");
+}
+
+/// #21967: Preferences › General shows the Color picker choice only on Windows, where the system Color Picker is.
+#[test]
+fn the_color_picker_choice_shows_only_on_windows() {
+    let files = Arc::new(MemoryFiles::default());
+    let h = prefs_harness(&files, "general", vec2(1280.0, 800.0), |_| {});
+    let shown = h.query_all_by_role(egui::accesskit::Role::ComboBox).any(|n| n.accesskit_node().label().as_deref() == Some("Color picker"));
+    assert_eq!(shown, cfg!(target_os = "windows"), "the Color picker row shows on Windows only");
 }
 
 /// #10585: the Actions panel's closed set folders come back after a restart, a folder opened again comes back open,
@@ -2300,3 +2803,14 @@ fn collapsed_action_set_folders_survive_a_restart() {
     tick(&mut again, &ctx);
     assert_eq!(again.ui.actions.panel.settings.collapsed_sets, ["Portrait"]);
 }
+
+// The page's own tests, in a file of their own; this module is compiled only for tests.
+#[path = "guides_grid_page_layout_tests.rs"]
+mod guides_grid_page_layout_tests;
+
+// Preferences › Tools hover texts (#19008); this module is test-only already, so the file needs no gate of its own.
+#[path = "tools_tooltips_tests.rs"]
+mod tools_tooltips_tests;
+
+#[path = "workspace_tooltips_tests.rs"]
+mod workspace_tooltips_tests;

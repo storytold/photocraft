@@ -1,5 +1,6 @@
 use std::sync::PoisonError;
 
+use craft_cms::{Profile, Transform};
 use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
@@ -18,8 +19,11 @@ fn read_file(path: &str) -> Option<Vec<u8>> {
     if path.is_empty() {
         return None;
     }
-    crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": path})).ok()?;
-    photocraft_format::read_file(&crate::doc_path::resolve(path).ok()?).ok()
+    // The gate judges the file that would be opened: a relative path means the folder of the
+    // document being worked on (or of the file an Edit Contents document was embedded from).
+    let file = crate::doc_path::resolve(path).ok()?;
+    crate::jobs::authorize_render_command("layer.smartObjects.updateModifiedContent", &json!({"path": file.to_string_lossy()})).ok()?;
+    photocraft_format::read_file(&file).ok()
 }
 
 /// The source file of a smart object: embedded bytes, the PSD's embedded linked-layer data (PSD
@@ -32,10 +36,18 @@ pub fn source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<V
 }
 
 /// Memory-only resolution also covers Photoshop's embedded files addressed by a `Linked` UUID.
-fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<Vec<u8>>)> {
+pub(super) fn embedded_source_bytes(meta: &Metadata, src: &SmartSource) -> Option<(String, Arc<Vec<u8>>)> {
     match src {
         SmartSource::Embedded { file_name, bytes } => Some((file_name.clone(), bytes.clone())),
         SmartSource::Linked { path } => photocraft_io::linked::find_linked_file(meta, path).map(|f| (f.file_name, Arc::new(f.bytes))),
+    }
+}
+
+/// Whether `src`'s contents are kept in the document ([`embedded_source_bytes`]), without copying them.
+pub(super) fn is_embedded(meta: &Metadata, src: &SmartSource) -> bool {
+    match src {
+        SmartSource::Embedded { .. } => true,
+        SmartSource::Linked { path } => photocraft_io::linked::embedded_payload(meta, path).is_some(),
     }
 }
 
@@ -119,6 +131,19 @@ pub(super) fn source_cache_key(file_name: &str, bytes: &[u8], fmt: PixelFormat, 
     key
 }
 
+/// A decoded source may be shared between documents only when its output encoding agrees.
+/// Keep the byte hash intact for source_decode_count and the import context for classification.
+pub(super) fn in_profile(mut key: CacheKey, profile: &Profile) -> CacheKey {
+    let mut context = blake3::Hasher::new();
+    context.update(b"raster-icc\0");
+    if let Some(decode) = key.2 {
+        context.update(&decode);
+    }
+    context.update(&profile.to_bytes());
+    key.2 = Some(*context.finalize().as_bytes());
+    key
+}
+
 pub(super) fn cache_get(key: &CacheKey) -> Option<SourceImage> {
     let mut c = cache();
     let i = c.iter().position(|e| e.key == *key)?;
@@ -158,6 +183,13 @@ pub fn source_decode_count(bytes: &[u8], fmt: PixelFormat) -> u32 {
 /// Bytes held by cached source composites.
 pub fn source_cache_bytes() -> usize {
     cache().iter().map(|e| e.bytes).sum()
+}
+
+/// Simulate eviction without disturbing other tests using the shared cache.
+#[cfg(test)]
+pub(super) fn evict_source(bytes: &[u8], fmt: PixelFormat) {
+    let digest = cache_key(bytes, fmt).0;
+    cache().retain(|entry| entry.key.0 != digest || entry.key.1 != fmt);
 }
 
 /// Drop every cached source composite (Edit › Purge › All, closing a document with smart
@@ -210,6 +242,60 @@ pub(super) fn buffer_to_surface(buf: &photocraft_compose::Buffer, fmt: PixelForm
     s
 }
 
+/// Untagged float RGB and gray sources, like documents widened by Image › Mode, hold linear light.
+pub(crate) fn raster_profile(doc: &Document) -> Arc<Profile> {
+    crate::color_cmds::embedded_profile(doc).unwrap_or_else(|| match (doc.pixel_format().mode, doc.depth) {
+        (ColorMode::Rgb, SampleType::F32) => Arc::new(craft_cms::Builtin::LinearSrgb.profile().clone()),
+        (ColorMode::Grayscale, SampleType::F32) => Arc::new(craft_cms::builtin::linear_gray().clone()),
+        _ => crate::color_cmds::working_profile(doc.mode),
+    })
+}
+
+/// Convert the composite before resampling, using the same transform for every band of a
+/// File › Place job and every block of a later refresh. Matching profiles need no round trip.
+pub(crate) struct RasterConversion {
+    input: PixelFormat,
+    output: PixelFormat,
+    transform: Transform,
+}
+
+impl RasterConversion {
+    pub(crate) fn new(src: &Document, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
+        Self::from_profile(src.pixel_format(), &raster_profile(src), output, destination)
+    }
+
+    pub(super) fn from_profile(mut input: PixelFormat, source: &Profile, output: PixelFormat, destination: &Profile) -> Result<Option<Self>> {
+        if source.same_bytes(destination) {
+            return Ok(None);
+        }
+        let transform = Transform::new(source, destination, craft_cms::Intent::RelativeColorimetric, true)
+            .map_err(|e| other(format!("can't convert the smart object's colours: {e}")))?;
+        // convert_surface keeps its input precision. Widen first, but narrow only after the transform.
+        if output.sample.bits() > input.sample.bits() {
+            input.sample = output.sample;
+        }
+        Ok(Some(Self { input, output, transform }))
+    }
+
+    pub(crate) fn flatten(&self, src: &Document) -> Surface {
+        composite_in_blocks(src, self.output, Some(self))
+    }
+
+    pub(crate) fn composite(&self, src: &Document, rect: Rect) -> Surface {
+        self.convert(&photocraft_compose::composite_to_surface(src, rect, self.input, None))
+    }
+
+    fn convert(&self, surface: &Surface) -> Surface {
+        let converted = crate::color_cmds::convert_surface(surface, self.input.mode, self.output, &self.transform);
+        let converted = if converted.format() == self.output { converted } else { converted.convert(self.output) };
+        zero_transparent_pixels(converted)
+    }
+
+    pub(super) fn stack(&self, buf: &photocraft_compose::Buffer) -> Surface {
+        self.convert(&buffer_to_surface(buf, self.input))
+    }
+}
+
 /// A source's pixels in `fmt` from a flattened `buf` (the stack-mode combine, which has no
 /// document to composite).
 pub(super) fn source_surface_from_buffer(src: &Document, buf: &photocraft_compose::Buffer, fmt: PixelFormat) -> Result<Surface> {
@@ -217,25 +303,30 @@ pub(super) fn source_surface_from_buffer(src: &Document, buf: &photocraft_compos
     convert_source(src, fmt, raster)
 }
 
-/// `src` composited straight into `fmt` in blocks, without the full-size RGBA buffer
-/// [`photocraft_compose::flatten`] allocates (16 bytes a pixel on top of the surface).
-pub(super) fn flattened_source(src: &Document, fmt: PixelFormat) -> Result<Surface> {
+/// Composite in blocks unless matching CMYK or Lab needs the same full-size RGBA
+/// buffer as the original Smart Object conversion.
+pub(super) fn flattened_source(src: &Document, fmt: PixelFormat, destination: Option<&Profile>) -> Result<Surface> {
     let b = src.bounds();
     if u64::from(b.width()) * u64::from(b.height()) > photocraft_compose::MAX_RENDER_PIXELS {
         return Err(other(format!("the smart object's {}×{} contents are too large to render", b.width(), b.height())));
     }
+    let conversion = destination.map(|profile| RasterConversion::new(src, fmt, profile)).transpose()?.flatten();
     // The banded compositor composites CMYK in inks and Lab in L, a and b: not the same pixels as
     // the RGBA buffer, so a mode change keeps the buffer path. A CMYK (or Lab) source going into
     // the same mode composites natively, as Photoshop composites it: through the RGBA buffer its
-    // inks come back through the plain RGB → CMYK formula and lose black.
+    // inks come back through the plain RGB → CMYK formula and lose black. Without a profile change
+    // only: a conversion composites in blocks and converts them.
     let native = |m| matches!(m, ColorMode::Cmyk | ColorMode::Lab);
-    if native(src.mode) && src.mode == fmt.mode {
-        return convert_source(src, fmt, |f| composite_in_blocks(src, f));
+    if conversion.is_none() && native(src.mode) && src.mode == fmt.mode {
+        return convert_source(src, fmt, |f| composite_in_blocks(src, f, None));
     }
-    if native(src.mode) || native(fmt.mode) {
+    if conversion.is_none() && (native(src.mode) || native(fmt.mode)) {
         return source_surface_from_buffer(src, &photocraft_compose::flatten(src), fmt);
     }
-    convert_source(src, fmt, |f| composite_in_blocks(src, f))
+    if destination.is_some() {
+        return Ok(composite_in_blocks(src, fmt, conversion.as_ref()));
+    }
+    convert_source(src, fmt, |f| composite_in_blocks(src, f, None))
 }
 
 /// Pixels per block of [`composite_in_blocks`]: the compositor's own bands are 8 Mpx, which for
@@ -246,7 +337,7 @@ const BLOCK_PIXELS: u64 = 1 << 20;
 /// composite and its conversion never cover more than [`BLOCK_PIXELS`]. Blocks are whole tiles,
 /// so each block's tiles move into the result as they are: nothing is allocated outside the
 /// block, and nothing is copied.
-fn composite_in_blocks(src: &Document, fmt: PixelFormat) -> Surface {
+fn composite_in_blocks(src: &Document, fmt: PixelFormat, conversion: Option<&RasterConversion>) -> Surface {
     let b = src.bounds();
     let (bw, bh) = block_size(b.width());
     let mut out = Surface::new(fmt);
@@ -259,7 +350,10 @@ fn composite_in_blocks(src: &Document, fmt: PixelFormat) -> Surface {
             let x1 = x.saturating_add(bw);
             let block = Rect::new(x, y, x1, y1).intersect(&b);
             if !block.is_empty() {
-                let mut part = photocraft_compose::composite_to_surface(src, block, fmt, None);
+                let mut part = match conversion {
+                    Some(c) => c.composite(src, block),
+                    None => photocraft_compose::composite_to_surface(src, block, fmt, None),
+                };
                 out.put_tiles(part.take_tiles(block));
             }
             x = x1;
@@ -268,6 +362,83 @@ fn composite_in_blocks(src: &Document, fmt: PixelFormat) -> Surface {
     }
     out.prune();
     out
+}
+
+/// Keep the compositor convention where clear pixels (alpha 0) are all zeros and an alpha
+/// surface's clear default pixel is all zeros. ICC conversion turns transparent RGB black into
+/// non-zero CMYK/Lab channels with alpha 0, which inflates tile bounds and breaks smart filters.
+fn zero_transparent_pixels(surface: Surface) -> Surface {
+    let fmt = surface.format();
+    if !fmt.alpha {
+        return surface;
+    }
+    let bpp = fmt.bytes_per_pixel();
+    if bpp < fmt.sample.bytes() {
+        return surface;
+    }
+    let dp = surface.default_pixel();
+    let default_clear = dp.last().copied().is_some_and(|a| a <= 0.0 || a.is_nan());
+    let mut out = if default_clear { Surface::new(fmt) } else { Surface::with_default(fmt, &dp) };
+    let mut seen: std::collections::HashMap<*const photocraft_raster::Tile, Arc<photocraft_raster::Tile>> = std::collections::HashMap::new();
+    let zero_coord = photocraft_geom::TileCoord::new(0, 0);
+    // A tile whose scratch copy cannot be read stays as it is (its failure state with it), and
+    // pruning would read it as zeros and could drop it.
+    let mut unreadable = false;
+    for (&coord, tile) in surface.tiles() {
+        let cleaned = seen
+            .entry(Arc::as_ptr(tile))
+            .or_insert_with(|| {
+                let Ok(src) = tile.try_bytes() else {
+                    unreadable = true;
+                    return Arc::clone(tile);
+                };
+                if !src.chunks_exact(bpp).any(|px| !is_clear_zeroed(px, fmt.sample, bpp)) {
+                    return Arc::clone(tile);
+                }
+                let mut scratch = Surface::new(fmt);
+                {
+                    let mut dst = scratch.tile_mut(zero_coord).bytes_mut();
+                    if dst.len() != src.len() {
+                        return Arc::clone(tile);
+                    }
+                    dst.copy_from_slice(&src);
+                    zero_clear_bytes(&mut dst, fmt.sample, bpp);
+                }
+                scratch.tile(zero_coord).cloned().unwrap_or_else(|| Arc::clone(tile))
+            })
+            .clone();
+        out.put_tiles([(coord, cleaned)]);
+    }
+    if !unreadable {
+        out.prune();
+    }
+    out
+}
+
+/// Whether the pixel `px` has zero alpha: the pixels [`zero_clear_bytes`] zeroes.
+fn is_clear(px: &[u8], sample: SampleType, bpp: usize) -> bool {
+    match sample {
+        SampleType::U8 => px[bpp - 1] == 0,
+        SampleType::U16 => px[bpp - 2] == 0 && px[bpp - 1] == 0,
+        SampleType::F32 => {
+            let a = bpp - 4;
+            let alpha = f32::from_ne_bytes([px[a], px[a + 1], px[a + 2], px[a + 3]]);
+            alpha <= 0.0 || alpha.is_nan()
+        }
+    }
+}
+
+/// Whether `px` needs no zeroing: it is not clear, or all of its bytes are already zero.
+fn is_clear_zeroed(px: &[u8], sample: SampleType, bpp: usize) -> bool {
+    !is_clear(px, sample, bpp) || px.iter().all(|&b| b == 0)
+}
+
+fn zero_clear_bytes(bytes: &mut [u8], sample: SampleType, bpp: usize) {
+    for px in bytes.chunks_exact_mut(bpp) {
+        if is_clear(px, sample, bpp) {
+            px.fill(0);
+        }
+    }
 }
 
 /// Width and height of a block of [`composite_in_blocks`] for a `width`-pixel source: whole tiles,
@@ -352,7 +523,7 @@ pub(super) fn svg_source_image_in(bytes: &[u8], doc: &Document, scale: f64) -> R
 /// Convert an sRGB SVG rendering into the document's profile and pixel format (relative
 /// colorimetric, black-point compensation), keeping its bounds.
 pub(super) fn convert_svg_source(source: SourceImage, doc: &Document) -> Result<SourceImage> {
-    use craft_cms::{Builtin, Intent, Transform};
+    use craft_cms::{Builtin, Intent};
     let fmt = doc.pixel_format();
     let profile = crate::color_cmds::document_profile(doc);
     let transform = Transform::new(Builtin::Srgb.profile(), &profile, Intent::RelativeColorimetric, true)
@@ -374,15 +545,18 @@ pub fn vector_scale(sm: &SmartObject) -> f64 {
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).
 pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, None)
+    source_image_inner(file_name, bytes, fmt, None, None)
 }
 
-pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, Some(svg))
+pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination))
 }
 
-fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>) -> Result<SourceImage> {
-    let key = source_cache_key(file_name, bytes, fmt, svg);
+fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>) -> Result<SourceImage> {
+    let mut key = source_cache_key(file_name, bytes, fmt, svg);
+    if let Some(profile) = destination {
+        key = in_profile(key, profile);
+    }
     if let Some(img) = cache_get(&key) {
         return Ok(img);
     }
@@ -391,7 +565,7 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
         Some(svg) => super::decode_source_classified(file_name, bytes, svg)?,
         None => decode_source(file_name, bytes)?,
     };
-    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt)?), bounds: doc.bounds() };
+    let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
     cache_put(key, img.clone());
     Ok(img)
 }
@@ -425,9 +599,12 @@ mod tests {
         let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgb, vec![13, 47, 91]).unwrap();
         let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
         let name = "source-classification-regression.png";
-        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false).unwrap();
+        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile()).unwrap();
         assert_eq!(first.bounds, Rect::new(0, 0, 1, 1));
-        assert!(source_image_classified(name, &png, PixelFormat::RGBA8, true).is_err(), "a warm raster hit must not skip strict SVG decoding");
+        assert!(
+            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile()).is_err(),
+            "a warm raster hit must not skip strict SVG decoding"
+        );
         assert!(source_image(name, &png, PixelFormat::RGBA8).is_ok());
     }
     fn image(side: i32) -> SourceImage {

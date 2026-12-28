@@ -97,9 +97,7 @@ fn run_insert_stop(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamR
         Ok(inserted) => {
             let Some(step) = inserted["step"].as_u64().and_then(|step| usize::try_from(step).ok()) else { return };
             app.ui.actions.panel.selected = Some(ActionSelection::Step(action, step));
-            if let Some(held) = app.session.actions().list.action(action) {
-                app.ui.actions.panel.expanded.insert(held.name.clone());
-            }
+            app.ui.actions.panel.set_expanded(&app.session.actions().list, action, true);
         }
         Err(error) => report(app, error),
     }

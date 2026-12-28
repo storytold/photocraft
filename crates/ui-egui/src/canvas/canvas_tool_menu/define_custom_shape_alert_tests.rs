@@ -115,6 +115,14 @@ fn defining_a_taken_name_keeps_the_selection_on_its_shape() {
     let groups = all_groups(&app.session);
     let first = (groups.len() - 1, 0);
     let selected = app.ui.presets_ui.selected.get(SHAPES.id).cloned().unwrap();
-    assert_eq!(selected, shape_keys(&groups)[first.0][first.1], "the selection has the first TriS's new key");
-    assert_eq!(shape_at(&groups, &app.ui.presets_ui.custom_shape), Some(first), "the tool stays on the first TriS");
+    assert_eq!(
+        selected,
+        shape_keys(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session))[first.0][first.1],
+        "the selection has the first TriS's new key"
+    );
+    assert_eq!(
+        shape_at(&groups, photocraft_engine::presets::shapes::has_custom_shapes(&app.session), &app.ui.presets_ui.custom_shape),
+        Some(first),
+        "the tool stays on the first TriS"
+    );
 }
