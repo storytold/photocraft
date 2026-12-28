@@ -17,6 +17,10 @@ pub(crate) struct VideoTransform {
 
 /// A dialog id pauses the command. A saved warning preference converts first so the caller can continue.
 pub(crate) fn before_begin(app: &mut PhotocraftApp, command: &str) -> Result<Option<DialogId>, String> {
+    // A layer linked to the Background is refused as it is, not converted first (#28317).
+    if crate::transform_tool::refuses_linked(app, command) {
+        return Ok(None);
+    }
     let Some(target) = crate::transform_tool::video_layer_to_convert(app) else { return Ok(None) };
     if alerts::dismissed(app, PREF) {
         convert(app, target.2)?;

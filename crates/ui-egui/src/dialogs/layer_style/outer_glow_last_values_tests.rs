@@ -3,6 +3,8 @@
 use craft::imaging::layer_style::{EffectKind, StyleValue};
 use craft::theme::Srgba;
 use egui_kittest::kittest::Queryable as _;
+use photocraft_color::ColorMode;
+use photocraft_doc::{Effect, effects::FxPaint};
 use photocraft_engine::prefs::SavedPrefsExt;
 use serde_json::{Value, json};
 
@@ -36,6 +38,12 @@ fn set_glow(app: &mut PhotocraftApp, id: DialogId, opacity: f64) {
 fn confirm(app: &mut PhotocraftApp, id: DialogId) {
     crate::dialogs::testing::confirm(app, id).unwrap();
     assert!(!app.ui.status_error, "{}", app.ui.status);
+}
+
+/// Reset to Default on the glow's page.
+fn reset(app: &mut PhotocraftApp, id: DialogId) {
+    let glow = first_of(app, id, EffectKind::OuterGlow);
+    super::reset_to_default(app, id, glow);
 }
 
 fn other_document(app: &mut PhotocraftApp) {
@@ -96,6 +104,64 @@ fn editing_an_existing_outer_glow_updates_the_next_new_glow() {
 }
 
 #[test]
+fn a_new_glow_keeps_its_values_when_canonical_sort_moves_it_before_a_drop_shadow() {
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.dropShadow", json!({"opacity": 23, "distance": 41, "size": 47})).unwrap();
+
+    let id = open_glow(&mut app);
+    set_glow(&mut app, id, 73.0);
+    let glow = first_of(&app, id, EffectKind::OuterGlow);
+    edit(&mut app, id, |draft| {
+        draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 0.0, 1.0])));
+        draft.set_param(glow, "size", StyleValue::Number(19.0));
+        draft.set_param(glow, "spread", StyleValue::Number(31.0));
+    });
+    let confirmed = values(&app, id);
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    assert!(matches!(layer.effects.items.first(), Some(Effect::OuterGlow(_))));
+    assert!(matches!(layer.effects.items.last(), Some(Effect::DropShadow(_))));
+
+    other_document(&mut app);
+    let next = open_glow(&mut app);
+    let seeded = values(&app, next);
+    for key in ["color", "opacity", "size", "spread"] {
+        assert_eq!(seeded[key], confirmed[key], "the confirmed Outer Glow supplies {key}");
+    }
+}
+
+#[test]
+fn the_next_rgb_outer_glow_uses_the_color_applied_in_grayscale() {
+    let mut app = app_with_layer(32);
+    app.run("file.new", json!({"width": 32, "height": 32, "mode": "grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+
+    let id = open_glow(&mut app);
+    let glow = first_of(&app, id, EffectKind::OuterGlow);
+    edit(&mut app, id, |draft| draft.set_param(glow, "color", StyleValue::Color(Srgba::from_rgb_array([0.0, 1.0, 0.0]))));
+    let selected = values(&app, id)["color"].clone();
+    confirm(&mut app, id);
+
+    let state = app.session.active().unwrap();
+    let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+    let [Effect::OuterGlow(glow)] = layer.effects.items.as_slice() else {
+        panic!("expected one applied Outer Glow");
+    };
+    let FxPaint::Color(color) = &glow.paint else {
+        panic!("expected a solid Outer Glow color");
+    };
+    assert_eq!(color.mode, ColorMode::Grayscale);
+    let applied = json!(super::hex(color));
+    assert_ne!(applied, selected, "the selected green must change when applied in grayscale");
+
+    other_document(&mut app);
+    let next = open_glow(&mut app);
+    assert_eq!(values(&app, next)["color"], applied);
+}
+
+#[test]
 fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     let mut app = app_with_layer(32);
     let initial = open_glow(&mut app);
@@ -103,33 +169,27 @@ fn reset_uses_factory_or_user_defaults_and_a_fresh_app_starts_at_factory() {
     cancel(&mut app, initial);
     remember_glow(&mut app);
     let id = open_glow(&mut app);
-    let mut h = harness(app);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
-    assert_eq!(values(h.state(), id), factory);
+    reset(&mut app, id);
+    assert_eq!(values(&app, id), factory);
 
     let saved_default = json!({"kind": "outerGlow", "params": {"opacity": 18.0}});
-    h.state_mut().run("layer.layerStyle.makeDefault", saved_default).unwrap();
+    app.run("layer.layerStyle.makeDefault", saved_default).unwrap();
     // Reset must replace every remembered field, even when the saved default is partial.
-    cancel(h.state_mut(), id);
-    let id = open_glow(h.state_mut());
-    h.run_steps(3);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
+    cancel(&mut app, id);
+    let id = open_glow(&mut app);
+    reset(&mut app, id);
     let mut user = factory.clone();
     user["opacity"] = json!(18.0);
-    assert_eq!(values(h.state(), id), user);
+    assert_eq!(values(&app, id), user);
 
     // A fresh app opens at factory values even with an existing Make Default entry.
-    let saved = h.state().session.prefs_to_json();
+    let saved = app.session.prefs_to_json();
     let mut restarted = app_with_layer(32);
     restarted.session.load_prefs_json(&saved).unwrap();
     let id = open_glow(&mut restarted);
     assert_eq!(values(&restarted, id), factory);
-    let mut h = harness(restarted);
-    h.get_by_label("Reset to Default").click();
-    h.run_steps(3);
-    assert_eq!(values(h.state(), id), user);
+    reset(&mut restarted, id);
+    assert_eq!(values(&restarted, id), user);
 }
 
 #[test]

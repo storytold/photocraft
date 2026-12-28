@@ -22,7 +22,7 @@ pub(super) fn smart_mut(doc: &mut Document, id: LayerId) -> Result<&mut SmartObj
 /// Whether `l`'s filter mask can be painted (`"target":"filterMask"`): a smart object with smart
 /// filters. Its filter mask need not exist yet: painting starts it white (Reveal All), the mask
 /// Photoshop adds with the first smart filter.
-pub(crate) fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
+pub fn filter_mask_paintable(l: &Layer) -> std::result::Result<(), String> {
     match &l.content {
         LayerContent::Smart(sm) if !sm.smart_filters.is_empty() => Ok(()),
         LayerContent::Smart(_) => Err(format!("smart object \"{}\" has no smart filters, so no filter mask", l.name)),
@@ -84,6 +84,8 @@ pub(crate) fn add_smart_filter_in(
 ) -> Result<()> {
     ctx.check()?;
     let canvas = doc.bounds();
+    let icc = crate::adjust_cmds::tone_profile(doc).cloned();
+    let doc_mode = doc.mode;
     let renderable = source_bytes(&doc.metadata, &smart(doc, id)?.source).is_some();
     let sm = smart_mut(doc, id)?;
     if renderable {
@@ -105,10 +107,17 @@ pub(crate) fn add_smart_filter_in(
         map.insert(super::PIN_SPACE.into(), json!("canvas"));
     }
     // A Blur Gallery filter's pins are fractions of the canvas whatever the selection is, as recorded (the re-render and the dialog, which ignores the selection on a smart layer, read them so too).
-    let blur_gallery = super::is_blur_gallery(&sf.command);
-    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !blur_gallery).unwrap_or(canvas);
+    // Offset, the filters that size their pattern by the canvas and Trace Contour use the canvas on a pixel layer as well.
+    let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
+    let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
-    let out = crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)?
+    let out = super::rendering::adjusted(&sf, &sf.params, cache, icc.as_ref())
+        .unwrap_or_else(|| {
+            // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
+            photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
+                crate::filters::apply_filter_to_surface_in(&sf.command, &sf.params, cache, bounds, selection, canvas, ctx)
+            })
+        })?
         .ok_or_else(|| other(format!("unknown filter {}", sf.command)))?;
     sm.cache = Some(out);
     sm.smart_filters.push(sf);
@@ -122,13 +131,41 @@ pub(crate) fn add_smart_filter_in(
 /// started with `Session::start`, so the window keeps drawing (with progress, cancellable) while
 /// a long filter stack recomputes.
 pub(super) fn edit_filters(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<()>) -> Result<Value> {
-    edit_filters_excluding(s, p, label, |sm| {
-        f(sm)?;
-        Ok(None)
-    })
+    edit_filters_then(s, p, label, f, |_| {})
+}
+
+/// [`edit_filters`] whose `then` runs on the session once the edit is committed: inline, or when the background job is
+/// applied. A refused, failed or cancelled edit never runs it.
+fn edit_filters_then(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    f: impl FnOnce(&mut SmartObject) -> Result<()>,
+    then: impl FnOnce(&mut Session) + Send + 'static,
+) -> Result<Value> {
+    edit_filters_excluding_then(
+        s,
+        p,
+        label,
+        |sm| {
+            f(sm)?;
+            Ok(None)
+        },
+        then,
+    )
 }
 
 fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>) -> Result<Value> {
+    edit_filters_excluding_then(s, p, label, f, |_| {})
+}
+
+fn edit_filters_excluding_then(
+    s: &mut Session,
+    p: &Value,
+    label: &str,
+    f: impl FnOnce(&mut SmartObject) -> Result<Option<usize>>,
+    then: impl FnOnce(&mut Session) + Send + 'static,
+) -> Result<Value> {
     let id = layer_param(s, p)?;
     let current = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     let mut edited = current.clone();
@@ -137,12 +174,33 @@ fn edit_filters_excluding(s: &mut Session, p: &Value, label: &str, f: impl FnOnc
         refuse_kept_filter(current, removed)?;
         refuse_unrenderable_filters(&edited.smart_filters, edited.filters_enabled)?;
     }
-    crate::jobs::edit_job(
+    crate::jobs::edit_job_then(
         s,
         label,
         move |doc, _, ctx| {
             *smart_mut(doc, id)? = edited;
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
+            refresh_filter_edit(doc, id, ctx)
+        },
+        move |s, ()| {
+            then(s);
+            Ok(json!({"layer": id.0}))
+        },
+    )
+}
+
+/// Add Filter Mask: the selection becomes the mask and is dropped; without one the mask is white.
+pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    super::filter_mask_addable(s, id, smart(doc, id)?).map_err(EngineError::Other)?;
+    let mask = doc.selection.as_ref().map_or_else(LayerMask::reveal_all, mask_from_selection);
+    crate::jobs::edit_job(
+        s,
+        "Add Filter Mask",
+        move |doc, _, ctx| {
+            smart_mut(doc, id)?.filter_mask = Some(mask);
+            doc.selection = None;
             refresh_filter_edit(doc, id, ctx)
         },
         move |()| json!({"layer": id.0}),
@@ -162,7 +220,7 @@ fn refresh_mockup_consumers(doc: &mut Document, id: LayerId, ctx: &crate::jobs::
 }
 
 /// A visible filter this build cannot re-render keeps its effect only in cached pixels.
-fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
+pub(super) fn refuse_kept_filter(sm: &SmartObject, removed: Option<usize>) -> Result<()> {
     let kept = |index: usize, f: &photocraft_doc::SmartFilter| {
         sm.filters_enabled && f.visible && Some(index) != removed && crate::commands::find(&f.command).is_none()
     };
@@ -201,10 +259,22 @@ fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
 
 pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setVisible";
-    edit_filters(s, p, "Smart Filter Visibility", |sm| {
-        let i = filter_index(CMD, p, sm)?;
-        let f = &mut sm.smart_filters[i];
-        f.visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let sm = super::filter_target(s, p)?;
+    let i = filter_index(CMD, p, sm)?;
+    let f = &sm.smart_filters[i];
+    let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let verb = if visible { "Enable" } else { "Disable" };
+    let name = match f.command.as_str() {
+        _ if f.params["__mockupSurface"] == true => "Mockup Settings",
+        "image.adjustments.vibrance" => "Color and vibrance",
+        command => crate::commands::find(command).map(|spec| spec.label).unwrap_or_else(|| f.params["name"].as_str().unwrap_or(command)),
+    };
+    let name = name.trim_end_matches('…').trim_end_matches("...");
+    // A PSD filter stored without `Nm  ` is imported with an empty name.
+    let name = if name.trim().is_empty() { "Smart filter" } else { name };
+    let label = format!("{verb} Filter Effect ( {name} )");
+    edit_filters(s, p, &label, |sm| {
+        sm.smart_filters[i].visible = visible;
         Ok(())
     })
 }
@@ -243,7 +313,7 @@ fn edited_shape_params(s: &Session, previous: &Value, patch: &Value) -> Result<V
 
 pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setParams";
-    let new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
+    let mut new = p.get("params").cloned().ok_or_else(|| bad(CMD, "pass `params` (merged into the filter's parameters, or replacing them with `replace`)"))?;
     // An editor holding all of a filter's settings replaces them, so a key it removed stops applying.
     let replace = p.get("replace").and_then(Value::as_bool).unwrap_or(false);
     let authorize = s.authorize;
@@ -254,12 +324,15 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     // negative `mapDocument` (the dialog's "None"), names no map.
     let new_map_asked = crate::filters_ext::map_document(&new).is_some();
     let new_path = crate::filters_ext::map_path(&new).is_some();
-    let (displace, edited_params) = {
+    let (displace, edited_params, color_balance_choice, label) = {
         let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-        let sm = smart(doc, layer_param(s, p)?)?;
+        let id = layer_param(s, p)?;
+        super::lock_all(s, &[id])?;
+        let sm = smart(doc, id)?;
         let f = sm.smart_filters.get(filter_index(CMD, p, sm)?).ok_or_else(|| bad(CMD, "no smart filter at this index"))?;
         if f.command == DISPLACE {
             super::mockup::validate_filter_edit(&f.params, &new, replace)?;
+            super::mockup::strip_legacy_settings(&mut new);
         }
         let nothing = json!({});
         let previous = if replace { &nothing } else { &f.params };
@@ -270,7 +343,20 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             None
         };
-        (f.command == DISPLACE, edited_params)
+        let name = if f.params["__mockupSurface"] == true {
+            "Mockup Settings".to_string()
+        } else if f.command == "image.adjustments.vibrance" {
+            "Color and vibrance".to_string()
+        } else {
+            crate::filter_layer::filter_name(&f.command)
+        };
+        // Changing a Color Balance filter's checkbox sets the session choice, as a layer's Properties do; an edit that sends
+        // the checkbox as it already is (the dialog sends it with every tone) leaves the choice alone.
+        let stored = f.params.get("preserveLuminosity").and_then(Value::as_bool).unwrap_or(true);
+        let choice = (f.command == "image.adjustments.colorBalance")
+            .then(|| new.get("preserveLuminosity").and_then(Value::as_bool).filter(|choice| *choice != stored))
+            .flatten();
+        (f.command == DISPLACE, edited_params, choice, format!("Edit Filter Effect ( {name} )"))
     };
     let new_map = if displace && new_map_asked {
         // The old embedded map, if the edit passed it back, gives way to the one named.
@@ -287,47 +373,61 @@ pub(super) fn set_filter_params(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    edit_filters(s, p, "Edit Smart Filter", |sm| {
-        let i = filter_index(CMD, p, sm)?;
-        let f = &mut sm.smart_filters[i];
-        if crate::commands::find(&f.command).is_none() {
-            return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
-        }
-        if let Some(params) = edited_params {
-            f.params = params;
-        } else if replace {
-            // A Blur Gallery filter keeps the space its pins were recorded in unless the new params choose one: an
-            // editor that holds the filter's settings may not know it, and dropping it would move the blur.
-            let space = f.params.get(super::PIN_SPACE).cloned().filter(|_| super::is_blur_gallery(&f.command));
-            f.params = new;
-            if let (Some(space), Some(map)) = (space, f.params.as_object_mut()) {
-                map.entry(super::PIN_SPACE).or_insert(space);
+    edit_filters_then(
+        s,
+        p,
+        &label,
+        |sm| {
+            let i = filter_index(CMD, p, sm)?;
+            let f = &mut sm.smart_filters[i];
+            if crate::commands::find(&f.command).is_none() {
+                return Err(bad(CMD, "this smart filter isn't implemented in PhotoCraft: it is kept as is (it can only be deleted)"));
             }
-        } else {
-            match (&mut f.params, new) {
-                (Value::Object(old), Value::Object(n)) => old.extend(n),
-                (slot, n) => *slot = n,
+            let old = f.params.clone();
+            if let Some(params) = edited_params {
+                f.params = params;
+            } else if replace {
+                // A Blur Gallery filter keeps the space its pins were recorded in unless the new params choose one: an
+                // editor that holds the filter's settings may not know it, and dropping it would move the blur.
+                let space = f.params.get(super::PIN_SPACE).cloned().filter(|_| super::is_blur_gallery(&f.command));
+                f.params = new;
+                if let (Some(space), Some(map)) = (space, f.params.as_object_mut()) {
+                    map.entry(super::PIN_SPACE).or_insert(space);
+                }
+            } else {
+                match (&mut f.params, new) {
+                    (Value::Object(old), Value::Object(n)) => old.extend(n),
+                    (slot, n) => *slot = n,
+                }
             }
-        }
-        if f.command == DISPLACE {
-            if let Some(map) = &new_map {
-                f.params = photocraft_io::smart_map::displace_embed_map(&f.params, map)
-                    .ok_or_else(|| bad(CMD, "the displacement map is too large to keep in a Smart Object's filter"))?;
-            } else if new_path {
-                f.params = photocraft_io::smart_map::displace_without_map(&f.params);
+            if f.command == DISPLACE {
+                if let Some(map) = &new_map {
+                    f.params = photocraft_io::smart_map::displace_embed_map(&f.params, map)
+                        .ok_or_else(|| bad(CMD, "the displacement map is too large to keep in a Smart Object's filter"))?;
+                } else if new_path {
+                    f.params = photocraft_io::smart_map::displace_without_map(&f.params);
+                }
             }
-        }
-        // As applying it does: the re-render can't read the document's alpha channels.
-        if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
-            return Err(EngineError::Other(crate::filters::LENS_BLUR_CHANNEL_ON_SMART.into()));
-        }
-        // Authorize the underlying command with the complete merged params, including paths
-        // already stored in the document, before committing the edit or starting a worker.
-        if let Some(gate) = authorize {
-            gate(&f.command, &f.params)?;
-        }
-        Ok(())
-    })
+            crate::filters::floor_new_maximum_radius(&f.command, &mut f.params, Some(&old));
+            // As applying it does, the stored radius is the one the filter runs with (#30894).
+            crate::filters::store_run_radius(&f.command, &mut f.params);
+            // As applying it does: the re-render can't read the document's alpha channels.
+            if f.command == "filter.blur.lensBlur" && f.params.get("depthMap").and_then(Value::as_str) == Some("channel") {
+                return Err(EngineError::Other(crate::filters::LENS_BLUR_CHANNEL_ON_SMART.into()));
+            }
+            // Authorize the underlying command with the complete merged params, including paths
+            // already stored in the document, before committing the edit or starting a worker.
+            if let Some(gate) = authorize {
+                gate(&f.command, &f.params)?;
+            }
+            Ok(())
+        },
+        move |s| {
+            if let Some(choice) = color_balance_choice {
+                s.edit_state.color_balance_preserve_luminosity = Some(choice);
+            }
+        },
+    )
 }
 
 pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
@@ -336,6 +436,14 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         Some(b) => Some(parse_blend(b).filter(|m| *m != BlendMode::PassThrough).ok_or_else(|| bad(CMD, format!("unknown blend mode `{b}`")))?),
         None => None,
     };
+    // Scripts can still set the modes greyed in Lab and Grayscale at 8 bits.
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if let Some(mode) = blend
+        && doc.mode == super::ColorMode::Rgb
+        && doc.depth == super::SampleType::F32
+    {
+        crate::pixel_fill::check_mode_available(CMD, doc, mode)?;
+    }
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
     edit_filters(s, p, "Smart Filter Blending Options", |sm| {
         let i = filter_index(CMD, p, sm)?;
@@ -355,7 +463,7 @@ pub(super) fn delete_filter(s: &mut Session, p: &Value) -> Result<Value> {
         let i = filter_index("layer.smartFilter.delete", p, sm)?;
         sm.smart_filters.remove(i);
         if sm.smart_filters.is_empty() {
-            sm.filter_mask = None;
+            sm.drop_filter_mask();
         }
         Ok(Some(i))
     })
@@ -431,12 +539,12 @@ pub(super) fn transfer_filters(s: &mut Session, p: &Value) -> Result<Value> {
                     Some(i) => {
                         src.smart_filters.remove(i);
                         if src.smart_filters.is_empty() {
-                            src.filter_mask = None;
+                            src.drop_filter_mask();
                         }
                     }
                     None => {
                         src.smart_filters.clear();
-                        src.filter_mask = None;
+                        src.drop_filter_mask();
                     }
                 }
             }

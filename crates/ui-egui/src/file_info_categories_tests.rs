@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 use crate::app::framework::BuildApp as _;
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 const CATEGORIES: [(&str, &str); 12] = [
     ("basic", "Basic"),
@@ -85,7 +85,7 @@ fn extra_camera_exif() -> Vec<u8> {
     bytes
 }
 
-fn harness(size: egui::Vec2, camera: bool) -> H {
+pub(super) fn harness(size: egui::Vec2, camera: bool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 48, "name": "first.psd"})).unwrap();
     if camera {
@@ -119,7 +119,7 @@ fn harness(size: egui::Vec2, camera: bool) -> H {
     h
 }
 
-fn call(h: &mut H, method: &str, params: Value) -> Value {
+pub(super) fn call(h: &mut H, method: &str, params: Value) -> Value {
     let ctx = h.ctx.clone();
     let (request, _rx) = crate::control::ControlRequest::new(method, params);
     match crate::control::handle(h.state_mut(), &ctx, &request) {
@@ -128,7 +128,7 @@ fn call(h: &mut H, method: &str, params: Value) -> Value {
     }
 }
 
-fn dialog(h: &mut H) -> Value {
+pub(super) fn dialog(h: &mut H) -> Value {
     let inspection = call(h, "ui.inspect", json!({}));
     let dialogs = inspection["result"]["dialogs"].as_array().unwrap();
     let matching: Vec<_> = dialogs.iter().filter(|dialog| dialog["key"] == "file.fileInfo").cloned().collect();
@@ -136,14 +136,14 @@ fn dialog(h: &mut H) -> Value {
     matching[0].clone()
 }
 
-fn open(h: &mut H) {
+pub(super) fn open(h: &mut H) {
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "file.fileInfo", json!({})).unwrap();
     h.run_steps(5);
     assert_eq!(dialog(h)["key"], "file.fileInfo");
 }
 
-fn set(h: &mut H, field: &str, value: Value) {
+pub(super) fn set(h: &mut H, field: &str, value: Value) {
     let reply = call(h, "ui.dialog.set", json!({"dialog": "top", "field": field, "value": value}));
     assert_eq!(reply["ok"], true, "{reply}");
     h.run_steps(3);
@@ -165,7 +165,7 @@ fn camera_value_node(node: &egui_kittest::kittest::AccessKitNode<'_>, label: &st
         && node.parent().is_some_and(|part| matches!(part.role(), Role::GenericContainer | Role::Group) && part.children().any(value_input))
 }
 
-fn camera_value(h: &H, label: &str) -> String {
+pub(super) fn camera_value(h: &H, label: &str) -> String {
     h.get_by(|node| camera_value_node(node, label)).accesskit_node().value().unwrap().to_owned()
 }
 
@@ -292,6 +292,79 @@ fn file_info_lists_twelve_categories_in_order_with_only_measured_tooltips() {
     assert!(h.query_by_role_and_label(Role::Heading, "Camera Information").is_none(), "Camera Data isn't appended to Basic");
     h.get_by_role_and_label(Role::Button, "Preferences");
     h.get_by_role_and_label(Role::Button, "Template Folder");
+}
+
+#[test]
+fn file_info_media_pages_share_basic_fields_and_commit_once() {
+    let mut h = harness(vec2(1200.0, 1200.0), false);
+    let fixture = r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description
+        xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:trackNumber="4" dm:loop="True" dm:videoFrameRate="25" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSMapDatum="WGS-84"/></r:RDF>"#;
+    h.state_mut()
+        .session
+        .edit("Media fixture", |doc, _| {
+            doc.metadata.xmp = Some(fixture.into());
+            Ok(())
+        })
+        .unwrap();
+    let entries = h.state().session.active().unwrap().history.entries().len();
+    open(&mut h);
+    set(&mut h, "title", json!("Shared title"));
+    set(&mut h, "category", json!("audioData"));
+    assert_eq!(dialog(&mut h)["fields"]["title"], "Shared title");
+    h.get_by_role_and_label(Role::TextInput, "Artist");
+    assert_eq!(camera_value(&h, "Track Number"), "4");
+    let reply = call(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "loop", "value": false}));
+    assert_eq!(reply["ok"], false);
+    assert_eq!(dialog(&mut h)["fields"]["loop"], true);
+    set(&mut h, "artist", json!("Performer"));
+    set(&mut h, "copyright", json!("Shared copyright"));
+    set(&mut h, "releaseDate", json!("2024/05/06 07:08:09"));
+    assert_eq!(dialog(&mut h)["fields"]["releaseDate"], "2024-05-06 07:08:09");
+
+    h.get_by_role_and_label(Role::ListItem, "GPS Data").click();
+    h.run_steps(5);
+    assert_eq!(dialog(&mut h)["fields"]["category"], "gpsData");
+    assert_eq!(camera_value(&h, "Map Datum"), "WGS-84");
+
+    set(&mut h, "category", json!("videoData"));
+    h.get_by_role_and_label(Role::TextInput, "Tape Name");
+    assert_eq!(camera_value(&h, "Frame Rate"), "25");
+    set(&mut h, "shotDate", json!("2024"));
+    set(&mut h, "category", json!("basic"));
+    assert_eq!(dialog(&mut h)["fields"]["copyright"], "Shared copyright");
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert!(h.state().framework.dialogs.is_empty());
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+    let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+    assert_eq!(info["title"], "Shared title");
+    assert_eq!(info["copyright"], "Shared copyright");
+    assert_eq!(info["artist"], "Performer");
+    assert_eq!(info["releaseDate"], "2024-05-06T07:08:09");
+    assert_eq!(info["shotDate"], "2024");
+    assert_eq!(info["gps"]["mapDatum"], "WGS-84");
+
+    open(&mut h);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+}
+
+#[test]
+fn file_info_media_invalid_date_clears_when_keyboard_focus_moves() {
+    let mut h = harness(vec2(1200.0, 1200.0), false);
+    open(&mut h);
+    set(&mut h, "category", json!("audioData"));
+    let field = h.get_by_role_and_label(Role::TextInput, "Release Date");
+    field.click();
+    h.run_steps(1);
+    h.event(egui::Event::Text("2025/02/30".into()));
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some("2025/02/30"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(3);
+    assert_eq!(dialog(&mut h)["fields"]["releaseDate"], "");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some(""));
 }
 
 #[test]
@@ -611,4 +684,128 @@ fn a_single_quoted_basic_attribute_reads_edits_and_reopens_without_leaving_the_o
     h.get_by_role_and_label(Role::Button, "Cancel").click();
     h.run_steps(3);
     assert!(h.state().framework.dialogs.is_empty());
+}
+
+#[test]
+fn populated_media_date_rejects_blur_without_writing_and_accepts_a_new_valid_date() {
+    for (category, key, label, stored) in
+        [("audioData", "releaseDate", "Release Date", "2024-05"), ("videoData", "shotDate", "Shot Date", "stored-unparsed-date")]
+    {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:{key}="{stored}"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Original media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.clone().into());
+                Ok(())
+            })
+            .unwrap();
+        let entries = h.state().session.active().unwrap().history.entries().len();
+        let type_date = |h: &mut H, date: &str| {
+            h.get_by_role_and_label(Role::TextInput, label).click();
+            h.run_steps(1);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(date.into()));
+            h.run_steps(2);
+            assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(date));
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        };
+        let commit = |h: &mut H| {
+            h.get_by_role_and_label(Role::Button, "OK").click();
+            h.run_steps(5);
+            assert!(h.state().framework.dialogs.is_empty());
+        };
+
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        assert_eq!(dialog(&mut h)["fields"][key], stored);
+        type_date(&mut h, "2025/02/30");
+        assert_eq!(dialog(&mut h)["fields"][key], "");
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(""));
+        set(&mut h, "category", json!("rawData"));
+        assert!(dialog(&mut h)["fields"]["rawData"].as_str().unwrap().contains(stored));
+        commit(&mut h);
+        let state = h.state().session.active().unwrap();
+        assert_eq!(state.doc.metadata.xmp.as_deref(), Some(packet.as_str()));
+        assert_eq!(state.history.entries().len(), entries);
+
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        type_date(&mut h, "2026-02");
+        assert_eq!(dialog(&mut h)["fields"][key], "2026-02");
+        type_date(&mut h, "2025/02/30");
+        assert_eq!(dialog(&mut h)["fields"][key], "");
+        set(&mut h, "category", json!("rawData"));
+        assert!(dialog(&mut h)["fields"]["rawData"].as_str().unwrap().contains("2026-02"));
+        commit(&mut h);
+        let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info[key], "2026-02", "the earlier valid draft remains the accepted edit");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), entries + 1);
+    }
+}
+
+#[test]
+fn media_date_cleared_on_purpose_after_a_rejected_entry_is_removed_from_the_document() {
+    for (category, key, label) in [("audioData", "releaseDate", "Release Date"), ("videoData", "shotDate", "Shot Date")] {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:{key}="2024-05"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Original media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.into());
+                Ok(())
+            })
+            .unwrap();
+        open(&mut h);
+        set(&mut h, "category", json!(category));
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("2025/02/30".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, label).accesskit_node().value().as_deref(), Some(""));
+
+        h.get_by_role_and_label(Role::TextInput, label).click();
+        h.run_steps(1);
+        h.event(egui::Event::Text("1".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Backspace);
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        assert_eq!(dialog(&mut h)["fields"][key], "", "{label}: the deliberately emptied field is the stored value");
+        h.get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(5);
+        assert!(h.state().framework.dialogs.is_empty());
+        let info = h.state_mut().session.execute("file.fileInfo", json!({})).unwrap();
+        assert_eq!(info[key], "", "{label}: the stored date is cleared");
+    }
+}
+
+#[test]
+fn stored_date_text_that_is_not_a_date_is_shown_unchanged() {
+    for stored in ["TBD", "Tue 5 Mar 2024"] {
+        let mut h = harness(vec2(1200.0, 1200.0), false);
+        let packet = format!(
+            r#"<r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><r:Description xmlns:dm="http://ns.adobe.com/xmp/1.0/DynamicMedia/" dm:releaseDate="{stored}"/></r:RDF>"#
+        );
+        h.state_mut()
+            .session
+            .edit("Unparsed media date", |doc, _| {
+                doc.metadata.xmp = Some(packet.into());
+                Ok(())
+            })
+            .unwrap();
+        open(&mut h);
+        set(&mut h, "category", json!("audioData"));
+        assert_eq!(dialog(&mut h)["fields"]["releaseDate"], stored);
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Release Date").accesskit_node().value().as_deref(), Some(stored));
+    }
 }
