@@ -102,6 +102,12 @@ pub fn presets_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("Presets"))
 }
 
+/// The user's tool presets folder: the Tool Presets panel menu lists the set files in it. A subfolder of
+/// [`presets_dir`], whose store reads and removes only its own files at the top and in `tips`.
+pub fn tool_presets_dir() -> Option<PathBuf> {
+    presets_dir().map(|d| d.join("Tools"))
+}
+
 /// Crash-recovery autosaves: under the settings directory, except where that is synced with the
 /// settings: the Windows roaming profile and the Linux config folder (see
 /// [`crate::app_dirs::resolve_recovery`]).
@@ -1343,6 +1349,8 @@ pub fn native(
     }));
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
+    // Off in the preferences, the launch leaves the haptic mouse alone.
+    let haptic_feedback = settings.0.get().prefs.enhanced_controls.haptic_feedback;
     Services {
         import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
@@ -1355,6 +1363,7 @@ pub fn native(
         settings: Some(settings),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
+        write_entry: Some(Box::new(|path, bytes| photocraft_format::atomic_write_no_follow(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
@@ -1375,6 +1384,7 @@ pub fn native(
         inbox: None,
         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
         beep: Some(platform_beep),
+        haptics: Some(craft_haptics::Haptics::start_enabled(haptic_feedback)),
         clipboard_set_image: Some({
             let clip = clip.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {

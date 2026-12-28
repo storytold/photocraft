@@ -32,6 +32,8 @@ pub const FOOTER_DELETE: &str = "trash";
 /// The Type options bar's orientation toggle: the glyph of a vertical target, the caret of vertical writing. A
 /// horizontal target keeps the framework's own caret, so the button shows which way the text runs (#12061).
 pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
+/// The Dynamic Text toggle of the type task bar and the Type options bar.
+pub const TYPE_DYNAMIC: &str = "type-dynamic";
 
 /// The icon of tool `t`: the one its command names (`ToolCommand`'s `icon` attribute), which the tool rail also draws.
 pub fn tool_icon(t: Tool) -> IconId {
@@ -109,6 +111,20 @@ mod tests {
             let icon = crate::panels::history::step_icon(step);
             assert!(has_icon(&icon), "{step}: {}", icon.name());
         }
+    }
+
+    /// Select > Modify > Border's History step is named "Border" and keeps the selection icon its old name "Border Selection" had.
+    #[test]
+    fn border_history_step_keeps_the_selection_icon() {
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Border Selection"));
+        assert_eq!(crate::panels::history::step_icon("Border"), crate::panels::history::step_icon("Rectangular Marquee"));
+    }
+
+    /// Feather's History step is named "Feather" and keeps the selection icon its old name "Feather Selection" had.
+    #[test]
+    fn feather_history_step_keeps_the_selection_icon() {
+        assert_eq!(crate::panels::history::step_icon("Feather"), crate::panels::history::step_icon("Feather Selection"));
+        assert_eq!(crate::panels::history::step_icon("Feather"), crate::panels::history::step_icon("Rectangular Marquee"));
     }
 
     fn sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
