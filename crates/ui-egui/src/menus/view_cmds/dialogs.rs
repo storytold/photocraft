@@ -4,6 +4,7 @@ use std::sync::Arc;
 use super::dispatch::no_params;
 use super::{PhotocraftApp, Value, json};
 use crate::dialogs::image_processor_ui;
+use crate::file_dialog::PickedFile;
 use craft::host::{Host, PickId, PickRequest};
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -18,6 +19,7 @@ use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
+use photocraft_engine::EngineError;
 use photocraft_engine::actions_cmds::ActionsExt;
 
 #[path = "artboard_export_options.rs"]
@@ -77,6 +79,26 @@ pub(crate) fn is_form(key: &str) -> bool {
 /// The reply of a command that opened a dialog.
 fn opened(id: DialogId) -> Value {
     json!({"dialog": id.value().to_string()})
+}
+
+/// Refuses a chosen `path` that can't be opened as a file. The command would first end an empty Type Mask, wait on
+/// a named pipe and import a folder as an image sequence.
+fn check_footage_file(path: &str) -> Result<(), EngineError> {
+    let opened = photocraft_format::read::open_regular_file(std::path::Path::new(path));
+    opened.map(drop).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+}
+
+/// After a footage command: its warnings and the Timeline panel, when it worked.
+fn footage_imported(app: &mut PhotocraftApp, path: &str, result: Option<&Value>) {
+    if let Some(value) = result {
+        // #11113: footage salvaged from a truncated GIF or WebP must say so.
+        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(path))]);
+        crate::notices::footage_warnings(app, value, &what);
+        if app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
+            let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
+        }
+    }
+    app.sync_views();
 }
 
 /// Opens the hosted parameter form of command `id`. `fixed` holds values the command needs that no row edits.
@@ -1655,19 +1677,13 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         load.push("mask".into());
     }
     load.push("selection".into());
-    let operation = |with_replace: bool| {
-        let mut list = vec![("new", tl!("New"))];
-        if with_replace {
-            list.push(("replace", tl!("Replace")));
-        }
-        list.extend([("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
-        opts(&list)
-    };
+    let operation =
+        || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
         "select.saveSelection" => vec![
             choice("channel", tl!("Channel"), channels(&alphas), "new"),
             Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
-            choice("operation", tl!("Operation"), operation(true), "new"),
+            choice("operation", tl!("Operation"), operation(), "new"),
         ],
         "select.loadSelection" => {
             // A group's transparency (not an artboard's) loads nothing as a selection (#17050), so Load Selection
@@ -1676,9 +1692,25 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
             let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             vec![
-                choice("channel", tl!("Channel"), channels(&load), &first),
-                Param::new("invert", tl!("Invert"), ParamKind::bool(false)),
-                choice("operation", tl!("Operation"), operation(false), "new"),
+                // Nothing is remembered: every opening starts on the first channel with Invert off and New
+                // Selection, as in the reference application (#30739).
+                choice("channel", tl!("Channel"), channels(&load), &first).not_remembered(),
+                Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
+                // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
+                Param::new(
+                    "operation",
+                    tl!("Operation"),
+                    ParamKind::radio(
+                        opts(&[
+                            ("new", tl!("New Selection")),
+                            ("add", tl!("Add to Selection")),
+                            ("subtract", tl!("Subtract from Selection")),
+                            ("intersect", tl!("Intersect with Selection")),
+                        ]),
+                        Some("new".to_owned()),
+                    ),
+                )
+                .not_remembered(),
             ]
         }
         "image.applyImage" => {
@@ -2786,9 +2818,15 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             }))
         }
         "layer.smartObjects.replaceContents" => {
+            // The engine's rule first, as the greyed item applies it: several selected smart objects open no picker.
+            if let Some(why) = app.session.disabled_reason_with(id, params) {
+                return Some(Err(why));
+            }
             let st = app.session.active()?;
             let (doc, layer) = (st.doc.id, st.active_layer?);
-            Some(app.pick_file_bytes(move |app, name, bytes| {
+            // The reference's picker is titled "Replace File" (#31775); the system keeps its own button label.
+            let start = crate::file_dialog::last_used_dir(&app.ui.recent_files);
+            Some(app.pick_file_bytes_titled(&[], start, Some(tl!("Replace File")), None, None, move |app, name, bytes| {
                 app.with_document(doc, |app| {
                     let result = photocraft_engine::smart_cmds::replace_contents_bytes(&mut app.session, layer, &name, bytes).map_err(|e| e.to_string());
                     app.sync_views();
@@ -2831,7 +2869,24 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
+        "layer.videoLayers.newVideoLayerFromFile" => {
+            let doc = match app.active_doc_id() {
+                Ok(doc) => doc,
+                Err(e) => return Some(Err(e)),
+            };
+            let cmd = id.to_string();
+            Some(app.pick_file_filtered_with_path(&[], move |app, file| {
+                let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
+                // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
+                check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                app.with_document(doc, |app| {
+                    let r = app.run_typed(&cmd, json!({"path": path}));
+                    footage_imported(app, &path, r.as_ref().ok());
+                    r.map_err(|e| app.footage_read_failed(&path, &e))
+                })
+            }))
+        }
+        "layer.videoLayers.replaceFootage" => {
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
@@ -2840,15 +2895,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
             Some(app.pick_file_bytes(move |app, path, _bytes| {
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
-                    if let Ok(v) = &r {
-                        // #11113: footage salvaged from a truncated GIF or WebP must say so.
-                        let what = crate::i18n::fmt(crate::i18n::t("Imported {name}"), &[("name", &crate::file_open::display_name(&path))]);
-                        crate::notices::footage_warnings(app, v, &what);
-                    }
-                    if r.is_ok() && app.session.active().is_some_and(|d| d.doc.timeline.is_some()) {
-                        let _ = crate::panel_docking::show_panel(app, "timeline", Some(true));
-                    }
-                    app.sync_views();
+                    footage_imported(app, &path, r.as_ref().ok());
                     r
                 })
             }))
@@ -2920,9 +2967,7 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
     // The copy holds the committed text and its name, not the layer's provisional "Layer N" (#12047).
     crate::type_tool::commit_before_reading(app);
     // It keeps the Layer Mask Display Options the document shows, also inherited ones.
-    if let Some(index) = app.session.active_index() {
-        app.session.own_mask_overlay(index);
-    }
+    app.own_mask_overlay();
     let doc = app.session.active().ok_or("no document")?.doc.clone();
     let has_file = app.session.active().is_some_and(|d| d.path.is_some());
     let handling = &app.session.prefs().file_handling;
@@ -2974,7 +3019,9 @@ fn save_a_copy(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// path and saved state are untouched. `choices` are the Targa, DDS and JPEG answers, when there
 /// are any.
 pub(crate) fn write_copy(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, path: &str, choices: crate::FormatChoices) -> Result<Value, String> {
-    let settings = app.with_pdf_choice(&choices, doc, path, choices.apply(app.save_settings()), false)?;
+    // A copy is not Save or Save As: no Content Credentials warning (#16838).
+    let settings = crate::ExportSettings { document_save: false, ..choices.apply(app.save_settings()) };
+    let settings = app.with_pdf_choice(&choices, doc, path, settings, false)?;
     write_copy_with(app, doc, path, &settings)
 }
 
@@ -2988,6 +3035,10 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     write(path, &bytes)?;
     app.detach_others_from_file(path, doc.id);
     app.restamp_own_file(doc.id, path);
+    if let Some(st) = app.session.document_mut(doc.id) {
+        // Over the document's own file, Revert goes back to the canvas that was written, not to the live one.
+        st.copied_to(path, doc.canvas_state);
+    }
     let template = "Saved a copy as {path}";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("path", path)]);
     app.ui.status_error = false;

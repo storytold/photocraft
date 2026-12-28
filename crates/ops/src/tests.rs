@@ -796,6 +796,9 @@ fn snapshot_tiles_count_against_the_budget() {
     assert_eq!(h.trim_with(&cur, &snaps), 4);
     assert_eq!(h.past_len(), 2);
     assert_eq!(h.pixel_bytes(&cur) + h.extra_bytes(&cur, &snaps), 5 * tile);
+    let kept = h.state(0).unwrap();
+    assert_eq!(h.extra_bytes(&cur, &[&kept]), 0, "a counted state's tile is history's");
+    assert_eq!(h.extra_bytes(&cur, &[&own, &own]), tile, "a tile two documents share counts once");
     // Still keeps the last step undoable.
     h.max_bytes = 1;
     h.trim_with(&cur, &snaps);
@@ -1529,4 +1532,86 @@ fn a_new_step_or_purge_forgets_the_cleared_states() {
     assert!(h.purge_last());
     assert!(!h.can_undo() && !h.is_cleared());
     assert!(!h.clear_states(), "a single state can't be cleared");
+}
+
+/// #33252: `rework_undone` goes over the redo states in list order, gives each the state before it
+/// (also a discarded one) and keeps a replaced state's place and name.
+#[test]
+fn rework_undone_discards_and_replaces_in_list_order() {
+    let mut cur = Arc::new(base());
+    let mut h = History::default();
+    let start = cur.clone();
+    for (label, size) in [("A", 70), ("B", 80), ("C", 90)] {
+        edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+    }
+    for _ in 0..3 {
+        cur = h.undo(cur).unwrap().0;
+    }
+    let mut seen = Vec::new();
+    let replaced = Arc::new(Document { name: "replaced".into(), ..(*cur).clone() });
+    let changed = h.rework_undone(&cur, |before, state| {
+        seen.push((before.size.width, state.size.width));
+        match state.size.width {
+            80 => UndoneState::Discard,
+            90 => UndoneState::Replace(replaced.clone()),
+            _ => UndoneState::Keep,
+        }
+    });
+    assert!(changed);
+    assert_eq!(seen, [(start.size.width, 70), (70, 80), (80, 90)], "each state is given the one its step started from");
+    assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["A", "C"]);
+    cur = h.redo(cur).unwrap().0;
+    cur = h.redo(cur).unwrap().0;
+    assert_eq!(cur.name, "replaced", "the replaced state redoes to its new document");
+    assert!(!h.rework_undone(&cur, |_, _| UndoneState::Discard), "nothing left to go over");
+}
+
+/// #33252: a state discarded only as a state stays while it is the History Brush's source. With no
+/// later state beyond it, it is kept as the source and not one to step forward to; also the state
+/// legacy ⌘Z took off the list, which goes back on it.
+#[test]
+fn rework_undone_keeps_a_discarded_source() {
+    let sizes = |h: &History, cur: &Arc<Document>| {
+        let rows = h.past_len() + 1..h.past_len() + 1 + h.redo_labels().count();
+        rows.map(|i| h.row_doc(i, cur).unwrap().size.width).collect::<Vec<_>>()
+    };
+    let without = |state: &Document| UndoneState::DiscardUnlessSource(Arc::new(Document { name: "stripped".into(), ..state.clone() }));
+    for keep_last in [false, true] {
+        let mut cur = Arc::new(base());
+        let mut h = History::default();
+        // Two earlier states, so the budget check below builds the tile counter.
+        for (label, size) in [("P", 50), ("Q", 60), ("A", 70), ("B", 80), ("C", 90)] {
+            edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+        }
+        for _ in 0..3 {
+            cur = h.undo(cur).unwrap().0;
+        }
+        assert!(h.set_brush_source(h.past_len() + 2), "B");
+        let source = h.row_id(h.past_len() + 2).unwrap();
+        h.max_bytes = usize::MAX;
+        h.trim(&cur);
+        assert!(h.rework_undone(&cur, |_, state| if keep_last && state.size.width == 90 { UndoneState::Keep } else { without(state) }));
+        assert_eq!(sizes(&h, &cur), if keep_last { vec![80, 90] } else { vec![80] }, "keep_last={keep_last}");
+        let row = h.row_of(source).expect("the source stays");
+        assert_eq!((h.brush_source(), h.row_doc(row, &cur).unwrap().name.as_str()), (Some(row), "stripped"));
+        assert_eq!((h.is_kept_source(source), h.can_redo()), (!keep_last, keep_last), "keep_last={keep_last}");
+        assert_counter(&h, &cur);
+    }
+
+    let mut cur = Arc::new(base());
+    let mut h = History::default();
+    for (label, size) in [("P", 50), ("Q", 60), ("A", 70)] {
+        edit(&mut h, &mut cur, label, |doc| doc.size = Size::new(size, size));
+    }
+    assert!(h.set_brush_source(h.past_len()), "the current state");
+    let source = h.current_id();
+    h.max_bytes = usize::MAX;
+    h.trim(&cur);
+    cur = h.hold_current(cur).unwrap().0;
+    assert!(h.rework_undone(&cur, |_, state| without(state)));
+    let row = Some(h.past_len() + 1);
+    assert_eq!((h.held_label(), h.brush_source(), h.row_of(source)), (None, row, row));
+    assert!(h.is_kept_source(source) && !h.can_redo());
+    assert_eq!(sizes(&h, &cur), [70]);
+    assert_counter(&h, &cur);
 }

@@ -318,8 +318,8 @@ pub fn magic_wand(px: &[[f32; 4]], area: Rect, seed: (i32, i32), tolerance: f32,
 /// 249 and 123 gives 110; a straight fade to zero at 216 levels gives all three.
 const FRINGE_LEVELS: f32 = 216.0;
 
-/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose most
-/// different colour channel is `over` levels past the tolerance, and `alpha` (0–255) the lower
+/// Coverage (0–255) of an anti-aliased fringe pixel: a neighbour of the region whose colour
+/// distance is `over` levels past the tolerance, and `alpha` (0–255) the lower
 /// of its and the clicked pixel's opacity. Photoshop keeps the region itself fully selected and
 /// softens only the pixels just outside it, fading with the distance past the tolerance; a
 /// neighbour without colour (transparent, next to a shape on its own layer) gets none.
@@ -607,6 +607,9 @@ pub enum ColorDistance {
     /// halved pair within `⌊T / 2⌋` (#17739). Only opaque colours were measured, so a partly
     /// transparent seed or pixel uses [`Self::LargestChannel`].
     HalvedPairs,
+    /// [`Self::HalvedPairs`] for partly transparent colours too, as measured for the Magic Wand
+    /// (#33313). A fully transparent seed or pixel uses [`Self::LargestChannel`].
+    HalvedPairsVisible,
 }
 
 impl ColorDistance {
@@ -617,15 +620,17 @@ impl ColorDistance {
     fn rgb_levels(self, p: [i32; 4], seed: [i32; 4]) -> i32 {
         let d = [0, 1, 2].map(|c| p[c].saturating_sub(seed[c]));
         let largest = d.iter().fold(0, |m, v| m.max(v.saturating_abs()));
+        let opaque = p[3] == 255 && seed[3] == 255;
+        let visible = p[3] > 0 && seed[3] > 0;
         match self {
-            Self::Spread if p[3] == 255 && seed[3] == 255 => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
-            Self::HalvedPairs if p[3] == 255 && seed[3] == 255 => {
+            Self::Spread if opaque => d.iter().fold(0, |m, v| m.max(*v)).saturating_sub(d.iter().fold(0, |m, v| m.min(*v))),
+            Self::HalvedPairs | Self::HalvedPairsVisible if opaque || (self == Self::HalvedPairsVisible && visible) => {
                 // Halves round towards minus infinity, as in the reference.
                 let half = |c: [i32; 4], i: usize, j: usize| c[i].saturating_sub(c[j]).div_euclid(2);
                 let pairs = [(0, 1), (1, 2), (2, 0)].map(|(i, j)| (half(p, i, j) - half(seed, i, j)).abs());
                 largest.max(2 * pairs.into_iter().max().unwrap_or(0))
             }
-            Self::LargestChannel | Self::Spread | Self::HalvedPairs => largest,
+            Self::LargestChannel | Self::Spread | Self::HalvedPairs | Self::HalvedPairsVisible => largest,
         }
     }
 }
@@ -1021,7 +1026,7 @@ impl WandMatch<'_> {
 }
 
 /// [`wand_region`] over any [`WandPixels`] with the Tolerance bound chosen: RGBA with
-/// [`WandBound::AtMost`] is [`wand_region`] itself, unless opacity is ignored
+/// [`WandBound::AtMost`] and [`ColorDistance::LargestChannel`] is [`wand_region`] itself, unless opacity is ignored
 /// ([`WandMatch::any_opacity`]); [`WandBound::Below`] is how the Magic Wand
 /// measures a document's own colour channels (#11785). `None` when the seed is outside the area
 /// or the picture is not something the wand can compare.
@@ -1451,9 +1456,13 @@ pub fn quantize_lab8(lab: [f32; 3]) -> [f32; 3] {
 /// transparent. With `localized` (Localized Color
 /// Clusters: a radius in pixels and the sample positions) coverage also fades with the distance
 /// to the nearest sample, reaching 0 at the radius, so only nearby matching colours are selected.
+/// The fade is `(1 − (distance / radius)²)²`, flat near the click, and colours match a tenth further
+/// than without clusters: the reference application selects some colours near the click more with
+/// clusters on, which no fade alone gives (#26955, measured at Fuzziness 40 and Range 50 %).
 pub fn color_range_lab(lab: &[[f32; 4]], w: usize, range: &LabRange, fuzziness: f32, grid8: bool, localized: Option<(f32, &[(f32, f32)])>) -> Vec<f32> {
     let w = w.max(1);
     let localized = localized.filter(|(_, at)| !at.is_empty());
+    let fuzziness = if localized.is_some() { fuzziness * 1.1 } else { fuzziness };
     let mut out = vec![0.0f32; lab.len()];
     par_rows(&mut out, w, 1, |y, row| {
         for (x, m) in row.iter_mut().enumerate() {
@@ -1466,9 +1475,8 @@ pub fn color_range_lab(lab: &[[f32; 4]], w: usize, range: &LabRange, fuzziness: 
                 && k > 0.0
             {
                 let (px, py) = (x as f32, y as f32);
-                let near =
-                    at.iter().map(|&(sx, sy)| (1.0 - ((px - sx).powi(2) + (py - sy).powi(2)).sqrt() / radius.max(1.0)).clamp(0.0, 1.0)).fold(0.0f32, f32::max);
-                k *= near;
+                let near = at.iter().map(|&(sx, sy)| (px - sx).powi(2) + (py - sy).powi(2)).fold(f32::INFINITY, f32::min);
+                k *= (1.0 - near / radius.max(1.0).powi(2)).max(0.0).powi(2);
             }
             *m = k;
         }
@@ -1587,6 +1595,8 @@ pub fn tone_range(px: &[[f32; 4]], lo: f32, hi: f32, fuzziness: f32) -> Vec<f32>
 }
 
 #[cfg(test)]
+mod color_range_localized_falloff_tests;
+#[cfg(test)]
 mod color_range_tonal_falloff_tests;
 mod distance;
 #[cfg(test)]
@@ -1606,6 +1616,7 @@ mod wand_antialias_tests;
 pub use distance::edt;
 pub use inverse::inverse_surface;
 pub(crate) use lasso::clip_segment;
+use lasso::{FillRule, direction, filled_spans};
 pub use lasso::{MAX_EDGE_SAMPLES, MAX_PAINTED_TILES, polygon_edge_samples, polygon_edge_tiles, polygon_surface};
 pub use marquee::{combine_sparse, combine_surfaces, ellipse_surface};
 
@@ -1655,8 +1666,8 @@ pub fn contract_octagon(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     morphology::contract_octagon(m, w, h, (r as usize).min(w + h))
 }
 
-/// Smooth: removes specks and rounds corners (box average of radius `round(r)`, edges
-/// replicated, then re-thresholded). Parallel and independent of the radius (#211).
+/// Smooth: removes specks and rounds corners (the median of the box of radius `round(r)`, edges
+/// replicated); soft edges stay soft. Parallel, and the cost hardly depends on the radius (#211).
 pub fn smooth(m: &[f32], w: usize, h: usize, r: f32) -> Vec<f32> {
     crate::selection_blur::smooth(m, w, h, r)
 }
@@ -1685,8 +1696,18 @@ pub fn polygon(points: &[(f32, f32)], area: Rect, anti_alias: bool) -> Vec<f32> 
 
 /// Rasterizes only `window` intersected with `canvas`, retaining the coordinate arithmetic of
 /// [`polygon`] over the whole canvas. Keeping that origin avoids rounding changes in fractional
-/// edge coverage when a feathered lasso uses a smaller working mask.
+/// edge coverage when a caller works on a smaller mask.
 pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool) -> Vec<f32> {
+    fill_window(points, canvas, window, anti_alias, FillRule::EvenOdd)
+}
+
+/// [`polygon_window`] as a lasso outline fills (#33243): whatever the outline winds round a
+/// non-zero number of times, so one that runs over itself leaves no hole.
+pub fn lasso_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool) -> Vec<f32> {
+    fill_window(points, canvas, window, anti_alias, FillRule::NonZero)
+}
+
+fn fill_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_alias: bool, rule: FillRule) -> Vec<f32> {
     let area = window.intersect(&canvas);
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut m = vec![0.0f32; w * h];
@@ -1727,7 +1748,7 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
         let band_edges = edges.get(..reach).unwrap_or_default();
         let mut pending = band_edges.iter().filter(|e| e.bottom > first).peekable();
         let mut active: Vec<&Edge> = Vec::new();
-        let mut xs: Vec<f32> = Vec::new();
+        let mut xs: Vec<(f32, i32)> = Vec::new();
         for (r, row) in rows.chunks_exact_mut(w).enumerate() {
             for s in 0..sub {
                 // Sub-row ys never decrease, so an edge whose bottom is passed stays out.
@@ -1740,10 +1761,10 @@ pub fn polygon_window(points: &[(f32, f32)], canvas: Rect, window: Rect, anti_al
                     continue;
                 }
                 xs.clear();
-                xs.extend(active.iter().map(|&&Edge { a, b, .. }| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
-                xs.sort_by(|a, b| a.total_cmp(b));
-                for span in xs.as_chunks::<2>().0 {
-                    let (x0, x1) = ((span[0] - canvas.x0 as f32).max(0.0), (span[1] - canvas.x0 as f32).min(canvas.width() as f32));
+                xs.extend(active.iter().map(|&&Edge { a, b, .. }| (a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0), direction(a, b))));
+                xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for span in filled_spans(&xs, rule) {
+                    let (x0, x1) = ((span.0 - canvas.x0 as f32).max(0.0), (span.1 - canvas.x0 as f32).min(canvas.width() as f32));
                     if x1 <= x0 {
                         continue;
                     }
