@@ -271,6 +271,59 @@ fn record_again_define_pattern_refuses_a_blank_name() {
     assert!(confirm(&mut h, id).is_ok(), "a named pattern is accepted");
 }
 
+/// A recorded Convert to Frame step over a selected shape layer named "Badge".
+fn frame_step(params: Value) -> Harness<'static, Box<PhotocraftApp>> {
+    let mut h = harness("layer.frame.convert", params);
+    let app = h.state_mut();
+    app.run("shape.create", json!({"kind": "rect", "rect": [1, 1, 5, 4], "fill": "#e07020"})).unwrap();
+    app.run("layer.setProps", json!({"name": "Badge"})).unwrap();
+    h
+}
+
+/// The active layer's name, and whether it is a frame.
+fn active_frame(h: &Harness<'static, Box<PhotocraftApp>>) -> (String, bool) {
+    let st = h.state().session.active().unwrap();
+    let layer = st.active_layer.and_then(|id| st.doc.layer(id)).unwrap();
+    (layer.name.clone(), layer.frame.is_some())
+}
+
+/// #29647: OK in a Convert to Frame step's editor converts the layer and updates the step, whether the step recorded a
+/// name, had none, or got another one typed. An empty name stays out of the step.
+#[test]
+fn record_again_convert_to_frame_takes_its_name() {
+    // (recorded, typed, name of the frame, name the step keeps)
+    for (recorded, typed, frame, kept) in [
+        (json!({"name": "Photo"}), None, "Photo", json!("Photo")),
+        (json!({}), None, "Badge", Value::Null),
+        (json!({"name": "Photo"}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({}), Some("Cover"), "Cover", json!("Cover")),
+        (json!({"name": "Photo"}), Some(""), "Badge", Value::Null),
+    ] {
+        let case = format!("{recorded}, typed {typed:?}");
+        let mut h = frame_step(recorded);
+        let id = open(&mut h);
+        if let Some(name) = typed {
+            assert_eq!(set_field(&mut h, id, "name", json!(name))["ok"], true, "{case}");
+        }
+        assert_eq!(confirm(&mut h, id), Ok(()), "{case}");
+        assert_eq!(active_frame(&h), (frame.to_owned(), true), "{case}");
+        assert_eq!(h.state().session.actions().list.action(0).unwrap().steps[0].params["name"], kept, "{case}");
+    }
+}
+
+/// A step recorded for a layer it names converts that layer, not the active one, and keeps naming it.
+#[test]
+fn record_again_convert_to_frame_keeps_the_layer_the_step_names() {
+    let mut h = frame_step(json!({"layer": "Badge"}));
+    h.state_mut().run("shape.create", json!({"kind": "rect", "rect": [2, 2, 7, 5], "fill": "#2070e0"})).unwrap();
+    let id = open(&mut h);
+    assert_eq!(confirm(&mut h, id), Ok(()));
+    let app = h.state();
+    let frames = app.session.active().unwrap().doc.layers.iter().filter(|l| l.frame.is_some()).map(|l| l.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(frames, ["Badge"]);
+    assert_eq!(app.session.actions().list.action(0).unwrap().steps[0].params["layer"], "Badge");
+}
+
 #[test]
 fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
     let mut h = harness("image.imageSize", json!({"width": 16, "height": 12, "resample": "preserveDetails", "noise": 100}));
@@ -285,4 +338,59 @@ fn image_size_record_again_keeps_or_edits_reduce_noise_on_the_step() {
         assert_eq!(action.steps[0].params["noise"], json!(kept));
         assert_eq!(action.steps[0].params["resample"], json!("preserveDetails"));
     }
+}
+
+/// #32434: Record Again runs the step on OK, so a step on a position-locked type layer answers with the alert at once
+/// and stays; a step on another layer is recorded again although the locked one is selected.
+#[test]
+fn warp_text_record_again_is_judged_by_the_steps_own_layer() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let free = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "B", "size": 4})).unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    let step = |h: &Harness<'static, Box<PhotocraftApp>>| h.state().session.actions().list.actions()[0].steps[0].params.clone();
+    let stored = step(&h);
+
+    let alert = open(&mut h);
+    assert_eq!(number(&h, alert, "bend"), None, "the alert, not the editor");
+    confirm(&mut h, alert).unwrap();
+    assert_eq!(step(&h), stored);
+
+    let own = ActionStep::new("type.warpText", json!({"style": "arc", "bend": 10, "layer": free.0}));
+    h.state_mut().session.actions_mut().list.replace_step(0, 0, own).unwrap();
+    let editor = open(&mut h);
+    set_field(&mut h, editor, "bend", json!(30));
+    confirm(&mut h, editor).unwrap();
+    assert_eq!(step(&h)["bend"].as_f64(), Some(30.0));
+}
+
+/// #32434: the engine refuses first while a selection floats, and Record Again still shows the alert.
+#[test]
+fn warp_text_record_again_shows_the_alert_while_a_selection_floats() {
+    let mut h = harness("type.warpText", json!({"style": "arc", "bend": 10}));
+    let app = h.state_mut();
+    let painted = app.session.active().unwrap().active_layer.unwrap();
+    app.run("type.create", json!({"x": 1, "y": 5, "text": "A", "size": 4})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": painted.0})).unwrap();
+    app.session
+        .edit("paint", |doc, _| {
+            doc.layer_mut(painted).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(0, 0, 8, 6), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    app.run("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 3})).unwrap();
+    app.run("select.float", json!({"dx": 1, "dy": 0})).unwrap();
+    app.session.restore_layer_selection(Some(text), &[text], Some(text)).unwrap();
+    assert!(app.session.active().unwrap().floating.is_some(), "selecting the type layer keeps the piece");
+
+    open(&mut h);
+    let dialogs: Vec<_> = h.state().framework.dialogs.open_dialogs();
+    assert_eq!(dialogs.len(), 1, "the alert, not the editor");
+    let message = dialogs[0].fields.as_ref().and_then(|fields| fields.get("message")?.as_str().map(str::to_owned));
+    assert_eq!(message.as_deref(), Some(photocraft_engine::type_extra_cmds::WARP_TEXT_LOCKED));
+    assert!(h.state().session.active().unwrap().floating.is_some());
 }
