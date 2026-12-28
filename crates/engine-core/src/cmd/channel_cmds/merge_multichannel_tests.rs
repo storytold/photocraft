@@ -31,8 +31,8 @@ fn two_documents_merge_into_a_multichannel_document() {
         let st = s.active().unwrap();
         assert_eq!(st.doc.mode, photocraft_color::ColorMode::Multichannel, "{depth} bit");
         assert_eq!(st.doc.channels.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Alpha 1", "Alpha 2"], "{depth} bit");
-        // The active document first, as Merge Channels picks them without `documents`.
-        assert!((level(&s, 0) - 200.0).abs() < 0.6 && (level(&s, 1) - 40.0).abs() < 0.6, "{depth} bit: {} {}", level(&s, 0), level(&s, 1));
+        // In the order they were opened, as Merge Channels picks them without `documents` (#32095).
+        assert!((level(&s, 0) - 40.0).abs() < 0.6 && (level(&s, 1) - 200.0).abs() < 0.6, "{depth} bit: {} {}", level(&s, 0), level(&s, 1));
         let v = &st.channel_view;
         assert_eq!((v.alpha_shown(0), v.alpha_shown(1)), (true, false), "{depth} bit: only Alpha 1 is visible");
         assert_eq!(v.target, ChannelTarget::Alpha(0), "{depth} bit");
