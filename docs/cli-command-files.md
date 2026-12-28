@@ -35,14 +35,15 @@ A lost reply may mean an edit completed: inspect state before rerunning. The
 runner never retries a dispatched command. Server error text is kept out of local
 errors because it can echo request data, in command refusals and in the handshake
 alike; inspect server diagnostics when refused. A refused command may still have
-applied part of its work (a cancelled Batch, for example). A refused control token
+applied part of its work (a cancelled job, for example). A refused control token
 stops the script before any command is sent and says so without naming a line.
 
 Results are printed as JSONL objects `{ "command": ..., "result": ... }`.
 A command that completed but reports a failure (a failed action step, or a Batch
 that was cancelled, ran out of script steps or could not write its error log) stops
 the script after its result is printed; the error says the command on that line
-completed. As with local `run`, a direct `file.automate.batch` whose files merely
+completed. A cancelled Batch prints the partial result the app kept, which lists
+the files it already wrote. As with local `run`, a direct `file.automate.batch` whose files merely
 failed does not stop the script: its result lists them.
 
 Registered engine commands run as background jobs that the runner polls, so a

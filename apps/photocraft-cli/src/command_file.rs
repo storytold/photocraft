@@ -241,10 +241,17 @@ fn step_error(line: usize, error: AutomationError) -> CliError {
             "control authentication was refused: check that --control-token-file (or PHOTOCRAFT_CONTROL_TOKEN / PHOTOCRAFT_CONTROL_TOKEN_FILE) holds the app's control token; no command was sent"
                 .into(),
         ),
-        // A refused command, such as a cancelled Batch, may still have applied part of its work.
+        // A refused command, such as a cancelled job, may still have applied part of its work.
         AutomationError::App(_) | AutomationError::ReportedApp { .. } => at(line, "server rejected command; it may have applied part of its work, so inspect state before rerunning (server error text is not shown)"),
         other => at(line, other),
     }
+}
+
+/// The partial result of a cancelled direct Batch job: only a result the engine marked
+/// `cancelled: true` counts, so a cancellation without one stays an error.
+fn cancelled_batch_result(command: &str, entry: &Value) -> Option<Value> {
+    let result = entry.get("result")?;
+    (command == "file.automate.batch" && result.get("cancelled").and_then(Value::as_bool) == Some(true)).then(|| result.clone())
 }
 
 /// Run one command through `engine.execute`. The reply deadline of a single call is below the
@@ -278,7 +285,14 @@ async fn execute(client: &BridgeClient, command: &str, params: Value) -> Result<
             Some("running") => {}
             Some("done") => return Ok(entry.get("result").cloned().unwrap_or(Value::Null)),
             Some("failed") => return Err(AutomationError::App("job failed".into())),
-            Some("cancelled") => return Err(AutomationError::App("job cancelled".into())),
+            // A cancelled Batch keeps the list of files it already wrote: hand that result back so
+            // it is printed and the script stops on it. Every other cancellation is an error.
+            Some("cancelled") => {
+                return match cancelled_batch_result(command, entry) {
+                    Some(result) => Ok(result),
+                    None => Err(AutomationError::App("job cancelled".into())),
+                };
+            }
             _ => return Err(AutomationError::Bridge(format!("job {job} ({command}) has an unknown state; check the app's job list before rerunning"))),
         }
         tokio::time::sleep(delay).await;
@@ -289,6 +303,17 @@ async fn execute(client: &BridgeClient, command: &str, params: Value) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_batch_marked_cancelled_returns_its_partial_result() {
+        let partial = json!({"files": ["a.png"], "cancelled": true});
+        let entry = json!({"id": 7, "state": "cancelled", "result": partial});
+        assert_eq!(cancelled_batch_result("file.automate.batch", &entry), Some(partial.clone()));
+        assert_eq!(cancelled_batch_result("filter.blur.gaussianBlur", &entry), None);
+        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"state": "cancelled"})), None);
+        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"result": {"files": ["a.png"]}})), None);
+        assert_eq!(cancelled_batch_result("file.automate.batch", &json!({"result": {"cancelled": false}})), None);
+    }
 
     #[test]
     fn substituted_values_are_budgeted_before_cloning() {
