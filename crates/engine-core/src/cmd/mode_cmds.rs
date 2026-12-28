@@ -613,8 +613,17 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
         // The transparent entry joins the table after mapping, so no opaque pixel can take it.
-        let indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
+        let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
         if transparent.is_some() {
+            // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
+            // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
+            // pixel it cleared itself (those are recorded on the transparent entry). The appended
+            // entry is never index 0: the opaque palette is not empty.
+            for (index, q) in indices.iter_mut().zip(&px) {
+                if q[3] <= 0.0 {
+                    *index = 0;
+                }
+            }
             // It holds the matte colour, which shows wherever transparency is ignored.
             pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
         }
@@ -754,6 +763,13 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                 let i = if c[3] <= 0.0 {
                     let Some(i) = old.transparent.map(usize::from) else { continue };
                     if i >= old.colors.len() || old.rgb(i) != rgb {
+                        continue;
+                    }
+                    // Where the index is known, only a pixel recorded on the transparent entry was
+                    // cleared by Color Table; one recorded elsewhere was clear before (Indexed Color
+                    // stores a clear pixel as black, which a black matte entry equals). Once a
+                    // paint stroke has made the indices unknown, colour alone decides.
+                    if indices.get(k).is_some_and(|&known| usize::from(known) != i) {
                         continue;
                     }
                     i

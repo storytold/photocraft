@@ -81,3 +81,34 @@ fn the_transparent_entry_holds_the_matte_colour() {
         assert_eq!(convert(matte), expected, "{matte:?}");
     }
 }
+
+/// A ring of opaque pixels around a clear hole, with clear margins, converted with a black matte:
+/// the clear pixels equal the entry's colour, yet a Color Table edit that drops the transparent
+/// entry leaves them clear. Pixels Color Table cleared itself still come back when it is restored.
+#[test]
+fn a_black_matte_entry_does_not_turn_clear_pixels_opaque() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 7, "height": 7, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        for y in 1..6 {
+            for x in 1..6 {
+                if x == 1 || x == 5 || y == 1 || y == 5 {
+                    let data = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+                    surf.write_region(photocraft_geom::Rect::from_xywh(x, y, 1, 1), &data);
+                }
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": true, "matte": "black"})).unwrap();
+    let alpha = |s: &Session, x, y| s.active().unwrap().doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    assert_eq!(alpha(&s, 3, 3), 0.0, "the hole is clear after the conversion");
+    assert_eq!(alpha(&s, 1, 1), 1.0);
+    s.execute("image.mode.colorTable", json!({"table": "web", "transparent": null})).unwrap();
+    assert_eq!(alpha(&s, 3, 3), 0.0, "the hole stays clear");
+    assert_eq!(alpha(&s, 0, 0), 0.0, "the margin stays clear");
+    assert_eq!(alpha(&s, 1, 1), 1.0);
+}

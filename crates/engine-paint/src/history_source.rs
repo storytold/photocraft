@@ -131,6 +131,8 @@ pub fn indexed_with_current_table(
     let alpha = fmt.alpha.then_some(n - 1);
     let known = source.color_indices.as_ref().filter(|c| c.holds(layer.id, surface));
     let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
+    // The opaque entry of `to` for a colour whose index is `to`'s transparent entry.
+    let mut replaced = std::collections::HashMap::<[u8; 3], usize>::new();
     let mut past_end = false;
     let mut out = surface.clone();
     let mut map = Surface::new(photocraft_color::PixelFormat::GRAY8);
@@ -152,7 +154,11 @@ pub fn indexed_with_current_table(
                 None => *cache.entry(key).or_insert_with(|| from.nearest_paint(key.map(|v| f32::from(v) / 255.0))),
             };
             // The transparent entry holds the matte colour: an opaque pixel never takes it.
-            let index = if to.transparent.map(usize::from) == Some(index) { to.nearest_paint(key.map(|v| f32::from(v) / 255.0)) } else { index };
+            let index = if to.transparent.map(usize::from) == Some(index) {
+                *replaced.entry(key).or_insert_with(|| to.nearest_paint(key.map(|v| f32::from(v) / 255.0)))
+            } else {
+                index
+            };
             past_end |= index >= to.colors.len();
             if let Some(m) = mapped.get_mut(i) {
                 *m = u8::try_from(index).unwrap_or(u8::MAX);
