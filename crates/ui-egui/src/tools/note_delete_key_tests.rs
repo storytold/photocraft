@@ -113,6 +113,7 @@ fn dont_show_again_skips_the_alert_next_time() {
     app.framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
     crate::dialogs::confirm(app, &ctx, id).unwrap();
     assert_eq!(notes(app), 1);
+    assert!(app.ui.analysis.note_selected.is_empty(), "the Delete key selects no neighbour");
     // The next ask deletes at once.
     ask_delete_note(app, 0, false);
     assert!(prompt(app).is_none());
