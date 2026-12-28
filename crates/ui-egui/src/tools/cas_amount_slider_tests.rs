@@ -73,7 +73,8 @@ fn the_amount_has_an_arrow_that_opens_a_slider() {
     open_slider(&mut h);
     let node = slider(&h);
     assert!(node.accesskit_node().label().is_some_and(|l| !l.trim().is_empty()), "the slider has an accessible name");
-    assert_eq!(amount(&h), 100.0, "the knob starts at the right end for 100 %");
+    assert_eq!(node.accesskit_node().numeric_value(), Some(100.0), "the knob starts at the right end for 100 %");
+    assert_eq!(amount(&h), 100.0, "the session amount stays 100 %");
 }
 
 #[test]
