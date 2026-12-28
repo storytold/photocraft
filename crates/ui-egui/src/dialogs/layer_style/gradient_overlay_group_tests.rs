@@ -88,7 +88,7 @@ fn a_library_gradient_named_like_the_factory_one_is_not_shadowed() {
     let mut app = app_with_layer(32);
     let group = app.session.presets_mut().gradients.iter_mut().find(|g| !g.items.is_empty()).expect("the built-in library holds gradients");
     group.items[0].name = "Gray, White".to_string();
-    let named: Vec<_> = super::gradient_presets(&app).into_iter().filter(|(name, _)| name == "Gray, White").collect();
+    let named: Vec<_> = super::gradient_presets(&app).into_iter().flat_map(|g| g.presets).filter(|(name, _)| name == "Gray, White").collect();
     assert_eq!(named.len(), 1, "one entry of that name, so the first-match pick cannot reach the factory one");
     let factory = super::gradient_field::stops_from_json(&super::defaults("gradientOverlay")).expect("the factory gradient reads");
     assert!(named[0].1 != factory, "the entry is the library's gradient, not the factory one");
