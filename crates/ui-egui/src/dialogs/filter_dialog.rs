@@ -812,9 +812,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = p.decimals(0);
             }
             p = radial_blur_amount_row(command, p);
-            if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) {
-                p = p.decimals(0);
-            }
+            p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
@@ -2260,6 +2258,10 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
 }
 
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+
+fn wave_slider_row(command: &str, p: Param) -> Param {
+    if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
+}
 
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
