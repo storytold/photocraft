@@ -643,8 +643,71 @@ fn fiber_length(e: &GalleryEffect) -> f32 {
 fn basrelief_sigma(e: &GalleryEffect) -> f32 {
     0.3 + e.get("smoothness") * 0.5 + (15.0 - e.get("detail")) * 0.12
 }
+/// Patchwork's square size in whole pixels, grid line included.
 fn patch_size(e: &GalleryEffect) -> f32 {
-    3.0 + e.get("squareSize") * 1.5
+    e.get("squareSize").round() + 5.0
+}
+/// What preparing a stack with a Cutout holds beyond the source read: the table of square averages
+/// of its largest Patchwork before the last Cutout (the only one that runs over the whole window),
+/// for a window of `w` x `h` pixels. Patchwork reads the source alpha in place, so it adds no plane.
+pub(crate) fn preparation_bytes(effects: &[GalleryEffect], w: u64, h: u64) -> u64 {
+    let Some(last) = effects.iter().rposition(|e| e.filter == F::Cutout) else { return 0 };
+    let before = effects.get(..last).unwrap_or_default();
+    // A window starts and ends inside a square, so it touches up to two more squares than it spans.
+    let table = |e: &GalleryEffect| {
+        let size = patch_size(&e.clamped()) as u64;
+        (w / size + 2).saturating_mul(h / size + 2).saturating_mul(std::mem::size_of::<Px>() as u64)
+    };
+    before.iter().filter(|e| e.filter == F::Patchwork).map(table).max().unwrap_or(0)
+}
+/// The average colour of each Patchwork square that touches the window, row by row, with the
+/// column and row of the first square and the number of columns. A square cut by the edge of
+/// `bounds` averages only the part inside it. Pixels count by the alpha of `alpha` (the source,
+/// when it has an alpha channel), so the hidden colour of transparent ones stays out, unless the
+/// whole square is transparent.
+fn patch_averages(win: &Win, alpha: Option<&Image>, bounds: Rect, size: i32) -> (Vec<Px>, i32, i32, usize) {
+    let (bx0, by0) = (win.r.x0.div_euclid(size), win.r.y0.div_euclid(size));
+    let (bx1, by1) = ((win.r.x1 - 1).div_euclid(size), (win.r.y1 - 1).div_euclid(size));
+    // The edges of square `b` along an axis, held to the window's `lo..hi`; a window near the end of
+    // the `i32` range has squares whose far edge does not fit, so the arithmetic is widened.
+    let span = |b: i32, lo: i32, hi: i32| {
+        let s = i64::from(size);
+        let (a, z) = ((i64::from(b) * s).max(i64::from(lo)), ((i64::from(b) + 1) * s).min(i64::from(hi)));
+        (a as i32, z as i32)
+    };
+    let mut avg = Vec::new();
+    for by in by0..=by1 {
+        for bx in bx0..=bx1 {
+            let ((x0, x1), (y0, y1)) = (span(bx, win.r.x0, win.r.x1), span(by, win.r.y0, win.r.y1));
+            let cell = Rect::new(x0, y0, x1, y1);
+            let inside = cell.intersect(&bounds);
+            let area = if inside.width() > 0 && inside.height() > 0 { inside } else { cell };
+            let (mut sum, mut plain, mut weight) = ([0.0f32; 3], [0.0f32; 3], 0.0f32);
+            for y in area.y0..area.y1 {
+                for x in area.x0..area.x1 {
+                    let p = win.at(x, y);
+                    let a = alpha.map_or(1.0, |src| clamp01(src.get(x, y, src.ch - 1)));
+                    plain = [plain[0] + p[0], plain[1] + p[1], plain[2] + p[2]];
+                    // A transparent pixel holds no visible colour, and whatever it stores (even NaN or
+                    // infinity) must not reach the sum: zero times either is not zero.
+                    if a > 0.0 {
+                        sum = [sum[0] + p[0] * a, sum[1] + p[1] * a, sum[2] + p[2] * a];
+                        weight += a;
+                    }
+                }
+            }
+            let n = (area.width() as f32 * area.height() as f32).max(1.0);
+            avg.push(if weight > 0.0 { map(sum, |v| v / weight) } else { map(plain, |v| v / n) });
+        }
+    }
+    (avg, bx0, by0, (bx1 - bx0 + 1) as usize)
+}
+/// Patchwork's brightening: a smooth lift of the largest channel that all three channels
+/// follow, so the hue stays. Black is slightly lifted and white stays nearly white.
+fn patch_lift(p: Px) -> Px {
+    let top = clamp01(p[0].max(p[1]).max(p[2]));
+    let lifted = 0.05 + 0.94 * (1.0 - (1.0 - top).powf(1.8));
+    if top > 0.0 { map(p, |v| v * lifted / top) } else { grey(lifted) }
 }
 /// Stained Glass's spacing between cell points: about 26 px at Cell Size 10, then growing much
 /// faster above 32 so that a small picture is down to a cell or two at 50.
@@ -708,10 +771,11 @@ pub(crate) fn run(effects: &[GalleryEffect], src: &Image, out: Rect, ctx: &Ctx) 
         return src.crop(out);
     }
     let mut win = Win { r, w, h, c: src.data.chunks_exact(n).map(|px| rgb(rgba(ctx, px))).collect() };
+    let alpha = ctx.alpha.then_some(src);
     let hidden = hidden_mask(src, r, ctx);
     // The reach that sized `src` comes from the clamped values, so the pixels must use them too.
     for e in effects.iter().map(GalleryEffect::clamped) {
-        apply(&e, &mut win, &hidden, ctx);
+        apply(&e, &mut win, &hidden, ctx, alpha);
     }
     finish(&win, src, out, ctx)
 }
@@ -738,9 +802,11 @@ impl Prepared {
         let r = src.rect;
         let (w, h) = (r.width() as usize, r.height() as usize);
         let mut win = Win { r, w, h, c: src.data.chunks_exact(src.ch).map(|px| rgb(rgba(ctx, px))).collect() };
+        // Only the effects before the last Cutout run here; the tiles run those after it.
+        let alpha = ctx.alpha.then_some(src);
         let hidden = hidden_mask(src, r, ctx);
         for e in effects.get(..last).unwrap_or_default() {
-            apply(e, &mut win, &hidden, ctx);
+            apply(e, &mut win, &hidden, ctx, alpha);
         }
         let traced = cutout::trace(&win.c, cutout_rect(r), &cutout_settings(effects.get(last)?));
         Some(Prepared { traced, rest: effects.get(last + 1..).unwrap_or_default().to_vec() })
@@ -754,9 +820,10 @@ impl Prepared {
             return src.crop(out);
         }
         let mut win = Win { r, w, h, c: self.traced.render(cutout_rect(r)) };
+        let alpha = ctx.alpha.then_some(src);
         let hidden = hidden_mask(src, r, ctx);
         for e in &self.rest {
-            apply(e, &mut win, &hidden, ctx);
+            apply(e, &mut win, &hidden, ctx, alpha);
         }
         finish(&win, src, out, ctx)
     }
@@ -781,12 +848,12 @@ fn finish(win: &Win, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 
 /// Applies one gallery effect to the working window in place. Each category handles its own
 /// filters and reports whether the effect was one of them.
-fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) {
+fn apply(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>) {
     let handled = apply_artistic(e, win)
         || apply_brush_strokes(e, win)
         || apply_distort(e, win)
         || apply_sketch(e, win, ctx)
-        || apply_stylize_texture(e, win, hidden, ctx);
+        || apply_stylize_texture(e, win, hidden, ctx, alpha);
     debug_assert!(handled, "every gallery filter belongs to a category");
 }
 
@@ -1516,7 +1583,7 @@ fn grain_contrast(p: Px, co: f32) -> Px {
 }
 
 /// Stylize and Texture filters.
-fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) -> bool {
+fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx, alpha: Option<&Image>) -> bool {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
@@ -1625,7 +1692,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Patchwork => {
             let size = patch_size(e);
             let rel = g("relief") / 25.0;
-            let src = Win { r: win.r, w, h, c: win.c.clone() };
+            let (avg, bx0, by0, cols) = patch_averages(win, alpha, ctx.bounds, size as i32);
+            // The line between squares gets wider and darker as they grow.
+            let (line, depth) = (size / 6.0, size * 0.012);
             let hv = |x: f32, y: f32| {
                 let (bx, by) = ((x / size).floor() as i32, (y / size).floor() as i32);
                 let (u, v) = (x.rem_euclid(size), y.rem_euclid(size));
@@ -1635,10 +1704,19 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (bx, by) = ((fx / size).floor(), (fy / size).floor());
-                let c = src.at(((bx + 0.5) * size) as i32, ((by + 0.5) * size) as i32);
+                // The square comes from the integer pixel, as `patch_averages` cuts the window: a float
+                // centre cannot hold `x + 0.5` far from the origin and could land in the next square.
+                let (bx, by) = (x.div_euclid(size as i32), y.div_euclid(size as i32));
+                let c = avg[(by - by0) as usize * cols + (bx - bx0) as usize];
                 let s = (hv(fx - 1.0, fy - 1.0) - hv(fx + 1.0, fy + 1.0)) * rel * 1.5;
-                win.c[i] = map(c, |v| v * (1.0 + s));
+                // The distance to the grid line comes from the integer pixel as well: its centre is
+                // half a pixel into it, however far the window lies from the origin.
+                let (u, v) = (x.rem_euclid(size as i32) as f32 + 0.5, y.rem_euclid(size as i32) as f32 + 0.5);
+                let near = u.min(size - u).min(v.min(size - v));
+                // Squares of one colour still differ by a few levels.
+                let jitter = (hash01(bx, by, 1, 231) - 0.5) * 0.02;
+                let k = (1.0 + jitter) * (1.0 - depth * (1.0 - near / line).max(0.0));
+                win.c[i] = map(patch_lift(c), |v| v * k * (1.0 + s));
             }
         }
         F::StainedGlass => {
