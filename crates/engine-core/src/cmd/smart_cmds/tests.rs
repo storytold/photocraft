@@ -4,6 +4,8 @@ mod edge_coverage;
 mod filter_mask_paint;
 mod raster_profile;
 mod replace_fit;
+#[path = "replace_selection_tests.rs"]
+mod replace_selection_tests;
 mod selection;
 mod source_flatten;
 mod stack_cache;
@@ -220,6 +222,87 @@ fn mockup_recalibration_preserves_legacy_maps_and_updates_inactive_depth_maps() 
     ctx.cancel_at_check(3);
     assert!(matches!(mockup::refresh_changed_calibration(&before, &mut doc, &ctx), Err(EngineError::Cancelled)));
     assert_eq!(pending, params(&doc, live_id));
+}
+
+/// The map has 129 by 96 samples, so pixels lie on the edge of two samples.
+#[test]
+fn mockup_map_of_a_mirrored_depth_picture_is_mirrored_and_fits_the_map() {
+    let rect = Rect::new(0, 0, 385, 286);
+    let picture = |alpha: f32| {
+        let px = (0..385 * 286)
+            .map(|i| {
+                let v = if (i % 385_i32 - 192).abs() <= 40 { 1.0 } else { 0.0 };
+                [v, v, v, alpha]
+            })
+            .collect();
+        photocraft_compose::Buffer { rect, px }
+    };
+    let ctx = crate::jobs::JobCtx::new();
+    let map = mockup::surface_map(&picture(1.0), true, &ctx).unwrap().unwrap();
+    // The steep sides of the ridge move artwork as far as the map can say, to the left and right.
+    let ends = map.data.iter().step_by(3).fold([1.0_f32, 0.0], |[low, high], v| [low.min(*v), high.max(*v)]);
+    assert_eq!(ends, [0.0, 1.0]);
+    let width = map.rect.width() as usize;
+    for row in map.data.chunks_exact(width * 3) {
+        for x in 0..width {
+            let moved = |x: usize| row[x * 3] * 255.0 - 128.0;
+            assert!((moved(x) + moved(width - 1 - x)).abs() < 1.01, "column {x}");
+        }
+    }
+
+    assert!(mockup::surface_map(&picture(0.0), true, &ctx).unwrap().is_none());
+    let mut short = picture(1.0);
+    short.px.pop();
+    assert!(matches!(mockup::surface_map(&short, true, &ctx), Err(error) if !matches!(error, EngineError::Cancelled)));
+    // A cancel at the first pixel ends the reading: one check there and one after it.
+    let before = ctx.checks();
+    ctx.cancel_at_check(1);
+    assert!(matches!(mockup::surface_map(&picture(1.0), true, &ctx), Err(EngineError::Cancelled)));
+    assert_eq!(ctx.checks() - before, 2);
+}
+
+#[test]
+fn mockup_with_an_empty_depth_layer_is_refused_and_an_existing_one_keeps_its_map() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 48, "mode": "rgb", "depth": 8})).unwrap();
+    let base = s.active().unwrap().active_layer.unwrap();
+    let (depth, art) = s
+        .edit("Mockup fixture", |doc, _| {
+            let fmt = doc.pixel_format();
+            let base = doc.layer_mut(base).unwrap();
+            base.locks = Default::default();
+            base.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 64, 48), &[0.5, 0.5, 0.5, 1.0]);
+            let mut depth = Layer::raster("Depth", fmt);
+            depth.visible = false;
+            let mut art = Layer::raster("Artwork", fmt);
+            art.surface_mut().unwrap().fill_rect(Rect::new(8, 12, 24, 28), &[1., 1., 1., 1.]);
+            let ids = (depth.id, art.id);
+            doc.layers.push(depth);
+            doc.layers.push(art);
+            Ok(ids)
+        })
+        .unwrap();
+    s.execute("layer.select", json!({"layers": [base.0, depth.0, art.0]})).unwrap();
+    let error = s.execute("layer.convertToMockup", json!({})).unwrap_err();
+    assert!(error.to_string().contains("depth map has no pixels"), "{error}");
+    assert!(s.active().unwrap().doc.layer(art).is_some());
+
+    s.edit("Fill depth", |doc, _| {
+        doc.layer_mut(depth).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 32, 48), &[1., 1., 1., 1.]);
+        doc.layer_mut(depth).unwrap().surface_mut().unwrap().fill_rect(Rect::new(32, 0, 64, 48), &[0., 0., 0., 1.]);
+        Ok(())
+    })
+    .unwrap();
+    let converted = s.execute("layer.convertToMockup", json!({})).unwrap();
+    assert_eq!(converted["depthSource"], "layer");
+    let mockup = LayerId(converted["layer"].as_u64().unwrap());
+    let before = s.active().unwrap().doc.clone();
+    let mut doc = before.as_ref().clone();
+    let fmt = doc.pixel_format();
+    *doc.layer_mut(depth).unwrap().surface_mut().unwrap() = Surface::new(fmt);
+    mockup::refresh_changed_calibration(&before, &mut doc, &crate::jobs::JobCtx::new()).unwrap();
+    let params = |doc: &Document| super::filters::smart(doc, mockup).unwrap().smart_filters[0].params.clone();
+    assert_eq!(params(&before), params(&doc));
 }
 
 #[test]
@@ -611,6 +694,187 @@ fn pattern_fill_converts_to_editable_smart_object_without_losing_its_pattern() {
     assert!(max_diff(&flat(&s), &before) < 1e-6);
     s.undo();
     assert!(max_diff(&flat(&s), &before) < 1e-6);
+}
+
+#[test]
+fn off_canvas_patterns_keep_their_frame_and_smart_pixels() {
+    for stroke in [false, true] {
+        let mut s = session(8);
+        s.execute("layer.newFillLayer.pattern", json!({"pattern": "Bricks"})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Fill(paint) = st.doc.layer(st.active_layer.unwrap()).unwrap().content.clone() else { panic!("pattern") };
+        s.execute(
+            "shape.create",
+            json!({"kind":"rect", "rect":[10,8,40,24], "fill":"#e53532",
+            "stroke":{"width":4,"align":"inside","color":"#e53532"}}),
+        )
+        .unwrap();
+        s.edit("pattern shape", |doc, active| {
+            let id = active.unwrap();
+            let LayerContent::Shape(mut sh) = doc.layer(id).unwrap().content.clone() else { panic!("shape") };
+            if stroke {
+                sh.fill = None;
+                sh.stroke.as_mut().unwrap().paint = paint.clone();
+            } else {
+                sh.fill = Some(paint.clone());
+                sh.stroke = None;
+            }
+            sh.cache = Some(photocraft_compose::shape_paint::render_shape(doc, &sh, doc.pixel_format(), doc.bounds()));
+            doc.layer_mut(id).unwrap().content = LayerContent::Shape(sh);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.translate", json!({"dx":-20,"dy":0})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let frame = crate::transform_cmds::whole_layer_bounds(&st.doc, layer);
+        assert_eq!(frame, Rect::new(-10, 8, 30, 32), "stroke={stroke}");
+        convert(&mut s);
+        let sm = active_smart(&s);
+        assert_eq!(sm.cache.as_ref().unwrap().content_bounds(), frame, "stroke={stroke}");
+    }
+}
+
+#[test]
+fn off_canvas_shapes_survive_conversion_and_move_back() {
+    let shape = json!({"kind": "rect", "rect": [10, 8, 40, 24], "fill": "#e53532"});
+    let outline = json!({
+        "kind": "rect", "rect": [10, 8, 40, 24], "fill": [0.0, 0.0, 0.0, 0.0],
+        "stroke": {"width": 4, "align": "outside", "color": "#e53532"},
+    });
+    let ellipse = json!({"kind": "ellipse", "rect": [10, 8, 40, 24], "fill": "#e53532"});
+    for (params, dx, dy, group, fill) in [
+        (shape.clone(), 30, 0, false, 1.0),
+        (shape.clone(), -30, 0, false, 1.0),
+        (shape.clone(), 0, 30, false, 1.0),
+        (shape, 70, 0, false, 1.0),
+        (outline.clone(), -30, 0, false, 1.0),
+        (outline, -30, 0, false, 0.5),
+        (ellipse, 30, 0, true, 1.0),
+    ] {
+        let mut s = session(8);
+        s.execute("shape.create", params).unwrap();
+        s.execute("layer.setProps", json!({"fill": fill})).unwrap();
+        if group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        // Convert the same layer fully inside the canvas as the pixel reference.
+        convert(&mut s);
+        let expected = flat(&s);
+        assert!(s.undo());
+        s.execute("layer.translate", json!({"dx": dx, "dy": dy})).unwrap();
+        convert(&mut s);
+        let embedded = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Shape(_))));
+        let cache = embedded.cache.as_ref().unwrap();
+        let bounds = cache.content_bounds();
+        assert_eq!(inner.size, bounds.size(), "the embedded canvas covers the rendered extent");
+        let rebuilt = photocraft_compose::render(&inner, inner.bounds());
+        let placed = photocraft_compose::surface_to_buffer(cache, bounds);
+        assert!(max_diff(&rebuilt.px, &placed.px) <= 1.0 / 255.0, "embedded contents render at the same extent");
+        s.execute("layer.translate", json!({"dx": -dx, "dy": -dy})).unwrap();
+        assert_eq!(max_diff(&flat(&s), &expected), 0.0, "shape at ({dx}, {dy}), grouped: {group}");
+    }
+}
+
+#[test]
+fn hidden_fill_or_group_does_not_expand_the_smart_object_render() {
+    for hide_group in [false, true] {
+        let mut s = session(8);
+        paint(&mut s);
+        let painted = s.active().unwrap().active_layer.unwrap();
+        let expected = flat(&s);
+        // Including this mask in the render would exceed the dense allocation limit.
+        let path = json!({"subpaths": [{"closed": true, "knots": [[24000, 24000], [24010, 24000], [24010, 24010], [24000, 24010]]}]});
+        s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+        if hide_group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let hidden = s.active().unwrap().active_layer.unwrap();
+        s.execute("layer.setProps", json!({"layer": hidden.0, "visible": false})).unwrap();
+        crate::layer_multi_cmds::set_selection(&mut s, vec![painted, hidden], Some(hidden), None).unwrap();
+        convert(&mut s);
+        assert_eq!(max_diff(&flat(&s), &expected), 0.0);
+        let embedded = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &embedded.source else { panic!("expected an embedded source") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        assert!(!inner.layer(hidden).unwrap().visible);
+        assert!(inner.walk().into_iter().any(|(_, _, layer)| matches!(layer.content, LayerContent::Fill(_)) && layer.vector_mask.is_some()));
+    }
+}
+
+#[test]
+fn off_canvas_solid_fill_vector_mask_survives_conversion() {
+    let mut s = session(8);
+    let path = json!({"subpaths": [{"closed": true, "knots": [[10, 8], [50, 8], [50, 32], [10, 32]]}]});
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+    convert(&mut s);
+    let expected = flat(&s);
+    assert!(s.undo());
+    s.execute("layer.translate", json!({"dx": 30, "dy": 0})).unwrap();
+    convert(&mut s);
+    s.execute("layer.translate", json!({"dx": -30, "dy": 0})).unwrap();
+    assert_eq!(max_diff(&flat(&s), &expected), 0.0);
+}
+
+/// A gradient or pattern Fill layer is laid out from the canvas: contents grown past it would stretch
+/// the gradient or move the pattern once they render again, so they stay on the canvas.
+#[test]
+fn canvas_laid_fills_keep_their_layout_in_the_converted_contents() {
+    let path = json!({"subpaths": [{"closed": true, "knots": [[32, 8], [96, 8], [96, 40], [32, 40]]}]});
+    let gradient = json!({"from": "#000000", "to": "#ffffff", "angle": 0});
+    let mut masked = gradient.clone();
+    masked["path"] = path;
+    for (fill, params, shape_at, group) in [
+        ("layer.newFillLayer.gradient", masked, None, false),
+        ("layer.newFillLayer.gradient", gradient.clone(), Some([44, 8]), false),
+        ("layer.newFillLayer.gradient", gradient, Some([44, 8]), true),
+        ("layer.newFillLayer.pattern", json!({"pattern": "Bricks"}), Some([-13, -7]), false),
+    ] {
+        let mut s = session(8);
+        s.execute(fill, params).unwrap();
+        if group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        let below = s.active().unwrap().active_layer.unwrap();
+        if let Some([x, y]) = shape_at {
+            s.execute("shape.create", json!({"kind": "rect", "rect": [x, y, 40, 24], "fill": "#e53532"})).unwrap();
+            let shape = s.active().unwrap().active_layer.unwrap();
+            assert_ne!(shape, below);
+            crate::layer_multi_cmds::set_selection(&mut s, vec![below, shape], Some(shape), None).unwrap();
+        }
+        let before = flat(&s);
+        convert(&mut s);
+        let case = format!("{fill}, shape at {shape_at:?}, grouped: {group}");
+        assert!(max_diff(&flat(&s), &before) <= 1.0 / 255.0 + 1e-6, "the picture is unchanged: {case}");
+        let sm = active_smart(&s);
+        let SmartSource::Embedded { file_name, bytes } = &sm.source else { panic!("not embedded") };
+        let inner = decode_source(file_name, bytes).unwrap();
+        let cache = sm.cache.as_ref().unwrap();
+        let bounds = cache.content_bounds();
+        assert_eq!(inner.size, bounds.size(), "{case}");
+        let cold = photocraft_compose::render(&inner, inner.bounds());
+        let placed = photocraft_compose::surface_to_buffer(cache, bounds);
+        assert!(max_diff(&cold.px, &placed.px) <= 1.0 / 255.0 + 1e-6, "the contents render as they were converted: {case}");
+    }
+}
+
+/// A fill whose mask reaches far past the canvas, further than the dense budget holds, still converts:
+/// the contents are clipped at the canvas as before instead of the conversion being refused.
+#[test]
+fn a_fill_mask_too_large_to_keep_off_canvas_still_converts_clipped() {
+    let mut s = session(8);
+    let path = json!({"subpaths": [{"closed": true, "knots": [[-5000, -5000], [35000, -5000], [35000, 25000], [-5000, 25000]]}]});
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#e53532", "path": path})).unwrap();
+    let expected = flat(&s);
+    convert(&mut s);
+    assert_eq!(max_diff(&flat(&s), &expected), 0.0, "the picture is unchanged");
+    let doc = &s.active().unwrap().doc;
+    let size = doc.size;
+    let cache = active_smart(&s).cache.as_ref().unwrap().content_bounds();
+    assert!(cache.width() <= size.width && cache.height() <= size.height, "clipped at the canvas: {cache:?}");
 }
 
 #[test]
@@ -1380,6 +1644,26 @@ fn resized_contents_keep_each_parent_frame() {
 }
 
 #[test]
+fn save_contents_leaves_a_separate_contents_file_unsaved() {
+    let mut s = session(8);
+    paint(&mut s);
+    convert(&mut s);
+    let parent = s.active_mut().unwrap();
+    parent.saved_revision = parent.revision;
+    s.execute("layer.smartObjects.editContents", json!({})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    // Without a file of their own, the parent is the only place to save to.
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(!s.active().unwrap().is_dirty());
+    s.active_mut().unwrap().path = Some("contents.psd".into());
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+    assert!(s.active().unwrap().is_dirty(), "the contents' own file was not written");
+    s.set_active(0);
+    assert!(s.active().unwrap().is_dirty(), "the parent holds the edits");
+}
+
+#[test]
 fn edit_contents_updates_the_parent() {
     let mut s = session(8);
     paint(&mut s);
@@ -1744,6 +2028,269 @@ fn identity_mesh_on_a_skewed_smart_object_changes_nothing() {
     // A warped smart object samples with the warp's smooth kernel (#17577), not the placement's
     // bicubic, so the pixels differ by that alone (about 0.012); half a pixel off is about 0.06.
     assert!(mean_diff(&before, &flat(&s)) < 0.02, "mean diff {}", mean_diff(&before, &flat(&s)));
+}
+
+/// A 200 x 150 smart object on a 500 x 500 canvas, placed by `quad` (where its corners go).
+fn placed_smart(quad: [[f64; 2]; 4]) -> (Session, u64) {
+    placed_smart_of(quad, false)
+}
+
+/// [`placed_smart`] with a filled rectangle or, `cut`, an octagon, whose box has transparent corners.
+fn placed_smart_of(quad: [[f64; 2]; 4], cut: bool) -> (Session, u64) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 500, "height": 500})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(150, 150, 350, 300), &[0.0, 0.4, 0.8, 1.0]);
+        surf.fill_rect(Rect::new(150, 150, 250, 225), &[0.9, 0.2, 0.1, 1.0]);
+        for i in (0..50).filter(|_| cut) {
+            for y in [150 + i, 299 - i] {
+                surf.fill_rect(Rect::new(150, y, 200 - i, y + 1), &[0.0; 4]);
+                surf.fill_rect(Rect::new(300 + i, y, 350, y + 1), &[0.0; 4]);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let id = convert(&mut s);
+    s.execute("edit.transform", json!({"layer": id, "rect": [150, 150, 350, 300], "quad": quad})).unwrap();
+    (s, id)
+}
+
+/// The placements a warp has to keep (#27072): rotated, skewed, Distort, Perspective (a strong one too) and flipped.
+fn warp_placements() -> Vec<(&'static str, [[f64; 2]; 4])> {
+    let turned = |degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        [[-100.0, -75.0], [100.0, -75.0], [100.0, 75.0], [-100.0, 75.0]].map(|[x, y]| [250.0 + cos * x - sin * y, 225.0 + sin * x + cos * y])
+    };
+    vec![
+        ("rotated", turned(20.0)),
+        ("rotated by 45 degrees", turned(45.0)),
+        ("skewed", [[190.0, 150.0], [390.0, 150.0], [350.0, 300.0], [150.0, 300.0]]),
+        ("distorted", [[150.0, 150.0], [350.0, 180.0], [320.0, 340.0], [170.0, 290.0]]),
+        ("perspective", [[180.0, 150.0], [320.0, 150.0], [350.0, 300.0], [150.0, 300.0]]),
+        ("strong perspective", [[230.0, 150.0], [270.0, 150.0], [390.0, 300.0], [110.0, 300.0]]),
+        ("flipped", [[350.0, 150.0], [150.0, 150.0], [150.0, 300.0], [350.0, 300.0]]),
+    ]
+}
+
+/// The document warp Warp mode opens on: a plain grid over the upright box of the smart object's render.
+fn opened_warp(s: &Session) -> photocraft_geom::warp::Warp {
+    let r = active_smart(s).cache.unwrap().content_bounds();
+    let b = [f64::from(r.x0), f64::from(r.y0), f64::from(r.x1), f64::from(r.y1)];
+    photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity(b, 1, 1), b)
+}
+
+fn commit_warp(s: &mut Session, id: u64, w: &photocraft_geom::warp::Warp) -> Value {
+    s.execute("edit.transform.warp", json!({"layer": id, "rect": w.bounds, "warp": w})).unwrap()
+}
+
+fn edge_shift(a: Rect, b: Rect) -> i32 {
+    [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1].into_iter().map(i32::abs).max().unwrap_or(0)
+}
+
+/// A warp that moves one point of the grid by a pixel leaves a placed smart object where it was, and so does a
+/// cylinder that bends nothing much: the placement is kept, not cancelled (#27072).
+#[test]
+fn a_tiny_warp_keeps_the_placement_of_a_smart_object() {
+    for (name, quad) in warp_placements() {
+        let (mut s, id) = placed_smart(quad);
+        // Where the corners were put; the bounds of the picture itself also hold a faint fringe past slanted edges.
+        let [x, y] = [0, 1].map(|axis| quad.map(|p| p[axis]));
+        let ends = |v: [f64; 4]| [v.into_iter().fold(f64::MAX, f64::min), v.into_iter().fold(f64::MIN, f64::max)].map(|e| e.round() as i32);
+        let ([x0, x1], [y0, y1]) = (ends(x), ends(y));
+        let (before, bounds) = (flat(&s), Rect::new(x0, y0, x1, y1));
+        let mut w = opened_warp(&s);
+        w.mesh.as_mut().unwrap().points[5][0] += 1.0;
+        commit_warp(&mut s, id, &w);
+        let after = active_smart(&s).cache.unwrap().content_bounds();
+        assert!(edge_shift(bounds, after) <= 1, "{name}: {bounds:?} became {after:?}");
+        let diff = mean_diff(&before, &flat(&s));
+        assert!(diff < 0.005, "{name}: the picture changed by {diff}");
+        s.execute("edit.undo", json!({})).unwrap();
+
+        let b = w.bounds;
+        let cylinder = photocraft_geom::warp::Warp::cylinder(&[b[0], b[3], b[2], b[1], 0.0, 0.0, 0.01], b).unwrap();
+        // What the cylinder does to the placed picture, as the preview shows it.
+        let (mut shown, mut got) = ([f64::MAX, f64::MIN], [f64::MAX, f64::MIN]);
+        commit_warp(&mut s, id, &cylinder);
+        let sm = active_smart(&s);
+        let (place, stored) = (placement(&sm), sm.warp.clone().unwrap());
+        let c = crate::smart_cmds::source_box(&s.active().unwrap().doc, &sm).unwrap();
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let p = [c[0] + (c[2] - c[0]) * f64::from(i) / 20.0, c[1] + (c[3] - c[1]) * f64::from(j) / 20.0];
+                let d = place.apply(p[0], p[1]);
+                let want = cylinder.map(d.0, d.1);
+                let q = stored.map(p[0], p[1]);
+                let is = place.apply(q.0, q.1);
+                assert!((want.0 - is.0).hypot(want.1 - is.1) < 1.0, "{name}: the cylinder sends {p:?} to {is:?}, the preview to {want:?}");
+                shown = [shown[0].min(want.0), shown[1].max(want.0)];
+                got = [got[0].min(is.0), got[1].max(is.0)];
+            }
+        }
+        assert!((shown[0] - got[0]).abs() < 1.0 && (shown[1] - got[1]).abs() < 1.0, "{name}: {got:?} for {shown:?}");
+    }
+}
+
+/// Warp opened again on a placed smart object shows the grid as it was left; confirming it untouched changes nothing,
+/// and a tiny further edit moves the picture no more than that (#27072).
+#[test]
+fn a_warp_on_a_placed_smart_object_opens_again_as_it_was_left() {
+    // Points of a 1 x 1 and of a 3 x 3 grid; of the finer one those over the contents, as the others move no pixel.
+    // With transparent corners, the box Warp opens on is smaller than the placed box of the contents.
+    let cases = warp_placements().into_iter().flat_map(|p| [(p, 1, [5usize, 10, 3], false), (p, 1, [5, 10, 3], true), (p, 3, [33, 46, 55], false)]);
+    for ((name, quad), n, points, cut) in cases {
+        let (mut s, id) = placed_smart_of(quad, cut);
+        let mut left = opened_warp(&s);
+        left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, n, n));
+        for (i, d) in points.into_iter().zip([[25.0, 10.0], [-15.0, 20.0], [12.0, -18.0]]) {
+            let p = &mut left.mesh.as_mut().unwrap().points[i];
+            *p = [p[0] + d[0], p[1] + d[1]];
+        }
+        commit_warp(&mut s, id, &left);
+        let (before, stored) = (flat(&s), active_smart(&s).warp);
+        let reopen = |s: &Session| {
+            let doc = &s.active().unwrap().doc;
+            crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap()
+        };
+        let shown = reopen(&s);
+        let (a, b) = (left.mesh.as_ref().unwrap(), shown.mesh.as_ref().unwrap());
+        assert_eq!((a.nx(), a.ny()), (b.nx(), b.ny()), "{name}: the grid has as many lines");
+        let worst = a.points.iter().zip(&b.points).map(|(p, q)| (p[0] - q[0]).hypot(p[1] - q[1])).fold(0.0, f64::max);
+        assert_eq!(left.bounds, shown.bounds, "{name}: over the box it was made on");
+        // The points were moved by up to 27 px. Those past the contents of a strong perspective are the least certain.
+        assert!(worst < 5.0, "{name}: a point of the grid is {worst} px off");
+
+        let steps = s.active().unwrap().history.past_len();
+        assert_eq!(commit_warp(&mut s, id, &shown)["changed"], false, "{name}");
+        assert_eq!((active_smart(&s).warp, s.active().unwrap().history.past_len()), (stored, steps), "{name}: untouched");
+
+        let mut nudged = shown.clone();
+        nudged.mesh.as_mut().unwrap().points[5][0] += 0.5;
+        assert_eq!(commit_warp(&mut s, id, &nudged)["changed"], true, "{name}");
+        let diff = mean_diff(&before, &flat(&s));
+        assert!(diff < 0.01, "{name}: a second commit changed the picture by {diff}");
+    }
+}
+
+/// A point of the grid made a corner moves nothing, but is kept like any other edit of a placed smart object's warp.
+#[test]
+fn a_corner_point_on_a_placed_smart_object_opens_again_as_one() {
+    for (name, quad) in warp_placements() {
+        let (mut s, id) = placed_smart(quad);
+        let mut left = opened_warp(&s);
+        left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, 2, 2));
+        left.mesh.as_mut().unwrap().points[24][0] += 12.0;
+        commit_warp(&mut s, id, &left);
+        let reopen = |s: &Session| {
+            let doc = &s.active().unwrap().doc;
+            crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap()
+        };
+        let corner = reopen(&s).with_converted_anchor(24).unwrap();
+        assert_eq!(commit_warp(&mut s, id, &corner)["changed"], true, "{name}: an edit");
+        let shown = reopen(&s);
+        assert!(shown.is_corner(24), "{name}: {:?}", shown.corners);
+        assert_eq!(commit_warp(&mut s, id, &shown)["changed"], false, "{name}: untouched");
+        commit_warp(&mut s, id, &shown.with_converted_anchor(24).unwrap());
+        assert!(!reopen(&s).is_corner(24), "{name}: smooth again");
+
+        // Replace Contents rebases the warp onto the new contents: the corner point is kept.
+        commit_warp(&mut s, id, &corner);
+        let other = Document::with_background(
+            "p",
+            Size::new(100, 75),
+            photocraft_color::ColorMode::Rgb,
+            photocraft_color::SampleType::U8,
+            photocraft_color::Color::rgba(1.0, 1.0, 0.0, 1.0),
+        );
+        let bytes = photocraft_io::export(&other, "png", &Default::default()).unwrap().bytes;
+        super::replace_contents_bytes(&mut s, LayerId(id), "other.png", bytes).unwrap();
+        assert!(!active_smart(&s).warp.unwrap().corners.is_empty(), "{name}: the stored warp keeps its corner point");
+        assert!(reopen(&s).is_corner(24), "{name}: a corner point after Replace Contents");
+    }
+}
+
+/// A placement and a warp in the units of a PSD record that stores twice the contents' pixel size (#27064) open the same
+/// grid, also where only the far part of the contents tells it: the contents are measured in those units too (#27072).
+#[test]
+fn a_warp_stored_at_another_size_opens_again_as_left() {
+    let (mut s, id) = placed_smart(warp_placements()[0].1);
+    let mut left = opened_warp(&s);
+    left.mesh = Some(photocraft_geom::warp::BezierMesh::identity(left.bounds, 3, 3));
+    left.mesh.as_mut().unwrap().points[76][0] += 20.0;
+    commit_warp(&mut s, id, &left);
+    let before = flat(&s);
+    let exported = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let imported = photocraft_io::import("stored.psd", &exported.bytes).unwrap().document;
+    let raw = imported.walk().into_iter().find_map(|(_, _, l)| if let LayerContent::Smart(sm) = &l.content { sm.psd_raw.clone() } else { None }).unwrap();
+    let (w, h) = photocraft_io::smart_map::stored_size(&photocraft_io::smart_map::parse_sold(&raw).unwrap().descriptor).unwrap();
+    s.edit("stored size", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("smart") };
+        sm.psd_raw = photocraft_io::smart_map::rebase_sold_size(&raw, (2.0 * w, 2.0 * h)).map(std::sync::Arc::new);
+        sm.transform.m[..4].iter_mut().for_each(|v| *v /= 2.0);
+        let warp = sm.warp.as_mut().unwrap();
+        warp.bounds = warp.bounds.map(|v| 2.0 * v);
+        warp.mesh.as_mut().unwrap().points.iter_mut().flatten().for_each(|v| *v *= 2.0);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert_eq!(shown.bounds, left.bounds);
+    let (a, b) = (left.mesh.as_ref().unwrap(), shown.mesh.as_ref().unwrap());
+    assert_eq!((a.nx(), a.ny()), (b.nx(), b.ny()), "the grid has as many lines");
+    let (p, q) = (a.points[76], b.points[76]);
+    assert!((p[0] - q[0]).hypot(p[1] - q[1]) < 5.0, "the moved point opens at {q:?}, left at {p:?}");
+
+    let mut nudged = shown.clone();
+    nudged.mesh.as_mut().unwrap().points[76][0] += 0.5;
+    assert_eq!(commit_warp(&mut s, id, &nudged)["changed"], true);
+    assert!(mean_diff(&before, &flat(&s)) < 0.01, "a second commit keeps the picture");
+}
+
+/// Warp opened again on a flipped smart object still shows a change that lies in one narrow patch, and opens over a box
+/// that isn't on whole pixels (#27072).
+#[test]
+fn a_narrow_patch_and_a_fractional_box_open_again_as_left() {
+    let flipped = [[350.0, 150.0], [150.0, 150.0], [150.0, 300.0], [350.0, 300.0]];
+    let (mut s, id) = placed_smart(flipped);
+    let b = [149.25, 150.5, 350.75, 300.25];
+    let knots = vec![0.0, 0.45, 0.46, 1.0];
+    let flat_grid = |u: f64, v: f64| [b[0] + u * (b[2] - b[0]), b[1] + v * (b[3] - b[1])];
+    let mut mesh = photocraft_geom::warp::BezierMesh::fit(&flat_grid, knots.clone(), knots);
+    mesh.points[4 * 10 + 4][0] += 32.0;
+    let left = photocraft_geom::warp::Warp::custom(mesh, b);
+    commit_warp(&mut s, id, &left);
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert!(shown.bounds.iter().zip(b).all(|(p, q)| (p - q).abs() < 1e-3), "{:?} for {b:?}", shown.bounds);
+    let [x, y] = flat_grid(0.455, 0.455);
+    let (want, got) = (left.map(x, y), shown.map(x, y));
+    assert!(want.0 - x > 3.0, "the patch moves its middle");
+    assert!((want.0 - got.0).hypot(want.1 - got.1) < 1.0, "{got:?} for {want:?}");
+}
+
+/// A smart filter that spreads the pixels (a blur) doesn't move the box a first warp opened on: Warp mode opens a smart
+/// object on its pixels without the filters, so reopened over a turn by exactly 45 degrees, where the stored box doesn't
+/// tell the box, it opens on that one (#27072).
+#[test]
+fn a_blurred_smart_object_turned_by_45_degrees_opens_again_over_the_box_of_its_unfiltered_pixels() {
+    let (_, quad) = warp_placements().into_iter().find(|(name, _)| name.contains("45")).unwrap();
+    let (mut s, id) = placed_smart_of(quad, true);
+    s.execute("filter.blur.gaussianBlur", json!({"radius": 8})).unwrap();
+    let sm = active_smart(&s);
+    assert!(!sm.smart_filters.is_empty());
+    let unfiltered = crate::smart_cmds::render_below_filter(&s.active().unwrap().doc, &sm, 0).unwrap().unwrap().content_bounds();
+    assert_ne!(sm.cache.as_ref().unwrap().content_bounds(), unfiltered, "the blur spreads the pixels");
+    let b = [unfiltered.x0, unfiltered.y0, unfiltered.x1, unfiltered.y1].map(f64::from);
+    let mut left = photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity(b, 1, 1), b);
+    left.mesh.as_mut().unwrap().points[5][0] += 10.0;
+    commit_warp(&mut s, id, &left);
+    let doc = &s.active().unwrap().doc;
+    let shown = crate::warp_cmds::smart_warp_to_edit(doc, doc.layer(LayerId(id)).unwrap()).unwrap();
+    assert_eq!(shown.bounds, left.bounds);
 }
 
 fn convert_to_layers(s: &mut Session) -> Value {

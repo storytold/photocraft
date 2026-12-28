@@ -45,6 +45,11 @@ fn choose(s: &mut Session, names: &[&str]) {
     crate::layer_multi_cmds::set_selection(s, ids.clone(), ids.last().copied(), None).unwrap();
 }
 
+fn open_group(s: &mut Session, open: bool) {
+    let group = id(s, "Grp");
+    run(s, "layer.setExpanded", json!({"layer": group.0, "expanded": open}));
+}
+
 fn rename_active(s: &mut Session, name: &str) {
     s.edit("Rename", |doc, active| {
         doc.layer_mut(active.unwrap()).unwrap().name = name.into();
@@ -85,8 +90,11 @@ fn the_selected_layers_move_as_one_block() {
         (["B", "G1"], "sendToBack", "E D Grp{ G2 } C A G1 B Background"),
         (["Grp", "G1"], "bringToFront", "Grp{ G1 G2 } E D C B A Background"),
         (["G1", "Grp"], "sendBackward", "E D C Grp{ G1 G2 } B A Background"),
-        // The top one is at the top of its group already: the other comes to it.
-        (["C", "G1"], "bringForward", "E D Grp{ G1 C G2 } B A Background"),
+        // The leading one steps into an open group and out of its own, and the other comes along.
+        (["A", "C"], "bringForward", "E D Grp{ G1 G2 C A } B Background"),
+        (["D", "E"], "sendBackward", "Grp{ E D G1 G2 } C B A Background"),
+        (["C", "G1"], "bringForward", "E D G1 C Grp{ G2 } B A Background"),
+        (["D", "G2"], "sendBackward", "E Grp{ G1 } D G2 C B A Background"),
         // Together already: the order stays.
         (["D", "E"], "bringToFront", STACK),
         (["A", "B"], "sendBackward", STACK),
@@ -95,6 +103,8 @@ fn the_selected_layers_move_as_one_block() {
     ] {
         for select in [select, [select[1], select[0]]] {
             let mut s = stack(&select);
+            // Group Layers leaves a group of several layers closed; the order was measured with it open.
+            open_group(&mut s, true);
             let (selected, before) = (s.active().unwrap().selected_layers.clone(), states(&s));
             arrange(&mut s, command);
             assert_eq!(rows(&s), want, "{command} {select:?}");
@@ -103,6 +113,18 @@ fn the_selected_layers_move_as_one_block() {
             run(&mut s, "edit.undo", json!({}));
             assert_eq!(rows(&s), STACK, "{command} {select:?}: undo");
         }
+    }
+}
+
+#[test]
+fn a_block_passes_a_closed_group_as_one_row() {
+    for (select, command, want) in
+        [(["A", "C"], "bringForward", "E D C A Grp{ G1 G2 } B Background"), (["D", "E"], "sendBackward", "Grp{ G1 G2 } E D C B A Background")]
+    {
+        let mut s = stack(&select);
+        open_group(&mut s, false);
+        arrange(&mut s, command);
+        assert_eq!(rows(&s), want, "{command} {select:?}");
     }
 }
 
@@ -135,9 +157,14 @@ fn the_background_and_artboards_keep_their_place() {
     assert!(s.execute("layer.arrange.bringToFront", json!({})).is_err());
 
     let (boards, swapped) = ("Right{ R } Left{ L } Background", "Left{ L } Right{ R } Background");
-    for (select, to_back) in [(["L", "R"], boards), (["Left", "Right"], swapped), (["L", "Right"], swapped), (["Left", "L"], boards)] {
+    // A layer at the end of its artboard leaves it, as one in a group does (#27025).
+    let (r_back, r_front) = ("Right{  } Left{ L } R Background", "R Right{  } Left{ L } Background");
+    let (l_back, l_front) = ("Right{ R } Left{  } L Background", "L Right{ R } Left{  } Background");
+    for (select, to_back, to_front) in
+        [(["L", "R"], r_back, r_front), (["Left", "Right"], swapped, boards), (["L", "Right"], swapped, boards), (["Left", "L"], l_back, l_front)]
+    {
         assert_only_the_active_layer_moves(two_artboards, &select, "sendToBack", to_back);
-        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", boards);
+        assert_only_the_active_layer_moves(two_artboards, &select, "bringToFront", to_front);
     }
     assert_only_the_active_layer_moves(two_artboards, &["R", "Left"], "bringToFront", swapped);
 }
@@ -266,10 +293,10 @@ fn add_filter_above_c(s: &mut Session) {
 #[test]
 fn a_selected_filter_layer_stays_under_a_selected_clipped_layer() {
     for (select, want) in [
-        // G1 is at the top of its group already: the filter comes under it.
-        (&["F", "G1"][..], "E D Grp{ G1 F G2 } C B A Background"),
+        // G1 leaves its group: the filter comes under it.
+        (&["F", "G1"][..], "E D G1 F Grp{ G2 } C B A Background"),
         // C was below the filter: it stays below it.
-        (&["F", "C", "G1"][..], "E D Grp{ G1 F C G2 } B A Background"),
+        (&["F", "C", "G1"][..], "E D G1 F C Grp{ G2 } B A Background"),
     ] {
         let mut s = stack_with_clipped("G1", &["B"]);
         add_filter_above_c(&mut s);
@@ -311,7 +338,7 @@ fn a_selected_filter_layer_stays_under_layers_of_two_groups() {
     assert_eq!(rows(&s), "Grp{ C* D{ A } B* X } F Background");
     choose(&mut s, &["F", "B", "A", "C"]);
     arrange(&mut s, "bringForward");
-    assert_eq!(rows(&s), "Grp{ C A B F D{  } X } Background");
+    assert_eq!(rows(&s), "C A B F Grp{ D{  } X } Background");
     let group = id(&s, "D");
     assert!(s.active().unwrap().doc.layer(group).unwrap().clipped, "D stays clipped to X");
 }
@@ -353,6 +380,83 @@ fn a_released_layer_is_not_clipped_again() {
     }
 }
 
+/// Above the Background, bottom to top: the layer B when `base`, the open group G clipped to the layer below it,
+/// holding `inside` (bottom to top, F a filter layer), and the layer X.
+fn clipped_open_group(base: bool, inside: &[&str]) -> Session {
+    let mut s = crate::session();
+    run(&mut s, "file.new", json!({"width": 8, "height": 8}));
+    if base {
+        run(&mut s, "layer.new.layer", json!({"name": "B"}));
+    }
+    run(&mut s, "layer.new.group", json!({"name": "G"}));
+    rename_active(&mut s, "G");
+    let group = id(&s, "G");
+    for &name in inside {
+        if name == "F" {
+            run(&mut s, "layer.newFilterLayer.blur.blur", json!({}));
+        } else {
+            run(&mut s, "layer.new.layer", json!({}));
+        }
+        rename_active(&mut s, name);
+        let layer = id(&s, name);
+        run(&mut s, "layer.moveTo", json!({"layer": layer.0, "target": group.0, "position": "into"}));
+    }
+    run(&mut s, "layer.new.layer", json!({}));
+    rename_active(&mut s, "X");
+    let x = id(&s, "X");
+    run(&mut s, "layer.moveTo", json!({"layer": x.0, "target": group.0, "position": "above"}));
+    run(&mut s, "layer.setExpanded", json!({"layer": group.0, "expanded": true}));
+    s.edit("Clip", |doc, _| {
+        doc.layer_mut(group).unwrap().clipped = true;
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+fn group_clipped(s: &Session) -> bool {
+    s.active().unwrap().doc.layer(id(s, "G")).unwrap().clipped
+}
+
+/// Send Backward out of a group clipped to the layer below it: with a filter layer, alone or in the block, it lands
+/// below the clip group's base, as a filter layer can't sit in a clip group and would be lifted above the group again.
+/// With the Background as the base it can't move.
+#[test]
+fn a_filter_layer_leaving_a_clipped_group_passes_its_clip_group() {
+    for (inside, select, want) in [
+        // The filter layer alone.
+        (&["F", "Y"][..], &["F"][..], "X G{ Y } B F Background"),
+        // A block whose leading layer is not the filter layer.
+        (&["Y", "F", "Z"][..], &["Y", "F"][..], "X G{ Z } B F Y Background"),
+    ] {
+        let mut s = clipped_open_group(true, inside);
+        choose(&mut s, select);
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{select:?}");
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want, "{select:?}");
+        assert!(group_clipped(&s), "{select:?}: G stays clipped to B");
+        assert_eq!(states(&s), before + 1, "{select:?}: one history state");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(rows(&s), stack, "{select:?}: undo");
+
+        let mut s = clipped_open_group(false, inside);
+        choose(&mut s, select);
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{select:?} on the Background");
+        assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err(), "{select:?} on the Background");
+        assert_eq!((rows(&s), states(&s)), (stack, before), "{select:?} on the Background: nothing moves, no history state");
+    }
+
+    // With a layer between them to pass, the block still comes together in the group.
+    let mut s = clipped_open_group(false, &["Y", "Z", "F"]);
+    choose(&mut s, &["Y", "F"]);
+    assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    arrange(&mut s, "sendBackward");
+    assert_eq!(rows(&s), "X G{ Z F Y } Background");
+    assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err());
+}
+
 #[test]
 fn an_action_plays_the_step_when_the_block_can_move() {
     // The active layer is at the bottom, but C moves next to it.
@@ -368,4 +472,70 @@ fn an_action_plays_the_step_when_the_block_can_move() {
     let played = run(&mut s, "actions.play", json!({"action": 1}));
     assert!(played.get("failed").is_none(), "{played}");
     assert_eq!(rows(&s), "E D Grp{ G1 G2 } B C A Background");
+}
+
+/// Send Backward takes a filter layer past a whole clip group in its own list: landing inside it, the filter would be
+/// lifted back above it and could never get below.
+#[test]
+fn a_filter_layer_passes_a_clip_group_in_its_own_list() {
+    for (layers, select, want) in [
+        // The filter layer alone.
+        ("A B C* F", &["F"][..], "C* B F A Background"),
+        // Leading a block that is already together.
+        ("A B C* F Z", &["F", "Z"][..], "C* B Z F A Background"),
+        // A block that is already together and holds the filter layer above its leading layer.
+        ("A B C* Z F", &["Z", "F"][..], "C* B F Z A Background"),
+        // The same with layers still to gather: they come to the leading layer below the clip group.
+        ("A B C* Z X F", &["Z", "F"][..], "X C* B F Z A Background"),
+    ] {
+        let mut s = flat_stack(layers);
+        choose(&mut s, select);
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}");
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want, "{layers}");
+        assert_eq!(states(&s), before + 1, "{layers}: one history state");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(rows(&s), stack, "{layers}: undo");
+    }
+
+    // There is no place below the Background.
+    let mut s = flat_stack("C* F");
+    choose(&mut s, &["F"]);
+    let (stack, before) = (rows(&s), states(&s));
+    assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})));
+    assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err());
+    assert_eq!((rows(&s), states(&s)), (stack, before), "nothing moves, no history state");
+
+    // Nor for a block, but one with layers still to gather comes together first, on the leading layer. W, clipped to
+    // that one, stays below the filter layer and is no gap.
+    for (layers, gathered) in [("C* Z X F", Some("X F Z C* Background")), ("C* Z W* X F", Some("X F W* Z C* Background")), ("C* Z W* F", None)] {
+        let mut s = flat_stack(layers);
+        choose(&mut s, &["Z", "F"]);
+        if let Some(want) = gathered {
+            let before = states(&s);
+            assert!(!crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}");
+            arrange(&mut s, "sendBackward");
+            assert_eq!((rows(&s).as_str(), states(&s)), (want, before + 1), "{layers}");
+        }
+        let (stack, before) = (rows(&s), states(&s));
+        assert!(crate::actions_cmds::noop_step(&s, "layer.arrange.sendBackward", &json!({})), "{layers}: together");
+        assert!(s.execute("layer.arrange.sendBackward", json!({})).is_err(), "{layers}: together");
+        assert_eq!((rows(&s), states(&s)), (stack, before), "{layers}: together");
+    }
+
+    // Into an open group with a clip group at its top, past that and out below.
+    let mut s = flat_stack("A B C* F");
+    choose(&mut s, &["B", "C"]);
+    run(&mut s, "layer.groupLayers", json!({}));
+    rename_active(&mut s, "G");
+    let (filter, group) = (id(&s, "F"), id(&s, "G"));
+    run(&mut s, "layer.moveTo", json!({"layer": filter.0, "target": group.0, "position": "above"}));
+    run(&mut s, "layer.setExpanded", json!({"layer": group.0, "expanded": true}));
+    choose(&mut s, &["F"]);
+    assert_eq!(rows(&s), "F G{ C* B } A Background");
+    for want in ["G{ F C* B } A Background", "G{ C* B F } A Background", "G{ C* B } F A Background"] {
+        arrange(&mut s, "sendBackward");
+        assert_eq!(rows(&s), want);
+    }
 }

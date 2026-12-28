@@ -674,9 +674,9 @@ fn esc_ends_a_pen_path_and_keeps_it() {
     assert_eq!(h.state().ui.selected_path.as_deref(), Some("work"));
 }
 
-/// A rotated view takes the first idle Esc; the next retains normal deselection.
+/// A rotated view takes the first idle Esc; the next leaves the selection alone (#17609, #33022).
 #[test]
-fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
+fn escape_resets_rotation_and_keeps_the_selection_for_paint_tools() {
     for tool in [crate::state::Tool::Brush, crate::state::Tool::Pencil] {
         let mut h = harness();
         h.state_mut().ui.tool = tool;
@@ -691,9 +691,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
         assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "view reset is not an edit");
         h.key_press(Key::Escape);
         h.run_steps(2);
-        // The Brush keeps the selection on an idle Esc (#17609); the Pencil deselects.
-        let kept = h.state().session.active().unwrap().doc.selection.is_some();
-        assert_eq!(kept, tool == crate::state::Tool::Brush, "{tool:?}: second Esc");
+        assert!(h.state().session.active().unwrap().doc.selection.is_some(), "{tool:?}: second Esc keeps the selection");
+        assert_eq!(h.state().session.active().unwrap().history.entries().len(), history, "{tool:?}: no Deselect state");
     }
 }
 
@@ -701,8 +700,8 @@ fn escape_resets_rotation_before_idle_deselection_for_paint_tools() {
 #[test]
 fn escape_deselects_when_nothing_else_needs_cancelling() {
     let mut h = harness();
-    // The Move tool's idle Esc keeps the selection (#28387).
-    h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
+    // The idle Esc of the Move tool, the marquees and the Lasso keeps the selection (#28387, #33060, #34073).
+    h.state_mut().ui.tool = crate::state::Tool::Eyedropper;
     h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(1);
     assert!(h.state().session.active().unwrap().doc.selection.is_some());
@@ -828,7 +827,7 @@ fn assignable_pick_layer_shortcut_follows_transformed_canvas_without_editing() {
 }
 
 #[test]
-fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
+fn marquee_drag_after_hiding_extras_shows_only_the_selection() {
     let mut h = harness();
     h.state_mut().ui.tool = crate::state::Tool::RectMarquee;
     let ctx = h.ctx.clone();
@@ -847,10 +846,16 @@ fn marquee_drag_after_hiding_extras_restores_selection_visibility() {
     h.event(egui::Event::PointerButton { pos: end, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
     h.run_steps(3);
     assert!(h.state().session.active().unwrap().doc.selection.is_some(), "the pointer drag created a selection");
-    assert!(h.state().ui.view.shows(h.state().ui.view.show.selection_edges), "a new marquee must become visible after hiding Extras");
-    crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
-    h.run_steps(2);
-    assert!(!h.state().ui.view.extras, "the user can hide the existing selection again");
+    let ants = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        crate::canvas::document_display::ants_shown(h.state(), crate::canvas::document_display::CanvasHost::main(0)).is_some()
+    };
+    assert!(ants(&h), "a new marquee must become visible after hiding Extras (#5597)");
+    assert!(!h.state().ui.view.extras, "Extras stays off (#21684)");
+    for on in [true, false] {
+        crate::menus::invoke(h.state_mut(), &ctx, "view.extras", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!((h.state().ui.view.extras, ants(&h)), (on, on), "the user can hide the existing selection again");
+    }
     h.state_mut().run("edit.fill", json!({"color": "#22cc44"})).unwrap();
-    assert!(!h.state().ui.view.extras, "painting an existing selection must preserve the user's hide choice");
+    assert!(!ants(&h), "painting an existing selection must preserve the user's hide choice");
 }
