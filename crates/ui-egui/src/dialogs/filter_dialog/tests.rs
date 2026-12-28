@@ -1619,6 +1619,33 @@ fn median_in_a_smart_filter_stack_keeps_the_existing_proxy_plan() {
     assert_eq!(crate::canvas::filter_preview::direct_filter_preview_factor(&app, &st.doc, "filter.noise.median", &direct), 4);
 }
 
+#[test]
+fn only_rendered_smart_filters_constrain_the_preview_size() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 48, "height": 48})).unwrap();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    app.session.execute("edit.fill", json!({"contents": "black"})).unwrap();
+    app.session.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.session.execute("filter.pixelate.crystallize", json!({"cellSize": 18})).unwrap();
+    app.session.execute("filter.stylize.emboss", json!({})).unwrap();
+    let plan = |app: &PhotocraftApp, command: &str, index: usize| {
+        let st = app.session.active().unwrap();
+        let params = json!({"layer": st.active_layer.unwrap().0, "index": index, "params": {}});
+        smart_preview_factor(&st.doc, command, &params, 4, true)
+    };
+    let blend = "layer.smartFilter.blendingOptions";
+    let edit = "layer.smartFilter.setParams";
+    // Blending the lower filter leaves out Emboss. Editing its parameters still renders both.
+    let cells_only = preview_factor("filter.pixelate.crystallize", &json!({"cellSize": 18}), 4);
+    assert_eq!(plan(&app, blend, 0), cells_only);
+    assert!(plan(&app, blend, 1) < cells_only);
+    assert!(plan(&app, edit, 0) < cells_only);
+    app.session.execute("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).unwrap();
+    assert_eq!(plan(&app, edit, 0), cells_only);
+    app.session.execute("layer.smartFilter.disableSmartFilters", json!({"enabled": false})).unwrap();
+    assert!(plan(&app, edit, 0) > cells_only);
+}
+
 /// #27718: a later stage must not lower the factor to one that does not divide an earlier Crystallize's cells.
 #[test]
 fn a_smart_stack_keeps_the_divisor_of_every_cell_size() {
