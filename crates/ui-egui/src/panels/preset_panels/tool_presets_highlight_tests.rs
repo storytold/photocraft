@@ -86,6 +86,21 @@ fn a_reset_clears_the_highlight_only_when_it_removes_the_preset() {
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Radial Gradient"), "a default preset is still there");
 }
 
+/// #32217: a Preset Manager rename of the selected tool preset leaves the selection to its caller, which moves it to the
+/// new name, as the panel's own rename does; a Preset Manager delete of it clears it.
+#[test]
+fn a_preset_manager_rename_leaves_the_selection_to_its_caller() {
+    let mut renamed = app(false);
+    pick(&mut renamed);
+    renamed.run("edit.presets.presetManager", json!({"action": "rename", "kind": "tools", "name": BRUSH, "newName": "Renamed"})).unwrap();
+    assert_eq!(renamed.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some(BRUSH), "the command does not clear it");
+
+    let mut deleted = app(false);
+    pick(&mut deleted);
+    deleted.run("edit.presets.presetManager", json!({"action": "delete", "kind": "tools", "name": BRUSH})).unwrap();
+    assert!(!deleted.ui.presets_ui.selected.contains_key(TOOL_PRESETS.id));
+}
+
 #[test]
 fn stepping_importing_or_defining_a_brush_clears_the_highlight() {
     let image = photocraft_codecs::Image::from_u8(8, 8, photocraft_codecs::ChannelLayout::Rgba, [0, 0, 0, 255].repeat(64)).unwrap();
