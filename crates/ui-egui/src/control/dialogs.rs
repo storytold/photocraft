@@ -475,8 +475,14 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     }
     // The unsaved-changes prompt answers with what is left to answer: whether another prompt or a file dialog is open.
     let unsaved = is_unsaved(app, id);
+    // Convert to Profile's smart object question: a confirm that opens it, answers it or is refused replies with that.
+    let asking = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk>(app);
+    app.convert_smart_reply = None;
     super::run_waiting(app, wait_param(p), |app| {
         crate::dialogs::confirm(app, ctx, id)?;
+        if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
+            return outcome;
+        }
         Ok(if unsaved { json!({"open": app.discard.is_some(), "fileDialog": app.file_dialog_open()}) } else { Value::Null })
     })
 }

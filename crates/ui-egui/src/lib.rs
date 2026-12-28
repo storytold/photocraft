@@ -751,6 +751,9 @@ pub struct PhotocraftApp {
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
+    /// The outcome of the Convert to Profile smart object question that a control `ui.dialog.confirm` reports: a
+    /// refused question or an answer's conversion. Cleared at each control confirm.
+    pub(crate) convert_smart_reply: Option<Result<serde_json::Value, String>>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,
     /// Set once the user has agreed to quit, so the resulting close request goes through.
     pub(crate) allow_close: bool,

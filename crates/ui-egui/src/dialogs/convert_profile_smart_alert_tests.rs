@@ -223,3 +223,105 @@ fn a_second_confirmation_while_a_question_is_open_is_refused_and_the_first_runs_
     reference.run(COMMAND, json!({"profile": "adobe-rgb-compat", "rasterizePlaced": false})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.icc_profile, reference.session.active().unwrap().doc.icc_profile);
 }
+
+/// `ui.dialog.confirm` of dialog `id` over the control channel, with the reply it gives; `extra` adds request fields.
+fn control_confirm(app: &mut PhotocraftApp, id: DialogId, extra: Value) -> Value {
+    let ctx = app.ctx().clone();
+    let mut params = json!({"dialog": id.value().to_string()});
+    for (key, value) in extra.as_object().into_iter().flatten() {
+        params[key] = value.clone();
+    }
+    let (req, _rx) = crate::ControlRequest::new("ui.dialog.confirm", params);
+    match crate::control::handle(app, &ctx, &req) {
+        craft::automation::Reply::Done(reply) => reply,
+        _ => panic!("expected an immediate reply"),
+    }
+}
+
+/// OK of the dialog over the control channel does not look like a finished conversion: the reply says the question is
+/// open, names it and lists its answers, and the document is untouched.
+#[test]
+fn a_control_confirm_that_opens_the_question_says_so() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    let reply = control_confirm(&mut app, id, json!({}));
+    let q = question(&app).expect("the question is open");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["result"]["asked"], "rasterizeSmartObjects", "{reply}");
+    assert_eq!(reply["result"]["dialog"], q.value().to_string(), "{reply}");
+    assert_eq!(reply["result"]["choices"], json!(["rasterize", "dontRasterize", "cancel"]), "{reply}");
+    assert_eq!(steps(&app), before);
+}
+
+/// Answering the question over the control channel replies with the conversion's own result, as OK of a dialog that asks
+/// nothing does.
+#[test]
+fn a_control_answer_replies_with_the_conversion() {
+    let mut app = app();
+    let before = steps(&app);
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    control_confirm(&mut app, id, json!({}));
+    let q = question(&app).unwrap();
+    let reply = control_confirm(&mut app, q, json!({"choice": "rasterize"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!reply["result"].is_null(), "the conversion's result: {reply}");
+    assert!(!placed_is_smart(&app));
+    assert_eq!(steps(&app), before + 1);
+}
+
+/// Cancel runs nothing and replies without a result; a document that changed while the question was open is an error in
+/// the reply, not only in the status bar.
+#[test]
+fn a_control_answer_reports_cancel_and_a_changed_document() {
+    let mut app = app();
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    control_confirm(&mut app, id, json!({}));
+    let q = question(&app).unwrap();
+    let reply = control_confirm(&mut app, q, json!({"choice": "cancel"}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].is_null(), "{reply}");
+
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    control_confirm(&mut app, id, json!({}));
+    let q = question(&app).unwrap();
+    let before = steps(&app);
+    app.run("layer.new.layer", json!({})).unwrap();
+    let reply = control_confirm(&mut app, q, json!({"choice": "rasterize"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("document changed"), "{reply}");
+    assert_eq!(steps(&app), before + 1, "only the layer was added");
+}
+
+/// A confirm refused because another question is open is an error in the reply, and the first question stays.
+#[test]
+fn a_control_confirm_refused_by_an_open_question_is_an_error() {
+    let mut app = app();
+    let first = dialog(&mut app);
+    set(&mut app, first, "profile", json!("adobe-rgb-compat"));
+    control_confirm(&mut app, first, json!({}));
+    let q = question(&app).unwrap();
+    let second = dialog(&mut app);
+    set(&mut app, second, "profile", json!("display-p3"));
+    let reply = control_confirm(&mut app, second, json!({}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("Another question is open"), "{reply}");
+    assert_eq!(question(&app), Some(q));
+}
+
+/// A confirm that asks nothing keeps the plain reply.
+#[test]
+fn a_control_confirm_without_a_question_replies_as_before() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let id = dialog(&mut app);
+    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
+    let reply = control_confirm(&mut app, id, json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["result"].get("asked").is_none(), "{reply}");
+}

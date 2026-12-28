@@ -77,8 +77,17 @@ pub(crate) fn question(app: &PhotocraftApp, params: &Value) -> &'static str {
 }
 
 /// Opens the question for the conversion `params`. A question already open keeps its own parameters: this one is
-/// refused with a message instead of being taken for asked.
+/// refused with a message instead of being taken for asked. A refusal is also the outcome a control confirm replies with
+/// (`reply`).
 pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, String> {
+    let opened = open_question(app, params);
+    if let Err(error) = &opened {
+        app.convert_smart_reply = Some(Err(error.clone()));
+    }
+    opened
+}
+
+fn open_question(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, String> {
     let st = app.session.active().ok_or_else(|| tl!("There is no open document.").to_owned())?;
     let (document, revision) = (st.doc.id, st.revision);
     let prompt = StandardPrompt::custom(tl!(question(app, &params)))
@@ -101,7 +110,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
         _ => return true,
     };
     if app.session.active().is_none_or(|st| st.doc.id != ask.document || st.revision != ask.revision) {
-        alerts::report_error(app, tl!("The document changed. Choose Convert to Profile again."));
+        let error = tl!("The document changed. Choose Convert to Profile again.").to_owned();
+        app.convert_smart_reply = Some(Err(error.clone()));
+        alerts::report_error(app, error);
         return true;
     }
     let mut params = ask.params;
@@ -111,6 +122,19 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     let result = app.run(COMMAND, params);
     crate::layer_reveal::file(app, revealed);
     crate::panels::history::file(app, history);
+    app.convert_smart_reply = Some(result.clone());
     alerts::report(app, result);
     true
+}
+
+/// The reply of a control `ui.dialog.confirm` that touched the question: the outcome the answer or the refusal left (the
+/// conversion's result or its error), or, when OK opened the question (`before` is the one open when the confirm began),
+/// the question itself: `asked`, the `dialog` to answer and its `choices`. `None` when the confirm did not meet the
+/// question.
+pub(crate) fn reply(app: &mut PhotocraftApp, before: Option<DialogId>) -> Option<Result<Value, String>> {
+    if let Some(outcome) = app.convert_smart_reply.take() {
+        return Some(outcome);
+    }
+    let open = alerts::prompt_tagged::<ConvertSmartAsk>(app).filter(|open| Some(*open) != before)?;
+    Some(Ok(json!({"asked": "rasterizeSmartObjects", "dialog": open.value().to_string(), "choices": ["rasterize", "dontRasterize", "cancel"]})))
 }
