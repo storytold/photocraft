@@ -2895,3 +2895,32 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
 }
+
+/// A step dialog of Image Processor that asks for the first RAW's settings must not continue the paused
+/// action: the processor would run later, outside it. The step fails, the preview closes, nothing runs.
+#[test]
+fn paused_step_dialog_refuses_the_pending_first_raw_request_and_does_not_resume() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first.dng");
+    let (w, h) = (24, 16);
+    std::fs::write(&first, DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build()).unwrap();
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.run("file.new", json!({"name":"keep this","width":12,"height":8})).unwrap();
+    app.run("prefs.set", json!({"values":{"rawDefaults.openInCameraRaw":false,"rawDefaults.writeXmpSidecars":false}})).unwrap();
+    let out = root.path().join("out");
+    let request = json!({"input":[first],"output":out,"format":"png","openFirstImage":true});
+    add_action(
+        &mut app,
+        new_action("Dialog RAW", vec![("file.scripts.imageProcessor".into(), request.clone()), ("layer.new.layer".into(), json!({"name":"After RAW"}))]),
+    );
+    let token = app.paused_playbacks.pause(runner::PlayRef::from("Dialog RAW"), 1, None);
+    let error = run_paused(&mut app, token, "file.scripts.imageProcessor", request).unwrap_err();
+    assert!(error.contains("explicit RAW settings"), "{error}");
+    assert!(app.raw.is_none(), "the preview is closed");
+    assert!(!crate::dialogs::image_processor_ui::first_raw::has_pending(&app));
+    assert_eq!(app.session.documents().len(), 1);
+    assert!(!out.exists());
+    assert!(app.paused_playbacks.paused.contains_key(&token), "the caller decides; nothing resumed the action");
+    assert!(!app.session.active().unwrap().doc.layers.iter().any(|layer| layer.name == "After RAW"));
+}
