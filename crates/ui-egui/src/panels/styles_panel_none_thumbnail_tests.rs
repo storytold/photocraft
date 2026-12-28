@@ -50,7 +50,13 @@ fn default_style_none_swatch_is_white_with_a_red_diagonal() {
 fn a_style_without_effects_but_with_blending_options_shows_the_same_swatch() {
     let session = Session::new();
     let none = style_image(&session, &builtin(&session, "Default Style (None)"));
-    let blending = StylePreset { name: "Blend only".into(), effects: vec![], blend: Some(BlendMode::Multiply), fill_opacity: Some(0.0), opacity: Some(0.4) };
+    // Edited from a preset with effects, so it takes over nothing that belongs to Default Style (None).
+    let mut blending = builtin(&session, "Drop Shadow");
+    blending.name = "Blend only".into();
+    blending.effects.clear();
+    blending.blend = Some(BlendMode::Multiply);
+    blending.fill_opacity = Some(0.0);
+    blending.opacity = Some(0.4);
     let img = style_image(&session, &blending);
     assert_none_swatch(&img);
     assert_eq!(img.pixels, none.pixels);
