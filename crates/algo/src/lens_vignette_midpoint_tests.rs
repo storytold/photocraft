@@ -5,7 +5,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::{LensCorrection, LensMap, correct, generic_profile};
+use super::{LensCorrection, LensMap, LensProfile, correct, generic_profile};
 
 const FRAME: Rect = Rect { x0: 0, y0: 0, x1: 800, y1: 600 };
 
@@ -49,6 +49,66 @@ fn a_profile_keeps_its_own_correction() {
         for r2 in [0.16, 0.64, 1.0f64] {
             let want = 128.0 / (1.0 + v1 * r2 + v2 * r2 * r2 + v3 * r2 * r2 * r2);
             assert!((level(&lc, r2.sqrt() * 500.0) - want.min(255.0)).abs() < 0.01, "{r2}");
+        }
+    }
+}
+
+/// The sliders keep the measured curve over the source radius together with distortion, rotation or a lens profile, on
+/// top of the profile's own correction, and a higher Midpoint keeps the effect closer to the corners there too.
+#[test]
+fn the_curve_stays_with_distortion_rotation_or_a_profile() {
+    let lcp = crate::lcp::parse(
+        br#"<CameraProfiles><PerspectiveModel FocalLengthX="1" FocalLengthY="1" RadialDistortParam1="-0.1"/><VignetteModel FocalLengthX="1" FocalLengthY="1" VignetteModelParam1="-0.4"/></CameraProfiles>"#,
+    )
+    .unwrap();
+    let generic = Some(generic_profile(16.0));
+    let combinations = [
+        ("distortion", LensCorrection { distortion: 50.0, ..Default::default() }),
+        ("negative distortion", LensCorrection { distortion: -50.0, ..Default::default() }),
+        ("rotation", LensCorrection { angle: 30.0, ..Default::default() }),
+        ("generic profile", LensCorrection { profile: generic.clone(), ..Default::default() }),
+        ("LCP profile", LensCorrection { profile: Some(LensProfile { lcp: Some(lcp), ..Default::default() }), ..Default::default() }),
+        ("all", LensCorrection { distortion: 50.0, angle: 30.0, profile: generic, ..Default::default() }),
+    ];
+    let at = |lc: &LensCorrection, distance: f64| LensMap::new(lc, FRAME).sample(400.0 + distance * 0.8, 300.0 + distance * 0.6).unwrap();
+    for (name, other) in &combinations {
+        // The sliders use the source radius before an LCP profile maps the point.
+        let mut before_lcp = other.clone();
+        if let Some(profile) = &mut before_lcp.profile {
+            profile.lcp = None;
+        }
+        for distance in [200.0, 375.0, 500.0] {
+            let [x, y] = at(&before_lcp, distance).p;
+            let source = (x - 400.0).hypot(y - 300.0);
+            let own = f64::from(at(other, distance).gain);
+            for amount in [-100.0, -50.0, 100.0] {
+                // How far the sliders alone move the light here, at each Midpoint.
+                let effects = [0.0, 50.0, 100.0].map(|midpoint| {
+                    let lc = LensCorrection { vignette_amount: amount, vignette_midpoint: midpoint, ..other.clone() };
+                    let got = f64::from(at(&lc, distance).gain) / own;
+                    let want = f64::from(at(&sliders(amount, midpoint), source).gain);
+                    assert!((got / want - 1.0).abs() < 1e-4, "{name}, Amount {amount}, Midpoint {midpoint}, {distance} px: {got}, not {want}");
+                    got.ln().abs()
+                });
+                if source < 499.0 {
+                    assert!(effects.is_sorted_by(|a, b| a > b), "{name}, Amount {amount}, {distance} px: {effects:?}");
+                }
+            }
+        }
+    }
+}
+
+/// The first step of Remove Distortion, either way, does not make the vignette jump.
+#[test]
+fn the_first_step_of_distortion_does_not_jump() {
+    for (amount, midpoint) in [(-100.0, 0.0), (-100.0, 50.0), (-100.0, 100.0), (-50.0, 50.0), (100.0, 50.0)] {
+        let plain = sliders(amount, midpoint);
+        for distortion in [-1.0, 1.0] {
+            let step = LensCorrection { distortion, ..plain.clone() };
+            for distance in [200.0, 300.0, 375.0, 399.0, 500.0] {
+                let (before, after) = (level(&plain, distance), level(&step, distance));
+                assert!((after - before).abs() <= 2.0, "Amount {amount}, Midpoint {midpoint}, Distortion {distortion}, {distance} px: {before} to {after}");
+            }
         }
     }
 }
