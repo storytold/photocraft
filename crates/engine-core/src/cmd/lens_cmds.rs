@@ -653,12 +653,6 @@ fn run_filter(
     s.active().ok_or(EngineError::NoDocument)?;
     let id = target(s, p)?;
     let colors = crate::color_channels::target(s, p)?.is_some();
-    // What Fade needs to know about this run when it commits, which a job does later (`edit_menu_cmds::after_command`).
-    if matches!(cmd, LENS | WIDE)
-        && let Some(st) = s.active()
-    {
-        s.edit_state.whole_layer_hint = Some((st.doc.id, !colors));
-    }
     let mut stored = stored;
     if let Value::Object(m) = &mut stored {
         m.remove("layer");
@@ -672,6 +666,15 @@ fn run_filter(
     // change before the job runs.
     if !channel {
         check_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id, label)?;
+    }
+    // What Fade needs to know about this run when it commits, which a job does later (`edit_menu_cmds::after_command`). Kept
+    // per document, after the refusals above: a run of another document, or a refused one, leaves this document's alone.
+    if matches!(cmd, LENS | WIDE)
+        && let Some(doc) = s.active().map(|st| st.doc.id)
+    {
+        let hints = &mut s.edit_state.whole_layer_hints;
+        hints.retain(|(d, _)| *d != doc);
+        hints.push((doc, !colors));
     }
     let (cmd, name) = (cmd.to_string(), label.to_string());
     crate::jobs::edit_job(

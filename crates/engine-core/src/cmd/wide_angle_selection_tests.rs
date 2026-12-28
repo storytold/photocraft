@@ -134,8 +134,9 @@ fn fade_after_the_wide_angle_filter_on_a_named_layer_fades_that_layer() {
 }
 
 /// A job that started with a set of colour channels targeted keeps the selection's weight for Fade, though the Channels
-/// view shows the composite again when it commits: Fade gives what it gives after the same step run without a job.
-pub(super) fn check_fade_of_a_job_follows_the_channels_it_started_with(command: &str, params: Value) {
+/// view shows the composite again when it commits: Fade gives what it gives after the same step run without a job. With
+/// `elsewhere`, the same command also runs on another document while the job runs.
+pub(super) fn check_fade_of_a_job_follows_the_channels_it_started_with(command: &str, params: Value, elsewhere: bool) {
     let fade = json!({"mode": "multiply", "opacity": 100});
     let run = |as_job: bool| {
         let mut s = session(false);
@@ -145,6 +146,11 @@ pub(super) fn check_fade_of_a_job_follows_the_channels_it_started_with(command: 
             let crate::jobs::Started::Job(id) = s.start(command, params.clone()).unwrap() else { panic!("{command}: expected a background job") };
             // The Channels panel changes its view directly: that is no command a running job refuses.
             s.active_mut().unwrap().channel_view.target = crate::channel_cmds::ChannelTarget::Composite;
+            if elsewhere {
+                s.execute("file.new", json!({"width": W, "height": H})).unwrap();
+                s.execute(command, params.clone()).unwrap();
+                assert!(s.set_active(0), "{command}: back to the job's document");
+            }
             let t = std::time::Instant::now();
             while !s.poll_jobs().iter().any(|e| e.id == id) {
                 assert!(t.elapsed() < std::time::Duration::from_secs(60), "{command}: the job did not finish");
@@ -224,7 +230,9 @@ pub(super) fn check_fade_smart_object_in_a_shared_step(command: &str, params: Va
 
 #[test]
 fn fade_of_a_wide_angle_job_follows_the_channels_it_started_with() {
-    check_fade_of_a_job_follows_the_channels_it_started_with(WIDE, json!({"model": "perspective", "scale": 60}));
+    for elsewhere in [false, true] {
+        check_fade_of_a_job_follows_the_channels_it_started_with(WIDE, json!({"model": "perspective", "scale": 60}), elsewhere);
+    }
 }
 
 #[test]

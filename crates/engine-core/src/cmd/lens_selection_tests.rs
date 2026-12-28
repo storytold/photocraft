@@ -33,5 +33,7 @@ fn fade_in_a_blend_mode_after_lens_correction_ignores_the_selection_too() {
 
 #[test]
 fn fade_of_a_lens_job_follows_the_channels_it_started_with() {
-    wide_angle_selection_tests::check_fade_of_a_job_follows_the_channels_it_started_with(LENS, json!({"distortion": -100}));
+    for elsewhere in [false, true] {
+        wide_angle_selection_tests::check_fade_of_a_job_follows_the_channels_it_started_with(LENS, json!({"distortion": -100}), elsewhere);
+    }
 }

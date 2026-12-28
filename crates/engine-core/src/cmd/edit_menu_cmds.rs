@@ -49,8 +49,14 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         keep_after_visibility(s, id, params);
         return;
     }
-    // Taken whatever the outcome below, so a later step never reads another run's.
-    let colors_hint = if matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE) { s.edit_state.whole_layer_hint.take() } else { None };
+    // This document's own record, taken whatever the outcome below, so a later step never reads this run's.
+    let colors_hint = match s.active().map(|st| st.doc.id) {
+        Some(doc) if matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE) => {
+            let hints = &mut s.edit_state.whole_layer_hints;
+            hints.iter().position(|(d, _)| *d == doc).map(|i| hints.remove(i).1)
+        }
+        _ => None,
+    };
     let Some(st) = s.active() else { return };
     // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
     // names the step, and its own record still holds the document before it.
@@ -142,8 +148,8 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
     // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
     // The run's own view of the targeted channels, not the Channels view as it is now (a job finishes later).
     let no_colors = match colors_hint {
-        Some((doc, none)) if doc == st.doc.id => none,
-        _ => crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none()),
+        Some(none) => none,
+        None => crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none()),
     };
     let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && no_colors;
     s.edit_state.fade = Some(FadeSource {
