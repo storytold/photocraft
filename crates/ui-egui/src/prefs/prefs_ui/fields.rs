@@ -411,6 +411,8 @@ pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
 /// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
 pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
+#[path = "raw_opening_defaults.rs"]
+pub(super) mod raw_opening_defaults;
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
@@ -567,9 +569,7 @@ fn reset_row_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
 }
 
-/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
-/// at launch, and the labels and groups the window shows.
-pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+fn schema_rules(ctx: &egui::Context) -> BTreeMap<String, SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -604,6 +604,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    rules
+}
+
+/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
+/// at launch, and the labels and groups the window shows.
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    let mut rules = schema_rules(ctx);
     // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
     // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
     // the checkbox in between. Every row of the page is in a named group, Guides first, so the guide and artboard rows
@@ -755,6 +762,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
+    // Intent and Simulate Paper & Ink are greyed unless Color space is a CMYK one (#17772).
+    tweak(&mut rules, super::custom_rows::RAW_INTENT, |r| r.custom_rows());
+    tweak(&mut rules, super::custom_rows::RAW_SIMULATE_PAPER_INK, |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
@@ -765,6 +775,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
+    tweak(&mut rules, raw_opening_defaults::GLOBAL, |r| r.group("Develop Defaults").custom_rows());
+    tweak(&mut rules, "rawDefaults.applyAutoTone", |r| r.help("Use Auto when a raw has no saved adjustments or selected develop preset."));
+    for key in [raw_opening_defaults::OVERRIDE, raw_opening_defaults::CAMERAS] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+    tweak(&mut rules, raw_opening_defaults::PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
     // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
@@ -1314,6 +1330,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "simulatePaperInk" => "Simulate Paper & Ink",
         "workflowPreset" => "Preset",
         // Guides, Grid & Slices › Hover layer bounds, the reference's three row labels.
         "hoverLineColor" => "Line Color",

@@ -215,6 +215,8 @@ pub(crate) struct PrefsAnswer(Vec<Edits>, Option<RangeNotice>);
 
 /// The open Preferences window, a dialog on the framework's host under the key `preferences`.
 pub(crate) struct PrefsDialog {
+    // Reopening Preferences reuses its dialog ID. An outstanding picker belongs to this instance only.
+    instance: Arc<()>,
     /// The saved values, the draft and the rows' rules. Taken out while a pass runs, because the custom rows attach to
     /// it by value.
     doc: Option<Doc>,
@@ -553,6 +555,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
         return;
     }
     super::fields::raw_workflow_presets::forget_prompt(app.ctx());
+    super::fields::raw_opening_defaults::forget_controls(app.ctx());
     super::custom_rows::forget_scratch_disk_selection(app.ctx());
     super::custom_rows::forget_advanced_gpu(app.ctx());
     super::custom_rows::forget_memory_amount(app.ctx());
@@ -579,6 +582,7 @@ pub fn open_preferences(app: &mut PhotocraftApp, section: &str) {
     let saved_rev = app.session.prefs.rev();
     let words = Arc::new(Words::from_i18n(Arc::clone(crate::i18n::framework_i18n()), host.lang()));
     let dialog = PrefsDialog {
+        instance: Arc::new(()),
         doc: Some(doc),
         state,
         shown_page: None,
@@ -744,6 +748,9 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if let Some(request) = picked {
         crate::color_picker_ui::open_for_window(app, PickWindow::Preferences, request);
     }
+    if super::fields::raw_opening_defaults::take_import_request(ctx) && window_open(app) {
+        import_raw_develop_preset(app);
+    }
     // The messages below show over the window while it is open; one that closed in this pass leaves them to the main window.
     let window = app.framework.dialogs.get::<PrefsDialog>().map(StackDialog::id);
     if let Some(notice) = range_alert {
@@ -811,6 +818,42 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // next frame starts (#25942).
     if confirmed {
         super::appearance::sync_appearance(app, ctx);
+    }
+}
+
+fn import_raw_develop_preset(app: &mut PhotocraftApp) {
+    use super::fields::raw_opening_defaults::{PRESETS, parse_preset, upsert_preset};
+    use craft::host::{PickRequest, Picked};
+    let Some(owner) = app.framework.dialogs.get::<PrefsDialog>().map(|dialog| Arc::clone(&dialog.instance)) else { return };
+    let request = PickRequest::open("raw-develop-preset").filter(tl!("RAW Develop Settings").to_string(), &["xmp"]);
+    let result = app.ask_file(request, move |app, picked| {
+        let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>().filter(|dialog| Arc::ptr_eq(&dialog.instance, &owner)) else {
+            return Ok(Value::Null);
+        };
+        let (path, bytes) = match picked {
+            Picked::Paths(paths) => {
+                let path = paths.first().ok_or(crate::file_dialog::CANCELLED)?;
+                let bytes =
+                    photocraft_format::read_file_limited(path, photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64).map_err(|error| error.to_string())?;
+                (path.to_string_lossy().into_owned(), bytes)
+            }
+            Picked::Contents(contents) => contents.into_iter().next().ok_or(crate::file_dialog::CANCELLED)?,
+            _ => return Err(crate::file_dialog::CANCELLED.into()),
+        };
+        let preset = parse_preset(&path, &bytes)?;
+        if let Some(doc) = dialog.doc.as_mut() {
+            let draft = doc.draft_mut();
+            let mut presets = draft.get(PRESETS).unwrap_or_default();
+            upsert_preset(&mut presets, preset);
+            draft.set(PRESETS, &presets);
+            app.ctx().request_repaint();
+        }
+        Ok(json!({}))
+    });
+    if let Err(error) = result
+        && let Some(dialog) = app.framework.dialogs.get_mut::<PrefsDialog>()
+    {
+        dialog.state.error = Some(error);
     }
 }
 
@@ -1085,4 +1128,25 @@ mod language_preview_tests {
             assert_eq!(doc.draft().get::<bool>("general.autoShowHomeScreen"), Some(false));
         });
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_late_raw_preset_answer_cannot_edit_reopened_preferences() {
+    use craft::host::{Picked, ScriptedFiles};
+    let files = Arc::new(ScriptedFiles::held());
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services { files: Some(files.clone()), ..Default::default() });
+    open_preferences(&mut app, "rawDefaults");
+    import_raw_develop_preset(&mut app);
+    assert!(app.file_dialog_open());
+    crate::dialogs::testing::cancel(&mut app, dialog_id("photocraft.preferences")).unwrap();
+    open_preferences(&mut app, "rawDefaults");
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    settings.exposure = 0.75;
+    let xmp = photocraft_io::camera_raw_xmp::save(&settings);
+    files.answer(Picked::Contents(vec![("late.xmp".into(), xmp.into_bytes())])).unwrap();
+    app.poll_file_dialog();
+    let dialog = app.framework.dialogs.get::<PrefsDialog>().unwrap();
+    let draft = dialog.doc.as_ref().unwrap().draft();
+    assert_eq!(draft.get::<Value>(super::fields::raw_opening_defaults::PRESETS), Some(json!([])));
 }

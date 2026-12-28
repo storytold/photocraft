@@ -334,6 +334,13 @@ fn name_rasterize_layer_row(app: &PhotocraftApp, rows: &mut [Row]) {
     }
 }
 
+/// Filter › Last Filter names the filter a click repeats (#30205), as the selection menu's row does.
+fn name_last_filter_row(app: &PhotocraftApp, rows: &mut [Row]) {
+    if let Some(item) = find(rows, "filter.lastFilter") {
+        item.label = super::state::last_filter_name(app);
+    }
+}
+
 /// The rows before Edit › Menus customization: every command with its label, shortcut and state.
 /// The Keyboard Shortcuts Menus tab reads these, so hidden rows can be unhidden.
 pub fn base_rows(app: &PhotocraftApp) -> Vec<Row> {
@@ -648,6 +655,18 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
         Row::new(&at, format!("{SHOW_ALL_ITEM}{}", path.join(SHOW_ALL_PATH_SEP)).as_str(), "Show All Menu Items")
     };
     menu_customization(app).apply_showing(&mut rows, app.menu_show_all.full.as_deref(), show_all);
+    // Layer › Layer Style › Hide All Effects reads Show All Effects, and runs it, after it ran (#30523): the
+    // document says so, so undo, redo and another document each have their own. After Edit › Menus: a hidden
+    // Hide All Effects stays hidden.
+    if app.session.active().is_some_and(|st| st.doc.effects_hidden)
+        && let Some(item) = find(&mut rows, "layer.layerStyle.hideAllEffects")
+    {
+        item.command = CommandRef::new("layer.layerStyle.showAllEffects");
+        item.label = "Show All Effects".into();
+        item.enabled = is_enabled(app, "layer.layerStyle.showAllEffects");
+        // Hide All Effects' key still runs Hide All Effects, so the row shows Show All Effects' own key, if any.
+        item.shortcut = shortcut_of(app, "layer.layerStyle.showAllEffects", None);
+    }
     // With anchors selected in Direct Selection, Add or Delete Anchor Point, ⌘T transforms only them: Edit › Free Transform reads
     // Free Transform Points and the Transform submenu Transform Points, as in the reference (#16902); with a path
     // selected both name the path (#29673).
@@ -660,6 +679,7 @@ pub fn menu_rows(app: &PhotocraftApp) -> Vec<Row> {
             name_transform_submenu(&mut row.path, title);
         }
     }
+    name_last_filter_row(app, &mut rows);
     rows
 }
 
@@ -805,7 +825,8 @@ fn settle(node: &mut Node) -> bool {
 /// While a text edit is open in the active document the Layer menu greys the submenus of whole-layer commands (New Fill
 /// Layer, Arrange, Align, ...) row by row (#32918). The native menu reads only each submenu's own state, so it would keep
 /// such a submenu open with every row greyed inside: grey each Layer submenu that has no row available, as the in-window
-/// bar does by itself. Layer Mask is greyed as a whole outside a text edit too (#30512).
+/// bar does by itself. Layer Mask is greyed as a whole outside a text edit too (#30512), and Rasterize whenever none of
+/// its rows is available, such as in a document with only a Background (#30594).
 fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
     let editing = super::enable_rules::editing_here(app);
     let no_masks = super::enable_rules::layer_mask_menu_blocks(app, "layer.layerMask.");
@@ -815,8 +836,23 @@ fn layer_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
             // Show All Menu Items, listed while one of its rows is hidden, does not hold the entry open.
             Node::Submenu { label, enabled, .. } if no_masks && label == "Layer Mask" => *enabled = false,
             // Greyed too when every row is off for another cause, as with no document open.
-            Node::Submenu { label, .. } if editing || label == "Layer Mask" => _ = settle(node),
+            Node::Submenu { label, english, .. } if editing || label == "Layer Mask" || english.as_deref().unwrap_or(label) == "Rasterize" => _ = settle(node),
             _ => {}
+        }
+    }
+}
+
+/// While type is being edited in the active document every Image row but Canvas Size is greyed (#30411). The native menu reads only each
+/// submenu's own state, so grey each Image submenu (Mode, Adjustments, Image Rotation, Analysis, ...) that has no row
+/// available, as the in-window bar does by itself.
+fn image_submenu_availability(app: &PhotocraftApp, bar: &mut MenuBar) {
+    if !super::enable_rules::editing_here(app) {
+        return;
+    }
+    let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Image") else { return };
+    for node in &mut menu.children {
+        if matches!(node, Node::Submenu { .. }) {
+            settle(node);
         }
     }
 }
@@ -878,6 +914,8 @@ pub(crate) fn holdings(app: &PhotocraftApp) -> u64 {
     // Layer › New's Background entry and Layer › Create / Release Clipping Mask.
     app.session.active().is_none_or(|st| st.doc.background().is_some()).hash(&mut hasher);
     crate::shortcut_dispatch::clip_key_releases(app).hash(&mut hasher);
+    // Layer › Layer Style › Hide / Show All Effects.
+    app.session.active().is_some_and(|st| st.doc.effects_hidden).hash(&mut hasher);
     // Layer › Smart Filter's filter mask entry.
     adds_filter_mask(app).hash(&mut hasher);
     // Window › Agent.
@@ -931,6 +969,7 @@ fn build(app: &PhotocraftApp) -> Built {
     opentype_submenu_availability(&mut bar);
     generator_submenu_availability(&mut bar);
     layer_submenu_availability(app, &mut bar);
+    image_submenu_availability(app, &mut bar);
     // The native menu needs the submenu itself disabled, even when every child is disabled.
     if app.ui.text_edit.is_some()
         && let Some(menu) = bar.menus.iter_mut().find(|menu| menu.title == "Type")
@@ -956,7 +995,7 @@ fn build(app: &PhotocraftApp) -> Built {
     {
         for child in &mut view.children {
             if let Node::Submenu { label, enabled, .. } = child
-                && label == "Snap To"
+                && matches!(label.as_str(), "Snap To" | "Guides")
             {
                 *enabled = false;
             }

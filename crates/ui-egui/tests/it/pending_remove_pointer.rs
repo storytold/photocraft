@@ -102,6 +102,7 @@ fn control_pointer_selects_text_before_remove_result_application() {
     let mut h = Harness::builder().with_size(egui::vec2(1100.0, 720.0)).with_max_steps(64).build_eframe(move |cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         // The app shares the harness's context, which is where the control channel's pointer input arrives.
+        crate::longer_scratch_wait();
         CanvasApp(PhotocraftApp::with_context(cc.egui_ctx.clone(), a, Services::default()))
     });
     h.run_steps(4);

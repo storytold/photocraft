@@ -955,6 +955,10 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
             "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => NOTHING_TO_SAVE.into(),
             _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
+            // Only the menu's rows are greyed then, so this is the reason when nothing else stops the command (#30411).
+            _ if crate::menus::image_menu_greyed_by_type_edit(app, id) && crate::menus::can_run(app, id) => {
+                "the Image menu is unavailable while type is being edited, except Canvas Size".into()
+            }
             _ => "not available in the current state".into(),
         })
 }
@@ -1441,9 +1445,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::brush_mode_menu::commit_pencil_switch(app, leaving, picked, recorded);
         crate::dialogs::canvas_input::tool_chosen(app);
     }
-    crate::tool_memory::ended_by_tool(app);
-    // A second letter in the same frame must not bring the comparison back.
+    // Before the highlight is asked about: a comparison this ends hands the held letter the tool from before it, not
+    // its Hand or Zoom. It also keeps a second letter in the same frame from bringing the comparison back.
     crate::canvas::compare_split::settle(app);
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own
