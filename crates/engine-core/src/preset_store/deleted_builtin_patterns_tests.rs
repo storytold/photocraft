@@ -293,3 +293,158 @@ fn a_damaged_deleted_builtins_field_keeps_the_stored_patterns() {
         assert!(library_names(&t).iter().any(|n| n == "Grit"), "{bad}: {:?}", library_names(&t));
     }
 }
+
+/// A [`MemBackend`] whose pattern file writes and file removals can be refused, counting the
+/// pattern file write attempts and the `patterns.json` writes.
+#[derive(Clone, Default)]
+struct Flaky {
+    mem: MemBackend,
+    refuse_pat: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pat_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    index_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Flaky {
+    fn refusing_pat(on: bool) -> Self {
+        let f = Flaky::default();
+        f.refuse_pat(on);
+        f
+    }
+    fn refuse_pat(&self, on: bool) {
+        self.refuse_pat.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn refuse_remove(&self, on: bool) {
+        self.refuse_remove.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn pat_writes(&self) -> usize {
+        self.pat_writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn index_writes(&self) -> usize {
+        self.index_writes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn attach(&self) -> Session {
+        let mut s = crate::session();
+        let w = s.attach_preset_store(open(Box::new(self.clone())));
+        assert!(w.is_empty(), "{w:?}");
+        s
+    }
+}
+
+impl PresetBackend for Flaky {
+    fn list(&self) -> Result<Vec<(String, u64)>, String> {
+        self.mem.list()
+    }
+    fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        self.mem.read(name, max)
+    }
+    fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if name.ends_with(".pat") {
+            self.pat_writes.fetch_add(1, SeqCst);
+            if self.refuse_pat.load(SeqCst) {
+                return Err(format!("{name}: not allowed"));
+            }
+        } else if name == PATTERNS_FILE {
+            self.index_writes.fetch_add(1, SeqCst);
+        }
+        self.mem.write(name, bytes)
+    }
+    fn remove(&self, name: &str) -> Result<(), String> {
+        if self.refuse_remove.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(format!("{name}: busy"));
+        }
+        self.mem.remove(name)
+    }
+}
+
+/// Pattern files the storage refuses (always so in the web build) are tried once each, not on
+/// every command, and `patterns.json` is written only when what it holds changes: here once, for
+/// the deleted built-in.
+#[test]
+fn a_refused_pattern_file_is_tried_once_and_the_index_is_not_rewritten() {
+    let store = Flaky::refusing_pat(true);
+    let mut s = store.attach();
+    for (name, color) in [("Grit", "#202020"), ("Sand", "#c0a060"), ("Moss", "#406020")] {
+        define_pattern(&mut s, name, color);
+    }
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Dots"})).unwrap();
+    for _ in 0..5 {
+        s.execute("pattern.list", json!({})).unwrap();
+    }
+    assert_eq!(store.pat_writes(), 3, "one attempt per pattern");
+    assert_eq!(store.index_writes(), 1, "patterns.json written once, for the deletion");
+    assert_eq!(index(&store.mem)["hidden_builtins"].as_array().map(Vec::len), Some(1));
+}
+
+/// An indexed pattern whose new pixels can't be written keeps its old entry and file, and the
+/// deleted built-ins are still saved; the failed write is not retried in this session.
+#[test]
+fn an_indexed_pattern_whose_new_pixels_fail_keeps_its_entry() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    let file = super::file_name_for_test(&grit.id);
+    let old_bytes = store.mem.files.lock().unwrap().get(&file).cloned().expect("Grit's file written");
+
+    store.refuse_pat(true);
+    let mut changed = grit.clone();
+    changed.surface = photocraft_raster::Surface::new(grit.surface.format());
+    s.patterns.upsert(changed);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grid"})).unwrap();
+    let attempts = store.pat_writes();
+    for _ in 0..3 {
+        s.execute("pattern.list", json!({})).unwrap();
+    }
+    assert_eq!(store.pat_writes(), attempts, "not retried this session");
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(1), "Grit keeps its entry: {saved}");
+    assert_eq!(saved["hidden_builtins"].as_array().map(Vec::len), Some(1), "{saved}");
+    assert_eq!(store.mem.files.lock().unwrap().get(&file), Some(&old_bytes), "Grit's old file is kept");
+
+    store.refuse_pat(false);
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(library_names(&t).iter().any(|n| n == "Grit"), "{:?}", library_names(&t));
+    assert!(!library_names(&t).iter().any(|n| n == "Grid"), "{:?}", library_names(&t));
+}
+
+/// A deleted built-in replaced by a changed pattern under its id that can't be saved stays deleted
+/// on disk: a restart doesn't bring the factory pattern back.
+#[test]
+fn a_deleted_builtin_stays_deleted_when_its_unsaved_replacement_fails() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    let dots = s.patterns.items.iter().find(|p| p.name == "Dots").unwrap().clone();
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Dots"})).unwrap();
+    store.refuse_pat(true);
+    s.patterns.upsert(photocraft_doc::Pattern { name: "My Dots".into(), ..dots });
+    s.execute("pattern.list", json!({})).unwrap();
+    assert!(library_names(&s).iter().any(|n| n == "My Dots"));
+
+    store.refuse_pat(false);
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(!library_names(&t).iter().any(|n| n == "Dots"), "the factory Dots came back: {:?}", library_names(&t));
+}
+
+/// A pattern deleted while its file couldn't be removed, then brought back under the same id:
+/// the queued removal must not delete the file the index names again.
+#[test]
+fn a_queued_file_removal_spares_a_pattern_that_came_back() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    let file = super::file_name_for_test(&grit.id);
+
+    store.refuse_remove(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    s.patterns.upsert(grit);
+    s.execute("pattern.list", json!({})).unwrap();
+    store.refuse_remove(false);
+    s.execute("pattern.list", json!({})).unwrap();
+    assert!(store.mem.files.lock().unwrap().contains_key(&file), "Grit's file was deleted");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(library_names(&t).iter().any(|n| n == "Grit"), "{:?}", library_names(&t));
+}

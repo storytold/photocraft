@@ -281,13 +281,6 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
 /// Write what changed: new patterns' files (and previews), the index when the order or a name
 /// changed, and delete the files of patterns that left the library. Failures are warnings.
 pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &PatternLibrary, warnings: &mut Vec<String>) {
-    files.pending_removals.retain(|f| match backend.remove(f) {
-        Ok(()) => false,
-        Err(e) => {
-            warnings.push(format!("Couldn't delete pattern file {f}: {e}"));
-            true
-        }
-    });
     let builtins = crate::pattern_cmds::builtin();
     let pixels_changed = files.pixels_rev != library.pixels_rev;
     let mut want: Vec<Entry> = library
@@ -307,8 +300,23 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         })
         .collect();
+    // A queued removal of a file the library names again (the pattern came back under the same id)
+    // is dropped: retrying it would delete that pattern's file. The rest are tried again.
+    let wanted_files: HashSet<String> = want.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
+    files.pending_removals.retain(|f| {
+        if wanted_files.contains(f) {
+            return false;
+        }
+        match backend.remove(f) {
+            Ok(()) => false,
+            Err(e) => {
+                warnings.push(format!("Couldn't delete pattern file {f}: {e}"));
+                true
+            }
+        }
+    });
     // Built-ins that left the library: the user deleted them.
-    let hidden: Vec<String> = builtins.iter().filter(|b| !library.items.iter().any(|p| p.id == b.id)).map(|b| b.id.clone()).collect();
+    let mut hidden: Vec<String> = builtins.iter().filter(|b| !library.items.iter().any(|p| p.id == b.id)).map(|b| b.id.clone()).collect();
     // Unreadable files stay listed (at the end) until the library takes their pattern back.
     for e in &files.index {
         if files.skipped.contains(&e.file) && !want.iter().any(|w| w.id == e.id) {
@@ -343,8 +351,8 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
-    // An existing pattern whose new pixels couldn't be written: its pixels are still to be written.
-    let mut pixels_pending = false;
+    // Deleted built-ins whose id a pattern that couldn't be saved took over: still deleted on disk.
+    let mut still_hidden: HashSet<String> = HashSet::new();
     for e in want {
         // Already on disk (a preview in the library included: its pixels never left the disk).
         if (have.contains(e.id.as_str()) && !pixels_changed) || files.skipped.contains(&e.file) || library.stored.contains_key(&e.id) {
@@ -352,20 +360,33 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        match write_pattern(backend, p, &e, have.contains(e.id.as_str())) {
+        // A pattern that failed once this session is not encoded and tried again on every sync.
+        let result = if files.failed.contains(&e.id) { Err(None) } else { write_pattern(backend, p, &e, have.contains(e.id.as_str())).map_err(Some) };
+        match result {
             Ok(()) => written.push(e),
             Err(err) => {
                 // The index still goes out, so the deleted built-ins are kept: a pattern that was
-                // indexed keeps its entry (its file is the old one), a new one is left out until
-                // a later sync writes it.
-                warnings.push(err);
+                // indexed keeps its entry (its file is the old one), a new one is left out, and a
+                // deleted built-in whose id it took stays deleted.
                 if let Some(old) = files.index.iter().find(|old| old.id == e.id) {
                     written.push(old.clone());
-                    pixels_pending = true;
+                } else if files.hidden_builtins.contains(&e.id) {
+                    still_hidden.insert(e.id.clone());
                 }
-                files.failed.insert(e.id);
+                if let Some(err) = err {
+                    warnings.push(err);
+                    files.failed.insert(e.id);
+                }
             }
         }
+    }
+    if !still_hidden.is_empty() {
+        hidden = builtins.iter().filter(|b| hidden.contains(&b.id) || still_hidden.contains(&b.id)).map(|b| b.id.clone()).collect();
+    }
+    // Nothing in `patterns.json` changed (only patterns that can't be saved differ): not rewritten.
+    if written == files.index && hidden == files.hidden_builtins {
+        files.pixels_rev = library.pixels_rev;
+        return;
     }
     if written.len() > MAX_PATTERNS {
         warnings.push("patterns: index count limit exceeded".into());
@@ -402,9 +423,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     files.index = index.patterns;
     files.hidden_builtins = index.hidden_builtins;
-    if !pixels_pending {
-        files.pixels_rev = library.pixels_rev;
-    }
+    files.pixels_rev = library.pixels_rev;
 }
 
 /// Remove the built-ins `files` names as deleted from `library` (attaching the store). A stored
