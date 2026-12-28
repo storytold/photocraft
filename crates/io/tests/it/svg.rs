@@ -704,3 +704,34 @@ fn a_one_layer_drawing_asked_for_too_large_opens_at_the_largest_that_renders() {
     assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
     assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
 }
+
+/// #8910 review: the filter-cost check judges the scale a one-layer drawing is rendered at, after
+/// it was fitted to the largest size that renders, not the larger one asked for.
+#[test]
+fn the_filter_cost_is_checked_at_the_fitted_scale_of_a_one_layer_drawing() {
+    // The filter region is 900 units², mostly off the canvas: about 2.4 billion reads at 60×, 1.6
+    // billion at the 49× the drawing is fitted to.
+    let svg = format!(
+        "<svg {NS} width=\"100\" height=\"100\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-870\" y=\"0\" width=\"900\" height=\"1\">\
+         <feTurbulence numOctaves=\"63\"/></filter><rect width=\"100\" height=\"100\" fill=\"red\" filter=\"url(#f)\"/>{}</svg>",
+        "<rect width=\"1\" height=\"1\"/>".repeat(2_000)
+    );
+    let r = svg::import_svg_scaled("many", svg.as_bytes(), 64, 60.0).unwrap();
+    assert_eq!(r.document.layers.len(), 1, "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("renders at most 24 MP")), "{:?}", r.warnings);
+    // At the scale asked for and rendered as it is (shapes), it is too costly.
+    let few = format!(
+        "<svg {NS} width=\"100\" height=\"100\"><filter id=\"f\" filterUnits=\"userSpaceOnUse\" x=\"-870\" y=\"0\" width=\"900\" height=\"1\"><feTurbulence numOctaves=\"63\"/></filter><rect width=\"100\" height=\"100\" fill=\"red\" filter=\"url(#f)\"/></svg>"
+    );
+    assert!(svg::import_svg_scaled("few", few.as_bytes(), 64, 60.0).is_err());
+}
+
+/// #8910 review: a drawing under 1 px is reported at the 1 px its canvas has, so the dialog's
+/// defaults open it at the size shown.
+#[test]
+fn a_drawing_under_one_pixel_is_measured_at_one_pixel() {
+    let tiny = format!("<svg {NS} width=\"0.5\" height=\"0.25\"><rect width=\"0.5\" height=\"0.25\"/></svg>");
+    assert_eq!(svg::drawing_size(tiny.as_bytes()).unwrap(), (1.0, 1.0));
+    let big = format!("<svg {NS} width=\"20\" height=\"10\"/>");
+    assert_eq!(svg::drawing_size(big.as_bytes()).unwrap(), (20.0, 10.0));
+}

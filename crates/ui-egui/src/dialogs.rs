@@ -923,8 +923,8 @@ pub fn is_route_marker(key: &str) -> bool {
 }
 
 /// The file command a dialog's handler stands for when it reads or writes files itself, outside
-/// the engine (a disk-change save, Export As, Save for Web, Print), so automation is judged for
-/// that command rather than for the dialog's `__command`.
+/// the engine (a disk-change save, Export As, Save for Web, Print, the Open SVG dialog), so
+/// automation is judged for that command rather than for the dialog's `__command`.
 fn file_command(fields: &Fields) -> Option<&'static str> {
     if crate::disk_change_prompt::owns(fields) {
         Some("file.save")
@@ -934,6 +934,9 @@ fn file_command(fields: &Fields) -> Option<&'static str> {
         Some("file.export.saveForWebLegacy")
     } else if fields.contains_key("__print") {
         Some("file.print")
+    } else if crate::svg_open_ui::owns(fields) {
+        // Its OK opens the file named in its own `path` field.
+        Some("file.open")
     } else {
         None
     }

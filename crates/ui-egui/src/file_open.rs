@@ -394,6 +394,10 @@ impl PhotocraftApp {
             let path = path_text(f.path(), false)?;
             // A dropped SVG asks for its size first (#8910), keeping its tab slot for the open.
             if crate::svg_open_ui::asks(&path) {
+                // One already open is only shown: it takes no slot, so the next file keeps it.
+                if self.show_if_open(&path) {
+                    return Ok(false);
+                }
                 crate::svg_open_ui::ask(self, &path, slot)?;
                 return Ok(slot.is_some());
             }

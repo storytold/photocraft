@@ -1766,3 +1766,64 @@ fn an_svg_asks_for_its_size_when_picked_but_not_from_a_script() {
     tick_until(&mut app, &ctx, |app| app.session.documents().iter().any(|d| d.doc.name == "drop.svg"));
     assert_eq!(app.session.documents().first().map(|d| (d.doc.name.as_str(), d.doc.size.width)), Some(("drop.svg", 40)), "at the dropped slot, 2×");
 }
+
+/// #8910 review: a synthetic click on the Open SVG dialog's OK is judged as `file.open` for the
+/// dialog's own `path`, like `ui.dialog.confirm` is: a denied path opens nothing.
+#[test]
+fn a_denied_automation_cannot_open_a_file_through_the_open_svg_dialog() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-gate", &["icon.svg"], svg);
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        automation_command: Some(Box::new(|id, _| if id == "file.open" { Err("file.open denied".into()) } else { Ok(()) })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    crate::svg_open_ui::ask(&mut app, &paths[0], None).unwrap();
+    let d = app.ui.dialogs.last().expect("the Open SVG dialog").clone();
+    assert!(crate::svg_open_ui::owns(&d.fields));
+    app.automation_input = true;
+    assert!(crate::dialogs::confirm(&mut app, d.id).is_err());
+    assert!(app.session.documents().is_empty(), "a denied open opens nothing");
+    // A person's own click is not judged.
+    app.automation_input = false;
+    let id = app.ui.dialogs.last().expect("the dialog is still there").id;
+    crate::dialogs::confirm(&mut app, id).unwrap();
+    assert_eq!(app.session.documents().len(), 1);
+}
+
+/// #8910 review: an SVG dropped on the tabs that is already open only shows its tab, so it takes
+/// no slot and the next file dropped with it goes where this one would have.
+#[test]
+fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (_dir, paths) = files("svg-slot", &["a.svg", "b.svg", "c.svg"], svg);
+    let services = Services {
+        import: Some(Box::new(|name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions| {
+            photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    let ctx = egui::Context::default();
+    for p in &paths[..2] {
+        app.open_svg_scaled(p, 1.0, None).unwrap();
+    }
+    assert_eq!(doc_names(&app), ["a.svg", "b.svg"]);
+    app.tab_strip = Some(crate::canvas::TabStrip {
+        rect: egui::Rect::from_min_max(egui::pos2(92.0, 14.0), egui::pos2(700.0, 50.0)),
+        tabs: vec![
+            (0, egui::Rect::from_min_max(egui::pos2(100.0, 20.0), egui::pos2(200.0, 46.0))),
+            (1, egui::Rect::from_min_max(egui::pos2(204.0, 20.0), egui::pos2(304.0, 46.0))),
+        ],
+    });
+    // Both on the slot after the first tab: the open one is shown, the new one takes the slot.
+    app.open_dropped(&ctx, vec![dropped(paths[0].as_str(), Ok(svg.to_vec())), dropped(paths[2].as_str(), Ok(svg.to_vec()))], Some(egui::pos2(210.0, 30.0)));
+    let d = app.ui.dialogs.last().expect("the Open SVG dialog for the new file").clone();
+    crate::dialogs::confirm(&mut app, d.id).unwrap();
+    assert_eq!(doc_names(&app), ["a.svg", "c.svg", "b.svg"]);
+}

@@ -124,18 +124,26 @@ fn natural(f: &Map<String, Value>) -> Option<(f32, f32)> {
     get(0).zip(get(1))
 }
 
-/// The scale the dialog's Width and Height ask for. They must be sizes of at least 1 px that keep
-/// the drawing's proportions (within the rounding of a whole pixel each).
+/// The other side of the drawing for one side of `side` px: kept in proportion, a whole pixel and
+/// at least 1 px. The one rule the dialog fills the other field in by and [`scale`] checks by.
+fn derived(side: f32, n_other: f32, n_this: f32) -> f32 {
+    (side * n_other / n_this).round().max(1.0)
+}
+
+/// The scale the dialog's Width and Height ask for. They must be sizes of at least 1 px, one of
+/// them the other derived as the dialog does ([`derived`], within half a pixel). The scale is that
+/// of the side the derivation started from, so the drawing opens at the sizes shown.
 fn scale(f: &Map<String, Value>) -> Result<f32, String> {
     let (nw, nh) = natural(f).ok_or("the drawing's size is unknown")?;
     let side = |k: &str| f.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v >= 1.0).map(|v| v as f32);
     let (w, h) = side("width").zip(side("height")).ok_or_else(|| tl!("Width and Height must be at least 1 px").to_string())?;
-    let (kw, kh) = (w / nw, h / nh);
-    // Each side was rounded to a whole pixel, so they may disagree by up to half a pixel each.
-    if (kw - kh).abs() > 0.5 / nw + 0.5 / nh {
-        return Err(tl!("Width and Height must keep the drawing's proportions").to_string());
+    if (h - derived(w, nh, nw)).abs() <= 0.5 {
+        Ok(w / nw)
+    } else if (w - derived(h, nw, nh)).abs() <= 0.5 {
+        Ok(h / nh)
+    } else {
+        Err(tl!("Width and Height must keep the drawing's proportions").to_string())
     }
-    Ok(kw)
 }
 
 pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
@@ -144,18 +152,22 @@ pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
     let mut w = f.get("width").and_then(Value::as_f64).unwrap_or(f64::from(nw)) as f32;
     let mut h = f.get("height").and_then(Value::as_f64).unwrap_or(f64::from(nh)) as f32;
     let name = f.get("path").and_then(Value::as_str).map(crate::file_open::display_name).unwrap_or_default();
+    if let Some(error) = f.get("__error").and_then(Value::as_str) {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+        ui.add_space(4.0);
+    }
     ui.label(name);
     ui.add_space(6.0);
     egui::Grid::new("svg-open-dialog").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Width"));
         // Proportions are kept: Width and Height move together.
         if crate::widgets::value_field(ui, &mut w, 1.0..=max, "px", 110.0).changed() {
-            h = (w * nh / nw).round().max(1.0);
+            h = derived(w, nh, nw);
         }
         ui.end_row();
         ui.label(tl!("Height"));
         if crate::widgets::value_field(ui, &mut h, 1.0..=max, "px", 110.0).changed() {
-            w = (h * nw / nh).round().max(1.0);
+            w = derived(h, nw, nh);
         }
         ui.end_row();
     });
@@ -203,6 +215,21 @@ mod tests {
         odd.insert("width".into(), json!(10.0));
         odd.insert("height".into(), json!(23.0));
         assert!(scale(&odd).is_ok(), "23 is 23.33 rounded");
+        // A thin drawing: the dialog lifts the side that rounds to 0 to 1 px, and opens at that.
+        let mut thin = Map::new();
+        thin.insert(NATURAL.into(), json!([1000.0, 10.0]));
+        thin.insert("width".into(), json!(10.0));
+        thin.insert("height".into(), json!(derived(10.0, 10.0, 1000.0)));
+        assert_eq!(thin["height"], json!(1.0));
+        assert_eq!(scale(&thin), Ok(0.01));
+        // The side the dialog derived is the one that is kept: Height 10 of a 3 × 7 drawing fills
+        // in Width 4, and the drawing opens at 4 × 10, not 4 × 9.
+        let mut by_height = Map::new();
+        by_height.insert(NATURAL.into(), json!([3.0, 7.0]));
+        by_height.insert("width".into(), json!(derived(10.0, 3.0, 7.0)));
+        by_height.insert("height".into(), json!(10.0));
+        let k = scale(&by_height).unwrap();
+        assert_eq!(((3.0 * k).round(), (7.0 * k).round()), (4.0, 10.0));
         assert!(scale(&Map::new()).is_err());
         assert_eq!(asks("/a/Icon.SVG"), cfg!(not(target_arch = "wasm32")));
         assert!(!asks("/a/icon.png"));

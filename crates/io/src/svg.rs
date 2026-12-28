@@ -1007,11 +1007,11 @@ pub fn import_svg_scaled(name: &str, bytes: &[u8], max_group_depth: usize, scale
     import_parsed_with_limits(name, parse(bytes)?, max_group_depth, None, false, MAX_PIXEL_BYTES, scale)
 }
 
-/// The drawing's own size in px (its width and height, or its viewBox): the size it opens at with
-/// scale 1, before the [`MAX_SIDE`] limit.
+/// The drawing's own size in px (its width and height, or its viewBox, each at least 1 px as the
+/// canvas is): the size it opens at with scale 1, before the [`MAX_SIDE`] limit.
 pub fn drawing_size(bytes: &[u8]) -> Result<(f32, f32), IoError> {
     let tree = parse(bytes)?.tree;
-    Ok((tree.size().width(), tree.size().height()))
+    Ok((tree.size().width().max(1.0), tree.size().height().max(1.0)))
 }
 
 /// Opens an SVG with a conservative budget for eagerly rendered layer caches. A canvas above
@@ -1156,7 +1156,6 @@ fn import_parsed_with_limits(
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
     let cv = canvas_at(&tree, scale, &mut warnings);
-    check_filter_cost(&tree, cv.scale)?;
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
         let area = cv.size.area();
@@ -1194,6 +1193,9 @@ fn import_parsed_with_limits(
     } else {
         cv
     };
+    // The cost is judged at the scale that is rendered, after a single pixel layer has been
+    // fitted, and before any layer is allocated.
+    check_filter_cost(&tree, cv.scale)?;
     let mut doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
     let fmt = doc.pixel_format();
     let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
