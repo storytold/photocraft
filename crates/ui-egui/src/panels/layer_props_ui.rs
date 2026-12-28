@@ -223,7 +223,7 @@ pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64
 }
 
 /// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`.
-fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow) {
+fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow, union: bool) {
     let (dx, dy) = (after.state.pivot.x - before.state.pivot.x, after.state.pivot.y - before.state.pivot.y);
     if !dx.is_finite() || !dy.is_finite() {
         return;
@@ -234,6 +234,13 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     }
     // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
     let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // The fields show the box of two selected type layers: moving it moves both, as one step (#31502). Without a
+    // layer the command moves every selected one.
+    if union && selected_type_pair(app, layer).is_some() {
+        params = json!({"dx": dx, "dy": dy, "nest": false});
+        run(app, "layer.translate", params);
+        return;
+    }
     // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
     // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
     // pattern preview stays "Move".
@@ -286,14 +293,36 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
                 }
             }
         }
-        apply_move(app, layer, before, after);
+        apply_move(app, layer, before, after, false);
     }
+}
+
+/// The two type layers selected together with `layer` (#31502), when the Transform fields show their joined box and
+/// an edit may reach both: exactly two selected layers, both type layers, neither hidden or locked (a hidden or
+/// locked layer in the selection was not measured and keeps the active layer alone), and `layer` one of them.
+fn selected_type_pair(app: &PhotocraftApp, layer: &Layer) -> Option<[LayerId; 2]> {
+    let st = app.session.active()?;
+    let [a, b] = st.selected_layers() else { return None };
+    let ok = |id: &LayerId| {
+        let locks = st.doc.effective_locks(*id);
+        st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Text(_)))
+            && st.doc.path_of(*id).is_some_and(|p| st.doc.shown_at(&p))
+            && !(locks.all || locks.position)
+    };
+    ([*a, *b].contains(&layer.id) && ok(a) && ok(b)).then_some([*a, *b])
+}
+
+/// The joined box of the layers `ids`, as their Transform section shows one layer's.
+fn joined_frame(app: &mut PhotocraftApp, ids: [LayerId; 2]) -> Option<[f64; 4]> {
+    let [a, b] = ids.map(|id| current_frame(app, id));
+    let (a, b) = (a?, b?);
+    Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
 }
 
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
-fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), events: &EditEvents<TransformRow>) {
+fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), events: &EditEvents<TransformRow>, union: bool) {
     // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
     // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
     if app.ui.transform.is_some() {
@@ -316,13 +345,26 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 (None, Some(_)) => tol.1,
                 _ => tol.0.min(tol.1),
             };
-            if let Some(bb) = current_frame(app, layer.id)
-                && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
+            // Two selected type layers show their joined box: the resize is one step on both, about its top left corner
+            // (#31502).
+            let pair = if union { selected_type_pair(app, layer) } else { None };
+            let bb = match pair {
+                Some(ids) => joined_frame(app, ids),
+                None => current_frame(app, layer.id),
+            };
+            if let Some(bb) = bb
+                && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
+                if let Some(ids) = pair {
+                    params["layers"] = json!(ids.map(|id| id.0));
+                    if let Some(map) = params.as_object_mut() {
+                        map.remove("layer");
+                    }
+                }
                 run(app, "edit.transform", params);
             }
         }
-        apply_move(app, layer, before, after);
+        apply_move(app, layer, before, after, union);
     }
 }
 
@@ -446,7 +488,8 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// (#17887, #18645). A live shape's fields are greyed as well; the others keep their look. The key holds whether a box
 /// is open and, while one is, the focused widget, so a caret that lands in a field runs the section, which lets it go.
 /// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
-fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
+/// `union`: the box is that of several selected layers together, so a typed edit may reach all of them (#31502).
+fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool, union: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
@@ -459,13 +502,14 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    key.feed_hash(&(union, union.then(|| selected_type_pair(app, layer))));
     // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
     key.feed_hash(&reset_transform_enabled(app, layer));
     key.feed_hash(&(smart_position_locked(layer), shape_hidden(layer)));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, union };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -528,12 +572,14 @@ struct TransformBody<'a> {
     tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the box is that of several layers and which type layers an edit reaches")]
+    union: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, union, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -628,7 +674,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         None => {
             // The bound link already holds this pass's toggle; a toggle carries no edit.
             let linked = app.ui.properties_linked;
-            apply_transform(app, layer, linked, *tol, &out.events);
+            apply_transform(app, layer, linked, *tol, &out.events, *union);
         }
     }
     // The flip acts on the line shown here (#24703): without `layer` it would take every selected
@@ -749,10 +795,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
     {
         let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| changed_pixel_box(app, layer).map(|bb| (bb, false)));
         match several.map(|bb| (bb, false)).or_else(changed) {
-            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
+            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box, several.is_some()),
             None => {
                 let bb = frame(layer, app.layer_frame_bounds(layer, s));
-                transform_section(app, ui, layer, bb, false);
+                transform_section(app, ui, layer, bb, false, false);
             }
         }
     }
@@ -1353,6 +1399,10 @@ mod smart_object_position_history_tests;
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]
 mod properties_transform_units_menu_tests;
+
+#[cfg(test)]
+#[path = "type_multi_transform_tests.rs"]
+mod type_multi_transform_tests;
 
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]
