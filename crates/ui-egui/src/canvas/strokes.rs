@@ -133,15 +133,17 @@ fn clone_dab_coverage(
 }
 
 /// Whether Alt+Shift is showing the Clone Stamp's overlay for as long as it is held: only while
-/// Show Overlay is off and between strokes, and without Ctrl or Command.
+/// Show Overlay and Auto Hide are off and between strokes, and without Ctrl or Command.
 pub(crate) fn clone_overlay_held(app: &PhotocraftApp) -> bool {
     let mods = craft::ui::runtime::pointer::mods(app.ctx());
+    let overlay = &app.session.presets().clone.overlay;
     app.ui.tool == Tool::CloneStamp
         && mods.alt
         && mods.shift
         && !mods.ctrl
         && !mods.cmd
-        && !app.session.presets().clone.overlay.show
+        && !overlay.show
+        && !overlay.auto_hide
         && super::paint_tool::stroking(app).is_none()
 }
 

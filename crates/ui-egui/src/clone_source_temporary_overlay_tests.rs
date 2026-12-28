@@ -26,6 +26,7 @@ fn overlay_off(tool: Tool) -> Harness<'static, Box<PhotocraftApp>> {
     let mut h = harness(tool);
     h.state_mut().run("cloneSource.set", json!({"source": [100, 100]})).unwrap();
     h.state_mut().session.presets_mut().clone.overlay.show = false;
+    h.state_mut().session.presets_mut().clone.overlay.auto_hide = false;
     hover(&mut h, 150.0, 150.0, Modifiers::NONE);
     h
 }
@@ -113,6 +114,10 @@ fn alt_shift_keeps_the_overlay_hidden_during_a_stroke() {
 fn alt_shift_keeps_the_overlay_hidden_in_the_other_cases() {
     let mut h = overlay_off(Tool::Healing);
     assert!(!held(&mut h, ALT_SHIFT), "Healing Brush");
+
+    let mut h = overlay_off(Tool::CloneStamp);
+    h.state_mut().session.presets_mut().clone.overlay.auto_hide = true;
+    assert!(!held(&mut h, ALT_SHIFT), "Auto Hide on shows nothing, as before");
 
     let mut h = overlay_off(Tool::CloneStamp);
     h.state_mut().session.presets_mut().clone.overlay.show = true;
