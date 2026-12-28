@@ -4,7 +4,7 @@ use photocraft_engine::color_cmds::ColorExt;
 
 use super::{
     DocId, ExportSettings, FormatChoices, PhotocraftApp, SAVE_OPTIONS_OPEN, SaveKind, Value, file_open, jobs_ui, json, notices, open_prompt, other_files,
-    plain_raster, preset_files_ui, saved_revision_after_write,
+    plain_raster, preset_files_ui, saved_revision_after_write, write_pin,
 };
 use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, tiff_options_ui};
 
@@ -457,6 +457,7 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        self.check_write_pin(&path)?;
         if let Some(pdf) = &choices.pdf {
             pdf.check_own_file(&path)?;
         }
@@ -481,6 +482,7 @@ impl PhotocraftApp {
         if self.save_options_open() {
             return Err(SAVE_OPTIONS_OPEN.into());
         }
+        self.check_write_pin(&path)?;
         if choices.tga_bits.is_none() && targa_options_ui::wants_prompt(self, &path) {
             let copy = self.saves_copy(&path, None)?;
             targa_options_ui::park(self, path.clone(), copy, "file.save")?;
@@ -770,14 +772,23 @@ impl PhotocraftApp {
 
     pub(crate) fn check_mockup_export(&self, doc: &photocraft_engine::doc::Document, path: &str, automation: bool) -> Result<(), String> {
         if mockup_export_loses_editability(doc, path)
-            && let Some(source) = self.session.documents().iter().find(|state| state.doc.id == doc.id).and_then(|state| state.path.as_deref())
+            && let Some(state) = self.session.documents().iter().find(|state| state.doc.id == doc.id)
+            && let Some(source) = state.path.as_deref()
         {
-            let replaces_source = source == path
-                || if automation {
-                    self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
-                } else {
-                    photocraft_engine::file_cmds::same_destination(path, source)
-                };
+            let replaces = |source: &str| {
+                source == path
+                    || if automation {
+                        self.services.automation_replaces_file.as_ref().is_some_and(|replaces| replaces(path, source))
+                    } else {
+                        photocraft_engine::file_cmds::same_destination(path, source)
+                    }
+            };
+            // An automation save or open recorded the file through a folder that leads elsewhere now (#26102): the
+            // original is where it was pinned, and when that isn't known the export is refused.
+            let replaces_source = match self.write_pin(state).filter(|pin| pin.moved()) {
+                Some(pin) => replaces(source) || pin.pinned_file().is_none_or(|pinned| replaces(&pinned)),
+                None => replaces(source),
+            };
             if replaces_source {
                 return Err(tl!("Export the mockup to a different file to preserve the editable original.").to_string());
             }
@@ -838,8 +849,19 @@ impl PhotocraftApp {
     /// file to write back to ([`photocraft_engine::DocState::file_in_question`]), until [`Self::poll_other_files`] hears.
     pub(crate) fn detach_others_from_file(&mut self, path: &str, saver: DocId) {
         self.drop_rebound_other_files();
-        let bound: Vec<(DocId, String)> =
-            self.session.documents().iter().filter(|st| st.doc.id != saver).filter_map(|st| Some((st.doc.id, st.path.clone()?))).collect();
+        // A file an automation save or open recorded through a folder that leads elsewhere now is compared where it was
+        // pinned (#26102), not where its path leads.
+        let bound: Vec<(DocId, String)> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|st| st.doc.id != saver)
+            .filter_map(|st| {
+                let own = st.path.clone()?;
+                let pinned = self.write_pin(st).filter(|pin| pin.moved()).and_then(write_pin::WritePin::pinned_file);
+                Some((st.doc.id, pinned.unwrap_or(own)))
+            })
+            .collect();
         self.other_files.written(path, saver, bound);
         let answered = self.other_files.wait(path, &self.ctx);
         self.other_files.hold(|doc| {
@@ -954,6 +976,58 @@ impl PhotocraftApp {
         self.saved_inner(doc, revision, file, warnings, copy, SaveKind::Automation);
     }
 
+    /// The pin of the document's file ([`write_pin`]), while the document still has the file it was taken for.
+    fn write_pin(&self, st: &photocraft_engine::DocState) -> Option<&write_pin::WritePin> {
+        self.write_pins.get(&st.doc.id).filter(|pin| st.path.as_deref() == Some(pin.file()))
+    }
+
+    /// `Err` when `path` is the active document's file as an automation save or open recorded it, and the folder on
+    /// that path no longer leads to the one pinned then (#26102): a save back to it would land in another folder.
+    pub(crate) fn check_write_pin(&self, path: &str) -> Result<(), String> {
+        match self.session.active().and_then(|st| self.write_pin(st)) {
+            Some(pin) if pin.file() == path && pin.moved() => Err(write_pin::moved_message(path)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Pins the folder of `file`, which an automation open just recorded as the document's file (#26102).
+    pub(crate) fn pin_opened_file(&mut self, doc: DocId, file: &str) {
+        match write_pin::WritePin::new(file) {
+            Some(pin) => self.write_pins.insert(doc, pin),
+            None => self.write_pins.remove(&doc),
+        };
+    }
+
+    /// `path` became document `doc`'s file by a save of `kind`. An automation save pins its folder, as taken when the
+    /// save started (#26102).
+    fn pin_saved_file(&mut self, doc: DocId, path: &str, kind: SaveKind) {
+        let taken = self.pending_write_pins.iter().position(|(d, pin)| *d == doc && pin.file() == path).map(|at| self.pending_write_pins.remove(at).1);
+        // Pins of documents that are gone, or of saves that ended without a file, are not kept.
+        let open: Vec<DocId> = self.session.documents().iter().map(|st| st.doc.id).collect();
+        self.pending_write_pins.retain(|(d, _)| open.contains(d));
+        match kind {
+            // Without a write-location service the request path is the file, and nothing goes through a write root.
+            SaveKind::Automation if self.services.automation_write_location.is_none() => {
+                self.write_pins.remove(&doc);
+            }
+            SaveKind::Automation => match taken.or_else(|| write_pin::WritePin::new(path)) {
+                Some(pin) => {
+                    self.write_pins.insert(doc, pin);
+                }
+                None => {
+                    self.write_pins.remove(&doc);
+                }
+            },
+            // A user's save to another file leaves no pin; one back to the pinned file keeps it, since File › Save
+            // writes there only while its folder hasn't moved.
+            SaveKind::User => {
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path) {
+                    self.write_pins.remove(&doc);
+                }
+            }
+        }
+    }
+
     fn saved_inner(&mut self, doc: DocId, revision: u64, path: &str, warnings: &[String], copy: bool, kind: SaveKind) {
         // Per-output Image Assets failures from the after-save hook, reported with this save (#11117).
         let mut asset_errors: Vec<String> = Vec::new();
@@ -1002,6 +1076,7 @@ impl PhotocraftApp {
                         }
                     }
                     crate::vector_ui::keeping_draft(app, |app| app.session.saved_to(path.to_string()));
+                    app.pin_saved_file(doc, path, kind);
                     // The job locked the document, but record the revision that was written.
                     if let Some(st) = app.session.active_mut() {
                         st.saved_revision = revision;
@@ -1252,6 +1327,10 @@ impl PhotocraftApp {
             // As File › Save: without `path` only a layered file is written back (#416).
             path.or_else(|| own_file_holding(state)).ok_or_else(needs_path)?
         };
+        // Its own file, recorded through a folder that leads elsewhere now (#26102).
+        if own_file {
+            self.check_write_pin(&target).map_err(|message| EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, message })?;
+        }
         let state = self.session.active().ok_or_else(no_document)?;
         self.check_mockup_export(&state.doc, &target, true)
             .map_err(|message| EngineError::Automation { code: AutomationErrorCode::InvalidParameters, message })?;
@@ -1273,6 +1352,14 @@ impl PhotocraftApp {
             settings.jpeg_quality = Some(quality);
             settings.webp_quality = Some(quality);
             settings.webp_lossless = false;
+        }
+        // The folder of the location is pinned as the save starts, for the file it records (#26102).
+        if let Some(location) = &location {
+            let doc = state.doc.id;
+            self.pending_write_pins.retain(|(d, pin)| !(*d == doc && pin.file() == location));
+            if let Some(pin) = write_pin::WritePin::new(location) {
+                self.pending_write_pins.push((doc, pin));
+            }
         }
         // #2017: the File › Save worker path, so the encode doesn't block the frame loop.
         if self.background_jobs

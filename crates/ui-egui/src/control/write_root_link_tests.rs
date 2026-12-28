@@ -1,0 +1,229 @@
+//! #26102: the write root is given through a link to folder X, the session saves or opens a file there, and then
+//! the link is pointed at folder Y. The document's recorded file goes through the link, so without its folder pinned
+//! a save without a path, the mockup export's guard and the detaching of other tabs followed it into Y.
+//!
+//! The services stand in for `AuthorizedWorkspace`: writes go into X (the held handle), and a write's location is
+//! spelled through the link while it still leads to X, else below X.
+//!
+//! Unix only: the links are symlinks. Windows junctions are not covered here.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use super::*;
+
+fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
+    let (req, _rx) = ControlRequest::new(method, params);
+    match handle(app, ctx, &req) {
+        Reply::Done(v) => v,
+        _ => panic!("{method}: expected an immediate reply"),
+    }
+}
+
+struct Roots {
+    _dir: tempfile::TempDir,
+    /// The held folder, resolved.
+    x: PathBuf,
+    /// The folder the link is pointed at later, resolved.
+    y: PathBuf,
+    /// The write root as configured: a link to X.
+    link: PathBuf,
+}
+
+impl Roots {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["x", "y"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        let link = dir.path().join("root");
+        std::os::unix::fs::symlink(dir.path().join("x"), &link).unwrap();
+        let x = std::fs::canonicalize(dir.path().join("x")).unwrap();
+        let y = std::fs::canonicalize(dir.path().join("y")).unwrap();
+        Roots { _dir: dir, x, y, link }
+    }
+
+    /// Points the write root's link at Y.
+    fn retarget(&self) {
+        std::fs::remove_file(&self.link).unwrap();
+        std::os::unix::fs::symlink(&self.y, &self.link).unwrap();
+    }
+
+    fn at(&self, name: &str) -> String {
+        self.link.join(name).to_string_lossy().into_owned()
+    }
+}
+
+/// A request path relative to the root, as `AuthorizedWorkspace` scopes it: the configured or the held spelling
+/// stripped from an absolute one.
+fn relative(link: &Path, x: &Path, path: &str) -> PathBuf {
+    let p = Path::new(path);
+    p.strip_prefix(link).or_else(|_| p.strip_prefix(x)).map_or_else(|_| p.to_path_buf(), Path::to_path_buf)
+}
+
+/// Where a write of `path` lands, as `AuthorizedWorkspace::write_location` names it.
+fn write_location(link: &Path, x: &Path, path: &str) -> Option<String> {
+    let held = std::fs::canonicalize(link).is_ok_and(|now| now == x);
+    let root = if held { link } else { x };
+    root.join(relative(link, x, path)).to_str().map(str::to_owned)
+}
+
+/// The writes of each kind: the automation's (through the handle on X) and the window's own (by path).
+#[derive(Clone, Default)]
+struct Writes {
+    automation: Arc<Mutex<Vec<String>>>,
+    user: Arc<Mutex<Vec<String>>>,
+}
+
+fn app_for(roots: &Roots, writes: &Writes) -> Box<PhotocraftApp> {
+    use photocraft_color::{ColorMode, SampleType};
+    use photocraft_doc::Document;
+    use photocraft_geom::Size;
+    let (link, x) = (roots.link.clone(), roots.x.clone());
+    let (l1, x1, l2, x2, l3, x3) = (link.clone(), x.clone(), link.clone(), x.clone(), link.clone(), x.clone());
+    let (automation, user) = (writes.automation.clone(), writes.user.clone());
+    let services = crate::Services {
+        export: Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"saved".to_vec(), Vec::new())))),
+        write: Some(Box::new(move |path: &str, bytes: &[u8]| {
+            user.lock().unwrap().push(path.to_owned());
+            std::fs::write(path, bytes).map_err(|e| e.to_string())
+        })),
+        automation_write: Some(Box::new(move |path: &str, bytes: &[u8]| {
+            automation.lock().unwrap().push(path.to_owned());
+            std::fs::write(x1.join(relative(&l1, &x1, path)), bytes).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))
+        })),
+        automation_write_location: Some(Box::new(move |path: &str| write_location(&l2, &x2, path))),
+        automation_replaces_file: Some(Box::new(move |path: &str, source: &str| {
+            write_location(&l3, &x3, path).is_some_and(|target| photocraft_engine::file_cmds::same_destination(target, source))
+        })),
+        import: Some(Box::new(|name: &str, _: &[u8], _: &photocraft_io::ImportOptions| {
+            Ok((Document::new(name, Size::new(24, 24), ColorMode::Rgb, SampleType::U8), Vec::new()))
+        })),
+        automation_read: Some(Box::new(move |path: &str| {
+            let bytes = std::fs::read(x.join(relative(&link, &x, path))).map_err(|e| photocraft_engine::EngineError::Other(e.to_string()))?;
+            Ok(crate::AutomationReadResult { name: path.rsplit('/').next().unwrap_or(path).to_string(), bytes, save_path: Some(path.to_string()) })
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.background_jobs = false;
+    app
+}
+
+/// Case 1: after an automation save, File › Save and `app.save` without a path write the file while the link
+/// leads to X; once it leads to Y both are refused with what to do instead, and nothing goes into Y.
+#[test]
+fn a_save_without_a_path_is_refused_once_the_write_roots_link_moves() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(roots.at("t.psd").as_str()));
+
+    // While the link leads to X: unchanged.
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(*writes.user.lock().unwrap(), [roots.at("t.psd")], "File › Save writes the recorded file");
+
+    roots.retarget();
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let refused = app.save_automation(None).unwrap_err();
+    assert!(refused.contains("now leads somewhere else") && refused.contains("pass `path`"), "{refused}");
+    let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
+    assert_eq!(writes.user.lock().unwrap().len(), 1, "no further write by path: {:?}", writes.user.lock().unwrap());
+    assert_eq!(*writes.automation.lock().unwrap(), ["t.psd"], "no further automation write");
+    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
+    assert!(app.session.active().unwrap().is_dirty(), "the document stays unsaved");
+
+    // A save with a path still writes, below X.
+    app.save_automation(Some("t.psd".into())).unwrap();
+    assert_eq!(writes.automation.lock().unwrap().len(), 2);
+    let recorded = app.session.active().unwrap().path.clone().unwrap();
+    assert_eq!(Path::new(&recorded), roots.x.join("t.psd"), "the file is recorded below X");
+}
+
+/// Case 2: a document opened from X's `source.psd` becomes a mockup. Saving it as `source.psd` would flatten the
+/// editable original, and the guard refuses that also after the link moved to a folder with another `source.psd`.
+#[test]
+fn the_mockup_guard_finds_the_editable_original_after_the_link_moves() {
+    let roots = Roots::new();
+    std::fs::write(roots.x.join("source.psd"), b"original").unwrap();
+    std::fs::write(roots.y.join("source.psd"), b"another file").unwrap();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    let r = call(&mut app, &ctx, "app.open", json!({"path": "source.psd"}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(roots.at("source.psd").as_str()));
+    let base = app.run("layer.new.layer", json!({"name": "Base"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+    let art = app.run("layer.new.layer", json!({"name": "Artwork"})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#444444"})).unwrap();
+    app.run("layer.select", json!({"layers": [base["layer"].clone(), art["layer"].clone()]})).unwrap();
+    app.run("layer.convertToMockup", json!({})).unwrap();
+
+    let refused = |app: &mut PhotocraftApp| app.save_automation(Some("source.psd".into())).err().unwrap_or_default();
+    assert!(refused(&mut app).contains("preserve the editable original"), "while the link leads to X");
+    roots.retarget();
+    let after = refused(&mut app);
+    assert!(after.contains("preserve the editable original"), "after the link moved: {after:?}");
+    assert!(writes.automation.lock().unwrap().is_empty(), "{:?}", writes.automation.lock().unwrap());
+    assert_eq!(std::fs::read(roots.x.join("source.psd")).unwrap(), b"original");
+}
+
+/// Case 3: tab A was saved to `a.psd` through the link. After the link moved, tab B saves `a.psd` (below X, through
+/// the handle): that is A's file, so A is detached. A tab bound to Y's `a.psd` is another file and keeps it.
+#[test]
+fn a_save_detaches_the_tab_whose_file_it_wrote_after_the_link_moves() {
+    let roots = Roots::new();
+    std::fs::write(roots.y.join("a.psd"), b"in y").unwrap();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let a = app.session.active().unwrap().doc.id;
+    app.save_automation(Some("a.psd".into())).unwrap();
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(roots.at("a.psd").as_str()));
+
+    roots.retarget();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let in_y = roots.y.join("a.psd").to_string_lossy().into_owned();
+    app.session.saved_to(in_y.clone());
+    let c = app.session.active().unwrap().doc.id;
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("a.psd".into())).unwrap();
+
+    let path_of = |app: &PhotocraftApp, doc| app.session.documents().iter().find(|st| st.doc.id == doc).and_then(|st| st.path.clone());
+    assert_eq!(path_of(&app, a), None, "tab A's file was written over: it is detached");
+    assert_eq!(path_of(&app, c), Some(in_y), "the tab bound to Y's a.psd keeps its file");
+    assert_eq!(std::fs::read(roots.y.join("a.psd")).unwrap(), b"in y");
+}
+
+/// The pin itself: a folder that can't be resolved pins nothing; one moved away, or replaced by another folder under
+/// the same path, counts as moved; the pinned file keeps the folder it was in.
+#[test]
+fn a_pin_notices_a_removed_or_replaced_folder() {
+    use crate::app::write_pin::WritePin;
+    let roots = Roots::new();
+    assert!(WritePin::new(&roots.y.join("missing/f.psd").to_string_lossy()).is_none(), "no such folder");
+    assert!(WritePin::new("f.psd").is_none(), "no folder at all");
+
+    let pin = WritePin::new(&roots.at("f.psd")).unwrap();
+    assert!(!pin.moved());
+    assert_eq!(pin.pinned_file().map(PathBuf::from), Some(roots.x.join("f.psd")));
+    roots.retarget();
+    assert!(pin.moved(), "the link leads to Y");
+    assert_eq!(pin.pinned_file().map(PathBuf::from), Some(roots.x.join("f.psd")), "still X's file");
+
+    let sub = roots.y.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let pin = WritePin::new(&sub.join("f.psd").to_string_lossy()).unwrap();
+    // Moved away (kept, so its inode can't be reused by the folder made next).
+    std::fs::rename(&sub, roots.y.join("old")).unwrap();
+    assert!(pin.moved(), "gone from the path");
+    std::fs::create_dir(&sub).unwrap();
+    assert!(pin.moved(), "another folder under the same path");
+}

@@ -22,6 +22,7 @@ mod prefs;
 mod targets;
 pub(crate) mod thumbs;
 mod view;
+pub(crate) mod write_pin;
 
 pub(crate) use targets::{adjustment_layer_active, mixer_refuses_adjustment_content, mixer_refuses_layer};
 pub(crate) use thumbs::{layer_thumb_area, layer_thumb_frame, thumb_aspect_of};
@@ -290,6 +291,8 @@ impl PhotocraftApp {
             parked_save: None,
             save_dirs: HashMap::new(),
             disk_stamps: HashMap::new(),
+            write_pins: HashMap::new(),
+            pending_write_pins: Vec::new(),
             other_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             doc_watch: Default::default(),

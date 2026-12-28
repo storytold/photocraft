@@ -950,6 +950,11 @@ pub struct PhotocraftApp {
     /// Each document's own file as it was when the document was opened from it or saved to it
     /// (see [`FileStamp`]).
     pub(crate) disk_stamps: HashMap<photocraft_doc::DocId, (String, FileStamp)>,
+    /// The folder each document's file was in when an automation save or open recorded it ([`app::write_pin`],
+    /// #26102). A pin counts only while the document still has that file.
+    pub(crate) write_pins: HashMap<photocraft_doc::DocId, app::write_pin::WritePin>,
+    /// Pins taken as automation saves started, each for the file its save records once it is written.
+    pub(crate) pending_write_pins: Vec<(photocraft_doc::DocId, app::write_pin::WritePin)>,
     /// The open documents a save has still to hear about: are they bound to the file it wrote?
     pub(crate) other_files: app::other_files::OtherFiles,
     /// Open documents whose own file another app changes ([`doc_watch`]).

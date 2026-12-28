@@ -2019,7 +2019,13 @@ fn app_open(app: &mut PhotocraftApp, path: &str, approved: bool) -> Reply {
             // `opened_from_listed` stamped the request path; File › Save checks the recorded one for
             // another app's changes, so stamp the file it names, or drop the stamp when it names none.
             match recorded {
-                Some((doc, Some(own))) => app.remember_stamp(doc, &own),
+                Some((doc, Some(own))) => {
+                    app.remember_stamp(doc, &own);
+                    // Below the write root: its folder is pinned, as an automation save pins it (#26102).
+                    if app.services.automation_write_location.is_some() {
+                        app.pin_opened_file(doc, &own);
+                    }
+                }
                 Some((doc, None)) => {
                     app.disk_stamps.remove(&doc);
                 }
