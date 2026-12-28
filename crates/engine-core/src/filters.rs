@@ -627,7 +627,8 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
 }
 
 /// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
-/// an empty selected part of a painted layer still run.
+/// an empty selected part of a painted layer still run. An empty layer that Surface Blur's runner would refuse as locked
+/// gets the lock alert, as a painted one does.
 pub(crate) fn empty_layer_refusal(s: &Session, filter: &str, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
@@ -641,6 +642,13 @@ pub(crate) fn empty_layer_refusal(s: &Session, filter: &str, p: &Value) -> Resul
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
         && !paint_beside_canvas(surface, d.doc.bounds())?
     {
+        // Surface Blur's lock refusal comes first, as it does for a painted layer (#32145).
+        if filter == "filter.blur.surfaceBlur" {
+            let locks = d.doc.effective_locks(id);
+            if locks.pixels || locks.all {
+                return Err(layer_locked(&layer.name));
+            }
+        }
         return Err(EngineError::Other(empty_area_message(filter).into()));
     }
     Ok(())
