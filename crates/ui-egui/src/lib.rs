@@ -1150,6 +1150,8 @@ mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
+mod shape_blur_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
