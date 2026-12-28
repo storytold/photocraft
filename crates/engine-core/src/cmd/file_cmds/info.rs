@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod media;
+pub use media::normalize_media_date;
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -12,8 +15,34 @@ const INFO_FIELDS: [(&str, &str, &str); 6] = [
     ("authorTitle", "photoshop:AuthorsPosition", ""),
 ];
 
+fn valid_xml_text(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// A new document's initial packet. Opening files and later File Info edits never call this.
+pub fn starting_xmp(doc: &photocraft_doc::Document) -> String {
+    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string();
+    let tool = xml_escape(&format!("PhotoCraft {}", env!("CARGO_PKG_VERSION")));
+    let mut properties = format!(
+        "<xmp:CreatorTool>{tool}</xmp:CreatorTool><xmp:CreateDate>{now}</xmp:CreateDate>\
+         <xmp:ModifyDate>{now}</xmp:ModifyDate><xmp:MetadataDate>{now}</xmp:MetadataDate>\
+         <dc:format>image/vnd.adobe.photoshop</dc:format>"
+    );
+    // Other modes and an untagged document are unmeasured; do not invent values or tag it.
+    if doc.mode == photocraft_color::ColorMode::Rgb {
+        properties.push_str("<photoshop:ColorMode>3</photoshop:ColorMode>");
+    }
+    if doc.icc_profile.is_some() {
+        let profile = xml_escape(&crate::color_cmds::document_profile(doc).description);
+        properties.push_str(&format!("<photoshop:ICCProfile>{profile}</photoshop:ICCProfile>"));
+    }
+    format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="{RDF_NS}"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/">{properties}</rdf:Description></rdf:RDF></x:xmpmeta>"#
+    )
 }
 
 fn xml_unescape(s: &str) -> String {
@@ -58,8 +87,30 @@ fn xml_unescape(s: &str) -> String {
 /// The element `<tag …>…</tag>` (first occurrence) as (start, end, inner).
 pub(super) fn find_element<'a>(xmp: &'a str, tag: &str) -> Option<(usize, usize, &'a str)> {
     let open = format!("<{tag}");
-    let mut from = 0;
-    while let Some(i) = xmp[from..].find(&open).map(|i| i + from) {
+    let mut from = xmp.find(&open)?;
+    // A History CDATA section can quote exact Basic XML tags. Neither end of a
+    // matched property may come from that character data.
+    let mut cdata = Vec::new();
+    if xmp.contains("<![CDATA[") {
+        let mut events = craft_xml::Options::default().events(xmp.as_bytes());
+        while let Ok(Some(event)) = events.next() {
+            if matches!(event, craft_xml::Event::CData(_)) {
+                cdata.push(events.span());
+            }
+        }
+    }
+    let mut cdata = cdata.into_iter().peekable();
+    let mut find_markup = |mut from: usize, token: &str| loop {
+        let at = xmp[from..].find(token)? + from;
+        while cdata.peek().is_some_and(|span| span.end <= at) {
+            cdata.next();
+        }
+        match cdata.peek() {
+            Some(span) if span.contains(&at) => from = span.end,
+            _ => return Some(at),
+        }
+    };
+    while let Some(i) = find_markup(from, &open) {
         let after = xmp[i + open.len()..].chars().next();
         if matches!(after, Some('>' | ' ' | '/' | '\n' | '\r' | '\t')) {
             let gt = xmp[i..].find('>')? + i;
@@ -67,7 +118,7 @@ pub(super) fn find_element<'a>(xmp: &'a str, tag: &str) -> Option<(usize, usize,
                 return Some((i, gt + 1, ""));
             }
             let close = format!("</{tag}>");
-            let c = xmp[gt..].find(&close)? + gt;
+            let c = find_markup(gt, &close)?;
             return Some((i, c + close.len(), &xmp[gt + 1..c]));
         }
         from = i + open.len();
@@ -90,13 +141,9 @@ fn li_values(inner: &str) -> Vec<String> {
     out
 }
 
-/// Attribute form `prop="value"` on an `rdf:Description`.
+/// Basic attributes share the Copyright matcher's accepted forms and rewrite span.
 fn find_attr<'a>(xmp: &'a str, prop: &str) -> Option<(usize, usize, &'a str)> {
-    let key = format!(" {prop}=\"");
-    let i = xmp.find(&key)?;
-    let v0 = i + key.len();
-    let v1 = xmp[v0..].find('"')? + v0;
-    Some((i, v1 + 1, &xmp[v0..v1]))
+    tag_attr(xmp, prop, false)
 }
 
 /// The packet's `xmpRights:Marked` value, as an element or an attribute.
@@ -104,14 +151,17 @@ fn rights_marked(xmp: &str) -> Option<&str> {
     find_element(xmp, "xmpRights:Marked").map(|(_, _, v)| v.trim()).or_else(|| marked_attr(xmp).map(|(_, _, v)| v))
 }
 
-/// Attribute form `xmpRights:Marked="…"` with either quote, any XML whitespace before the name
-/// and around the `=`, as XMP writers lay attributes out on their own lines. Only names inside a
-/// tag count, not text in another attribute's value, element text, a comment or CDATA. Returns
-/// (start, end, value) with the whitespace before the name in the span, as [`find_attr`] does, so
-/// a rewrite removes every form it reads.
+// The existing Marked path retains its quote/whitespace and rewrite-span behavior.
 fn marked_attr(xmp: &str) -> Option<(usize, usize, &str)> {
+    tag_attr(xmp, "xmpRights:Marked", false)
+}
+
+/// Attribute form `prop="…"` with either quote and XML whitespace before the name and around `=`.
+/// Only names inside a tag count, not text in another attribute's value, element text, a comment
+/// or CDATA. The span includes the whitespace before the name, so rewriting removes what is read.
+fn tag_attr<'a>(xmp: &'a str, prop: &str, camera_only: bool) -> Option<(usize, usize, &'a str)> {
     // The tab title asks every frame, and packets can be megabytes: walk only when the name is there.
-    if !xmp.contains("xmpRights:Marked") {
+    if !xmp.contains(prop) {
         return None;
     }
     let b = xmp.as_bytes();
@@ -121,7 +171,9 @@ fn marked_attr(xmp: &str) -> Option<(usize, usize, &str)> {
             (_, Some(q)) => quote = (c != q).then_some(q),
             (false, None) if c == b'<' => {
                 let rest = &xmp[i..];
-                let skip = [("<!--", "-->"), ("<![CDATA[", "]]>")].into_iter().find(|(open, _)| rest.starts_with(open));
+                let skip = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+                    .into_iter()
+                    .find(|(open, _)| rest.starts_with(open) && (camera_only || *open != "<?"));
                 match skip {
                     Some((_, close)) => i += rest.find(close).map_or(rest.len(), |e| e + close.len()) - 1,
                     None => in_tag = true,
@@ -132,7 +184,7 @@ fn marked_attr(xmp: &str) -> Option<(usize, usize, &str)> {
                 b'>' => in_tag = false,
                 b'"' | b'\'' => quote = Some(c),
                 _ if c.is_ascii_whitespace() => {
-                    if let Some((end, v)) = marked_value(xmp, i + 1) {
+                    if let Some((end, v)) = attr_value(xmp, i + 1, prop) {
                         return Some((i, end, v));
                     }
                 }
@@ -144,9 +196,9 @@ fn marked_attr(xmp: &str) -> Option<(usize, usize, &str)> {
     None
 }
 
-/// `xmpRights:Marked = "value"` starting at byte `at`: (end after the closing quote, value).
-fn marked_value(xmp: &str, at: usize) -> Option<(usize, &str)> {
-    let rest = xmp.get(at..)?.strip_prefix("xmpRights:Marked")?.trim_start().strip_prefix('=')?.trim_start();
+/// `prop = "value"` starting at byte `at`: (end after the closing quote, value).
+fn attr_value<'a>(xmp: &'a str, at: usize, prop: &str) -> Option<(usize, &'a str)> {
+    let rest = xmp.get(at..)?.strip_prefix(prop)?.trim_start().strip_prefix('=')?.trim_start();
     let quote = rest.chars().next().filter(|&c| c == '"' || c == '\'')?;
     let v0 = xmp.len() - rest.len() + 1;
     let v1 = xmp[v0..].find(quote)? + v0;
@@ -192,8 +244,31 @@ pub fn read_file_info(xmp: Option<&str>) -> Value {
     Value::Object(m)
 }
 
+/// The document's Photoshop History text, as an RDF property of the document.
+fn file_history(xmp: Option<&str>) -> String {
+    const HISTORY: &str = "photoshop:History";
+    let Some(xmp) = xmp.filter(|xmp| xmp.contains("History")) else { return String::new() };
+    let canonical = craft_xml::Canonical::new(&[("rdf", RDF_NS), ("photoshop", "http://ns.adobe.com/photoshop/1.0/"), ("x", "adobe:ns:meta/")]);
+    let Ok(root) = craft_xml::Options::canonical(&canonical).parse(xmp.trim_start_matches('\u{feff}').as_bytes()) else { return String::new() };
+    let rdf = match root.name.as_str() {
+        "rdf:RDF" => Some(&root),
+        "x:xmpmeta" | "x:xapmeta" => root.child("rdf:RDF"),
+        _ => None,
+    };
+    rdf.into_iter()
+        .flat_map(|rdf| rdf.children("rdf:Description"))
+        .find_map(|description| {
+            description
+                .child(HISTORY)
+                .filter(|element| element.elements().next().is_none())
+                .map(craft_xml::El::text)
+                .or_else(|| description.attr(HISTORY).map(std::borrow::Cow::Borrowed))
+        })
+        .map_or_else(String::new, std::borrow::Cow::into_owned)
+}
+
 /// File Info's read-only Camera Data, as (result key, English label) in display order.
-pub const CAMERA_FIELDS: [(&str, &str); 9] = [
+pub const CAMERA_FIELDS: [(&str, &str); 14] = [
     ("make", "Make"),
     ("model", "Model"),
     ("dateTaken", "Date Taken"),
@@ -203,6 +278,11 @@ pub const CAMERA_FIELDS: [(&str, &str); 9] = [
     ("focalLength", "Focal Length"),
     ("focalLength35mm", "Focal Length (35 mm)"),
     ("lens", "Lens"),
+    ("owner", "Owner"),
+    ("imageSize", "Image Size"),
+    ("orientation", "Orientation"),
+    ("resolution", "Resolution"),
+    ("flash", "Flash"),
 ];
 
 /// `v` with at most `decimals` decimals and no trailing zeros (33.10 → "33.1", 8.0 → "8").
@@ -260,17 +340,17 @@ fn date_text(s: &str) -> String {
 }
 
 /// A single XMP value: the first `rdf:li` of a container, element text or attribute.
-fn xmp_value(x: &str, prop: &str) -> Option<String> {
+pub(super) fn xmp_value(x: &str, prop: &str) -> Option<String> {
     let v = match find_element(x, prop) {
         Some((_, _, inner)) => li_values(inner).into_iter().next(),
-        None => find_attr(x, prop).map(|(_, _, v)| xml_unescape(v)),
+        None => tag_attr(x, prop, true).map(|(_, _, v)| xml_unescape(v)),
     }?;
     let v = v.trim().to_string();
     (!v.is_empty()).then_some(v)
 }
 
 /// An XMP number: a rational "331/10" or a decimal.
-fn xmp_number(x: &str, prop: &str) -> Option<f64> {
+pub(super) fn xmp_number(x: &str, prop: &str) -> Option<f64> {
     let v = xmp_value(x, prop)?;
     let n = match v.split_once('/') {
         Some((a, b)) => {
@@ -309,6 +389,37 @@ pub fn camera_data(exif: Option<&[u8]>, xmp: Option<&str>) -> Value {
             m.insert(key.into(), json!(v));
         }
     }
+    // Reuse the shared tag reader for the five fields the nine-field compatibility facade lacks.
+    let rows = exif.map(|bytes| photocraft_algo::exif::file_tag_rows(bytes.strip_prefix(b"Exif\0\0").unwrap_or(bytes))).unwrap_or_default();
+    let tag = |tags: &[(&str, u16)]| {
+        tags.iter().find_map(|(group, tag)| {
+            rows.iter().find(|row| row.group == *group && row.tag == *tag).map(|row| row.value.trim().to_string()).filter(|value| !value.is_empty())
+        })
+    };
+    let extra = |tags: &[(&str, u16)], properties: &[&str]| tag(tags).or_else(|| properties.iter().find_map(|property| xmp_value(x, property)));
+    let owner = extra(&[("EXIF", 0xa430)], &["exifEX:CameraOwnerName", "aux:OwnerName"]);
+    let width = extra(&[("EXIF", 0xa002), ("TIFF", 0x0100)], &["exif:PixelXDimension", "tiff:ImageWidth"]);
+    let height = extra(&[("EXIF", 0xa003), ("TIFF", 0x0101)], &["exif:PixelYDimension", "tiff:ImageLength"]);
+    let image_size = width.zip(height).map(|(width, height)| format!("{width} x {height}"));
+    let orientation = extra(&[("TIFF", 0x0112)], &["tiff:Orientation"]);
+    let x_resolution = extra(&[("TIFF", 0x011a)], &["tiff:XResolution"]);
+    let y_resolution = extra(&[("TIFF", 0x011b)], &["tiff:YResolution"]);
+    let unit = extra(&[("TIFF", 0x0128)], &["tiff:ResolutionUnit"]);
+    let resolution = match (x_resolution, y_resolution) {
+        (Some(x), Some(y)) => Some(format!("{x} x {y}")),
+        (Some(value), None) | (None, Some(value)) => Some(value),
+        (None, None) => None,
+    }
+    .map(|value| match unit {
+        Some(unit) => format!("{value} / {unit}"),
+        None => value,
+    });
+    let flash = extra(&[("EXIF", 0x9209)], &["exif:Flash", "exif:Fired"]);
+    for (key, value) in [("owner", owner), ("imageSize", image_size), ("orientation", orientation), ("resolution", resolution), ("flash", flash)] {
+        if let Some(value) = value.map(|value| value.chars().take(200).collect::<String>()).filter(|value| !value.is_empty()) {
+            m.insert(key.into(), json!(value));
+        }
+    }
     Value::Object(m)
 }
 
@@ -337,14 +448,16 @@ fn rdf_end_tag(x: &str) -> Option<(usize, usize)> {
 fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
     let b = x.as_bytes();
     let is_ws = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
-    // One entry per open element: the `(prefix, binds the RDF namespace)` pairs its start tag
-    // declares; the default namespace is the empty prefix.
-    let mut scopes: Vec<Vec<(String, bool)>> = Vec::new();
+    // One entry per open element: the prefixes its start tag declares; the default namespace is
+    // the empty prefix.
+    let mut scopes: Vec<Vec<String>> = Vec::new();
+    // Per prefix, whether each open element declaring it binds the RDF namespace, outermost first.
     // The innermost open element that declares the prefix decides (Namespaces in XML 1.0,
-    // section 6): search the scopes from the innermost outwards, never the flattened list backwards.
-    let resolves_to_rdf = |scopes: &[Vec<(String, bool)>], name: &str| {
+    // section 6), and looking it up does not grow with the nesting depth.
+    let mut bindings: std::collections::HashMap<String, Vec<bool>> = std::collections::HashMap::new();
+    let resolves_to_rdf = |bindings: &std::collections::HashMap<String, Vec<bool>>, name: &str| {
         let (prefix, local) = name.split_once(':').unwrap_or(("", name));
-        local == "RDF" && scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|(p, _)| p == prefix).is_some_and(|(_, rdf)| *rdf)
+        local == "RDF" && bindings.get(prefix).and_then(|b| b.last()).is_some_and(|rdf| *rdf)
     };
     let mut found: Option<(usize, usize, bool)> = None;
     let mut i = 0usize;
@@ -379,10 +492,17 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             let tail = x[name_end..].trim_start_matches([' ', '\t', '\r', '\n']);
             if tail.starts_with('>') {
                 let end = x.len() - tail.len() + 1;
-                if resolves_to_rdf(&scopes, &x[name_start..name_end]) {
-                    found = Some((i, end, resolves_to_rdf(&scopes, "rdf:RDF")));
+                if resolves_to_rdf(&bindings, &x[name_start..name_end]) {
+                    found = Some((i, end, resolves_to_rdf(&bindings, "rdf:RDF")));
                 }
-                scopes.pop();
+                for prefix in scopes.pop().unwrap_or_default() {
+                    if let Some(b) = bindings.get_mut(&prefix) {
+                        b.pop();
+                        if b.is_empty() {
+                            bindings.remove(&prefix);
+                        }
+                    }
+                }
                 i = end;
             } else {
                 i = name_end.max(i + 2);
@@ -436,7 +556,10 @@ fn rdf_end_scan(x: &str) -> Option<(usize, usize, bool)> {
             break;
         }
         if !self_closed {
-            scopes.push(decls);
+            for (prefix, rdf) in &decls {
+                bindings.entry(prefix.clone()).or_default().push(*rdf);
+            }
+            scopes.push(decls.into_iter().map(|(prefix, _)| prefix).collect());
         }
         i = j;
     }
@@ -520,6 +643,45 @@ fn decode_char_refs(s: &str) -> Option<String> {
     Some(out)
 }
 
+/// The packet [`write_file_info`] starts from when the document has none it can edit.
+const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+
+/// File Info's Raw Data preview: the packet OK would leave on the document for the dialog's
+/// `info` ([`write_file_info`]), so the empty starting packet for a document without one (#21953).
+/// A stored packet without an RDF element (malformed) is shown as it is while no field is edited,
+/// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
+/// for it.
+pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
+    checked_file_info_preview(xmp, info).unwrap_or_else(|_| xmp.unwrap_or(EMPTY_PACKET).to_owned())
+}
+
+/// The all-or-nothing packet the Raw Data page can display, or the same validation failure as OK.
+pub fn checked_file_info_preview(xmp: Option<&str>, info: &Value) -> Result<String> {
+    if let Some(updated) = prepare_file_info(xmp, info)? {
+        return Ok(updated);
+    }
+    // No prepared edit means OK will leave the original untouched. Raw Data still
+    // shows a starting packet for a document without meaningful XMP.
+    Ok(xmp.filter(|stored| !stored.trim().is_empty()).unwrap_or(EMPTY_PACKET).to_owned())
+}
+
+/// An unchanged dialog keyword display can be a string even though the packet stores a Bag.
+fn same_keywords(value: &Value, stored: &Value) -> bool {
+    let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    (value.as_str().is_some() && value.as_str() == joined.as_deref()) || field_values("Bag", value) == field_values("Bag", stored)
+}
+
+/// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
+/// as `v`: a list, or a text (split at `;` and `,` for a list kind). Empty values are left out.
+fn field_values(kind: &str, v: &Value) -> Vec<String> {
+    match v {
+        Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
+        Value::String(s) if !s.is_empty() => vec![s.clone()],
+        _ => Vec::new(),
+    }
+}
+
 /// Rewrites only changed File Info fields of an XMP packet (creating one when there is none),
 /// keeping the other properties verbatim. Edited properties move into their own
 /// `rdf:Description` (several descriptions per packet are valid XMP). A packet whose RDF element
@@ -529,9 +691,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let cur = read_file_info(xmp);
     // The dialog submits all fields, including unchanged language alternatives.
     let changed = |key: &str| info.get(key).is_some_and(|v| cur.get(key) != Some(v));
-    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map(str::to_string).unwrap_or_else(|| {
-        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>".to_string()
-    });
+    let mut x = xmp.filter(|s| rdf_end_tag(s).is_some()).map_or_else(|| EMPTY_PACKET.to_string(), str::to_string);
     for (key, prop, _) in INFO_FIELDS.into_iter().chain([("copyrightStatus", "xmpRights:Marked", ""), ("copyrightUrl", "xmpRights:WebStatement", "")]) {
         if !changed(key) {
             continue;
@@ -549,12 +709,7 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     let get = |k: &str| info.get(k).filter(|_| changed(k)).cloned().unwrap_or(Value::Null);
     let mut body = String::new();
     for (key, prop, kind) in INFO_FIELDS {
-        let vals: Vec<String> = match get(key) {
-            Value::Array(a) => a.iter().filter_map(|v| v.as_str()).map(str::to_string).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if kind == "Bag" || kind == "Seq" => s.split([';', ',']).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect(),
-            Value::String(s) if !s.is_empty() => vec![s],
-            _ => Vec::new(),
-        };
+        let vals = field_values(kind, &get(key));
         if vals.is_empty() {
             continue;
         }
@@ -591,12 +746,43 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     x
 }
 
-pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
-    if edits {
-        let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
+    let media = media::edits(p, &media::read(xmp.unwrap_or_default()))?;
+    let current = read_file_info(xmp);
+    let basic: serde_json::Map<_, _> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let value = p.get(key)?;
+            let unchanged = if key == "keywords" && xmp.is_some_and(|stored| !stored.trim().is_empty()) {
+                current.get(key).is_some_and(|stored| same_keywords(value, stored))
+            } else {
+                current.get(key) == Some(value)
+            };
+            (!unchanged).then(|| (key.to_owned(), value.clone()))
+        })
+        .collect();
+    // Validate the text actually emitted by the Basic writer before either edit.
+    // Otherwise an invalid Basic value can make the whole media packet unreadable.
+    for (key, _, kind) in INFO_FIELDS {
+        if let Some(value) = basic.get(key)
+            && field_values(kind, value).iter().any(|text| !valid_xml_text(text))
+        {
+            return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: format!("{key}: contains invalid XML characters") });
+        }
+    }
+    if basic.get("copyrightUrl").and_then(Value::as_str).is_some_and(|text| !valid_xml_text(text)) {
+        return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: "copyrightUrl: contains invalid XML characters".into() });
+    }
+    let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
+    if basic.is_empty() { Ok(media_packet) } else { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), &Value::Object(basic)))) }
+}
+
+pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+    if let Some(new) = prepare_file_info(xmp.as_deref(), p)?
+        && new != xmp.as_deref().unwrap_or_default()
+    {
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())
@@ -606,6 +792,9 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
         m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
+        m.insert("gps".into(), super::info_gps::gps_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
+        m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
+        m.extend(media::read(d.doc.metadata.xmp.as_deref().unwrap_or_default()));
     }
     Ok(info)
 }

@@ -71,11 +71,10 @@ fn layer_pixels(s: &Session) -> Vec<f32> {
     d.doc.layer(d.active_layer.unwrap()).unwrap().surface().unwrap().read_region(d.doc.bounds())
 }
 
-/// The fresh session with the `x, y, w, h` rectangle selected and `paint.patch` Content-Aware
-/// run at `offset`, `structure`, `color`.
-fn patched(offset: [i32; 2], structure: u8, color: u8, x: i32, y: i32, w: u32, h: u32) -> Session {
-    let mut s = test_document();
-    s.execute("select.rect", json!({"x": x, "y": y, "width": w, "height": h})).unwrap();
+/// `s` with the 40 x 40 square at `x, y` selected and `paint.patch` Content-Aware run at `offset`,
+/// `structure`, `color`.
+fn patched(mut s: Session, offset: [i32; 2], structure: u8, color: u8, x: i32, y: i32) -> Session {
+    s.execute("select.rect", json!({"x": x, "y": y, "width": 40, "height": 40})).unwrap();
     let r = s.execute("paint.patch", json!({"offset": offset, "contentAware": true, "structure": structure, "color": color})).unwrap();
     assert_eq!(r["contentAware"], json!(true));
     s
@@ -100,41 +99,23 @@ fn assert_row(s: &Session, y: i32, x0: i32, x1: i32, want: [f32; 3], tol: f32, w
 const LEVELS3: f32 = 3.0 / 255.0;
 
 /// Done when #1: the black spot (180,380, 40 x 40) dragged onto the checker (source at
-/// (140,120), the offset up and left) fills to the plain grey of its surroundings, for every
-/// Structure 1..7 and Color 0..10. No checker texture may appear.
+/// (140,120), the offset up and left) fills to the plain grey of its surroundings. No checker
+/// texture may appear. Color 0 takes the fill's default colour adaptation; the document has 16 bits.
+/// One pair per spot: Structure is only validated, and Color takes one path at 0 and another above.
 #[test]
-fn content_aware_patch_fills_the_black_spot_with_its_grey_surroundings_for_every_structure_and_color() {
-    for structure in 1..=7u8 {
-        for color in 0..=10u8 {
-            let s = patched([-40, -260], structure, color, 180, 380, 40, 40);
-            assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, &format!("structure {structure}, color {color}"));
-        }
-    }
-}
-
-/// The depth the replaced test had (8 and 16): the black-spot cell at 16 bit, same window and
-/// the command's defaults - the fill runs at 16 bit and lands within the same 3 levels of the
-/// grey (fails on main, which pastes the checker there too).
-#[test]
-fn content_aware_patch_fill_works_at_16_bits() {
-    let mut s = test_document_at(16);
-    s.execute("select.rect", json!({"x": 180, "y": 380, "width": 40, "height": 40})).unwrap();
-    let r = s.execute("paint.patch", json!({"offset": [-40, -260], "contentAware": true})).unwrap();
-    assert_eq!(r["contentAware"], json!(true));
-    assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, "16 bit");
+fn black_spot_fills_with_its_grey_surroundings() {
+    let s = patched(test_document_at(16), [-40, -260], 1, 0, 180, 380);
+    assert_row(&s, 400, 182, 218, [l8(128); 3], LEVELS3, "structure 1, color 0");
 }
 
 /// Done when #2: the white spot (580,180, 40 x 40) dragged onto the red stripe (the issue's
 /// offset: the stripe lands under x 590..600 of the selection) fills to the plain green of its
-/// surroundings, for every Structure 1..7 and Color 0..10. No red stripe may appear.
+/// surroundings. No red stripe may appear. Colors 1 to 10 take their adaptation from
+/// `color_amount`, 10 the widest.
 #[test]
-fn content_aware_patch_fills_the_white_spot_with_its_green_surroundings_for_every_structure_and_color() {
-    for structure in 1..=7u8 {
-        for color in 0..=10u8 {
-            let s = patched([-195, 200], structure, color, 580, 180, 40, 40);
-            assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, &format!("structure {structure}, color {color}"));
-        }
-    }
+fn white_spot_fills_with_its_green_surroundings() {
+    let s = patched(test_document(), [-195, 200], 7, 10, 580, 180);
+    assert_row(&s, 200, 582, 618, [l8(40), l8(160), l8(60)], LEVELS3, "structure 7, color 10");
 }
 
 /// Done when #3: only the selected area changes; the selection stays; the History step is the

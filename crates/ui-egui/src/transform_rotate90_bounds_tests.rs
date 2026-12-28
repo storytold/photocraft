@@ -13,7 +13,7 @@ use crate::state::Tool;
 type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 /// The epic's measured document: 800 x 600 with a red 300 x 200 pixel layer at 100,100.
-fn harness(depth: u32) -> AppHarness {
+fn app_for_transform(depth: u32) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 800, "height": 600, "depth": depth})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -22,6 +22,11 @@ fn harness(depth: u32) -> AppHarness {
     app.run("select.deselect", json!({})).unwrap();
     app.sync_views();
     app.ui.tool = Tool::Move;
+    app
+}
+
+fn harness(depth: u32) -> AppHarness {
+    let app = app_for_transform(depth);
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1200.0, 900.0)).build_app(
         |ui, app: &mut PhotocraftApp| {
             egui::CentralPanel::default().show(ui, |ui| crate::canvas::testing::document_area(app, ui));
@@ -47,14 +52,14 @@ fn commit(h: &mut AppHarness) {
 }
 
 /// The active layer's `layer.list` bounds, `[x, y, w, h]`.
-fn bounds(h: &mut AppHarness) -> Value {
-    let list = h.state_mut().session.execute("layer.list", json!({})).unwrap();
+fn bounds(app: &mut PhotocraftApp) -> Value {
+    let list = app.session.execute("layer.list", json!({})).unwrap();
     list["layers"].as_array().unwrap().iter().find(|l| l["active"] == true).unwrap()["bounds"].clone()
 }
 
 /// The active layer's pixels over the whole canvas.
-fn pixels(h: &AppHarness) -> Vec<f32> {
-    let st = h.state().session.active().unwrap();
+fn pixels(app: &PhotocraftApp) -> Vec<f32> {
+    let st = app.session.active().unwrap();
     st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
 }
 
@@ -80,32 +85,41 @@ fn rotate_and_flip_presets_commit_whole_pixel_bounds() {
             boxed.run_steps(4);
             commit(&mut boxed);
             assert_eq!(history(&boxed), before + 1, "{depth} bit {id}: one Free Transform step");
-            assert_eq!(bounds(&mut boxed), json!(expected), "{depth} bit {id}: bounds after Free Transform");
+            assert_eq!(bounds(boxed.state_mut()), json!(expected), "{depth} bit {id}: bounds after Free Transform");
 
-            let mut direct = harness(depth);
-            direct.state_mut().run(id, json!({})).unwrap();
+            let mut direct = app_for_transform(depth);
+            direct.run(id, json!({})).unwrap();
             assert_eq!(bounds(&mut direct), json!(expected), "{depth} bit {id}: bounds of the direct command");
-            assert!(pixels(&boxed) == pixels(&direct), "{depth} bit {id}: the same pixels as the direct command");
+            assert!(pixels(boxed.state()) == pixels(&direct), "{depth} bit {id}: the same pixels as the direct command");
         }
     }
 }
 
-/// A real sub-pixel move keeps its fraction: only float noise snaps to the grid.
+/// The box keeps a real fraction, only float noise snaps to the grid. A plain move then lands on whole pixels, as in
+/// the reference application (#28955); a turned box commits the fraction it showed.
 #[test]
-fn a_fractional_move_commits_unrounded() {
+fn a_fractional_move_lands_on_whole_pixels_and_a_turned_box_keeps_its_fraction() {
+    let shift = Vec2::new(0.25, 0.5);
     for depth in [8, 16] {
-        let mut boxed = harness(depth);
-        open_box(&mut boxed);
-        boxed.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.moved(Vec2::new(0.25, 0.5)));
-        let quad = boxed.state().ui.transform.as_ref().unwrap().quad_array();
-        assert_eq!(quad, [[100.25, 100.5], [400.25, 100.5], [400.25, 300.5], [100.25, 300.5]], "{depth} bit");
-        let interpolation = boxed.state().ui.transform.as_ref().unwrap().session.interpolation().id();
-        commit(&mut boxed);
-        // The fraction spreads the edges over one more column and row.
-        assert_eq!(bounds(&mut boxed), json!([100, 100, 301, 201]), "{depth} bit");
+        for turned in [false, true] {
+            let case = format!("{depth} bit, turned: {turned}");
+            let mut boxed = harness(depth);
+            open_box(&mut boxed);
+            let turn = if turned { 30.0_f64.to_radians() } else { 0.0 };
+            boxed.state_mut().ui.transform.as_mut().unwrap().edit_box(|b| *b = b.turned_about_pivot(turn).moved(shift));
+            let quad = boxed.state().ui.transform.as_ref().unwrap().quad_array();
+            let interpolation = boxed.state().ui.transform.as_ref().unwrap().session.interpolation().id();
+            if !turned {
+                assert_eq!(quad, [[100.25, 100.5], [400.25, 100.5], [400.25, 300.5], [100.25, 300.5]], "{case}");
+            }
+            commit(&mut boxed);
+            if !turned {
+                assert_eq!(bounds(boxed.state_mut()), json!([100, 101, 300, 200]), "{case}: whole pixels, halves up");
+            }
 
-        let mut direct = harness(depth);
-        direct.state_mut().run("edit.transform", json!({"rect": [100, 100, 400, 300], "quad": quad, "interpolation": interpolation})).unwrap();
-        assert!(pixels(&boxed) == pixels(&direct), "{depth} bit: the box committed the quad it showed");
+            let mut direct = app_for_transform(depth);
+            direct.run("edit.transform", json!({"rect": [100, 100, 400, 300], "quad": quad, "interpolation": interpolation})).unwrap();
+            assert!(pixels(boxed.state()) == pixels(&direct), "{case}: the box committed the quad it showed");
+        }
     }
 }

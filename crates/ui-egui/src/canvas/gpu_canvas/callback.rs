@@ -1,5 +1,5 @@
 use super::resources::{CanvasStyle, Resources, ViewGpu, f32_bytes};
-use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIEW_UNIFORM_SIZE, ViewParams, wgpu};
+use super::{CallbackResources, CallbackTrait, CheckerUnder, ScreenDescriptor, VIEW_FLOATS, VIEW_UNIFORM_SIZE, ViewParams, wgpu};
 
 // ---------------------------------------------------------------------------------------------
 // Per-frame callback
@@ -7,11 +7,16 @@ use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIE
 pub(super) struct CanvasCallback {
     pub(super) rect: egui::Rect,
     pub(super) params: ViewParams,
+    /// The checkerboard under the picture, which the shader mixes with it.
+    pub(super) checker: Option<CheckerUnder>,
 }
 
-/// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest.
-pub(super) fn filter_mode(scale: f32) -> (f32, f32) {
-    if scale < 0.999 {
+/// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest, 3 nearest on the full-resolution level
+/// (`unfiltered`, at any zoom).
+pub(super) fn filter_mode(scale: f32, unfiltered: bool) -> (f32, f32) {
+    if unfiltered {
+        (3.0, 0.0)
+    } else if scale < 0.999 {
         (0.0, (-scale.log2()).max(0.0))
     } else if (scale - scale.round()).abs() < 1e-3 || scale >= 2.0 {
         (2.0, 0.0)
@@ -76,8 +81,15 @@ impl CanvasCallback {
         // goes there, so it covers just the pixels the checkerboard does (#17099).
         let (exact, _) = self.exact_placement(ppp);
         let shift = [exact[0] - origin[0], exact[1] - origin[1]].map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0.0 });
-        let (mode, lod) = filter_mode(scale);
+        let (mode, lod) = filter_mode(scale, p.unfiltered);
         let g = style.gamut_color;
+        let (cell, at, light, dark) = match self.checker {
+            Some(c) if c.cell > 0.0 && c.origin.is_finite() => {
+                let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+                (c.cell, [c.origin.x * ppp, c.origin.y * ppp], rgb(c.light), rgb(c.dark))
+            }
+            _ => (0.0, [0.0; 2], [0.0; 3], [0.0; 3]),
+        };
         // 32-bit preview: linear-light gain 2^exposure (0 = off) and 1 / gamma.
         let (gain, inv_gamma) = match p.hdr {
             Some([e, gm]) if e.is_finite() && gm.is_finite() && gm > 0.0 => (2f32.powf(e.clamp(-20.0, 20.0)), 1.0 / gm.max(0.01)),
@@ -87,7 +99,7 @@ impl CanvasCallback {
             screen[0] as f32,
             screen[1] as f32,
             scale,
-            ppp,
+            cell,
             origin[0],
             origin[1],
             p.doc_size[0] as f32,
@@ -96,17 +108,17 @@ impl CanvasCallback {
             lod,
             shift[0],
             shift[1],
-            0.0,
-            0.0,
+            at[0],
+            at[1],
             p.display as f32,
             if out_linear { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
-            0.0,
+            light[0],
+            light[1],
+            light[2],
             style.gamut_opacity,
-            0.0,
-            0.0,
-            0.0,
+            dark[0],
+            dark[1],
+            dark[2],
             gain,
             g[0],
             g[1],
@@ -140,6 +152,7 @@ impl CallbackTrait for CanvasCallback {
             return Vec::new();
         }
         let data = self.uniforms(screen.size_in_pixels, screen.pixels_per_point, res.out_linear, &res.style);
+        let health = res.health.clone();
         let (bgl, sampler) = (&res.view_bgl, &res.sampler);
         let v = res.views.entry(self.params.view_key).or_insert_with(|| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -156,11 +169,14 @@ impl CallbackTrait for CanvasCallback {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                 ],
             });
-            ViewGpu { buffer, bind_group, frame_data: [f32::NAN; VIEW_FLOATS] }
+            ViewGpu { buffer, bind_group, frame_data: [f32::NAN; VIEW_FLOATS], idle: 0 }
         });
+        v.idle = 0;
         if v.frame_data != data {
-            queue.write_buffer(&v.buffer, 0, &f32_bytes(&data));
-            v.frame_data = data;
+            // A device lost before its callback ran panics inside the write (#13529).
+            if health.guard(Some(device), || queue.write_buffer(&v.buffer, 0, &f32_bytes(&data))).is_some() {
+                v.frame_data = data;
+            }
         }
         Vec::new()
     }

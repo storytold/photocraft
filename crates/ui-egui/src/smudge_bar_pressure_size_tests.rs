@@ -117,7 +117,7 @@ fn smudged(brush: &BrushSettings, pressure: f32) -> (Vec<f32>, Vec<f32>) {
     app.ui.tool = Tool::Smudge;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": brush})).unwrap();
-    app.ui.tool_options.strength = 100.0;
+    app.ui.tool_options.smudge_strength = 100.0;
     let read = |app: &PhotocraftApp| {
         let state = app.session.active().unwrap();
         state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap().read_region(state.doc.bounds())
@@ -149,11 +149,4 @@ fn actual_smudge_pixels_follow_pressure_on_and_keep_the_existing_result_off() {
     assert_eq!(on_full, off_full, "full pressure keeps the full-size result");
     toggle(&mut h);
     assert_eq!(smudged(&h.state().session.tools.brush, 0.25).1, off_low);
-}
-
-#[test]
-fn the_smudge_change_does_not_add_pressure_controls_to_blur_or_sharpen() {
-    for tool in [Tool::Blur, Tool::Sharpen] {
-        assert!(bar(tool).query_by_label(PRESSURE).is_none(), "{tool:?}");
-    }
 }

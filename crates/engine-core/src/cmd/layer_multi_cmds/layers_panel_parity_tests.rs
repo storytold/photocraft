@@ -32,6 +32,31 @@ fn preview_matches_real_move_and_never_edits_document_or_history() {
     assert_eq!(candidate, *s.active().unwrap().doc, "visual preview must match committed layer order");
 }
 
+#[test]
+fn move_to_rejects_an_unknown_copy_option_before_editing() {
+    let (mut s, ids) = new_session();
+    let source = ids[0];
+    let target = ids[2];
+    let active = s.active().unwrap();
+    let before = active.doc.clone();
+    let active_layer = active.active_layer;
+    let history = active.history.past_len();
+    let error = s.execute("layer.moveTo", json!({"layer": source.0, "target": target.0, "copi": true})).unwrap_err().to_string();
+    assert!(error.contains("unknown parameter `copi`"), "{error}");
+    let active = s.active().unwrap();
+    assert_eq!(active.doc, before);
+    assert_eq!(active.active_layer, active_layer);
+    assert_eq!(active.history.past_len(), history);
+
+    let result = s.execute("layer.moveTo", json!({"layer": {"name": "Test 0"}, "target": target.0, "copy": true})).unwrap();
+    let duplicate = LayerId(result["layer"].as_u64().unwrap());
+    let active = s.active().unwrap();
+    assert_ne!(duplicate, source);
+    assert_eq!(active.doc.path_of(source), before.path_of(source));
+    assert!(active.doc.layer(duplicate).is_some());
+    assert_eq!(active.history.past_len(), history + 1);
+}
+
 /// A previewed ⌥-drag copy names its layers like the committed copy, with and without the "copy" suffix option.
 #[test]
 fn preview_copy_and_no_copy_suffix_option_match_committed_layers() {
@@ -149,6 +174,39 @@ fn preview_follows_clip_groups_like_the_committed_reorder() {
     let s = clip_stack("B C1* C2* U");
     let (u, c1) = (id_of(&s, "U"), id_of(&s, "C1"));
     assert_preview_is_commit(s, json!({"layer": u, "target": c1, "position": "above", "copy": true}), "Background B C1* U copy* C2* U");
+}
+
+/// Copies dropped together keep their clip group when the base is part of the drag.
+#[test]
+fn preview_preserves_copied_clip_groups_like_the_committed_reorder() {
+    let s = clip_stack("B C1* C2* U");
+    let (base, clipped, target) = (id_of(&s, "B"), id_of(&s, "C1"), id_of(&s, "U"));
+    assert_preview_is_commit(
+        s,
+        json!({"layers": [base, clipped], "target": target, "position": "above", "copy": true}),
+        "Background B C1* C2* U B copy C1 copy*",
+    );
+
+    // Without its base, a clipped layer copied to a standalone slot is no longer clipped.
+    let s = clip_stack("B C1* C2* U");
+    let (clipped, target) = (id_of(&s, "C1"), id_of(&s, "U"));
+    assert_preview_is_commit(s, json!({"layer": clipped, "target": target, "position": "above", "copy": true}), "Background B C1* C2* U C1 copy");
+}
+
+/// Copies of a base and its clipped layer dropped inside a clip group join it, as any layer added
+/// there does: the group's own layers keep their base. On top of a group they keep their own.
+#[test]
+fn preview_joins_copied_clip_groups_dropped_inside_a_group_like_the_committed_reorder() {
+    for (target, pos, want) in [
+        ("C1", "above", "Background B C1* B copy* C1 copy* C2* U"),
+        ("C2", "below", "Background B C1* B copy* C1 copy* C2* U"),
+        ("B", "above", "Background B B copy* C1 copy* C1* C2* U"),
+        ("C2", "above", "Background B C1* C2* B copy C1 copy* U"),
+    ] {
+        let s = clip_stack("B C1* C2* U");
+        let (base, clipped, target) = (id_of(&s, "B"), id_of(&s, "C1"), id_of(&s, target));
+        assert_preview_is_commit(s, json!({"layers": [base, clipped], "target": target, "position": pos, "copy": true}), want);
+    }
 }
 
 /// Copying the locked Background in a preview gives the same unlocked copy, joining the clip group it lands in, as the command.

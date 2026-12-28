@@ -8,8 +8,8 @@ use super::*;
 const MODES: [&str; 3] = ["image.mode.grayscale", "image.mode.cmyk", "image.mode.lab"];
 
 /// Indexed Color flattens the document, so the source no longer holds the active layer: the
-/// refusal still names the colour mode, which its RGB pixel format would hide. (Multichannel leaves
-/// no layer, so the command is unavailable there before any source is read.)
+/// refusal still names the colour mode, which its RGB pixel format would hide. (Multichannel keeps
+/// its image in the ink channels: see `art_history_multichannel_tests.rs`.)
 #[test]
 fn a_source_of_another_color_mode_is_refused() {
     let cases = [8u64, 16].into_iter().flat_map(|depth| MODES.map(move |mode| (depth, mode)));

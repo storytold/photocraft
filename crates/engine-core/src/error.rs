@@ -1,6 +1,47 @@
 use super::LayerId;
 use crate::command_hints;
 
+/// Stable categories shared by the desktop control channel and headless automation.
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationErrorCode {
+    UnknownCommand,
+    CommandDisabled,
+    NoDocument,
+    InvalidParameters,
+    PathNotAuthorized,
+    FileNotFound,
+    Cancelled,
+    BudgetExceeded,
+    InternalError,
+}
+
+/// Numeric fields for an automation client to explain or handle a PSD memory refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutomationMemoryError {
+    pub required: u64,
+    pub soft_limit: Option<u64>,
+    pub hard_limit: u64,
+    pub available_ram: Option<u64>,
+}
+
+impl AutomationMemoryError {
+    pub fn insert_into(self, value: &mut serde_json::Value) {
+        use serde_json::json;
+        value["required"] = json!(self.required);
+        value["hard"] = json!(self.hard_limit);
+        value["hardLimit"] = json!(self.hard_limit);
+        if let Some(soft) = self.soft_limit {
+            value["soft"] = json!(soft);
+            value["softLimit"] = json!(soft);
+        }
+        if let Some(available) = self.available_ram {
+            value["available"] = json!(available);
+            value["availableRam"] = json!(available);
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum EngineError {
     /// Displays with the nearest registered ids, if any ([`command_hints`], #3674).
@@ -45,6 +86,12 @@ pub enum EngineError {
     SourceChanged { name: String },
     #[error("{0}")]
     Other(String),
+    /// A host capability or automation request refused the operation with its own message.
+    #[error("{message}")]
+    Automation { code: AutomationErrorCode, message: String },
+    /// A host importer reported a memory refusal and supplied its original display message.
+    #[error("{message}")]
+    AutomationMemory { message: String, memory: AutomationMemoryError },
     /// A batch or droplet stopped at its nesting or shared playback-step limit. A batch whose
     /// step hits one fails that input instead of saving it unprocessed.
     #[error("{0}")]
@@ -111,7 +158,7 @@ fn unmeasured_scratch_hint(unmeasured: bool) -> &'static str {
 }
 
 /// A size for people, next to the exact byte count: "21.5 GiB", "900 MiB", "17 B".
-fn bytes_text(bytes: &u64) -> String {
+pub(crate) fn bytes_text(bytes: &u64) -> String {
     const GIB: u64 = 1 << 30;
     const MIB: u64 = 1 << 20;
     if *bytes >= GIB {
@@ -126,6 +173,46 @@ fn bytes_text(bytes: &u64) -> String {
 pub type Result<T> = std::result::Result<T, EngineError>;
 
 impl EngineError {
+    /// Classifies an error before displaying it, so localization and suggestions cannot
+    /// change how automation callers interpret a failure.
+    pub fn automation_code(&self) -> AutomationErrorCode {
+        use AutomationErrorCode as Code;
+        match self {
+            Self::UnknownCommand(_) => Code::UnknownCommand,
+            Self::Disabled(..) => Code::CommandDisabled,
+            Self::NoDocument => Code::NoDocument,
+            Self::BadParams { .. } => Code::InvalidParameters,
+            Self::Cancelled => Code::Cancelled,
+            Self::BatchLimit(_) | Self::PsdApprovalRequired { .. } | Self::PsdHardBudget { .. } | Self::AutomationMemory { .. } => Code::BudgetExceeded,
+            Self::Automation { code, .. } => *code,
+            _ => Code::InternalError,
+        }
+    }
+
+    pub fn automation_memory(&self) -> Option<AutomationMemoryError> {
+        match *self {
+            Self::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. } => {
+                Some(AutomationMemoryError { required, soft_limit: Some(soft_limit), hard_limit, available_ram })
+            }
+            Self::PsdHardBudget { required, limit, free_memory, .. } => {
+                Some(AutomationMemoryError { required, soft_limit: None, hard_limit: limit, available_ram: free_memory })
+            }
+            Self::AutomationMemory { memory, .. } => Some(memory),
+            _ => None,
+        }
+    }
+
+    /// Adds wire fields alongside the error message the caller already chose to display.
+    pub fn insert_automation_fields(&self, value: &mut serde_json::Value) {
+        value["errorCode"] = serde_json::json!(self.automation_code());
+        if let Self::Disabled(_, reason) | Self::Automation { code: AutomationErrorCode::CommandDisabled, message: reason } = self {
+            value["reason"] = serde_json::json!(reason);
+        }
+        if let Some(memory) = self.automation_memory() {
+            memory.insert_into(value);
+        }
+    }
+
     /// Whether an approval-required error also carries the unknown-capacity warning: capacity was
     /// unknown when the estimate was made and the estimate is above the warning threshold. A
     /// fresh measurement or a known capacity never sets it, and no number is invented for a
@@ -156,13 +243,15 @@ pub fn io_open_error(name: &str, error: photocraft_io::IoError) -> EngineError {
 /// so a file that cannot be read as it says so instead of naming a made-up `<stem>.<as>` file.
 pub(crate) fn io_open_as_error(name: &str, as_ext: &str, error: photocraft_io::IoError) -> EngineError {
     match io_open_error(name, error) {
-        EngineError::Other(message) => {
-            let detail = message.strip_prefix(&format!("{name}: ")).unwrap_or(&message);
-            let format = as_ext.trim_start_matches('.').to_ascii_uppercase();
-            EngineError::Other(format!("\"{name}\" could not be opened as {format}: {detail}"))
-        }
+        EngineError::Other(message) => open_as_failure(name, as_ext, message.strip_prefix(&format!("{name}: ")).unwrap_or(&message)),
         other => other,
     }
+}
+
+/// The Open As wording for a failure: `"<name>" could not be opened as <FORMAT>: <detail>`.
+pub(crate) fn open_as_failure(name: &str, as_ext: &str, detail: &str) -> EngineError {
+    let format = as_ext.trim_start_matches('.').to_ascii_uppercase();
+    EngineError::Other(format!("\"{name}\" could not be opened as {format}: {detail}"))
 }
 
 impl From<photocraft_raster::AllocationError> for EngineError {
