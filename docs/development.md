@@ -65,6 +65,11 @@ top-level entries, including non-presets. Larger folders show a warning and
 leave the regular settings available. Leave the variable unset to keep the regular
 settings panel. The browser version does not read this folder.
 
+On Windows, RAW Develop keeps the preset folder open so a replacement folder
+cannot silently change which files the list reads. Before renaming or replacing
+the whole folder, close every RAW Develop window that uses it. Reopen RAW
+Develop after the change to refresh the list.
+
 Select a name to preview it. Switching presets starts from the same edit until
 you change a setting by hand. **Amount** at 100 uses the imported settings.
 At zero it restores the starting edit. Intermediate amounts blend supported
