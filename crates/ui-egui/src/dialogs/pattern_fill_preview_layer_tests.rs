@@ -294,3 +294,31 @@ fn values_that_failed_for_a_missing_pattern_are_tried_again_when_the_library_has
     crate::dialogs::take_results(&mut app, &ctx);
     assert!(listed(&app).is_some(), "the same values list the layer once the library holds the pattern");
 }
+
+/// #34791: changing phase after the host pass (as a drag in a floating document window does) keeps
+/// listing the new layer until the next pass rebuilds it.
+#[test]
+fn set_phase_after_take_keeps_the_new_layer_listed_until_the_next_pass() {
+    let (mut app, _) = app_with_red();
+    open_create(&mut app);
+    let ctx = app.ctx().clone();
+    crate::dialogs::take_results(&mut app, &ctx);
+    let before_rows = rows(&panel(&app));
+    let new = listed(&app).expect("listed after open").layer;
+    let before_key = panel_key(&app);
+
+    app.framework.dialogs.get_mut::<PatternFillDialog>().unwrap().set_phase([12.0, -5.0]);
+    let tree = panel(&app);
+    assert_eq!(rows(&tree), before_rows, "the new layer stays listed before the next pass");
+    assert_eq!(tree.selection().active, Some(new), "and stays active");
+    assert_eq!(panel_key(&app), before_key);
+
+    crate::dialogs::take_results(&mut app, &ctx);
+    let updated = listed(&app).expect("rebuilt after next pass");
+    assert_ne!(updated.layer, LayerId(0));
+    let LayerContent::Fill(Fill::Pattern { phase, .. }) = &updated.doc.layer(updated.layer).unwrap().content else {
+        panic!("expected pattern fill layer");
+    };
+    assert_eq!(*phase, (12.0, -5.0));
+    assert_ne!(panel_key(&app), before_key, "rebuilding changes panel_key so panels redraw");
+}
