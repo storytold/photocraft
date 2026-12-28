@@ -36,7 +36,6 @@ pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
 pub mod coverage;
-mod cutout;
 mod denoise;
 pub mod dff;
 pub mod direct;
