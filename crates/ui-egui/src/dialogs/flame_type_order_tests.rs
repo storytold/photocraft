@@ -68,7 +68,8 @@ fn pixel_hash(app: &PhotocraftApp) -> u64 {
 
 /// Every value keeps drawing its own type: the primitives and the pixels of each, measured before
 /// the reorder, stay the same after it. The pixel hashes were measured again after the flame
-/// strength change (strand coverage build-up), which alters the pixels of every type.
+/// strength change (strand coverage build-up), which alters the pixels of every type. Candle Light
+/// was measured again after it became one tapering candle along each subpath (#30297).
 #[test]
 fn every_value_still_draws_its_own_type() {
     let mut got = Vec::new();
@@ -87,7 +88,7 @@ const WANT: [(&str, u64, u64); 6] = [
     ("multipleFlamesOneDirection", 246, 17597321982407985855),
     ("multipleFlamesPathDirections", 246, 11493619419470263149),
     ("multipleFlamesVariousLength", 246, 9669151396126221426),
-    ("candleLight", 247, 7692224669732793193),
+    ("candleLight", 20, 9081063195701634116),
 ];
 
 #[test]

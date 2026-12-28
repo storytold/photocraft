@@ -45,12 +45,16 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
-/// Layer › Matting: a pixel layer that is visible, with no selection active, its pixels (not its mask) targeted, in an
-/// 8 or 16 bit document (#30537). A layer hidden only through its group, a single targeted colour channel, an alpha or
-/// vector mask target and Quick Mask were not measured and keep today's state.
+/// Layer › Matting: a pixel layer that isn't the Background (#30578) and is visible, with no selection active, its
+/// pixels (not its mask) targeted, in an 8 or 16 bit document (#30537). A layer hidden only through its group, a single
+/// targeted colour channel, an alpha or vector mask target and Quick Mask were not measured and keep today's state.
 fn can_matte(s: &Session) -> Enabled {
-    let layer = has_raster_layer(s)?;
+    has_raster(s)?;
+    let layer = active_layer(s)?;
     let d = s.active().ok_or("no document open")?;
+    if d.doc.is_background(layer.id) {
+        return Err("the Background layer has no transparent edge to matte (Layer › New › Layer from Background makes it a normal layer)".into());
+    }
     if d.doc.selection.is_some() {
         return Err("a selection is active: deselect first".into());
     }
@@ -67,9 +71,14 @@ fn can_matte(s: &Session) -> Enabled {
     Ok(())
 }
 
-fn has_raster_layer(s: &Session) -> std::result::Result<&Layer, String> {
-    has_raster(s)?;
-    active_layer(s)
+/// Remove Black Matte and Remove White Matte: [`can_matte`], and not with the Background among the selected layers,
+/// whichever is active (#30604). Several ordinary pixel layers aren't measured and keep them on the active layer.
+fn can_remove_matte(s: &Session) -> Enabled {
+    can_matte(s)?;
+    if s.active().is_some_and(|d| d.selected_layers().iter().any(|id| d.doc.is_background(*id))) {
+        return Err("the Background layer is among the selected layers: select only the pixel layer".into());
+    }
+    Ok(())
 }
 
 fn can_mask_from_transparency(s: &Session) -> Enabled {
@@ -110,6 +119,15 @@ pub(crate) fn explicit_mask_from_transparency_enabled(s: &Session, id: &str, p: 
 fn has_raster_with_mask(s: &Session) -> Enabled {
     has_raster(s)?;
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
+}
+
+/// [`can_matte`] that also needs an enabled layer mask. Color Decontaminate is for a layer
+/// cut out with a layer mask (#27187), so it is greyed without an enabled one, as in the reference:
+/// no mask, a disabled mask, or a vector mask alone (#27198).
+fn has_raster_with_enabled_mask(s: &Session) -> Enabled {
+    can_matte(s)?;
+    has_raster_with_mask(s)?;
+    if active_layer(s)?.mask.as_ref().is_some_and(|m| m.enabled) { Ok(()) } else { Err("the layer mask is disabled".into()) }
 }
 
 fn has_selection_layer(s: &Session) -> Enabled {
@@ -759,6 +777,7 @@ fn native(_: &Session) -> Enabled {
 
 fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    super::enabled::check_layer_style_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     s.edit("Blending Options", |doc, _| apply_blending_options(doc, id, p))?;
     Ok(Value::Null)
 }
@@ -1563,14 +1582,14 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
         spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
-        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_matte, |s, _| remove_matte(s, false)),
-        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_matte, |s, _| remove_matte(s, true)),
+        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, false)),
+        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, true)),
         spec!(
             "layer.matting.colorDecontaminate",
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            can_matte,
+            has_raster_with_enabled_mask,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1598,7 +1617,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Blending Options…",
             ["Layer", "Layer Style"],
             r##"{"layer":id?,"blend":"normal|multiply|…"?,"opacity":0..100?,"fillOpacity":0..100?,"blendIf":{"channel":"gray|red|green|blue|cyan|…"|index="gray","thisLayer":[black,white]|[blackLo,blackHi,whiteLo,whiteHi]?,"underlying":[…]?}|[{…},…]|null?,"channels":[bool,…]?,"knockout":"none|shallow|deep"?,"blendInteriorEffectsAsGroup":bool?,"blendClippedLayersAsGroup":bool?,"transparencyShapesLayer":bool?,"layerMaskHidesEffects":bool?,"vectorMaskHidesEffects":bool?} (Blend If values 0..255; split points fade; null resets. Advanced Blending: channels = which colour channels blend (R G B / C M Y K / L a b); PhotoCraft's defaults are knockout none, interior effects off, clipped layers as group on, transparency shapes on, masks hide effects off)"##,
-            has_layer,
+            super::enabled::layer_style_allowed,
             blending_options
         ),
         spec!(
@@ -1668,6 +1687,9 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod blend_into_scene;
 
 #[cfg(test)]
+#[path = "color_decontaminate_enabled_tests.rs"]
+mod color_decontaminate_enabled_tests;
+#[cfg(test)]
 #[path = "color_decontaminate_mask_tests.rs"]
 mod color_decontaminate_mask_tests;
 #[cfg(test)]
@@ -1709,6 +1731,14 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "matting_background_tests.rs"]
+mod matting_background_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_selected_layers_tests.rs"]
+mod remove_matte_selected_layers_tests;
 
 #[cfg(test)]
 #[path = "layer_mask_from_transparency_locks_tests.rs"]
