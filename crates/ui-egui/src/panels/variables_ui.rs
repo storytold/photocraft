@@ -7,18 +7,20 @@
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::params`] passes it straight through.
 
-use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Mixed, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Politeness, Props as _, Show as _, ShowCollection as _, ShowContainer as _, announce};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft::ui::display::Text;
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, PromptAnswer, PromptChoice, StackDialog, StandardPrompt, dialog_id};
+use craft::ui::display::{Icon, Text};
 use craft::ui::layout_components::Row;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
-use craft::ui::pickers::Select;
+use craft::ui::pickers::{ComboBox, Select};
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, with_env};
+use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::sections::GroupBox;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use craft::ui::text::TextField;
@@ -112,6 +114,22 @@ pub struct DataSetRow {
     pub values: Vec<SetValue>,
 }
 
+/// A name typed on the Define page that a variable of the same type on another layer already has: the row keeps its
+/// name until the question whether to use that variable is answered (#26719).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UseExisting {
+    /// The row of `defs` the name was typed on.
+    pub row: usize,
+    /// That row's layer, so an answer never lands on another row.
+    pub layer: u64,
+    /// The existing variable's name.
+    pub name: String,
+    /// Whether the question is on screen.
+    #[serde(default)]
+    pub asked: bool,
+}
+
 /// What the dialog edits. Its JSON is what `ui.inspect` lists and `ui.dialog.set` takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,6 +142,13 @@ pub struct VariablesState {
     pub page: Page,
     /// The data set the Data Sets page shows, always within `data_sets`.
     pub cur: usize,
+    /// The typed name waiting for its Use Variable / Cancel answer; OK waits for it too. Not part of the JSON: the
+    /// question is a prompt of its own, and `ui.dialog.set` takes every field `ui.inspect` lists.
+    #[serde(skip)]
+    pub use_existing: Option<UseExisting>,
+    /// The row whose Name field takes the focus at the next pass: where Cancel of that question returns to.
+    #[serde(skip)]
+    focus_name: Option<usize>,
 }
 
 fn method_name(m: &photocraft_doc::PixelMethod) -> &'static str {
@@ -191,7 +216,7 @@ impl VariablesState {
                     .collect(),
             })
             .collect();
-        let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
+        let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0), ..Default::default() };
         state.clamp();
         state
     }
@@ -206,6 +231,106 @@ impl VariablesState {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
     }
 
+    /// The rows of the variable that row `at` belongs to, itself left out: the same name and type on other layers.
+    fn linked(defs: &[VarDef], at: usize) -> impl Iterator<Item = (usize, &VarDef)> {
+        let own = defs.get(at);
+        defs.iter().enumerate().filter(move |(i, d)| *i != at && own.is_some_and(|own| d.name == own.name && d.ty == own.ty && d.layer != own.layer))
+    }
+
+    /// Whether another row on row `at`'s layer already has `name`. Linking the row to that name would give the layer
+    /// the variable twice, which `image.variables.define` refuses.
+    fn on_own_layer(defs: &[VarDef], at: usize, name: &str) -> bool {
+        defs.get(at).is_some_and(|own| defs.iter().enumerate().any(|(i, d)| i != at && d.layer == own.layer && d.name == name))
+    }
+
+    /// The names the Name list of row `at` offers: the other variables of the row's type on other layers, each once,
+    /// in the order they were defined. A name the row's own layer already has is left out.
+    fn other_variables(defs: &[VarDef], at: usize) -> Vec<String> {
+        let Some(own) = defs.get(at) else { return Vec::new() };
+        let here: std::collections::HashSet<&str> = defs.iter().filter(|d| d.layer == own.layer).map(|d| d.name.as_str()).collect();
+        let mut seen = std::collections::HashSet::new();
+        defs.iter()
+            .filter(|d| d.ty == own.ty && d.layer != own.layer && !here.contains(d.name.as_str()) && seen.insert(d.name.as_str()))
+            .map(|d| d.name.clone())
+            .collect()
+    }
+
+    /// The data set value kind of a variable type.
+    fn value_kind(ty: &str) -> &'static str {
+        match ty {
+            "visibility" => "visibility",
+            "pixelReplacement" => "pixels",
+            _ => "text",
+        }
+    }
+
+    /// Row `row`'s Name went from `before` to its present text. A name picked from the list links the row to that
+    /// variable. A typed name that a variable of the same type on another layer has is put back and asked about
+    /// (`use_existing`); any other typed name renames the variable on every layer linked to it, and the data sets'
+    /// values go with it (#26719). A name the row's own layer already has is a duplicate, not a link, so it is not
+    /// asked about.
+    fn name_committed(&mut self, row: usize, before: &str, typed: bool) -> NameChange {
+        let Some(own) = self.defs.get(row).cloned() else { return NameChange::None };
+        if own.name == before {
+            return NameChange::None;
+        }
+        let links = Self::linked(&self.defs, row).next().is_some() && !Self::on_own_layer(&self.defs, row, &own.name);
+        if !typed {
+            return if links { NameChange::Linked } else { NameChange::None };
+        }
+        if links {
+            self.use_existing = Some(UseExisting { row, layer: own.layer, name: own.name, asked: false });
+            if let Some(def) = self.defs.get_mut(row) {
+                def.name = before.to_owned();
+            }
+            return NameChange::None;
+        }
+        let mut renamed = 0;
+        for def in self.defs.iter_mut().filter(|d| d.name == before && d.ty == own.ty && d.layer != own.layer) {
+            def.name.clone_from(&own.name);
+            renamed += 1;
+        }
+        // The values stay with the variable. A value the new name already has, or one another row still reads under
+        // the old name, is left alone.
+        let kind = Self::value_kind(&own.ty);
+        if !self.defs.iter().any(|d| d.name == before && Self::value_kind(&d.ty) == kind) {
+            for set in &mut self.data_sets {
+                if set.values.iter().any(|v| v.variable == own.name) {
+                    continue;
+                }
+                for value in set.values.iter_mut().filter(|v| v.variable == before && v.kind == kind) {
+                    value.variable.clone_from(&own.name);
+                }
+            }
+        }
+        if renamed > 0 { NameChange::Renamed } else { NameChange::None }
+    }
+
+    /// What to say after row `row` joined a variable other layers have: their rows changed away from the focus.
+    fn linked_announcement(&self, row: usize, layers: &[(u64, String, bool)]) -> Option<String> {
+        let def = self.defs.get(row)?;
+        let others: Vec<&str> = Self::linked(&self.defs, row)
+            .filter_map(|(_, other)| layers.iter().find(|(id, ..)| *id == other.layer).map(|(_, name, _)| name.as_str()))
+            .collect();
+        (!others.is_empty()).then(|| {
+            crate::i18n::fmt(tl!("This layer now shares the variable “{name}” with: {layers}"), &[("name", &def.name), ("layers", &others.join(", "))])
+        })
+    }
+
+    /// The name Add Variable gives a new row: numbered by the row count, skipping names in use, so a new row never
+    /// joins an existing variable.
+    fn default_name(&self) -> String {
+        let taken: std::collections::HashSet<&str> = self.defs.iter().map(|d| d.name.as_str()).collect();
+        let mut n = self.defs.len() + 1;
+        loop {
+            let name = format!("var{n}");
+            if !taken.contains(name.as_str()) {
+                return name;
+            }
+            n += 1;
+        }
+    }
+
     /// Gives every data set one value per variable.
     fn fill_values(&mut self) {
         for set in &mut self.data_sets {
@@ -213,15 +338,23 @@ impl VariablesState {
                 if set.values.iter().any(|v| v.variable == def.name) {
                     continue;
                 }
-                let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(true)),
-                    "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(String::new())),
-                };
+                let kind = Self::value_kind(&def.ty);
+                let value = if kind == "visibility" { Cell::Flag(true) } else { Cell::Text(String::new()) };
                 set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
             }
         }
     }
+}
+
+/// What a committed Name did to the other rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NameChange {
+    /// Nothing another row shows.
+    None,
+    /// The variable was renamed on the other layers linked to it.
+    Renamed,
+    /// The row joined a variable other layers have.
+    Linked,
 }
 
 /// What the dialog answers with at OK.
@@ -339,15 +472,42 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
     let type_entries = entries(TYPES);
     let method_entries = entries(METHODS);
     let mut remove = None;
+    // The rows as the pass found them: what each Name list offers and each link label names.
+    let rows = state.defs.clone();
+    let mut renamed = None;
+    let focus = state.focus_name.take();
     for (i, def) in state.defs.iter_mut().enumerate() {
         with_env(
             ui,
             |env| env.id_salt = Some(egui::Id::unique(i)),
             |ui| {
                 Row::new().show(ui, |ui, _| {
-                    let name = TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
-                    if name.response.container_hovered() {
-                        help = tl!("Name a new variable or rename an existing variable. The name links this layer to a value in each data set.");
+                    // The arrow lists the other variables of this type; it is greyed while there are none (#26719).
+                    let others: Vec<Entry<String>> = VariablesState::other_variables(&rows, i).into_iter().map(|name| Entry::new(name.clone(), label(&name))).collect();
+                    let name = ComboBox::new(label(tl!("Name")), Bind::bound(&mut def.name), &others).show(ui);
+                    if focus == Some(i) {
+                        name.edit.response.request_focus();
+                    }
+                    if name.edit.response.container_hovered() {
+                        help = tl!(
+                            "Type a new name, or choose an existing variable of this type to link this layer to it. The other layers a variable controls are listed to the right of its name, after the link icon."
+                        );
+                    }
+                    let before = name.edit.events.iter().rev().find_map(|event| match event {
+                        EditEvent::Commit { before: Mixed::Same(before), .. } | EditEvent::Set { before: Mixed::Same(before), .. } => Some(before.clone()),
+                        _ => None,
+                    });
+                    if let Some(before) = before {
+                        // Enter and leaving the field end typing; a row of the list is picked with the focus still in the field.
+                        renamed = Some((i, before, name.edit.submitted || name.edit.text_lost_focus));
+                    }
+                    let shared: Vec<&str> = VariablesState::linked(&rows, i)
+                        .map(|(_, other)| layers.iter().find(|(id, ..)| *id == other.layer).map_or("", |(_, name, _)| name.as_str()))
+                        .collect();
+                    if !shared.is_empty() {
+                        let names = shared.join(", ");
+                        Icon::new(IconSpec::svg(IconId::new("link"))).label(crate::i18n::fmt(tl!("Also controls: {layers}"), &[("layers", &names)])).show(ui);
+                        Text::new(label(&names)).show(ui);
                     }
                     let layer = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui);
                     if let Some(id) = layer.value() {
@@ -385,13 +545,28 @@ fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut Va
             },
         );
     }
+    if let Some((row, before, typed)) = renamed {
+        // The other rows of the variable changed away from the focus.
+        let text = match state.name_committed(row, &before, typed) {
+            NameChange::Renamed => {
+                state.defs.get(row).map(|def| crate::i18n::fmt(tl!("Renamed to “{name}” on every layer this variable controls."), &[("name", &def.name)]))
+            }
+            NameChange::Linked => state.linked_announcement(row, layers),
+            NameChange::None => None,
+        };
+        if let Some(text) = text {
+            announce(ui.ctx(), text, Politeness::Polite);
+        }
+    }
     if let Some(i) = remove {
         state.defs.remove(i);
+        // The rows moved: a question about one of them no longer names its row.
+        state.use_existing = None;
     }
     if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
-        let n = state.defs.len() + 1;
+        let name = state.default_name();
         let layer = layers.first().map_or(0, |l| l.0);
-        state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
+        state.defs.push(VarDef { name, layer, ty: visibility(), method: fit(), align: center(), clip: false });
     }
     description(ui, help, picture);
 }
@@ -442,7 +617,13 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState) -> Option<usize
         }
     });
     let cur = state.cur;
-    let defs = state.defs.clone();
+    // A variable shared by several layers has one value, so one row.
+    let mut defs: Vec<VarDef> = Vec::new();
+    for def in &state.defs {
+        if !defs.iter().any(|d| d.name == def.name) {
+            defs.push(def.clone());
+        }
+    }
     let set = state.data_sets.get_mut(cur)?;
     TextField::new(label(tl!("Name")), Bind::bound(&mut set.name)).show(ui);
     for (i, def) in defs.iter().enumerate() {
@@ -505,20 +686,25 @@ impl StackDialog for VariablesDialog {
             } else {
                 asked = data_sets_page(ui, state);
             }
-            true
+            // OK waits for the answer to a typed name another layer's variable has.
+            state.use_existing.is_none()
         });
         if asked.is_some() {
             *apply = asked;
         }
         match (shown.accepted, shown.closed) {
             (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
+            // The Enter that ended typing a name another layer's variable has raised the question in this pass: the
+            // dialog stays for the answer.
+            (None, Some(CloseReason::Enter)) if state.use_existing.is_some() => None,
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
     }
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<VariablesAnswer> {
-        Some(VariablesAnswer { state: self.state.clone() })
+        // OK waits for the answer to a typed name another layer's variable has, as in `show`.
+        self.state.use_existing.is_none().then(|| VariablesAnswer { state: self.state.clone() })
     }
 
     fn json_fields(&self) -> Option<Value> {
@@ -577,6 +763,54 @@ fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>) -
     Ok(())
 }
 
+/// Asks whether the name typed on the Define page should use the variable of that name another layer has, in a prompt
+/// over the dialog. A question whose prompt went away unanswered (the host closed it) counts as Cancel.
+fn ask_use_existing(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() else { return };
+    let parent = dialog.id();
+    let Some(question) = dialog.state.use_existing.clone() else { return };
+    let open = app.framework.dialogs.get::<StandardPrompt>().is_some_and(|prompt| prompt.tag_as::<UseExisting>().is_some());
+    if question.asked {
+        if !open && let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+            dialog.state.use_existing = None;
+            dialog.state.focus_name = Some(question.row);
+        }
+        return;
+    }
+    let message = crate::i18n::fmt(tl!("A variable named “{name}” already exists. Use it for this layer too?"), &[("name", &question.name)]);
+    let prompt = StandardPrompt::custom(message)
+        .title(tl!("Variables"))
+        .icon(IconId::new("warning"))
+        .button(PromptChoice::Proceed, tl!("Use Variable"))
+        .button(PromptChoice::Cancel, tl!("Cancel"))
+        .tag(question);
+    if crate::dialogs::alerts::open_prompt_under(app, prompt, Some(parent)).is_ok()
+        && let Some(asked) = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|dialog| dialog.state.use_existing.as_mut())
+    {
+        asked.asked = true;
+    }
+}
+
+/// The answer to [`ask_use_existing`] (a `PROMPTS` row). Use Variable gives the row the existing variable's name, which
+/// links its layer to it; Cancel changes nothing and returns to the row's Name field.
+pub(crate) fn answer_use_existing(app: &mut PhotocraftApp, ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(question) = answer.take_tag::<UseExisting>() else { return false };
+    let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() else { return true };
+    let VariablesDialog { state, layers, .. } = dialog;
+    state.use_existing = None;
+    match state.defs.get_mut(question.row).filter(|def| def.layer == question.layer) {
+        Some(def) if answer.choice == PromptChoice::Proceed => {
+            def.name = question.name;
+            // The variable's other rows changed away from the focus.
+            if let Some(text) = state.linked_announcement(question.row, layers) {
+                announce(ctx, text, Politeness::Polite);
+            }
+        }
+        _ => state.focus_name = Some(question.row),
+    }
+    true
+}
+
 /// What OK does: saves the definitions and data sets. It applies nothing; the Data Sets page's
 /// Apply and Image › Apply Data Set… do.
 fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String> {
@@ -586,6 +820,7 @@ fn finish(app: &mut PhotocraftApp, answer: VariablesAnswer) -> Result<(), String
 /// The dialog's result pump (a `TAKERS` row): runs a pending Apply, then the result of a closed dialog. Each call
 /// runs only the request the dialog filed since the last call, and an answer is taken once.
 pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    ask_use_existing(app);
     let pending = app.framework.dialogs.get_mut::<VariablesDialog>().and_then(|d| d.apply.take().map(|index| (index, d.state.clone())));
     if let Some((index, state)) = pending {
         match save(app, &state, Some(index)) {
@@ -610,3 +845,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 #[cfg(test)]
 #[path = "variables_ui/stale_variable_tests.rs"]
 mod stale_variable_tests;
+
+#[cfg(test)]
+#[path = "variables_ui/shared_variable_tests.rs"]
+mod shared_variable_tests;

@@ -50,12 +50,12 @@ fn focus_alone_keeps_the_overview_and_only_changed_hints_are_announced() {
     let overview = message(&h);
     assert!(overview.contains("visibility") && overview.contains("text") && overview.contains("pixels"));
     assert!(h.get_by_role_and_label(Role::Group, "Description").rect().top() >= control(&h, Role::Button, "Add Variable").rect().bottom());
-    control(&h, Role::TextInput, "Name").focus();
+    control(&h, Role::ComboBox, "Name").focus();
     h.run_steps(2);
-    assert!(control(&h, Role::TextInput, "Name").is_focused());
+    assert!(control(&h, Role::ComboBox, "Name").is_focused());
     assert_eq!(message(&h), overview);
 
-    assert!(hover(&mut h, Role::TextInput, "Name").contains("existing variable"));
+    assert!(hover(&mut h, Role::ComboBox, "Name").contains("existing variable"));
     assert!(hover(&mut h, Role::ComboBox, "Layer").contains("Choose the layer"));
     h.hover_at(control(&h, Role::ComboBox, "Type").rect().center());
     let mut spoken = Vec::new();
