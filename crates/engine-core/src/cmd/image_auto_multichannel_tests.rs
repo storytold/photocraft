@@ -1,8 +1,12 @@
 use super::*;
 
 fn bands(flat: bool) -> Session {
+    bands_at(8, flat)
+}
+
+fn bands_at(depth: u32, flat: bool) -> Session {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 16, "height": 8, "depth": 8})).unwrap();
+    s.execute("file.new", json!({"width": 16, "height": 8, "depth": depth})).unwrap();
     crate::tests::fill_active(&mut s, None, "#504030");
     if !flat {
         crate::tests::fill_active(&mut s, Some(Rect::new(8, 0, 16, 8)), "#a08060");
@@ -49,13 +53,63 @@ fn auto_commands_stretch_the_targeted_inks_in_one_step() {
 
 #[test]
 fn flat_inks_do_not_create_a_history_state() {
-    let mut s = bands(true);
-    let steps = s.active().unwrap().history.past_len();
-    let before = s.active().unwrap().doc.clone();
-    for command in ["image.autoTone", "image.autoContrast"] {
-        s.execute(command, json!({})).unwrap();
-        assert_eq!(s.active().unwrap().history.past_len(), steps);
-        assert_eq!(s.active().unwrap().doc, before);
+    for depth in [8, 16, 32] {
+        let mut s = bands_at(depth, true);
+        let steps = s.active().unwrap().history.past_len();
+        let before = s.active().unwrap().doc.clone();
+        for command in ["image.autoTone", "image.autoContrast"] {
+            s.execute(command, json!({})).unwrap();
+            assert_eq!(s.active().unwrap().history.past_len(), steps, "{command} {depth}");
+            assert_eq!(s.active().unwrap().doc, before, "{command} {depth}");
+        }
+    }
+}
+
+#[test]
+fn auto_contrast_shares_one_native_range_within_a_byte_bin() {
+    let mut s = bands_at(16, true);
+    let level = |v: u16| f32::from(v) / 65535.0;
+    // Left and right halves of the inks, all in byte bin 128; the third ink is flat.
+    let inks = [[32800, 32900], [32850, 32950], [32875, 32875]];
+    s.edit("setup", |doc, _| {
+        for (channel, [left, right]) in doc.channels.iter_mut().zip(inks) {
+            channel.surface.fill_rect(Rect::new(0, 0, 8, 8), &[level(left)]);
+            channel.surface.fill_rect(Rect::new(8, 0, 16, 8), &[level(right)]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.autoContrast", json!({})).unwrap();
+    let channels = &s.active().unwrap().doc.channels;
+    for (channel, halves) in channels.iter().zip(inks) {
+        for (x, v) in [2, 12].into_iter().zip(halves) {
+            let mapped = (level(v) - level(32800)) / (level(32950) - level(32800));
+            // The Levels table is coarse next to so narrow a range.
+            assert!((channel.surface.pixel(x, 2)[0] - mapped).abs() <= 0.1, "{v}");
+        }
+    }
+}
+
+#[test]
+fn explicit_color_indices_name_every_ink_at_every_depth() {
+    for depth in [8, 16, 32] {
+        for command in ["image.autoTone", "image.autoContrast"] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 16, "height": 8, "depth": depth})).unwrap();
+            crate::tests::fill_active(&mut s, None, "#504030");
+            crate::tests::fill_active(&mut s, Some(Rect::new(8, 0, 16, 8)), "#101010");
+            s.execute("image.mode.cmyk", json!({})).unwrap();
+            s.execute("image.mode.multichannel", json!({})).unwrap();
+            let before = s.active().unwrap().doc.clone();
+            let params = json!({"target":{"colors":[3]}});
+            assert!(s.is_enabled_with(command, &params), "{command} {depth}");
+            s.execute(command, params).unwrap();
+            let channels = &s.active().unwrap().doc.channels;
+            assert_eq!(channels.len(), 4);
+            for (index, channel) in channels.iter().enumerate() {
+                assert_eq!(channel.surface != before.channels[index].surface, index == 3, "{command} {depth} {index}");
+            }
+        }
     }
 }
 

@@ -1130,6 +1130,11 @@ fn component_histogram(surf: &Surface, k: usize, area: Rect) -> Result<[u64; 256
     Ok(h)
 }
 
+/// Whether a histogram has samples in two bins or more.
+fn several_bins(h: &[u64; 256]) -> bool {
+    h.iter().filter(|count| **count > 0).take(2).count() == 2
+}
+
 /// Black and white points with `clip` (fraction) clipped at each end.
 fn clip_points(h: &[u64; 256], clip: f64) -> (f32, f32) {
     let total: u64 = h.iter().sum();
@@ -1250,6 +1255,19 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
+/// The smallest and largest sample of a grayscale ink over `area`, at its own depth. An empty area gives a reversed range.
+fn ink_range(surface: &Surface, area: Rect) -> Result<(f32, f32)> {
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for y in area.y0..area.y1 {
+        let row = crate::allocation::read_region(surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
+        for value in row.chunks_exact(surface.channels()) {
+            low = low.min(value[0]);
+            high = high.max(value[0]);
+        }
+    }
+    Ok((low, high))
+}
+
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let label = match kind {
@@ -1262,7 +1280,7 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         use crate::channel_cmds::Target;
         let target = crate::channel_cmds::target_of(p);
         let area = auto_area(&d.doc);
-        let colors = crate::color_channels::stroke_target(s, p)?;
+        let colors = crate::color_channels::ink_target(s, p)?;
         let mut planes = Vec::new();
         let mut combined = [0u64; 256];
         let mut ink = 0;
@@ -1281,32 +1299,35 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             }
             let [gray, ..] = histograms(&channel.surface, area);
             combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
-            planes.push((index, gray));
-        }
-        let mut changed = Vec::new();
-        for (index, gray) in planes {
-            let channel = &d.doc.channels[index];
-            let histogram = if kind == "contrast" { &combined } else { &gray };
-            let mut ends = clip_points(histogram, AUTO_CLIP);
-            if histogram.iter().filter(|count| **count > 0).take(2).count() < 2 {
-                // A deeper ink may have distinct values in a single byte bin.
-                if channel.surface.format().sample == photocraft_color::SampleType::U8 {
-                    continue;
-                }
-                let mut low = f32::INFINITY;
-                let mut high = f32::NEG_INFINITY;
-                for y in area.y0..area.y1 {
-                    let row = crate::allocation::read_region(&channel.surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
-                    for value in row.chunks_exact(channel.surface.channels()) {
-                        low = low.min(value[0]);
-                        high = high.max(value[0]);
-                    }
-                }
-                if low >= high {
-                    continue;
-                }
-                ends = (low, high);
+            let mut varies = several_bins(&gray);
+            // A deeper ink may have distinct values in a single byte bin: its own samples decide.
+            let mut range = None;
+            if !varies && channel.surface.format().sample != photocraft_color::SampleType::U8 {
+                let (low, high) = ink_range(&channel.surface, area)?;
+                varies = low < high;
+                range = Some((low, high));
             }
+            planes.push((index, gray, varies, range));
+        }
+        let any_varies = planes.iter().any(|(_, _, varies, _)| *varies);
+        // With one bin for all the inks, every deeper ink has its range: together they are the common one.
+        let common = planes
+            .iter()
+            .filter_map(|(.., range)| *range)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), (own_low, own_high)| (low.min(own_low), high.max(own_high)));
+        let mut changed = Vec::new();
+        for (index, gray, varies, range) in planes {
+            let channel = &d.doc.channels[index];
+            // Auto Tone leaves a flat ink alone. Auto Contrast moves it with the others, which keeps their relation,
+            // unless every ink is flat.
+            let (histogram, native, stretches) = if kind == "contrast" { (&combined, Some(common), any_varies) } else { (&gray, range, varies) };
+            if !stretches {
+                continue;
+            }
+            let ends = match native {
+                Some(native) if !several_bins(histogram) => native,
+                _ => clip_points(histogram, AUTO_CLIP),
+            };
             if ends == (0.0, 1.0) {
                 continue;
             }
