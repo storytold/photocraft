@@ -169,6 +169,27 @@ fn forced_colors(f: Forced) -> Vec<Rgb8> {
     }
 }
 
+/// Lists the forced Primaries or Web entries at the head of a computed palette from white down to black, red changing
+/// slowest and blue fastest, and renumbers `indices` to match. Call it after [`quantize`]: a pixel halfway between two
+/// entries takes the one listed first, so sorting before the match would change pixels. Other palettes keep their order.
+pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, forced: Forced) {
+    let computed = matches!(kind, PaletteKind::Exact | PaletteKind::Perceptual | PaletteKind::Selective | PaletteKind::Adaptive);
+    if !computed || !matches!(forced, Forced::Primaries | Forced::Web) {
+        return;
+    }
+    let Some(head) = pal.get_mut(..forced_colors(forced).len()) else {
+        return;
+    };
+    let before = head.to_vec();
+    head.sort_unstable_by_key(|&color| std::cmp::Reverse(color));
+    let moved: Vec<u8> = before.iter().filter_map(|c| head.iter().position(|h| h == c)).map(|i| i as u8).collect();
+    for index in indices {
+        if let Some(&new) = moved.get(usize::from(*index)) {
+            *index = new;
+        }
+    }
+}
+
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
 fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
@@ -609,6 +630,8 @@ pub enum BitmapMethod {
     /// Error diffusion over tones roughened by seeded noise, so flat areas come out grainy
     /// instead of in regular worms and checkerboards. Black and white are not roughened.
     GrainDiffusion,
+    /// The same grain with a caller-provided seed for the entire conversion.
+    SeededGrainDiffusion(u32),
     /// Halftone screen: lines per pixel-cell size, angle in degrees, dot shape.
     Halftone {
         cell: f32,
@@ -752,8 +775,8 @@ enum StripKind<'a> {
     /// Floyd–Steinberg: the error each pixel of the last converted row passes down.
     Diffusion {
         errs: Vec<f32>,
-        /// Peak-to-peak noise added to the grays before diffusing; 0 is plain Floyd–Steinberg.
-        grain: f32,
+        /// A grain seed shared across strips, or plain Floyd–Steinberg.
+        grain_seed: Option<u32>,
     },
     /// A whole-pixel cell at a multiple of 90°: one threshold per pixel of the `n` x `n` cell,
     /// tiled from the image's top-left corner.
@@ -782,8 +805,9 @@ impl<'a> BitmapStrips<'a> {
         let kind = match method {
             BitmapMethod::Threshold => StripKind::Threshold,
             BitmapMethod::Pattern => StripKind::Pattern,
-            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain: 0.0 },
-            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain: DIFFUSION_GRAIN },
+            BitmapMethod::Diffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: None },
+            BitmapMethod::GrainDiffusion => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(11) },
+            BitmapMethod::SeededGrainDiffusion(seed) => StripKind::Diffusion { errs: Vec::new(), grain_seed: Some(seed) },
             BitmapMethod::Halftone { cell, angle, shape } => {
                 let cell = cell.max(2.0);
                 let n = cell.round();
@@ -833,15 +857,14 @@ impl<'a> BitmapStrips<'a> {
                     *v = if *v > bayer8(x, y0 + r) + 0.5 { 1.0 } else { 0.0 };
                 }
             }),
-            StripKind::Diffusion { errs, grain } => {
-                let grain = *grain;
-                if grain > 0.0 {
+            StripKind::Diffusion { errs, grain_seed } => {
+                if let Some(seed) = *grain_seed {
                     // Seeded by image position, so strips join without a seam.
                     crate::par::chunks_mut(gray, w, par, |r, row| {
                         for (x, v) in row.iter_mut().enumerate() {
                             // The margin keeps a white that rounds to just under 1 solid.
                             if *v > 1e-4 && *v < 1.0 - 1e-4 {
-                                *v += (hash01(x, y0 + r, 11) - 0.5) * grain;
+                                *v += (hash01(x, y0 + r, seed) - 0.5) * DIFFUSION_GRAIN;
                             }
                         }
                     });
@@ -899,7 +922,7 @@ impl<'a> BitmapStrips<'a> {
     }
 }
 
-/// How much noise [`BitmapMethod::GrainDiffusion`] adds, peak to peak (gray 0..=1).
+/// How much noise [`BitmapMethod::GrainDiffusion`] and [`BitmapMethod::SeededGrainDiffusion`] add, peak to peak (gray 0..=1).
 const DIFFUSION_GRAIN: f32 = 0.5;
 
 /// One Floyd–Steinberg row, in place: each pixel takes its error from the left (7/16), and
@@ -994,6 +1017,9 @@ mod diffusion_noise_tests;
 #[cfg(test)]
 #[path = "quantize_halftone_shape_tests.rs"]
 mod halftone_shape_tests;
+#[cfg(test)]
+#[path = "quantize_forced_order_tests.rs"]
+mod forced_order_tests;
 #[cfg(test)]
 #[path = "quantize_windows_table_tests.rs"]
 mod quantize_windows_table_tests;

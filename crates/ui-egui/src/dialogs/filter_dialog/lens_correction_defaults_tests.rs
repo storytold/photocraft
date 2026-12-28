@@ -37,3 +37,24 @@ fn ordinary_lens_correction_manual_edits_still_apply_in_one_history_state() {
     assert_eq!(history(&app), before + 1);
     assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Lens Correction"));
 }
+
+#[test]
+fn smart_filter_edit_keeps_an_auto_scale_past_the_scale_rows_track() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 12, "background": "white"})).unwrap();
+    let command = photocraft_engine::lens_cmds::LENS;
+    let resolved = photocraft_engine::lens_cmds::RESOLVED_SCALE;
+    // The recorded Scale, and the one the filter renders, which the dialog opens on.
+    for (recorded, shown) in [
+        (json!({"angle": 45.0, "scale": 171.5, resolved: 171.5}), 171.5),
+        (json!({"scale": 1999.0, resolved: 171.5}), 171.5),
+        (json!({"scale": 1999.0}), 150.0),
+        (json!({"scale": 1.0}), 50.0),
+    ] {
+        let id = crate::filter_dialog::open_smart_edit(&mut app, command, recorded.as_object().unwrap(), Value::Null).unwrap();
+        passes(&mut app, 2);
+        let values = command_params(command, &fields_of(&app, id));
+        assert_eq!(values["scale"].as_f64(), Some(shown), "{recorded}: {values}");
+        assert_eq!(values.get(resolved), recorded.get(resolved), "{values}");
+    }
+}
