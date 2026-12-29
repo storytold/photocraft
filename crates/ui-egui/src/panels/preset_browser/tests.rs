@@ -462,6 +462,10 @@ fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
     let names = names_of(&style_folders(&app));
     for _ in 0..2 {
         apply(&mut app, &ctx, STYLES, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+        // New asks for the name in the New Style dialog (#32115); its OK adds the style.
+        let dialog = crate::dialogs::new_style_dialog::open_id(&app).expect("the New Style dialog");
+        crate::dialogs::testing::show(&mut app);
+        crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
     }
     let shown = rows(&app);
     let outside = styles_outside(&app);

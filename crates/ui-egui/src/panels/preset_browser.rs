@@ -69,8 +69,9 @@ pub(crate) struct PresetPanel {
 
 pub(crate) const PATTERNS: PresetPanel =
     PresetPanel { id: "patterns", label: "Patterns", prefix: "pattern.presets", new_params: || json!({}), rename_new: false };
+// A new style is named in the New Style dialog (#32115), so it opens no rename.
 pub(crate) const STYLES: PresetPanel =
-    PresetPanel { id: "styles", label: "Styles", prefix: "style.presets", new_params: || json!({"name": "Style"}), rename_new: true };
+    PresetPanel { id: "styles", label: "Styles", prefix: "style.presets", new_params: || json!({"name": "Style"}), rename_new: false };
 pub(crate) const GRADIENTS: PresetPanel =
     PresetPanel { id: "gradients", label: "Gradients", prefix: "gradient.presets", new_params: || json!({"name": "Custom"}), rename_new: true };
 pub(crate) const SHAPES: PresetPanel =
@@ -2210,6 +2211,8 @@ pub(crate) enum Act {
     Rename(String),
     /// The Tool Presets New button: the name dialog, after the Brush tool's brush preset question.
     NewToolPreset,
+    /// The Styles New button with a layer to take the style from: the New Style dialog (#32115).
+    NewStyle,
 }
 
 /// A subgroup item's row key split apart: `(preset name, subgroup name, top group name)`. An unqualified key
@@ -2393,12 +2396,32 @@ fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
     app.session.active()?.doc.bounds().contains(x, y).then_some([x, y])
 }
 
+/// The Styles New button: the New Style dialog for the active layer's effects and blending options (#32115).
+fn new_style(app: &mut PhotocraftApp) {
+    let Some((layer, blending_changed)) = app.session.active().and_then(|s| {
+        let id = s.active_layer?;
+        let layer = s.doc.layer(id)?;
+        let normal = layer.blend == photocraft_color::BlendMode::Normal;
+        let changed = !crate::dialogs::new_style_dialog::default_blending(normal, f64::from(layer.opacity) * 100.0, f64::from(layer.fill_opacity) * 100.0);
+        Some((id, changed))
+    }) else {
+        return;
+    };
+    if let Err(error) = crate::dialogs::new_style_dialog::open(app, json!({"layer": layer.0}), blending_changed) {
+        crate::dialogs::alerts::report_error(app, error);
+    }
+}
+
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
 /// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
 /// apply (a double click there renames, see `apply`).
 fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<PresetKey>) -> Option<Act> {
     if panel.id == TOOL_PRESETS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) {
         return Some(Act::NewToolPreset);
+    }
+    // Without a layer `style.presets.new` runs as before and says why nothing was added.
+    if panel.id == STYLES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) && app.session.active().is_some_and(|s| s.active_layer.is_some()) {
+        return Some(Act::NewStyle);
     }
     let (key, add, at) = match event {
         PresetEvent::Select { key: PresetKey::Item(key), mods, .. } | PresetEvent::Activate { key: PresetKey::Item(key), mods, .. } => (key, mods.shift, None),
@@ -2546,7 +2569,14 @@ fn secondary_click(ctx: &egui::Context) -> bool {
 
 /// Runs `events` for `panel`, in order, and keeps the panel's selection and folder order. `rows` are the keys of the
 /// rows the browser showed, which the events' positions count in.
-fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names: &[String], rows: &[PresetKey], events: Vec<PresetEvent<PresetKey>>) {
+pub(crate) fn apply(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    panel: PresetPanel,
+    names: &[String],
+    rows: &[PresetKey],
+    events: Vec<PresetEvent<PresetKey>>,
+) {
     for event in events {
         if panel.id == GRADIENTS.id
             && let PresetEvent::Reorder(edit) = &event
@@ -2646,6 +2676,7 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             Act::NewToolPreset => {
                 let _ = super::preset_panels::new_tool_preset::ask(app);
             }
+            Act::NewStyle => new_style(app),
             Act::Run(command, params) => {
                 let chosen = shapes_before_edit(app, panel, &event, &params);
                 // The Pattern Stamp keeps its own pattern (#12868), and a pick in the panel sets it whatever tool is

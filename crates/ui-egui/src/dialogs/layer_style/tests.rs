@@ -862,9 +862,13 @@ fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
     let mut h = harness(app);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "New Style…").click();
     h.run_steps(3);
-    // The preset is saved at once under the default name "Style".
-    assert_eq!(h.state().framework.dialogs.stack().top(), Some(id), "New Style… opens no other dialog");
-    let preset = h.state().session.presets().styles.iter().flat_map(|g| g.items.iter()).find(|st| st.name == "Style").expect("the preset is created");
+    // The New Style dialog asks for the name and what to store (#30636); OK saves under its default name, and the pending
+    // opacity ticks the blending options.
+    let new = crate::dialogs::new_style_dialog::open_id(h.state()).expect("New Style… opens the New Style dialog");
+    crate::dialogs::testing::confirm(h.state_mut(), new).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().framework.dialogs.stack().top(), Some(id), "the Layer Style dialog is on top again");
+    let preset = h.state().session.presets().styles.iter().flat_map(|g| g.items.iter()).find(|st| st.name == "Style 1").expect("the preset is created");
     assert_eq!(preset.effects.len(), 1, "only the enabled instance is saved");
     assert_eq!(preset.opacity, Some(0.4), "the pending opacity is saved");
 
@@ -875,7 +879,7 @@ fn new_style_saves_pending_state_and_a_swatch_apply_restores_it() {
     edit(h.state_mut(), second, |d| d.page = LayerStylePage::Styles);
     h.run_steps(3);
     // The Styles page's row click asks for this apply (the framework's browser and its trials own the click).
-    apply_style_preset(h.state_mut(), second, "Style");
+    apply_style_preset(h.state_mut(), second, "Style 1");
     h.run_steps(3);
     let strokes: Vec<_> = draft(h.state(), second).style.instances(EffectKind::Stroke).collect();
     assert_eq!(strokes.len(), 1);

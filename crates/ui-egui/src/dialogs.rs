@@ -188,6 +188,11 @@ pub(crate) mod params {
         ParamFamily::new(crate::panels::preset_panels::new_tool_preset::owns, crate::panels::preset_panels::new_tool_preset::run_ok),
         ParamFamily::new(crate::panels::preset_panels::new_gradient_preset::owns, crate::panels::preset_panels::new_gradient_preset::run_ok),
         ParamFamily {
+            check: Some(super::new_style_dialog::check),
+            document: Some(super::new_style_dialog::document),
+            ..ParamFamily::new(super::new_style_dialog::owns, super::new_style_dialog::run_ok)
+        },
+        ParamFamily {
             footer: Some(crate::dialogs::convert_tool_presets_dialog::footer),
             ..ParamFamily::new(crate::dialogs::convert_tool_presets_dialog::owns, crate::dialogs::convert_tool_presets_dialog::run_ok)
         },
@@ -1349,6 +1354,7 @@ mod new_document_resolution_units_tests;
 pub mod new_group_ui;
 pub mod new_guide_ui;
 pub mod new_layer_ui;
+pub mod new_style_dialog;
 #[cfg(test)]
 mod number_field_letter_filter_tests;
 #[cfg(test)]

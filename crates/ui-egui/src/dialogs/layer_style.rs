@@ -1555,7 +1555,14 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 }
             }
             LayerStyleAsk::ApplyStyle(name) => apply_style_preset(app, id, &name),
-            LayerStyleAsk::NewStyle => save_new_style(app, id, layer),
+            LayerStyleAsk::NewStyle => {
+                // The New Style dialog over this one asks for the name and what to store (#30636).
+                if let Some((params, blending_changed)) = new_style_params(app, id, layer)
+                    && let Err(error) = crate::dialogs::new_style_dialog::open(app, params, blending_changed)
+                {
+                    fail(app, error);
+                }
+            }
             LayerStyleAsk::MakeDefault(kind, mut params) => {
                 // The stored defaults reach new instances from the next open and, through `set_defaults`, the open dialog.
                 // Same Link with Layer conversion as the preview and OK, so the default keeps the previewed position.
@@ -1731,9 +1738,10 @@ fn new_style_entries(style: &LayerStyle, light: f32) -> Vec<Value> {
         .collect()
 }
 
-/// Saves the draft's enabled instances and blending page as a style preset.
-fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
-    let Some(style) = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone()) else { return };
+/// The `style.presets.new` params of the draft's enabled instances and blending page, the pending state the New Style
+/// dialog saves, with whether the blending options differ from Normal, 100 %, 100 %.
+fn new_style_params(app: &PhotocraftApp, dialog: DialogId, layer: LayerId) -> Option<(Value, bool)> {
+    let style = app.framework.dialogs.get_by_id::<HostedLayerStyle>(dialog).map(|d| d.draft().style.clone())?;
     // The light the layer's effects were read with, as OK compares against it.
     let light = app.session.active().map_or(120.0, |s| s.doc.global_light.angle);
     // Same Link with Layer conversion as the preview and OK, so the preset keeps the previewed position.
@@ -1746,7 +1754,15 @@ fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
     }
     let entries = new_style_entries(&style, light);
     let b = &style.blending;
-    let params = json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity});
+    let changed = !crate::dialogs::new_style_dialog::default_blending(b.blend.eq_ignore_ascii_case("normal"), f64::from(b.opacity), f64::from(b.fill_opacity));
+    Some((json!({"layer": layer.0, "effects": entries, "blend": b.blend, "fillOpacity": b.fill_opacity, "opacity": b.opacity}), changed))
+}
+
+/// Saves the draft's enabled instances and blending page as a style preset at once: the New Style dialog's OK with both
+/// boxes ticked, for the tests of what a saved style keeps.
+#[cfg(test)]
+fn save_new_style(app: &mut PhotocraftApp, dialog: DialogId, layer: LayerId) {
+    let Some((params, _)) = new_style_params(app, dialog, layer) else { return };
     if let Ok(v) = app.run("style.presets.new", params) {
         app.ui.status = crate::i18n::fmt(tl!("Style {name} saved"), &[("name", v["name"].as_str().unwrap_or("Style"))]);
     }
@@ -2044,6 +2060,8 @@ mod blend_if_color_tests;
 mod drop_shadow_hint_tests;
 #[cfg(test)]
 mod gradient_overlay_hint_tests;
+#[cfg(test)]
+mod new_style_dialog_tests;
 #[cfg(test)]
 mod ok_history_tests;
 #[cfg(test)]
