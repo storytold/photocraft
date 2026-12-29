@@ -17,6 +17,8 @@ const STEPS: usize = 64;
 const SOLVE_STEPS: usize = 32;
 /// How close the backwards solve gets, in the square's coordinates (a 128 pt side is 2).
 const SOLVE_TOLERANCE: f32 = 1e-5;
+/// How often the backwards solve halves a step that doesn't get closer before it gives up.
+const HALVINGS: usize = 12;
 
 /// Which lines the square shows before the filter moves them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,18 +62,23 @@ pub(crate) fn polylines(lines: GridLines, source: impl Fn(f32, f32) -> (f32, f32
 }
 
 /// Where the filter shows the point `read` it reads from: the output point `source` maps onto it, found by Newton's
-/// method from `read` itself. A point it can't find stays at `read`.
+/// method from `read` itself. A step that would not bring the mapped point closer is halved until it does (Spherize's
+/// mapping is steep near the edge of its ellipse, where a full step overshoots). A point it can't find stays where the
+/// solve got to, or at `read` if the mapping gives no number.
 fn shown_at(source: &impl Fn(f32, f32) -> (f32, f32), read: (f32, f32)) -> (f32, f32) {
     const H: f32 = 1e-3;
-    let finite = |(x, y): (f32, f32)| x.is_finite() && y.is_finite();
-    let mut at = read;
-    for _ in 0..SOLVE_STEPS {
+    let miss = |at: (f32, f32)| {
         let (sx, sy) = source(at.0, at.1);
-        let (ex, ey) = (sx - read.0, sy - read.1);
-        if !ex.is_finite() || !ey.is_finite() {
+        (sx - read.0, sy - read.1)
+    };
+    let size = |(x, y): (f32, f32)| x.abs().max(y.abs());
+    let mut at = read;
+    let mut error = miss(at);
+    for _ in 0..SOLVE_STEPS {
+        if !error.0.is_finite() || !error.1.is_finite() {
             return read;
         }
-        if ex.abs() < SOLVE_TOLERANCE && ey.abs() < SOLVE_TOLERANCE {
+        if size(error) < SOLVE_TOLERANCE {
             return at;
         }
         // The mapping's derivatives, from differences around the point.
@@ -85,15 +92,22 @@ fn shown_at(source: &impl Fn(f32, f32) -> (f32, f32), read: (f32, f32)) -> (f32,
         if !det.is_finite() || det.abs() < 1e-6 {
             return at;
         }
-        let step = ((j22 * ex - j12 * ey) / det, (j11 * ey - j21 * ex) / det);
+        let step = ((j22 * error.0 - j12 * error.1) / det, (j11 * error.1 - j21 * error.0) / det);
         // A step never jumps more than a quarter of the square, so a bend can't throw the solve far off.
         let length = (step.0 * step.0 + step.1 * step.1).sqrt();
-        let scale = if length > 0.5 { 0.5 / length } else { 1.0 };
-        let next = (at.0 - step.0 * scale, at.1 - step.1 * scale);
-        if !finite(next) {
-            return at;
+        let mut scale = if length > 0.5 { 0.5 / length } else { 1.0 };
+        let mut closer = None;
+        for _ in 0..HALVINGS {
+            let next = (at.0 - step.0 * scale, at.1 - step.1 * scale);
+            let next_error = miss(next);
+            if next.0.is_finite() && next.1.is_finite() && size(next_error) < size(error) {
+                closer = Some((next, next_error));
+                break;
+            }
+            scale *= 0.5;
         }
-        at = next;
+        let Some((next, next_error)) = closer else { return at };
+        (at, error) = (next, next_error);
     }
     at
 }

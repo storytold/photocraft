@@ -1,5 +1,5 @@
 //! #32044: the Spherize dialog shows a grid of 16 cells bent by the current Amount and Mode, through the filter's own
-//! mapping: straight at 0, Horizontal Only bends only the lines down, Vertical Only only the lines across. A screen
+//! mapping: straight at 0, Horizontal Only moves only the lines down, Vertical Only only the lines across. A screen
 //! reader reads it as a picture and it takes no focus.
 
 use egui::accesskit::{Action, Role};
@@ -27,21 +27,20 @@ fn straight(line: usize, i: usize) -> (f32, f32) {
     if line.is_multiple_of(2) { (at, along) } else { (along, at) }
 }
 
-/// How far the grid at `amount` in `mode` moves the lines down (even) and across (odd) at most.
+/// How far the grid at `amount` in `mode` moves the lines down (even, sideways) and across (odd, up or down) at most.
 fn moved(amount: f32, mode: SpherizeMode) -> (f32, f32) {
     let mut most = (0.0f32, 0.0f32);
     for (n, line) in grid(amount, mode).iter().enumerate() {
         for (i, &(x, y)) in line.iter().enumerate() {
             let (sx, sy) = straight(n, i);
-            let off = (x - sx).abs().max((y - sy).abs());
-            if n.is_multiple_of(2) { most.0 = most.0.max(off) } else { most.1 = most.1.max(off) }
+            if n.is_multiple_of(2) { most.0 = most.0.max((x - sx).abs()) } else { most.1 = most.1.max((y - sy).abs()) }
         }
     }
     most
 }
 
 #[test]
-fn the_grid_is_straight_at_zero_and_each_mode_bends_its_own_lines() {
+fn the_grid_is_straight_at_zero_and_each_mode_moves_its_own_lines() {
     for mode in MODES {
         assert_eq!(grid(0.0, mode).len(), 34, "17 lines down and 17 across");
         let (down, across) = moved(0.0, mode);
@@ -51,9 +50,9 @@ fn the_grid_is_straight_at_zero_and_each_mode_bends_its_own_lines() {
         let (down, across) = moved(amount, SpherizeMode::Normal);
         assert!(down > 0.05 && across > 0.05, "Normal {amount} bends both: {down} {across}");
         let (down, across) = moved(amount, SpherizeMode::HorizontalOnly);
-        assert!(down > 0.05 && across < 1e-5, "Horizontal Only {amount} bends only the lines down: {down} {across}");
+        assert!(down > 0.05 && across < 1e-5, "Horizontal Only {amount} moves only the lines down: {down} {across}");
         let (down, across) = moved(amount, SpherizeMode::VerticalOnly);
-        assert!(down < 1e-5 && across > 0.05, "Vertical Only {amount} bends only the lines across: {down} {across}");
+        assert!(down < 1e-5 && across > 0.05, "Vertical Only {amount} moves only the lines across: {down} {across}");
     }
 }
 
