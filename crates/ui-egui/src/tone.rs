@@ -293,7 +293,7 @@ fn proxy_factor(doc: &Document, level: u32) -> u32 {
 /// thumbnail's work: it only holds values the layers have.
 fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32, srgb_f32: bool, h: &mut [[u32; 256]]) -> (u32, u64) {
     let mut pixels = 0u64;
-    let encode_srgb = srgb_f32 && doc.depth == photocraft_color::SampleType::F32 && doc.mode == photocraft_color::ColorMode::Rgb;
+    let encode_srgb = srgb_f32 && encodes_srgb(doc);
     let mut d = doc.clone();
     match source {
         HistSource::BelowLayer(hide) => {
@@ -372,6 +372,17 @@ fn composite_bins(doc: &Document, source: HistSource, space: ToneSpace, scope: H
     (level, pixels)
 }
 
+/// Whether the Histogram panel counts `doc` as sRGB-encoded levels: a 32-bit RGB document, whose composite is linear.
+pub(crate) fn encodes_srgb(doc: &Document) -> bool {
+    doc.depth == photocraft_color::SampleType::F32 && doc.mode == photocraft_color::ColorMode::Rgb
+}
+
+/// A 32-bit RGB composite channel `v` as the Histogram panel counts it: clamped to 0..1 and sRGB-encoded.
+/// The Color Sampler markers use it too, so a marker sits on its histogram bin.
+pub(crate) fn srgb_level(v: f32) -> f32 {
+    photocraft_color::convert::linear_to_srgb(v.clamp(0.0, 1.0))
+}
+
 /// Bin- and pixel-wise sum of two partial counts (saturating: a hostile canvas can exceed
 /// `u32`).
 #[cfg(not(target_arch = "wasm32"))]
@@ -394,10 +405,7 @@ pub const LUMINOSITY: [f32; 3] = [0.30, 0.59, 0.11];
 /// [`HistScope::Selection`]); `n` counts every kept pixel — the transparent ones too, which is
 /// what the panel's Pixels statistic reports.
 fn count_pixels(px: &[[f32; 4]], sel: Option<&[bool]>, space: ToneSpace, encode_srgb: bool, h: &mut [[u32; 256]], n: &mut u64) {
-    let encode = |v: f32| {
-        let v = v.clamp(0.0, 1.0);
-        if encode_srgb { photocraft_color::convert::linear_to_srgb(v) } else { v }
-    };
+    let encode = |v: f32| if encode_srgb { srgb_level(v) } else { v.clamp(0.0, 1.0) };
     let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as usize;
     let lum_at = match space {
         ToneSpace::Rgb => 4,

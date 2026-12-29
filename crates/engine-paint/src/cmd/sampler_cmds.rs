@@ -111,6 +111,11 @@ impl Sample {
     fn rgb(&self) -> [i32; 3] {
         [0, 1, 2].map(|i| (self.rgba[i].clamp(0.0, 1.0) * 255.0).round() as i32)
     }
+
+    /// The composite RGB before it is rounded to levels (a non-finite channel reads 0).
+    fn composite(&self) -> [f32; 3] {
+        [0, 1, 2].map(|i| if self.rgba[i].is_finite() { self.rgba[i] } else { 0.0 })
+    }
 }
 
 fn sample(doc: &Document, pos: [f64; 2], size: u32, working: Option<&CmykConverter>) -> Sample {
@@ -144,6 +149,7 @@ fn point_json(doc: &Document, index: usize, pos: [f64; 2], reader: &Reader, read
         "number": index + 1,
         "position": [pos[0], pos[1]],
         "rgb": sample.rgb(),
+        "composite": sample.composite(),
         "cmyk": sample.cmyk,
         "mode": readout.mode,
         "range": readout.range.bits(),
@@ -286,7 +292,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Add Color Sampler",
             menu: &[],
             shortcut: None,
-            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, cmyk, mode, range, readout}; errors at the 10-point limit or off the canvas"##,
+            params: r##"{"x":f64,"y":f64,"size":1|3|5|11|31|51|101|"point"=1 (the Sample Size the readout averages over, in document pixels)} → the new point {index, number, position, rgb, composite, cmyk, mode, range, readout}; errors at the 10-point limit or off the canvas"##,
             enabled: has_doc,
             run: add,
             journal: false,
@@ -326,7 +332,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Color Samplers",
             menu: &[],
             shortcut: None,
-            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb, cmyk, mode, range, readout:{space, values}}]}; `readout` is the colour in the mode and range set for that sampler, as the Info panel shows it: percent and degrees as whole numbers, two hex digits as text for Web Color"##,
+            params: r##"{"size":1|3|5|11|31|51|101|"point"=1 (Sample Size: each readout is the size × size average of document pixels around the point)} → {max, size, samplers:[{index, number, position, rgb (levels 0–255), composite (the unrounded composite RGB), cmyk, mode, range, readout:{space, values}}]}; `readout` is the colour in the mode and range set for that sampler, as the Info panel shows it: percent and degrees as whole numbers, two hex digits as text for Web Color"##,
             enabled: has_doc,
             run: list,
             journal: false,
