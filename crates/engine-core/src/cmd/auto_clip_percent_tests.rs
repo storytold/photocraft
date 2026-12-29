@@ -113,10 +113,10 @@ fn auto_contrast_takes_each_clip_on_its_own() {
     assert!(run(9.99, 0.1) != run(0.1, 9.99), "the two ends are apart");
 }
 
-/// Values are rounded to two decimals: 5.678 runs as 5.68, and 9.994 as 9.99.
+/// Values in the range are rounded to two decimals: 5.678 runs as 5.68, and 0.004 as 0.00.
 #[test]
 fn clips_are_rounded_to_two_decimals() {
-    for (typed, rounded) in [(5.678, 5.68), (9.994, 9.99), (0.004, 0.0)] {
+    for (typed, rounded) in [(5.678, 5.68), (1.234, 1.23), (0.004, 0.0)] {
         let mut a = document(8);
         a.execute(TONE, json!({"clipShadows": typed, "clipHighlights": typed})).unwrap();
         let mut b = document(8);
@@ -130,7 +130,7 @@ fn clips_are_rounded_to_two_decimals() {
 fn a_clip_outside_the_range_is_refused_and_changes_nothing() {
     for id in AUTOS {
         for key in ["clipShadows", "clipHighlights"] {
-            for bad in [json!(-1), json!(-0.01), json!(10), json!(20), json!(9.996), json!("5"), json!(true), json!([1])] {
+            for bad in [json!(-1), json!(-0.01), json!(-0.004), json!(10), json!(20), json!(9.994), json!(9.996), json!("5"), json!(true), json!([1])] {
                 let mut s = document(8);
                 let (before, steps) = (pixels(&s).clone(), history(&s));
                 let refused = s.execute(id, Value::Object(serde_json::Map::from_iter([(key.to_owned(), bad.clone())])));
@@ -221,4 +221,52 @@ fn an_ink_clips_its_shadows_at_its_solid_end() {
     assert!(!shadows.is_empty() && shadows.iter().all(|ink| *ink >= 1.0 - 0.5 / 255.0), "the mid gray goes to solid ink: {shadows:?}");
     let highlights = run(json!({"clipShadows": 0, "clipHighlights": 9.99}));
     assert!(highlights.iter().all(|ink| *ink <= 0.5 / 255.0), "the mid gray goes to no ink: {highlights:?}");
+}
+
+/// A clip that is a whole number of samples leaves all of them out: 1.13 % of 10,000 samples is 113, though
+/// 10,000 x 0.0113 is 112.99... in floating point. 113 samples at level 20, 4,987 at 80 and 4,900 at 220: the black
+/// moves to 80, so the samples at 80 turn black. 1.12 % keeps the black at 20.
+#[test]
+fn a_clip_of_a_whole_number_of_samples_leaves_all_of_them_out() {
+    let run = |id: &str, shadows: f64| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        s.edit("levels", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            for (rect, level) in [(Rect::new(0, 0, 100, 100), 220), (Rect::new(0, 0, 100, 51), 80), (Rect::new(0, 0, 100, 1), 20), (Rect::new(0, 1, 13, 2), 20)]
+            {
+                let v = level as f32 / 255.0;
+                surf.fill_rect(rect, &photocraft_raster::from_rgba(&surf.format(), [v, v, v, 1.0]));
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute(id, json!({"clipShadows": shadows, "clipHighlights": 0})).unwrap();
+        pixels(&s).rgba(50, 30)[0]
+    };
+    for id in [TONE, CONTRAST] {
+        assert!(run(id, 1.13) <= LOW, "{id}: 1.13 % leaves the 113 samples at 20 out, so 80 turns black");
+        assert!(run(id, 1.12) > LOW, "{id}: 1.12 % keeps the black at 20");
+    }
+}
+
+/// An action file's Auto steps carry no clip: a step with another clip is refused instead of being saved as one that
+/// plays with 0.10 %. The default clip, spelled out or not, still saves.
+#[test]
+fn an_action_file_refuses_an_auto_step_with_another_clip() {
+    use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+    for id in AUTOS {
+        for (p, saves) in [
+            (json!({}), true),
+            (json!({"clipShadows": 0.1, "clipHighlights": 0.1}), true),
+            (json!({"clipShadows": null}), true),
+            (json!({"clipShadows": 9.99}), false),
+            (json!({"clipHighlights": 0}), false),
+        ] {
+            let mut s = crate::session();
+            s.actions_mut().list.push(Action::new("Auto", vec![ActionStep::new(id, p.clone())])).unwrap();
+            let saved = s.execute("actions.save", json!({"action": "Auto"}));
+            assert_eq!(saved.is_ok(), saves, "{id} {p}: {saved:?}");
+        }
+    }
 }

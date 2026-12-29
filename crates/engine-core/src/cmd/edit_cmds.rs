@@ -1508,7 +1508,7 @@ fn clip_points(h: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
     if total == 0 {
         return (0.0, 1.0);
     }
-    let [shadows, highlights] = clip.map(|share| (total as f64 * share.clamp(0.0, 1.0)) as u64);
+    let [shadows, highlights] = clip.map(|share| photocraft_algo::tone::auto_levels::clip_count(total, share));
     let (mut acc, mut lo) = (0u64, 0usize);
     while lo < 254 && acc + h[lo] <= shadows {
         acc += h[lo];
@@ -1542,16 +1542,16 @@ const CLIP_KEYS: [&str; 2] = ["clipShadows", "clipHighlights"];
 const CLIP_MAX: f64 = 9.99;
 
 /// The shares an Auto item `id` leaves out at the dark and at the light end: `clipShadows` and `clipHighlights` of `p`
-/// in percent, rounded to two decimals, 0.10 % when absent. A value that is no number or is outside 0.00..=9.99 is
-/// refused, never clamped silently.
+/// in percent, rounded to two decimals, 0.10 % when absent. A value that is no number or is outside 0.00..=9.99 before
+/// rounding is refused, never clamped silently.
 fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     let mut clip = AUTO_CLIP;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
         let percent = value
             .as_f64()
-            .map(|v| (v * 100.0).round() / 100.0)
             .filter(|v| (0.0..=CLIP_MAX).contains(v))
+            .map(|v| (v * 100.0).round() / 100.0)
             .ok_or_else(|| EngineError::BadParams { cmd: id.into(), msg: format!("`{key}` is a percentage from 0.00 to {CLIP_MAX:.2}, got {value}") })?;
         *share = percent / 100.0;
     }
