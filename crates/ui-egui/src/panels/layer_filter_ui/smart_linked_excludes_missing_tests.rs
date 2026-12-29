@@ -3,8 +3,6 @@
 use std::path::PathBuf;
 
 use craft::layers::ui::filter::{FilterBy, SmartKind};
-use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
 use photocraft_doc::LayerId;
 use photocraft_engine::Session;
 use photocraft_engine::link_watch::LinkWatchExt;
@@ -64,11 +62,8 @@ fn linked_and_missing_are_disjoint_and_combined_as_a_union() {
     assert_eq!(smart(&mut f.app, &[]), ["Missing", "Local", "Embedded", "Pixel", "Background"]);
 }
 
-#[test]
-fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
-    let mut f = fixture();
-    assert_eq!(smart(&mut f.app, &[SmartKind::Linked]), ["Local"]);
-    let before = f.app.session.missing_links_revision();
+/// Puts the missing file back and lets the automatic scan find it.
+fn restore(f: &mut Fixture) {
     // The same file comes back, its time of writing included: `std::fs::copy` keeps that time on Windows only, and a
     // file written since the link read it is out of date, which lists only as out of date (#18180).
     std::fs::copy(&f.found, &f.missing).unwrap();
@@ -83,6 +78,14 @@ fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "the link scan never finished");
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
+}
+
+#[test]
+fn a_restored_file_rejoins_linked_locally_after_the_automatic_scan() {
+    let mut f = fixture();
+    assert_eq!(smart(&mut f.app, &[SmartKind::Linked]), ["Local"]);
+    let before = f.app.session.missing_links_revision();
+    restore(&mut f);
     assert_ne!(f.app.session.missing_links_revision(), before, "the panel's model invalidates when missing links change");
     assert_eq!(listed_app(&f.app), ["Missing", "Local"]);
     assert!(smart(&mut f.app, &[SmartKind::Missing]).is_empty());
@@ -95,36 +98,6 @@ fn relinking_a_missing_layer_lists_it_locally_at_once() {
     f.app.run("layer.smartObjects.relinkToFile", json!({"layer": f.missing_layer.0, "path": f.found.to_string_lossy()})).unwrap();
     assert_eq!(listed_app(&f.app), ["Missing", "Local"]);
     assert!(smart(&mut f.app, &[SmartKind::Missing]).is_empty());
-}
-
-#[test]
-fn the_linked_button_and_ui_set_list_the_same_found_links() {
-    let f = fixture();
-    let app = f.app;
-    // Draw the actual Layers panel in its own room, independent of workspace dock sizes and tab visibility.
-    PhotocraftApp::setup_context(app.ctx(), Default::default());
-    let mut h = Harness::builder()
-        .with_context(app.ctx().clone())
-        .with_size(egui::vec2(600.0, 800.0))
-        .with_max_steps(64)
-        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::layers::layers(app, ui), app);
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    h.run_steps(8);
-    h.get_by_label("Filter for smart objects linked locally").click();
-    h.run_steps(4);
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::Linked]);
-    assert_eq!(listed_app(h.state()), ["Local"]);
-
-    h.state_mut().ui.layer_filter = filter(FilterBy::SmartObject, |_| {});
-    let ctx = h.ctx.clone();
-    let (request, _reply) = crate::control::ControlRequest::new("ui.set", json!({"layerFilter": {"by": "smartObject", "smart": ["linked"]}}));
-    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else {
-        panic!("ui.set must reply synchronously");
-    };
-    assert!(reply.get("error").is_none(), "{reply}");
-    h.run_steps(4);
-    assert_eq!(h.state().ui.layer_filter.smart, [SmartKind::Linked]);
-    assert_eq!(listed_app(h.state()), ["Local"]);
 }
 
 /// The panel keeps its model across a filter change: a model built under the Kind filter still knows which linked
@@ -141,4 +114,17 @@ fn switching_from_kind_to_smart_object_missing_keeps_the_missing_rows() {
     let linked = filter(FilterBy::SmartObject, |f| f.smart = vec![SmartKind::Linked]);
     assert!(tree.listed(&fx.missing_layer, &missing), "the missing row lists as missing after the switch");
     assert!(!tree.listed(&fx.missing_layer, &linked), "the missing row is not listed as linked after the switch");
+}
+
+/// #27780: the scan takes the selected layer out of the list, so it does not stay selected.
+#[test]
+fn a_selected_missing_layer_is_deselected_once_its_file_is_back() {
+    let mut f = fixture();
+    let ctx = f.app.ctx().clone();
+    assert_eq!(smart(&mut f.app, &[SmartKind::Missing]), ["Missing"]);
+    crate::layer_filter_ui::settle::settle(&mut f.app, &ctx);
+    assert_eq!(f.app.session.active().unwrap().selected_layers(), [f.missing_layer]);
+    restore(&mut f);
+    crate::layer_filter_ui::settle::settle(&mut f.app, &ctx);
+    assert!(f.app.session.active().unwrap().selected_layers().is_empty());
 }

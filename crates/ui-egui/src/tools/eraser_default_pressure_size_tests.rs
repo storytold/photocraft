@@ -28,7 +28,10 @@ fn pick(app: &mut PhotocraftApp, tool: Tool) {
 }
 
 fn assert_preset(brush: &BrushSettings) {
-    assert_eq!(brush.shape_dynamics, ShapeDynamics { enabled: true, size: Dynamic::controlled(Control::PenPressure), ..ShapeDynamics::default() });
+    // Tilt Scale 200 % and Minimum Roundness 25 % as measured (#28527), the roundness control still Off.
+    let roundness = Dynamic { minimum: 0.25, ..Dynamic::default() };
+    let size = Dynamic::controlled(Control::PenPressure);
+    assert_eq!(brush.shape_dynamics, ShapeDynamics { enabled: true, size, tilt_scale: 2.0, roundness, ..ShapeDynamics::default() });
     assert!(!brush.pressure_size, "the bar override is separate from the preset");
     assert!(!brush.transfer.enabled);
     assert_eq!(brush.transfer.opacity.control, Control::Off);
@@ -140,4 +143,10 @@ fn neighboring_tools_keep_their_existing_shape_and_transfer_defaults() {
         assert_eq!(brush.shape_dynamics, ShapeDynamics::default(), "{tool:?}");
         assert_eq!(brush.transfer, current.transfer, "{tool:?}");
     }
+    // A tool first picked after the Eraser inherits its brush, but not the preset's tilt and roundness values (#28527).
+    let mut app = app();
+    pick(&mut app, Tool::Eraser);
+    pick(&mut app, Tool::Blur);
+    let dynamics = &app.session.tools.brush.shape_dynamics;
+    assert_eq!((dynamics.tilt_scale, dynamics.roundness.minimum), (0.0, 0.0));
 }

@@ -313,6 +313,19 @@ async fn tool_schemas_pass_strict_validators() {
     client.cancel().await.unwrap();
 }
 
+/// The import flags reject null, so the schema says plain boolean and keeps them optional.
+#[tokio::test(flavor = "multi_thread")]
+async fn doc_import_data_sets_schema_flags_are_plain_booleans() {
+    let client = connect(PhotocraftMcp::headless()).await;
+    let tools = client.list_all_tools().await.unwrap();
+    let import = Value::Object((*tools.iter().find(|t| t.name == "doc_import_data_sets").unwrap().input_schema).clone());
+    for k in ["replace", "useFirstColumnForNames"] {
+        assert_eq!(import["properties"][k]["type"], "boolean", "{k}: {import}");
+        assert!(!import["required"].as_array().is_some_and(|r| r.iter().any(|v| v == k)), "{k}: {import}");
+    }
+    client.cancel().await.unwrap();
+}
+
 /// The backticked examples in every `id` property description of a schema.
 fn id_examples(schema: &Value, out: &mut Vec<String>) {
     match schema {
@@ -453,10 +466,16 @@ async fn bridge_doc_export_forwards_exact_quality_and_tiff_layers() {
     let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
     for (tool, path, quality) in [("doc_export", "out.jpg", 38), ("doc_save", "out.webp", 73)] {
         let r = json_of(&call(&client, tool, json!({"path": path, "quality": quality})).await);
-        assert_eq!(r["saved"], json!({"path": path, "qualityPercent": quality}));
+        // `doc_export` is an export, not a document save (#16838).
+        let want = if tool == "doc_export" {
+            json!({"path": path, "qualityPercent": quality, "documentSave": false})
+        } else {
+            json!({"path": path, "qualityPercent": quality})
+        };
+        assert_eq!(r["saved"], want);
     }
     let saved = json_of(&call(&client, "doc_export", json!({"path": "out.tif", "tiffLayers": true})).await);
-    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true}));
+    assert_eq!(saved["saved"], json!({"path": "out.tif", "tiffLayers": true, "documentSave": false}));
     let refused = call(&client, "doc_export", json!({"path": "out.jpg", "quality": 101})).await;
     assert_eq!(refused.is_error, Some(true));
     client.cancel().await.unwrap();
@@ -574,13 +593,13 @@ async fn bridge_doc_save_forwards_tiff_options() {
     assert_eq!(saved, json!({"saved": {"path": "out.tif", "tiffLayers": false, "tiffCompression": "lzw", "tiffTransparency": false, "tiffPyramid": true}}));
 
     let flat = json_of(&call(&client, "doc_export", json!({"path": "flat.tiff", "tiffLayers": false})).await);
-    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false}}));
+    assert_eq!(flat, json!({"saved": {"path": "flat.tiff", "tiffLayers": false, "documentSave": false}}));
 
     let layered = json_of(&call(&client, "doc_save", json!({"path": "layered.tif", "tiffLayers": true})).await);
     assert_eq!(layered, json!({"saved": {"path": "layered.tif", "tiffLayers": true}}));
 
     let other_format = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
-    assert_eq!(other_format, json!({"saved": {"path": "out.png"}}));
+    assert_eq!(other_format, json!({"saved": {"path": "out.png", "documentSave": false}}));
 
     for bad in [json!({"path": "out.tif", "tiffCompression": "jpeg"}), json!({"path": "out.tif", "tiffPyramid": "yes"})] {
         let r = call(&client, "doc_save", bad.clone()).await;
@@ -686,6 +705,20 @@ async fn bridge_doc_save_forwards_maximize_compatibility() {
     assert_eq!(saved, json!({"saved": {"path": "out.psd", "maximizeCompatibility": false}}));
     let saved = json_of(&call(&client, "doc_save", json!({"path": "out.psd"})).await);
     assert_eq!(saved, json!({"saved": {"path": "out.psd"}}));
+    client.cancel().await.unwrap();
+    app.abort();
+}
+
+/// #16838: a bridged `doc_export` is an export, so it tells the app's `app.save` with `documentSave: false` not to say
+/// that Content Credentials could not be attached; a bridged `doc_save` sends nothing and stays a document save.
+#[tokio::test(flavor = "multi_thread")]
+async fn bridge_doc_export_tells_app_save_it_is_not_a_document_save() {
+    let (addr, app) = fake_app().await;
+    let client = connect(PhotocraftMcp::bridge(&addr, CONTROL_TOKEN).unwrap()).await;
+    let exported = json_of(&call(&client, "doc_export", json!({"path": "out.png"})).await);
+    assert_eq!(exported, json!({"saved": {"path": "out.png", "documentSave": false}}));
+    let saved = json_of(&call(&client, "doc_save", json!({"path": "out.png"})).await);
+    assert_eq!(saved, json!({"saved": {"path": "out.png"}}));
     client.cancel().await.unwrap();
     app.abort();
 }
@@ -1130,6 +1163,12 @@ async fn doc_exports_and_data_set_import_are_capability_scoped() {
     let imported = call(&client, "doc_import_data_sets", json!({"path": "sets.csv"})).await;
     assert_ne!(imported.is_error, Some(true), "{}", text(&imported));
     assert_eq!(json_of(&imported)["imported"], 1, "{}", text(&imported));
+    // `replace` and `useFirstColumnForNames` reach the importer: the append keeps the first set.
+    let appended = call(&client, "doc_import_data_sets", json!({"path": "sets.csv", "replace": false, "useFirstColumnForNames": true})).await;
+    assert_ne!(appended.is_error, Some(true), "{}", text(&appended));
+    assert_eq!(json_of(&appended)["imported"], 1, "{}", text(&appended));
+    let kept = call(&client, "doc_export_data_sets", json!({"dir": "after-append"})).await;
+    assert_eq!(json_of(&kept)["count"], 2, "{}", text(&kept));
     // The tool forwards `encoding` (#13935): a Latin-1 name imports as `latin1` and is refused as `utf8`.
     std::fs::write(root.join("latin1.csv"), b"Data Set,show\nM\xFCller,true\n").unwrap();
     let latin1 = call(&client, "doc_import_data_sets", json!({"path": "latin1.csv", "encoding": "latin1"})).await;
