@@ -6,10 +6,13 @@
 //! Selected (#10882, [`selected`]), Artboard and Group (#10883). The filter row's on/off switch (#18186) is
 //! `UiState::layer_filter_off`: switched off, the panel lists every layer by [`listing`] and the criteria stay.
 
+use std::collections::HashSet;
+
 use craft::behavior::SelectionChange;
 use craft::layers::ui::filter::{EffectKind, FilterBy, FilterKind, LayerAttribute, LayerFilter, SmartKind};
+use craft::layers::ui::tree::LayerTree as _;
 use photocraft_color::BlendMode;
-use photocraft_doc::LabelColor;
+use photocraft_doc::{LabelColor, LayerId};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -139,6 +142,29 @@ pub fn set(app: &mut PhotocraftApp, filter: LayerFilter, off: bool) -> Result<()
     applied
 }
 
+/// The active document's layers the panel lists while its filter is on, which Select › All Layers takes (#27747);
+/// `None` while it lists every layer. Only layers that have a row count: what a frame holds has none, and neither has
+/// what a closed group holds under a filter that keeps groups as they are (Artboard, Group;
+/// [`LayerFilter::lists_closed_contents`]). A group a reveal opens for one pass only is not seen here. The set is
+/// judged on the document as the session holds it, not with a Pattern Fill dialog's listed layer, because the
+/// selection it makes outlives the dialog.
+pub(crate) fn listed_layers(app: &PhotocraftApp) -> Option<HashSet<LayerId>> {
+    let filter = listing(&app.ui);
+    let st = app.session.active().filter(|_| filter.active())?;
+    let tree = super::layers_tree::PhotoLayers::committed(app, st, filter, None);
+    let mut listed = HashSet::new();
+    let mut rows = tree.children(None);
+    while let Some(id) = rows.pop() {
+        if filter.lists_closed_contents() || tree.is_open(&id) {
+            rows.extend(tree.children(Some(&id)));
+        }
+        if tree.listed(&id, filter) {
+            listed.insert(id);
+        }
+    }
+    Some(listed)
+}
+
 /// Whether [`apply`]ing `filter` keeps the active layer active: a filter that hides it hands the
 /// selection to a listed layer, or clears it (#13157).
 pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter, off: bool) -> bool {
@@ -147,7 +173,7 @@ pub(crate) fn keeps_active(app: &PhotocraftApp, filter: &LayerFilter, off: bool)
     }
     let Some(st) = app.session.active() else { return true };
     let Some(active) = st.active_layer else { return true };
-    match filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, filter, false, None)) {
+    match filter.deselect_hidden(&super::layers_tree::PhotoLayers::committed(app, st, filter, None)) {
         None => true,
         Some(select) => matches!(select.change, SelectionChange::Set(layers) if layers.last() == Some(&active)),
     }
@@ -164,8 +190,8 @@ pub(crate) fn deselect_hidden(app: &mut PhotocraftApp) -> Result<(), String> {
     let Some(st) = app.session.active() else { return Ok(()) };
     let doc = st.doc.id;
     let picked = crate::smart_ui::selected(&app.smart_filter_picks, &st.doc, st.active_layer);
-    let pick_hidden = picked.is_some() && super::layers_tree::PhotoLayers::new(app, st, &filter, false, picked).selected_filter().is_none();
-    let select = filter.deselect_hidden(&super::layers_tree::PhotoLayers::new(app, st, &filter, false, None));
+    let pick_hidden = picked.is_some() && super::layers_tree::PhotoLayers::committed(app, st, &filter, picked).selected_filter().is_none();
+    let select = filter.deselect_hidden(&super::layers_tree::PhotoLayers::committed(app, st, &filter, None));
     if let Some(select) = select {
         let mut actions = Vec::new();
         super::layers_events::selection_actions(select.change, st.selected_layers(), &mut actions);
@@ -192,7 +218,12 @@ pub mod find;
 
 pub mod attribute;
 
+#[cfg(test)]
+mod all_layers_tests;
+
 pub mod selected;
+#[cfg(test)]
+mod selected_group_tests;
 #[cfg(test)]
 mod selected_tests;
 #[cfg(test)]
@@ -203,11 +234,19 @@ mod attribute_tests;
 #[cfg(test)]
 mod dropdown_focus_colour_tests;
 #[cfg(test)]
+mod empty_type_tests;
+#[cfg(test)]
 mod find_tests;
+#[cfg(test)]
+mod group_arrow_tests;
 #[cfg(test)]
 mod hidden_target_row_edit_tests;
 #[cfg(test)]
+mod locked_group_tests;
+#[cfg(test)]
 mod selection_tests;
+#[cfg(test)]
+mod tab_key_tests;
 #[cfg(test)]
 mod tests;
 
@@ -223,5 +262,10 @@ mod smart_linked_excludes_missing_tests;
 
 #[cfg(test)]
 mod smart_library_button_tests;
+
+pub(crate) mod nav;
+pub(crate) mod settle;
+#[cfg(test)]
+mod settle_tests;
 #[cfg(test)]
 mod smart_out_of_date_button_tests;

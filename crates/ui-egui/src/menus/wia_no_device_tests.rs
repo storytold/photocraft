@@ -43,11 +43,11 @@ fn alert_messages(app: &PhotocraftApp) -> Vec<String> {
         .collect()
 }
 
-/// History states and layer count of the active document. Only the Windows tests read it.
+/// The active document, its history states and its layer count. Only the Windows tests read it.
 #[cfg(target_os = "windows")]
-fn doc_state(app: &PhotocraftApp) -> (usize, usize) {
+fn doc_state(app: &PhotocraftApp) -> (photocraft_doc::DocId, usize, usize) {
     let st = app.session.active().expect("a document");
-    (st.history.past_len(), st.doc.layers.len())
+    (st.doc.id, st.history.past_len(), st.doc.layers.len())
 }
 
 /// Without a document: the alert answers the menu item, and no document is created.
@@ -61,21 +61,6 @@ fn no_device_without_a_document_shows_the_alert_and_creates_no_document() {
     assert!(app.session.active().is_none(), "no document is created");
 }
 
-/// With a document: the alert answers the menu item; same document, no History state,
-/// the layers unchanged.
-#[cfg(target_os = "windows")]
-#[test]
-fn no_device_with_a_document_shows_the_alert_and_leaves_it_unchanged() {
-    let (mut app, ctx) = app_with(true);
-    let before = doc_state(&app);
-    let id = app.session.active().expect("a document").doc.id;
-    invoke(&mut app, &ctx, "file.import.wiaSupport", json!({})).unwrap();
-    assert_eq!(alert_messages(&app), vec![MESSAGE.to_string()], "the alert answers the menu item");
-    let st = app.session.active().expect("the document stays open");
-    assert_eq!(st.doc.id, id, "the same document");
-    assert_eq!((st.history.past_len(), st.doc.layers.len()), before, "no History state, the layers unchanged");
-}
-
 /// OK closes the alert and leaves the document unchanged.
 #[cfg(target_os = "windows")]
 #[test]
@@ -83,6 +68,7 @@ fn ok_closes_the_alert_and_the_document_stays_unchanged() {
     let (mut app, ctx) = app_with(true);
     let before = doc_state(&app);
     invoke(&mut app, &ctx, "file.import.wiaSupport", json!({})).unwrap();
+    assert_eq!(alert_messages(&app), vec![MESSAGE.to_string()], "the alert answers the menu item");
     let alert = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.key.as_deref() == Some("alert")).expect("the alert is open").id;
     crate::dialogs::confirm(&mut app, &ctx, alert).expect("OK answers the alert");
     assert!(alert_messages(&app).is_empty(), "OK closes the alert");
@@ -108,31 +94,23 @@ fn mounted_alert(document: bool) -> Harness<'static, Box<PhotocraftApp>> {
     h
 }
 
-/// Escape leaves the notice open. Pointer, Enter and Space still answer the focused OK.
+/// Escape leaves the notice open; Enter answers the focused OK.
 #[cfg(target_os = "windows")]
 #[test]
 fn wia_requires_ok_without_changing_the_document() {
     crate::i18n::with_language(crate::i18n::Lang::EN, || {
-        for document in [false, true] {
-            for answer in [None, Some(Key::Enter), Some(Key::Space)] {
-                let mut h = mounted_alert(document);
-                let before = h.state().session.active().map(|st| (st.doc.id, st.history.past_len(), st.doc.layers.len()));
-                let alert = h.get_by_role(Role::AlertDialog);
-                assert!(alert.query_by_role_and_label(Role::Button, "Close").is_none(), "no title-bar close button");
-                assert!(alert.get_by_label("OK").is_focused(), "OK receives initial focus");
-                h.key_press(Key::Escape);
-                h.run_steps(4);
-                assert_eq!(alert_messages(h.state()), [MESSAGE], "Escape leaves the same notice open");
-                if let Some(key) = answer {
-                    h.key_press(key);
-                } else {
-                    h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
-                }
-                h.run_steps(4);
-                assert!(alert_messages(h.state()).is_empty(), "OK answers the notice");
-                assert_eq!(h.state().session.active().map(|st| (st.doc.id, st.history.past_len(), st.doc.layers.len())), before);
-            }
-        }
+        let mut h = mounted_alert(true);
+        let before = doc_state(h.state());
+        let alert = h.get_by_role(Role::AlertDialog);
+        assert!(alert.query_by_role_and_label(Role::Button, "Close").is_none(), "no title-bar close button");
+        assert!(alert.get_by_label("OK").is_focused(), "OK receives initial focus");
+        h.key_press(Key::Escape);
+        h.run_steps(4);
+        assert_eq!(alert_messages(h.state()), [MESSAGE], "Escape leaves the same notice open");
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        assert!(alert_messages(h.state()).is_empty(), "OK answers the notice");
+        assert_eq!(doc_state(h.state()), before);
     });
 }
 

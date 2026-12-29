@@ -20,24 +20,28 @@ mod structure;
 
 pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
+pub(crate) use moves::MOCKUP_CYCLE;
 use moves::link_groups;
 pub use moves::position_locked as locked_for_move;
 pub use moves::shift_surface;
 #[cfg(test)]
 pub(crate) use moves::with_links;
 pub use moves::{
-    MoveAim, affected_mockups, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_mask_alone, preview_move, set_position,
-    split_move, translate, wrapped_delta,
+    MoveAim, affected_mockups, background_moves, move_locks, move_targets, move_to, moved, moved_target, moved_wrapping, moves_inks, moves_mask_alone,
+    preview_move, set_position, split_move, translate, wrapped_delta,
 };
-pub(crate) use moves::{mockup_dependency_order, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks};
+pub(crate) use moves::{
+    mockup_dependency_order, move_layer_fitting, translate_step_name, validate_mockup_dependencies, wrap_path, wrap_surface, wraps_linked_masks,
+};
 pub use selection::targets;
 pub use selection::top_level;
 use selection::{doc_state, find_layers, select_all_layers, select_linked};
 pub(crate) use selection::{mask_targets, recorded_step, reselect};
 pub use selection::{select, selected, set_selection};
+pub(crate) use structure::can_merge_down;
 pub use structure::layers_top_down;
 pub(crate) use structure::rename_name_index;
-pub(crate) use structure::{can_group_layers, check_group_depth, relink_copies};
+pub(crate) use structure::{can_group_layers, can_group_named_layer, check_group_depth, relink_copies};
 pub use structure::{delete_selected, duplicate_selected, duplicate_selected_with_links, group_layers, set_visible_selected};
 pub use structure::{deletion_neighbours, merges_clipping_mask};
 use structure::{link_layers, lock_layers, merge_layers, rename_layer, reverse};
@@ -83,8 +87,32 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
         }
     }
 }
+/// The precondition of an align with an explicit `to: "canvas"` (#10337): a document and a selected layer, which may be
+/// alone. A selected layer with Lock Position or Lock All still refuses it, as the command does when it runs: the
+/// menu rule's exception for one layer does not reach the locks, and a pixel selection lifts them as it does there.
+pub(crate) fn can_align_to_canvas(s: &Session) -> std::result::Result<(), String> {
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    position_locked(&d.doc, sel, true).map_or(Ok(()), Err)
+}
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
-    if selected(s).len() >= 3 { Ok(()) } else { Err("select three or more layers to distribute".into()) }
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    // Where links join, a layer linked to a selected one counts as selected (#30479).
+    let joining = align::distribute_partners(&d.doc, sel);
+    let partners = joining.as_deref().unwrap_or_default();
+    if d.doc.background().is_some_and(|bg| sel.contains(&bg.id) || partners.contains(&bg.id)) {
+        return Err("cannot distribute layers with the Background selected or linked to a selected layer".into());
+    }
+    if sel.len() + partners.len() < 3 {
+        return Err("select three or more layers to distribute".into());
+    }
+    // A layer with Lock Position that takes part greys the entries, as for Align (#30481). Lock All is refused by the
+    // command only: its menu state was not measured.
+    position_locked(&d.doc, &align::distribute_items(&d.doc, sel, partners), false).map_or(Ok(()), Err)
 }
 fn can_link(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;
@@ -178,7 +206,9 @@ pub fn specs() -> Vec<CommandSpec> {
             can_link,
             link_layers
         ),
-        spec!("layer.mergeLayers", "Merge Layers", &["Layer"], Some("Cmd+E"), "{} (one layer selected: Merge Down)", has_layer, |s, _| merge_layers(s)),
+        spec!("layer.mergeLayers", "Merge Layers", &["Layer"], Some("Cmd+E"), "{} (one layer selected: Merge Down)", structure::can_merge_layers, |s, _| {
+            merge_layers(s)
+        }),
         spec!(
             "layer.new.groupFromLayers",
             "Group from Layers…",
@@ -188,7 +218,7 @@ pub fn specs() -> Vec<CommandSpec> {
             structure::can_group_from_layers,
             structure::group_from_layers
         ),
-        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", two_plus, |s, _| reverse(s)),
+        spec!("layer.arrange.reverse", "Reverse", &["Layer", "Arrange"], None, "{}", structure::can_reverse, |s, _| reverse(s)),
         spec!(
             "layer.lockLayers",
             "Lock Layers…",
@@ -229,10 +259,16 @@ mod group_from_layers_background_tests;
 mod group_from_layers_clipping_tests;
 
 #[cfg(test)]
+mod merge_down_enabled_tests;
+
+#[cfg(test)]
 mod merge_layers_history_match_tests;
 
 #[cfg(test)]
 mod group_from_layers_one_layer_expanded_tests;
+
+#[cfg(test)]
+mod group_layers_background_tests;
 
 #[cfg(test)]
 mod move_board_test_util;
@@ -253,7 +289,16 @@ mod move_nest_locked_target_tests;
 mod move_board_position_lock_tests;
 
 #[cfg(test)]
+mod translate_step_name_tests;
+
+#[cfg(test)]
 mod move_board_takes_layers_tests;
 
 #[cfg(test)]
 mod align_one_layer_enabled_tests;
+
+#[cfg(test)]
+mod distribute_background_enabled_tests;
+
+#[cfg(test)]
+mod reverse_parents_tests;

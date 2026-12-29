@@ -68,15 +68,23 @@ enum GearOption {
     Manual,
 }
 
-/// The gear's four entries (#12857), in the reference's order.
-fn gear_entries(o: &crate::state::ToolOptions) -> [Entry<GearOption>; 4] {
-    let auto = o.object_finder_mode == ObjectFinderMode::Auto;
-    [
-        Entry::new(GearOption::Finder, tl!("Object Finder").to_string()).checked(o.object_finder),
-        Entry::new(GearOption::Subtract, tl!("Object Subtract").to_string()).checked(o.object_subtract),
-        Entry::new(GearOption::Auto, tl!("Auto Refresh").to_string()).checked(auto),
-        Entry::new(GearOption::Manual, tl!("Manual Refresh").to_string()).checked(!auto),
-    ]
+/// The gear's own rows (#12857) and the one that ran: Object Finder and Object Subtract as check
+/// boxes, then Auto Refresh and Manual Refresh as a choice of one under the Object Finder Mode
+/// heading (#27214).
+fn gear_rows(ui: &mut egui::Ui, finder: bool, subtract: bool, mode: ObjectFinderMode) -> Option<GearOption> {
+    let auto = mode == ObjectFinderMode::Auto;
+    let mut ran = None;
+    let mut row = |ui: &mut egui::Ui, option: GearOption, item: MenuItem| {
+        if item.show(ui).ran {
+            ran = Some(option);
+        }
+    };
+    row(ui, GearOption::Finder, MenuItem::new(tl!("Object Finder")).check(finder));
+    row(ui, GearOption::Subtract, MenuItem::new(tl!("Object Subtract")).check(subtract));
+    MenuItem::heading(tl!("Object Finder Mode")).show(ui);
+    row(ui, GearOption::Auto, MenuItem::new(tl!("Auto Refresh")).radio_mark(auto));
+    row(ui, GearOption::Manual, MenuItem::new(tl!("Manual Refresh")).radio_mark(!auto));
+    ran
 }
 
 /// The swatch of an Overlay Options colour: the name's colour in a square, both in the list's row and
@@ -162,14 +170,20 @@ fn finder_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<RangeAle
     show_all_objects(app, ui);
     let label = tl!("Set additional options").to_string();
     let button = IconButton::new(IconId::new("settings")).label(label.clone()).tooltip(tl!("Set additional options")).popup(PopupKind::Menu).show(ui);
-    let entries = gear_entries(&app.ui.tool_options);
+    let o = &app.ui.tool_options;
+    let (finder, subtract, mode) = (o.object_finder, o.object_subtract, o.object_finder_mode);
     let mut alert = None;
     // The section is the menu's companion, not one of its rows: a menu closes on the first row that
     // runs, which would drop the popup the moment a field or a radio is touched. The companion is the
-    // framework's modeless layer, shown in the menu's end region - below the four rows - and it closes
+    // framework's modeless layer, shown in the menu's end region - below the gear's own rows - and it closes
     // with the menu.
     let mut section = |ui: &mut egui::Ui| overlay_options(app, ui, &mut alert);
-    let picked = Menu::new(label).opened_by(&button, Trigger::Press).companion(&mut section).pick(ui, &entries).picked;
+    let mut picked = None;
+    Menu::new(label).opened_by(&button, Trigger::Press).companion(&mut section).show(ui, |ui, _| {
+        if let Some(option) = gear_rows(ui, finder, subtract, mode) {
+            picked = Some(option);
+        }
+    });
     match picked {
         Some(GearOption::Finder) => app.ui.tool_options.object_finder = !app.ui.tool_options.object_finder,
         Some(GearOption::Subtract) => app.ui.tool_options.object_subtract = !app.ui.tool_options.object_subtract,
