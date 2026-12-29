@@ -11,6 +11,8 @@ use photocraft_geom::Rect;
 mod field_bands;
 mod sample;
 mod spin_plan;
+mod spin_rings;
+mod streak;
 
 pub(crate) use field_bands::{BAND_BUDGET, Bands, Layer, apply as apply_field_bands};
 
@@ -18,6 +20,11 @@ use crate::fxutil::{MAXC, add_sample_premul, gauss_blur_n, gauss_box_radii, prem
 use crate::image::{Image, premultiply};
 use crate::{BlurPath, Ctx, FieldPin, IrisPin, SpinPin};
 
+#[cfg(test)]
+#[path = "field_blur_two_pin_tests.rs"]
+mod field_blur_two_pin_tests;
+#[cfg(test)]
+mod path_streak_tests;
 #[cfg(test)]
 mod tests;
 
@@ -278,13 +285,15 @@ impl PreparedIris {
     }
 }
 
-/// Field Blur: blur amounts at pins, interpolated by inverse squared distance.
+/// Field Blur: blur amounts at pins, evenly from one to the other between two of them, else interpolated by inverse
+/// squared distance.
 pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec<f32> {
     let Some(map) = FieldMap::new(pins, ctx.bounds) else { return src.crop(out) };
     variable_blur(src, out, ctx, map.smax, Blend::Snapped, |x, y| map.sigma(x, y))
 }
 
-/// Field Blur's σ map: the pins' σs weighted by inverse squared distance.
+/// Field Blur's σ map: a linear ramp along the line through two pins, held beyond them (#29872). More pins were not
+/// measured; their σs are weighted by inverse squared distance.
 struct FieldMap {
     pins: Vec<(f32, f32, f32)>,
     smax: f32,
@@ -302,6 +311,13 @@ impl FieldMap {
     }
 
     fn sigma(&self, x: f32, y: f32) -> f32 {
+        if let [(ax, ay, a), (bx, by, b)] = self.pins[..] {
+            let (dx, dy) = (bx - ax, by - ay);
+            let along = ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy);
+            // Two pins on the same spot have no line through them.
+            let along = if along.is_finite() { along.clamp(0.0, 1.0) } else { 0.5 };
+            return a + (b - a) * along;
+        }
         let (mut ws, mut s) = (0.0f32, 0.0f32);
         for &(px, py, sg) in &self.pins {
             let w = 1.0 / ((x - px).powi(2) + (y - py).powi(2) + 1.0);
@@ -325,64 +341,74 @@ pub(crate) fn spin(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]) -> Vec<f
     }
 }
 
+/// Arcs up to this length, in px, are sampled for each pixel. Longer ones go through [`spin_rings`].
+const SHORT_ARC: f32 = 32.0;
+
 fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin], prepare: bool) -> Vec<f32> {
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
-    let ss = short_side(b);
     let mut res = src.crop(out);
     let clip = b.intersect(&src.rect);
     if clip.is_empty() {
         return res;
     }
+    let add = |x: f32, y: f32, acc: &mut [f32; MAXC]| {
+        if N == 0 {
+            add_sample_premul(src, x, y, clip, ctx.alpha, &mut acc[..n]);
+        } else {
+            sample::accumulate::<N>(src, x, y, clip, ctx.alpha, acc);
+        }
+    };
+    // The blur fades toward the outline.
+    let put = |px: &mut [f32], e: f32, blurred: &mut [f32]| {
+        unpremul_px(blurred, ctx.alpha);
+        let k = 1.0 - smoothstep(0.85, 1.0, e);
+        px.iter_mut().zip(blurred).for_each(|(v, blurred)| *v += (*blurred - *v) * k);
+    };
     let plans = prepare.then(|| spin_plan::prepare(pins)).flatten();
-    let mut acc = [0.0f32; MAXC];
+    let spins: Vec<_> = pins.iter().map(|p| (spin_rings::Ellipse::new(p, b), p.blur_angle.clamp(0.0, 360.0).to_radians())).collect();
+    let mut far: Vec<Vec<spin_rings::Far>> = pins.iter().map(|_| Vec::new()).collect();
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        for (pi, p) in pins.iter().enumerate() {
+        // The first spin around a pixel is the one that blurs it.
+        let inside = pins.iter().enumerate().find_map(|(pi, p)| {
             let (e, u, v) = pin_distance(fx, fy, b, p.x, p.y, p.radius_x, p.radius_y, p.angle, 2.0);
-            if !e.is_finite() || e >= 1.0 {
-                continue;
-            }
-            let theta = p.blur_angle.clamp(0.0, 360.0).to_radians();
-            let rpx = (e * p.radius_x.max(p.radius_y) * ss).max(0.0);
-            // ~2 px between samples along the arc is smooth enough for a blur and halves the cost.
-            let m = if rpx.is_finite() && theta.is_finite() { ((theta * rpx / 2.0).ceil() as usize).clamp(2, 64) } else { 2 };
-            let (cx, cy) = (b.x0 as f32 + p.x * b.width() as f32, b.y0 as f32 + p.y * b.height() as f32);
-            let angle_deg = if p.angle.is_finite() { p.angle } else { 0.0 };
-            let (sa, ca) = angle_deg.to_radians().sin_cos();
-            let rotations = plans.as_ref().and_then(|plans| plans.get(pi)).and_then(|plan| plan.rotations(m));
-            acc[..n].fill(0.0);
-            for j in 0..m {
-                let phi = theta * (j as f32 / (m - 1) as f32 - 0.5);
-                let (sp, cp) = rotations.and_then(|table| table.get(j)).copied().unwrap_or_else(|| phi.sin_cos());
-                // Rotate in the ellipse's normalized space, then map back.
-                let (ru, rv) = (u * cp - v * sp, u * sp + v * cp);
-                let (lu, lv) = (ru * p.radius_x * ss, rv * p.radius_y * ss);
-                let (sx, sy) = (cx + lu * ca - lv * sa, cy + lu * sa + lv * ca);
-                if N == 0 {
-                    add_sample_premul(src, sx, sy, clip, ctx.alpha, &mut acc[..n]);
-                } else {
-                    sample::accumulate::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
-                }
-            }
-            for v in acc.iter_mut().take(n) {
-                *v /= m as f32;
-            }
-            unpremul_px(&mut acc[..n], ctx.alpha);
-            let k = 1.0 - smoothstep(0.85, 1.0, e);
-            for c in 0..n {
-                px[c] += (acc[c] - px[c]) * k;
-            }
-            break;
+            (e < 1.0).then_some((pi, e, u, v))
+        });
+        let Some((pi, e, u, v)) = inside else { continue };
+        let (ellipse, theta) = &spins[pi];
+        let radius = e * ellipse.long_radius();
+        let arc = theta * radius;
+        // A ring far larger than the canvas is next to nowhere on it, so a few samples do.
+        if arc > SHORT_ARC && radius < 2.0 * (b.width() + b.height()) as f32 {
+            far[pi].push(spin_rings::Far::new(i, ellipse, e, u, v));
+            continue;
         }
+        // At most half a pixel apart, and each in the middle of its part of the arc.
+        let m = if arc.is_finite() { ((arc * 2.0).ceil() as usize).clamp(2, 64) } else { 2 };
+        let rotations = plans.as_ref().and_then(|plans| plans.get(pi)).and_then(|plan| plan.rotations(m));
+        let mut acc = [0.0f32; MAXC];
+        for j in 0..m {
+            let (sp, cp) = rotations.and_then(|table| table.get(j)).copied().unwrap_or_else(|| spin_plan::angle(*theta, m, j).sin_cos());
+            // Rotate in the ellipse's normalized space, then map back.
+            let (sx, sy) = ellipse.place(u * cp - v * sp, u * sp + v * cp);
+            add(sx, sy, &mut acc);
+        }
+        for v in acc.iter_mut().take(n) {
+            *v /= m as f32;
+        }
+        put(px, e, &mut acc[..n]);
+    }
+    for ((ellipse, theta), far) in spins.iter().zip(&mut far) {
+        spin_rings::averages(far, ellipse, *theta, &add, |p, acc| put(&mut res[p.pixel * n..][..n], p.distance, &mut acc[..n]));
     }
     res
 }
 
 /// Path Blur: motion blur whose direction follows the nearest paths
-/// (inverse-distance weighted tangents) and whose length is the path speed,
-/// optionally tapering toward each path's end.
+/// (inverse-distance weighted tangents) and whose length is the path speed.
+/// Taper lets the streak of every pixel fade toward both its ends.
 pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
     if src.ch == 4 { path_impl::<4>(src, out, ctx, paths) } else { path_impl::<0>(src, out, ctx, paths) }
 }
@@ -391,62 +417,42 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
     let (bw, bh) = (b.width() as f32, b.height() as f32);
-    // Segments in document space: (ax, ay, bx, by, path index, t0, t1 along path).
+    // Segments in document space: (ax, ay, bx, by, path).
     let mut segs = Vec::new();
-    for (pi, p) in paths.iter().enumerate() {
+    for p in paths {
         let pts: Vec<(f32, f32)> = p.points.iter().map(|q| (b.x0 as f32 + q[0] * bw, b.y0 as f32 + q[1] * bh)).collect();
-        let total: f32 = pts.windows(2).map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1)).sum::<f32>().max(1e-3);
-        let mut run = 0.0;
-        for w in pts.windows(2) {
-            let l = (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1);
-            segs.push((w[0].0, w[0].1, w[1].0, w[1].1, pi, run / total, (run + l) / total));
-            run += l;
-        }
+        segs.extend(pts.windows(2).map(|w| (w[0].0, w[0].1, w[1].0, w[1].1, p)));
     }
     let mut res = src.crop(out);
     let clip = b.intersect(&src.rect);
     if segs.is_empty() || clip.is_empty() {
         return res;
     }
+    let source = streak::Source { image: src, clip, alpha: ctx.alpha };
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-        let (mut dx, mut dy, mut len, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for &(ax, ay, bx, by, pi, t0, t1) in &segs {
+        let (mut dx, mut dy, mut len, mut taper, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        for &(ax, ay, bx, by, p) in &segs {
             let (sx, sy) = (bx - ax, by - ay);
             let l2 = (sx * sx + sy * sy).max(1e-6);
             let t = (((fx - ax) * sx + (fy - ay) * sy) / l2).clamp(0.0, 1.0);
             let d2 = (fx - ax - sx * t).powi(2) + (fy - ay - sy * t).powi(2);
             let w = 1.0 / (d2 + 1.0);
             let l = l2.sqrt();
-            let p = &paths[pi];
-            let along = t0 + (t1 - t0) * t;
             dx += w * sx / l;
             dy += w * sy / l;
-            len += w * p.speed.abs() * (1.0 - p.taper.clamp(0.0, 100.0) / 100.0 * along);
+            len += w * p.speed.abs();
+            taper += w * p.taper.clamp(0.0, 100.0) / 100.0;
             ws += w;
         }
-        let m = (dx * dx + dy * dy).sqrt();
-        let len = len / ws;
-        if m < 1e-6 || len < 0.5 {
-            continue;
-        }
-        let (ux, uy) = (dx / m, dy / m);
-        // Samples ~1.5 px apart (bilinear fills the gaps), capped for very long blurs.
-        let steps = ((len / 1.5).ceil() as usize + 1).clamp(2, 64);
-        acc[..n].fill(0.0);
-        for j in 0..steps {
-            let o = len * (j as f32 / (steps - 1) as f32 - 0.5);
-            let (sx, sy) = (fx + ux * o, fy + uy * o);
-            if N == 0 {
-                add_sample_premul(src, sx, sy, clip, ctx.alpha, &mut acc[..n]);
-            } else {
-                sample::accumulate::<N>(src, sx, sy, clip, ctx.alpha, &mut acc);
-            }
-        }
+        // No command asks for more than 500 px.
+        let Some(streak) = streak::Streak::new((dx, dy), (len / ws).min(1000.0), taper / ws) else { continue };
+        acc.fill(0.0);
+        let total = streak.add_to::<N>(&mut acc, &source, (x, y));
         for v in acc.iter_mut().take(n) {
-            *v /= steps as f32;
+            *v /= total;
         }
         unpremul_px(&mut acc[..n], ctx.alpha);
         px.copy_from_slice(&acc[..n]);
@@ -456,3 +462,6 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
 
 #[cfg(test)]
 mod prepared_spin_tests;
+#[cfg(test)]
+#[path = "spin_blur_even_arc_tests.rs"]
+mod spin_blur_even_arc_tests;
