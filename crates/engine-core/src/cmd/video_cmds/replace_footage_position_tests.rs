@@ -98,3 +98,33 @@ fn the_place_is_kept_in_a_saved_document() {
     replace(&mut s, &footage(dir.path(), 200, 100));
     assert_eq!(covers(&s), Rect::new(100, 80, 300, 180));
 }
+
+/// Auto-Align and artboards move the origin under every layer: the footage goes with it.
+#[test]
+fn a_moved_document_origin_moves_the_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&footage(dir.path(), 160, 120));
+    s.execute("layer.translate", json!({"dx": 100, "dy": 80})).unwrap();
+    s.edit("Origin", |doc, _| crate::image_cmds::translate_doc(doc, "test", 64, 48)).unwrap();
+    replace(&mut s, &footage(dir.path(), 200, 100));
+    assert_eq!(covers(&s), Rect::new(164, 128, 364, 228));
+}
+
+/// Not measured in the reference application: the footage lands at the origin, as before.
+#[test]
+fn a_crop_or_resize_after_the_move_keeps_the_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let second = footage(dir.path(), 200, 100);
+    for (command, params) in [
+        ("image.crop", json!({"x": 50, "y": 40, "width": 300, "height": 200})),
+        ("image.canvasSize", json!({"width": 500, "height": 400})),
+        ("image.imageSize", json!({"width": 200, "height": 150})),
+        ("image.imageRotation.180", json!({})),
+    ] {
+        let mut s = session(&footage(dir.path(), 160, 120));
+        s.execute("layer.translate", json!({"dx": 100, "dy": 80})).unwrap();
+        s.execute(command, params).unwrap();
+        replace(&mut s, &second);
+        assert_eq!(covers(&s), Rect::new(0, 0, 200, 100), "{command}");
+    }
+}
