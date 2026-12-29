@@ -171,7 +171,7 @@ fn is_plain_kind(content: &LayerContent) -> bool {
 /// The panel's inspector; whether it shows an adjustment layer's controls.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
-    let Some(st) = app.session.active() else {
+    let Some((st, kind_label)) = app.session.active().map(|st| (st, move |layer: &Layer| self::kind_label(layer, &st.doc.metadata))) else {
         inspector.show(ui, |_, _| {});
         return false;
     };
@@ -216,9 +216,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         Some(l) if shown != Body::Document && matches!(l.content, LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)) => {
             inspector.header(tl!("Invert")).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
         }
-        Some(l) if shown != Body::Document => {
-            inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l, &doc.metadata)).to_string())
-        }
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
