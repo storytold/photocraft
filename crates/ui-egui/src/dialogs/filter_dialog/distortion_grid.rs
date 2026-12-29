@@ -266,12 +266,7 @@ pub(crate) fn zigzag_lines(style: photocraft_algo::ZigZagStyle) -> GridLines {
 /// around, which turns each point back by its angle Around Center (exactly where the filter shows it) and moves it
 /// against the ripple's push in the other two styles. That is where the filter shows it while the ripples are gentle;
 /// where they fold, the lines fold into the spiky shapes the reference shows.
-pub(crate) fn zigzag_moved(
-    bounds: photocraft_geom::Rect,
-    amount: f32,
-    ridges: f32,
-    style: photocraft_algo::ZigZagStyle,
-) -> impl Fn(f32, f32) -> (f32, f32) {
+pub(crate) fn zigzag_moved(bounds: photocraft_geom::Rect, amount: f32, ridges: f32, style: photocraft_algo::ZigZagStyle) -> impl Fn(f32, f32) -> (f32, f32) {
     let source = photocraft_algo::zigzag_source(bounds, -amount, ridges, style);
     let (rx, ry) = (bounds.width() as f32 / 2.0, bounds.height() as f32 / 2.0);
     let (cx, cy) = (bounds.x0 as f32 + rx, bounds.y0 as f32 + ry);

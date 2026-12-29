@@ -60,9 +60,12 @@ fn the_lines_are_where_the_filter_shows_them_while_the_ripples_are_gentle() {
     // exact to within the ripple's change over its own push, small at a low amount.
     let bounds = Rect::new(10, 20, 1010, 1020);
     let (rx, ry, cx, cy) = (500.0, 500.0, 510.0, 520.0);
-    for (style, amount, tolerance) in
-        [(ZigZagStyle::AroundCenter, 100.0, 1e-4), (ZigZagStyle::AroundCenter, -40.0, 1e-4), (ZigZagStyle::PondRipples, 2.0, 2e-3), (ZigZagStyle::OutFromCenter, 2.0, 2e-3)]
-    {
+    for (style, amount, tolerance) in [
+        (ZigZagStyle::AroundCenter, 100.0, 1e-4),
+        (ZigZagStyle::AroundCenter, -40.0, 1e-4),
+        (ZigZagStyle::PondRipples, 2.0, 2e-3),
+        (ZigZagStyle::OutFromCenter, 2.0, 2e-3),
+    ] {
         let source = photocraft_algo::zigzag_source(bounds, amount, 5.0, style).unwrap();
         let straight = lines(bounds, 0.0, 5.0, style);
         for (line, bent) in straight.iter().zip(lines(bounds, amount, 5.0, style)) {
