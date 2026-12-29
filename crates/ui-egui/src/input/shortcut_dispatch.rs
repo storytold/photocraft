@@ -11,6 +11,7 @@
 //! of doing nothing silently, as the greyed menu item shows.
 
 use photocraft_engine::actions_cmds::ActionsExt;
+use photocraft_engine::keymap_defs::REMOVED_COMMANDS;
 use std::collections::HashMap;
 
 use rustc_hash::FxHashMap;
@@ -450,9 +451,67 @@ fn add_panel_command_rows(app: &PhotocraftApp, rows: &mut Vec<CommandDef>) {
             def.import_paths.append(&mut def.paths);
             def.paths.push(path);
         } else {
-            rows.push(CommandDef::new(command, label, Scope::app()).with_path(path));
+            let mut def = CommandDef::new(command, label, Scope::app()).with_path(path);
+            // A key the user gave another command stays that command's.
+            if is_lock_layers_dialog(&def.command)
+                && !lock_layers_key_taken(app)
+                && let Some(key) = binding(LOCK_LAYERS_DIALOG_KEY)
+            {
+                def.defaults.push(key);
+            }
+            rows.push(def);
         }
     }
+}
+
+/// The key of the Lock Layers dialog (#28590). While type is edited the text editor has it, as Strikethrough.
+const LOCK_LAYERS_DIALOG_KEY: &str = photocraft_engine::keymap_defs::LOCK_LAYERS_DIALOG.1;
+
+/// Whether `command` is the Layers panel menu's Lock Layers…, which opens the dialog.
+fn is_lock_layers_dialog(command: &CommandRef) -> bool {
+    crate::layers_panel_ui::LayersMenuCommand::from_ref(command) == Some(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog)
+}
+
+fn last_key_press_id() -> egui::Id {
+    egui::Id::unique("photocraft.last-key-press")
+}
+
+/// Notes the last key press of every window, as the key it typed and the key at its position on a US keyboard (egui's
+/// `physical_key`, none when the platform reports none), for [`slash_from_another_key`]. The runtime's fired command
+/// carries neither. It must be added ahead of the runtime's plugin (`app::framework::install`), whose input hook routes
+/// the keys.
+pub(crate) struct NoteKeyPress;
+
+impl egui::Plugin for NoteKeyPress {
+    fn debug_name(&self) -> &'static str {
+        "photocraft.note_key_press"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let last = input.events.iter().rev().find_map(|event| match event {
+            egui::Event::Key { key, physical_key, pressed: true, .. } => Some((*key, *physical_key)),
+            _ => None,
+        });
+        if let Some(last) = last {
+            ctx.data_mut(|d| d.insert_temp(last_key_press_id(), last));
+        }
+    }
+}
+
+/// Whether the last key press typed `/` with a key that is not where `/` is on a US keyboard: on a layout that types it
+/// with Shift (German: Shift+7) the main-keyboard Ctrl+/ also holds Shift, so it is the chord Ctrl+Shift+/ of the Lock
+/// Layers dialog, and Ctrl+/ must keep its own command (#28590). Without a physical key (none reported) it is the
+/// chord pressed as it reads.
+fn slash_from_another_key(ctx: &egui::Context) -> bool {
+    let last = ctx.data(|d| d.get_temp::<(egui::Key, Option<egui::Key>)>(last_key_press_id()));
+    last.is_some_and(|(typed, physical)| typed == egui::Key::Slash && physical.is_some_and(|at| !matches!(at, egui::Key::Slash | egui::Key::Questionmark)))
+}
+
+/// Whether the user gave the Lock Layers dialog's key to another command. The catalog rows depend on it: the dialog's
+/// row has the key as its default only while this is false.
+pub(crate) fn lock_layers_key_taken(app: &PhotocraftApp) -> bool {
+    let own = CommandRef::from(crate::layers_panel_ui::LayersMenuCommand::LockLayersDialog);
+    binding(LOCK_LAYERS_DIALOG_KEY).is_some_and(|key| key_held_elsewhere(app, std::iter::empty(), &own.id, &key))
 }
 
 /// Whether a command other than `own` has `key` in the shortcuts in effect: a key the user gave it (the active
@@ -802,9 +861,6 @@ pub(crate) fn legacy_undo_defaults(rows: &mut [CommandDef], legacy: bool) {
 }
 
 /// Whether `key` is one of the chords the actions hold.
-/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
-const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
-
 /// The saved keys (main and alternate) as (command id, key), without those of [`REMOVED_COMMANDS`].
 fn user_keys(prefs: &photocraft_engine::prefs::Preferences) -> impl Iterator<Item = (&str, &str)> {
     let main = prefs.shortcuts.iter().map(|(id, key)| (id.as_str(), key.as_str()));
@@ -1483,6 +1539,25 @@ fn run_pressed(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired) {
     {
         return;
     }
+    // The Lock Layers dialog's key follows the Layer menu's item, which knows the Background, an open transform and the
+    // other states the panel's own row does not (#28590).
+    if f.source == FireSource::Key && is_lock_layers_dialog(&f.command) {
+        let item = CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS);
+        // A Ctrl+/ pressed on a layout that types / with Shift is Ctrl+/, whose command is the menu item's.
+        if slash_from_another_key(ctx) {
+            let mut slash = f.clone();
+            slash.command = item;
+            run_pressed(app, ctx, &slash);
+            return;
+        }
+        if !crate::menus::can_run(app, &item.id) {
+            dispatch_as(app, ctx, &item, false);
+            return;
+        }
+        if !crate::menus::allows(app, &item) {
+            return;
+        }
+    }
     // The Magnetic Lasso's bracket keys step its detection width, not the brush (#11688), until an outline is open.
     if app.ui.tool == Tool::MagneticLasso && !app.canvas_tools.selection.outline_open() {
         let step = match id {
@@ -1644,7 +1719,11 @@ pub(crate) fn report_declined(app: &mut PhotocraftApp, ctx: &egui::Context, decl
         if held_by_drawing(app, f) {
             continue;
         }
-        let command = bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id));
+        let command = if is_lock_layers_dialog(&f.command) {
+            CommandRef::new(crate::layers_panel_ui::LOCK_LAYERS)
+        } else {
+            bridge_of(&f.command).map_or_else(|| f.command.clone(), |(id, _)| CommandRef::new(id))
+        };
         let id = command.id.as_str();
         let command_id = if id.starts_with(crate::actions::SHORTCUT_PREFIX) { "actions.play" } else { id };
         if !crate::menus::is_enabled(app, command_id) {

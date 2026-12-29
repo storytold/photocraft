@@ -649,10 +649,14 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
+            | "filter.sharpen.sharpen"
+            | "filter.sharpen.sharpenEdges"
+            | "filter.sharpen.sharpenMore"
             | "filter.sharpen.smartSharpen"
             | "filter.sharpen.unsharpMask"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
+            | "filter.stylize.extrude"
             | "filter.video.ntscColors"
     )
 }

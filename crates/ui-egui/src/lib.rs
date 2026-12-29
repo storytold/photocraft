@@ -1184,6 +1184,8 @@ mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
+mod shape_blur_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
@@ -1454,7 +1456,11 @@ mod layers_panel_nodes;
 #[cfg(test)]
 mod live_retouch_tests;
 #[cfg(test)]
+mod lock_layers_shifted_slash_tests;
+#[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod paragraph_styles_delete_confirm_tests;
 #[cfg(test)]
 mod paragraph_styles_multi_select_tests;
 #[cfg(test)]

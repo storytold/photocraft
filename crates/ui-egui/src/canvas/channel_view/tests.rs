@@ -178,6 +178,54 @@ fn layer_mask_overlay_takes_its_display_options() {
     assert_eq!(render(&st.doc, &st.channel_view, b, 1, green, st.active_layer).unwrap()[0], Color32::from_rgb(0, 255, 191));
 }
 
+#[test]
+fn solo_rgb_switches_keep_the_sample_grid_and_flatten_over_white() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 17, "height": 11, "background": "transparent"})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 3, "width": 9, "height": 5})).unwrap();
+    s.execute("edit.fill", json!({"color": "#4080c0", "opacity": 50})).unwrap();
+    for (k, name) in ["red", "green", "blue"].into_iter().enumerate() {
+        s.execute("channel.target", json!({"channel": name})).unwrap();
+        let st = s.active().unwrap();
+        let doc = &st.doc;
+        for (r, factor) in [(doc.bounds(), 1), (doc.bounds(), 3), (Rect::new(2, 1, 16, 10), 3)] {
+            let reference = composite_sampled(doc, r, factor);
+            assert!(reference.iter().any(|p| p[k] < 1.0));
+            for in_color in [false, true] {
+                let look = Look { in_color, ..Look::default() };
+                let pixels = render(doc, &st.channel_view, r, factor, look, st.active_layer).unwrap();
+                assert_eq!(pixels.len(), reference.len());
+                for (px, p) in pixels.iter().zip(&reference) {
+                    let mut rgb = [0; 3];
+                    rgb[k] = q(p[k]);
+                    let expected = if in_color { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) } else { Color32::from_gray(rgb[k]) };
+                    assert_eq!(*px, expected, "{name} {r:?} {factor} {in_color}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn one_rgb_channel_still_shows_spots_and_saved_alpha() {
+    let mut doc = spot_doc(ColorMode::Rgb, photocraft_color::SampleType::U8, 1.0, 1.0);
+    let mut view = ChannelView::default();
+    view.set_color_visible(0, false);
+    view.set_color_visible(2, false);
+    let show = |doc: &Document, v: &ChannelView| render(doc, v, doc.bounds(), 1, Look::default(), None).unwrap();
+    let gray = show(&doc, &view);
+    assert_eq!(gray, vec![Color32::from_gray(102); 3]);
+    view.set_alpha_visible(0, true);
+    let spot = show(&doc, &view);
+    assert_eq!(spot[0], Color32::from_rgb(0, 153, 166));
+    assert_eq!(spot[2], gray[2]);
+    doc.channels[0].spot = None;
+    doc.channels[0].opacity = 1.0;
+    let tinted = show(&doc, &view);
+    assert_eq!(tinted[0], gray[0]);
+    assert_eq!(tinted[2], Color32::RED);
+}
+
 /// Interface ▸ Show Channels in Color (#2385): a solo RGB / CMYK channel tints the canvas
 /// instead of staying gray, like the panel thumbnails wired in #1986.
 #[test]

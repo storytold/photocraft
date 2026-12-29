@@ -296,7 +296,7 @@ pub(crate) const FIELD_KEYS: &[FieldKey] = &[
     prompt!(crate::dialogs::delete_layer_comp_prompt::DeleteComp, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::PendingDelete, &[("delete", "proceed"), CANCEL]),
     prompt!(crate::dialogs::delete_layer_prompt::MenuDelete, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
-    prompt!(crate::dialogs::delete_character_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
+    prompt!(crate::dialogs::delete_text_styles_prompt::DeleteStyles, &[("yes", "proceed"), ("no", "cancel"), CANCEL]),
     prompt!(crate::dialogs::convert_layers_prompt::RetainTransforms, &[("yes", "proceed"), ("no", "alternate"), CANCEL]),
     prompt!(crate::dialogs::type_styles_clash_prompt::StylesClash, &[("replace", "proceed"), ("skip", "alternate"), CANCEL]),
     prompt!(crate::dialogs::open_prompt::DamageTag, &[("continue", "proceed"), ("open", "proceed"), CANCEL]),
@@ -697,6 +697,19 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         && let Some(refusal) = crate::dialogs::mask_trash_prompt::refusal(app, id)
     {
         return err(refusal);
+    }
+    // Yes on a Delete Styles question deletes only the styles it asked about: styles renamed or made again since leave
+    // the question open with the refusal as the reply, and nothing is kept of a ticked "Don't show again".
+    if !answers_cancel(app, id)
+        && let Some(refusal) = crate::dialogs::delete_text_styles_prompt::refusal(app, id)
+    {
+        return err(refusal);
+    }
+    // ... and the delete command it runs is judged as when sent directly, so a denied deletion is the reply's error too.
+    if !answers_cancel(app, id)
+        && let Err(error) = crate::dialogs::delete_text_styles_prompt::authorize(app, id)
+    {
+        return super::control_error(error);
     }
     // Preferences writes its changes as Apply does before it closes, so a change the engine refuses is the reply's error
     // and the window stays open with it, instead of an OK that saved nothing (#26500). A window with a dialog open over
