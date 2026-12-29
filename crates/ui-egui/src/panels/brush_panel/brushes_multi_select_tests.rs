@@ -430,3 +430,42 @@ fn a_drag_of_a_range_across_a_folders_header_moves_its_presets() {
         assert_eq!(place(name), ("Kit".to_owned(), vec!["Dry".to_owned()]), "{name} stays in the folder");
     }
 }
+
+/// Every row shown selected, headers included, in the panel's order.
+fn selected_rows(h: &H) -> Vec<String> {
+    h.query_all(egui_kittest::kittest::by())
+        .filter(|node| node.accesskit_node().is_selected() == Some(true))
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
+/// A Shift click from a preset to a preset across a folder's header selects the presets alone, as before headers could
+/// be selected: the bin asks about them, Cancel keeps everything, and the range drags onto a preset row as it does
+/// onto a header.
+#[test]
+fn a_shift_range_across_a_folders_header_leaves_the_header_unselected() {
+    let mut h = app_with_a_folder();
+    click(&mut h, "Ink", Modifiers::NONE);
+    click(&mut h, "Chalk", Modifiers::SHIFT);
+    let rows = selected_rows(&h);
+    assert!(!rows.iter().any(|label| label.starts_with("Dry") || label.starts_with("Kit")), "{rows:?}: no header");
+    assert_eq!(selected(&h), ["Ink", "Chalk"]);
+
+    let at = row(&h, "Delete");
+    click_at(&mut h, at, PointerButton::Primary, Modifiers::NONE);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Delete Brush Presets");
+    assert!(dialog.query_by_label_contains("2 selected brush presets").is_some(), "the question names the presets");
+    tap(&mut h, Key::Escape, Modifiers::NONE);
+    assert_eq!(names(&h).len(), 5, "Cancel keeps every preset");
+    assert!(h.state().framework.dialogs.is_empty(), "one question only");
+
+    let (from, to) = (row(&h, "Ink, 20 px"), row(&h, "Rake, 20 px"));
+    drag(&mut h, from, to);
+    let place = |name: &str| h.state().session.tools.presets.iter().find(|p| p.name == name).map(|p| (p.group.clone(), p.folder.clone())).expect("the preset");
+    for name in ["Ink", "Chalk"] {
+        assert_eq!(place(name), ("Other".to_owned(), Vec::new()), "{name} moved beside Rake");
+    }
+    for name in ["Pencil", "Wash"] {
+        assert_eq!(place(name), ("Kit".to_owned(), vec!["Dry".to_owned()]), "{name} stays in the folder");
+    }
+}

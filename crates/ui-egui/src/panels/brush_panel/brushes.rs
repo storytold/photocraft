@@ -6,7 +6,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use craft::behavior::{EditEvent, EditEvents, GesturePhase, Selection, SelectionModel as _};
+use craft::behavior::{EditEvent, EditEvents, GesturePhase, Selection, SelectionChange, SelectionModel as _};
 use craft::draw::ui::brush_presets::{BrushCardParts, BrushPick, BrushRowPaint, BrushesPanel, brush_row};
 use craft::keymap::Mods;
 use craft::theme::Srgba;
@@ -500,13 +500,34 @@ pub(crate) fn reset_selection(app: &mut PhotocraftApp) {
     app.ui.brushes_reselect = true;
 }
 
-/// Follows the panel's own selection, which it reports as changes (#28236).
+/// Follows the panel's own selection, which it reports as changes (#28236). A Shift range between two presets also
+/// holds the group and folder rows it crosses, which the user did not select: they are taken out of the selection, here
+/// and in the browser, so that Delete and a drag see the presets alone. Only a click or a Ctrl/Cmd click on a header
+/// selects a group.
 fn note_selection(app: &mut PhotocraftApp, pick: &BrushPick<BrushKey>) {
     if let BrushPick::List(PresetEvent::Selection(change)) = pick {
         let mut selection = panel_selection(app);
+        let headers = range_headers(&selection, change);
         selection.apply(change.clone());
+        if !headers.is_empty() {
+            selection.items.retain(|key| !headers.contains(key));
+            PresetBrowser::rekey_selection(app.ctx(), list_id(), headers.into_iter().map(|key| (key, None)).collect());
+        }
         app.ui.brushes_selection = Some((current_key(&app.session.tools), selection));
     }
+}
+
+/// The group and folder rows that `change` adds in the middle of a range from a preset to a preset: the rows between
+/// the ends of a `Set` that the selection `held` did not hold. A `Set` takes its first key as the anchor and its last as
+/// the lead. A click on a header, a Ctrl/Cmd click and a range that starts or ends at a header hold the rows the user
+/// picked, so none of them is named.
+fn range_headers(held: &Selection<BrushKey>, change: &SelectionChange<BrushKey>) -> Vec<BrushKey> {
+    let SelectionChange::Set(keys) = change else { return Vec::new() };
+    let is_preset = |key: Option<&BrushKey>| key.is_some_and(|key| key.preset_name().is_some());
+    if !is_preset(keys.first()) || !is_preset(keys.last()) {
+        return Vec::new();
+    }
+    keys.iter().filter(|key| key.preset_name().is_none() && !held.contains(key)).cloned().collect()
 }
 
 /// The preference key of the Brushes panel's remembered view. It stays in the preferences: [`crate::dialogs`] does not
@@ -625,10 +646,10 @@ fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush
 /// Preset picker. `OpenSettings` is the picker's own. A Delete on several selected presets comes as one pick for each; the
 /// user is asked once for all of them (#27161). The bin in the Brushes panel's footer names the selected presets the same
-/// way. A Shift range across a group's header selects the header too, so a batch of Delete picks may name groups and
-/// folders beside the presets. The user selected only the presets then, and the question names only them: the groups
-/// and folders of such a batch stay. A batch of groups alone is run as each one asks. The picker's bin is the bare
-/// event, whatever is picked there, and does nothing.
+/// way. A Shift range across a group's header is kept free of the header ([`note_selection`]), but a selection that was
+/// made before it, or by another route, may still hold groups and folders beside the presets. The user selected only
+/// the presets then, and the question names only them: the groups and folders of such a batch stay. A batch of groups
+/// alone is run as each one asks. The picker's bin is the bare event, whatever is picked there, and does nothing.
 pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
     let deleted: Vec<BrushKey> = picks.iter().filter_map(deleted_preset).cloned().collect();
     let several = deleted.len() > 1;
@@ -677,7 +698,7 @@ fn deleted_group(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
     }
 }
 
-/// The drag `mv` of a preset without the groups and folders a Shift range across their headers put into it: they stay
+/// The drag `mv` of a preset without the groups and folders a selection holds beside the presets: they stay
 /// where they are, and so do the presets in them that were not dragged. The drop's position counts the rows left once
 /// all of `mv.keys` are out, so it is counted again over the rows left without the presets alone: the dragged presets
 /// land before the row that followed the drop. `None` when the grabbed row is not a preset or the drag holds no group.
