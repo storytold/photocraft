@@ -220,7 +220,7 @@ pub struct SaveParams {
     /// TIFF: keep the layers (Photoshop layer data). Off by default: a flat TIFF.
     #[serde(default, rename = "tiffLayers")]
     pub tiff_layers: bool,
-    /// TIFF: image compression, "none" (the default), "lzw" or "zip".
+    /// TIFF: image compression, "none" (the default), "lzw", "zip" or "g4".
     #[serde(default, rename = "tiffCompression")]
     pub tiff_compression: Option<String>,
     /// TIFF: Save Transparency. On keeps the transparency, ahead of any alpha or spot channels;

@@ -3269,6 +3269,11 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
     if !opts.tiff_ccitt_g4 && (!doc.channels.is_empty() || doc.quick_mask.is_some() || opts.tiff_transparency == Some(true)) {
         return Ok(None);
     }
+    if opts.preserve_alpha && (!doc.channels.is_empty() || doc.quick_mask.is_some()) {
+        return Err(IoError::Unsupported(
+            "Save and Close cannot discard alpha or spot channels; save to a separate output folder or disable CCITT Group 4 compression".into(),
+        ));
+    }
 
     let (w, h) = (doc.size.width, doc.size.height);
     if w == 0 || h == 0 {
@@ -3328,7 +3333,7 @@ fn export_tiff_bilevel(doc: &Document, opts: &ExportOptions, ctl: &photocraft_ra
             if let Some((encoder, w_u16)) = stream_enc.as_mut() {
                 let pels = row_pixels.iter().map(|p| {
                     let v = p[0] * p[3] + (1.0 - p[3]);
-                    if v >= 0.5 { fax::Color::White } else { fax::Color::Black }
+                    if v < 0.5 { fax::Color::Black } else { fax::Color::White }
                 });
                 encoder.encode_line(pels, *w_u16).map_err(|e| IoError::Unsupported(format!("fax encoding error: {e:?}")))?;
             } else if let Some(packed) = packed_data.as_mut() {
@@ -4934,6 +4939,21 @@ mod bilevel_tiff_tests {
         let opts = ExportOptions { tiff_ccitt_g4: true, ..Default::default() };
         let res = export_flat(&doc, Format::Tiff, &opts).unwrap();
         assert!(res.warnings.iter().any(|w| w.contains("extra channels were not written")));
+    }
+
+    #[test]
+    fn g4_bilevel_tiff_refuses_preserve_alpha_with_extra_channels_or_quick_mask() {
+        let opts = ExportOptions { tiff_ccitt_g4: true, preserve_alpha: true, ..Default::default() };
+
+        let mut with_alpha = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_alpha.channels.push(photocraft_doc::AlphaChannel::new("Alpha 1", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let err = export_flat(&with_alpha, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "named alpha channel: {err}");
+
+        let mut with_quick_mask = import_flat("bilevel.tif", &tiff(1, 1)).unwrap().document;
+        with_quick_mask.quick_mask = Some(photocraft_doc::AlphaChannel::new("Quick Mask", Surface::new(photocraft_color::PixelFormat::GRAY8)));
+        let err = export_flat(&with_quick_mask, Format::Tiff, &opts).unwrap_err();
+        assert!(matches!(err, IoError::Unsupported(_)), "quick mask: {err}");
     }
 
     #[test]
