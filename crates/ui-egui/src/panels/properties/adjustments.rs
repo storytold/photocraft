@@ -1,6 +1,8 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
 //! before the dock's own rows: Auto-Select Parameter, then Reset Vibrance for a Vibrance layer (#19661), Reset Photo
-//! Filters for a Photo Filter layer (#25851) or Reset Posterize for a Posterize layer (#25890).
+//! Filters for a Photo Filter layer (#25851) or Reset Posterize for a Posterize layer (#25890). A Selective Color layer
+//! (#31876) lists its three preset entries between them, greyed until the preset commands land, then Reset Selective
+//! Color.
 
 use std::sync::Arc;
 
@@ -57,7 +59,24 @@ pub(crate) enum PropertiesCommand {
     /// state).
     #[command(label = "Reset Posterize")]
     ResetPosterize,
+    /// Save Selective Color Preset…: shown greyed, as there is no preset command or file format yet (#26547).
+    #[command(label = "Save Selective Color Preset…")]
+    SaveSelectiveColorPreset,
+    /// Load Selective Color Preset…: shown greyed, as there is no preset command or file format yet (#26547).
+    #[command(label = "Load Selective Color Preset…")]
+    LoadSelectiveColorPreset,
+    /// Delete Current Preset of a Selective Color layer: shown greyed, as no saved preset can be current yet (#26547).
+    #[command(label = "Delete Current Preset")]
+    DeleteSelectiveColorPreset,
+    /// A Selective Color layer's nine ranges back to 0, its method kept, through `layer.setAdjustment` (one "Modify
+    /// Selective Color Layer" state).
+    #[command(label = "Reset Selective Color")]
+    ResetSelectiveColor,
 }
+
+/// The Selective Color preset entries, in the menu's order.
+const SELECTIVE_PRESETS: [PropertiesCommand; 3] =
+    [PropertiesCommand::SaveSelectiveColorPreset, PropertiesCommand::LoadSelectiveColorPreset, PropertiesCommand::DeleteSelectiveColorPreset];
 
 /// The engine command both Reset entries run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
@@ -105,16 +124,32 @@ fn posterize_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
     shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Posterize { .. }))
 }
 
+/// The Selective Color layer whose controls the panel shows.
+fn selective_color_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::SelectiveColor { .. }))
+}
+
+/// Whether one of a Selective Color layer's 36 values is not 0, so that Reset Selective Color has something to do.
+fn selective_color_set(adj: &Adjustment) -> bool {
+    matches!(adj, Adjustment::SelectiveColor { adjustments, .. } if adjustments.iter().flatten().any(|&v| v != 0.0))
+}
+
 /// Whether Levels differs from the default for the document's mode, so that Reset Posterize has something to do.
 fn posterize_changed(app: &PhotocraftApp, current: &Adjustment) -> bool {
     let Some(state) = app.session.active() else { return false };
     photocraft_engine::adjust_params::default_for("posterize", state.doc.mode).is_ok_and(|default| default != *current)
 }
 
-/// The menu's rows for a Vibrance, a Photo Filter or a Posterize layer: Auto-Select Parameter, a separator, the kind's
-/// Reset (the dock adds Close and Close Tab Group after them); none for another target, as other kinds are not measured
-/// here.
+/// The menu's rows for a Vibrance, a Photo Filter, a Posterize or a Selective Color layer: Auto-Select Parameter, a
+/// separator, the kind's Reset (the dock adds Close and Close Tab Group after them); Selective Color lists its three
+/// preset entries and a separator before Reset. None for another target, as other kinds are not measured here.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    if selective_color_layer(app).is_some() {
+        let mut rows = vec![PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)), PanelRow::Separator];
+        rows.extend(SELECTIVE_PRESETS.map(|command| PanelRow::Command(CommandRef::from(command))));
+        rows.extend([PanelRow::Separator, PanelRow::Command(CommandRef::from(PropertiesCommand::ResetSelectiveColor))]);
+        return rows;
+    }
     let reset = if vibrance_layer(app).is_some() {
         CommandRef::new(RESET)
     } else if photo_filter_layer(app).is_some() {
@@ -134,27 +169,30 @@ pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
         (CommandRef::new(RESET), reset_title("Vibrance")),
         (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
         (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetSelectiveColor), tl!("Reset Selective Color").to_string()),
     ]
     .into_iter()
     .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
     .collect()
 }
 
-/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance, a Photo Filter or a
-/// Posterize layer shows: Auto-Select Parameter is checked while on; Reset Vibrance is greyed while the layer holds its
-/// kind's defaults, as the engine command is; Reset Photo Filters is never greyed; Reset Posterize is greyed at the
-/// default Levels. Derived under the panel's `name` from what they read.
+/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance, a Photo Filter, a
+/// Posterize or a Selective Color layer shows: Auto-Select Parameter is checked while on; Reset Vibrance is greyed while
+/// the layer holds its kind's defaults, as the engine command is; Reset Photo Filters is never greyed; Reset Posterize
+/// is greyed at the default Levels; Reset Selective Color is greyed while every value is 0, and the Selective Color
+/// preset entries are always greyed. Derived under the panel's `name` from what they read.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
     let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
     let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
     let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| posterize_changed(app, current));
+    let selective = selective_color_layer(app).map(|(_, current)| selective_color_set(current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, auto, crate::i18n::current().code());
+    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, selective, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
-        if vibrance.is_some() || photo_filter || posterize.is_some() {
+        if vibrance.is_some() || photo_filter || posterize.is_some() || selective.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
         }
         if let Some((_, kind)) = &vibrance {
@@ -165,6 +203,14 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states
         }
         if let Some(changed) = posterize {
             states.push((CommandRef::from(PropertiesCommand::ResetPosterize), CommandState::new().enabled(changed).title(tl!("Reset Posterize"))));
+        }
+        if let Some(set) = selective {
+            for (command, title) in
+                SELECTIVE_PRESETS.into_iter().zip([tl!("Save Selective Color Preset…"), tl!("Load Selective Color Preset…"), tl!("Delete Current Preset")])
+            {
+                states.push((CommandRef::from(command), CommandState::new().enabled(false).title(title)));
+            }
+            states.push((CommandRef::from(PropertiesCommand::ResetSelectiveColor), CommandState::new().enabled(set).title(tl!("Reset Selective Color"))));
         }
         states
     })
@@ -248,6 +294,26 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             }
             true
         }
+        Some(PropertiesCommand::ResetSelectiveColor) => {
+            let target = selective_color_layer(app).filter(|(_, current)| selective_color_set(current)).map(|(id, _)| id);
+            if let Some(id) = target {
+                // Every range to 0 and no `method`, so the layer keeps Relative or Absolute; no `coalesce` or
+                // `historyName`, so the state is "Modify Selective Color Layer", as measured.
+                let mut params = serde_json::Map::new();
+                params.insert("layer".into(), json!(id.0));
+                for range in photocraft_engine::adjust_cmds::RANGES {
+                    params.insert(range.into(), json!([0.0, 0.0, 0.0, 0.0]));
+                }
+                if let Err(err) = app.run(SET_ADJUSTMENT, params.into()) {
+                    app.ui.status = err;
+                    app.ui.status_error = true;
+                }
+                app.live_adjust = None;
+            }
+            true
+        }
+        // The preset entries are greyed: a fired one (a shortcut, an agent) does nothing.
+        Some(PropertiesCommand::SaveSelectiveColorPreset | PropertiesCommand::LoadSelectiveColorPreset | PropertiesCommand::DeleteSelectiveColorPreset) => true,
         None if command.id == RESET => {
             // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
             let Some((id, _)) = vibrance_layer(app) else { return false };
