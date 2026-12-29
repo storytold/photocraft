@@ -291,7 +291,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let mut inspector = inspector.target(target);
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
-        Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
+        // The kind header and the Adjustment/Mask tabs belong together: a targeted mask shows the
+        // regular mask editor, so it keeps the layer-name header of every other kind (#34496).
+        Some(l) if shown != Body::Document && shown == Body::Layer && tabbed_title(&l.content).is_some() => {
             inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
         }
         Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
