@@ -588,6 +588,10 @@ impl Session {
         {
             return crate::layer_multi_cmds::can_group_named_layer(self, target);
         }
+        // A named layer replaces the whole selection, even if it is itself selected (#30852).
+        if spec.id == "view.newGuidesFromShape" && params.get("layer").is_some_and(|l| !l.is_null()) {
+            return crate::file_cmds::has_shape(self, commands::explicit_layer(self, params).map_err(|e| e.to_string())?);
+        }
         // Copy Shape Attributes naming its layer likewise copies that shape layer whatever is active
         // or selected.
         if spec.id == "layer.copyShapeAttributes" && params.get("layer").is_some_and(|l| !l.is_null()) {
