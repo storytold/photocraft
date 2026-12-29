@@ -170,7 +170,52 @@ fn elsewhere_a_click_only_selects_the_pattern() {
 fn a_tools_picker_changes_no_layer() {
     let mut s = session(json!({}));
     new_layer(&mut s);
-    let steps = history(&s);
+    let (before, steps) = (s.active().unwrap().doc.clone(), history(&s));
     s.execute("pattern.presets.select", json!({"pattern": "Dots", "applyToLayer": false})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(history(&s), steps);
+    assert_eq!(super::current(&s).unwrap().display_name(), "Dots");
+}
+
+/// The click answers to the authorization hook like the command that makes the same edit, before anything changes.
+#[test]
+fn a_denied_click_changes_nothing_and_leaves_a_floating_selection_floating() {
+    fn select_only(id: &str, _: &Value) -> crate::Result<()> {
+        if id == "pattern.presets.select" { Ok(()) } else { Err(crate::EngineError::Other(format!("`{id}` is denied"))) }
+    }
+    let mut s = session(json!({}));
+    new_layer(&mut s);
+    s.edit("paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("pattern.presets.select", json!({"pattern": "Dots", "applyToLayer": false})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 10})).unwrap();
+    let (before, steps) = (s.active().unwrap().doc.clone(), history(&s));
+    s.authorize = Some(select_only);
+    let error = s.execute("pattern.presets.select", json!({"pattern": "Bricks"})).unwrap_err().to_string();
+    assert!(error.contains("layer.newFillLayer.pattern"), "{error}");
+    assert!(s.active().unwrap().floating.is_some(), "the piece still floats");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(history(&s), steps);
+    assert_eq!(super::current(&s).unwrap().display_name(), "Dots", "the pattern selected before");
+}
+
+/// A pattern too large for the compositor paints nothing, so a click with it is refused as a drop is.
+#[test]
+fn a_pattern_too_large_to_paint_is_refused() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    let mut s = session(json!({}));
+    new_layer(&mut s);
+    let mut big = s.patterns.items[0].clone();
+    (big.id, big.name, big.width, big.height) = ("too-big".into(), "Too Big".into(), 5000, 5000);
+    big.surface = photocraft_raster::Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    s.patterns.items.push(big);
+    let (before, steps) = (s.active().unwrap().doc.clone(), history(&s));
+    let error = s.execute("pattern.presets.select", json!({"pattern": "too-big"})).unwrap_err().to_string();
+    assert!(error.contains("would paint nothing"), "{error}");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
     assert_eq!(history(&s), steps);
 }

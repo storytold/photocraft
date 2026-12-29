@@ -107,20 +107,43 @@ fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
     effect.map(|effect| (id, effect))
 }
 
-fn select(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "pattern.presets.select";
-    let pat = pattern_key(s, p, CMD)?;
-    let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
-    let click = if apply { click_effect(s) } else { None };
-    if let (Some((id, effect)), Some(gate)) = (&click, s.authorize) {
-        // The click answers to the session's authorization hook like the command that makes the same edit.
+const SELECT: &str = "pattern.presets.select";
+
+fn applies(p: &Value) -> bool {
+    p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true)
+}
+
+/// The edit `pattern.presets.select` with `p` makes, with the pattern it uses, once nothing speaks against it: a pattern too
+/// large to paint is refused, as for a drop, and the session's authorization hook is asked for the command that makes the
+/// same edit. A Pattern Fill layer takes any pattern, as before.
+fn click(s: &Session, p: &Value) -> Result<Option<(LayerId, Drop, Pattern)>> {
+    let Some((id, effect)) = click_effect(s).filter(|_| applies(p)) else { return Ok(None) };
+    let pat = pattern_key(s, p, SELECT)?;
+    let pat = if matches!(effect, Drop::Replace) { pat } else { crate::pattern_cmds::resolve_param(s, SELECT, &json!({"pattern": pat.id}))? };
+    if let Some(gate) = s.authorize {
         gate(effect.command(), &json!({"pattern": pat.id, "layer": id.0}))?;
     }
-    s.presets_mut().pattern = Some(pat.id.clone());
+    Ok(Some((id, effect, pat)))
+}
+
+/// Refuses a click before a floating selection is placed for it, so that the piece stays floating and no History step is
+/// added. `select` asks again once the piece is placed.
+pub(crate) fn authorize_click(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == SELECT { click(s, p).map(|_| ()) } else { Ok(()) }
+}
+
+fn select(s: &mut Session, p: &Value) -> Result<Value> {
+    let pat = pattern_key(s, p, SELECT)?;
     let mut out = json!({"pattern": pat.id, "name": pat.display_name()});
-    if let Some((id, effect)) = click {
-        out["layer"] = json!(drop_on(s, id, &effect, &pat, &json!({}))?.0);
-    } else if apply && let Some(id) = active_pattern_fill(s) {
+    if let Some((id, effect, painted)) = click(s, p)? {
+        out["layer"] = json!(drop_on(s, id, &effect, &painted, &json!({}))?.0);
+        s.presets_mut().pattern = Some(pat.id);
+        return Ok(out);
+    }
+    s.presets_mut().pattern = Some(pat.id.clone());
+    if applies(p)
+        && let Some(id) = active_pattern_fill(s)
+    {
         // A locked fill layer, or a colour mode, that was not measured.
         s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &pat))?;
         out["layer"] = json!(id.0);
