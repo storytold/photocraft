@@ -680,21 +680,29 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
             return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
-        let transparent = if has_clear && pal.len() < 256 {
-            pal.push([255, 255, 255]);
-            Some(pal.len() - 1)
-        } else {
-            None
-        };
+        let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;
+        // The transparent entry joins the table after mapping, so no opaque pixel can take it.
         let mut indices = quantize::quantize(&mut px, w, &pal, dither, amount, transparent);
         quantize::order_forced(&mut pal, &mut indices, kind, forced);
         // Uniform keeps its order where it was not measured: with clear pixels, and with too few colours for a cube.
         if kind == PaletteKind::Web || (kind == PaletteKind::Uniform && colors >= 8 && !has_clear) {
             // Only now: a pixel halfway between two entries takes the one listed first, so sorting the palette
             // before the match would change pixels (#27172).
-            let opaque = transparent.unwrap_or(pal.len());
-            white_first(&mut pal[..opaque], &mut indices);
+            white_first(&mut pal, &mut indices);
+        }
+        if transparent.is_some() {
+            // A clear pixel is stored as [0, 0, 0, 0], which can equal a black matte entry's colour.
+            // Record index 0 for it, never the transparent entry, so Color Table can tell it from a
+            // pixel it cleared itself (those are recorded on the transparent entry). The appended
+            // entry is never index 0: the opaque palette is not empty.
+            for (index, q) in indices.iter_mut().zip(&px) {
+                if q[3] <= 0.0 {
+                    *index = 0;
+                }
+            }
+            // It holds the matte colour, which shows wherever transparency is ignored.
+            pal.push(matte.map_or([255; 3], |m| m.map(|v| (v * 255.0).round() as u8)));
         }
         let index_background = transparent.is_some() && kind == PaletteKind::Exact;
         single_layer(
@@ -812,8 +820,8 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("Color Table", |doc, _| {
         let old = cur.clone();
         // A pixel keeps its index where it is known, so entries of one colour keep their own
-        // pixels; elsewhere it takes the nearest entry (#14342). The indices written here are
-        // known afterwards, for the recorded layer (Indexed documents have one).
+        // pixels; elsewhere an opaque pixel takes the nearest opaque entry (#14342). The indices
+        // written here are known afterwards, for the recorded layer (Indexed documents have one).
         let known = doc.color_indices.take();
         let has_pixels = |id: LayerId| doc.layers.iter().any(|l| l.id == id && l.surface().is_some());
         let record = known.as_ref().map(|k| k.layer).filter(|&id| has_pixels(id)).or_else(|| doc.layers.iter().find(|l| l.surface().is_some()).map(|l| l.id));
@@ -837,11 +845,25 @@ fn color_table(s: &mut Session, p: &Value) -> Result<Value> {
                     if i >= old.colors.len() || old.rgb(i) != rgb {
                         continue;
                     }
+                    // Where the index is known, only a pixel recorded on the transparent entry was
+                    // cleared by Color Table; one recorded elsewhere was clear before (Indexed Color
+                    // stores a clear pixel as black, which a black matte entry equals). Where
+                    // indices were never recorded (an opened file), colour alone decides.
+                    if indices.get(k).is_some_and(|&known| usize::from(known) != i) {
+                        continue;
+                    }
+                    // Once a paint stroke has made recorded indices unknown, a black entry cannot
+                    // tell a pixel Color Table cleared from one that was clear before (stored as
+                    // black): leave it clear.
+                    if known.is_some() && indices.get(k).is_none() && rgb == [0.0; 3] {
+                        continue;
+                    }
                     i
                 } else {
                     // A known index past the table stays: its pixel shows black until the table
-                    // grows back over it.
-                    indices.get(k).map_or_else(|| old.nearest(rgb), |&i| usize::from(i))
+                    // grows back over it. Without one, an opaque pixel never takes the transparent
+                    // entry.
+                    indices.get(k).map_or_else(|| old.nearest_paint(rgb), |&i| usize::from(i))
                 };
                 if let Some(w) = written.get_mut(k) {
                     *w = i as u8;
@@ -1278,6 +1300,10 @@ mod mode_indexed_web_uniform_order_tests;
 #[cfg(test)]
 #[path = "../indexed_index_layer_tests.rs"]
 mod indexed_index_layer_tests;
+
+#[cfg(test)]
+#[path = "mode_indexed_transparent_entry_tests.rs"]
+mod mode_indexed_transparent_entry_tests;
 
 #[cfg(test)]
 #[path = "duotone_history_name_tests.rs"]

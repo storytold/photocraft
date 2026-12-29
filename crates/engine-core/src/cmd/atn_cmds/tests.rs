@@ -1099,15 +1099,17 @@ fn bitmap_output_endpoints_round_trip_as_one_native_conversion() {
 
 #[test]
 fn bitmap_import_distinguishes_nonfinite_output_from_finite_values_outside_the_range() {
-    let import = |value| {
-        let options = desc("BtmM").with("Rslt", D::UnitFloat { unit: *b"#Rsl", value });
+    let import = |resolution| {
+        let options = desc("BtmM").with("Rslt", resolution);
         steps_doc::convert_mode_from(&desc("null").with("T   ", D::Descriptor(options)))
     };
     for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(matches!(import(value), Mapped::Unsupported { harmless: false }), "invalid Output: {value}");
+        for resolution in [D::UnitFloat { unit: *b"#Rsl", value }, D::Double(value), D::UnitFloat { unit: *b"#Pxl", value }] {
+            assert!(matches!(import(resolution), Mapped::Unsupported { harmless: false }), "invalid Output: {value}");
+        }
     }
     for value in [0.5, 30_001.0] {
-        let Mapped::Steps(steps) = import(value) else { panic!("missing legacy resize for {value}") };
+        let Mapped::Steps(steps) = import(D::UnitFloat { unit: *b"#Rsl", value }) else { panic!("missing legacy resize for {value}") };
         let resize = ("image.imageSize".to_string(), json!({"resolution": value, "resample": "bicubic", "keepPrintSize": true}));
         assert_eq!(steps, [resize, ("image.mode.bitmap".to_string(), json!({"method": "diffusion"}))]);
     }

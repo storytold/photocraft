@@ -322,18 +322,19 @@ fn bitmap_from(options: Option<&Descriptor>) -> Mapped {
             None => return Mapped::Unsupported { harmless: false },
         },
     };
+    let output = o.get("Rslt");
+    // get_num filters non-finite values out. Refuse an invalid numeric Output before the fallback
+    // can turn it into an omitted one, including a legacy Double or a UnitFloat with another unit.
+    if matches!(output, Some(D::Double(value) | D::UnitFloat { value, .. }) if !value.is_finite()) {
+        return Mapped::Unsupported { harmless: false };
+    }
     // Bitmap resamples with nearest neighbour before quantising. A separate bicubic Image Size
     // step would change the pixels and split one conversion into two edits.
-    if let Some(D::UnitFloat { unit, value }) = o.get("Rslt")
+    if let Some(D::UnitFloat { unit, value }) = output
         && unit == b"#Rsl"
+        && BITMAP_OUTPUT.contains(value)
     {
-        // get_num filters non-finite values out, which would turn an invalid Output into an omitted one.
-        if !value.is_finite() {
-            return Mapped::Unsupported { harmless: false };
-        }
-        if BITMAP_OUTPUT.contains(value) {
-            return step("image.mode.bitmap", json!({"method": method, "resolution": value}));
-        }
+        return step("image.mode.bitmap", json!({"method": method, "resolution": value}));
     }
     // Keep the old resize for finite out-of-range resolutions and legacy numeric descriptors.
     let convert = ("image.mode.bitmap", json!({"method": method}));
