@@ -69,6 +69,19 @@ fn odd_overhang_rounds_up_then_grows_both_sides_and_moves_existing_pixels() {
 }
 
 #[test]
+fn a_null_rect_is_the_same_as_an_omitted_rect_for_default_placement() {
+    let mut s = session();
+    let mark = paint_mark(&mut s);
+    assert_eq!(place(&mut s, json!({"rect": null, "width": 1001, "height": 5})), [700, 298, 1001, 5]);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.size, Size::new(2400, 600));
+    assert_eq!(doc.layer(mark).unwrap().surface().unwrap().content_bounds(), Rect::new(810, 20, 812, 22));
+
+    let mut s = session();
+    assert_eq!(place(&mut s, json!({"rect": null, "preset": "A4", "width": 8, "height": 6, "x": 10, "y": 20})), [10, 20, 595, 842]);
+}
+
+#[test]
 fn one_pixel_of_overhang_still_grows_both_sides() {
     let mut s = session();
     assert_eq!(place(&mut s, json!({"width": 801, "height": 601})), [800, 600, 801, 601]);

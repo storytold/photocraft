@@ -492,10 +492,11 @@ fn new_artboard_rect(doc: &Document, p: &Value, preset: &str, cmd: &str) -> Resu
         name => preset_size(name).ok_or_else(|| bad(cmd, format!("unknown preset `{name}`")))?,
     };
     let boards = doc.artboards();
+    let explicit_rect = !p["rect"].is_null();
     // The dialog supplies a complete size, with a preset taking precedence over its fields.
     let size = if preset.is_empty() { int(p, "width").zip(int(p, "height")) } else { Some((i64::from(pw), i64::from(ph))) };
     if let Some((w, h)) = size
-        && p.get("rect").is_none()
+        && !explicit_rect
         && p["x"].is_null()
         && p["y"].is_null()
     {
@@ -517,15 +518,11 @@ fn new_artboard_rect(doc: &Document, p: &Value, preset: &str, cmd: &str) -> Resu
     };
     // With no room right of the rightmost board, ask for a position rather than pick another
     // spot that may overlap a board; an explicit `x` (or `rect`) still works.
-    let explicit_x = p.get("rect").is_some() || p.get("x").is_some_and(|v| !v.is_null());
+    let explicit_x = explicit_rect || p.get("x").is_some_and(|v| !v.is_null());
     if let Some(edge) = right.filter(|_| !explicit_x && base[0] > i64::from(i32::MAX)) {
         return Err(bad(cmd, format!("no room for a new artboard right of the rightmost one (its right edge is x = {edge}); pass \"x\" to place it")));
     }
-    let rect = if preset.is_empty() || p.get("rect").is_some() {
-        rect_param(p, base, cmd)?
-    } else {
-        rect_param(&json!({"x": p.get("x"), "y": p.get("y")}), base, cmd)?
-    };
+    let rect = if preset.is_empty() || explicit_rect { rect_param(p, base, cmd)? } else { rect_param(&json!({"x": p.get("x"), "y": p.get("y")}), base, cmd)? };
     Ok((rect, false))
 }
 
