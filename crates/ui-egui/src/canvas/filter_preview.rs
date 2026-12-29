@@ -37,7 +37,7 @@ mod tests;
 /// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
 /// its cells, and OK does not.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
-    // A smart filter edit re-renders the whole stack: every stage constrains the factor.
+    // Only the smart filters rendered by this preview constrain the factor.
     // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must
     // pick it at the factor the preview runs at, not before a cap that does not divide it lowers it (#27718).
     let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
@@ -82,7 +82,11 @@ type PreviewRequest = (craft::ui::dialog::DialogId, String, String);
 /// (`region_versions::canvas`): the request the dialog asks for (its fields change with no command) and the result
 /// on screen, with whether OK's job is running.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> (Option<PreviewRequest>, Option<(usize, bool)>) {
-    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string()));
+    let request = adjust_request(app).map(|(id, command, params)| (id, command, params.to_string())).or_else(|| {
+        let dialog = app.framework.dialogs.get::<HostedParamDialog>().filter(|dialog| dialog.is_previewing())?;
+        let command = dialog.key()?;
+        Some((dialog.id(), command.to_owned(), crate::filter_dialog::command_params(command, dialog.fields()).to_string()))
+    });
     let shown = app.filter_preview.as_ref().map(|p| (p.result.as_ref().map_or(0, |doc| std::sync::Arc::as_ptr(doc) as usize), p.committing));
     (request, shown)
 }

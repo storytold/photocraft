@@ -1,6 +1,7 @@
 //! The Adjustments panel: a grid of one-click adjustment layers. Also the Properties panel menu's adjustment entries
-//! before the dock's own rows: Auto-Select Parameter, then Reset Photo Filters for a Photo Filter layer (#25851), Reset
-//! Posterize for a Posterize layer (#25890) or Reset Threshold for a Threshold layer (#26663).
+//! before the dock's own rows: Auto-Select Parameter, then Reset Vibrance for a Vibrance layer (#19661), Reset Photo
+//! Filters for a Photo Filter layer (#25851), Reset Posterize for a Posterize layer (#25890) or Reset Threshold for a
+//! Threshold layer (#26663).
 
 use std::sync::Arc;
 
@@ -8,6 +9,7 @@ use craft::imaging::ui::adjust::{AdjustmentKind, AdjustmentsPanel};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::style::GlyphRole;
 use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
@@ -44,7 +46,8 @@ fn command(kind: AdjustmentKind) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
 #[command(prefix = "properties")]
 pub(crate) enum PropertiesCommand {
-    /// A check item that keeps its state. What it does for these layers beyond that was not measured.
+    /// A check item that keeps its state. For a Vibrance layer, selecting the layer gives its first field the keyboard
+    /// focus (#19661); what it does for the other layers beyond keeping its state was not measured.
     #[command(label = "Auto-Select Parameter")]
     AutoSelectParameter,
     /// A Photo Filter layer's colour, density and Preserve Luminosity back to the values it had when it became the
@@ -63,6 +66,9 @@ pub(crate) enum PropertiesCommand {
 
 /// The engine command the Reset entries run.
 const SET_ADJUSTMENT: &str = "layer.setAdjustment";
+
+/// The engine command of the menu's Reset Vibrance: the layer's values back to its kind's defaults.
+pub(crate) const RESET: &str = "layer.resetAdjustment";
 
 /// Where Auto-Select Parameter is kept across sessions (off until turned on).
 const AUTO_SELECT: SaveKey = SaveKey::new("photocraft.properties.autoSelectParameter");
@@ -83,6 +89,11 @@ fn shown_adjustment(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
         LayerContent::Adjustment(adj) => Some((layer.id, adj)),
         _ => None,
     }
+}
+
+/// The Vibrance layer whose controls the panel shows.
+fn vibrance_layer(app: &PhotocraftApp) -> Option<(LayerId, &Adjustment)> {
+    shown_adjustment(app).filter(|(_, adj)| matches!(adj, Adjustment::Vibrance { .. }))
 }
 
 /// The Photo Filter layer whose controls the panel shows.
@@ -116,48 +127,59 @@ fn differs_from_default(app: &PhotocraftApp, current: &Adjustment) -> bool {
         .is_ok_and(|default| default != *current)
 }
 
-/// The menu's rows for a Photo Filter, a Posterize or a Threshold layer: Auto-Select Parameter, a separator, the kind's Reset (the
-/// dock adds Close and Close Tab Group after them); none for another target, as other kinds are not measured here.
+/// The menu's rows for a Vibrance, a Photo Filter, a Posterize or a Threshold layer: Auto-Select Parameter, a separator,
+/// the kind's Reset (the dock adds Close and Close Tab Group after them); none for another target, as other kinds are
+/// not measured here.
 pub(crate) fn flyout_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
-    let reset = if photo_filter_layer(app).is_some() {
-        PropertiesCommand::ResetPhotoFilters
+    let reset = if vibrance_layer(app).is_some() {
+        CommandRef::new(RESET)
+    } else if photo_filter_layer(app).is_some() {
+        CommandRef::from(PropertiesCommand::ResetPhotoFilters)
     } else if posterize_layer(app).is_some() {
-        PropertiesCommand::ResetPosterize
+        CommandRef::from(PropertiesCommand::ResetPosterize)
     } else if threshold_layer(app).is_some() {
-        PropertiesCommand::ResetThreshold
+        CommandRef::from(PropertiesCommand::ResetThreshold)
     } else {
         return Vec::new();
     };
-    vec![PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)), PanelRow::Separator, PanelRow::Command(CommandRef::from(reset))]
+    vec![PanelRow::Command(CommandRef::from(PropertiesCommand::AutoSelectParameter)), PanelRow::Separator, PanelRow::Command(reset)]
 }
 
 /// The menu's entries for the shortcut list, labelled, whatever the panel shows.
 pub(crate) fn shortcut_rows() -> Vec<PanelRow> {
     [
-        (PropertiesCommand::AutoSelectParameter, tl!("Auto-Select Parameter")),
-        (PropertiesCommand::ResetPhotoFilters, tl!("Reset Photo Filters")),
-        (PropertiesCommand::ResetPosterize, tl!("Reset Posterize")),
-        (PropertiesCommand::ResetThreshold, tl!("Reset Threshold")),
+        (CommandRef::from(PropertiesCommand::AutoSelectParameter), tl!("Auto-Select Parameter").to_string()),
+        (CommandRef::new(RESET), reset_title("Vibrance")),
+        (CommandRef::from(PropertiesCommand::ResetPhotoFilters), tl!("Reset Photo Filters").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetPosterize), tl!("Reset Posterize").to_string()),
+        (CommandRef::from(PropertiesCommand::ResetThreshold), tl!("Reset Threshold").to_string()),
     ]
     .into_iter()
-    .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label.to_string()), CommandRef::from(command)))
+    .map(|(command, label)| PanelRow::Labelled(craft::ui::runtime::env::Label::from(label), command))
     .collect()
 }
 
-/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Photo Filter, a Posterize or a Threshold
-/// layer shows: Auto-Select Parameter is checked while on; Reset Photo Filters is never greyed; Reset Posterize is
-/// greyed at the default Levels and Reset Threshold at the default level. Derived under the panel's `name` from what they read.
+/// The states of the menu's entries, after the mask entries' (`mask_states`), while a Vibrance, a Photo Filter, a
+/// Posterize or a Threshold layer shows: Auto-Select Parameter is checked while on; Reset Vibrance is greyed while the
+/// layer holds its kind's defaults, as the engine command is; Reset Photo Filters is never greyed; Reset Posterize is
+/// greyed at the default Levels and Reset Threshold at the default level. Derived under the panel's `name` from what
+/// they read.
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str, mask_states: impl FnOnce() -> Arc<SourceStates>) -> Arc<SourceStates> {
     let mask = app.session.active().and_then(|s| s.doc.layer(s.active_layer?)).is_some_and(|l| crate::mask_props_ui::targeted(app, l));
+    let vibrance = vibrance_layer(app).map(|(id, adj)| (id.0, adj.label().to_string()));
+    let vibrance_resettable = vibrance.is_some() && app.session.is_enabled(RESET);
     let photo_filter = photo_filter_layer(app).is_some();
     let posterize = posterize_layer(app).map(|(_, current)| differs_from_default(app, current));
     let threshold = threshold_layer(app).map(|(_, current)| differs_from_default(app, current));
     let auto = auto_select(app.ctx());
-    let facts = (mask, photo_filter, posterize, threshold, auto, crate::i18n::current().code());
+    let facts = (mask, vibrance.clone(), vibrance_resettable, photo_filter, posterize, threshold, auto, crate::i18n::current().code());
     derived_states(app, name, &facts, || {
         let mut states = (*mask_states()).clone();
-        if photo_filter || posterize.is_some() || threshold.is_some() {
+        if vibrance.is_some() || photo_filter || posterize.is_some() || threshold.is_some() {
             states.push((CommandRef::from(PropertiesCommand::AutoSelectParameter), CommandState::new().checked(auto).title(tl!("Auto-Select Parameter"))));
+        }
+        if let Some((_, kind)) = &vibrance {
+            states.push((CommandRef::new(RESET), CommandState::new().enabled(vibrance_resettable).title(reset_title(kind))));
         }
         if photo_filter {
             states.push((CommandRef::from(PropertiesCommand::ResetPhotoFilters), CommandState::new().enabled(true).title(tl!("Reset Photo Filters"))));
@@ -230,7 +252,8 @@ fn reset_to_default(app: &mut PhotocraftApp, target: Option<(LayerId, Adjustment
 }
 
 /// Runs a fired entry of the menu; `false` for another command. Reset runs the engine command when there is a value
-/// to restore and drops a running preview of the layer, as the panel's Reset button does.
+/// to restore (Reset Vibrance: the layer's kind defaults) and drops a running preview of the layer, as the panel's Reset
+/// button does.
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
     match PropertiesCommand::from_ref(command) {
         Some(PropertiesCommand::AutoSelectParameter) => {
@@ -259,6 +282,81 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &
             reset_to_default(app, target);
             true
         }
+        None if command.id == RESET => {
+            // With no Vibrance layer shown, the command is not the menu's: it goes on to the engine dispatch.
+            let Some((id, _)) = vibrance_layer(app) else { return false };
+            if let Err(err) = app.run(RESET, json!({"layer": id.0})) {
+                app.ui.status = err;
+                app.ui.status_error = true;
+            }
+            app.live_adjust = None;
+            true
+        }
         None => false,
     }
+}
+
+/// "Reset Vibrance": the Reset entry's title for an adjustment labelled `kind`, translated.
+fn reset_title(kind: &str) -> String {
+    crate::i18n::fmt(tl!("Reset {kind}"), &[("kind", tl!(kind))])
+}
+
+/// The temp-memory slot of the active-layer change Auto-Select Parameter last answered.
+fn answered_id() -> egui::Id {
+    egui::Id::unique("photocraft.properties.autoSelectParameter.answered")
+}
+
+/// How many widgets the panel's layer holds so far this pass: [`auto_select_field`] looks only at the ones after it.
+pub(crate) fn widget_mark(ui: &egui::Ui) -> usize {
+    let layer = ui.layer_id();
+    ui.ctx().viewport(|vp| vp.this_pass.widgets.get_layer(layer).count())
+}
+
+/// The temp-memory slot of whether the dock asked for the Properties panel in this frame's passes.
+fn shown_id() -> egui::Id {
+    egui::Id::unique("photocraft.properties.autoSelectParameter.shown")
+}
+
+/// Records whether the dock asked for the Properties panel's body in this frame.
+pub(crate) fn set_shown(ctx: &egui::Context, shown: bool) {
+    ctx.data_mut(|d| d.insert_temp(shown_id(), shown));
+}
+
+/// Whether the dock asked for the Properties panel's body in this frame (a frame that recorded nothing: no).
+pub(crate) fn was_shown(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(shown_id())).unwrap_or(false)
+}
+
+/// Marks the session's current active-layer change as answered without moving the focus: the selection happened while
+/// the panel showed no Vibrance editor (a mask, the document, another kind, or no panel at all), so a later editor
+/// must not act on it.
+pub(crate) fn answer_selection(app: &PhotocraftApp, ctx: &egui::Context) {
+    let changes = app.session.active_layer_changes();
+    ctx.data_mut(|d| d.insert_temp(answered_id(), changes));
+}
+
+/// Auto-Select Parameter: when the layer was just selected (the session's active layer changed since the last answer)
+/// and the option is on, the first field the editor drew after `mark` (Vibrance's Temperature) takes the keyboard focus.
+/// Off, the selection is answered with no focus move; another kind's editor answers it too (`answer_selection`). A
+/// pass that draws no enabled field, or can't move the focus (a measuring run), leaves the selection unanswered for the
+/// pass that does: a later pass of the same editor may draw the field, and answering early would lose the focus move.
+pub(crate) fn auto_select_field(app: &PhotocraftApp, ui: &egui::Ui, adj: &Adjustment, mark: usize) {
+    let ctx = ui.ctx();
+    if !matches!(adj, Adjustment::Vibrance { .. }) {
+        answer_selection(app, ctx);
+        return;
+    }
+    let changes = app.session.active_layer_changes();
+    if ctx.data(|d| d.get_temp::<u64>(answered_id())) == Some(changes) {
+        return;
+    }
+    if auto_select(ctx) {
+        let layer = ui.layer_id();
+        let field = ctx.viewport(|vp| vp.this_pass.widgets.get_layer(layer).skip(mark).find(|w| w.enabled && w.sense.is_focusable()).map(|w| w.id));
+        let Some(field) = field else { return };
+        if !focus::request(ctx, FocusTarget::Id(field)) {
+            return;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(answered_id(), changes));
 }

@@ -46,6 +46,12 @@ pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
     import_with_options(name, bytes, &photocraft_io::ImportOptions::default())
 }
 
+/// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
+/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
+pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
+}
+
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
 /// so a frame import cannot bypass the admission the rest of the open path applies.
 pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Document> {
@@ -146,6 +152,13 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // Under the name it was saved with, a channel is the same one, so the History states know it again.
+    let mut known = s.active().map(|st| st.saved_channels.clone()).unwrap_or_default();
+    for channel in &mut fresh.channels {
+        if let Some(i) = known.iter().position(|(name, _)| *name == channel.name) {
+            channel.id = known.remove(i).1;
+        }
+    }
     // The file has the canvas it was saved with.
     fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
@@ -153,15 +166,19 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
+        // Not saved in the file, and a native file reloads its layers under the same ids (#32202).
+        let first_ids = std::mem::take(&mut doc.first_ids);
         *doc = fresh;
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         doc.id = id;
         doc.name = name;
+        doc.first_ids = first_ids;
         *active = doc.top_layer();
         Ok(())
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
+    st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
@@ -260,6 +277,12 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
+    // A Batch scratch session without RAW settings (only the profile warnings are suppressed)
+    // renders RAWs as Batch does with both options off: no camera matching, no opening preset.
+    let batch_factory_raw = s.batch_open_notices.is_some() && s.batch_raw_open.is_none();
+    if batch_factory_raw {
+        opts.camera_matching = None;
+    }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
@@ -274,8 +297,12 @@ pub fn open_bytes_as_with_options(
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
+    let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
-    raw_defaults(s, &r.warnings, &mut doc);
+    raw_defaults(s, &warnings, &mut doc);
+    if raw_settings.is_none() && !batch_factory_raw {
+        super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+    }
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
@@ -295,7 +322,6 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    let mut warnings = r.warnings;
     if let Some(settings) = raw_settings
         && let Some(notice) = super::raw_open::finish(s, settings)?
     {
@@ -657,6 +683,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // A placed SVG has one pixel to each unit, the size its smart object renders it at.
+        opts.svg_unit_pixels = true;
         Ok(Self {
             name: name.to_string(),
             canvas,
