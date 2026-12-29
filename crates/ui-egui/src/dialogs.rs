@@ -669,6 +669,9 @@ pub(crate) mod params {
             if let Some(request) = colour {
                 color_picker_ui::open_for_request(app, id, request);
             }
+            if key.as_deref() == Some(filter_dialog::rows::INDEXED_COLOR) {
+                filter_dialog::rows::follow_pending_matte(app, ctx, id);
+            }
             if let Some((row, colour)) = color_picker_ui::answer_for(app, id)
                 && let Some(dialog) = dialog_mut(app, id)
             {
@@ -1438,6 +1441,8 @@ pub(crate) mod image_processor_ui;
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
+#[cfg(test)]
+mod indexed_color_matte_picker_tests;
 pub mod jpeg_options_ui;
 #[cfg(test)]
 mod layer_delete_menu_confirm_tests;
