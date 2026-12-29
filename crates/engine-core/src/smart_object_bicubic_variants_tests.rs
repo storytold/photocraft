@@ -278,6 +278,44 @@ fn a_smart_objects_linked_mask_follows_its_whole_pixel_box() {
     }
 }
 
+/// The method a request names does not reach a smart object, nor its masks: its layer mask is warped as its filter mask
+/// and its pixels are, with the preference.
+#[test]
+fn a_smart_objects_layer_mask_ignores_the_method_the_request_names() {
+    let masks = |named: &str| {
+        let mut s = smart_lined("rgb", 8);
+        s.edit("Masks", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            for x in 100..300 {
+                mask.surface.fill_rect(Rect::new(x, 75, x + 1, 225), &[(x - 100) as f32 / 200.0]);
+            }
+            let LayerContent::Smart(sm) = &mut layer.content else { panic!("a smart object") };
+            sm.filter_mask = Some(mask.clone());
+            layer.mask = Some(mask);
+            Ok(())
+        })
+        .unwrap();
+        prefer(&mut s, Pref::BicubicAutomatic);
+        s.execute("edit.transform", json!({"matrix": [0.555, 0, 0, 0.555, 20.3, 20.3], "interpolation": named})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+        let LayerContent::Smart(sm) = &layer.content else { panic!("a smart object") };
+        let (layer_mask, filter_mask) = (layer.mask.as_ref().unwrap().surface.clone(), sm.filter_mask.as_ref().unwrap().surface.clone());
+        (layer_mask, filter_mask, layer.surface().unwrap().content_bounds())
+    };
+    let (nearest, nearest_filter, b) = masks("nearest");
+    let (bilinear, bilinear_filter, _) = masks("bilinear");
+    for y in b.y0..b.y1 {
+        for x in b.x0..b.x1 {
+            let at = |m: &Surface| m.pixel(x, y)[0];
+            assert!((at(&nearest) - at(&bilinear)).abs() < 1e-6, "the layer mask follows the request at ({x}, {y})");
+            assert!((at(&nearest) - at(&nearest_filter)).abs() < 1e-6, "the layer mask differs from the filter mask at ({x}, {y})");
+            assert!((at(&bilinear_filter) - at(&nearest_filter)).abs() < 1e-6, "the filter mask follows the request at ({x}, {y})");
+        }
+    }
+}
+
 /// [`smart_lined`] with a linked mask, a filter mask and a vector mask on the object's edge, scaled onto a whole-pixel box.
 fn masked_on_a_whole_pixel_box() -> Session {
     let mut s = smart_lined("rgb", 8);

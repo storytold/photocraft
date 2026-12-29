@@ -982,6 +982,9 @@ struct LayerInterpolation<'a> {
     masks: &'a [SmartMasks],
     /// What a Background without alpha shows whole ([`opaque_area`]).
     opaque: Option<Rect>,
+    /// The document's pixel format, which says what a smart object's own masks are warped with ([`Self::smart_method`]);
+    /// `None` where the caller has no document, and the object's cache says.
+    format: Option<PixelFormat>,
 }
 
 /// The map a smart object's own masks (linked layer mask, filter mask and linked vector mask) follow, in place of the
@@ -1119,7 +1122,7 @@ pub(crate) fn follow_box_map(fmt: PixelFormat, l: &mut Layer, map: Option<Homogr
 
 impl LayerInterpolation<'_> {
     fn uniform(interp: Interp) -> Self {
-        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, masks: &[], opaque: None }
+        Self { pixels: interp, other: interp, smart_placement: None, canvas: None, masks: &[], opaque: None, format: None }
     }
 
     /// The whole-pixel map Convert to Layers draws a pixel layer's scale with when `method` is a bicubic variant (#28339).
@@ -1132,7 +1135,17 @@ impl LayerInterpolation<'_> {
         let other = requested.unwrap_or(default);
         let pixels = if smooth_is_bilinear(doc.mode, doc.depth) && other != Interp::Nearest { Interp::Bilinear } else { other };
         // The preference decides for a smart object, whatever the request names (#28338).
-        Self { pixels, other, smart_placement: Some(default), canvas: None, masks: &[], opaque: None }
+        Self { pixels, other, smart_placement: Some(default), canvas: None, masks: &[], opaque: None, format: Some(doc.pixel_format()) }
+    }
+
+    /// The method smart object `sm`'s own masks are warped with: the one its pixels are drawn with, whatever the request
+    /// names, as `placement_interp` folds it for the document's format (#28339).
+    fn smart_method(&self, sm: &SmartObject) -> Interp {
+        let sampling = sm.sampling();
+        match self.format.or_else(|| sm.cache.as_ref().map(|c| c.format())) {
+            Some(format) => photocraft_algo::warp::placement_interp(sampling, format),
+            None => sampling,
+        }
     }
 }
 
@@ -1171,6 +1184,8 @@ fn apply_transform(
     }
     // A smart object's masks follow the whole-pixel box it is drawn in, not the exact transform.
     let own = interp.masks.iter().find(|m| m.id == l.id).map(|m| m.map);
+    // How a smart object's linked layer mask is warped, as its filter mask is (set in its arm below).
+    let mut smart_mask = None;
     match &mut l.content {
         LayerContent::Group(g) => {
             for c in g.children.iter_mut() {
@@ -1217,8 +1232,11 @@ fn apply_transform(
                 let src = c.content_bounds();
                 *c = warp_smart_cache(c, src, h, photocraft_algo::warp::placement_interp(sampling, c.format()))?;
             }
+            // Its masks follow the method its pixels are drawn with, not the request's pick, which no bar shows for it.
+            let masks_method = interp.smart_method(sm);
+            smart_mask = Some(masks_method);
             if let Some(m) = &mut sm.filter_mask {
-                m.surface = warp_gray(&m.surface, own.as_ref().unwrap_or(h), sampling)?;
+                m.surface = warp_gray(&m.surface, own.as_ref().unwrap_or(h), masks_method)?;
             }
         }
         _ => {
@@ -1260,7 +1278,7 @@ fn apply_transform(
                     LayerContent::Smart(_) => own,
                     _ => None,
                 };
-                warp_gray_in(&m.surface, snapped.as_ref().unwrap_or(h), interp.pixels, interp.canvas)?
+                warp_gray_in(&m.surface, snapped.as_ref().unwrap_or(h), smart_mask.unwrap_or(interp.pixels), interp.canvas)?
             }
         };
     }
@@ -1552,12 +1570,13 @@ pub(crate) fn reset_by_map(doc: &mut Document, id: LayerId, h: &Homography) -> R
 
 fn transform_and_redraw(doc: &mut Document, id: LayerId, h: &Homography, affine: Option<Affine>, interp: Interp, masks: &[SmartMasks]) -> Result<()> {
     let group = group_locks(doc, id);
+    let format = doc.pixel_format();
     let redraw = affine.map(|a| (a, doc.resolution_dpi, doc.pixel_format()));
     let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
     // Price the smart object caches before they are taken: the fallback warp below isn't budgeted.
     check_layer_budget(None, l, h, redraw)?;
     let taken = crate::smart_cmds::take_caches(std::slice::from_mut(l));
-    let sampling = LayerInterpolation { masks, ..LayerInterpolation::uniform(interp) };
+    let sampling = LayerInterpolation { masks, format: Some(format), ..LayerInterpolation::uniform(interp) };
     apply_transform(None, group, l, h, affine, sampling, &Interrupt::NONE)?;
     redraw_transformed(doc, &[id], h, affine, taken, sampling, &Interrupt::NONE)
 }
@@ -2161,7 +2180,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Free Transform",
         menu: &[],
         shortcut: None,
-        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale draw every smooth method as Bilinear; does not apply to smart objects: they are always drawn with the preference (Smoother, Sharper and Automatic in 8 and 16-bit RGB only, elsewhere as Bicubic), unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
+        params: r##"{"layer":id?,"layers":[id,…]? (several layers moved by one box, one step; default with neither = the selected layers, as Photoshop's Free Transform with several selected; refused as locked when the Background is among several),"withBackground":bool=false (with neither `layer` nor `layers`, as Transform Again: a Background selected with other layers, or linked to the selected ones, becomes a normal layer and moves with them instead; the layers then move whole and the selection is dropped),"rect":[x0,y0,x1,y1]? (source frame; default = the layers' content ∩ selection, using each horizontal paragraph box),"quad":[[x,y]×4]? (where the frame's corners go, clockwise from top-left),"matrix":[a,b,c,d,e,f]? (affine alternative),"scaleX":%?,"scaleY":%?,"rotate":deg?,"dx":px?,"dy":px?,"reference":"center|topLeft|top|topRight|left|right|bottomLeft|bottom|bottomRight"|[x,y]="center" (relative alternative: scale and rotate about this point, then move),"interpolation":"bicubic|bilinear|nearest|bicubicSharper|bicubicSmoother|bicubicAutomatic"=Preferences › General › Image Interpolation, "bicubicAutomatic" out of the box (pixels, masks and channels: Smoother and Sharper use Image Size's filters; Automatic is Sharper along an axis that shrinks and Smoother along one that grows when the box keeps its axes, and Bicubic otherwise; 32-bit RGB and Grayscale draw every smooth method as Bilinear; does not apply to smart objects or to their linked masks and filter masks: they are always drawn with the preference (Smoother, Sharper and Automatic in 8 and 16-bit RGB only, elsewhere as Bicubic), unless layer.smartObjects.setInterpolation gave them a method of their own),"stepName":"Transform Path|Transform Again|Flip Horizontal|Flip Vertical|Rotate"? (History step name; the shape tools' bounding box sends Transform Path, Transform Again its own name, Edit › Transform's flips and rotations theirs; default "Free Transform"; any other value is refused),"target":"pixels"|"mask"|"filterMask"|"quickMask"|{"channel":i}=Channels panel target (a filter mask moves its smart object; an unlinked mask, an alpha channel or the Quick Mask transforms alone; a linked mask too with a selection or on an adjustment layer, else it moves with its layer)}"##,
         enabled: has_layer,
         journal: true,
         run: transform,
