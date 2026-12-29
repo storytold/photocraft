@@ -582,11 +582,9 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
                 _ => None,
             }
         }
-        // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        // The runner resolves a layer before it reaches the channel, so a call that resolves to none of the document's
-        // layers stays refused.
+        // The all-ink filters outside the plain filter table. Tiles can work without a selected layer (#32178).
         Target::Alpha(i)
-            if is_ink_filter(id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) && addressed_layer(s, p).is_ok() =>
+            if is_ink_filter(id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) && ink_filter_layer_ready(s, id, p) =>
         {
             Some(Ok(()))
         }
@@ -806,9 +804,9 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235). For membership including tone filters, use
-/// [`is_ink_filter`].
-pub const INK_FILTERS: [&str; 28] = [
+/// #30823 #29597; Wind #32467; Clouds and Difference Clouds #30235; Tiles #32178). For membership including tone
+/// filters, use [`is_ink_filter`].
+pub const INK_FILTERS: [&str; 29] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -831,6 +829,7 @@ pub const INK_FILTERS: [&str; 28] = [
     "filter.render.differenceClouds",
     "filter.sharpen.unsharpMask",
     "filter.stylize.emboss",
+    "filter.stylize.tiles",
     "filter.stylize.traceContour",
     "filter.stylize.wind",
     "filter.noise.dustAndScratches",
@@ -856,13 +855,16 @@ fn targets_all_inks(s: &Session, id: &str) -> bool {
         })
 }
 
-/// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
-/// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next, and not when
-/// `params` resolve to no layer of the document (a Multichannel PSD has none, and a `"layer"` id may name a
-/// layer that isn't there), where the filter runner has no layer to start from.
+/// Tiles edits each plate without a layer unless the call addresses one explicitly (#32178).
+fn ink_filter_layer_ready(s: &Session, id: &str, params: &Value) -> bool {
+    id == "filter.stylize.tiles" && params.get("layer").is_none_or(Value::is_null) || addressed_layer(s, params).is_ok()
+}
+
+/// Whether filter `id` runs on every ink of the active document. The target must be every ink,
+/// the image must be in the inks alone, and any required layer must exist. Displace also needs
+/// a map other than the active document, which each ink would change for the next.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
-    targets_all_inks(s, id) && addressed_layer(s, params).is_ok() && !crate::filters_ext::maps_by_active_document(s, params)
+    targets_all_inks(s, id) && ink_filter_layer_ready(s, id, params) && !crate::filters_ext::maps_by_active_document(s, params)
 }
 
 /// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would

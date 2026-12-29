@@ -3883,10 +3883,11 @@ pub(crate) fn preview_document_for_target(
         s.select_layer(id).ok()?;
     }
     s.active_mut()?.channel_view.target = target;
-    // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
+    // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246). A document
+    // with a layer of pixels keeps its ordinary target and the live swatches: OK filters that layer (#32178).
     if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
         && photocraft_engine::channel_cmds::is_ink_filter(command)
-        && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
+        && s.active().is_some_and(|st| st.doc.is_multichannel_inks_only() && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;
         // A lone ink has no composite row. The channel picker maps Composite to
