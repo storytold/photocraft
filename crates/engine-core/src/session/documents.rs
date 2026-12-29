@@ -595,6 +595,10 @@ impl Session {
             }
             self.link_scan = None;
             self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
+            // A file keeps the id of its document, so it would open locked again (#30832).
+            if self.file_menu.slices_locked.contains(&id) {
+                self.file_menu.slices_locked.retain(|locked| *locked != id);
+            }
         }
         let next = self.active_after_closing(index);
         let d = self.docs.remove(index).into_inner();
