@@ -129,6 +129,20 @@ fn the_defaults_are_read_set_and_reset_through_the_preference_commands() {
     assert_eq!(s.prefs().auto_color_options, AutoColorOptions::default());
 }
 
+/// Setting the entry with only some of its keys changes those keys and keeps the others, as the root-object form does.
+#[test]
+fn setting_some_keys_of_the_entry_keeps_the_others() {
+    let mut s = crate::session();
+    save_issue_defaults(&mut s);
+    s.execute("prefs.set", json!({"path": "autoColorOptions", "value": {"clipHighlights": 5.0}})).unwrap();
+    assert_eq!(s.prefs().auto_color_options, AutoColorOptions { algorithm: AutoAlgorithm::PerChannel, clip_shadows: 4.0, clip_highlights: 5.0 });
+    s.execute("prefs.set", json!({"path": "autoColorOptions", "value": {"algorithm": "monochromatic"}})).unwrap();
+    assert_eq!(s.prefs().auto_color_options, AutoColorOptions { algorithm: AutoAlgorithm::Monochromatic, clip_shadows: 4.0, clip_highlights: 5.0 });
+    // In range, a value is rounded to two decimals as the leaf path does.
+    s.execute("prefs.set", json!({"path": "autoColorOptions", "value": {"clipShadows": 5.678}})).unwrap();
+    assert_eq!(s.prefs().auto_color_options.clip_shadows, 5.68);
+}
+
 #[test]
 fn a_clip_outside_the_range_or_an_unknown_algorithm_is_refused() {
     let mut s = crate::session();
@@ -143,6 +157,8 @@ fn a_clip_outside_the_range_or_an_unknown_algorithm_is_refused() {
         ("autoColorOptions.algorithm", json!("enhance")),
         ("autoColorOptions.algorithm", json!(2)),
         ("autoColorOptions", json!({"clipShadows": 20})),
+        ("autoColorOptions", json!({"clipShadows": 9.994})),
+        ("autoColorOptions", json!({"clipHighlights": -0.004})),
         ("autoColorOptions", json!({"algorithm": "nope"})),
         ("autoColorOptions", json!("perChannel")),
         ("autoColorOptions.snap", json!(true)),
@@ -164,7 +180,7 @@ fn a_settings_file_without_the_entry_or_with_a_bad_one_loads_the_delivered_defau
     let mut s = crate::session();
     s.load_prefs_json(r#"{"version": 3, "autoColorOptions": {"algorithm": "nope", "clipShadows": 50, "clipHighlights": 2.5}}"#).unwrap();
     assert_eq!(s.prefs().auto_color_options, AutoColorOptions { clip_highlights: 2.5, ..AutoColorOptions::default() });
-    for bad in [r#""perChannel""#, "null", "[1, 2]", r#"{"clipShadows": "x", "clipHighlights": -1}"#] {
+    for bad in [r#""perChannel""#, "null", "[1, 2]", r#"{"clipShadows": "x", "clipHighlights": -1}"#, r#"{"clipShadows": 9.994, "clipHighlights": -0.004}"#] {
         let mut s = crate::session();
         s.load_prefs_json(&format!(r#"{{"version": 3, "autoColorOptions": {bad}}}"#)).unwrap();
         assert_eq!(s.prefs().auto_color_options, AutoColorOptions::default(), "{bad}");

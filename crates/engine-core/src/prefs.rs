@@ -2655,16 +2655,16 @@ impl Default for AutoColorOptions {
     }
 }
 
-/// A saved Auto clip: a number within [`AUTO_CLIP_RANGE`], rounded to two decimals. Anything else is refused, so
+/// A saved Auto clip: a number within [`AUTO_CLIP_RANGE`] as given, rounded to two decimals. Anything else is refused, so
 /// `prefs.set` names the error and a settings file with such a value keeps the default for it.
 fn auto_clip_percent<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<f64, D::Error> {
     let v = f64::deserialize(d)?;
     let (lo, hi) = AUTO_CLIP_RANGE;
-    let rounded = (v * 100.0).round() / 100.0;
-    if !rounded.is_finite() || !(lo..=hi).contains(&rounded) {
+    // The range is checked before rounding, as `prefs.set` and the Auto commands do: 9.994 is outside it.
+    if !v.is_finite() || !(lo..=hi).contains(&v) {
         return Err(serde::de::Error::custom(format!("an Auto clip is a percentage from 0.00 to 9.99, got {v}")));
     }
-    Ok(rounded)
+    Ok((v * 100.0).round() / 100.0)
 }
 
 /// Layer Mask Display Options (double-click the layer mask's row in the Channels panel, or Mask
