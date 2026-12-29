@@ -6,13 +6,17 @@ use photocraft_raster::Surface;
 
 use crate::{ExtrudeType, FilterParams, apply_in};
 
-fn rgb8(canvas: Rect, fill: [f32; 3], cell: Option<(Rect, [f32; 3])>) -> Surface {
-    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+fn rgb(sample: SampleType, canvas: Rect, fill: [f32; 3], cell: Option<(Rect, [f32; 3])>) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, false));
     s.fill_rect(canvas, &fill);
     if let Some((r, c)) = cell {
         s.fill_rect(r, &c);
     }
     s
+}
+
+fn rgb8(canvas: Rect, fill: [f32; 3], cell: Option<(Rect, [f32; 3])>) -> Surface {
+    rgb(SampleType::U8, canvas, fill, cell)
 }
 
 fn pyramids(size: f32, depth: f32, level_based: bool) -> FilterParams {
@@ -116,10 +120,11 @@ fn higher_cells_have_stronger_face_contrast_and_depth_255_stays_in_bounds() {
     assert!(ratio(bright, 1, 0.75) > ratio(dark, 1, 0.25), "bright top ratio > dark top ratio");
     assert!(ratio(bright, 30, 0.75) < ratio(dark, 30, 0.25), "bright bottom ratio < dark bottom ratio");
 
-    // Depth 255 keeps all channels in [0, 1] and never overflows into neighbouring cells.
+    // Depth 255 keeps all channels in [0, 1] and never overflows into neighbouring cells. F32 keeps
+    // the renderer's own values, which U8 encoding would clamp.
     let max_canvas = Rect::new(0, 0, 256, 256);
     let corner = Rect::new(224, 224, 256, 256);
-    let s255_black = rgb8(max_canvas, [0.0; 3], Some((corner, [1.0; 3])));
+    let s255_black = rgb(SampleType::F32, max_canvas, [0.0; 3], Some((corner, [1.0; 3])));
     let out255_black = apply_in(&s255_black, &pyramids(32.0, 255.0, true), max_canvas, max_canvas, None, max_canvas);
     for y in max_canvas.y0..max_canvas.y1 {
         for x in max_canvas.x0..max_canvas.x1 {
@@ -130,9 +135,53 @@ fn higher_cells_have_stronger_face_contrast_and_depth_255_stays_in_bounds() {
             }
         }
     }
-    let s255_grey = rgb8(max_canvas, [0.5; 3], None);
+    let s255_grey = rgb(SampleType::F32, max_canvas, [0.5; 3], None);
     let out255_grey = apply_in(&s255_grey, &pyramids(32.0, 255.0, true), max_canvas, max_canvas, None, max_canvas);
     assert!(out255_grey.read_region(max_canvas).iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+}
+
+/// Sorted distinct red levels in `cell`.
+fn face_levels(out: &Surface, cell: Rect) -> Vec<i32> {
+    let mut levels: Vec<i32> = (cell.y0..cell.y1).flat_map(|y| (cell.x0..cell.x1).map(move |x| level(out, x, y))).collect();
+    levels.sort_unstable();
+    levels.dedup();
+    levels
+}
+
+#[test]
+fn depth_255_keeps_four_distinct_ordered_faces() {
+    // A single centred cell: bottom < right < left < top, none black and none white.
+    let canvas = Rect::new(0, 0, 32, 32);
+    let s = rgb8(canvas, [128.0 / 255.0; 3], None);
+    let out = apply_in(&s, &pyramids(32.0, 255.0, true), canvas, canvas, None, canvas);
+    let levels = face_levels(&out, canvas);
+    assert_eq!(levels.len(), 4, "{levels:?}");
+    assert!(levels[0] > 0 && levels[3] < 255, "{levels:?}");
+    let faces = [level(&out, 16, 1), level(&out, 1, 16), level(&out, 30, 16), level(&out, 16, 30)];
+    assert!(faces[0] > faces[1] && faces[1] > faces[2] && faces[2] > faces[3], "top, left, right, bottom: {faces:?}");
+
+    // Off-centre cells of a larger grey image keep visible detail instead of turning black.
+    let big = Rect::new(0, 0, 256, 256);
+    let s = rgb8(big, [128.0 / 255.0; 3], None);
+    let out = apply_in(&s, &pyramids(32.0, 255.0, true), big, big, None, big);
+    for cell in [Rect::new(0, 0, 32, 32), Rect::new(224, 0, 256, 32), Rect::new(0, 224, 32, 256), Rect::new(224, 224, 256, 256)] {
+        let levels = face_levels(&out, cell);
+        assert!(levels.len() >= 4 && levels[0] > 0, "cell {cell:?}: {levels:?}");
+    }
+}
+
+#[test]
+fn small_cell_far_from_centre_of_large_image_keeps_all_faces() {
+    // The top-middle cell is 800 px from the centre, so an unbounded tip would sit far outside it.
+    let canvas = Rect::new(0, 0, 1608, 1608);
+    let s = rgb8(canvas, [128.0 / 255.0; 3], None);
+    let cell = Rect::new(800, 0, 808, 8);
+    let out = apply_in(&s, &pyramids(8.0, 30.0, true), cell, canvas, None, canvas);
+    let levels = face_levels(&out, cell);
+    assert!(levels.len() >= 3, "cell must not be a flat rectangle: {levels:?}");
+    let (tip_x, tip_y) = measured_tip(&out, cell);
+    assert!(tip_y < 4.0, "tip still leans up, got {tip_y}");
+    assert!((tip_x - 804.0).abs() <= 1.0, "tip x {tip_x}");
 }
 
 #[test]
