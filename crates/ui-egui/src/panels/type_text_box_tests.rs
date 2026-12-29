@@ -131,6 +131,37 @@ fn a_size_typed_with_several_layers_selected_scales_from_the_letters() {
 }
 
 #[test]
+fn a_joint_box_matching_the_text_box_still_scales_from_the_letters() {
+    let mut h = line("Hello World");
+    let st = h.state().session.active().unwrap();
+    let text = st.active_layer.unwrap();
+    let [x0, y0, x1, y1] = super::point_type_box(h.state(), st.doc.layer(text).unwrap()).unwrap();
+    // A diamond with strictly monotone sides reaches each bound at a vertex.
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let corners = [[x0, my], [mx, y0], [x1, my], [mx, y1]];
+    let knots: [_; 4] = std::array::from_fn(|i| {
+        let [x, y] = corners[i];
+        let [px, py] = corners[(i + 3) % 4];
+        let [nx, ny] = corners[(i + 1) % 4];
+        json!({"anchor": [x, y], "in": [(3.0 * x + px) / 4.0, (3.0 * y + py) / 4.0], "out": [(3.0 * x + nx) / 4.0, (3.0 * y + ny) / 4.0]})
+    });
+    let shape = h.state_mut().run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"knots": knots}]}})).unwrap();
+    let shape = photocraft_doc::LayerId(shape["layer"].as_u64().unwrap());
+    assert_eq!(super::current_frame(h.state_mut(), shape), Some([x0, y0, x1, y1]));
+    h.state_mut().run("layer.select", json!({"layer": text.0, "mode": "add"})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(4);
+    assert!(near(&values(&h), &[x0, y0, x1 - x0, y1 - y0]));
+
+    let [left, _, width, _] = ink(&h);
+    let double = width * 2.0;
+    type_into(&mut h, "Width", &double.to_string());
+    let [resized_left, _, resized_width, _] = ink(&h);
+    assert!((resized_width - double).abs() <= 2.0, "{resized_width} for {double}");
+    assert!((resized_left - left).abs() <= 2.0, "{resized_left} for {left}");
+}
+
+#[test]
 fn opening_free_transform_does_not_move_the_fields() {
     let mut h = line("Hello World");
     let before = values(&h);

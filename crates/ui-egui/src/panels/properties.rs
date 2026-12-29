@@ -403,8 +403,7 @@ fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
     let mut joined: Option<[f64; 4]> = None;
     for id in ids {
         let Some(layer) = doc.layer(id) else { continue };
-        // A layer with pixels: the frame its own Transform section shows (a shape's path, a soft shape's frame);
-        // a group: what it holds.
+        // Use the layer's content frame: painted letters for type, the path for a shape. For a group use what it holds.
         let bb = match layer.surface() {
             Some(_) => crate::layer_props_ui::current_frame(app, id),
             None => {
