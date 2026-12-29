@@ -528,7 +528,7 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             }
         }
         // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
+        Target::Alpha(i) if is_ink_filter(id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
         _ => None,
     }
 }
@@ -728,8 +728,8 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; 8-bit Find Edges and Solarize #30266).
-pub const INK_FILTERS: [&str; 27] = [
+/// #30823 #29597). For membership including tone filters, use [`is_ink_filter`].
+pub const INK_FILTERS: [&str; 25] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -750,8 +750,6 @@ pub const INK_FILTERS: [&str; 27] = [
     "filter.pixelate.mosaic",
     "filter.sharpen.unsharpMask",
     "filter.stylize.emboss",
-    "filter.stylize.findEdges",
-    "filter.stylize.solarize",
     "filter.stylize.traceContour",
     "filter.noise.dustAndScratches",
     "filter.noise.median",
@@ -759,12 +757,20 @@ pub const INK_FILTERS: [&str; 27] = [
     "filter.other.minimum",
 ];
 
+/// These filters use the tone of even a lone ink when the composite is targeted (#30266).
+pub fn ink_tone_filter(id: &str) -> bool {
+    matches!(id, "filter.stylize.findEdges" | "filter.stylize.solarize")
+}
+
+/// Membership shared by dispatch and previews. Keep the original public array type.
+pub fn is_ink_filter(id: &str) -> bool {
+    ink_tone_filter(id) || INK_FILTERS.contains(&id)
+}
+
 fn targets_all_inks(s: &Session, id: &str) -> bool {
-    INK_FILTERS.contains(&id)
+    is_ink_filter(id)
         && s.active().is_some_and(|st| {
-            st.channel_view.all_inks
-                && st.doc.is_multichannel_inks_only()
-                && (st.doc.depth == photocraft_color::SampleType::U8 || !matches!(id, "filter.stylize.findEdges" | "filter.stylize.solarize"))
+            st.channel_view.all_inks && st.doc.is_multichannel_inks_only() && (st.doc.depth == photocraft_color::SampleType::U8 || !ink_tone_filter(id))
         })
 }
 
@@ -816,11 +822,11 @@ pub(crate) fn ink_fan_out(s: &Session, id: &str, params: &Value) -> Option<Vec<u
     match params.get("target") {
         None | Some(Value::Null) => {}
         // Nothing sends that for a filter, so a filter that names the first ink means it alone.
-        Some(t) if !INK_FILTERS.contains(&id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
+        Some(t) if !is_ink_filter(id) && t.get("channel").and_then(Value::as_u64) == Some(first as u64) => {}
         Some(_) => return None,
     }
     let inks: Vec<usize> = st.doc.channels.iter().enumerate().filter(|(_, c)| c.spot.is_some()).map(|(i, _)| i).collect();
-    (inks.len() > 1).then_some(inks)
+    (inks.len() > 1 || inks.len() == 1 && ink_tone_filter(id)).then_some(inks)
 }
 
 /// The alpha channel a stroke with `params` paints besides the colour channels (#28560): the one targeted

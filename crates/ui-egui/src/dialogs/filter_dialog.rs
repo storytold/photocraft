@@ -3622,7 +3622,7 @@ pub(crate) fn preview_document_for_target(
     s.active_mut()?.channel_view.target = target;
     // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
     if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
-        && photocraft_engine::channel_cmds::INK_FILTERS.contains(&command)
+        && photocraft_engine::channel_cmds::is_ink_filter(command)
         && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;

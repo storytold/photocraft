@@ -874,7 +874,13 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
             let masked = doc.layer(layer).and_then(|l| l.surface()).filter(|_| whole_mask).map(photocraft_raster::Surface::content_bounds);
             // Neighbourhood filters repeat edge pixels at the canvas edge (or past it, where the
             // layer has off-canvas pixels) instead of fading in transparency, as Photoshop does.
-            if let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)? {
+            let channel = if filter_tone {
+                // InkTone inverts the implicit default too. Keep unvisited tiles sparse.
+                Some(crate::channel_cmds::target_surface(doc, Some(layer), &p)?.0)
+            } else {
+                crate::channel_cmds::channel_surface_for_filter(doc, Some(layer), &p)?
+            };
+            if let Some(surf) = channel {
                 prepare_kernel(&mut fp)?;
                 let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
                 let frame = if whole_mask { content } else { bounds };
@@ -882,7 +888,8 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let extent = algo::separable::edge_extent(doc_bounds, content);
                 if filter_tone {
                     let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
-                    tone.reach_with([surf.tile_bounds()], || ctx.check())?;
+                    let read = if matches!(fp, FilterParams::FindEdges) { area.inflate(1) } else { area };
+                    tone.reach_with([read.intersect(&content)], || ctx.check())?;
                     tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
                     tone.store_with(surf, area, || ctx.check())?;
                 } else {

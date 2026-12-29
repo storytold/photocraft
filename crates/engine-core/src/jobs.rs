@@ -2459,7 +2459,7 @@ impl Session {
         if let Some(st) = self.active_mut() {
             st.channel_view.all_inks = false;
         }
-        let ink_filter = crate::channel_cmds::INK_FILTERS.contains(&id);
+        let ink_filter = crate::channel_cmds::is_ink_filter(id);
         let previous = std::mem::replace(&mut self.filtering_all_inks, ink_filter);
         let result = self.run_on_inks(id, &params, inks, &key, &mut last);
         self.filtering_all_inks = previous;
