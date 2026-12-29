@@ -107,6 +107,8 @@ impl PhotocraftApp {
             full_screen_bars: false,
             last_pencil_auto_erase: None,
             last_stroke_end: None,
+            layers_since_stroke: None,
+            brush_added_layer: None,
             block_eraser_history: None,
             block_eraser_history_changed: false,
             block_eraser_alt: false,
@@ -202,6 +204,7 @@ impl PhotocraftApp {
             layer_filter_settled: Default::default(),
             type_layout: None,
             recorded_type_edit: None,
+            type_edit_origin: None,
             type_path_preview: None,
             type_transform_preview: None,
             type_path_damage: None,
@@ -211,6 +214,7 @@ impl PhotocraftApp {
             color_picker_preview: None,
             layer_box: None,
             finished_pens: Vec::new(),
+            interrupted_pens: Vec::new(),
             hover_doc: None,
             commands_run: 0,
             hover_layer: None,
@@ -297,6 +301,7 @@ impl PhotocraftApp {
             held_memory_prompts: Default::default(),
             prompt_order: Default::default(),
             held_record_again: None,
+            convert_smart_reply: None,
             held_insert_menu: None,
             allow_close: false,
             framework,
@@ -322,7 +327,11 @@ impl PhotocraftApp {
             live_tokens: theme::live::LiveTokens::from_env(),
         };
         #[cfg(all(test, not(target_arch = "wasm32")))]
-        photocraft_raster::spill::use_test_volume_space();
+        {
+            photocraft_raster::spill::use_test_volume_space();
+            // A slow runner must not pause spilling and put the disk warning into `ui.status`.
+            photocraft_raster::spill::use_test_setup_wait(true);
+        }
         // Saved preferences are in place before the first frame; recovery starts in upkeep.
         prefs_ui::load(&mut app);
         paint_mouse::initialize_new_brush(&mut app);

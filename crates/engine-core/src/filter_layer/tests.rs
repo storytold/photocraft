@@ -227,6 +227,27 @@ fn set_filter_layer_edits_the_filter_in_one_step() {
     assert_eq!(s.active().unwrap().doc.layer(id), doc.layer(id), "a refused edit changes nothing");
 }
 
+/// A filter layer stores the values it renders: scripted numbers past the dialog's range are kept at
+/// its limits, when the layer is made and when its parameters are replaced.
+#[test]
+fn filter_layers_store_scripted_values_at_the_limits() {
+    let (mut s, _) = edge_session();
+    let stored = |s: &Session, id: LayerId| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Filter(f) => f.params.clone(),
+        _ => panic!("not a filter layer"),
+    };
+    let made = s.execute("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 1, "radius": 1001, "threshold": -5})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let p = stored(&s, id);
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(1000.0), Some(0.0)));
+    s.execute("layer.setFilterLayer", json!({"layer": id.0, "params": {"amount": 600, "radius": 2}})).unwrap();
+    let p = stored(&s, id);
+    assert_eq!((p["amount"].as_f64(), p["radius"].as_f64()), (Some(500.0), Some(2.0)));
+    let made = s.execute("layer.newFilterLayer.noise.dustAndScratches", json!({"radius": 600, "threshold": 300})).unwrap();
+    let p = stored(&s, LayerId(made["layer"].as_u64().unwrap()));
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(500.0), Some(255.0)));
+}
+
 /// An edit beneath a filter layer can change pixels past its own bounds, so the whole canvas is
 /// redrawn; a step that changes no pixels still redraws nothing.
 #[test]

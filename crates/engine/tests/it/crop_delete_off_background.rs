@@ -202,7 +202,7 @@ fn reveal_all_keeps_the_background() {
     assert_eq!(size(&s), (90, 50));
     let bg = d(&s).background().expect("Reveal All keeps the Background");
     assert_eq!(bg.name, "Background");
-    assert_eq!(bg.surface().unwrap().rgba(85, 25), MAGENTA, "the extension takes the background colour, as before");
+    assert_eq!(bg.surface().unwrap().rgba(85, 25), [1.0; 4], "Reveal All extends the Background in white");
 }
 
 /// `doc()` with Quads reaching 10 px past the right edge, so Reveal All has something to reveal.

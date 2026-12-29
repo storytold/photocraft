@@ -70,6 +70,10 @@ pub struct ChannelView {
     /// Painting and filling still edit the mask (#4298); only Define Brush Preset and Define
     /// Pattern read it (#18822).
     pub adjustment_icon: Option<photocraft_doc::LayerId>,
+    /// The document's saved and spot channels when the view was last fitted to it, which the indices above count
+    /// ([`Self::follow`]). An ink in `before_quick_mask` that is not among them comes last.
+    #[serde(skip)]
+    pub channels: Vec<photocraft_doc::ChannelId>,
 }
 
 impl ChannelView {
@@ -190,6 +194,56 @@ impl ChannelView {
             && (doc.quick_mask.is_none() || self.quick_mask_hidden)
             && self.shown_layer_mask(doc).is_none()
     }
+    /// Fits the view to `doc`, the document after a change or in another of its states: the eyes and the targets go with
+    /// their own channels, wherever those are now (#27562). A target that is gone leaves the composite with every colour
+    /// channel shown.
+    fn follow(&mut self, doc: &Document) {
+        let were = std::mem::replace(&mut self.channels, doc.channel_ids());
+        // The same channels, or more after them: every index still holds.
+        if were.len() <= self.channels.len() && were.iter().zip(&self.channels).all(|(was, now)| was.is(now)) {
+            return;
+        }
+        let place = |i: usize| were.get(i).and_then(|was| self.channels.iter().position(|now| now.is(was)));
+        // The flags of the channels that are still there, at their new places.
+        let carry = |flags: &[bool]| {
+            let mut carried = vec![false; self.channels.len()];
+            for i in (0..were.len()).filter(|i| flags.get(*i).copied().unwrap_or(false)).filter_map(place) {
+                carried[i] = true;
+            }
+            carried
+        };
+        let visible = carry(&self.alpha_visible);
+        let mut eye_set = carry(&self.alpha_eye_set);
+        let mut hidden_by_user = carry(&self.alpha_hidden_by_user);
+        eye_set.truncate(eye_set.iter().rposition(|set| *set).map_or(0, |last| last + 1));
+        hidden_by_user.truncate(hidden_by_user.iter().rposition(|hidden| *hidden).map_or(0, |last| last + 1));
+        let joint = self.joint_alpha.and_then(place);
+        let moved = |target: ChannelTarget| match target {
+            ChannelTarget::Alpha(i) => place(i).map(ChannelTarget::Alpha),
+            other => Some(other),
+        };
+        let (target, saved) = (moved(self.target), self.before_quick_mask.and_then(moved));
+        // A mode change takes the inks away, and Undo brings them back: the saved one stays known.
+        if let (Some(ChannelTarget::Alpha(i)), None) = (self.before_quick_mask, saved)
+            && let Some(ink) = were.get(i)
+        {
+            self.before_quick_mask = Some(ChannelTarget::Alpha(self.channels.len()));
+            self.channels.push(ink.clone());
+        } else {
+            self.before_quick_mask = saved;
+        }
+        if target.is_none() {
+            self.leave_alpha_target();
+        }
+        self.alpha_visible = visible;
+        self.alpha_eye_set = eye_set;
+        self.alpha_hidden_by_user = hidden_by_user;
+        self.joint_alpha = joint;
+        self.target = target.unwrap_or_else(|| {
+            self.color_hidden.clear();
+            ChannelTarget::Composite
+        });
+    }
     /// Target alpha channel `i` of `n` in a document with `colors` colour channels and show it alone, as a click on
     /// its row does.
     pub(super) fn target_alpha_alone(&mut self, i: usize, n: usize, colors: usize) {
@@ -237,50 +291,45 @@ impl ChannelView {
             self.quick_mask_hidden_by_alpha = true;
         }
     }
-    /// Delete Channel removed alpha channel `i`: drop its eye and shift the later indices. A
-    /// deleted target leaves the composite with every colour channel shown, or, in a Multichannel
-    /// document, which has no composite, a channel that is left in `doc`, the document after the
-    /// deletion ([`channel_after_delete`]), shown if the deleted one was (#28413).
+    /// Delete Channel removed alpha channel `i`, which this view counts (`self.channels`), leaving `doc`: the other channels
+    /// keep their eyes and indices ([`Self::follow`]). A deleted target leaves the composite with every colour channel
+    /// shown, or, in a Multichannel document, which has no composite, a channel that is left in `doc`, the document after
+    /// the deletion ([`channel_after_delete`]), shown if the deleted one was (#28413).
     pub(crate) fn remove_alpha(&mut self, i: usize, doc: &Document) {
-        let shown = i < self.alpha_visible.len() && self.alpha_visible.remove(i);
+        let shown = self.alpha_shown(i);
         let next = channel_after_delete(doc, i);
+        let target_gone = self.target == ChannelTarget::Alpha(i);
+        let saved_gone = self.before_quick_mask == Some(ChannelTarget::Alpha(i));
+        // In Quick Mask the composite is the Quick Mask, which stays the target.
+        let retarget = next.filter(|_| target_gone && doc.quick_mask.is_none());
+        if target_gone {
+            self.leave_alpha_target();
+        }
+        // Neither is among the channels that are left: they are put where they belong below.
+        if retarget.is_some() {
+            self.target = ChannelTarget::Composite;
+        }
+        if saved_gone {
+            self.before_quick_mask = None;
+        }
+        self.follow(doc);
         if let Some(n) = next
             && shown
-            && [Some(self.target), self.before_quick_mask].contains(&Some(ChannelTarget::Alpha(i)))
+            && (target_gone || saved_gone)
         {
             self.set_alpha_visible(n, true);
-        }
-        if i < self.alpha_eye_set.len() {
-            self.alpha_eye_set.remove(i);
-        }
-        self.trim_eye_clicks();
-        if i < self.alpha_hidden_by_user.len() {
-            self.alpha_hidden_by_user.remove(i);
         }
         if doc.mode == ColorMode::Multichannel && doc.channels.iter().filter(|c| c.spot.is_some()).count() <= 1 {
             // One ink is a single target, not every ink of several; alpha channels don't count.
             self.all_inks = false;
             self.all_inks_before_quick_mask = false;
         }
-        if self.target == ChannelTarget::Alpha(i) {
-            self.leave_alpha_target();
+        if let Some(n) = retarget {
+            self.target = ChannelTarget::Alpha(n);
         }
-        self.target = match (self.target, next) {
-            // In Quick Mask the composite is the Quick Mask, which stays the target.
-            (ChannelTarget::Alpha(t), Some(n)) if t == i && doc.quick_mask.is_none() => ChannelTarget::Alpha(n),
-            (ChannelTarget::Alpha(t), _) if t == i => {
-                self.color_hidden.clear();
-                ChannelTarget::Composite
-            }
-            (ChannelTarget::Alpha(t), _) if t > i => ChannelTarget::Alpha(t - 1),
-            (t, _) => t,
-        };
-        self.joint_alpha = self.joint_alpha.filter(|t| *t != i).map(|t| if t > i { t - 1 } else { t });
-        self.before_quick_mask = match self.before_quick_mask {
-            Some(ChannelTarget::Alpha(t)) if t == i => next.map(ChannelTarget::Alpha),
-            Some(ChannelTarget::Alpha(t)) if t > i => Some(ChannelTarget::Alpha(t - 1)),
-            t => t,
-        };
+        if saved_gone {
+            self.before_quick_mask = next.map(ChannelTarget::Alpha);
+        }
     }
     /// Delete Channel left `doc` with one ink: that ink is the picture now, so its eye comes on
     /// (#28410); the canvas could not tell it from an ink hidden in Quick Mask otherwise. A redo
@@ -291,37 +340,6 @@ impl ChannelView {
         }
         self.set_alpha_visible(0, true);
         self.alpha_hidden_by_user.clear();
-    }
-    /// Channel Order moved alpha channel `from` to `to` among `n`: its eye and the indices move
-    /// with it.
-    pub(crate) fn move_alpha(&mut self, from: usize, to: usize, n: usize) {
-        self.alpha_visible.resize(n, false);
-        let vis = self.alpha_visible.remove(from);
-        self.alpha_visible.insert(to, vis);
-        self.alpha_eye_set.resize(n, false);
-        let clicked = self.alpha_eye_set.remove(from);
-        self.alpha_eye_set.insert(to, clicked);
-        self.alpha_hidden_by_user.resize(n, false);
-        let hidden = self.alpha_hidden_by_user.remove(from);
-        self.alpha_hidden_by_user.insert(to, hidden);
-        let remap = |t: usize| {
-            if t == from {
-                to
-            } else if from < t && t <= to {
-                t - 1
-            } else if to <= t && t < from {
-                t + 1
-            } else {
-                t
-            }
-        };
-        if let ChannelTarget::Alpha(t) = self.target {
-            self.target = ChannelTarget::Alpha(remap(t));
-        }
-        self.joint_alpha = self.joint_alpha.map(remap);
-        if let Some(ChannelTarget::Alpha(t)) = self.before_quick_mask {
-            self.before_quick_mask = Some(ChannelTarget::Alpha(remap(t)));
-        }
     }
     /// The document's colour mode changed, from one with `before` colour channels to one with
     /// `after`: the new channels are not the old ones, so no index carries over (#29067). A targeted
@@ -387,6 +405,8 @@ pub fn joint_alpha(st: &DocState) -> Option<usize> {
 
 /// Keep the view valid after the document changed (undo, deleted channels, mode changes).
 pub(crate) fn fix_view(st: &mut DocState) {
+    let doc = st.doc.clone();
+    st.channel_view.follow(&doc);
     st.channel_view.joint_alpha = joint_alpha(st);
     let n = st.doc.channels.len();
     let colors = color_count(&st.doc);
@@ -529,16 +549,17 @@ pub(crate) fn keep_view_for_undo(s: &mut Session, before: Option<(u64, ChannelVi
 }
 
 /// The change a step made to the channel view, which redo makes again to the view the user has
-/// then, so a target or eye set after the undo stays (#20748).
+/// then, so a target or eye set after the undo stays (#20748). To stay with their channels they need
+/// no change here ([`ChannelView::follow`]).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub(crate) enum RedoView {
-    /// Delete Channel: [`ChannelView::remove_alpha`], then the eye of a lone ink comes on again
+    /// New Spot Channel: the channel it made is shown.
+    Show(photocraft_doc::ChannelId),
+    /// Delete Channel of this channel: [`ChannelView::remove_alpha`], then the eye of a lone ink comes on again
     /// ([`ChannelView::show_lone_ink`]) unless the user switched it off after the undo.
-    DeleteAlpha(usize),
-    /// Channel Order: [`ChannelView::move_alpha`].
-    MoveAlpha { from: usize, to: usize, n: usize },
-    /// New Channel: the channel it made at this index is targeted and shown alone (#29057).
-    TargetAlpha(usize),
+    DeleteAlpha(photocraft_doc::ChannelId),
+    /// New Channel: the channel it made is targeted and shown alone (#29057).
+    TargetAlpha(photocraft_doc::ChannelId),
     /// Enter Quick Mask in Multichannel: a targeted ink is saved and the Quick Mask targeted.
     EnterQuickMask,
     /// The Delete key deleted a layer in Quick Mask: the colour channels become active (#28363).
@@ -559,18 +580,32 @@ pub(crate) enum RedoView {
 
 impl RedoView {
     fn apply(&self, v: &mut ChannelView, doc: &Document) {
+        // Delete Channel reads the view as it was before the deletion.
+        if !matches!(self, Self::DeleteAlpha(_)) {
+            v.follow(doc);
+        }
         match *self {
-            Self::DeleteAlpha(i) => {
-                v.remove_alpha(i, doc);
+            Self::Show(ref made) => {
+                if let Some(i) = v.channels.iter().position(|channel| channel.is(made)) {
+                    v.set_alpha_visible(i, true);
+                }
+            }
+            Self::DeleteAlpha(ref deleted) => {
+                // The view still counts the channel, unless an earlier change of the same state fitted it to `doc`.
+                match v.channels.iter().position(|channel| channel.is(deleted)) {
+                    Some(i) => v.remove_alpha(i, doc),
+                    None => v.follow(doc),
+                }
                 v.show_lone_ink(doc, true);
             }
-            Self::MoveAlpha { from, to, n } => v.move_alpha(from, to, n),
-            Self::TargetAlpha(i) => {
-                v.leave_alpha_target();
-                if hides_quick_mask(doc, ChannelTarget::Alpha(i)) {
-                    v.hide_quick_mask_for_alpha();
+            Self::TargetAlpha(ref made) => {
+                if let Some(i) = v.channels.iter().position(|channel| channel.is(made)) {
+                    v.leave_alpha_target();
+                    if hides_quick_mask(doc, ChannelTarget::Alpha(i)) {
+                        v.hide_quick_mask_for_alpha();
+                    }
+                    v.target_alpha_alone(i, doc.channels.len(), color_count(doc));
                 }
-                v.target_alpha_alone(i, doc.channels.len(), color_count(doc));
             }
             Self::EnterQuickMask => {
                 let ink = doc.mode == ColorMode::Multichannel && matches!(v.target, ChannelTarget::Alpha(_));
@@ -687,20 +722,23 @@ pub(crate) fn keep_step_view(st: &mut DocState, mut from: u64, view: Option<Chan
             kept.extend(redo);
             return;
         }
+        // The steps it joined kept no view: undo leaves their row for the one before it.
         let Some(earlier) = st.history.past_len().checked_sub(1).and_then(|row| st.history.row_id(row)) else { return };
         from = earlier;
     }
     let history = &st.history;
-    st.undo_channel_views.retain(|(kept_from, kept_to, ..)| *kept_to != to && history.row_of(*kept_from).is_some() && history.row_of(*kept_to).is_some());
+    // While an action plays that makes one state, its steps that fell off the list stay for that.
+    let acting = history.captured_visibility().is_some();
+    st.undo_channel_views.retain(|(_, kept_to, ..)| *kept_to != to && (acting || history.row_of(*kept_to).is_some()));
     st.undo_channel_views.push((from, to, view, redo.into_iter().collect()));
 }
 
 /// Undo just left the state `left` for the current one: when that undid a step with a kept view,
-/// target and show the channels it did.
+/// target and show the channels it did. The current state need not be the one the step started from:
+/// Allow Non-Linear History adds a step after the later states, and states can leave the list.
 pub(crate) fn restore_view_after_undo(st: &mut DocState, left: Option<u64>) {
     let Some(left) = left else { return };
-    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((_, _, Some(view), _)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == id && *to == left) else { return };
+    let Some((_, _, Some(view), _)) = st.undo_channel_views.iter().find(|(_, to, ..)| *to == left) else { return };
     st.channel_view = view.clone();
     // An eye switched off from here on is the user's choice, which the redo keeps.
     st.channel_view.alpha_hidden_by_user.clear();
@@ -756,8 +794,7 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
         // Undoing brings the whole saved view back, as `restore_view_after_undo` does.
         let leaves = |change: &RedoView| match change {
             RedoView::ExitQuickMask | RedoView::Whole(_) => was_inactive,
-            // A channel move gives back the indices of the order before it, which the step after it may have saved.
-            RedoView::ActivateColors | RedoView::TargetNewMask(_) | RedoView::MoveAlpha { .. } => true,
+            RedoView::ActivateColors | RedoView::TargetNewMask(_) | RedoView::Show(_) => true,
             _ => false,
         };
         if let Some(before) = before
@@ -779,10 +816,10 @@ pub(crate) fn pass_quick_mask_row(st: &mut DocState, doc: &Document, left: Optio
                 }
                 change.apply(v, doc);
             }
-            // Made again as Redo makes it, in the order the steps made them: a channel move before the new mask reads
-            // the target's index, and entering Quick Mask takes the target from a mask. The other changes (a deleted
-            // or new channel, a mode change) stay with the document, as their undo does not give the view back.
-            RedoView::MoveAlpha { .. } | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
+            // Made again as Redo makes it, in the order the steps made them: entering Quick Mask takes the target from
+            // a mask, and a new spot channel shows. The other changes (a deleted or new channel, a mode change) stay with
+            // the document, as their undo does not give the view back; a moved channel keeps its eye and target.
+            RedoView::Show(_) | RedoView::TargetNewMask(_) | RedoView::EnterQuickMask => change.apply(v, doc),
             RedoView::Whole(_) | RedoView::DeleteAlpha(_) | RedoView::TargetAlpha(_) | RedoView::TargetLayerMask | RedoView::ChangeMode { .. } => {}
         }
     }
@@ -799,16 +836,35 @@ pub(crate) fn drop_missing_mask_target(st: &mut DocState, doc: &Document, active
     }
 }
 
-/// Redo just left the state `left` for the current one: when that redid a step that kept its change
-/// to the view, make that change again to the current view, so its channel indices match the
-/// redone channels and the rest of the view stays. Call before the view is checked against the
-/// redone document, which would drop a shifted channel's index.
+/// Redo just left the state `left`, any state, for the current one: when that redid a step that kept its change
+/// to the view, make that change again to the current view, and the rest of the view stays. Call
+/// before the view is checked against the redone document.
 pub(crate) fn restore_view_after_redo(st: &mut DocState, left: Option<u64>) {
-    let Some(left) = left else { return };
-    let Some(id) = st.history.row_id(st.history.past_len()) else { return };
-    let Some((.., redo)) = st.undo_channel_views.iter().find(|(from, to, ..)| *from == left && *to == id) else { return };
+    let Some(id) = st.history.row_id(st.history.past_len()).filter(|id| Some(*id) != left) else { return };
+    let Some((.., redo)) = st.undo_channel_views.iter().find(|(_, to, ..)| *to == id) else { return };
     let doc = st.doc.clone();
     for change in redo {
         change.apply(&mut st.channel_view, &doc);
     }
+}
+
+/// The states `gone` leave the history (a deleted one, or an action's steps for its one state), so the step from `from` to
+/// `to` stands for theirs too: Undo of it brings back the view of the first of them that kept one, and redo makes all their
+/// changes. With Allow Non-Linear History some can be steps to other states: those before the last that started from a state
+/// that stays.
+pub(crate) fn join_views(st: &mut DocState, gone: impl Fn(u64) -> bool, (from, to): (Option<u64>, Option<u64>)) {
+    let (mut joined, kept): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut st.undo_channel_views).into_iter().partition(|(_, made, ..)| Some(*made) == to || gone(*made));
+    st.undo_channel_views = kept;
+    // A later state has a higher id.
+    joined.sort_by_key(|(_, made, ..)| *made);
+    let first = joined.iter().rposition(|(began, ..)| !gone(*began)).unwrap_or(0);
+    let mut steps = joined.into_iter().skip(first);
+    let (Some(from), Some(to), Some((.., mut view, mut redo))) = (from, to, steps.next()) else { return };
+    for (.., later_view, later_redo) in steps {
+        // A step that kept no view leaves the one before it; the view of the first step that kept one is the one to bring back.
+        view = view.or(later_view);
+        redo.extend(later_redo);
+    }
+    st.undo_channel_views.push((from, to, view, redo));
 }
