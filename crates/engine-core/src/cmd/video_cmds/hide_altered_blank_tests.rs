@@ -14,8 +14,8 @@ fn pixel(s: &crate::Session) -> Vec<f32> {
 fn hiding_altered_video_empties_a_blank_layer_and_keeps_its_paint() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    s.execute("timeline.create", json!({"duration": 2, "fps": 30})).unwrap();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     let painted = ["#00ff00", "#0000ff"].iter().enumerate().map(|(frame, colour)| {
         s.execute("timeline.setFrame", json!({"frame": frame})).unwrap();
         crate::tests::fill_active(&mut s, None, colour);

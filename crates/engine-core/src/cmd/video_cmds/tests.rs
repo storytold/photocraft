@@ -36,7 +36,8 @@ fn new_blank_insert_duplicate_delete_frames() {
     assert_eq!(frames(&s, id), start + 2);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 1);
-    assert!(s.active().unwrap().doc.timeline.as_ref().unwrap().duration >= frames(&s, id));
+    // Only Duplicate Frame made the timeline longer (#30674).
+    assert_eq!(s.active().unwrap().doc.timeline.as_ref().unwrap().duration, start + 2);
 }
 
 /// Check the shared growth limit without constructing a million-frame document.
@@ -72,7 +73,8 @@ fn scrub_keeps_content_a_raster() {
     let mut s = session();
     let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    paint(&mut s);
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
     assert!(matches!(s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Raster(_)));
 }
@@ -935,11 +937,12 @@ fn a_full_work_area_grows_with_the_duration() {
     s.execute("timeline.create", json!({"duration": 30, "fps": 30})).unwrap();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     assert_eq!(work_area(&s), (0, 30, 30));
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    paint(&mut s);
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(work_area(&s), (0, 31, 31));
     // A narrowed work area stays put when the duration grows.
     s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 10})).unwrap();
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(work_area(&s), (2, 10, 32));
 }
 
@@ -1057,10 +1060,9 @@ fn moving_a_video_layer_moves_every_frame() {
     use photocraft_doc::LayerContent;
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    s.execute("timeline.create", json!({"duration": 3, "fps": 30})).unwrap();
     let r = s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
     let id = LayerId(r["layer"].as_u64().unwrap());
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
-    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     // A dot on every frame, at a different place on each.
     let left = |s: &Session| match &s.active().unwrap().doc.layer(id).unwrap().content {
         LayerContent::Raster(surf) => surf.content_bounds().x0,
