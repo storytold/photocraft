@@ -605,3 +605,25 @@ fn gradient_fill_keeps_translucent_stop_colours_on_save() {
         }
     }
 }
+
+/// Stripes has no PSD method code: a save writes the stripes themselves, so the reopened fill doesn't draw a Classic ramp,
+/// and the last colour survives the file's 4096ths.
+#[test]
+fn gradient_fill_keeps_stripes_on_save() {
+    use photocraft_compose::gradient_fill::Ramp;
+    use photocraft_doc::effects::GradientInterpolation;
+    for alpha in [1.0, 0.5] {
+        let colours = vec![(0.0, Color::rgba(1.0, 0.0, 0.0, alpha)), (0.5, Color::rgb(0.0, 1.0, 0.0)), (1.0, Color::rgb(0.0, 0.0, 1.0))];
+        let src = GradientInterpolation::new("stripes", 100.0, colours);
+        let mut f = Fill::gradient(crate::gradient_bake::bake_interpolation(&src), 90.0, 1.0, GradientStyle::Linear, false);
+        if let Fill::Gradient { interpolation, .. } = &mut f {
+            *interpolation = Some(Box::new(src));
+        }
+        let back = rewritten(&f);
+        let (a, b) = (Ramp::new(&f).unwrap(), Ramp::new(&back).unwrap());
+        // Pixel centres of a 600 px drag, the exact stop position (a 601 px drag's centre), and past its end.
+        for t in (0..600).map(|x| (x as f32 + 0.5) / 600.0).chain([0.5, 1.0]) {
+            assert_eq!(a.sample(t), b.sample(t), "alpha {alpha} at {t}");
+        }
+    }
+}
