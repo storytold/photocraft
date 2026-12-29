@@ -21,6 +21,8 @@ mod color_range_performance;
 #[cfg(test)]
 mod color_range_window_tests;
 #[cfg(test)]
+mod contract_off_canvas_tests;
+#[cfg(test)]
 mod wand_bitmap_refusal_tests;
 #[cfg(test)]
 mod wand_color_mode_tests;
@@ -754,10 +756,12 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     }
     // Feather's reach comes from its kernel. The other operations reach at most ceil(r).
     let reach = if op == "feather" { sel::feather_reach(r) } else { r.ceil() as usize };
-    // Keep both mask conversion and tiled replacement within the affected region. The
-    // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
-    // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // A crossing outline can extend far beyond the canvas. Check the window itself
+    // before allocating its mask, as well as the padded size below.
+    let area = if op == "contract" && at_bounds { modify_window::contract_area(doc, reach as f32) } else { modify_window::area(doc, reach as f32) };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
