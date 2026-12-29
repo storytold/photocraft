@@ -23,15 +23,15 @@ pub fn render_centres(doc: &Document, area: Rect, scale: f64) -> Option<crate::B
     if crate::visible_layers(&doc.layers).iter().any(|l| l.frame.is_some() || !l.advanced.is_default()) {
         return None;
     }
-    // Charge whole output tiles before starting any work, at most one RGBA band.
-    crate::uniform::UniformAreas::new(doc)?
-        .surfaces
-        .iter()
-        .filter(|s| s.tile_count() != 0)
-        .try_fold(crate::BAND_PIXELS * 16, |left, s| left.checked_sub(photocraft_raster::tile_storage_bytes(area, &s.format())))?;
     let source = |v: i32| ((f64::from(v) + 0.5) / scale).floor() as i32;
     let xs: Vec<_> = (area.x0..area.x1).map(source).collect();
     let ys: Vec<_> = (area.y0..area.y1).map(source).collect();
+    // Charge the whole output tiles that hold a stored sample before starting any work, at most one RGBA band.
+    // Tiles whose samples all miss the stored tiles are not built: they read as the surface default.
+    crate::uniform::UniformAreas::new(doc)?.surfaces.iter().filter(|s| s.tile_count() != 0).try_fold(crate::BAND_PIXELS * 16, |left, s| {
+        let hit = hit_tiles(s, area, &xs, &ys).len() as u64;
+        left.checked_sub(photocraft_raster::stored_tiles_bytes(hit, &s.format()))
+    })?;
     let sample = |s: &mut Surface| {
         if s.tile_count() != 0 {
             *s = sample_grid(s, area, &xs, &ys);
@@ -54,17 +54,37 @@ pub fn render_centres(doc: &Document, area: Rect, scale: f64) -> Option<crate::B
     Some(crate::render(&proxy, area))
 }
 
-/// Copy the selected samples as stored, taking each source tile once per output tile.
-/// Missing tiles keep the surface default, including the white outside a layer mask.
+/// The columns and rows of `xs` and `ys` that the work pixels of output tile `tc` sample, and the pixels' rectangle.
+fn tile_samples<'a>(tc: TileCoord, area: Rect, xs: &'a [i32], ys: &'a [i32]) -> (Rect, &'a [i32], &'a [i32]) {
+    let r = tc.rect().intersect(&area);
+    let cols = &xs[(r.x0 - area.x0) as usize..(r.x1 - area.x0) as usize];
+    let rows = &ys[(r.y0 - area.y0) as usize..(r.y1 - area.y0) as usize];
+    (r, cols, rows)
+}
+
+fn same_tile(a: &i32, b: &i32) -> bool {
+    a.div_euclid(TILE_SIZE) == b.div_euclid(TILE_SIZE)
+}
+
+/// The output tiles of `area` where at least one sample lies in a stored tile of `s`.
+fn hit_tiles(s: &Surface, area: Rect, xs: &[i32], ys: &[i32]) -> Vec<TileCoord> {
+    area.tiles()
+        .filter(|&tc| {
+            let (_, cols, rows) = tile_samples(tc, area, xs, ys);
+            rows.chunk_by(same_tile).any(|yy| cols.chunk_by(same_tile).any(|xx| s.tile(TileCoord::containing(xx[0], yy[0])).is_some()))
+        })
+        .collect()
+}
+
+/// Copy the selected samples as stored, taking each source tile once per output tile. Only output
+/// tiles with a sample in a stored tile are built; the rest, like missing tiles, keep the surface
+/// default, including the white outside a layer mask.
 fn sample_grid(s: &Surface, area: Rect, xs: &[i32], ys: &[i32]) -> Surface {
     let mut out = Surface::with_default(s.format(), &s.default_pixel());
     let bpp = s.format().bytes_per_pixel();
-    let same_tile = |a: &i32, b: &i32| a.div_euclid(TILE_SIZE) == b.div_euclid(TILE_SIZE);
     let at = |x: i32, y: i32| (y.rem_euclid(TILE_SIZE) * TILE_SIZE + x.rem_euclid(TILE_SIZE)) as usize * bpp;
-    let tiles = super::par::map(&area.tiles().collect::<Vec<_>>(), |&tc| {
-        let r = tc.rect().intersect(&area);
-        let cols = &xs[(r.x0 - area.x0) as usize..(r.x1 - area.x0) as usize];
-        let rows = &ys[(r.y0 - area.y0) as usize..(r.y1 - area.y0) as usize];
+    let tiles = super::par::map(&hit_tiles(s, area, xs, ys), |&tc| {
+        let (r, cols, rows) = tile_samples(tc, area, xs, ys);
         let tile = out.filled_tile(|dst| {
             let mut y = r.y0;
             for yy in rows.chunk_by(same_tile) {
@@ -447,12 +467,22 @@ mod tests {
                 assert_eq!(small.get(x, y), full.get(centre(x), centre(y)), "{x}, {y}");
             }
         }
-        assert!(render_centres(&doc, Rect::new(0, 0, 100_000, 1), scale).is_none(), "whole tiles exceed the budget");
+        // Tiles whose samples miss every stored tile are not charged or built, however wide the area.
+        let wide = Rect::new(0, 0, 100_000, 1);
+        let sparse = render_centres(&doc, wide, scale).expect("a few stored tiles under the samples");
+        assert_eq!(sparse.get(5, 0), full.get(centre(5), centre(0)));
         doc.layers[0].blend = BlendMode::Dissolve;
         assert!(render_centres(&doc, area, scale).is_none(), "Dissolve needs the original coordinates");
         doc.layers[0].blend = BlendMode::Normal;
         doc.layers[1].advanced.knockout = photocraft_doc::Knockout::Deep;
         assert!(render_centres(&doc, area, scale).is_none(), "a knockout needs the original geometry");
+        doc.layers[1].advanced.knockout = photocraft_doc::Knockout::None;
+        // The same tile stored under every sample is charged for each output tile: over the budget.
+        let LayerContent::Group(g) = &mut doc.layers[1].content else { panic!("a group") };
+        let surface = g.children[0].surface_mut().unwrap();
+        let tile = surface.tile(TileCoord { tx: 0, ty: 0 }).expect("the filled tile").clone();
+        surface.put_tiles((0..1100).map(|tx| (TileCoord { tx, ty: 0 }, tile.clone())));
+        assert!(render_centres(&doc, wide, scale).is_none(), "whole tiles with samples exceed the budget");
     }
 
     fn two_colors(size: Size, depth: SampleType) -> Document {
