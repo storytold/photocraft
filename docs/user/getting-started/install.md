@@ -42,6 +42,8 @@ Pick one file from the release. Use `x86_64` for Intel and AMD, or `aarch64` for
 | Flatpak             | `photocraft-<version>-linux-x86_64.flatpak`  | Run `flatpak install --user <file>`, then `flatpak run ai.storyteller.photocraft`. |
 | Tarball             | `photocraft-<version>-linux-x86_64.tar.gz`   | Unpack it anywhere.                                                                |
 
+To upgrade a Flatpak you installed this way, download the newer `.flatpak` file and run `flatpak install --user --reinstall <file>`. Don't rely on `flatpak update`: `flatpak install` does not set up what Flatpak needs to verify new PhotoCraft versions. If Flatpak says PhotoCraft is already installed, run `flatpak uninstall --user ai.storyteller.photocraft`, then install the new file. Your settings are kept.
+
 The first time you run the AppImage, it adds its icon and menu entry under `~/.local/share`. Set `PHOTOCRAFT_NO_DESKTOP_INTEGRATION=1` to skip that. For RISC-V, take the `riscv64` file: `photocraft-<version>-linux-riscv64.tar.gz`, `.deb` or `.rpm`. The RISC-V tarball needs glibc 2.39 or newer.
 
 On a Wayland session, files dropped on the PhotoCraft window do not open yet. Use **File › Open…** instead, or copy the image in your file manager and paste it with Ctrl+V. To drag and drop, start PhotoCraft under XWayland with `WAYLAND_DISPLAY= photocraft`. PhotoCraft shows the right command for your install in a notice until you dismiss it.

@@ -117,11 +117,13 @@ GPG_KEYS=()
 if [[ -n "${SIGNING_FPR:-}" ]]; then
   flatpak build-sign "$WORK/repo" "$FLATPAK_ID" "$FLATPAK_BRANCH" --gpg-sign="$SIGNING_FPR" --gpg-homedir="${GNUPGHOME:?}"
   GPG_KEYS=(--gpg-keys="${SIGNING_PUBKEY:?}")
-  # A signed bundle's OCI updates are verified, and the bundle cannot name the signature lookaside
-  # (the installer, ArtCraft Launcher, sets it up), so add the update source only once the signature
-  # service is ready (the `release` environment variable LINUX_OCI_SIGNATURES_READY=1); otherwise
-  # every update would be refused. The OCI repository serves only the latest stable release, so a
-  # prerelease bundle gets none: Flatpak would replace it with that older stable build.
+  # A signed bundle's OCI updates are verified, and the bundle cannot name the signature lookaside.
+  # The installer, ArtCraft Launcher, sets it up; a plain `flatpak install` does not, so those
+  # installs stay on upgrades by newer bundle (docs/releasing.md). Add the update source only once
+  # the signature service is ready (the `release` environment variable
+  # LINUX_OCI_SIGNATURES_READY=1); otherwise every update would be refused. The OCI repository
+  # serves only the latest stable release, so a prerelease bundle gets none: Flatpak would replace
+  # it with that older stable build.
   if [[ "${LINUX_OCI_SIGNATURES_READY:-}" == 1 && "$VERSION" != *-* ]]; then
     OCI_REPO=oci+https://getartcraft.com
   fi
