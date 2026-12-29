@@ -169,6 +169,8 @@ fn the_active_sources_floating_piece_drops_and_is_merged() {
     // The piece moved right by 4: (5, 1) has the source's gray, (1, 1) what the move left behind.
     let at = |x: i32| (1.0 - st.doc.channels[1].surface.pixel(x, 1)[0]) * 255.0;
     assert!((at(5) - 200.0).abs() < 0.6, "the moved piece: {}", at(5));
+    // The whole document was 200: the hole the Background's piece left takes the background colour, white.
+    assert!((at(1) - 255.0).abs() < 0.6, "the hole takes the white background: {}", at(1));
 }
 
 /// A refusal for a source (a running job here) comes before the active document's floating piece
