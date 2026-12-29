@@ -108,11 +108,15 @@ impl OpenFocus {
 pub(crate) struct OpenBatch {
     id: u64,
     /// The tab position of the set's first document: after the documents and opens there when it
-    /// started.
+    /// started. Used only while no member is open ([`batch_slot`]); later members go next to the
+    /// nearest one still open.
     base: usize,
     /// Every member whose document is in place. The one with the highest `seq` still open is the one the
     /// set leaves active ([`keep_last_active`]), whichever order the opens finish in (#28779).
     opened: Vec<OpenMember>,
+    /// A member was a raw the open-time Camera Raw dialog held when the set's opens ended: the dialog makes the raw
+    /// active, so the set is kept until it is done with ([`settle_raw_batches`]).
+    raw_held: bool,
     /// Failure messages of members that did not open, in the order they failed: shown as one
     /// grouped alert when the set is done, not one modal per file (#23908).
     failures: Vec<String>,
@@ -496,7 +500,7 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
     let id = app.jobs.next_batch;
     app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), failures: Vec::new() });
+    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new(), raw_held: false, failures: Vec::new() });
     id
 }
 
@@ -518,20 +522,75 @@ pub(crate) fn opened_in_order(app: &mut PhotocraftApp, order: OpenOrder, documen
     }
 }
 
+/// The sets that still have a member opening, waiting on its prompt (memory, profile or damage), waiting for a
+/// prompt to clear, or queued behind the background job limit.
+fn waiting_batches(app: &PhotocraftApp) -> Vec<u64> {
+    let held = app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch)));
+    let queued = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch));
+    let opening = app.jobs.opens.iter().filter_map(|o| o.order.map(|o| o.batch));
+    held.chain(queued).chain(opening).collect()
+}
+
+/// Whether a member of `batch` is a raw the open-time Camera Raw dialog still has: on its filmstrip, shown, or
+/// being developed by its Open.
+fn batch_in_camera_raw(app: &PhotocraftApp, batch: &OpenBatch) -> bool {
+    batch.opened.iter().any(|m| crate::camera_raw_ui::holds_open_raw(app, m.document))
+}
+
 /// Every member of the set has been started: forget it unless some are still opening, waiting on
-/// their prompt (memory, profile or damage), waiting for a prompt to clear, or queued behind the
-/// background job limit. A finished set's failures show as one grouped alert, not one modal per
-/// file (#23908).
+/// their prompt (memory, profile or damage), waiting for a prompt to clear, queued behind the
+/// background job limit, or a raw Camera Raw's open-time dialog still has: that dialog makes the raw
+/// active when it opens and when it finishes, so [`settle_raw_batches`] ends such a set after it. A finished
+/// set's failures show as one grouped alert, not one modal per file (#23908).
 pub(crate) fn end_batch(app: &mut PhotocraftApp) {
-    let waiting: Vec<u64> =
-        app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
-    let queued: Vec<u64> = app.jobs.pending_opens.iter().filter_map(|p| p.order.map(|o| o.batch)).collect();
-    let (keep, done): (Vec<OpenBatch>, Vec<OpenBatch>) = std::mem::take(&mut app.jobs.batches)
-        .into_iter()
-        .partition(|b| app.jobs.opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id) || queued.contains(&b.id));
+    let waiting = waiting_batches(app);
+    let mut batches = std::mem::take(&mut app.jobs.batches);
+    for batch in &mut batches {
+        batch.raw_held |= batch_in_camera_raw(app, batch);
+    }
+    let (keep, done): (Vec<OpenBatch>, Vec<OpenBatch>) = batches.into_iter().partition(|b| waiting.contains(&b.id) || batch_in_camera_raw(app, b));
     app.jobs.batches = keep;
     for batch in done {
         app.show_open_failure_alerts(batch.failures);
+    }
+}
+
+/// Camera Raw's open-time dialog is done with the raws of a set (opened, developed or cancelled): the set's last
+/// pick that is still open becomes active again when the dialog moved the focus to one of the set's documents, then
+/// the set ends ([`end_batch`]). Called as the dialog's results are taken, every frame.
+pub(crate) fn settle_raw_batches(app: &mut PhotocraftApp) {
+    if app.jobs.batches.is_empty() {
+        return;
+    }
+    let waiting = waiting_batches(app);
+    let ready: Vec<u64> = app.jobs.batches.iter().filter(|b| b.raw_held && !waiting.contains(&b.id) && !batch_in_camera_raw(app, b)).map(|b| b.id).collect();
+    if ready.is_empty() {
+        return;
+    }
+    for id in ready {
+        restore_last_pick(app, id);
+    }
+    end_batch(app);
+}
+
+/// The tab of a member of a set, while it is still open.
+fn member_tab(app: &PhotocraftApp, m: &OpenMember) -> Option<usize> {
+    app.session.documents().iter().position(|st| st.doc.id == m.document && Some(st.opening) == m.opening)
+}
+
+/// Makes the last pick of set `batch` that is still open the active document, when the active one is another
+/// document of the set.
+fn restore_last_pick(app: &mut PhotocraftApp, batch: u64) {
+    let Some(batch) = app.jobs.batches.iter().find(|b| b.id == batch) else { return };
+    let Some(active) = app.session.active_index() else { return };
+    let last = batch.opened.iter().filter_map(|m| Some((m.seq, member_tab(app, m)?))).max_by_key(|(seq, _)| *seq);
+    let in_set = batch.opened.iter().any(|m| member_tab(app, m) == Some(active));
+    if let Some((_, index)) = last
+        && in_set
+        && index != active
+    {
+        app.session.set_active(index);
+        app.sync_views();
     }
 }
 
@@ -576,12 +635,24 @@ pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
     });
 }
 
-/// The tab position for a member of a set that just opened: after the members before it that
-/// have opened, so the set reads in order whichever order the opens finish in. The session's
+/// The tab position for a member of a set that just opened: next to the nearest member still open (after the one
+/// before it, else before the one after it), so the set reads in order whichever order the opens finish in and
+/// whichever tabs were closed meanwhile; the set's first tab position when no member is open. The session's
 /// opening order gets the set's order too: Ctrl+Tab and the Window menu's numbers follow it (#27775).
 fn batch_slot(app: &mut PhotocraftApp, document: DocId, order: OpenOrder) -> Option<usize> {
     let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|m| m.seq < order.seq).count();
+    // The tabs as they are now, without the arriving document: closing or moving a tab since the set started has
+    // moved the members with it, so the slot is read next to the nearest member still open, after one before it,
+    // else before one after it. The set's first tab position holds only while no member is open.
+    let tabs: Vec<(DocId, Opening)> = app.session.documents().iter().filter(|st| st.doc.id != document).map(|st| (st.doc.id, st.opening)).collect();
+    let tab = |m: &OpenMember| tabs.iter().position(|(id, opening)| *id == m.document && Some(*opening) == m.opening);
+    let alive = || batch.opened.iter().filter_map(|m| Some((m.seq, tab(m)?)));
+    let slot = alive()
+        .filter(|(seq, _)| *seq < order.seq)
+        .max_by_key(|(seq, _)| *seq)
+        .map(|(_, at)| at + 1)
+        .or_else(|| alive().filter(|(seq, _)| *seq > order.seq).min_by_key(|(seq, _)| *seq).map(|(_, at)| at))
+        .unwrap_or_else(|| batch.base.min(tabs.len()));
     // Next to the nearest member still open: after one before it, else before one after it.
     let openings: std::collections::HashMap<DocId, Opening> = app.session.documents().iter().map(|st| (st.doc.id, st.opening)).collect();
     let places: std::collections::HashMap<Opening, usize> =

@@ -323,3 +323,52 @@ fn a_redeveloped_member_still_takes_over_from_an_earlier_pick() {
     member_opened(&mut app, batch, 0, ids[0]);
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(replacement));
 }
+
+/// Member `seq` of set `batch` arrives as a new document at the end of the tabs and goes to its place in the set,
+/// as a background open's completion does.
+fn member_arrives(app: &mut PhotocraftApp, batch: u64, seq: usize) -> photocraft_doc::DocId {
+    app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    let index = app.session.documents().len() - 1;
+    let document = app.session.documents()[index].doc.id;
+    let order = crate::jobs_ui::OpenOrder { batch, seq };
+    if let Some(slot) = crate::jobs_ui::tab_slot(app, document, None, Some(order)) {
+        app.run("document.move", serde_json::json!({"document": index, "to": slot})).unwrap();
+    }
+    document
+}
+
+fn tab_ids(app: &PhotocraftApp) -> Vec<photocraft_doc::DocId> {
+    app.session.documents().iter().map(|d| d.doc.id).collect()
+}
+
+/// The document open before the set is closed between two completions: the members that opened move up with it, and
+/// a member that finishes later still goes in its place among them, not after a position counted at the start.
+#[test]
+fn closing_a_document_open_before_the_set_keeps_the_picked_order() {
+    for finishing_first in [1, 0] {
+        let (mut app, _files) = app_with(true);
+        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+        let batch = crate::jobs_ui::begin_batch(&mut app);
+        // The second pick finishes first (`finishing_first` 1) or the first does (0); the other one is slow.
+        let slow = 1 - finishing_first;
+        let early = member_arrives(&mut app, batch, finishing_first);
+        app.session.close(0);
+        let late = member_arrives(&mut app, batch, slow);
+        let (first, second) = if finishing_first == 0 { (early, late) } else { (late, early) };
+        assert_eq!(tab_ids(&app), [first, second], "the first member finishing: {finishing_first}");
+    }
+}
+
+/// With no member open any more, the set's first tab position still holds for a member that arrives.
+#[test]
+fn a_member_arriving_with_no_member_open_goes_to_the_set_start() {
+    let (mut app, _files) = app_with(true);
+    app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    let existing = app.session.documents()[0].doc.id;
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let early = member_arrives(&mut app, batch, 1);
+    app.session.close(1);
+    let late = member_arrives(&mut app, batch, 0);
+    assert_eq!(tab_ids(&app), [existing, late]);
+    assert_ne!(early, late);
+}
