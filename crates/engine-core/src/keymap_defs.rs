@@ -33,12 +33,20 @@ impl Defaults {
     }
 }
 
-/// The default keys of every bindable id.
+/// The Layers panel menu's Lock Layers…, which opens the dialog, and its default key (#28590). The app builds the
+/// command, so it has no row in [`command_defs`]; its default is known here so that a removed key is saved.
+pub const LOCK_LAYERS_DIALOG: (&str, &str) = ("layers.lock_layers_dialog", "Cmd+Shift+/");
+
+/// Commands that are gone. Keys saved for them stay in the settings and hold no chord (#32326).
+pub const REMOVED_COMMANDS: &[&str] = &["type.languageOptions.middleEasternAndSouthAsianComposer"];
+
+/// The default keys of every bindable id, and of the app's own [`LOCK_LAYERS_DIALOG`].
 fn defaults() -> HashMap<&'static str, Defaults> {
     let workspaces = TASKSPACE_KEYS.iter().map(|k| (k.id, k.defaults.first().copied()));
     bindable_items()
         .map(|(id, _, _, default, _)| (id, default))
         .chain(workspaces)
+        .chain(std::iter::once((LOCK_LAYERS_DIALOG.0, Some(LOCK_LAYERS_DIALOG.1))))
         .map(|(id, default)| {
             let main = default.and_then(normalize_shortcut);
             let alternates = alternates_without(&main, default_alternates(id).filter_map(normalize_shortcut));
@@ -126,7 +134,10 @@ pub fn taskspace_scopes(scopes: Scopes) -> Scopes {
 /// preferences' bindings as overrides. The headless import passes `Platform::current()`; the UI
 /// passes the platform of its runtime.
 pub fn keymap(prefs: &Preferences, platform: Platform) -> Keymap {
-    Keymap::new(command_defs(), Scopes::new(), platform).with_reserved(reserved::system(platform)).with_overrides(prefs_overrides(prefs))
+    Keymap::new(command_defs(), Scopes::new(), platform)
+        .with_shared_tool_keys(true)
+        .with_reserved(reserved::system(platform))
+        .with_overrides(prefs_overrides(prefs))
 }
 
 /// The preferences' bindings as keymap overrides: per command the main key and the further keys in
@@ -145,7 +156,17 @@ fn overrides_of(shortcuts: &BTreeMap<String, String>, alternates: &BTreeMap<Stri
     let mut out = Overrides::new();
     let ids: BTreeSet<&String> = shortcuts.keys().chain(alternates.keys()).collect();
     for id in ids {
-        let default = defaults.get(id.as_str()).cloned().unwrap_or_default();
+        let mut default = defaults.get(id.as_str()).cloned().unwrap_or_default();
+        // The app gives the Lock Layers dialog its key only while no other command has it. A saved main key, or its
+        // removal, stands either way.
+        if id == LOCK_LAYERS_DIALOG.0 && !shortcuts.contains_key(id) {
+            let other = |other: &str| other != id && !REMOVED_COMMANDS.contains(&other);
+            let others = shortcuts.iter().filter(|(id, _)| other(id)).map(|(_, key)| key);
+            let further = alternates.iter().filter(|(id, _)| other(id)).flat_map(|(_, keys)| keys);
+            if others.chain(further).any(|key| normalize_shortcut(key) == default.main) {
+                default.main = None;
+            }
+        }
         let main = match shortcuts.get(id) {
             Some(key) => normalize_shortcut(key),
             None => default.main.clone(),
@@ -211,6 +232,36 @@ mod tests {
     }
 
     #[test]
+    fn a_key_removed_from_the_lock_layers_dialog_is_kept() {
+        crate::install().unwrap();
+        let mut prefs = Preferences::default();
+        let id = LOCK_LAYERS_DIALOG.0;
+        prefs.shortcuts.insert(id.into(), String::new());
+        let overrides = prefs_overrides(&prefs);
+        assert_eq!(overrides.get(id), Some(&[][..]));
+        let (set, alternates) = overrides_to_prefs(&overrides);
+        assert_eq!(set.get(id).map(String::as_str), Some(""));
+        assert!(alternates.is_empty());
+
+        // Only the further keys are cleared: the main key stays.
+        prefs.shortcuts.clear();
+        prefs.alternate_shortcuts.insert(id.into(), Vec::new());
+        assert_eq!(prefs_overrides(&prefs).get(id), None);
+
+        // A further key does not bring back a main key that another command has.
+        prefs.alternate_shortcuts.insert(id.into(), vec!["F9".into()]);
+        let keys = |prefs: &Preferences| prefs_overrides(prefs).get(id).map(<[String]>::to_vec);
+        assert_eq!(keys(&prefs), Some(vec![LOCK_LAYERS_DIALOG.1.to_owned(), "F9".to_owned()]));
+        prefs.shortcuts.insert("image.duplicate".into(), LOCK_LAYERS_DIALOG.1.into());
+        assert_eq!(keys(&prefs), Some(vec!["F9".to_owned()]));
+
+        // A removal is kept while another command has the key.
+        prefs.alternate_shortcuts.clear();
+        prefs.shortcuts.insert(id.into(), String::new());
+        assert_eq!(keys(&prefs), Some(Vec::new()));
+    }
+
+    #[test]
     fn a_binding_equal_to_the_defaults_is_no_override() {
         crate::install().unwrap();
         let mut prefs = Preferences::default();
@@ -230,5 +281,23 @@ mod tests {
         let tool = defs.iter().find(|d| d.command.id == "tools.select.move").expect("the Move tool");
         assert!(matches!(tool.kind, CommandKind::Tool { .. }));
         assert!(defs.iter().find(|d| d.command.id == "tools.temporary.hand").is_some_and(|d| d.kind == CommandKind::Momentary));
+    }
+
+    #[test]
+    fn tools_from_different_groups_share_a_key_without_conflict() {
+        use craft::keymap::{Binding, CommandRef, Policy};
+
+        crate::install().unwrap();
+        let mut km = keymap(&Preferences::default(), Platform::Linux);
+        assert!(km.shares_tool_keys(), "PhotoCraft lets tools across groups share a key");
+        let assigned = km.set_bindings(&CommandRef::new("tools.select.blur"), vec![Binding::parse("B").unwrap()], Policy::Steal).unwrap();
+        assert!(assigned.taken_from.is_empty(), "assigning B to Blur must keep B on the brush tools: {:?}", assigned.taken_from);
+        assert!(km.conflicts().is_empty(), "shared tool keys are not conflicts: {:?}", km.conflicts());
+        for id in ["tools.select.brush", "tools.select.pencil", "tools.select.colorReplacement", "tools.select.mixerBrush", "tools.select.blur"] {
+            assert_eq!(km.bindings(&CommandRef::new(id)), vec![Binding::parse("B").unwrap()], "{id} keeps B");
+        }
+        // Non-tool commands still conflict with tools and steal the shared key.
+        let stolen = km.set_bindings(&CommandRef::new("edit.search"), vec![Binding::parse("B").unwrap()], Policy::Steal).unwrap();
+        assert_eq!(stolen.taken_from.len(), 5, "a non-tool command still takes B from all five tools: {:?}", stolen.taken_from);
     }
 }
