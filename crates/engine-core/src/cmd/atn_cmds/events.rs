@@ -114,7 +114,14 @@ const UNHOLDABLE: &[(&str, &[(&str, Lost)])] = &[
     ("filter.other.maximum", &[("preserve", Lost::DiffersAt("roundness"))]),
     // Eqlz is exported with no fields; replay equalizes the selected area only.
     ("image.adjustments.equalize", &[("selectedAreaOnly", Lost::ReplaysAsBool(true))]),
+    // Levels' `Auto` and `AuCo` flags and `autoColor` carry no clip; replay leaves out 0.1 % at each end (#28045).
+    ("image.autoTone", AUTO_CLIPS),
+    ("image.autoContrast", AUTO_CLIPS),
+    ("image.autoColor", AUTO_CLIPS),
 ];
+
+/// The clip an Auto step plays with when its event holds none.
+const AUTO_CLIPS: &[(&str, Lost)] = &[("clipShadows", Lost::ReplaysAs("0.1")), ("clipHighlights", Lost::ReplaysAs("0.1"))];
 
 /// Whether every setting of `p` that its event cannot hold would play the same without it
 /// (see [`UNHOLDABLE`]).
@@ -177,6 +184,8 @@ fn levels_event_to(id: &str, p: &Value) -> Option<Descriptor> {
         "image.autoTone" if p.get("algorithm").is_some_and(|a| !a.is_null() && a != "perChannel") => return None,
         // The flags have no field for a mask or channel: played back, such a step would edit the layer (#30420).
         "image.autoTone" | "image.autoContrast" if !pixel_target(p) => return None,
+        // Nor for a clip: replay would leave out 0.1 % at each end (#28045).
+        "image.autoTone" | "image.autoContrast" if !holds_its_settings(id, p) => return None,
         "image.autoTone" => desc("null").with("Auto", D::Boolean(true)),
         "image.autoContrast" => desc("null").with("AuCo", D::Boolean(true)),
         _ => levels_to(p)?,
