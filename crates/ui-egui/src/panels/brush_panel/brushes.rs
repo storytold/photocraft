@@ -625,16 +625,21 @@ fn set_size(app: &mut PhotocraftApp, event: &EditEvent<f64>) {
 /// The one mapping from the framework's picks to commands, for the Brushes panel and the Brush
 /// Preset picker. `OpenSettings` is the picker's own. A Delete on several selected presets comes as one pick for each; the
 /// user is asked once for all of them (#27161). The bin in the Brushes panel's footer names the selected presets the same
-/// way. The picker's bin is the bare event, whatever is picked there, and does nothing.
+/// way. A Shift range across a group's header selects the header too, so a batch of Delete picks may name groups and
+/// folders beside the presets. The user selected only the presets then, and the question names only them: the groups
+/// and folders of such a batch stay. A batch of groups alone is run as each one asks. The picker's bin is the bare
+/// event, whatever is picked there, and does nothing.
 pub(crate) fn run_picks(app: &mut PhotocraftApp, picks: Vec<BrushPick<BrushKey>>, rows: &[BrushKey]) {
     let deleted: Vec<BrushKey> = picks.iter().filter_map(deleted_preset).cloned().collect();
     let several = deleted.len() > 1;
+    let presets_named = !deleted.is_empty();
     if several {
         crate::dialogs::delete_brush_group_alert::ask_presets(app, deleted);
     }
     for pick in picks {
         match pick {
             pick if several && deleted_preset(&pick).is_some() => {}
+            pick if presets_named && deleted_group(&pick).is_some() => {}
             BrushPick::Select(key) => apply_events(app, vec![PresetEvent::select(key, Mods::default())], rows),
             BrushPick::Activate(key) => apply_events(app, vec![PresetEvent::activate(key, Mods::default())], rows),
             BrushPick::List(event) => apply_events(app, vec![event], rows),
@@ -664,6 +669,31 @@ fn deleted_preset(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
     }
 }
 
+/// The group or folder a Delete pick names; `None` for any other pick and for a preset's Delete.
+fn deleted_group(pick: &BrushPick<BrushKey>) -> Option<&BrushKey> {
+    match pick {
+        BrushPick::List(PresetEvent::Delete(key @ BrushKey::Folder { .. })) => Some(key),
+        _ => None,
+    }
+}
+
+/// The drag `mv` of a preset without the groups and folders a Shift range across their headers put into it: they stay
+/// where they are, and so do the presets in them that were not dragged. The drop's position counts the rows left once
+/// all of `mv.keys` are out, so it is counted again over the rows left without the presets alone: the dragged presets
+/// land before the row that followed the drop. `None` when the grabbed row is not a preset or the drag holds no group.
+fn presets_only(presets: &[BrushPreset], rows: &[BrushKey], mv: &ReorderMove<BrushKey>) -> Option<ReorderMove<BrushKey>> {
+    if mv.key.preset_name().is_none() || mv.keys.iter().all(|key| key.preset_name().is_some()) {
+        return None;
+    }
+    let left = |keys: &[BrushKey]| rows.iter().filter(|k| !keys.iter().any(|m| *k == m || inside(presets, k, m))).collect::<Vec<_>>();
+    let next = left(&mv.keys).get(mv.to).copied();
+    let mut only = mv.clone();
+    only.keys.retain(|key| key.preset_name().is_some());
+    let rest = left(&only.keys);
+    only.to = next.and_then(|next| rest.iter().position(|k| *k == next)).unwrap_or(rest.len());
+    Some(only)
+}
+
 /// The one mapping from preset events to commands. `rows` are the keys shown, in order, which a
 /// reorder's position counts in. Errors go to the status line.
 pub(crate) fn apply_events(app: &mut PhotocraftApp, events: Vec<PresetEvent<BrushKey>>, rows: &[BrushKey]) {
@@ -683,15 +713,23 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
         crate::dialogs::delete_brush_group_alert::ask(app, group, &label);
         return Ok(());
     }
+    // A drag of a preset moves the presets in it: the headers of a range stay where they are.
+    let mut reorder = None;
     if let PresetEvent::Reorder(edit) = &event
         && matches!(edit.phase(), Some(GesturePhase::Commit) | None)
-        && let Some(mv) = edit.value()
-        && mv.keys.len() > 1
-        && mv.keys.iter().all(|key| key.preset_name().is_some())
+        && let Some(grabbed) = edit.value()
     {
-        return move_together(app, mv, rows).inspect_err(|e| app.ui.status = e.clone());
+        let only = presets_only(app.session.tools.presets.as_slice(), rows, grabbed);
+        let mv = only.as_ref().unwrap_or(grabbed);
+        if mv.keys.len() > 1 && mv.keys.iter().all(|key| key.preset_name().is_some()) {
+            return move_together(app, mv, rows).inspect_err(|e| app.ui.status = e.clone());
+        }
+        if only.is_some() {
+            let state = &app.ui.brushes_panel;
+            reorder = Some(reorder_command(app.session.tools.presets.as_slice(), mv, rows, state.view == PresetView::Grid, &closed_groups(state)));
+        }
     }
-    let Some((id, params)) = command_of(app, event, rows) else { return Ok(()) };
+    let Some((id, params)) = reorder.unwrap_or_else(|| command_of(app, event, rows)) else { return Ok(()) };
     if id == "tools.setBrush"
         && let Some(name) = params.get("preset").and_then(Value::as_str)
     {

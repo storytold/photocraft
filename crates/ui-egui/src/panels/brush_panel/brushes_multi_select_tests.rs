@@ -370,3 +370,63 @@ fn a_deletion_that_stops_part_way_says_how_many_presets_went() {
     let ui = &h.state().ui;
     assert!(ui.status_error && ui.status.contains("1 brush preset was deleted"), "{}", ui.status);
 }
+
+/// Kit holds Ink and the folder Dry with Chalk, Pencil and Wash; Other holds Rake.
+fn app_with_a_folder() -> H {
+    let mut h = app_with(PresetView::List, &[("Ink", "Kit"), ("Chalk", "Kit"), ("Pencil", "Kit"), ("Wash", "Kit"), ("Rake", "Other")]);
+    for p in Arc::make_mut(&mut *h.state_mut().session.tools.presets).iter_mut().filter(|p| p.group == "Kit" && p.name != "Ink") {
+        p.folder = vec!["Dry".into()];
+    }
+    h.run_steps(4);
+    h
+}
+
+fn folder_row(group: &str, folder: &[&str]) -> BrushKey {
+    BrushKey::Folder { group: group.into(), folder: folder.iter().map(|part| (*part).to_owned()).collect() }
+}
+
+/// The rows of [`app_with_a_folder`] in the panel's order.
+fn folder_rows() -> Vec<BrushKey> {
+    let mut rows = vec![folder_row("Kit", &[]), BrushKey::preset("Ink", 0), folder_row("Kit", &["Dry"])];
+    rows.extend(["Chalk", "Pencil", "Wash"].map(|name| BrushKey::preset(name, 0)));
+    rows.extend([folder_row("Other", &[]), BrushKey::preset("Rake", 0)]);
+    rows
+}
+
+/// A Shift range from Ink across the header of Dry to Chalk holds the header too. The bin asks about the two presets
+/// only: the folder and the presets in it that were not selected stay, whatever the answer.
+#[test]
+fn a_range_across_a_folders_header_deletes_only_the_selected_presets() {
+    for (answer, left) in [(Key::Escape, &["Ink", "Chalk", "Pencil", "Wash", "Rake"][..]), (Key::Enter, &["Pencil", "Wash", "Rake"][..])] {
+        let mut h = app_with_a_folder();
+        let picks = vec![
+            BrushPick::List(PresetEvent::Delete(BrushKey::preset("Ink", 0))),
+            BrushPick::List(PresetEvent::Delete(folder_row("Kit", &["Dry"]))),
+            BrushPick::List(PresetEvent::Delete(BrushKey::preset("Chalk", 0))),
+        ];
+        run_picks(h.state_mut(), picks, &folder_rows());
+        h.run_steps(4);
+        assert_eq!(names(&h).len(), 5, "nothing goes before the answer");
+        let dialog = h.get_by_role_and_label(Role::Dialog, "Delete Brush Presets");
+        assert!(dialog.query_by_label_contains("2 selected brush presets").is_some(), "the question names the presets");
+        tap(&mut h, answer, Modifiers::NONE);
+        assert!(h.state().framework.dialogs.is_empty(), "{answer:?}: one question only");
+        assert_eq!(names(&h), left, "{answer:?}");
+    }
+}
+
+/// Dragging that range onto another group moves the presets of the range and leaves the folder's other presets.
+#[test]
+fn a_drag_of_a_range_across_a_folders_header_moves_its_presets() {
+    let mut h = app_with_a_folder();
+    let keys = vec![BrushKey::preset("Ink", 0), folder_row("Kit", &["Dry"]), BrushKey::preset("Chalk", 0)];
+    let mv = ReorderMove::new(keys[0].clone(), keys, 2, false).in_group(Some(folder_row("Other", &[])));
+    apply_event(h.state_mut(), PresetEvent::Reorder(EditEvent::commit(GestureId::new(1), Mixed::Same(mv.clone()), mv)), &folder_rows())
+        .expect("the presets move");
+    let place = |name: &str| h.state().session.tools.presets.iter().find(|p| p.name == name).map(|p| (p.group.clone(), p.folder.clone())).expect("the preset");
+    assert_eq!(place("Ink"), ("Other".to_owned(), Vec::new()));
+    assert_eq!(place("Chalk"), ("Other".to_owned(), Vec::new()));
+    for name in ["Pencil", "Wash"] {
+        assert_eq!(place(name), ("Kit".to_owned(), vec!["Dry".to_owned()]), "{name} stays in the folder");
+    }
+}
