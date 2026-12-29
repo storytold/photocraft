@@ -94,6 +94,8 @@ mod mask_feather_curve_tests;
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
+    // Lock All greys and empties both fields of a vector mask; a pixel mask and a shape's path were not measured (#31392).
+    let locked = section.key == "vector-mask" && layer.locks.all;
     let mut edits: Vec<Value> = Vec::new();
     let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
     with_env(
@@ -128,6 +130,9 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                     let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
                     if section.tooltips {
                         slider = slider.controls_tooltip(tip);
+                    }
+                    if locked {
+                        slider = slider.enabled(false).blank_when_disabled();
                     }
                     let out = slider.show(ui);
                     // A typed value past the range was clamped to its closest end and still lands below; text that is no
@@ -199,3 +204,7 @@ fn refine_row(ui: &mut egui::Ui, greyed: bool) {
 #[cfg(test)]
 #[path = "properties_vector_mask_refine_row_tests.rs"]
 mod properties_vector_mask_refine_row_tests;
+
+#[cfg(test)]
+#[path = "vector_mask_locked_fields_tests.rs"]
+mod vector_mask_locked_fields_tests;
