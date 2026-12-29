@@ -22,7 +22,18 @@ fn v2_cmyk() -> std::sync::Arc<Vec<u8>> {
 }
 
 fn pdfx(standard: PdfXStandard, source: Option<std::sync::Arc<Vec<u8>>>, convert: bool, bleed_pt: f64) -> PdfOptions {
-    PdfOptions { x: Some(PdfX { standard, profile: v2_cmyk(), source, convert, intent: craft_cms::Intent::RelativeColorimetric, bpc: true, bleed_pt }) }
+    PdfOptions {
+        x: Some(PdfX {
+            standard,
+            condition: PdfXCondition::UNNAMED,
+            profile: v2_cmyk(),
+            source,
+            convert,
+            intent: craft_cms::Intent::RelativeColorimetric,
+            bpc: true,
+            bleed_pt,
+        }),
+    }
 }
 
 fn x1a(source: Option<std::sync::Arc<Vec<u8>>>, bleed_pt: f64) -> PdfOptions {
@@ -227,6 +238,7 @@ fn standards_round_trip_their_ids() {
         assert_eq!(PdfXStandard::from_id(s.id()), Some(s));
     }
     assert_eq!(PdfXStandard::from_id("X4"), Some(PdfXStandard::X4));
+    assert_eq!(PdfXStandard::from_id("x4-2008"), Some(PdfXStandard::X4), "steps recorded before the 2010 edition play");
     assert_eq!(PdfXStandard::from_id("x3"), Some(PdfXStandard::X3_2002));
     assert_eq!(PdfXStandard::from_id("x5"), None);
     assert_eq!(pdf_text("abc"), "(abc)");
@@ -315,6 +327,45 @@ fn the_output_condition_is_custom_with_its_profile_embedded() {
     ));
     assert!(!has(&out.bytes, "/RegistryName"), "Custom is no registry entry");
     assert!(has(&out.bytes, "/DestOutputProfile 6 0 R"), "Custom needs the embedded profile");
+}
+
+/// The 2003 editions are PDF 1.4 and name themselves in the version key alone; like the older ones
+/// they take ICC version 2 only.
+#[test]
+fn the_2003_editions_identify_themselves_and_take_version_2_profiles() {
+    for (standard, version) in [(PdfXStandard::X1a2003, "PDF/X-1a:2003"), (PdfXStandard::X3_2003, "PDF/X-3:2003")] {
+        let mut opts = pdfx(standard, None, true, 0.0);
+        let pdf = save(&doc(ColorMode::Rgb), &opts, &Interrupt::NONE).unwrap().bytes;
+        check_structure(&pdf);
+        assert!(pdf.starts_with(b"%PDF-1.4"), "{version}");
+        assert!(has(&pdf, &format!("/GTS_PDFXVersion ({version}) >>")), "{version}");
+        assert!(!has(&pdf, "/GTS_PDFXConformance") && !has(&pdf, "/SMask"), "{version}");
+        if let Some(x) = &mut opts.x {
+            x.profile = craft_cms::Builtin::CoatedCmyk.profile().to_bytes();
+        }
+        let e = save(&doc(ColorMode::Rgb), &opts, &Interrupt::NONE).unwrap_err().to_string();
+        assert!(e.contains(version) && e.contains("version 2"), "{e}");
+    }
+}
+
+/// The names given for the output condition go into the output intent and the file's id; a registry
+/// without an identifier would claim that `Custom` is one of its entries.
+#[test]
+fn the_output_intent_takes_the_names_given_for_the_condition() {
+    let written = |condition: PdfXCondition| {
+        let opts = PdfOptions { x: Some(PdfX { condition, ..x1a(None, 0.0).x.unwrap() }) };
+        export_x(&doc(ColorMode::Rgb), opts.x.as_ref().unwrap(), 7, &Interrupt::NONE).unwrap().bytes
+    };
+    let named = PdfXCondition { text: Some("Köln (matt)".into()), identifier: Some("FOGRA39".into()), registry: Some("http://www.color.org".into()) };
+    let pdf = written(named.clone());
+    check_structure(&pdf);
+    assert!(has(&pdf, "/OutputConditionIdentifier (FOGRA39)") && has(&pdf, "/RegistryName (http://www.color.org)"));
+    assert!(has(&pdf, &format!("/OutputCondition {}", pdf_text("Köln (matt)"))));
+    assert!(has(&pdf, "/DestOutputProfile 6 0 R"), "the profile stays embedded");
+    let id = |pdf: &[u8]| between(pdf, "/ID [<", ">");
+    assert_ne!(id(&pdf), id(&written(PdfXCondition { identifier: Some("FOGRA51".into()), ..named.clone() })), "another condition is another file");
+    let unlisted = written(PdfXCondition { identifier: None, ..named });
+    assert!(has(&unlisted, "/OutputConditionIdentifier (Custom)") && !has(&unlisted, "/RegistryName"));
 }
 
 #[test]

@@ -112,7 +112,10 @@ pub use flat::{
     import_tiff_page, import_tiff_page_with_options, import_webp_frames, linear_light_profile, opaque_surface, tga_alpha_channel_to_transparency,
     tga_default_bits,
 };
-pub use pdf::{PdfOptions, PdfX, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output, pdf_x_takes_source, pdf_x_trim_box};
+pub use pdf::{
+    PDF_X_CUSTOM_CONDITION, PdfOptions, PdfX, PdfXCondition, PdfXStandard, millimetres_to_points, pdf_page_size, pdf_saves, pdf_x_takes_output,
+    pdf_x_takes_source, pdf_x_trim_box,
+};
 pub use png_steps::PngImport;
 // How many pages a PDF has, without rendering them: a multi-page PDF dropped on the canvas is placed page by page.
 pub use pdf_import::page_count as pdf_page_count;

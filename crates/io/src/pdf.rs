@@ -19,8 +19,8 @@ mod shapes;
 mod text;
 
 pub use pdfx::{
-    PdfOptions, PdfX, PdfXStandard, describes_colour as pdf_x_takes_source, describes_printer as pdf_x_takes_output, millimetres_to_points,
-    page_size as pdf_page_size, trim_box as pdf_x_trim_box,
+    CUSTOM_CONDITION as PDF_X_CUSTOM_CONDITION, PdfOptions, PdfX, PdfXCondition, PdfXStandard, describes_colour as pdf_x_takes_source,
+    describes_printer as pdf_x_takes_output, millimetres_to_points, page_size as pdf_page_size, trim_box as pdf_x_trim_box,
 };
 
 /// Whether a PDF (`pdf_x`: a PDF/X file) can hold a document of `doc`'s mode. A plain PDF also

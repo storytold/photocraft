@@ -1,4 +1,5 @@
-//! PDF/X files for a print shop (ISO 15930): PDF/X-1a:2001, PDF/X-3:2002 and PDF/X-4.
+//! PDF/X files for a print shop (ISO 15930): PDF/X-1a and PDF/X-3 in their 2001/2002 and 2003
+//! editions, and PDF/X-4.
 //!
 //! The flattened document is one image on one page, in the CMYK of the output condition or tagged
 //! with its own ICC profile, with the trim and bleed boxes, the embedded output profile and the
@@ -20,31 +21,40 @@ use crate::{ExportResult, IoError};
 pub enum PdfXStandard {
     /// PDF/X-1a:2001 (ISO 15930-1, PDF 1.3): device CMYK or gray only, in the output condition.
     X1a2001,
+    /// PDF/X-1a:2003 (ISO 15930-4, PDF 1.4): as PDF/X-1a:2001; transparency stays forbidden.
+    X1a2003,
     /// PDF/X-3:2002 (ISO 15930-3, PDF 1.3): device colour in the output condition, or colour
     /// tagged with an ICC version 2 profile and converted by the printer.
     X3_2002,
-    /// PDF/X-4 (ISO 15930-7, PDF 1.6): as PDF/X-3, with ICC version 4 profiles and XMP metadata.
+    /// PDF/X-3:2003 (ISO 15930-6, PDF 1.4): as PDF/X-3:2002; transparency stays forbidden.
+    X3_2003,
+    /// PDF/X-4 (ISO 15930-7:2010, PDF 1.6): as PDF/X-3, with ICC version 4 profiles and XMP metadata.
     X4,
 }
 
 impl PdfXStandard {
-    pub const ALL: [PdfXStandard; 3] = [PdfXStandard::X1a2001, PdfXStandard::X3_2002, PdfXStandard::X4];
+    pub const ALL: [PdfXStandard; 5] = [PdfXStandard::X1a2001, PdfXStandard::X1a2003, PdfXStandard::X3_2002, PdfXStandard::X3_2003, PdfXStandard::X4];
 
     /// The id scripts and recorded actions use (`"pdfStandard"`).
     pub fn id(self) -> &'static str {
         match self {
             PdfXStandard::X1a2001 => "x1a2001",
+            PdfXStandard::X1a2003 => "x1a2003",
             PdfXStandard::X3_2002 => "x3-2002",
-            PdfXStandard::X4 => "x4-2008",
+            PdfXStandard::X3_2003 => "x3-2003",
+            PdfXStandard::X4 => "x4-2010",
         }
     }
 
-    /// The standard an id names; the short forms `x1a`, `x3` and `x4` are accepted too.
+    /// The standard an id names; the short forms `x1a`, `x3` and `x4` are accepted too, and
+    /// `x4-2008`, which steps recorded before the 2010 edition hold (both editions identify a file alike).
     pub fn from_id(id: &str) -> Option<Self> {
         match id.to_ascii_lowercase().as_str() {
             "x1a2001" | "x1a" | "x1a-2001" => Some(PdfXStandard::X1a2001),
+            "x1a2003" | "x1a-2003" => Some(PdfXStandard::X1a2003),
             "x3-2002" | "x3" | "x32002" => Some(PdfXStandard::X3_2002),
-            "x4-2008" | "x4" | "x42008" => Some(PdfXStandard::X4),
+            "x3-2003" | "x32003" => Some(PdfXStandard::X3_2003),
+            "x4-2010" | "x4" | "x42010" | "x4-2008" | "x42008" => Some(PdfXStandard::X4),
             _ => None,
         }
     }
@@ -53,21 +63,23 @@ impl PdfXStandard {
     pub fn name(self) -> &'static str {
         match self {
             PdfXStandard::X1a2001 => "PDF/X-1a:2001",
+            PdfXStandard::X1a2003 => "PDF/X-1a:2003",
             PdfXStandard::X3_2002 => "PDF/X-3:2002",
-            PdfXStandard::X4 => "PDF/X-4:2008",
+            PdfXStandard::X3_2003 => "PDF/X-3:2003",
+            PdfXStandard::X4 => "PDF/X-4:2010",
         }
     }
 
     /// Whether the file may embed an ICC profile of major version `major`: version 2 always,
-    /// version 4 in PDF/X-4 only (PDF 1.3 predates it). There is no version 3.
+    /// version 4 in PDF/X-4 only (PDF 1.3 and 1.4 predate it). There is no version 3.
     pub fn takes_icc_version(self, major: u8) -> bool {
         major == 2 || (major == 4 && self == PdfXStandard::X4)
     }
 
-    /// The newest ICC major version the file may embed: PDF 1.3 knows version 2 only.
+    /// The newest ICC major version the file may embed: PDF 1.3 and 1.4 know version 2 only.
     pub fn max_icc_version(self) -> u8 {
         match self {
-            PdfXStandard::X1a2001 | PdfXStandard::X3_2002 => 2,
+            PdfXStandard::X1a2001 | PdfXStandard::X1a2003 | PdfXStandard::X3_2002 | PdfXStandard::X3_2003 => 2,
             PdfXStandard::X4 => 4,
         }
     }
@@ -75,12 +87,14 @@ impl PdfXStandard {
     /// Whether colour may stay in the document's own ICC profile (No Conversion) rather than be
     /// converted to the output condition; PDF/X-1a allows device colour only.
     pub fn keeps_icc_colour(self) -> bool {
-        self != PdfXStandard::X1a2001
+        !matches!(self, PdfXStandard::X1a2001 | PdfXStandard::X1a2003)
     }
 
-    fn pdf_version(self) -> &'static str {
+    /// The PDF version a file of the standard is.
+    pub fn pdf_version(self) -> &'static str {
         match self {
             PdfXStandard::X1a2001 | PdfXStandard::X3_2002 => "1.3",
+            PdfXStandard::X1a2003 | PdfXStandard::X3_2003 => "1.4",
             PdfXStandard::X4 => "1.6",
         }
     }
@@ -88,8 +102,11 @@ impl PdfXStandard {
     /// The Info dictionary's `GTS_PDFXVersion` (and the XMP `pdfxid:GTS_PDFXVersion`).
     fn version_key(self) -> &'static str {
         match self {
+            // The 2001 edition names PDF/X-1a in `GTS_PDFXConformance`; the 2003 one here.
             PdfXStandard::X1a2001 => "PDF/X-1:2001",
+            PdfXStandard::X1a2003 => "PDF/X-1a:2003",
             PdfXStandard::X3_2002 => "PDF/X-3:2002",
+            PdfXStandard::X3_2003 => "PDF/X-3:2003",
             PdfXStandard::X4 => "PDF/X-4",
         }
     }
@@ -101,8 +118,12 @@ struct XPage<'a> {
     standard: PdfXStandard,
     /// The output profile (CMYK), embedded as the intent's `DestOutputProfile`.
     profile: &'a [u8],
-    /// The profile's description.
+    /// The intent's `OutputCondition`: the save's text, or the profile's description.
     condition: &'a str,
+    /// The intent's `OutputConditionIdentifier`: the save's, or [`CUSTOM_CONDITION`].
+    identifier: &'a str,
+    /// The intent's `RegistryName`, where `identifier` is registered.
+    registry: Option<&'a str>,
     title: &'a str,
     /// The trim box (pt, origin bottom-left); the media box is the bleed box.
     trim: (f64, f64, f64, f64),
@@ -235,14 +256,12 @@ fn write_pdf_x(img: &PrintImage, (pw, ph): (f64, f64), x: &XPage) -> Vec<u8> {
     let xmp_obj = if icc.is_some() { 9 } else { 8 };
     let producer = format!("PhotoCraft {}", env!("CARGO_PKG_VERSION"));
     let metadata = if x.standard == PdfXStandard::X4 { format!(" /Metadata {xmp_obj} 0 R") } else { String::new() };
+    let registry = x.registry.map(|name| format!(" /RegistryName {}", pdf_text(name))).unwrap_or_default();
     obj(
                 &mut out,
                 format!(
-                    // `Custom`: the embedded profile defines the condition. A registered name
-                    // (FOGRA39, …) can't be verified from a profile, and a wrong one would claim
-                    // another press condition. No `RegistryName`: it would say the identifier is
-                    // an entry of that registry, which `Custom` isn't.
-                    "<< /Type /Catalog /Pages 2 0 R{metadata} /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (Custom) /OutputCondition {} /Info {} /DestOutputProfile 6 0 R >>] >>",
+                    "<< /Type /Catalog /Pages 2 0 R{metadata} /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier {} /OutputCondition {}{registry} /Info {} /DestOutputProfile 6 0 R >>] >>",
+                    pdf_text(x.identifier),
                     pdf_text(x.condition),
                     pdf_text(x.condition)
                 )
@@ -409,6 +428,27 @@ pub struct PdfOptions {
     pub x: Option<PdfX>,
 }
 
+/// The `OutputConditionIdentifier` of a condition no registry lists: the embedded profile defines it.
+pub const CUSTOM_CONDITION: &str = "Custom";
+
+/// How a PDF/X output intent names its printing condition besides embedding the profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PdfXCondition {
+    /// The condition in words (`OutputCondition`); `None`: the profile's description.
+    pub text: Option<String>,
+    /// Its reference name (`OutputConditionIdentifier`); `None`: [`CUSTOM_CONDITION`]. A registered
+    /// name (FOGRA39, …) is never guessed: a wrong one would claim another press condition.
+    pub identifier: Option<String>,
+    /// The registry that lists [`Self::identifier`] (`RegistryName`); written only beside one, as
+    /// `Custom` is no registry's entry.
+    pub registry: Option<String>,
+}
+
+impl PdfXCondition {
+    /// The condition named by nothing but its profile.
+    pub const UNNAMED: PdfXCondition = PdfXCondition { text: None, identifier: None, registry: None };
+}
+
 /// A PDF/X file for one output condition, described by an embedded CMYK output profile, with the
 /// trim and bleed boxes a printer imposes by. With [`Self::convert`] (always for PDF/X-1a), colour
 /// that isn't already in that condition is converted to it; otherwise (PDF/X-3 and PDF/X-4 only) it stays in the document's profile,
@@ -417,7 +457,9 @@ pub struct PdfOptions {
 #[derive(Clone, Debug, PartialEq)]
 pub struct PdfX {
     pub standard: PdfXStandard,
-    /// The CMYK output profile: ICC version 2 for PDF/X-1a and PDF/X-3 (PDF 1.3 predates v4),
+    /// What the output intent calls the condition.
+    pub condition: PdfXCondition,
+    /// The CMYK output profile: ICC version 2 for PDF/X-1a and PDF/X-3 (PDF 1.3 and 1.4 predate v4),
     /// version 2 or 4 for PDF/X-4.
     pub profile: std::sync::Arc<Vec<u8>>,
     /// The profile the document's colour is in. `None` keeps a CMYK or gray document's numbers as
@@ -574,10 +616,13 @@ fn export_x(doc: &Document, x: &PdfX, secs: u64, ctl: &photocraft_raster::Interr
     };
     let bleed = format!("{b:.4}");
     let profile_hash = file_id(&x.profile, &[], 0);
-    let id = file_id(&data, &[title, x.standard.id(), &dst.description, &bleed, &profile_hash], secs);
+    let condition = x.condition.text.as_deref().unwrap_or(&dst.description);
+    let identifier = x.condition.identifier.as_deref().unwrap_or(CUSTOM_CONDITION);
+    let registry = x.condition.identifier.as_ref().and(x.condition.registry.as_deref());
+    let id = file_id(&data, &[title, x.standard.id(), condition, identifier, registry.unwrap_or(""), &bleed, &profile_hash], secs);
     let image = PrintImage { width: doc.size.width, height: doc.size.height, channels, data, icc };
     let created = i64::try_from(secs).ok().and_then(|s| chrono::DateTime::from_timestamp(s, 0)).unwrap_or_default();
-    let xp = XPage { standard: x.standard, profile: &x.profile, condition: &dst.description, title, trim, created, id };
+    let xp = XPage { standard: x.standard, profile: &x.profile, condition, identifier, registry, title, trim, created, id };
     Ok(ExportResult { bytes: write_pdf_x(&image, (pw, ph), &xp), warnings })
 }
 
