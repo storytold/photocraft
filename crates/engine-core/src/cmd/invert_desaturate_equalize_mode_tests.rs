@@ -122,9 +122,28 @@ fn a_targeted_ink_does_not_enable_desaturate_in_multichannel() {
         s.execute("channel.target", json!({"channel": 0})).unwrap();
         assert!(!s.is_enabled(DESATURATE), "{depth}-bit: one ink targeted in the Channels panel");
         assert!(!s.is_enabled_with(DESATURATE, &json!({"target": {"channel": 0}})), "{depth}-bit: one ink named in the call");
-        let steps = s.active().unwrap().history.past_len();
+        let (doc, steps) = s.active().map(|st| (st.doc.clone(), st.history.past_len())).unwrap();
         assert!(s.execute(DESATURATE, json!({})).is_err(), "{depth}-bit");
         assert!(s.execute(DESATURATE, json!({"target": {"channel": 0}})).is_err(), "{depth}-bit");
         assert_eq!(s.active().unwrap().history.past_len(), steps, "{depth}-bit");
+        assert_eq!(s.active().unwrap().doc, doc, "{depth}-bit: the inks and the composite are unchanged");
+    }
+}
+
+/// A call naming a layer id the document does not have is not refused as "no active layer": the
+/// precondition checks the active layer, as before, and the run reports the missing layer.
+#[test]
+fn a_missing_layer_id_is_not_reported_as_no_active_layer() {
+    for id in [DESATURATE, EQUALIZE] {
+        let mut s = document("rgb", 8, None);
+        let p = json!({"layer": 999});
+        if let Some(why) = s.disabled_reason_with(id, &p) {
+            assert!(!why.contains("no active layer"), "{id}: {why}");
+        }
+        let steps = s.active().unwrap().history.past_len();
+        let err = s.execute(id, p).expect_err("no layer 999").to_string();
+        assert!(!err.contains("no active layer"), "{id}: {err}");
+        assert!(err.contains("999"), "{id}: the error names the missing layer: {err}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{id}");
     }
 }

@@ -1235,7 +1235,12 @@ pub(crate) fn invert_desaturate_equalize_enabled_with(s: &Session, id: &str, p: 
         // Otherwise Invert keeps its own checks on the pixels, as before.
         Target::Pixels if id == INVERT_ID => None,
         Target::Pixels if matches!(smart_pixel_target(s, p), Ok(Some(_))) => Some(Err(format!("{label} is not available on a smart object"))),
-        Target::Pixels => Some(adjustable_layer_ok(s, crate::commands::layer_param(s, p).ok())),
+        // A layer id the document lacks falls back to the active layer, so the run reports the missing layer rather
+        // than "no active layer".
+        Target::Pixels => {
+            let named = crate::commands::layer_param(s, p).ok().filter(|l| s.active().is_some_and(|d| d.doc.layer(*l).is_some()));
+            Some(adjustable_layer_ok(s, named))
+        }
     }
 }
 
