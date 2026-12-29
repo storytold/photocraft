@@ -53,6 +53,9 @@ const MOTION_BLUR: &str = "filter.blur.motionBlur";
 const ROUND_CORNERS_RADIUS: f64 = 10.0;
 pub(crate) const COLOR_HALFTONE: &str = "filter.pixelate.colorHalftone";
 const COLOR_HALFTONE_CHANNELS: [&str; 4] = ["channel1", "channel2", "channel3", "channel4"];
+pub(crate) const FLAME: &str = "filter.render.flame";
+/// Flame's rows whose ranges narrowed (#30277); recorded steps still hold values the old ranges allowed.
+const FLAME_NARROWED: [&str; 5] = ["length", "width", "angle", "interval", "flameLines"];
 const CONVERT_PROFILE: &str = "edit.convertToProfile";
 const CONVERT_DITHER_ENABLED: &str = "__convertDitherEnabled";
 const CONVERT_FLATTEN_ENABLED: &str = "__convertFlattenEnabled";
@@ -2322,6 +2325,29 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
         .filter_map(|(key, value)| {
             let param = raw.iter().find(|p| p.key == key)?;
             Some((param.key.clone(), field_for(param, value)?))
+        })
+        .collect()
+}
+
+/// The recorded Flame values among `values` that the narrowed rows refused (#30277), as the closest value each row
+/// holds, so OK on the untouched dialog runs what the step runs without it: Angle as its turn within 0..360, which
+/// points the same way, the others clamped to the row's range.
+pub(crate) fn flame_closest_values<'a>(values: impl IntoIterator<Item = (&'a str, &'a Value)>) -> Vec<(String, FieldValue)> {
+    let mut values = values.into_iter().filter(|(key, _)| FLAME_NARROWED.contains(key)).peekable();
+    if values.peek().is_none() {
+        return Vec::new();
+    }
+    let Some(spec) = photocraft_engine::commands::find(FLAME) else {
+        return Vec::new();
+    };
+    let rows = Param::parse_list(spec.params);
+    values
+        .filter_map(|(key, value)| {
+            let param = rows.iter().find(|p| p.key == key)?;
+            let ParamKind::Range { min, max, .. } = param.kind else { return None };
+            let number = value.as_f64().filter(|n| n.is_finite())?;
+            let closest = if key == "angle" { number.rem_euclid(360.0) } else { number.clamp(min, max) };
+            Some((param.key.clone(), field_for(param, &json!(closest))?))
         })
         .collect()
 }

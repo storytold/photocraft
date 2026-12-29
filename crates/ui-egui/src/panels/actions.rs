@@ -48,6 +48,8 @@ mod drag_drop_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
+mod flame_recorded_range_tests;
+#[cfg(test)]
 mod library_tests;
 #[cfg(test)]
 mod menu_tests;

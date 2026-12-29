@@ -279,6 +279,17 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
                     form.set_field(key, field);
                 }
             }
+        } else if id == crate::filter_dialog::FLAME {
+            // A Flame step recorded with the old, wider ranges shows the closest value each row holds, which is
+            // what the step runs without its dialog (#30277).
+            let closest = crate::filter_dialog::flame_closest_values(refused.iter().map(|(k, v)| (k.as_str(), v)));
+            if !closest.is_empty()
+                && let Some(form) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)
+            {
+                for (key, field) in closest {
+                    form.set_field(key, field);
+                }
+            }
         }
     }
     // A saved center belongs to the action even when the current method hides its row.
