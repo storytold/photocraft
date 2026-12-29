@@ -91,13 +91,23 @@ fn auto_align_enabled(s: &Session) -> std::result::Result<(), String> {
     if sel.len() < 2 {
         return Err("select two or more layers in the Layers panel".into());
     }
-    let all_allowed = sel.iter().all(|id| {
-        st.doc
-            .layer(*id)
-            .is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_)))
-    });
-    if !all_allowed {
-        return Err("Auto-Align Layers is not available for the selected layer types".into());
+    // A group Auto-Align does not take part of (several layers, nested groups, non-raster
+    // children; not measured) keeps the earlier behaviour: it counts for nothing, so the
+    // selection needs two raster layers without it.
+    let mut unmeasured_group = false;
+    for id in &sel {
+        match st.doc.layer(*id).map(|l| &l.content) {
+            Some(LayerContent::Raster(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_)) => {}
+            Some(LayerContent::Group(g)) => {
+                if !matches!(g.children.as_slice(), [only] if matches!(only.content, LayerContent::Raster(_))) {
+                    unmeasured_group = true;
+                }
+            }
+            _ => return Err("Auto-Align Layers is not available for the selected layer types".into()),
+        }
+    }
+    if unmeasured_group && alignable_pixel_layers(&st.doc, &sel).len() < 2 {
+        return Err("select two or more pixel layers in the Layers panel".into());
     }
     Ok(())
 }

@@ -123,8 +123,24 @@ fn a_group_holding_several_layers_is_not_aligned() {
 
     s.execute("layer.select", json!({"layer": g.0})).unwrap();
     s.execute("layer.select", json!({"layer": fill.0, "mode": "add"})).unwrap();
-    assert!(s.is_enabled("edit.autoAlignLayers"));
+    // Not measured: a group with several layers counts for nothing, as before, so a fill layer
+    // beside it leaves fewer than two pixel layers and the command stays greyed.
+    assert!(!s.is_enabled("edit.autoAlignLayers"));
     assert!(s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).is_err());
     assert_eq!((bounds(&s, p), bounds(&s, p2)), (b1, b2));
-    let _ = bg;
+
+    s.execute("layer.select", json!({"layer": g.0})).unwrap();
+    s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
+    assert!(!s.is_enabled("edit.autoAlignLayers"));
+
+    // With two pixel layers selected beside it, the group is left alone.
+    s.execute("layer.new.layer", json!({"name": "Third"})).unwrap();
+    let p3 = s.active().unwrap().active_layer.unwrap();
+    paint_texture(&mut s, p3, 25, 9);
+    s.execute("layer.select", json!({"layer": g.0})).unwrap();
+    s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": p3.0, "mode": "add"})).unwrap();
+    assert!(s.is_enabled("edit.autoAlignLayers"));
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_eq!((bounds(&s, p), bounds(&s, p2)), (b1, b2));
 }
