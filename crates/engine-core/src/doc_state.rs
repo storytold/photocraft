@@ -62,6 +62,8 @@ pub struct DocState {
     /// Whether another document's save may have written over this one's file, which is not known yet. Until it is, the
     /// document reads as unsaved and [`Self::file_to_save`] is `None`; `path` and `saved_revision` stay as they are.
     pub file_in_question: bool,
+    /// The latest export since the last save ([`Self::last_export`]). Session bookkeeping, not history.
+    pub(crate) exported: Option<crate::exported::Exported>,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
     /// Area changed since revision [`DocState::damage_from`] (None = assume everything changed):
@@ -385,6 +387,7 @@ impl DocState {
             saved_revision: 1,
             saved_channels,
             file_in_question: false,
+            exported: None,
             view_revision: 0,
             last_damage: None,
             damage_span: None,

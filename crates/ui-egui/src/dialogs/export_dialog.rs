@@ -1664,13 +1664,23 @@ fn asset_file_stems<'a>(names: impl Iterator<Item = &'a str>, reserve: usize) ->
 /// `f`. A whole-document export is kept by an action being recorded, with its destination and
 /// settings (#7207); a layer's isn't, since its layer is this document's.
 fn export_to(app: &mut PhotocraftApp, f: &Map<String, Value>, path: &str) -> Result<Value, String> {
-    let doc = source_document(app, f)?;
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = source_document_from(whole.clone(), f)?;
     let source_profile = effective_source_profile(app, &doc);
     let r = write_export(app, &doc, f, path, &source_profile)?;
     if !f.contains_key("__layer") {
+        note_whole_export(app, &whole, path);
         record_step(app, f, path, None, false);
     }
     Ok(r)
+}
+
+/// Notes that `whole`, the open document as it was exported, went to `path`, for the question about unsaved changes. A
+/// browser download isn't noted: it can be cancelled and reports nothing back.
+fn note_whole_export(app: &mut PhotocraftApp, whole: &Arc<Document>, path: &str) {
+    if !app.services.write_unconfirmed {
+        app.session.exported_to(whole, path);
+    }
 }
 
 /// Hands an Export As of the whole document, or of an artboard (#18695), to an action being recorded and to the
@@ -1741,7 +1751,8 @@ fn batch_file_names(stem: &str, ext: &str, rows: &[ScaleRow]) -> Result<Vec<Stri
 /// any entry at a target path (a file, or a link the writer would follow) stops the whole batch before
 /// the first write.
 fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRow], dir: &str) -> Result<Value, String> {
-    let doc = source_document(app, f)?;
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
+    let doc = source_document_from(whole.clone(), f)?;
     let source_profile = effective_source_profile(app, &doc);
     let stem = stem_of(&doc.name);
     let stem = export_name(&if f.contains_key("__layer") { layer_export_name(&stem) } else { stem });
@@ -1772,6 +1783,11 @@ fn export_sizes(app: &mut PhotocraftApp, f: &Map<String, Value>, rows: &[ScaleRo
             &source_profile,
             if cfg!(target_arch = "wasm32") { Publish::Replace } else { Publish::NewOnly },
         )?);
+    }
+    if !f.contains_key("__layer")
+        && let Some(name) = names.first()
+    {
+        note_whole_export(app, &whole, &std::path::Path::new(dir).join(name).to_string_lossy());
     }
     let template = "Exported {n} files";
     app.ui.status = crate::i18n::fmt(tl!(template), &[("n", &exported.len().to_string())]);
@@ -1844,7 +1860,7 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     if let Some((key, v)) = f.iter().find(|(k, v)| !valid_setting(k, v)) {
         return Err(format!("Export As: `{key}` can't be {v}"));
     }
-    let doc = app.session.active().ok_or("no document")?.doc.clone();
+    let whole = app.session.active().ok_or("no document")?.doc.clone();
     // A step recorded for one ticked artboard (#18695) names the board: the top-level board of that
     // name on the document played on with `artboardIndex` (0 when absent) boards of that name above
     // it, cut at its part of the canvas. A step of a file generated into a chosen folder says so
@@ -1860,13 +1876,13 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
                 None => 0,
                 Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("Export As: `artboardIndex` must be a whole number")?,
             };
-            Some(named_board_area(&doc, name, occurrence).ok_or_else(|| format!("Export As: no artboard named {name:?} on the canvas"))?)
+            Some(named_board_area(&whole, name, occurrence).ok_or_else(|| format!("Export As: no artboard named {name:?} on the canvas"))?)
         }
-        None => artboard_area(&doc),
+        None => artboard_area(&whole),
     };
     let doc = match area {
-        Some(area) => Arc::new(crop_to(&doc, area)?),
-        None => doc,
+        Some(area) => Arc::new(crop_to(&whole, area)?),
+        None => whole.clone(),
     };
     let folder_entry = match params.get("folderEntry") {
         None => false,
@@ -1874,7 +1890,11 @@ pub(crate) fn replay(app: &mut PhotocraftApp, params: &Value) -> Result<Value, S
     };
     let publish = if folder_entry { Publish::Entry } else { Publish::Replace };
     let source_profile = effective_source_profile(app, &doc);
-    write_export_file(app, &doc, &f, path, &source_profile, publish)
+    let r = write_export_file(app, &doc, &f, path, &source_profile, publish)?;
+    if params.get("artboard").is_none() {
+        note_whole_export(app, &whole, path);
+    }
+    Ok(r)
 }
 
 /// Several layers, each exported with the dialog's settings `f`. `ids` are the rows in Layers

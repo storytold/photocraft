@@ -298,6 +298,37 @@ fn unsaved_changes_buttons_name_the_actions() {
     }
 }
 
+/// A document kept as an exported file is asked about with that file's name, and with whether it has changed since.
+#[test]
+fn the_question_names_the_file_the_document_was_exported_to() {
+    use egui_kittest::kittest::Queryable;
+
+    let exported = |edit_after: bool, unconfirmed: bool| {
+        let mut app = app_with_docs(1);
+        app.services.export = Some(Box::new(|_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings| Ok((b"out".to_vec(), Vec::new()))));
+        app.services.write = Some(Box::new(|_: &str, _: &[u8]| Ok(())));
+        app.services.write_unconfirmed = unconfirmed;
+        make_dirty(&mut app, 0);
+        crate::export_dialog::replay(&mut app, &json!({"path": "/pics/mushroom.jpg", "format": "jpg"})).unwrap();
+        if edit_after {
+            make_dirty(&mut app, 0);
+        }
+        app
+    };
+    for command in ["file.close", EXIT] {
+        for edit_after in [false, true] {
+            let mut h = prompt_for(exported(edit_after, false), command, craft::host::target::Os::Linux);
+            let told =
+                if edit_after { "has changed since it was exported to “mushroom.jpg”" } else { "exported to “mushroom.jpg” and has not changed since" };
+            assert!(h.query_by_label_contains(told).is_some(), "{command}: should say {told}");
+            let fields = control(&mut h, "ui.inspect", json!({}))["result"]["dialogs"][0]["fields"].clone();
+            assert_eq!(fields["exported"], json!({"path": "/pics/mushroom.jpg", "unchanged": !edit_after}), "{command}");
+        }
+    }
+    let h = prompt_for(exported(false, true), "file.close", craft::host::target::Os::Linux);
+    assert!(h.query_by_label_contains("mushroom.jpg").is_none(), "a browser download may have been cancelled");
+}
+
 /// "Apply to All" (a checkbox, as in Photoshop) gives the answer to every document still to ask about.
 #[test]
 fn apply_to_all_discards_the_rest_without_asking_again() {

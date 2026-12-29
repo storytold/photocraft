@@ -770,12 +770,35 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // Apply to All is offered while several documents are left or the command closes several, and never for a
         // revert: the dialog decides from these and the scope.
         let closes_several = app.discard.as_ref().is_some_and(closes_several);
-        let question = UnsavedChangesDialog::new(scope, name).remaining(remaining).closes_several(closes_several);
+        let mut question = UnsavedChangesDialog::new(scope, name).remaining(remaining).closes_several(closes_several);
+        if let Some(message) = export_message(app, doc, scope) {
+            question = question.message(message);
+        }
         app.framework.dialogs.open(HostedUnsavedChangesDialog::new(question));
         if let Some(p) = app.discard.as_mut() {
             p.asked = Some(doc);
         }
     }
+}
+
+/// What the question says of a document exported since its last save: the file, and whether the document has changed
+/// since. An export is no save, as it can leave out layers and settings, so the question still comes. `None` keeps the
+/// dialog's own text: nothing was exported, or the command is a revert, which no export bears on.
+fn export_message(app: &PhotocraftApp, doc: DocId, scope: CloseScope) -> Option<String> {
+    let st = app.session.tracked(doc)?;
+    let (path, unchanged) = st.last_export()?;
+    let template = match (scope, unchanged) {
+        (CloseScope::Close, true) => {
+            tl!("“{name}” was exported to “{file}” and has not changed since. Do you want to save the document too before closing?")
+        }
+        (CloseScope::Close, false) => tl!("“{name}” has changed since it was exported to “{file}”. Do you want to save the changes before closing?"),
+        (CloseScope::Quit, true) => {
+            tl!("“{name}” was exported to “{file}” and has not changed since. Do you want to save the document too before quitting?")
+        }
+        (CloseScope::Quit, false) => tl!("“{name}” has changed since it was exported to “{file}”. Do you want to save the changes before quitting?"),
+        (CloseScope::Revert, _) => return None,
+    };
+    Some(crate::i18n::fmt(template, &[("name", &st.doc.name), ("file", &crate::file_open::display_name(path))]))
 }
 
 /// Whether the prompt's command is Close All or Close Others over several documents, unchanged ones included: each of
@@ -882,14 +905,16 @@ pub(crate) fn host_id(app: &PhotocraftApp) -> Option<craft::ui::dialog::DialogId
 }
 
 /// Lists the open question in `dialogs` (the host's `ui.inspect` entries) under [`CONTROL_ID`], its fields adding the
-/// command it holds back, the document it asks about, how many are left to answer, the choices `ui.dialog.confirm`
-/// takes and the default one.
+/// command it holds back, the document it asks about, the file that was exported to since its last save, how many are
+/// left to answer, the choices `ui.dialog.confirm` takes and the default one.
 pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let Some(key) = host_id(app).map(|id| id.value().to_string()) else { return };
     let Some(entry) = dialogs.as_array_mut().and_then(|list| list.iter_mut().find(|d| d["id"] == key.as_str())) else { return };
     entry["id"] = json!(CONTROL_ID);
     let Some(p) = app.discard.as_ref() else { return };
-    let name = p.docs.first().and_then(|&doc| index_of(app, doc)).and_then(|i| app.session.documents().get(i)).map(|d| d.doc.name.clone());
+    let asked = p.docs.first().and_then(|&doc| app.session.tracked(doc));
+    let name = asked.map(|d| d.doc.name.clone());
+    let exported = asked.and_then(|d| d.last_export()).map(|(path, unchanged)| json!({"path": path, "unchanged": unchanged}));
     let reverts = p.id == "file.revert";
     let choices: &[&str] = match (reverts, answered_together(p) > 1 || closes_several(p)) {
         (true, _) => &["dontSave", "cancel"],
@@ -899,6 +924,7 @@ pub(crate) fn describe(app: &PhotocraftApp, dialogs: &mut Value) {
     let described = json!({
         "command": p.id,
         "document": name,
+        "exported": exported,
         "remaining": p.docs.len(),
         "choices": choices,
         "default": if reverts { "dontSave" } else { "save" },

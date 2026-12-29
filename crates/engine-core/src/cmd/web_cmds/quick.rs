@@ -165,6 +165,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         let opts = photocraft_io::ExportOptions { xmp: photocraft_io::XmpEmbed::None, ..Default::default() };
         let out = photocraft_io::export(&doc, "exr", &opts).map_err(other)?;
         write_file(&path, &out.bytes)?;
+        s.exported_to(&doc, &path);
         crate::automate_cmds::fire_event(s, "export");
         return Ok(json!({"path": path, "format": fmt, "bytes": out.bytes.len(), "warnings": out.warnings}));
     }
@@ -204,6 +205,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
             wdoc.metadata.exif = web_exif(&doc, st.metadata).map(|e| std::sync::Arc::new(e.to_vec()));
             let quality = if prefs.webp_lossless { None } else { Some((f64::from(prefs.webp_quality.clamp(1, 100)) - 1.0) * 12.0 / 99.0) };
             let warnings = crate::file_cmds::save_doc(&wdoc, &path, quality)?;
+            s.exported_to(&doc, &path);
             crate::automate_cmds::fire_event(s, "export");
             return Ok(json!({"path": path, "format": fmt, "warnings": warnings}));
         }
@@ -264,6 +266,7 @@ pub(super) fn quick_export(s: &mut Session, p: &Value) -> Result<Value> {
         _ => opt.bytes,
     };
     write_file(&path, &bytes)?;
+    s.exported_to(&doc, &path);
     crate::automate_cmds::fire_event(s, "export");
     Ok(json!({"path": path, "format": fmt, "bytes": bytes.len(), "warnings": web_warnings(&st, exif, wdoc.resolution_dpi)}))
 }

@@ -123,6 +123,24 @@ fn each_ticked_board_is_its_own_file_at_its_own_size() {
     );
 }
 
+/// Boards written one by one can leave parts of the canvas out, so they are not what the unsaved-changes question calls
+/// an export of the document.
+#[test]
+fn only_the_whole_picture_counts_as_an_export_of_the_document() {
+    let (app, _, _) = two_boards();
+    let mut h = harness(app);
+    let dir = out_dir();
+    let id = open_and_settle(&mut h);
+    export_to_path(&mut h, id, &folder(&dir));
+    assert_eq!(h.state().session.active().unwrap().last_export(), None);
+
+    h.state_mut().run("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let id = open_and_settle(&mut h);
+    let path = path_in(&dir, "photo.png");
+    export_to_path(&mut h, id, &path);
+    assert_eq!(h.state().session.active().unwrap().last_export(), Some((path.as_str(), true)));
+}
+
 #[test]
 fn an_unticked_board_is_not_written() {
     let (app, sent, [_poster, banner]) = two_boards();

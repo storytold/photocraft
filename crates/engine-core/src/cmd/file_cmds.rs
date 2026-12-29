@@ -199,6 +199,8 @@ impl crate::DocState {
         self.saved_revision = self.revision;
         self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
         self.file_in_question = false;
+        // The saved file now holds what the export did, and more.
+        self.exported = None;
         self.before.saved = self.doc.canvas_state;
         renamed
     }

@@ -88,6 +88,7 @@ pub use scratch::CliScratch;
 pub mod cmd;
 mod doc_state;
 pub mod error;
+mod exported;
 mod install;
 pub mod registry;
 mod session;
