@@ -2111,9 +2111,9 @@ fn open_as(
     if let Some(layer) = levels_layer {
         fields.set("layer", FieldValue::Json(json!(layer.0)));
     }
-    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
-    // its 0 (#27685).
-    if command == "filter.pixelate.crystallize" {
+    // Crystallize and Pointillize draw new patterns on every run: the preview and OK share a seed drawn here,
+    // and the Seed field keeps its 0 (#27685, #31653).
+    if matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.pointillize") {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
     if let Some(recorded) = recorded {

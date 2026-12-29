@@ -51,7 +51,9 @@ fn neither_the_seed_nor_the_background_colour_is_remembered() {
     s.execute("edit.undo", json!({})).unwrap();
     let reply = s.execute(POINTILLIZE, json!({})).unwrap();
     let filter = &reply["filter"];
-    assert_eq!((&filter["cellSize"], &filter["seed"], &filter["background"]), (&json!(12.0), &json!(0), &first["background"]));
+    assert_eq!((&filter["cellSize"], &filter["background"]), (&json!(12.0), &first["background"]));
+    assert_ne!(filter["seed"], json!(9), "the earlier run's seed is not remembered");
+    assert_ne!(filter["seed"], json!(0), "a run without a seed draws a fresh nonzero seed (#31653)");
 }
 
 #[test]
