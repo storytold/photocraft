@@ -15,11 +15,15 @@ use crate::dialogs::params::{self, ParamFamily};
 const NEW_SET: &str = "actionsPanel.newSet";
 /// The key of the Insert Stop… dialog.
 const INSERT_STOP: &str = "actionsPanel.insertStop";
+/// The key of the Set Options… dialog (#26763).
+const SET_OPTIONS: &str = "actionsPanel.setOptions";
 
 /// The New Set… dialog's result handler.
 pub(crate) const NEW_SET_FAMILY: ParamFamily = ParamFamily::new(|key| key == NEW_SET, run_new_set);
 /// The Insert Stop… dialog's result handler.
 pub(crate) const INSERT_STOP_FAMILY: ParamFamily = ParamFamily::new(|key| key == INSERT_STOP, run_insert_stop);
+/// The Set Options… dialog's result handler (#26763).
+pub(crate) const SET_OPTIONS_FAMILY: ParamFamily = ParamFamily::new(|key| key == SET_OPTIONS, run_set_options);
 
 /// Shows `error` in the status bar, as every refused Actions command does.
 pub(super) fn report(app: &mut PhotocraftApp, error: String) {
@@ -50,6 +54,70 @@ fn run_new_set(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResul
         }
         Err(error) => report(app, error),
     }
+}
+
+/// Set Options… on a set (#26763): its name, which OK renames the set to.
+pub(super) fn set_options_dialog(app: &mut PhotocraftApp, set: String) -> Result<Value, String> {
+    if !actions_edit_cmds::set_names(&app.session).contains(&set) {
+        return Err(tl!("The set is no longer in the list").to_string());
+    }
+    let shown = set.clone();
+    let id = params::open_param(app, SET_OPTIONS, DialogFields::new(), json!({"set": set}), move |fields: &mut DialogFields| {
+        let rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(shown.clone()))];
+        ParamDialog::command(SET_OPTIONS, tl!("Set Options"), rows).values(Bind::bound(fields))
+    });
+    Ok(json!({"dialog": id.value()}))
+}
+
+/// Renames the set the dialog opened on and keeps it selected.
+fn run_set_options(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+    let captured = params::captured(app, SET_OPTIONS);
+    let Some(set) = captured["set"].as_str().map(str::to_owned) else {
+        return report(app, tl!("The dialog names no set").to_string());
+    };
+    match app.run("actions.renameSet", json!({"set": set, "name": result.fields.text("name").unwrap_or_default()})) {
+        Ok(renamed) => {
+            if let Some(name) = renamed["set"].as_str() {
+                app.ui.actions.panel.selected = Some(ActionSelection::Set(name.to_owned()));
+            }
+        }
+        Err(error) => report(app, error),
+    }
+}
+
+/// What OK of the Delete Set question deletes (#26763).
+struct DeleteSetsTag {
+    sets: Vec<String>,
+}
+
+/// Delete on one or several sets (the menu row, the trash button or a drag to it, #26763): asks first, since the
+/// sets' actions go with them.
+pub(super) fn ask_delete_sets(app: &mut PhotocraftApp, sets: Vec<String>) -> Result<Value, String> {
+    if sets.is_empty() {
+        return Ok(Value::Null);
+    }
+    let message = match sets.as_slice() {
+        [one] => crate::i18n::fmt(tl!("Delete the set \u{201c}{set}\u{201d}?"), &[("set", one)]),
+        _ => tl!("Delete the selected sets?").to_string(),
+    };
+    let prompt = StandardPrompt::custom(message).button(PromptChoice::Proceed, tl!("OK")).button(PromptChoice::Cancel, tl!("Cancel"));
+    match crate::dialogs::alerts::open_prompt(app, prompt.tag(DeleteSetsTag { sets })) {
+        Ok(id) => Ok(json!({"dialog": id.value()})),
+        Err(_) => Err(tl!("Answer the open question first.").into()),
+    }
+}
+
+/// The `PROMPTS` row of the Delete Set question: OK deletes the sets and clears the selection. `false` for another
+/// prompt's answer.
+pub(crate) fn answer_delete_sets(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut PromptAnswer) -> bool {
+    let Some(DeleteSetsTag { sets }) = answer.take_tag::<DeleteSetsTag>() else { return false };
+    if answer.choice == PromptChoice::Proceed {
+        match app.run("actions.deleteSet", json!({"sets": sets})) {
+            Ok(_) => app.ui.actions.panel.selected = None,
+            Err(error) => report(app, error),
+        }
+    }
+    true
 }
 
 /// The action the panel's selection is in, when the list still has it.

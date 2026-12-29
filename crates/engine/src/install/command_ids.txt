@@ -1133,3 +1133,5 @@ curves.presets.list
 curves.presets.save
 curves.presets.load
 curves.presets.delete
+actions.deleteSet
+actions.renameSet
