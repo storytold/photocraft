@@ -114,14 +114,15 @@ fn stored_crossing_records_not_named_keep_todays_clamp() {
 fn no_input_pair_gives_nan_or_a_panic_at_any_depth() {
     let pairs =
         [(128.0, 128.0), (200.0, 50.0), (300.0, -20.0), (0.0, 0.0), (255.0, 255.0), (255.0, 0.0), (-50.0, -60.0), (1e30, -1e30), (-1e30, 1e30), (400.0, 300.0)];
-    for depth in [8, 16, 32] {
-        for (b, w) in pairs {
-            for gamma in [0.01, 1.0, 9.99] {
-                let mut s = ramp(depth);
-                s.execute("image.adjustments.levels", json!({"inBlack": b, "inWhite": w, "gamma": gamma})).unwrap();
-                let out = samples(&s);
-                assert!(out.iter().all(|v| v.is_finite()), "{depth}-bit ({b}, {w}) gamma {gamma}: {out:?}");
-            }
-        }
+    // Only 32-bit samples can hold a NaN, so there every pair meets every gamma; at 8 and 16 bit
+    // the gammas take turns.
+    let gammas = [0.01, 1.0, 9.99];
+    let turns = pairs.iter().enumerate().flat_map(|(i, &pair)| [(8, pair, gammas[i % 3]), (16, pair, gammas[(i + 1) % 3])]);
+    let float = pairs.iter().flat_map(|&pair| gammas.map(|gamma| (32, pair, gamma)));
+    for (depth, (b, w), gamma) in turns.chain(float) {
+        let mut s = ramp(depth);
+        s.execute("image.adjustments.levels", json!({"inBlack": b, "inWhite": w, "gamma": gamma})).unwrap();
+        let out = samples(&s);
+        assert!(out.iter().all(|v| v.is_finite()), "{depth}-bit ({b}, {w}) gamma {gamma}: {out:?}");
     }
 }

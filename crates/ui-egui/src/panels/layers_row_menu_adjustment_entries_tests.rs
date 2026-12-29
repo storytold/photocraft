@@ -1,16 +1,18 @@
+use craft::layers::ui::panel::MenuTarget;
+use craft::layers::ui::tree::{LayerPart, LayerRowKey};
+use craft::ui::menu::MenuRow;
 use egui::accesskit::Role;
-use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
-use egui_kittest::Harness;
+use egui::{Modifiers, Pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::{Adjustment, LayerContent};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{click, layer_id, name_point};
+use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point, right_click};
+use crate::panels::layers_tree::{PhotoLayers, row_menu, row_menu_rows};
 
 const TARGET: &str = "Masked levels";
 const PIXEL: &str = "Underlying pixels";
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
 
 fn session() -> photocraft_engine::Session {
     let mut session = photocraft_engine::Session::new();
@@ -24,18 +26,7 @@ fn session() -> photocraft_engine::Session {
     session
 }
 
-fn open_row_menu(h: &mut AppHarness, name: &str) {
-    let at = name_point(h, name);
-    h.event(Event::PointerMoved(at));
-    h.step();
-    for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
-        h.step();
-    }
-    h.run_steps(4);
-}
-
-fn menu_point(h: &AppHarness, label: &str) -> Pos2 {
+fn menu_point(h: &H, label: &str) -> Pos2 {
     let entry = h
         .query_all_by_label(label)
         .find(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox))
@@ -47,11 +38,7 @@ fn menu_point(h: &AppHarness, label: &str) -> Pos2 {
 #[test]
 fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = Harness::builder().with_size(vec2(1440.0, 1200.0)).with_max_steps(64).build_eframe(|cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), session(), crate::Services::default())
-    });
-    h.run_steps(8);
+    let mut h = harness(session());
     let target = layer_id(h.state(), TARGET);
     let pixel = layer_id(h.state(), PIXEL);
     let original = h.state().session.active().unwrap().doc.layer(target).unwrap().clone();
@@ -59,7 +46,8 @@ fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
 
     h.state_mut().run("layer.select", json!({"layer": pixel.0, "mode": "replace"})).unwrap();
     h.run_steps(3);
-    open_row_menu(&mut h, TARGET);
+    let at = name_point(&h, TARGET);
+    right_click(&mut h, at);
     let blending = menu_point(&h, "Blending Options…");
     let edit = menu_point(&h, "Edit Adjustment…");
     let replace = menu_point(&h, "Replace Adjustment");
@@ -78,12 +66,46 @@ fn replacement_from_the_row_menu_preserves_everything_except_the_adjustment() {
     assert_eq!(state.history.past_len(), steps + 1);
 
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(4);
     assert_eq!(h.state().session.active().unwrap().doc.layer(target), Some(&original));
-    open_row_menu(&mut h, PIXEL);
-    menu_point(&h, "Blending Options…");
-    for label in ["Edit Adjustment…", "Replace Adjustment"] {
-        assert!(!h.query_all_by_label(label).any(|node| matches!(node.accesskit_node().role(), Role::MenuItem | Role::MenuItemCheckBox)));
+    let app = h.state();
+    let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
+    let rows = row_menu_rows(app, &tree, &MenuTarget::new(Some(LayerRowKey::Layer(pixel))));
+    let listed = |name: &str| {
+        rows.iter().any(|row| match row {
+            MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.label().as_str() == name,
+            MenuRow::Submenu(label, _) => label.as_str() == name,
+            _ => false,
+        })
+    };
+    assert!(listed("Blending Options…") && !listed("Edit Adjustment…") && !listed("Replace Adjustment"), "a pixel layer's menu has neither entry");
+}
+
+/// An open transform box greys the Layer menu (#27896), and with it Edit Adjustment… in the menu of the layer's thumbnail:
+/// the long one of a clipped layer and the short one. The menu of its name leaves out what can't run.
+#[test]
+fn an_open_transform_box_greys_edit_adjustment_in_the_row_menus() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    // Whether the menus of the layer's name and of its thumbnail offer the entry; `None` where it isn't listed.
+    let live = |app: &PhotocraftApp, layer| {
+        [None, Some(LayerPart::Pixels)].map(|part| {
+            let mut over = MenuTarget::new(Some(LayerRowKey::Layer(layer)));
+            over.part = part;
+            let tree = PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None);
+            row_menu(app, &tree, &over).iter().find(|entry| entry.label().as_str() == "Edit Adjustment…").map(|entry| entry.is_enabled())
+        })
+    };
+    for clipped in [true, false] {
+        let mut app = PhotocraftApp::new(session(), crate::Services::default());
+        let target = app.session.active().unwrap().active_layer.unwrap();
+        if !clipped {
+            app.run("layer.releaseClippingMask", json!({})).unwrap();
+        }
+        assert_eq!(app.session.active().unwrap().doc.layer(target).unwrap().clipped, clipped);
+        assert_eq!(live(&app, target), [Some(true); 2], "clipped: {clipped}");
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, "edit.freeTransform", json!({})).unwrap();
+        assert!(app.ui.transform.is_some(), "the box opens over the layer's mask");
+        assert_eq!(live(&app, target), [None, Some(false)], "clipped: {clipped}");
     }
 }
 

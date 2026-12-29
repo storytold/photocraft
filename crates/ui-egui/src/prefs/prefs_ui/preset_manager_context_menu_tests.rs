@@ -3,7 +3,6 @@
 //! New Contour… (greyed), Rename Contour…, Delete Contour. Rename… opens the type's name dialog; Delete deletes at once
 //! and leaves nothing selected.
 
-use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton, Pos2, Rect};
 use egui_kittest::Harness;
