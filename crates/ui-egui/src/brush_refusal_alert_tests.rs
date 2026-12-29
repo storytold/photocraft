@@ -1,15 +1,14 @@
-//! #11898: when the Brush can't paint (hidden target layer, Lock All, a group's pixels), a press
-//! opens the reference application's alert with OK and paints nothing; other tools keep today's
-//! status-bar message, a group's targeted mask paints and Lock transparent pixels paints.
+//! Helpers of the refusal-alert tests: a document with a painted layer, a stroke, and the alerts it opened. The alert
+//! is opened once through `dialogs::alerts::alert`, so a second press while it is open adds none.
 
 use egui::Modifiers;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::*;
 use crate::canvas::{ToolEvent, tool_event};
 
 /// A 64 × 64 document with a painted layer active, black foreground, `tool`.
-pub(in crate::tools) fn app(tool: Tool) -> PhotocraftApp {
+pub(in crate::tools) fn app(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 64, "height": 64})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -35,8 +34,9 @@ pub(in crate::tools) fn stroke(app: &mut PhotocraftApp) {
     tool_event(app, ToolEvent::Up { x: 44.0, y: 32.0 }, Modifiers::NONE);
 }
 
+/// The messages of the open framework alerts.
 pub(in crate::tools) fn alerts(app: &PhotocraftApp) -> Vec<String> {
-    app.ui.dialogs.iter().filter(|d| d.kind == DialogKind::Error).filter_map(|d| d.fields.get("message").and_then(Value::as_str).map(str::to_string)).collect()
+    app.framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_string)).collect()
 }
 
 pub(in crate::tools) fn refused(app: &mut PhotocraftApp, want: &str) {
@@ -44,63 +44,91 @@ pub(in crate::tools) fn refused(app: &mut PhotocraftApp, want: &str) {
     stroke(app);
     assert_eq!(alerts(app), [want], "the alert, once");
     assert_eq!(steps(app), before, "nothing painted, no History step");
-    // Over the control channel it is an ordinary dialog: `ui.dialog.confirm` closes it.
-    let id = app.ui.dialogs.iter().find(|d| d.kind == DialogKind::Error).map(|d| d.id).unwrap();
-    crate::dialogs::confirm(app, id).unwrap();
-    assert!(alerts(app).is_empty());
+    let id = app.framework.dialogs.open_dialogs().first().map(|d| d.id).unwrap();
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(app, &ctx, id).unwrap();
+    assert!(alerts(app).is_empty(), "OK closes the alert");
 }
 
-#[test]
-fn a_hidden_target_layer() {
-    let mut app = app(Tool::Brush);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
-    refused(&mut app, "Could not use the brush tool because the target layer is hidden.");
-    assert!(app.ui.status.is_empty() || !app.ui.status_error, "no status-bar error as well: {:?}", app.ui.status);
+/// [`app`] with a video layer active whose clip starts at frame 2, and the playhead at frame 0.
+fn app_before_clip(tool: Tool) -> Box<PhotocraftApp> {
+    let mut app = app(tool);
+    app.run("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    app.session
+        .edit("Move Clip", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().start = 2;
+            Ok(())
+        })
+        .unwrap();
+    app
 }
 
+/// Before a video layer's clip starts no frame would keep a stroke (#31263). Its mask still takes one.
 #[test]
-fn lock_all() {
-    let mut app = app(Tool::Brush);
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
-    refused(&mut app, "Could not use the brush tool because the layer is locked.");
-}
+fn a_press_before_a_clip_starts_is_refused_in_the_status_bar() {
+    use photocraft_engine::video_cmds::NOT_STARTED;
+    let mut app = app_before_clip(Tool::Brush);
+    let before = steps(&app);
+    stroke(&mut app);
+    assert_eq!((app.ui.status.as_str(), steps(&app)), (NOT_STARTED, before));
+    assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
 
-#[test]
-fn a_group_is_active() {
-    let mut app = app(Tool::Brush);
-    app.run("layer.new.group", json!({})).unwrap();
-    assert!(app.session.active().unwrap().doc.layer(photocraft_doc::LayerId(active(&app))).unwrap().is_group());
-    refused(&mut app, "Could not use the brush tool because the pixels in a group cannot be edited without merging the group.");
-}
-
-#[test]
-fn a_groups_targeted_mask_and_lock_transparency_still_paint() {
-    let mut app = app(Tool::Brush);
-    app.run("layer.new.group", json!({})).unwrap();
     app.run("layer.layerMask.revealAll", json!({})).unwrap();
-    assert_eq!(crate::canvas::paint_target(&app), json!("mask"), "the new mask is the target");
+    stroke(&mut app);
+    assert_eq!(steps(&app), before + 2, "the mask and the stroke on it");
+
+    app.run("layer.layerMask.delete", json!({})).unwrap();
+    app.run("timeline.setFrame", json!({"frame": 2})).unwrap();
     let before = steps(&app);
     stroke(&mut app);
-    assert!(alerts(&app).is_empty(), "no alert on the mask");
-    assert_eq!(steps(&app), before + 1, "the mask was painted");
-    let mut app = self::app(Tool::Brush);
-    app.run("layer.lockLayers", json!({"transparency": true})).unwrap();
-    let before = steps(&app);
-    stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(steps(&app), before + 1, "paints on the existing pixels");
+    assert_eq!(steps(&app), before + 1, "painted once the clip has started");
 }
 
+/// Before the clip starts, a press that leaves the layer's pixels alone goes on: a Remove stroke into a new layer, and
+/// the Alt-click that picks a colour, a source or the Mixer Brush's paint.
 #[test]
-fn other_tools_keep_the_status_bar() {
-    // Wording not measured for them: today's message, no dialog.
-    let mut app = app(Tool::Pencil);
-    let id = active(&app);
-    app.run("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
+fn a_press_before_a_clip_starts_that_paints_no_frame_goes_on() {
+    let alt_tools = [Tool::Brush, Tool::MixerBrush, Tool::CloneStamp, Tool::Healing];
+    let presses = alt_tools.map(|tool| (tool, Modifiers::ALT, false)).into_iter().chain([(Tool::Remove, Modifiers::NONE, true)]);
+    for (tool, mods, new_layer) in presses {
+        let mut app = app_before_clip(tool);
+        app.ui.tool_options.remove_new_layer = new_layer;
+        app.ui.status.clear();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, mods);
+        tool_event(&mut app, ToolEvent::Up { x: 20.0, y: 32.0 }, mods);
+        assert!(!app.ui.status_error, "{tool:?}: {}", app.ui.status);
+        assert!(alerts(&app).is_empty(), "{tool:?}: {:?}", alerts(&app));
+    }
+    let mut app = app_before_clip(Tool::Remove);
+    app.ui.tool_options.remove_new_layer = false;
     stroke(&mut app);
-    assert!(alerts(&app).is_empty());
-    assert_eq!(app.ui.status, photocraft_engine::hidden_target::HIDDEN);
-    assert_eq!(tool_name(&app, Tool::Pencil), None);
-    assert_eq!(tool_name(&app, Tool::Brush), Some("brush tool"), "the one place that names the tool");
+    assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
+}
+
+/// A Remove stroke that only builds the pending brushed area runs no command, so there is nothing to refuse yet.
+#[test]
+fn a_remove_press_that_only_builds_the_pending_area_goes_on_before_a_clip_starts() {
+    let pending = [(false, false, Modifiers::NONE), (true, true, Modifiers::NONE), (true, false, Modifiers::ALT)];
+    for (after_each_stroke, subtract, mods) in pending {
+        let mut app = app_before_clip(Tool::Remove);
+        app.ui.tool_options.remove_new_layer = false;
+        app.ui.tool_options.remove_after_each_stroke = after_each_stroke;
+        app.ui.tool_options.remove_subtract = subtract;
+        app.ui.status.clear();
+        tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, mods);
+        assert!(!app.ui.status_error, "{after_each_stroke} {subtract} {mods:?}: {}", app.ui.status);
+        assert!(alerts(&app).is_empty(), "{:?}", alerts(&app));
+    }
+}
+
+/// The Remove tool fills the layer's pixels although its mask is selected (#32972), so the press itself is refused.
+#[test]
+fn a_remove_press_with_the_mask_selected_is_refused_before_a_clip_starts() {
+    let mut app = app_before_clip(Tool::Remove);
+    app.ui.tool_options.remove_new_layer = false;
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.ui.status.clear();
+    tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 32.0, pressure: 1.0 }, Modifiers::NONE);
+    assert_eq!(app.ui.status, photocraft_engine::video_cmds::NOT_STARTED);
 }

@@ -1,12 +1,17 @@
+use craft_psd::resources::encode_resource_name;
+
 use super::PSD_MAX_FILE_SIZE;
 use super::estimate::{MERGED_RENDERED, MERGED_WEIGHT, fit_psd_size, psd_version, sign_global_blocks};
 use super::merged::{cmyk_of, merged_planes, placeholder_planes};
-use super::resources::{global_block, guides_resource, keep_imported_resource, legacy_name, pascal_names_resource, path_resources, unicode_names_resource};
+use super::resources::{
+    global_block, global_layer_mask, guides_resource, imported_clipping_flatness_edit, imported_resource_data, keep_imported_resource, pascal_names_resource,
+    path_resources, unicode_names_resource,
+};
 use super::smart::{SmartOut, link_group_resource};
 use super::{
-    ColorMode, Compression, Document, Ex, GlobalLayerMask, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement,
-    MaskParameters, PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth,
-    psd_mode, q255, version_info_resource,
+    ColorMode, Compression, Document, Ex, Header, ImageData, ImageResource, Interrupt, LayerContent, LayerInfo, LayerInfoPlacement, MaskParameters,
+    PixelFormat, PsdExportOptions, PsdFile, PsdMode, ResolutionInfo, SampleType, TaggedBlock, deinterleave, ids, psd_background, psd_depth, psd_mode, q255,
+    version_info_resource,
 };
 
 /// Converts a document to a PSD file model (see [`document_to_psd_with`]).
@@ -18,30 +23,38 @@ pub fn document_to_psd(doc: &Document) -> Result<PsdFile, crate::IoError> {
 
 fn document_to_psd_with_pattern_limit(doc: &Document, limit: u64) -> Result<PsdFile, crate::IoError> {
     let patterns = crate::pattern_map::export_global_blocks_with_limit(doc, limit).map_err(crate::IoError::Unsupported)?;
-    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns)).0)
+    Ok(document_to_psd_sized_with_patterns(doc, &PsdExportOptions::default(), 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE, Some(&patterns))?.0)
 }
 
 /// Converts a document to a PSD/PSB file model, returning warnings about
 /// anything that could not be represented. The merged composite is rendered
-/// with `photocraft_compose::flatten`.
-pub fn document_to_psd_with(doc: &Document, opts: &PsdExportOptions) -> (PsdFile, Vec<String>) {
+/// with `photocraft_compose::flatten`, unless `keep_opened_merged` is on and the document still
+/// shows what the PSD it was opened from showed: then that file's stored merged image is written
+/// back as it was, whatever `merged_matte` and `merged_compression` say.
+pub fn document_to_psd_with(doc: &Document, opts: &PsdExportOptions) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, 0, &Interrupt::NONE, PSD_MAX_FILE_SIZE)
 }
 
 /// [`document_to_psd_with`] for a background save (#3389): reports progress through `ctl` after
 /// each layer record and each band of the merged composite. Once `ctl` is cancelled it stops
 /// early and returns an **incomplete** model: callers check `ctl` and discard it.
-pub(crate) fn document_to_psd_interruptible(doc: &Document, opts: &PsdExportOptions, ctl: &Interrupt) -> (PsdFile, Vec<String>) {
+pub(crate) fn document_to_psd_interruptible(doc: &Document, opts: &PsdExportOptions, ctl: &Interrupt) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, 0, ctl, PSD_MAX_FILE_SIZE)
 }
 
 /// [`document_to_psd_with`] for a document embedded `depth` smart objects deep.
-pub(super) fn document_to_psd_nested(doc: &Document, opts: &PsdExportOptions, depth: u32, ctl: &Interrupt) -> (PsdFile, Vec<String>) {
+pub(super) fn document_to_psd_nested(doc: &Document, opts: &PsdExportOptions, depth: u32, ctl: &Interrupt) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized(doc, opts, depth, ctl, PSD_MAX_FILE_SIZE)
 }
 
 /// Export with a caller-selected PSD size limit; the test suite lowers it to exercise promotion.
-pub(super) fn document_to_psd_sized(doc: &Document, opts: &PsdExportOptions, depth: u32, ctl: &Interrupt, size_limit: u64) -> (PsdFile, Vec<String>) {
+pub(super) fn document_to_psd_sized(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    depth: u32,
+    ctl: &Interrupt,
+    size_limit: u64,
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     document_to_psd_sized_with_patterns(doc, opts, depth, ctl, size_limit, None)
 }
 
@@ -52,16 +65,87 @@ fn document_to_psd_sized_with_patterns(
     ctl: &Interrupt,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
-) -> (PsdFile, Vec<String>) {
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
+    let (file, mut warnings, layered) = document_to_psd_by_mode(doc, opts, depth, ctl, size_limit, patterns)?;
+    warnings.extend(crate::text_styles_map::unsaved_style_warnings(doc, layered));
+    // A PSD holds one image of a video layer, the frame it shows, in its layer record or, in the modes written
+    // without a layer section, in the merged image. The timeline is still written.
+    if doc.walk().iter().any(|(_, _, l)| l.video.is_some()) {
+        warnings.push("video layers are saved as their current frame; save as .pcraft to keep every frame".into());
+    } else if !layered && VideoScan::new(ctl).inside(doc, depth) {
+        // The layered writer converts the contents of a smart object, which warns; these modes write only its pixels.
+        warnings.push("video layers inside smart objects are saved as their current frame; save as .pcraft to keep every frame".into());
+    }
+    Ok((file, warnings))
+}
+
+/// Looks for video layers in the native contents embedded in smart objects. Copies of a smart object, at any depth,
+/// share their contents, so each is read once.
+pub(super) struct VideoScan<'a> {
+    ctl: &'a Interrupt<'a>,
+    hasher: std::hash::RandomState,
+    /// Whether contents hold a video layer, by hash, length and depth.
+    pub(super) seen: std::collections::HashMap<(u64, usize, u32), bool>,
+}
+
+impl<'a> VideoScan<'a> {
+    pub(super) fn new(ctl: &'a Interrupt<'a>) -> Self {
+        Self { ctl, hasher: Default::default(), seen: Default::default() }
+    }
+
+    /// Whether a smart object of `doc`, itself `depth` smart objects deep, holds a video layer. Once cancelled it
+    /// reads no more: the caller discards the export.
+    pub(super) fn inside(&mut self, doc: &Document, depth: u32) -> bool {
+        depth < super::MAX_NESTING
+            && doc.walk().iter().any(|(_, _, l)| match &l.content {
+                LayerContent::Smart(sm) => match &sm.source {
+                    photocraft_doc::SmartSource::Embedded { bytes, .. } => photocraft_format::is_pcraft(bytes) && self.contents(bytes, depth + 1),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    fn contents(&mut self, bytes: &[u8], depth: u32) -> bool {
+        use std::hash::BuildHasher;
+        if self.ctl.cancelled() {
+            return false;
+        }
+        let key = (self.hasher.hash_one(bytes), bytes.len(), depth);
+        if let Some(known) = self.seen.get(&key) {
+            return *known;
+        }
+        let holds = photocraft_format::load_from_bytes(bytes).is_ok_and(|doc| doc.walk().iter().any(|(_, _, l)| l.video.is_some()) || self.inside(&doc, depth));
+        self.seen.insert(key, holds);
+        holds
+    }
+}
+
+/// The PSD model of `doc`, its warnings, and whether it has a layer section (the Indexed, Bitmap
+/// and Multichannel writers have none, so they write no type layers).
+fn document_to_psd_by_mode(
+    doc: &Document,
+    opts: &PsdExportOptions,
+    depth: u32,
+    ctl: &Interrupt,
+    size_limit: u64,
+    patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
+) -> Result<(PsdFile, Vec<String>, bool), crate::IoError> {
     let layerless_limit = opts.size_limit_psb.then_some(size_limit);
     if doc.mode == ColorMode::Multichannel {
-        return crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns);
+        let (file, warnings) = crate::multichannel_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)?;
+        return Ok((file, warnings, false));
     }
-    if let Some(file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns) {
-        return file;
+    if let Some(mut file) = crate::palette_map::document_to_psd(doc, opts.force_psb, layerless_limit, patterns)? {
+        // An Indexed document's RGB profile is written there too; Include ICC Profile off leaves it out.
+        if !opts.embed_icc {
+            file.0.resources.retain(|r| r.id != ids::ICC_PROFILE);
+        }
+        return Ok((file.0, file.1, false));
     }
     let fmt = doc.pixel_format();
-    export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)
+    let (file, warnings) = export_supported_document(doc, opts, depth, ctl, fmt, size_limit, patterns)?;
+    Ok((file, warnings, true))
 }
 
 fn export_supported_document(
@@ -72,7 +156,7 @@ fn export_supported_document(
     fmt: PixelFormat,
     size_limit: u64,
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
-) -> (PsdFile, Vec<String>) {
+) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     // A Duotone is written over its grey plate with its inks: the block it was imported with,
     // verbatim, while the inks are unedited, else one made from them (`duotone_map`). Photoshop
     // has only 8-bit Duotone: it refuses to open a 16-bit one.
@@ -105,8 +189,10 @@ fn export_supported_document(
         warnings: Vec::new(),
         guides: doc.guides.clone(),
         comps: (!crate::comps_map::comps_unchanged(doc)).then(|| (doc.layer_comps.clone(), doc.last_document_state.clone())),
+        timeline_deleted: crate::timeline_map::deleted(doc),
         smart: SmartOut::new(doc, depth),
         patterns: doc.patterns.clone(),
+        pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: psd_background(doc),
         stage: {
             let raw = doc.size.area().saturating_mul(fmt.bytes_per_pixel() as u64).saturating_mul(doc.walk().len() as u64 + 1);
@@ -139,7 +225,7 @@ fn export_supported_document(
         ImageResource::new(ids::GLOBAL_ANGLE, (doc.global_light.angle.round() as i32).to_be_bytes().to_vec()),
         ImageResource::new(ids::GLOBAL_ALTITUDE, (doc.global_light.altitude.round() as i32).to_be_bytes().to_vec()),
     ];
-    if let Some(icc) = &doc.icc_profile {
+    if let Some(icc) = doc.icc_profile.as_ref().filter(|_| opts.embed_icc) {
         resources.push(ImageResource::new(ids::ICC_PROFILE, icc.to_vec()));
     }
     if !doc.guides.horizontal.is_empty() || !doc.guides.vertical.is_empty() {
@@ -178,7 +264,7 @@ fn export_supported_document(
     // The warning-free entry point has already encoded every pattern successfully.
     // Reuse those blocks rather than allocating and converting the library a second time.
     let patterns = patterns.map_or_else(|| crate::pattern_map::export_global_blocks_with_warnings(doc, &mut ex.warnings), <[_]>::to_vec);
-    let preserved = ex.smart.finish(crate::annotations_map::export_blocks(doc, patterns));
+    let preserved = ex.smart.finish(crate::annotations_map::export_blocks(doc, patterns)?);
     // The type layers' `Txt2` is regenerated (the auto-kern modes live there, and a preserved
     // block goes stale as text is edited): one object per `TextIndex`, at the slot each layer's
     // `TySh` names (unused slots stay empty; see `photocraft_text::psd::build_txt2`). The block
@@ -198,8 +284,37 @@ fn export_supported_document(
     // as Photopea reject it (#3514). Keep the block when the file had one (round-trip its pen
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
-    let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers))
-        .then(|| photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi));
+    // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
+    // was, with the hyphenation settings brought up to date, and the export says so.
+    // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
+    // too many to split) is written without them; the other layers' objects are written as usual.
+    let hyphenation_warning = |refused: usize| {
+        format!(
+            "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
+        )
+    };
+    let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
+        match photocraft_text::psd::build_txt2_counting(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok((block, refused)) => {
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+            Err(e) => {
+                ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
+                let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+        }
+    });
+    // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
+    // Layered TIFF embeds this model with size-based PSB promotion turned off.
+    let add_plain_paths = opts.size_limit_psb && opts.maximize_compatibility && !ex.records.is_empty();
+    let preserved = crate::path_symmetry_map::with_block(doc, preserved, add_plain_paths);
     for (sig, key, data) in preserved {
         // With no type layers left the opened file's `Txt2` describes text that is gone (fonts and
         // layout caches, often most of the file): Photoshop drops it, and so does the save (#9563).
@@ -226,21 +341,25 @@ fn export_supported_document(
         tb.padding = Some(vec![0; (4 - txt2.len() % 4) % 4]);
         global_blocks.push(tb);
     }
+    // Resources regenerated from the document (`Some(None)`: dropped) replace their preserved
+    // copies: layer comps and slices while edited, the timeline while the preserved one no longer
+    // reads as the document's.
     let comps_resource = ex.comps.is_some().then(|| crate::comps_map::write_comps_resource(doc));
     let (slices_resource, slices_warning) = crate::slices_map::export_resource(doc, &ex.layer_ids);
     if let Some(warning) = slices_warning {
         ex.warnings.push(warning);
     }
+    let regenerated: Vec<(u16, Option<Vec<u8>>)> = [
+        (crate::comps_map::LAYER_COMPS, comps_resource),
+        (crate::slices_map::SLICES, slices_resource),
+        (crate::timeline_map::TIMELINE, crate::timeline_map::export_resource(doc)),
+    ]
+    .into_iter()
+    .filter_map(|(id, r)| Some((id, r?)))
+    .collect();
+    let clipping_flatness = imported_clipping_flatness_edit(doc);
     for (id, name, data) in &doc.metadata.psd_resources {
-        // Layer comps: the preserved list while unchanged, else regenerated (or dropped) below.
-        if *id == crate::comps_map::LAYER_COMPS && comps_resource.is_some() {
-            continue;
-        }
-        // Slices: the preserved resource while unchanged, else regenerated (or dropped) below.
-        if *id == crate::slices_map::SLICES && slices_resource.is_some() {
-            continue;
-        }
-        if !keep_imported_resource(doc, *id, data) {
+        if regenerated.iter().any(|(r, _)| r == id) || !keep_imported_resource(doc, *id, data) {
             continue;
         }
         // 1053 is written afresh with the extra channels. A kept copy (from a Multichannel file, or
@@ -249,20 +368,15 @@ fn export_supported_document(
         if *id == crate::channel_map::ALPHA_IDENTIFIERS {
             continue;
         }
-        let mut r = ImageResource::new(*id, data.to_vec());
-        r.name = legacy_name(name);
+        let mut r = ImageResource::new(*id, imported_resource_data(*id, data, clipping_flatness));
+        r.name = encode_resource_name(name);
         resources.push(r);
     }
     if let Some(data) = crate::annotations_map::fresh_scale_resource(doc) {
         resources.push(ImageResource::new(crate::annotations_map::MEASUREMENT_SCALE, data));
     }
     resources.extend(crate::annotations_map::fresh_count_resource(doc, &mut ex.warnings));
-    if let Some(Some(data)) = comps_resource {
-        resources.push(ImageResource::new(crate::comps_map::LAYER_COMPS, data));
-    }
-    if let Some(Some(data)) = slices_resource {
-        resources.push(ImageResource::new(crate::slices_map::SLICES, data));
-    }
+    resources.extend(regenerated.into_iter().filter_map(|(id, data)| Some(ImageResource::new(id, data?))));
     resources.push(version_info_resource(real_merged));
 
     let has_layers = !ex.records.is_empty();
@@ -300,7 +414,9 @@ fn export_supported_document(
         resources,
         layer_info,
         layer_info_placement: placement,
-        global_layer_mask: (has_layers || !global_blocks.is_empty()).then(GlobalLayerMask::default),
+        // A document without layers still keeps its mask display options; one written flat by its
+        // mode (Bitmap) has no masks to show them on and keeps its shape.
+        global_layer_mask: (has_layers || !global_blocks.is_empty() || (doc.layers.is_empty() && doc.mask_overlay.is_some())).then(|| global_layer_mask(doc)),
         global_blocks,
         layer_mask_trailing: Vec::new(),
         image_data,
@@ -312,7 +428,7 @@ fn export_supported_document(
         ex.warnings.push(warning);
     }
     sign_global_blocks(&mut file);
-    (file, ex.warnings)
+    Ok((file, ex.warnings))
 }
 
 fn add_format_warnings(doc: &Document, opts: &PsdExportOptions, fmt: PixelFormat, big: bool, has_duotone: bool, warnings: &mut Vec<String>) {
@@ -345,6 +461,13 @@ fn prepare_merged_planes<'a>(
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let real_merged = opts.maximize_compatibility || ex.records.is_empty() || duotone;
+    if real_merged
+        && opts.keep_opened_merged
+        && let Some(kept) = kept_merged_image(doc, ex, fmt)
+    {
+        ctl.progress(1.0);
+        return kept;
+    }
     let (mut planes, has_alpha) = merged_image(doc, opts, ctl, &fmt, real_merged, layers_share);
     if !has_alpha {
         planes.truncate(cc * doc.size.area() as usize * sample.bytes());
@@ -367,6 +490,45 @@ fn prepare_merged_planes<'a>(
     MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged }
 }
 
+/// The merged image of the file the document was opened from, written back as it was stored
+/// while the document still shows what it showed then (#4089): the composite the file's author
+/// saw, where our render of the same layers can differ, and the image other programs show. Any
+/// edit since, or a save to another version, depth or mode, renders it again. The extra channels
+/// are written from the document, so the kept ones must be the same planes. The import checked
+/// only the stored image's sizes when it had no extra channels to read from it, so the image must
+/// decode here: one that does not is rendered again, as a save did before.
+fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -> Option<MergedExport<'a>> {
+    let kept = photocraft_doc::PsdMergedImage::for_unchanged(doc)?;
+    let (mode, depth) = (psd_mode(fmt.mode), psd_depth(fmt.sample));
+    if fmt.mode != doc.mode || kept.version != ex.version.as_u16() || kept.depth != depth || kept.mode != mode.as_u16() {
+        return None;
+    }
+    // A 32-bit merged image is written raw only, as the render does.
+    if fmt.sample == SampleType::F32 && Compression::from_u16(kept.compression) != Compression::Raw {
+        return None;
+    }
+    let has_alpha = kept.has_alpha;
+    let warnings = ex.warnings.len();
+    let mut extra_planes = Vec::new();
+    let (extra, quick_mask_id) = append_extra_channels(doc, ex, &mut extra_planes, has_alpha, fmt.sample);
+    let channels = ex.cc + usize::from(has_alpha) + extra.len();
+    let image_data = ImageData::new(Compression::from_u16(kept.compression), kept.data.to_vec());
+    let header = u16::try_from(channels)
+        .ok()
+        .filter(|&n| n == kept.channels)
+        .map(|n| Header::new(ex.version, doc.size.width, doc.size.height, n, depth, mode))
+        .filter(|header| image_data.decode(header).is_ok_and(|planes| planes.ends_with(&extra_planes)));
+    let Some(header) = header else {
+        ex.warnings.truncate(warnings);
+        return None;
+    };
+    let image_data = match &ex.stage {
+        Some(stage) => stage.image(image_data),
+        None => image_data,
+    };
+    Some(MergedExport { header, image_data, extra, has_alpha, quick_mask_id, real_merged: true })
+}
+
 fn append_extra_channels<'a>(
     doc: &'a Document,
     ex: &mut Ex<'_>,
@@ -375,7 +537,8 @@ fn append_extra_channels<'a>(
     sample: SampleType,
 ) -> (Vec<&'a photocraft_doc::AlphaChannel>, Option<u16>) {
     let cc = ex.cc;
-    let max_extra = 56 - cc - usize::from(has_alpha);
+    // The merged transparency is stored beside a document's channels and takes none of their room (#29077).
+    let max_extra = photocraft_doc::MAX_CHANNELS.saturating_sub(cc);
     if doc.channels.len() > max_extra {
         ex.warnings.push(format!("only {max_extra} alpha channels fit in PSD; the rest were dropped"));
     }
@@ -511,7 +674,7 @@ mod pattern_failure_tests {
             for name in ["Retained first", "Refused second"] {
                 let mut surface = Surface::new(PixelFormat::RGBA8);
                 surface.fill_rect(photocraft_geom::Rect::new(0, 0, 2, 2), &[0.25, 0.5, 0.75, 1.]);
-                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, surface });
+                doc.patterns.push(Pattern { id: name.into(), name: name.into(), width: 2, height: 2, source_mode: None, source_table: None, surface });
             }
             let before = doc.clone();
             let error = document_to_psd_with_pattern_limit(&doc, 16).unwrap_err();
@@ -527,7 +690,7 @@ mod pattern_failure_tests {
 
             // The public warning-enabled API continues to return a complete model when
             // these ordinary patterns fit the production allowance.
-            let (_, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default());
+            let (_, warnings) = document_to_psd_with(&doc, &PsdExportOptions::default()).unwrap();
             assert!(!warnings.iter().any(|warning| warning.contains("omitted from PSD/PSB")), "{mode:?}: {warnings:?}");
         }
     }
