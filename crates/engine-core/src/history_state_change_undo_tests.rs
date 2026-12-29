@@ -144,3 +144,60 @@ fn purge_undo_stays_disabled_at_oldest_state_after_click() {
     assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
     assert_eq!(past(&s), 4);
 }
+
+#[test]
+fn linear_delete_state_after_forward_click_steps_back_one_row_without_discarding_middle_states() {
+    let mut s = session_with_states(5);
+    let rows_before = listed(&s);
+    assert_eq!(past(&s), 5);
+
+    // Step back from 5 to 1 via ordinary Undo, then click forward to row 4 (selected_from = row 1).
+    for _ in 0..4 {
+        assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    }
+    assert_eq!(past(&s), 1);
+    s.execute("history.selectState", json!({"state": 4})).unwrap();
+    assert_eq!(past(&s), 4);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+
+    // Deleting row 4 in linear history must remove only rows 4..=5 and leave row 3 current,
+    // keeping rows 0..=3 intact (not jumping back to row 1 and discarding rows 2..=3).
+    s.execute("history.deleteState", json!({"state": 4})).unwrap();
+    assert_eq!(past(&s), 3);
+    assert_eq!(layers(&s), 4);
+    assert_eq!(listed(&s), rows_before[..4]);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Layer"));
+}
+
+#[test]
+fn consecutive_clicks_keep_normal_step_back_undo_behaviour() {
+    // Two clicks in a row: 5 -> 3 -> 1 -> Undo steps back to 0 (not back to 3).
+    let mut s = session_with_states(5);
+    s.execute("history.selectState", json!({"state": 3})).unwrap();
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+    s.execute("history.selectState", json!({"state": 1})).unwrap();
+    assert_eq!(past(&s), 1);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Layer"));
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(past(&s), 0);
+    assert_eq!(layers(&s), 1);
+
+    // Three clicks in a row: 5 -> 3 -> 1 -> 2 -> Undo steps back to 1 (not back to 1 via State Change,
+    // and label stays New Layer rather than State Change).
+    let mut s = session_with_states(5);
+    s.execute("history.selectState", json!({"state": 3})).unwrap();
+    s.execute("history.selectState", json!({"state": 1})).unwrap();
+    s.execute("history.selectState", json!({"state": 2})).unwrap();
+    assert_eq!(past(&s), 2);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("New Layer"));
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(past(&s), 1);
+    assert_eq!(layers(&s), 2);
+
+    // After Undo resets the click chain, a fresh single click records State Change again.
+    s.execute("history.selectState", json!({"state": 4})).unwrap();
+    assert_eq!(past(&s), 4);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("State Change"));
+    assert_eq!(s.execute("edit.undo", json!({})).unwrap(), json!(true));
+    assert_eq!(past(&s), 1);
+}

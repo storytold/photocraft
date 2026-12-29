@@ -180,10 +180,22 @@ pub struct History {
     /// the list alone no longer tells.
     watched: Option<u64>,
     watched_left: bool,
-    /// State id current before a click in the History panel (`history.selectState`, #30338):
-    /// the next Undo returns to this state instead of stepping one row back from the clicked state.
-    /// Cleared on any move or change to the list.
-    selected_from: Option<u64>,
+    /// State recorded after a click in the History panel (`history.selectState`, #30338):
+    /// after a single click the next Undo returns to the pre-click state; consecutive clicks
+    /// keep Undo's normal step-back behaviour until another move or edit resets it.
+    selected_from: SelectedFrom,
+}
+
+/// State recorded after clicking a row in the History panel (`history.selectState`, #30338).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, craft_ui_macros::PlainData)]
+enum SelectedFrom {
+    #[default]
+    None,
+    /// A single History panel click moved away from this state id; the next Undo returns to it.
+    Single(u64),
+    /// Two or more consecutive History panel clicks occurred without an intervening edit or
+    /// Undo/Redo; Undo keeps its normal step-back behaviour until another move or edit resets it.
+    Multiple,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -340,7 +352,7 @@ impl History {
             undo_or_redo_last: false,
             watched: None,
             watched_left: false,
-            selected_from: None,
+            selected_from: SelectedFrom::None,
         }
     }
 
@@ -354,7 +366,7 @@ impl History {
         }
         self.step_run = None;
         self.undo_or_redo_last = false;
-        self.selected_from = None;
+        self.selected_from = SelectedFrom::None;
     }
 
     /// A number that identifies what the history holds: every call that changes it takes a fresh one, clones keep
@@ -838,7 +850,7 @@ impl History {
         let next = self.held_undone.take()?;
         self.changed();
         self.step_run = None;
-        self.selected_from = None;
+        self.selected_from = SelectedFrom::None;
         Some(self.step_to(next, current))
     }
 
@@ -892,17 +904,28 @@ impl History {
         self.step_run = Some(StepRun { anchor, stood });
     }
 
-    /// The state id current before a click in the History panel (`history.selectState`),
+    /// The state id current before a single click in the History panel (`history.selectState`),
     /// while that state is still a row other than the current one (#30338).
     pub fn selected_from(&self) -> Option<u64> {
-        self.selected_from.filter(|&id| id != self.current_id && self.row_of(id).is_some())
+        match self.selected_from {
+            SelectedFrom::Single(id) if id != self.current_id && self.row_of(id).is_some() => Some(id),
+            _ => None,
+        }
     }
 
-    /// Note the state id `id` that was current before a click in the History panel (`history.selectState`).
-    /// Call it after the jump; the steps of the jump itself cleared any earlier one.
-    pub fn set_selected_from(&mut self, id: u64) {
+    /// Whether the cursor arrived here via one or more consecutive History panel clicks
+    /// (`history.selectState`) with no intervening edit or Undo/Redo.
+    pub fn in_state_click_chain(&self) -> bool {
+        matches!(self.selected_from, SelectedFrom::Multiple) || self.selected_from().is_some()
+    }
+
+    /// Record a History panel click (`history.selectState`) that left state `from`.
+    /// When `chained` is true (another click already brought the cursor to `from`), consecutive
+    /// clicks keep Undo's normal step-back behaviour instead of jumping back to `from`.
+    /// Call after the jump; the steps of the jump itself cleared any earlier state.
+    pub fn note_state_click(&mut self, from: u64, chained: bool) {
         self.changed();
-        self.selected_from = Some(id);
+        self.selected_from = if chained { SelectedFrom::Multiple } else { SelectedFrom::Single(from) };
     }
 
     /// Note that Edit › Undo or Redo made the move just taken, for Toggle Last State (#29663). Call it after the move.
@@ -1412,7 +1435,7 @@ impl History {
         self.held_undone = None;
         self.step_run = None;
         self.undo_or_redo_last = false;
-        self.selected_from = None;
+        self.selected_from = SelectedFrom::None;
         self.reset_brush_source();
     }
 

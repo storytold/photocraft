@@ -144,6 +144,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({ "state": target, "changed": false }));
     }
     let from = st.history.current_id();
+    let chained = st.history.in_state_click_chain();
     st.coalesce = None;
     let target_before = st.channel_view.target;
     // Step the history itself (pointer moves, no pixels touched), then make the reached state
@@ -221,7 +222,7 @@ fn select_state(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.prefs().legacy_undo_keys
         && let Some(st) = s.active_mut()
     {
-        st.history.set_selected_from(from);
+        st.history.note_state_click(from, chained);
     }
     Ok(json!({ "state": target, "changed": true, "current": label, "targetKept": kept }))
 }

@@ -322,7 +322,7 @@ impl Session {
         let changed = st.history.current_visibility().to_vec();
         let samplers = st.history.recorded_color_sampler_change().cloned();
         let Some((mut d, layers)) = st.history.rollback() else {
-            let undone = self.undo();
+            let undone = self.step_back();
             if undone && let Some(st) = self.active_mut() {
                 st.history.clear_redo();
             }
