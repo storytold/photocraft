@@ -34,8 +34,8 @@ fn export(selected: &[usize]) -> (usize, Vec<String>) {
     let ids: Vec<u64> = selected.iter().map(|&row| app.session.analysis.log[row].id).collect();
     app.ui.analysis.log_selected = craft::behavior::Selection::new(ids.clone(), ids.last().copied(), ids.first().copied());
 
-    let mut h = Harness::builder().with_size(egui::vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_app(
-        |ui: &mut egui::Ui, app: &mut Box<PhotocraftApp>| {
+    let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(900.0, 400.0)).with_step_dt(1.0 / 60.0).build_app(
+        |ui: &mut egui::Ui, app: &mut PhotocraftApp| {
             if ui.ctx().fonts(|f| f.families().contains(&egui::FontFamily::Name("medium".into()))) {
                 log_panel::body(app, ui);
             }
