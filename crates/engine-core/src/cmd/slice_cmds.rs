@@ -249,10 +249,10 @@ pub(crate) fn refresh(s: &mut Session) -> bool {
     current
 }
 
-/// The document Save for Web takes its slices from: the one of `st` with its layer-based slices re-fit, and with a
-/// floating piece the one its drop will leave. `st` stays as it is, so a refused export leaves the piece floating.
+/// The document Save for Web takes its slices and pixels from: the one of `st` with its layer-based slices re-fit, and
+/// with a floating piece the one its drop will leave. `st` stays as it is, so a refused export leaves the piece floating.
 pub fn export_document(st: &DocState) -> Arc<Document> {
-    if !st.doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer) {
+    if crate::float_cmds::floating(st).is_none() && !st.doc.slices.list.iter().any(|sl| sl.origin == SliceOrigin::Layer) {
         return st.doc.clone();
     }
     // A piece that can't be placed can't be dropped either: the drop reports why.

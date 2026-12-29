@@ -2013,3 +2013,27 @@ fn quick_webp_without_conversion_embeds_the_untagged_working_rgb() {
     assert_eq!(s.active().unwrap().revision, revision);
     assert_eq!(s.active().unwrap().history.entries(), history, "no History step is added");
 }
+
+/// #30828 review: the HTML table check after the drop (its re-fit can move a slice when a scratch tile is read back
+/// between the checks) refuses with the document as it was before the drop, the piece still floating.
+#[test]
+fn a_table_refusal_after_the_drop_puts_the_floating_piece_back() {
+    fn refuse(_: &Value, cmd: &str, _: &photocraft_doc::Document) -> Result<()> {
+        Err(bad(cmd, "HTML table too large".to_string()))
+    }
+    let mut s = session(8);
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 32})).unwrap();
+    let (doc, label) = {
+        let d = s.active().unwrap();
+        (d.doc.clone(), d.history.undo_label().map(str::to_string))
+    };
+    let cmd = "file.export.saveForWebLegacy";
+    let err = save_web::drop_for_export(&mut s, &json!({}), cmd, refuse).unwrap_err();
+    assert!(err.to_string().contains("too large"), "{err}");
+    let d = s.active().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&doc, &d.doc), "the drop was taken back");
+    assert_eq!(d.history.undo_label().map(str::to_string), label);
+    assert!(!d.history.can_redo(), "nothing to redo");
+    assert_eq!(crate::float_cmds::floating(d).map(|f| f.offset), Some((32, 0)), "the piece is still floating");
+}

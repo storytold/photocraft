@@ -267,6 +267,37 @@ fn html_table_refusal(p: &Value, cmd: &str, doc: &photocraft_doc::Document) -> R
     Ok(())
 }
 
+/// Drops the floating piece for the export and re-fits the slices, then runs `recheck` on the document the export
+/// writes: the re-fit after the drop can still move a slice (a scratch tile read back between the checks before the
+/// drop and here). A refusal takes the drop back and leaves the piece floating, so it changes nothing, as the checks
+/// before the drop do. Returns that document and whether every layer-based slice could be measured.
+pub(super) fn drop_for_export(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    recheck: fn(&Value, &str, &photocraft_doc::Document) -> Result<()>,
+) -> Result<(std::sync::Arc<photocraft_doc::Document>, bool)> {
+    crate::float_cmds::before_command(s, cmd)?;
+    let lifted = s.active().and_then(|st| crate::float_cmds::floating(st).cloned().map(|f| (f, st.revision)));
+    crate::float_cmds::drop_floating(s)?;
+    // Whether the drop recorded a history step: a piece that never moved drops without one.
+    let stepped = lifted.as_ref().is_some_and(|(_, revision)| s.active().is_some_and(|st| st.revision != *revision));
+    // The re-fit after the last edit may have had to leave a layer-based slice as it was, so it runs again before the
+    // export reads them.
+    let slices_current = crate::slice_cmds::refresh(s);
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if let Err(refused) = recheck(p, cmd, &doc) {
+        if stepped {
+            s.rollback();
+        }
+        if let (Some((f, _)), Some(st)) = (lifted, s.active_mut()) {
+            st.floating = Some(crate::float_cmds::Floating { revision: st.revision, ..f });
+        }
+        return Err(refused);
+    }
+    Ok((doc, slices_current))
+}
+
 /// Export the whole image or the requested slices. Validate every selected image slice's
 /// scaled, clipped dimensions against the codec limit before writing the first slice.
 fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u8]) -> Result<()>, native_paths: bool) -> Result<Value> {
@@ -297,15 +328,7 @@ fn save_for_web_impl(s: &mut Session, p: &Value, write: &mut dyn FnMut(&str, &[u
     // The export shows the moved selection as it appears on the canvas. `Session::execute` leaves
     // it floating for this command (`keeps_floating`) so the checks above refuse without changing
     // anything; it is dropped here, for direct platform calls too.
-    crate::float_cmds::before_command(s, cmd)?;
-    crate::float_cmds::drop_floating(s)?;
-    // The re-fit after the last edit may have had to leave a layer-based slice as it was, so it runs again before the
-    // export reads them.
-    let slices_current = crate::slice_cmds::refresh(s);
-    let mut doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
-    // That re-fit can still move a slice (a scratch tile read back between the check above and here), so the table the
-    // export lays out is checked again before anything is written.
-    html_table_refusal(p, cmd, &doc)?;
+    let (mut doc, slices_current) = drop_for_export(s, p, cmd, html_table_refusal)?;
     if let Some(profile) = working_profile {
         // Tag the post-move copy, never the open document.
         std::sync::Arc::make_mut(&mut doc).icc_profile = Some(profile.to_bytes());
