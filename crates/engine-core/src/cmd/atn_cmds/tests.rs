@@ -1105,6 +1105,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),
+        ("filter.noise.reduceNoise", json!({"strength":7,"preserveDetails":51,"reduceColorNoise":12.5,"sharpenDetails":19,"removeJpegArtifact":true})),
         ("filter.stylize.emboss", json!({"angle": 135, "height": 3, "amount": 100})),
         ("image.calculations", json!({"source1":{"channel":{"color":"red"}},"source2":{"channel":{"color":"green"}},"blending":"add","scale":1,"offset":0})),
         ("image.adjustments.colorLookup", color_lookup_case()),

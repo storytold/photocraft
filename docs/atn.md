@@ -175,6 +175,7 @@ row; the action still adds only one Undo entry.
 | `Prge` | purge | Purge | `edit.purge.all`, `edit.purge.clipboard`, `edit.purge.histories`, `edit.purge.undo` |
 | `RdlB` | radialBlur | Radial Blur | `filter.blur.radialBlur` |
 | (string ID only) | rasterizeLayer | Rasterize | `layer.rasterize.layer` |
+| (string ID only) | denoise | Reduce Noise (composite settings only) | `filter.noise.reduceNoise` |
 | `Ungr` | ungroup | Release Clipping Mask | `layer.releaseClippingMask` |
 | (string ID only) | removeBackground | Remove Background | `layer.removeBackground` |
 | `RmvB` | removeBlackMatte | Remove Black Matte | `layer.matting.removeBlackMatte` |
