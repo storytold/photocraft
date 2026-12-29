@@ -152,6 +152,8 @@ struct UiRuleFacts<'a> {
     zoom_in_at_maximum: bool,
     /// Save, Paste and Place Embedded ask which services this platform has: export, the clipboard image and files.
     services: (bool, bool, bool),
+    /// File › Revert is greyed with no change to take back; a bend held under an open transform box counts as one (#29981).
+    revert_changes_nothing: bool,
     /// File › Save is greyed with nothing to save; an open transform box with a change or a file changed on disk counts (#29977).
     nothing_to_save: bool,
     /// Paste's rows read what the OS clipboard holds: (text, an image to paste), probed on focus gain and own copies;
@@ -198,6 +200,8 @@ struct ShownFacts<'a> {
     point_controls: Option<(u64, bool, bool)>,
     extras: crate::state::Extras,
     view: &'a crate::view_cmds::ViewOptions,
+    /// View › Flip Horizontal's tick, the active view's own (#8461).
+    flip_horizontal: bool,
     /// View › Show › Selection Edges keeps its check while a selection made with Extras off shows (#21684).
     selection_over_extras: bool,
     /// View › Pixel Aspect Ratio lists the saved ratios as items of their own (#9950).
@@ -249,6 +253,7 @@ impl<'a> MenuFacts<'a> {
                 point_controls: crate::canvas::PointBoxMemo::menu_state(app),
                 extras: ui.extras,
                 view: &ui.view,
+                flip_horizontal: crate::view_cmds::flip_checked(app),
                 selection_over_extras: app.active_show().selection_over_extras,
                 custom_pars: ui.shell.custom_pars.iter().map(|c| (c.name.as_str(), c.ratio.to_bits())).collect(),
                 artboard_names_hidden: prefs.artboard_names_hidden,
@@ -344,6 +349,7 @@ impl<'a> RuleFacts<'a> {
                 zoom_out_at_minimum: super::state::zoom_out_at_minimum(app),
                 zoom_in_at_maximum: super::state::zoom_in_at_maximum(app),
                 services: (app.services.export.is_some(), app.services.clipboard_get_image.is_some(), app.services.files.is_some()),
+                revert_changes_nothing: super::state::revert_changes_nothing(app),
                 nothing_to_save: {
                     let moved_on = super::state::own_file_moved_on(app);
                     super::state::nothing_to_save(app, || moved_on)

@@ -237,7 +237,7 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
     // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
     // pattern preview stays "Move".
-    if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
+    if matches!(layer.content, LayerContent::Smart(_)) && !crate::view_cmds::pattern_preview_on(app) {
         params["stepName"] = json!("Free Transform");
     }
     let params = crate::move_ui::pattern_wrap(app, params);
