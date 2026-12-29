@@ -2442,7 +2442,7 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    pub(crate) fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2514,9 +2514,14 @@ impl Session {
     /// Color Halftone screens each ink at the angle entered for its own channel, as ink (#27381).
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
         let halftone = id == crate::filters::COLOR_HALFTONE;
+        // A failure on a later ink leaves no values behind of the inks that ran before it.
+        let remembered = halftone.then(|| crate::filters::HalftoneMemory::of(self));
         self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = halftone;
         let result = self.run_each_ink(id, params, inks, key, last);
         self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = false;
+        if let (Err(_), Some(remembered)) = (&result, remembered) {
+            remembered.restore(self);
+        }
         result
     }
 

@@ -1417,6 +1417,24 @@ pub(crate) fn halftone_for_ink(params: &mut Value, position: usize) {
     }
 }
 
+/// What the session remembers of its Color Halftone runs, kept before a run on every ink so that a failure on a later
+/// ink can put it back (#27381): the inks before it ran with their own angle as Channel 1.
+pub(crate) struct HalftoneMemory(Option<serde_json::Map<String, Value>>, Option<LastRun>);
+
+impl HalftoneMemory {
+    pub(crate) fn of(s: &Session) -> Self {
+        Self(s.slot_or_default::<LastHalftoneValues>().0.clone(), s.last_runs.get(COLOR_HALFTONE).cloned())
+    }
+
+    pub(crate) fn restore(self, s: &mut Session) {
+        s.slot_or_default_mut::<LastHalftoneValues>().0 = self.0;
+        match self.1 {
+            Some(run) => s.last_runs.insert(COLOR_HALFTONE.to_owned(), run),
+            None => s.last_runs.remove(COLOR_HALFTONE),
+        };
+    }
+}
+
 /// After Color Halftone ran on every ink (#27381): the session's last values, the journal entry from `mark` on (Last
 /// Filter, a recorded action) and the reply `last` hold the four angles of `params`, as entered, not those the last
 /// ink ran with.

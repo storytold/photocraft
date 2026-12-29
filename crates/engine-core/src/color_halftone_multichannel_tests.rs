@@ -240,6 +240,22 @@ fn the_entered_angles_are_kept_not_those_of_the_last_ink() {
     assert_eq!(reply["filter"]["angles"], angles, "a call without angles takes the entered ones");
 }
 
+/// A run that fails on a later ink leaves the values of the run before it, not those the inks before the failure ran
+/// with.
+#[test]
+fn a_run_that_fails_on_a_later_ink_keeps_the_values_of_the_run_before() {
+    let mut s = converted(8);
+    s.execute(COMMAND, entered()).unwrap();
+    s.take_filter_run(COMMAND);
+    let other = json!({"maxRadius": 6, "channel1": 50, "channel2": 100, "channel3": 120, "channel4": 140});
+    // The document has no channel 99.
+    assert!(s.dispatch_on_each_ink(COMMAND, other, &[0, 1, 99]).is_err());
+    assert!(s.take_filter_run(COMMAND).is_none_or(|run| run["channel1"].as_f64() == Some(15.0)), "the dialog's values");
+    let reply = s.execute(COMMAND, json!({})).unwrap();
+    assert_eq!(reply["filter"]["maxRadius"].as_f64(), Some(5.0));
+    assert_eq!(reply["filter"]["angles"], json!([15.0, 75.0, 0.0, 30.0]));
+}
+
 /// One channel that is targeted or named is screened alone, as before.
 #[test]
 fn one_targeted_or_named_channel_changes_only_that_channel() {
