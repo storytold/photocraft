@@ -9,7 +9,7 @@ use craft::ui::layout::{CellAlign, GridFit};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::menu::Menu;
 use craft::ui::notices::{Notice, NoticeLayout};
-use craft::ui::runtime::env::{Env, Label, UnitWords, Word, WordRows, WordsOverride, with_env};
+use craft::ui::runtime::env::{Env, Label, UnitWords, Units, Word, WordRows, WordsOverride, with_env};
 use egui::Ui;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::prefs::{Unit, UnitsAndRulers};
@@ -21,9 +21,21 @@ use crate::canvas::document_display::CanvasHost;
 #[path = "info_cmyk_values_tests.rs"]
 mod info_cmyk_values_tests;
 
+mod samplers;
+#[cfg(test)]
+pub(crate) use samplers::sampler_rows;
+
+#[cfg(test)]
+#[path = "info_quick_mask_cmyk_tests.rs"]
+mod info_quick_mask_cmyk_tests;
+
 #[cfg(test)]
 #[path = "info_document_sizes_tests.rs"]
 mod info_document_sizes_tests;
+
+#[cfg(test)]
+#[path = "info_move_marquee_tests.rs"]
+mod info_move_marquee_tests;
 
 #[cfg(test)]
 #[path = "info_units_menu_tests.rs"]
@@ -34,6 +46,50 @@ const DASH: &str = "–";
 
 /// The Info panel's two equal halves.
 const HALVES: [ColumnWidth; 2] = [ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// Where the canvas keeps the viewport and the number of the frame it last measured the pointer's place in
+/// ([`note_hover_frame`]).
+fn hover_frame_id() -> egui::Id {
+    egui::Id::unique("info-hover-frame")
+}
+
+/// The viewport of the canvas that measured the pointer, and the number of the root viewport's frame it measured in. The
+/// root's count is the one clock the viewports share: every other window is run from inside the root's pass.
+type HoverFrame = (egui::ViewportId, u64);
+
+/// The canvas of the active document's own view measured the pointer's place in this pass.
+pub(crate) fn note_hover_frame(ctx: &egui::Context) {
+    let stamp: HoverFrame = (ctx.viewport_id(), ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    ctx.data_mut(|data| data.insert_temp(hover_frame_id(), stamp));
+}
+
+/// The viewport that shows the canvas, whose input a canvas drag is made of: a floating Info panel can be an OS window
+/// of its own (the dock opens native windows on every desktop build), where the pointer, buttons and keys belong to the
+/// window with the canvas. The panel's own viewport while no canvas has measured the pointer.
+fn canvas_viewport(ctx: &egui::Context) -> egui::ViewportId {
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).map_or_else(|| ctx.viewport_id(), |(viewport, _)| viewport)
+}
+
+/// The modifiers held in the viewport that shows the canvas ([`canvas_viewport`]).
+fn canvas_mods(ctx: &egui::Context) -> craft::keymap::Mods {
+    use craft::ui::runtime::pointer;
+
+    match canvas_viewport(ctx) {
+        viewport if viewport == ctx.viewport_id() => pointer::mods(ctx),
+        viewport => pointer::mods_in(ctx, viewport),
+    }
+}
+
+/// Whether the canvas has measured the pointer's place already in this frame of the app, so [`hover_pixel`] is not the
+/// place of an earlier frame.
+///
+/// The stamp holds the root viewport's frame number, which every window shares, so it answers for a panel in any window
+/// and a canvas in any window: a docked panel draws before the canvas (the dock's tree holds it), a floating one after it
+/// (the dock's windows follow the tree), and the canvas of a floating document window is drawn after the dock, so a panel
+/// in the app window or in an OS window of its own of that layout draws before it.
+fn canvas_measured_first(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<HoverFrame>(hover_frame_id())).is_some_and(|(_, frame)| frame == ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
+}
 
 /// The active document's pixel under the pointer, if the pointer is over the image.
 pub(crate) fn hover_pixel(app: &PhotocraftApp) -> Option<(i32, i32)> {
@@ -77,14 +133,8 @@ fn pointer_cmyk_sample(app: &mut PhotocraftApp, (x, y): (i32, i32)) -> Option<[f
     value
 }
 
-/// The Info panel's W and H for a size of `wh` px (the selection's or the pending crop frame's):
-/// both go through the ruler unit's formatter at `dpi`, percent of the document's `extent`.
-pub(crate) fn wh_readout(ur: &UnitsAndRulers, dpi: f64, extent: [f64; 2], wh: [f64; 2]) -> [String; 2] {
-    [ur.format(wh[0], dpi, extent[0]), ur.format(wh[1], dpi, extent[1])]
-}
-
-/// A position in the Info panel uses fixed decimals and marks percentages.
-fn position_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
+/// Positions and sizes in the Info panel use fixed decimals and mark percentages.
+fn unit_readout(units: &UnitsAndRulers, px: f64, dpi: f64, extent: f64) -> Label {
     let unit = units.rulers;
     let decimals = if unit == Unit::Millimeters { 1 } else { unit.decimals() };
     let value = unit.from_px(px, dpi, extent, units.point_size.per_inch());
@@ -147,17 +197,22 @@ fn byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Resolve a custom ICC file only when its working-space setting changes, not every pointer frame.
+/// Resolve a custom ICC file only when its working-space setting changes, or when its server stops or starts answering
+/// (the built-in converter stands in for it meanwhile), not every pointer frame.
 fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConverter {
-    let spec = &app.session.color().settings.working_cmyk;
+    let color = app.session.color();
+    let spec = &color.settings.working_cmyk;
     let key = egui::Id::unique("Info working CMYK converter");
-    if let Some((stored, converter)) = app.ctx().data(|data| data.get_temp::<(String, craft::cms::convert::CmykConverter)>(key))
+    // Read before the converter is built, so one built from the stand-in is not kept once the file answers.
+    let revision = color.working_space_revision();
+    if let Some((stored, at, converter)) = app.ctx().data(|data| data.get_temp::<(String, u64, craft::cms::convert::CmykConverter)>(key))
         && stored == *spec
+        && at == revision
     {
         return converter;
     }
     let converter = photocraft_engine::sampler_cmds::working_cmyk(&app.session);
-    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), converter.clone())));
+    app.ctx().data_mut(|data| data.insert_temp(key, (spec.clone(), revision, converter.clone())));
     converter
 }
 
@@ -165,6 +220,18 @@ fn working_cmyk_converter(app: &PhotocraftApp) -> craft::cms::convert::CmykConve
 pub(crate) fn quick_mask_k(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<u8> {
     let mask = app.session.active()?.doc.quick_mask.as_ref()?;
     Some(byte(mask.surface.sample_channel(x, y, 0)))
+}
+
+/// The CMYK cell in Quick Mask on an RGB 32-bit document (#28223): C, M and Y 0 % and K = 100 x (1 - mask) %, rounded.
+/// `None` for the cases that were not measured (8- and 16-bit, other colour modes, a mask value below 0 or above 1),
+/// which keep the composite under the pointer.
+fn quick_mask_cmyk(app: &PhotocraftApp, (x, y): (i32, i32)) -> Option<[u8; 4]> {
+    let doc = &app.session.active()?.doc;
+    if doc.mode != photocraft_doc::ColorMode::Rgb || doc.depth != photocraft_color::SampleType::F32 {
+        return None;
+    }
+    let mask = f64::from(doc.quick_mask.as_ref()?.surface.sample_channel(x, y, 0));
+    (0.0..=1.0).contains(&mask).then(|| [0, 0, 0, ((1.0 - mask) * 100.0).round() as u8])
 }
 
 /// The Color Table index of the pixel at `(x, y)` in an Indexed Color document (#17538): the index
@@ -269,9 +336,28 @@ fn classic_gradient_measure(app: &PhotocraftApp, from: [f64; 2], to: [f64; 2]) -
     InfoMeasure::move_drag([number(dx, 0), number(dy, 0)], format!("{}°", number(angle, 1)), number(dx.hypot(dy), 2))
 }
 
+/// The turn of a Perspective Crop quad's top edge, with one decimal and never a negative zero or half turn (#27203).
+fn perspective_angle(app: &PhotocraftApp, degrees: f64) -> InfoMeasure {
+    let tenths = (degrees * 10.0).round();
+    let shown = if tenths == 0.0 {
+        0.0
+    } else if tenths == -1800.0 {
+        180.0
+    } else {
+        tenths / 10.0
+    };
+    InfoMeasure::angle(format!("{}°", Env::of_root(app.ctx()).format().number_ungrouped(shown, 1)))
+}
+
+/// Whether the selected Eyedropper holds a press that samples. Its temporary use with Alt was not measured.
+pub(crate) fn eyedropper_samples(app: &PhotocraftApp) -> bool {
+    app.ui.tool == crate::state::Tool::Eyedropper && app.canvas_tools.eyedropper.sampling_on(app.ctx()).is_some()
+}
+
 /// What the Info panel shows now: the colour under the pointer (RGB and CMYK, or one K row in Quick Mask), its
 /// position, the selection's or pending crop frame's size (with the Ruler tool, a drawn ruler's point and size), the
-/// document size and the Color Sampler `samplers`. A guide being dragged (#5728) shows its position on its own axis
+/// document size and `samplers`, extra colour cells (the panel passes none: Color Samplers have their own cells below,
+/// #11735). A guide being dragged (#5728) shows its position on its own axis
 /// only, even when the pointer is outside the canvas. Without a document the readings are empty, which the panel
 /// shows as its no-document notice.
 pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReadout, [Label; 2])]) -> InfoReadings<'a> {
@@ -286,8 +372,15 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     let extent = [f64::from(size.width), f64::from(size.height)];
     // With the Crop tool, W and H are the pending frame's, as in Photoshop (#3145).
     // With a drawn ruler and the Ruler tool, X/Y are its point and W/H its size (#11991).
+    // While the Move tool drags a layer selection box they are the box's (#28548). A pixel selection's size stays:
+    // what shows with both is not measured.
     let ruler = ruler_rows(app);
-    let wh = ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection);
+    // With a Perspective Crop quad, W and H are the size its commit gives and A its top edge's angle (#27203).
+    let perspective = crate::perspective_crop_ui::info_values(app);
+    let wh = match &perspective {
+        Some(values) => values.size,
+        None => ruler.as_ref().and_then(|r| r.size).or(crate::crop_ui::info_size(app)).or(selection).or(crate::move_box::size(app)),
+    };
     let guide = idx.and_then(|idx| craft::ui::canvas_controls::reading::running(app.ctx(), CanvasHost::primary(app, idx).canvas_id()));
     let gradient = gradient_readout(app, units.rulers);
     let pointer = match &gradient {
@@ -295,18 +388,21 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         Some(GradientReadout::Live { start }) => Some(*start),
         None => hover_pixel(app),
     };
-    let rgba = pointer.and_then(|p| pointer_sample(app, p));
+    // While the Eyedropper samples, the colour cells are empty and X and Y still follow the pointer (#27175).
+    let sampled = pointer.filter(|_| !eyedropper_samples(app));
+    let rgba = sampled.and_then(|p| pointer_sample(app, p));
     // Indexed Color: an Idx row under R / G / B, blank off the canvas like them (#17538).
     let indexed = app.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Indexed && st.doc.color_table.is_some());
-    let index = indexed.then(|| pointer.and_then(|p| pointer_index(app, p)));
+    let index = indexed.then(|| sampled.and_then(|p| pointer_index(app, p)));
     let color = if in_quick_mask {
-        // First readout: the Quick Mask channel as K. Second readout (CMYK) stays the composite under the
-        // pointer, as today (*not measured* for Quick Mask).
-        match pointer.and_then(|p| quick_mask_k(app, p)) {
+        // First readout: the Quick Mask channel as K. Second readout (CMYK): K = 100 x (1 - mask) in an RGB 32-bit
+        // document (#28223); the other cases stay the composite under the pointer (*not measured*).
+        match sampled.and_then(|p| quick_mask_k(app, p)) {
             Some(k) => {
-                let cmyk = match rgba {
-                    Some(c) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
-                    None => [0, 0, 0, 0],
+                let cmyk = match (sampled.and_then(|p| quick_mask_cmyk(app, p)), rgba) {
+                    (Some(inks), _) => inks,
+                    (None, Some(c)) => pointer_cmyk(app, pointer, c, cmyk_space.as_ref(), working_cmyk),
+                    (None, None) => [0, 0, 0, 0],
                 };
                 Some(InfoColor::from_parts([k, k, k], cmyk))
             }
@@ -320,7 +416,7 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         })
     };
     // Measured from the rulers' zero point (#2955).
-    let at = |axis: usize, px: f64| position_readout(&units, px - origin[axis], dpi, extent[axis]);
+    let at = |axis: usize, px: f64| unit_readout(&units, px - origin[axis], dpi, extent[axis]);
     let position = match (&ruler, guide) {
         (Some(r), _) => Some([at(0, r.point[0]), at(1, r.point[1])]),
         (None, Some(g)) if g.along == craft::behavior::Axis::Y => Some([at(0, g.position), Label::Empty]),
@@ -332,9 +428,9 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
     };
     let measure = match gradient {
         Some(GradientReadout::Classic { from, to }) => Some(classic_gradient_measure(app, from, to)),
-        _ => ruler.map(|r| r.measure),
+        _ => perspective.map(|values| perspective_angle(app, values.angle)).or(ruler.map(|r| r.measure)),
     };
-    let extent_labels = wh.map(|s| wh_readout(&units, dpi, extent, s).map(Label::from));
+    let extent_labels = wh.map(|[w, h]| [unit_readout(&units, w, dpi, extent[0]), unit_readout(&units, h, dpi, extent[1])]);
     InfoReadings::new()
         .color(color)
         .position(position)
@@ -343,43 +439,6 @@ pub(crate) fn readings<'a>(app: &mut PhotocraftApp, samplers: &'a [(SamplerReado
         .document(Some([size.width, size.height]))
         .samplers(samplers)
         .index(index)
-}
-
-/// The first `N` entries of the JSON array `v` as bytes; `None` when one is missing or not a byte.
-fn channels<const N: usize>(v: &Value) -> Option<[u8; N]> {
-    let list = v.as_array()?;
-    let mut out = [0u8; N];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::try_from(list.get(i)?.as_i64()?).ok()?;
-    }
-    Some(out)
-}
-
-/// The Color Sampler points (#1046) as the panel shows them: each with its position in the current ruler
-/// unit and the same RGB/CMYK readout as the pointer (one composite pixel each). A point with no colour
-/// to read is left out.
-pub(crate) fn sampler_rows(app: &mut PhotocraftApp) -> Vec<(SamplerReadout, [Label; 2])> {
-    if app.ui.analysis.hide_color_samplers {
-        return Vec::new();
-    }
-    let readouts = sampler_readouts(app);
-    let Some(st) = app.session.active() else { return Vec::new() };
-    let (size, dpi) = (st.doc.size, f64::from(st.doc.resolution_dpi));
-    let units = &app.session.prefs().units_and_rulers;
-    readouts
-        .iter()
-        .filter_map(|s| {
-            let at = s["position"]
-                .as_array()
-                .map_or((0.0, 0.0), |a| (a.first().and_then(Value::as_f64).unwrap_or(0.0), a.get(1).and_then(Value::as_f64).unwrap_or(0.0)));
-            let (rgb, cmyk) = (channels::<3>(&s["rgb"])?, channels::<4>(&s["cmyk"])?);
-            let number = usize::try_from(s["number"].as_i64().unwrap_or(0)).unwrap_or(0);
-            // The point sits on its pixel's centre (#11725); the row names the pixel, as the pointer row does.
-            let (x, y) = (at.0.floor(), at.1.floor());
-            let labels = [position_readout(units, x, dpi, f64::from(size.width)), position_readout(units, y, dpi, f64::from(size.height))];
-            Some((SamplerReadout::from_values(number, [x as i64, y as i64], rgb, cmyk), labels))
-        })
-        .collect()
 }
 
 /// Whether the foreground or background Color Picker is open and samples the image (#19717). The system colour dialog
@@ -399,14 +458,21 @@ pub(crate) fn hint(app: &PhotocraftApp) -> Option<Label> {
     (tool_color_picker_open(app) || fill_pick).then(|| Label::from(tl!("Click image to choose new color")))
 }
 
+/// One size of the Document Sizes line: zero reads "0 bytes", as the status bar writes it, and any other size is compact.
+fn document_size_text(units: &Units, bytes: u64) -> String {
+    if bytes == 0 { units.file_size(bytes) } else { super::chrome_ui::fmt_bytes(bytes) }
+}
+
 /// Photoshop's Info panel: colour under the pointer (RGB and CMYK, or one K row in Quick Mask), position, selection size,
 /// and the hint line.
 pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let in_quick_mask = app.session.active().is_some_and(|st| st.doc.quick_mask.is_some());
-    let samplers = sampler_rows(app);
-    let readings = readings(app, &samplers);
+    let samplers = samplers::sampler_rows(app);
+    // The panel draws its samplers itself: the shared panel has one fixed readout for all of them.
+    let readings = readings(app, &[]);
     let has_document = readings.document.is_some();
-    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(super::chrome_ui::fmt_bytes));
+    let format = Env::of(ui).units();
+    let sizes = super::chrome_ui::status_values(app).document_sizes.map(|(flat, layered)| [flat, layered].map(|bytes| document_size_text(&format, bytes)));
     let units = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas, Unit::Percent];
     let current = app.session.prefs().units_and_rulers.rulers;
     // Use the reference application's English spellings only in the Info panel.
@@ -434,6 +500,7 @@ pub(super) fn info_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         None => show(ui),
     };
     apply_ruler_unit(app, picked, current);
+    samplers::show(app, ui, &samplers);
     if let Some(hint) = hint(app) {
         Text::new(hint).shade(Shade::Faint).elide(Elide::End).show(ui);
     }
@@ -580,6 +647,9 @@ fn show_quick_mask_info(
                     vec![(name(&words.length1), Some(first.clone())), (name(&words.length2), Some(second.clone()))],
                 ]);
             }
+            Some(InfoMeasure::Angle { angle, .. }) => {
+                blocks.push([vec![(name(&words.angle), Some(angle.clone()))], Vec::new()]);
+            }
             // InfoMeasure is non-exhaustive; keep today's behaviour for unknown variants.
             _ => {}
         }
@@ -607,25 +677,49 @@ fn show_quick_mask_info(
             Divider::horizontal().show(ui);
             Text::new(Label::from(line)).show(ui);
         }
-        let rgb_names = [name(&words.r), name(&words.g), name(&words.b)];
-        for (readout, position) in readings.samplers {
-            Divider::horizontal().show(ui);
-            Text::new(Label::from(format!("#{}", readout.number))).show(ui);
-            let place = [vec![(name(&words.x), Some(position[0].clone()))], vec![(name(&words.pos_y), Some(position[1].clone()))]];
-            let rgb = rgb_names.iter().zip(readout.rgb).map(|(name, value)| (name.clone(), info_number(Some(value)))).collect();
-            let cmyk = cmyk_names.iter().zip(readout.cmyk).map(|(name, value)| (name.clone(), info_percent(Some(value)))).collect();
-            info_block(ui, &place);
-            info_block(ui, &[rgb, cmyk]);
-        }
     });
     picked
 }
 
-/// What the Zoom tool's Info hint reads from the app rather than the pointer and keys: the options bar's direction,
-/// which it changes without a command, and whether a canvas drag is on, whose end shows the hint for the keys held
-/// then. The Info panel's version holds it, so the panel does not replay a stale hint.
-pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<(bool, bool)> {
-    (app.ui.tool == crate::state::Tool::Zoom).then(|| (app.ui.tool_options.zoom_in, crate::canvas::tools::in_gesture(app)))
+/// Whether a Zoom tool click zooms in: the option, or the tool held by its key.
+fn zooms_in(app: &PhotocraftApp) -> bool {
+    app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom)
+}
+
+/// What the Zoom and Hand tools' Info hints read from the app rather than the pointer and keys: the options bar's zoom
+/// direction, which it changes without a command, whether a canvas drag is on, whose end shows the hint for the
+/// keys held then, and whether the canvas has turned the selected Hand off, which a dialog's page, an eyedropper or the
+/// HUD Color Picker does without a command, whether a button is pressed in this frame or down, and the keys the Hand's
+/// hint reads: the Hand's panel then runs in the press frame, which is where it reads the keys the drag keeps its line
+/// of, and in the frame of the release, which ends the kept line. The buttons and the keys are those of the viewport
+/// that shows the canvas, which a panel in an OS window of its own does not get in its own input. The Info panel's
+/// version holds it, so the panel does not replay a stale hint.
+pub(crate) fn zoom_hint_inputs(app: &PhotocraftApp) -> Option<ZoomHintInputs> {
+    use crate::state::Tool;
+
+    matches!(app.ui.tool, Tool::Zoom | Tool::Hand).then(|| {
+        let hand = app.ui.tool == Tool::Hand;
+        let ctx = app.ctx();
+        let canvas = canvas_viewport(ctx);
+        let mods = canvas_mods(ctx);
+        (
+            zooms_in(app),
+            crate::canvas::tools::in_gesture(app),
+            hand && hand_is_off(app),
+            hand.then(|| ctx.input_for(canvas, |input| (input.pointer.any_pressed(), input.pointer.any_down()))),
+            hand.then_some((mods.alt, mods.cmd || mods.ctrl)),
+        )
+    })
+}
+
+/// [`zoom_hint_inputs`]: the zoom direction, a drag, the Hand turned off, the Hand's press and held button, and its Alt
+/// and Ctrl.
+pub(crate) type ZoomHintInputs = (bool, bool, bool, Option<(bool, bool)>, Option<(bool, bool)>);
+
+/// Whether the canvas has turned off what the selected Hand does: a dialog's pick takes the drag, a transform box holds
+/// the canvas (one still committing in the background included), or the HUD Color Picker is up.
+fn hand_is_off(app: &PhotocraftApp) -> bool {
+    app.ui.transform.is_some() || crate::color_hud::is_open(&app.ui) || crate::dialogs::canvas_input::armed(app).is_some()
 }
 
 /// A held Hand or a Move press supersedes the Rotate View hint.
@@ -647,6 +741,112 @@ fn zoom_can_step(app: &PhotocraftApp, inward: bool) -> bool {
     next as f32 != zoom
 }
 
+/// The Info line for the Hand tool: a drag scrolls the image.
+fn hand_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Drag to scroll the image in any direction.  Option and Command give more options")
+    } else {
+        tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
+    }
+}
+
+/// The Info line for a click that zooms in with no Alt held.
+fn zoom_in_line() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
+    } else {
+        tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options.")
+    }
+}
+
+/// The hint `tool` keeps while a mouse button is down: the one of its press frame, which reads the keys the press
+/// brings. Another button pressed meanwhile does not start over. The outer `None` means there is none to keep. The
+/// buttons are those of the viewport that shows the canvas.
+fn pressed_hint(ui: &egui::Ui, key: egui::Id, tool: crate::state::Tool) -> Option<Option<&'static str>> {
+    use egui::PointerButton::{Extra1, Extra2, Middle, Primary, Secondary};
+
+    // A button down since an earlier frame: `any_pressed` is also true for a second button's press.
+    let held = ui.ctx().input_for(canvas_viewport(ui.ctx()), |input| {
+        [Primary, Secondary, Middle, Extra1, Extra2].into_iter().any(|button| input.pointer.button_down(button) && !input.pointer.button_pressed(button))
+    });
+    if !held {
+        return None;
+    }
+    ui.ctx().data(|data| data.get_temp::<PressedHint>(key)).filter(|(of, _)| *of == tool).map(|(_, hint)| hint)
+}
+
+/// The tool that showed a hint, and the hint.
+type PressedHint = (crate::state::Tool, Option<&'static str>);
+
+/// The Hand tool's Info hint over the image (#28541): Alt lends the Zoom tool zooming out and Ctrl zooming in, with
+/// Alt first when both are held, as the canvas does. While the mouse button is down the hint stays what it was at the
+/// press. The Ctrl and Alt lines stay empty when the zoom is at its limit in their direction; the plain Hand line shows
+/// at any zoom. Off the image, and while the canvas has turned the Hand off (a dialog's pick, a transform that is still
+/// committing, the HUD Color Picker), the hint is not measured and stays empty.
+fn hand_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'static str> {
+    let tool = crate::state::Tool::Hand;
+    let sizing = ui.is_sizing_pass();
+    let candidate_key = key.with("hand-press-candidate");
+    let frame = ui.ctx().cumulative_frame_nr();
+    // The line of the press frame, before the pointer's place was checked (see below), for the frame after it only.
+    let candidate = ui
+        .ctx()
+        .data(|data| data.get_temp::<PressCandidate>(candidate_key))
+        .filter(|(of, _, pressed_in)| *of == tool && *pressed_in + 1 >= frame)
+        .map(|(_, line, _)| line);
+    if !sizing {
+        ui.ctx().data_mut(|data| data.remove::<PressCandidate>(candidate_key));
+    }
+    // The HUD Color Picker takes its press from the Hand. The panel can first run after the press, when the line kept is
+    // still the hover's, so this comes before the kept line.
+    if crate::color_hud::is_open(&app.ui) {
+        if !sizing {
+            ui.ctx().data_mut(|data| data.insert_temp::<PressedHint>(key, (tool, None)));
+        }
+        return None;
+    }
+    if let Some(kept) = pressed_hint(ui, key, tool) {
+        // The canvas sets the pointer's place after a docked panel has drawn, so a pointer that reached the image in
+        // the frame of the press left the press frame's line measured off the image (or the reverse). The frame after
+        // it reads the place of the press: the line of the press frame's keys is kept or dropped by that. Only a panel
+        // that drew before the canvas leaves a candidate (see `canvas_measured_first`); one drawn after it has read the
+        // place of the press already.
+        let Some(line) = candidate else { return kept };
+        let hint = hover_pixel(app).map(|_| line);
+        if !sizing {
+            ui.ctx().data_mut(|data| data.insert_temp::<PressedHint>(key, (tool, hint)));
+        }
+        return hint;
+    }
+    let mods = canvas_mods(ui.ctx());
+    let line = (!hand_is_off(app)).then(|| {
+        if mods.alt {
+            zoom_can_step(app, false).then(|| tl!("Zoom out"))
+        } else if mods.cmd || mods.ctrl {
+            zoom_can_step(app, true).then(zoom_in_line)
+        } else {
+            Some(hand_line())
+        }
+    });
+    let line = line.flatten();
+    let hint = hover_pixel(app).and(line);
+    if !sizing {
+        let ctx = ui.ctx();
+        // A floating panel draws after the canvas and has read the place of the press already.
+        let candidate_line = line.filter(|_| ctx.input_for(canvas_viewport(ctx), |input| input.pointer.any_pressed()) && !canvas_measured_first(ctx));
+        ctx.data_mut(|data| {
+            data.insert_temp::<PressedHint>(key, (tool, hint));
+            if let Some(line) = candidate_line {
+                data.insert_temp::<PressCandidate>(candidate_key, (tool, line, frame));
+            }
+        });
+    }
+    hint
+}
+
+/// The line a press frame's keys give the Hand tool, whatever the pointer's place was then, and the frame of the press.
+type PressCandidate = (crate::state::Tool, &'static str, u64);
+
 /// The Zoom tool's Info hint (#17963): the zoom in or out a click makes over the image, flipped by Alt, or the
 /// general line off the image and when the click cannot zoom further (#17964). Space alone is the temporary Hand tool
 /// and shows its hint (#17965); Ctrl is the temporary Move tool, whose hint is its own item. While the mouse button is
@@ -655,28 +855,21 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
     use craft::ui::runtime::{keys, pointer};
 
     let ctx = ui.ctx();
-    // The press frame reads the keys it brings; the frames after it keep that hint.
-    if ui.input(|input| input.pointer.any_down() && !input.pointer.any_pressed())
-        && let Some(hint) = ctx.data(|data| data.get_temp::<Option<&'static str>>(key))
-    {
+    if let Some(hint) = pressed_hint(ui, key, crate::state::Tool::Zoom) {
         return hint;
     }
 
     let mods = pointer::mods(ctx);
     let command = mods.cmd || mods.ctrl;
     let space = keys::held(ctx).contains(&craft::keymap::Key::Space);
-    let mode_in = app.ui.tool_options.zoom_in || crate::spring_tools::holds(app, crate::state::Tool::Zoom);
+    let mode_in = zooms_in(app);
     let general = tl!("Click or drag over the image to enlarge it. The options bar sets the zoom direction.");
     let hint = if command && (!space || mods.alt) {
         None
     } else if app.hover_doc.is_none() {
         Some(general)
     } else if space && !command && !mods.alt {
-        Some(if cfg!(target_os = "macos") {
-            tl!("Drag to scroll the image in any direction.  Option and Command give more options")
-        } else {
-            tl!("Drag to scroll the image in any direction.  Alt and Ctrl give more options")
-        })
+        Some(hand_line())
     } else {
         // Alt flips the mode; Ctrl+Space zooms in and Alt+Space out, whatever the mode.
         let inward = if mods.alt { !(mode_in || space) } else { mode_in || space };
@@ -684,16 +877,13 @@ fn zoom_hint(app: &PhotocraftApp, ui: &egui::Ui, key: egui::Id) -> Option<&'stat
             (false, _, _) => general,
             (true, true, true) => tl!("Zoom in"),
             (true, false, true) => tl!("Zoom out"),
-            (true, true, false) if cfg!(target_os = "macos") => {
-                tl!("Click to zoom in, or drag a marquee to zoom to that area.  Option and Command give more options.")
-            }
-            (true, true, false) => tl!("Click to zoom in, or drag a marquee to zoom to that area.  Alt and Ctrl give more options."),
+            (true, true, false) => zoom_in_line(),
             (true, false, false) if cfg!(target_os = "macos") => tl!("Click to zoom out. Option and Command give more options."),
             (true, false, false) => tl!("Click to zoom out. Alt and Ctrl give more options."),
         })
     };
     if !ui.is_sizing_pass() {
-        ctx.data_mut(|data| data.insert_temp(key, hint));
+        ctx.data_mut(|data| data.insert_temp::<PressedHint>(key, (crate::state::Tool::Zoom, hint)));
     }
     hint
 }
@@ -725,6 +915,57 @@ fn type_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
     }
 }
 
+/// The Info panel hint while a transform box is open (#25382): the running drag, then how the box is applied and
+/// cancelled and what the spacebar does. A corner's scale drag leaves the spacebar out, as measured.
+fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 2] {
+    use crate::state::TransformHint;
+
+    let mac = cfg!(target_os = "macos");
+    let line = match state {
+        TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
+        TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
+        TransformHint::ScaleCorner => tl!("Drag to scale the box from its corner. Enter applies the transform; Escape cancels it."),
+        TransformHint::Rotate if mac => tl!("Drag to rotate the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Rotate => tl!("Drag to rotate the box. Enter applies the transform; Escape cancels it."),
+    };
+    let spacebar = (state != TransformHint::ScaleCorner).then(|| tl!("The spacebar switches to the navigation tools."));
+    [Some(line), spacebar]
+}
+
+/// The hint of an open transform box: `None` without a box, `Some(None)` for a box that has no hint of its own. An
+/// applied transform that still commits in the background counts as no box: it is off the canvas and Enter does nothing.
+pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::state::TransformHint>> {
+    app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(crate::state::FreeTransform::hint_state)
+}
+
+/// The Info panel's hint with the Perspective Crop tool (#27203): how a quad is drawn, or what a drag from the
+/// pointer's place does to it, how the crop ends and what the spacebar does.
+fn perspective_crop_hint(app: &PhotocraftApp) -> [Option<&'static str>; 2] {
+    use crate::perspective_crop_ui::InfoHint;
+    use craft::draw::ui::crop::PerspectiveCropZone;
+
+    let mac = cfg!(target_os = "macos");
+    let line = match crate::perspective_crop_ui::info_hint(app) {
+        None => return [None, None],
+        Some(InfoHint::Define) => {
+            let options = if mac { tl!("Shift, Option and Command add options.") } else { tl!("Shift, Alt and Ctrl add options.") };
+            return [Some(tl!("Drag a box, or click its four corners, to set the area to crop.")), Some(options)];
+        }
+        Some(InfoHint::Quad(PerspectiveCropZone::Inside)) if mac => tl!("Drag to move the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Inside)) => tl!("Drag to move the crop area. Enter applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Handle)) if mac => tl!("Drag to skew the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Handle)) => tl!("Drag to skew the crop area. Enter applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Outside)) if mac => tl!("Drag to rotate the crop area. Return applies the crop; Escape cancels it."),
+        Some(InfoHint::Quad(PerspectiveCropZone::Outside)) => tl!("Drag to rotate the crop area. Enter applies the crop; Escape cancels it."),
+        // The zone is non-exhaustive: one this panel does not know shows no line.
+        Some(InfoHint::Quad(_)) => return [None, None],
+    };
+    [Some(line), Some(tl!("The spacebar switches to the navigation tools."))]
+}
+
 fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
     use craft::ui::contract::{Politeness, Show as _, announce};
     use craft::ui::display::{Divider, Text};
@@ -732,14 +973,24 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
 
     let zoom_hint_key = ui.scope_id().with("info-zoom-hint");
     let mods = pointer::mods(ui.ctx());
+    let transform = open_transform_hint(app);
     let [first, second] = match app.ui.tool {
         _ if !has_document => [None, None],
-        crate::state::Tool::Move if app.ui.transform.is_none() && mods.is_none() => temporary_move_hint(mods),
+        _ if let Some(Some(state)) = transform => transform_hint(state),
+        crate::state::Tool::Move if transform.is_none() && mods.is_none() => temporary_move_hint(mods),
         crate::state::Tool::Brush if pointer::mods(ui.ctx()).is_none() => {
             let hint = if cfg!(target_os = "macos") {
                 tl!("Drag to paint with the foreground color. Shift, Option and Command change the brush options.")
             } else {
                 tl!("Drag to paint with the foreground color. Shift, Alt and Ctrl change the brush options.")
+            };
+            [Some(hint), None]
+        }
+        crate::state::Tool::MixerBrush if mods.is_none() => {
+            let hint = if cfg!(target_os = "macos") {
+                tl!("Drag to paint with the loaded colors. Shift, Option and Command change the brush options.")
+            } else {
+                tl!("Drag to paint with the loaded colors. Shift, Alt and Ctrl change the brush options.")
             };
             [Some(hint), None]
         }
@@ -779,20 +1030,27 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
             }
         }
         crate::state::Tool::PolygonLasso => [Some(polygon_lasso_hint()), None],
+        crate::state::Tool::MagicWand => [Some(magic_wand_hint()), None],
         crate::state::Tool::MagneticLasso => {
             let outline_open = app.canvas_tools.selection.magnetic.outline().is_some();
             crate::magnetic_lasso_ui::info_hint(pointer::mods(ui.ctx()), outline_open)
         }
         crate::state::Tool::Zoom => [zoom_hint(app, ui, zoom_hint_key), None],
+        crate::state::Tool::Hand => [hand_hint(app, ui, zoom_hint_key), None],
         crate::state::Tool::Type => type_hint(app),
+        crate::state::Tool::PerspectiveCrop => perspective_crop_hint(app),
         _ => [None, None],
     };
 
     if !ui.is_sizing_pass() {
         let key = ui.scope_id().with("info-tool-hint");
         let previous = ui.ctx().data_mut(|data| {
-            if !has_document || app.ui.tool != crate::state::Tool::Zoom {
-                data.remove::<Option<&'static str>>(zoom_hint_key);
+            if !has_document || !matches!(app.ui.tool, crate::state::Tool::Zoom | crate::state::Tool::Hand) {
+                data.remove::<PressedHint>(zoom_hint_key);
+                data.remove::<PressCandidate>(zoom_hint_key.with("hand-press-candidate"));
+            } else if app.ui.tool == crate::state::Tool::Hand && matches!(transform, Some(Some(_))) {
+                // A press under the transform box is not the Hand's: it keeps no line if the box closes before the release.
+                data.insert_temp::<PressedHint>(zoom_hint_key, (crate::state::Tool::Hand, None));
             }
             let previous = data.get_temp::<Option<&'static str>>(key).flatten();
             data.insert_temp(key, first);
@@ -810,6 +1068,15 @@ fn tool_hint(app: &PhotocraftApp, ui: &mut egui::Ui, has_document: bool) {
         if let Some(second) = second {
             Text::new(second).show(ui);
         }
+    }
+}
+
+/// The Magic Wand's one-line hint: what a click and a drag do, and that the modifier keys add options.
+fn magic_wand_hint() -> &'static str {
+    if cfg!(target_os = "macos") {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Option and Command add options.")
+    } else {
+        tl!("Click to select neighboring pixels of a similar color, or drag a selection outline to move it; Shift, Alt and Ctrl add options.")
     }
 }
 
@@ -835,16 +1102,24 @@ mod info_tool_hint_tests;
 mod info_move_tool_hint_tests;
 
 #[cfg(test)]
+#[path = "info_perspective_crop_tests.rs"]
+mod info_perspective_crop_tests;
+
+#[cfg(test)]
+#[path = "info_free_transform_hint_tests.rs"]
+mod info_free_transform_hint_tests;
+
+#[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
 mod info_brush_tool_hint_tests;
 
 #[cfg(test)]
-#[path = "../info_selection_brush_hint_tests.rs"]
-mod info_selection_brush_hint_tests;
+#[path = "../info_mixer_brush_tool_hint_tests.rs"]
+mod info_mixer_brush_tool_hint_tests;
 
 #[cfg(test)]
-#[path = "../info_panel_polygonal_lasso_hint_tests.rs"]
-mod info_panel_polygonal_lasso_hint_tests;
+#[path = "../info_selection_brush_hint_tests.rs"]
+mod info_selection_brush_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_panel_magnetic_lasso_hint_tests.rs"]
@@ -863,12 +1138,20 @@ mod info_zoom_hint_limits_tests;
 mod info_temporary_hand_hint_tests;
 
 #[cfg(test)]
+#[path = "../info_hand_tool_hint_tests.rs"]
+mod info_hand_tool_hint_tests;
+
+#[cfg(test)]
+#[path = "info_magic_wand_hint_tests.rs"]
+mod info_magic_wand_hint_tests;
+
+#[cfg(test)]
 #[path = "info_type_hint_tests.rs"]
 mod info_type_hint_tests;
 
-/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working CMYK, the points while a
-/// drag carries one) they were composited for.
-pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
+/// The Info panel's Color Sampler readouts and the (document, revision, Sample Size, working spaces, whether the working
+/// space file answered, the points while a drag carries one) they were composited for.
+pub(crate) type SamplerReadouts = ((photocraft_doc::DocId, u64, u32, String, u64, Option<Vec<u64>>), std::sync::Arc<Vec<Value>>);
 
 /// The Color Sampler readouts of the active document, composited once per revision (#4528):
 /// adding, moving or deleting a sampler and every pixel edit bump the revision, so between them
@@ -879,11 +1162,14 @@ pub(crate) fn sampler_readouts(app: &mut PhotocraftApp) -> std::sync::Arc<Vec<Va
     let size = app.ui.tool_options.eyedropper.size.pixels();
     let Some(st) = app.session.active() else { return std::sync::Arc::default() };
     // Working-space edits leave document revision unchanged, but must refresh the CMYK cells.
-    let working = if st.doc.mode == photocraft_doc::ColorMode::Rgb { app.session.color().settings.working_cmyk.clone() } else { String::new() };
+    // The working RGB and Gray describe an untagged document, which its Lab readout goes through.
+    let settings = &app.session.color().settings;
+    let working = [&settings.working_cmyk, &settings.working_rgb, &settings.working_gray].map(String::as_str).join("\n");
     // A drag that carries a point shows its colour before the release places it (#14734).
     let points = crate::analysis::canvas::live_samplers(app);
     let carried = (points != st.color_samplers).then(|| points.iter().flatten().map(|v| v.to_bits()).collect::<Vec<_>>());
-    let key = (st.doc.id, st.revision, size, working, carried);
+    // Read before the readouts resolve the profile: when its file answers late, the key changes and they are redone.
+    let key = (st.doc.id, st.revision, size, working, app.session.color().working_space_revision(), carried);
     if let Some((k, v)) = &app.info_samplers
         && *k == key
     {
@@ -964,17 +1250,19 @@ mod tests {
         let pos = r.position.expect("hovered position");
         assert!(pos[0].as_str().starts_with("20") && pos[1].as_str().starts_with("30"), "got {pos:?}");
 
-        // Dragging the Eyedropper into the blue half keeps updating the Info readout.
+        // Dragging the Eyedropper into the blue half moves the position and leaves the colour cells empty (#27175).
         app.ui.tool = Tool::Eyedropper;
         step(&mut app, vec![Event::PointerButton { pos: pos2(20.5, 30.5), button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
         step(&mut app, vec![Event::PointerMoved(pos2(75.5, 40.5))]);
         let r = readings(&mut app, &[]);
-        assert_eq!(r.color.map(|c| c.rgb), Some([0, 0, 255]), "dragged blue pixel");
+        assert_eq!(r.color, None, "no colour while the button is held");
         let pos = r.position.expect("dragged position");
         assert!(pos[0].as_str().starts_with("75") && pos[1].as_str().starts_with("40"), "got {pos:?}");
 
-        // Releasing and leaving the canvas clears the readings.
+        // Releasing brings the colour back, and leaving the canvas clears the readings.
         step(&mut app, vec![Event::PointerButton { pos: pos2(75.5, 40.5), button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        step(&mut app, Vec::new());
+        assert_eq!(readings(&mut app, &[]).color.map(|c| c.rgb), Some([0, 0, 255]), "released on a blue pixel");
         step(&mut app, vec![Event::PointerGone]);
         let r = readings(&mut app, &[]);
         assert_eq!(r.color, None, "cleared after leaving canvas");
@@ -1005,3 +1293,7 @@ mod info_quick_mask_tests;
 #[cfg(test)]
 #[path = "../info_indexed_idx_tests.rs"]
 mod info_indexed_idx_tests;
+
+#[cfg(test)]
+#[path = "../info_eyedropper_drag_readout_tests.rs"]
+mod info_eyedropper_drag_readout_tests;

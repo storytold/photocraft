@@ -6,7 +6,8 @@ use super::{Adjustment, ColorMode, EngineError, Layer, LayerContent, Result, Ses
 
 /// Add an adjustment layer above the active one; it takes the mask `mask_new_layer` builds from `p` (a path, the selection, or the default white mask).
 /// Optional opacity is a 0..1 fraction, validated before the creation edit.
-pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &str) -> Result<Value> {
+/// `kind_label` names the layer and the history state.
+pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str, p: &Value, cmd: &str) -> Result<Value> {
     let opacity = match p.get("opacity") {
         None => 1.0,
         Some(value) => value
@@ -37,25 +38,29 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, p: &Value, cmd: &
         None | Some(Value::Null) => LabelColor::None,
         Some(v) => v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(format!("`layerColor` must be a layer color id, not {v}")))?,
     };
-    let label = format!("New {} Layer", adj.layer_label());
-    let default_name = adj.layer_label().to_string();
+    let label = format!("New {kind_label} Layer");
+    // Several layers selected is not measured (#28269): it keeps entering a collapsed active group.
+    let several = s.active().is_some_and(|st| st.selected_layers().len() > 1);
+    let place = if several { crate::layer_place::Place::Adjustment } else { crate::layer_place::Place::Auto };
+    let view_before = crate::channel_cmds::view_before_step(s);
     let id = s.edit(&label, |doc, active| {
-        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(&default_name)), LayerContent::Adjustment(adj));
+        let mut l = Layer::new(name.clone().unwrap_or_else(|| doc.next_layer_name(kind_label)), LayerContent::Adjustment(adj));
         // The menu omits Amount. A script can set it and let the new layer choose a seed.
         if p.get("amount").is_some_and(|amount| !amount.is_null())
             && let LayerContent::Adjustment(adjustment) = &mut l.content
         {
-            crate::adjust_params::assign_grain_seed(adjustment, l.id);
+            crate::adjust_params::assign_grain_seed(adjustment);
         }
         l.opacity = opacity;
         l.blend = mode;
         l.label = color;
         mask_new_layer(doc, &mut l, p, cmd, true)?;
-        let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Adjustment);
+        let id = crate::layer_place::insert_new(doc, *active, l, place);
         crate::clip_group::settle(doc, &[id], &Default::default(), clip);
         *active = Some(id);
         Ok(id)
     })?;
+    crate::channel_cmds::target_new_mask_over_alpha(s, view_before);
     Ok(json!({ "layer": id.0 }))
 }
 
@@ -66,9 +71,10 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         return s.edit(label, |doc, _| {
             let bounds = doc.bounds();
             let selection = doc.selection.clone();
+            let icc = crate::adjust_cmds::tone_profile(doc).cloned();
             let surf = paint_surface(doc, id, p)?;
             let extent = bounds.union(&surf.content_bounds());
-            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent)?;
+            crate::color_channels::adjust(surf, colors, &adj, selection.as_ref(), extent, icc.as_ref())?;
             Ok(Value::Null)
         });
     }
@@ -98,8 +104,9 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
+        let icc = doc.icc_profile.clone();
         let surf = paint_surface(doc, id, p)?;
-        pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
+        pixels::adjust_surface_with_profile(surf, &adj, sel.as_ref(), mode, icc.as_ref()).map_err(EngineError::Other)?;
         Ok(())
     })?;
     Ok(Value::Null)
@@ -145,6 +152,7 @@ pub(crate) fn inject_kind(id: &str, params: Value) -> Value {
 pub fn adjustment_kind(a: &Adjustment) -> &'static str {
     match a {
         Adjustment::BrightnessContrast { .. } => "brightnessContrast",
+        Adjustment::Light { .. } => "light",
         Adjustment::Levels { .. } => "levels",
         Adjustment::Curves { .. } => "curves",
         Adjustment::Exposure { .. } => "exposure",
@@ -159,6 +167,7 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
         Adjustment::GradientMap { .. } => "gradientMap",
         Adjustment::SelectiveColor { .. } => "selectiveColor",
         Adjustment::ColorLookup { .. } => "colorLookup",
+        Adjustment::ClarityDehaze { .. } => "clarityDehaze",
         Adjustment::Grain { .. } => "grain",
         Adjustment::RawDevelop { .. } => "rawDevelop",
         Adjustment::Unsupported { .. } => "unsupported",
@@ -167,5 +176,144 @@ pub fn adjustment_kind(a: &Adjustment) -> &'static str {
 }
 
 #[cfg(test)]
+#[path = "new_adjustment_layer_alpha_target_tests.rs"]
+mod alpha_target_tests;
+#[cfg(test)]
 #[path = "new_adjustment_layer_closed_group_tests.rs"]
 mod closed_group_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use photocraft_geom::Rect;
+
+    #[test]
+    fn gray_gamma_22_exposure_command_and_layer_match() {
+        let area = Rect::new(0, 0, 3, 1);
+        for (depth, sample) in [(8, photocraft_color::SampleType::U8), (16, photocraft_color::SampleType::U16)] {
+            for (profile, want) in [("gray-gamma-2.2", 175.4), ("dot-gain-20-compat", 191.0), ("sgray", 191.0), ("none", 191.0)] {
+                let adjusted_on = |smart: bool, command: &str, params: Value| {
+                    let mut s = crate::session();
+                    s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": depth, "background": "white"})).unwrap();
+                    s.execute("edit.assignProfile", json!({"profile": profile})).unwrap();
+                    s.edit("Gray ramp", |doc, id| {
+                        let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                        surface.write_region(area, &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+                        Ok(())
+                    })
+                    .unwrap();
+                    if smart {
+                        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+                    }
+                    s.execute(command, params).unwrap();
+                    photocraft_compose::render(&s.active().unwrap().doc, area).into_px()
+                };
+                let adjusted = |command: &str, params: Value| adjusted_on(false, command, params);
+                let pixels = adjusted("image.adjustments.exposure", json!({"exposure": 1.0}));
+                let smart = adjusted_on(true, "image.adjustments.exposure", json!({"exposure": 1.0}));
+                let gray_channel = adjusted("image.adjustments.exposure", json!({"exposure": 1.0, "target": {"color": 0}}));
+                let layer = adjusted("layer.newAdjustmentLayer.exposure", json!({"exposure": 1.0}));
+                let quantum = 1.0 / photocraft_compose::adjustment_quantum(sample).unwrap();
+                for (a, b) in pixels.iter().zip(&layer) {
+                    assert!((a[0] - b[0]).abs() < quantum + f32::EPSILON, "{profile} {depth}-bit: command {a:?}, layer {b:?}");
+                }
+                for (a, b) in pixels.iter().zip(&smart) {
+                    assert!((a[0] - b[0]).abs() < quantum + f32::EPSILON, "{profile} {depth}-bit: command {a:?}, smart filter {b:?}");
+                }
+                assert_eq!(gray_channel, pixels, "{profile} {depth}-bit: targeting the gray component uses the same transfer");
+                assert!((pixels[1][0] * 255.0 - want).abs() < 0.6, "{profile} {depth}-bit: {:?}", pixels[1]);
+            }
+        }
+    }
+
+    /// A Duotone document keeps the grayscale image's profile, but none of its Exposures follow it.
+    #[test]
+    fn duotone_exposure_command_layer_and_smart_filter_match() {
+        let area = Rect::new(0, 0, 3, 1);
+        let exposed = |smart: bool, command: &str| {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": 8, "background": "white"})).unwrap();
+            s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+            s.edit("Gray ramp", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                surface.write_region(area, &[2.0 / 255.0, 1.0, 128.0 / 255.0, 1.0, 240.0 / 255.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+            s.execute("image.mode.duotone", json!({"type": "monotone"})).unwrap();
+            if smart {
+                s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+            }
+            s.execute(command, json!({"exposure": 1.0})).unwrap();
+            photocraft_compose::render(&s.active().unwrap().doc, area).into_px()
+        };
+        let pixels = exposed(false, "image.adjustments.exposure");
+        for (name, other) in [("layer", exposed(false, "layer.newAdjustmentLayer.exposure")), ("smart filter", exposed(true, "image.adjustments.exposure"))] {
+            for (a, b) in pixels.iter().zip(&other) {
+                assert!((a[0] - b[0]).abs() < 1.5 / 255.0, "command {a:?}, {name} {b:?}");
+            }
+        }
+    }
+
+    /// The rendered stages of a smart object are kept: a Grayscale document's Exposure is not reused once it is Duotone.
+    #[test]
+    fn a_duotone_smart_filter_does_not_reuse_the_grayscale_result() {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 3, "height": 1, "mode": "gray", "depth": 8, "background": "white"})).unwrap();
+        s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"})).unwrap();
+        s.edit("Gray", |doc, id| {
+            let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+            surface.write_region(Rect::new(0, 0, 3, 1), &[0.5, 1.0, 0.5, 1.0, 0.5, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute("image.adjustments.exposure", json!({"exposure": 1.0})).unwrap();
+        let st = s.active().unwrap();
+        let LayerContent::Smart(sm) = &st.doc.layer(st.active_layer.unwrap()).unwrap().content else { panic!("not a Smart Object") };
+        let gray = crate::cmd::smart_cmds::render(&st.doc, sm).unwrap().unwrap();
+        let mut duotone = (*st.doc).clone();
+        duotone.mode = photocraft_color::ColorMode::Duotone;
+        let toned = crate::cmd::smart_cmds::render(&duotone, sm).unwrap().unwrap();
+        assert!(toned.rgba(1, 0)[0] > gray.rgba(1, 0)[0] + 0.03, "{:?} against {:?}", toned.rgba(1, 0), gray.rgba(1, 0));
+    }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_lab_channels() {
+        check_channel_exposure("lab", |tone| tone);
+    }
+
+    #[test]
+    fn exposure_keeps_the_existing_curve_on_cmyk_channels() {
+        check_channel_exposure("cmyk", |tone| 1.0 - tone);
+    }
+
+    fn check_channel_exposure(mode: &str, stored_from_tone: impl Fn(f32) -> f32) {
+        // Exposure's 2.2 curve with its linear toe near black (#14635), as in RGB documents:
+        // one stop up from this tone still lands on the toe.
+        let tone = 2.0_f32 / 255.0;
+        let expected = stored_from_tone(tone.powf(2.2) * 2.0 * 93.4);
+        for (depth, quantum) in [(8, 255.0), (16, 65535.0)] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 1, "height": 1, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+            s.edit("Channel sample", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                let mut pixel = surface.pixel(0, 0);
+                pixel[0] = stored_from_tone(tone);
+                surface.write_pixel(0, 0, &pixel);
+                Ok(())
+            })
+            .unwrap();
+            // The command refuses these modes (#14630), so this drives the channel edit it would run.
+            s.edit("Exposure on the first channel", |doc, id| {
+                let surface = doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap();
+                let first = crate::color_channels::explicit(&json!({"target": {"color": 0}}), surface.format().mode.color_channels())?.unwrap();
+                let exposure = Adjustment::Exposure { exposure: 1.0, offset: 0.0, gamma: 1.0 };
+                crate::color_channels::adjust(surface, first, &exposure, None, Rect::new(0, 0, 1, 1), None)
+            })
+            .unwrap();
+            let actual = s.active().unwrap().doc.layers[0].surface().unwrap().sample_channel(0, 0, 0);
+            assert!((actual - expected).abs() <= 0.5 / quantum + f32::EPSILON, "{mode} {depth}-bit channel: expected {expected}, got {actual}");
+        }
+    }
+}
