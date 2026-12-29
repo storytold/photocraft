@@ -2250,6 +2250,8 @@ mod extrude_grid_tests;
 #[cfg(test)]
 mod extrude_level_height_tests;
 #[cfg(test)]
+mod extrude_pyramid_tests;
+#[cfg(test)]
 mod extrude_side_shade_tests;
 #[cfg(test)]
 mod filter_gallery_glowing_edges_transparency_tests;
