@@ -1350,10 +1350,8 @@ fn headless_title(d: &crate::DocState) -> String {
     use crate::channel_cmds::ChannelTarget;
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id));
-    let background_named = doc.layers.len() > 1
-        && d.selected_layers().len() <= 1
-        && !d.channel_view.quick_mask_targeted(doc)
-        && d.channel_view.target == ChannelTarget::Composite;
+    let background_named =
+        doc.layers.len() > 1 && d.selected_layers().len() <= 1 && !d.channel_view.quick_mask_targeted(doc) && d.channel_view.target == ChannelTarget::Composite;
     let layer = layer.filter(|l| !doc.is_background(l.id) || background_named).map(|l| format!("{}, ", l.name)).unwrap_or_default();
     format!("{} ({layer}{})", doc.name, d.tab_mode_and_depth())
 }
