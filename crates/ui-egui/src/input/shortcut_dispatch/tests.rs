@@ -788,7 +788,10 @@ fn content_aware_scale_keeps_locked_background_reason() {
         assert!(st.doc.is_background(st.active_layer.unwrap()));
         assert_eq!(st.revision, revision, "the shortcut must not change the locked document");
 
-        app.session.execute("layer.lockLayers", json!({"pixels": false, "all": false})).unwrap();
+        app.session.execute("layer.setProps", json!({"locks": {"pixels": false, "all": false}})).unwrap();
+        let st = app.session.active().unwrap();
+        let locks = st.doc.layer(st.active_layer.unwrap()).unwrap().locks;
+        assert!(!locks.pixels && !locks.all, "the locks are off");
         super::dispatch(&mut app, &ctx, id);
         assert!(app.ui.status.contains("Layer from Background"), "{}", app.ui.status);
     }
@@ -1010,6 +1013,38 @@ fn delete_key_targets() {
         assert!(h.state().session.active().unwrap().doc.layer(layer).is_some(), "{key}: the layer stays");
         assert_eq!(layer_pixels(&h), before, "{key}: the layer's pixels are untouched");
     }
+}
+
+/// #30489: a layer with Lock All stays, without a history state or a message, also when it is one of several.
+#[test]
+fn delete_key_is_quiet_on_a_lock_all_layer() {
+    let mut h = harness();
+    put_focus(&mut h, Place::Canvas);
+    let s = &mut h.state_mut().session;
+    s.execute("select.deselect", json!({})).unwrap();
+    let paint = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.setProps", json!({"locked": true})).unwrap();
+    let background = s.active().unwrap().doc.layers[0].id;
+    for several in [false, true] {
+        if several {
+            h.state_mut().session.execute("layer.select", json!({"layer": background.0, "mode": "add"})).unwrap();
+        }
+        h.run_steps(2);
+        take_log(&h.ctx);
+        let state = |h: &Harness<'_, Box<PhotocraftApp>>| (names(h), h.state().session.active().unwrap().history.past_len(), h.state().ui.status.clone());
+        let before = state(&h);
+        for key in ["Delete", "Backspace"] {
+            press(&mut h, key);
+            assert_eq!(state(&h), before, "{key}, several {several}");
+            assert!(logged(&h).is_empty() && !h.state().ui.status_error, "{key}, several {several}");
+        }
+    }
+    let s = &mut h.state_mut().session;
+    s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+    s.execute("layer.setProps", json!({"locked": false})).unwrap();
+    h.run_steps(2);
+    press(&mut h, "Delete");
+    assert!(h.state().session.active().unwrap().doc.layer(paint).is_none(), "unlocked, the key deletes it");
 }
 
 /// With a smart object's filter mask targeted, Delete fills it from a selection; with no selection the layer goes.
@@ -1465,6 +1500,10 @@ fn legacy_channel_keys_follow_cmyk_lab_and_grayscale() {
         let pressed: Vec<&str> = keys.iter().map(|(key, _)| *key).collect();
         let fired = legacy_channel_fired(true, mode, json!({}), &pressed);
         for ((key, want), log) in keys.iter().zip(&fired) {
+            // A Mac keeps ⌘` for itself (`legacy_channel_keys_mac_tests`).
+            if cfg!(target_os = "macos") && *key == "Cmd+`" {
+                continue;
+            }
             assert_eq!(log, &[want.to_string()], "{mode} {key} with the box on");
         }
     }
@@ -1528,6 +1567,14 @@ fn legacy_channel_keys_do_not_restore_a_shortcut_the_user_removed() {
     let fired = legacy_channel_fired(true, "rgb", json!({"channel.target.slot3": ""}), &["Cmd+1", "Cmd+2"]);
     assert!(!fired[0].iter().any(|id| id == "channel.target.slot3"), "slot 3 stays without a key: {:?}", fired[0]);
     assert_eq!(fired[1], ["channel.target.slot4"], "the other legacy keys still apply");
+}
+
+/// #32326: a key saved for the removed Language Options composer row holds no chord, so the legacy table takes it.
+#[test]
+fn legacy_channel_keys_take_a_key_saved_for_a_removed_command() {
+    let set = json!({"type.languageOptions.middleEasternAndSouthAsianComposer": "Cmd+1"});
+    let fired = legacy_channel_fired(true, "rgb", set, &["Cmd+1"]);
+    assert_eq!(fired[0], ["channel.target.slot3"]);
 }
 
 /// #27554: the default ⌥⌘3…⌥⌘9 keys of the channel load commands give way to a chord the user assigned to another

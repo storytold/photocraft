@@ -68,7 +68,7 @@ fn boxes_in(group: &egui_kittest::Node<'_>) -> Vec<(String, egui::Rect)> {
 }
 
 #[test]
-fn the_options_box_holds_the_reference_rows_in_two_columns() {
+fn the_options_box_holds_the_reference_rows_in_two_columns_and_the_other_rows_follow() {
     let h = page();
     let options = h.get_by_role_and_label(Role::Group, "Options");
     let boxes = boxes_in(&options);
@@ -84,12 +84,8 @@ fn the_options_box_holds_the_reference_rows_in_two_columns() {
     let spring = left.iter().find(|(name, _)| name == "Spring-loaded Tool Shortcuts").map(|(_, rect)| *rect).unwrap();
     let timing = options.get_by_role_and_label(Role::SpinButton, "Timing Sensitivity").rect();
     assert!(timing.top() >= spring.bottom() && timing.left() < right.left(), "Timing Sensitivity sits under Spring-loaded Tool Shortcuts");
-}
 
-#[test]
-fn show_transformation_values_stands_below_the_box_and_photocraft_rows_follow() {
-    let h = page();
-    let options = h.get_by_role_and_label(Role::Group, "Options").rect();
+    let options = options.rect();
     let values = h.get_by_role_and_label(Role::ComboBox, "Show Transformation Values").rect();
     assert!(values.top() >= options.bottom(), "the dropdown is below the Options box: {values:?} vs {options:?}");
     let more = h.get_by_role_and_label(Role::Group, "More Options");
@@ -120,8 +116,13 @@ fn the_transformation_values_menu_lists_never_a_separator_then_the_corners() {
 }
 
 #[test]
-fn enable_gestures_edits_the_one_touch_gestures_setting() {
+fn the_boxes_that_show_a_setting_stored_elsewhere_edit_that_setting() {
     let mut h = page();
+    let zoom = h.state().session.prefs().general.zoom_with_scroll_wheel;
+    h.get_by_role_and_label(Role::CheckBox, "Zoom with Scroll Wheel").click();
+    if cfg!(target_os = "windows") {
+        h.get_by_role_and_label(Role::CheckBox, "Use WinTab").click();
+    }
     h.get_by_role_and_label(Role::CheckBox, "Enable Gestures").click();
     h.run_steps(2);
     h.get_by_label("OK").click();
@@ -129,6 +130,10 @@ fn enable_gestures_edits_the_one_touch_gestures_setting() {
     let prefs = h.state().session.prefs();
     assert!(!prefs.enhanced_controls.touch_gestures, "the touch gestures setting turned off");
     assert!(prefs.to_json()["tools"].get("enableGestures").is_none(), "no copy is stored under Tools");
+    assert_ne!(prefs.general.zoom_with_scroll_wheel, zoom, "the zoom box changes the General setting");
+    if cfg!(target_os = "windows") {
+        assert_eq!(prefs.tools.tablet_input, prefs::TabletInput::WinTab, "on: WinTab");
+    }
 
     crate::prefs_ui::open_preferences(h.state_mut(), "enhancedControls");
     h.run_steps(4);
@@ -136,15 +141,4 @@ fn enable_gestures_edits_the_one_touch_gestures_setting() {
         !h.query_all_by_role(Role::CheckBox).any(|node| label(&node).to_lowercase().contains("gesture")),
         "Enhanced Controls no longer shows a second switch for it"
     );
-}
-
-#[cfg(target_os = "windows")]
-#[test]
-fn use_wintab_is_a_check_box_over_the_tablet_input() {
-    let mut h = page();
-    h.get_by_role_and_label(Role::CheckBox, "Use WinTab").click();
-    h.run_steps(2);
-    h.get_by_label("OK").click();
-    h.run_steps(4);
-    assert_eq!(h.state().session.prefs().tools.tablet_input, prefs::TabletInput::WinTab, "on: WinTab");
 }

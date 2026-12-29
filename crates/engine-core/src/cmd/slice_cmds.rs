@@ -32,9 +32,26 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
     s.active().map(|_| ()).ok_or_else(|| "no document open".into())
 }
 
+impl Session {
+    /// Whether View › Lock Slices is on for the active document.
+    pub fn slices_locked(&self) -> bool {
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
+    }
+
+    /// The documents with View › Lock Slices on.
+    pub fn documents_with_locked_slices(&self) -> &craft_tracked::Tracked<Vec<photocraft_doc::DocId>> {
+        &self.file_menu.slices_locked
+    }
+}
+
 fn unlocked(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
-    if s.file_menu.slices_locked { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
+    if s.slices_locked() { Err("slices are locked (View › Lock Slices)".into()) } else { Ok(()) }
 }
 
 fn has_slices(s: &Session) -> std::result::Result<(), String> {
@@ -124,6 +141,31 @@ pub(crate) fn refresh(s: &mut Session) {
     }
 }
 
+/// The slice stops following its layer and keeps its rectangle and options.
+fn detach(sl: &mut Slice) {
+    sl.origin = SliceOrigin::User;
+    sl.layer = None;
+}
+
+/// Turns the layer-based slices of shown layers into user slices, for an edit that is about to
+/// merge those layers away (Flatten Image). Call it inside that edit, before the layers go; the
+/// slice of a hidden or empty layer is left for [`refresh`] to drop with its layer.
+pub(crate) fn keep_layer_slices(doc: &mut Document) {
+    let kept: Vec<u32> = doc
+        .slices
+        .list
+        .iter()
+        .filter(|sl| sl.origin == SliceOrigin::Layer && !sl.rect.is_empty())
+        .filter(|sl| sl.layer.and_then(|l| doc.path_of(l)).is_some_and(|path| doc.shown_at(&path)))
+        .map(|sl| sl.id)
+        .collect();
+    for id in kept {
+        if let Some(sl) = doc.slices.get_mut(id) {
+            detach(sl);
+        }
+    }
+}
+
 // ---------- params ----------
 
 pub(crate) fn rect_param(p: &Value) -> Option<Rect> {
@@ -175,10 +217,12 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
             *slot = v.min(4) as u32;
         }
     }
-    match p.get("background").and_then(Value::as_str) {
-        Some("none") | Some("") => sl.background = None,
-        Some(c) => sl.background = Some(hex_color(c).ok_or_else(|| bad(cmd, "background is \"none\" or \"#rrggbb\""))?),
-        None => {}
+    if let Some(c) = p.get("background").and_then(Value::as_str) {
+        (sl.background, sl.matte) = match c {
+            "none" | "" => (None, false),
+            "matte" => (None, true),
+            c => (Some(hex_color(c).ok_or_else(|| bad(cmd, "background is \"none\", \"matte\" or \"#rrggbb\""))?), false),
+        };
     }
     if let Some(a) = p.get("outsets").and_then(Value::as_array).filter(|a| a.len() == 4) {
         for (i, v) in a.iter().enumerate() {
@@ -188,8 +232,7 @@ fn apply_options(sl: &mut Slice, p: &Value, cmd: &str) -> Result<()> {
     if let Some(r) = rect_param(p) {
         if sl.origin == SliceOrigin::Layer {
             // Editing a layer-based slice's geometry promotes it to a user slice.
-            sl.origin = SliceOrigin::User;
-            sl.layer = None;
+            detach(sl);
         }
         sl.rect = r;
     }
@@ -239,6 +282,14 @@ fn stored(s: &Session, p: &Value, cmd: &str) -> Result<u32> {
     }
 }
 
+/// A slice's background as `slice.set` takes it; `None` without one.
+fn background_text(s: &Slice) -> Option<String> {
+    if s.matte {
+        return Some("matte".into());
+    }
+    s.background.map(|c| format!("#{:02x}{:02x}{:02x}", c[1], c[2], c[3]))
+}
+
 pub fn resolved_json(doc: &Document, r: &ResolvedSlice) -> Value {
     let s = r.id.and_then(|id| doc.slices.get(id));
     json!({
@@ -255,7 +306,7 @@ pub fn resolved_json(doc: &Document, r: &ResolvedSlice) -> Value {
         "message": s.map_or("", |s| s.message.as_str()),
         "alt": s.map_or("", |s| s.alt.as_str()),
         "cellText": s.map_or("", |s| s.cell_text.as_str()),
-        "background": s.and_then(|s| s.background).map(|c| format!("#{:02x}{:02x}{:02x}", c[1], c[2], c[3])),
+        "background": s.and_then(background_text),
     })
 }
 
@@ -453,7 +504,7 @@ pub(crate) fn arrange_enabled(s: &Session, id: &str, p: &Value) -> Option<std::r
 /// Whether a valid Arrange Slice call changes nothing (the slice is already at that end): dispatch keeps a floating
 /// selection floating for it, as the call neither edits the document nor adds a History step.
 pub(crate) fn arrange_does_nothing(s: &Session, id: &str, p: &Value) -> bool {
-    id == "slice.arrange" && !s.file_menu.slices_locked && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
+    id == "slice.arrange" && !s.slices_locked() && arrangement(s, p).is_ok_and(|a| a.moves.is_none())
 }
 
 fn promote(s: &mut Session, p: &Value) -> Result<Value> {
@@ -469,8 +520,7 @@ fn promote(s: &mut Session, p: &Value) -> Result<Value> {
         _ => s.edit("Promote to User Slice", |doc, _| {
             let id = store(doc, t)?;
             if let Some(sl) = doc.slices.get_mut(id) {
-                sl.origin = SliceOrigin::User;
-                sl.layer = None;
+                detach(sl);
             }
             Ok(id)
         })?,
@@ -709,7 +759,7 @@ fn list(s: &mut Session) -> Result<Value> {
         all.extend(stored_json(&d.doc, sl.id, &resolved));
     }
     let warnings: Vec<String> = slices::overflow_warning(&d.doc).into_iter().collect();
-    Ok(json!({"slices": all, "locked": s.file_menu.slices_locked, "warnings": warnings}))
+    Ok(json!({"slices": all, "locked": s.slices_locked(), "warnings": warnings}))
 }
 
 fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
@@ -762,8 +812,14 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn lock(s: &mut Session, p: &Value) -> Result<Value> {
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!s.file_menu.slices_locked);
-    s.file_menu.slices_locked = on;
+    let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    let was = s.slices_locked();
+    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
+    if on && !was {
+        s.file_menu.slices_locked.push(id);
+    } else if was && !on {
+        s.file_menu.slices_locked.retain(|locked| *locked != id);
+    }
     Ok(json!({"locked": on}))
 }
 
@@ -786,7 +842,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 r##""name":text?,"kind"|"type":"image|img|noImage|none|no-image|table"? (kind takes precedence),"url":text?,"target":text?,"##,
                 r##""message":text?,"alt":text?,"##,
                 r##""cellText":text?,"cellTextIsHtml":bool?,"horizontalAlign":n? (nonnegative, capped at 4),"verticalAlign":n? (nonnegative, capped at 4),"##,
-                r##""background":text? (none, empty, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
+                r##""background":text? (none, empty, matte, or six hex digits with optional #),"outsets":int[4]? (top, left, bottom, right; clamped to ±10000)} "##,
                 $result
             )
         };
@@ -888,6 +944,10 @@ mod divide_rounding_tests;
 mod history_name_tests;
 
 #[cfg(test)]
+#[path = "slice_cmds/matte_background_tests.rs"]
+mod matte_background_tests;
+
+#[cfg(test)]
 #[path = "slice_cmds/select_history_names_tests.rs"]
 mod select_history_names_tests;
 
@@ -906,3 +966,11 @@ mod combine_tests;
 #[cfg(test)]
 #[path = "slice_cmds/arrange_tests.rs"]
 mod arrange_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/flatten_keeps_slices_tests.rs"]
+mod flatten_keeps_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_cmds/lock_per_document_tests.rs"]
+mod lock_per_document_tests;

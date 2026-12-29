@@ -8,12 +8,12 @@ use super::menu_gate;
 /// of "Background", the A of Group from Layers (#18189), and the rows whose letter in the reference application is not
 /// the first free one (Alt+L, K links layers; Alt+L, F flattens, #15406; Smart Objects keeps its B once Link Layers
 /// holds K and Mask All Objects moves on). Edit's submenus hold a letter because the rows above them take every one of
-/// theirs (Alt+E, A opens Transform, titled Transform Points while anchors are selected, #27033); Stroke, Find
+/// theirs (Alt+E, A opens Transform, titled Transform Points or Transform Path while it transforms those, #27033); Stroke, Find
 /// and Replace Text and Define Brush Preset hold one so that no row without a shortcut loses its letter to them. All of
 /// these are the reference application's letters, except the E of Presets, which has none there. Titles and submenus are
 /// named by their English label, rows by their command id. A preferred letter is held before any row takes its first
 /// free letter, so it only falls back when the shown label lacks it or an earlier row prefers the same letter.
-pub(super) const PREFERRED: [(&str, char); 26] = [
+pub(super) const PREFERRED: [(&str, char); 28] = [
     ("File", 'F'),
     ("Edit", 'E'),
     ("Image", 'I'),
@@ -22,6 +22,7 @@ pub(super) const PREFERRED: [(&str, char); 26] = [
     ("Select", 'S'),
     ("Filter", 'T'),
     ("View", 'V'),
+    ("Plugins", 'P'),
     ("Window", 'W'),
     ("Help", 'H'),
     ("layer.new.layerFromBackground", 'B'),
@@ -34,6 +35,7 @@ pub(super) const PREFERRED: [(&str, char); 26] = [
     ("Paste Special", 'I'),
     ("Transform", 'A'),
     ("Transform Points", 'A'),
+    ("Transform Path", 'A'),
     ("Purge", 'R'),
     ("Presets", 'E'),
     ("Preferences", 'N'),
@@ -41,6 +43,34 @@ pub(super) const PREFERRED: [(&str, char); 26] = [
     ("edit.findAndReplaceText", 'X'),
     ("edit.defineBrushPreset", 'B'),
 ];
+
+/// The letters of Layer > New Adjustment Layer in English, all the reference application's (#28268): Light and Levels
+/// share L, which moves between them until Enter runs one (it runs the only enabled one at once), and Color Lookup has
+/// none. Brightness/Contrast, which has no row there, takes the first letter these leave free.
+const NEW_ADJUSTMENT_LAYER: [(&str, Option<char>); 18] = [
+    ("layer.newAdjustmentLayer.light", Some('L')),
+    ("layer.newAdjustmentLayer.vibrance", Some('R')),
+    ("layer.newAdjustmentLayer.clarityDehaze", Some('C')),
+    ("layer.newAdjustmentLayer.grain", Some('G')),
+    ("layer.newAdjustmentLayer.levels", Some('L')),
+    ("layer.newAdjustmentLayer.curves", Some('V')),
+    ("layer.newAdjustmentLayer.exposure", Some('E')),
+    ("layer.newAdjustmentLayer.hueSaturation", Some('H')),
+    ("layer.newAdjustmentLayer.colorBalance", Some('B')),
+    ("layer.newAdjustmentLayer.blackWhite", Some('K')),
+    ("layer.newAdjustmentLayer.photoFilter", Some('F')),
+    ("layer.newAdjustmentLayer.channelMixer", Some('X')),
+    ("layer.newAdjustmentLayer.colorLookup", None),
+    ("layer.newAdjustmentLayer.selectiveColor", Some('S')),
+    ("layer.newAdjustmentLayer.invert", Some('I')),
+    ("layer.newAdjustmentLayer.posterize", Some('P')),
+    ("layer.newAdjustmentLayer.threshold", Some('T')),
+    ("layer.newAdjustmentLayer.gradientMap", Some('M')),
+];
+
+fn fixed_letters(language: &str) -> &'static [(&'static str, Option<char>)] {
+    if language == "en" { &NEW_ADJUSTMENT_LAYER } else { &[] }
+}
 
 fn mnemonic_letters(language: &str) -> &'static [(&'static str, char)] {
     // Keep English Background B (#20023) and Group from Layers A (#18189). Translated menus keep their own letters.
@@ -62,12 +92,15 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let full = app.menu_show_all.full.clone();
     // The macOS bar keeps its whole menu until another command runs.
     let native = app.services.native_menu.is_some();
+    let right_aligned = app.session.prefs().workspace.align_ui_to_os_settings && os_right_handed_menus(&ctx);
     let model = items::model(app, &ctx);
     let english = |menu: &craft::menu::Menu| menu.english.clone().unwrap_or_else(|| menu.title.clone());
     let mut bar = MenuBarUi::new(&model.bar)
         .mnemonics(mnemonic_letters(crate::i18n::current().code()))
+        .fixed_mnemonics(fixed_letters(crate::i18n::current().code()))
         .help_search(true)
-        .keyboard(!(gate.modal || gate.recording_shortcut));
+        .keyboard(!(gate.modal || gate.recording_shortcut))
+        .right_aligned(right_aligned);
     if reopen && let Some(at) = full.as_deref().and_then(|title| model.bar.menus.iter().position(|menu| english(menu) == title)) {
         bar = bar.open_menu(at);
     }
@@ -102,6 +135,28 @@ pub fn menu_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     crate::dialogs::full_screen_notice::after_menu(app, ui);
 }
 
+/// Whether the operating system asks for right-handed menus, which open to the left of their title's right edge.
+fn os_right_handed_menus(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp(os_setting())).unwrap_or_else(system_right_handed_menus)
+}
+
+/// Where a value that stands in for the system's menu alignment is kept: tests set it.
+fn os_setting() -> egui::Id {
+    egui::Id::unique("photocraft-os-right-handed-menus")
+}
+
+/// The Windows menu alignment (`SM_MENUDROPALIGNMENT`), read as the menus draw, so a change of it needs no restart.
+#[cfg(target_os = "windows")]
+fn system_right_handed_menus() -> bool {
+    winsafe::GetSystemMetrics(winsafe::co::SM::MENUDROPALIGNMENT) != 0
+}
+
+/// No other system has the setting.
+#[cfg(not(target_os = "windows"))]
+fn system_right_handed_menus() -> bool {
+    false
+}
+
 /// The commands of the menu model's bar as the command palette lists them, with each path and the English names the model carries. The model's
 /// source is laid out with the options the model was built with, so the palette and the bars agree.
 pub(crate) fn help_entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<craft::ui::menu::HelpEntry> {
@@ -115,8 +170,8 @@ pub(crate) fn help_entries(app: &mut PhotocraftApp, ctx: &egui::Context) -> Vec<
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-#[path = "layer_from_background_access_key_tests.rs"]
-mod layer_from_background_access_key_tests;
+#[path = "align_ui_os_tests.rs"]
+mod align_ui_os_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "group_from_layers_access_key_tests.rs"]
@@ -125,3 +180,7 @@ mod group_from_layers_access_key_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "submenu_access_key_runs_entry_tests.rs"]
 mod submenu_access_key_runs_entry_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "new_adjustment_layer_access_keys_tests.rs"]
+mod new_adjustment_layer_access_keys_tests;
