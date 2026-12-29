@@ -1479,3 +1479,39 @@ fn asynchronous_place_completion_displays_result_warnings() {
     super::finish_place(&mut app, &egui::Context::default(), place, photocraft_engine::jobs::JobOutcome::Done(json!({"frame":1,"warnings":[warning]})));
     assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line == warning)));
 }
+
+/// #33782: a mode change that runs as a background job and merges or drops a Light layer still
+/// says so in a notice when the job lands; the inline path already showed the reply's warnings.
+#[test]
+fn a_background_mode_change_reports_the_lost_light_layer() {
+    let mut h = app_harness();
+    h.state_mut().run("layer.newAdjustmentLayer.light", json!({"shadows": 40})).unwrap();
+    h.run_steps(2);
+    assert!(
+        h.state()
+            .session
+            .active()
+            .unwrap()
+            .doc
+            .walk()
+            .into_iter()
+            .any(|(_, _, l)| matches!(l.content, photocraft_doc::LayerContent::Adjustment(photocraft_doc::Adjustment::Light { .. })))
+    );
+    let r = h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(r["pending"], true, "the mode change runs as a job: {r}");
+    step_until(&mut h, |a| a.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Grayscale));
+    assert!(
+        crate::notices::shown(h.state(), &h.ctx).iter().any(|(title, lines, _)| title.contains("Light") || lines.iter().any(|l| l.contains("Light"))),
+        "the job's Light warning is shown: {:?}",
+        crate::notices::shown(h.state(), &h.ctx)
+    );
+
+    // A grayscale document with no Light layer gets no such notice.
+    let mut h = app_harness();
+    h.state_mut().run("image.mode.grayscale", json!({})).unwrap();
+    step_until(&mut h, |a| a.session.active().is_some_and(|st| st.doc.mode == photocraft_doc::ColorMode::Grayscale));
+    assert!(
+        !crate::notices::shown(h.state(), &h.ctx).iter().any(|(title, lines, _)| title.contains("Light") || lines.iter().any(|l| l.contains("Light"))),
+        "no Light warning without a Light layer"
+    );
+}
