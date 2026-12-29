@@ -1,0 +1,65 @@
+//! #27676: raws opened together stand in the filmstrip in the order they were opened, whatever order they load in.
+
+use serde_json::json;
+
+use super::{PhotocraftApp, filmstrip};
+use crate::jobs_ui::{self, OpenOrder, OpenTab};
+use photocraft_engine::jobs::JobId;
+
+/// Raws `names` opened together, which finish loading in the order `finish`, and the queued raws' names.
+fn loaded(app: &mut PhotocraftApp, dng: &[u8], names: &[&str], finish: &[usize]) -> Vec<String> {
+    let batch = jobs_ui::begin_batch(app);
+    let tab = |seq: usize, name: &str| OpenTab {
+        job: JobId(500 + seq as u64),
+        name: name.to_string(),
+        path: None,
+        error_source: None,
+        slot: None,
+        order: Some(OpenOrder { batch, seq }),
+    };
+    app.jobs.opens.extend(names.iter().enumerate().map(|(seq, name)| tab(seq, name)));
+    for &seq in finish {
+        let at = app.jobs.opens.iter().position(|open| open.order.is_some_and(|order| order.seq == seq)).unwrap();
+        let tab = app.jobs.opens.remove(at);
+        let raw = photocraft_io::import_with_options(&tab.name, dng, &Default::default()).unwrap();
+        let index = app.session.add_document(raw.document, None);
+        let id = app.session.documents()[index].doc.id;
+        jobs_ui::finish_open_tab(app, &tab, &json!({"document": index, "docId": id.0, "warnings": raw.warnings})).unwrap();
+    }
+    // The others failed to open.
+    app.jobs.opens.clear();
+    jobs_ui::end_batch(app);
+    app.raw_shelf.iter().map(|held| held.raw.name.clone()).collect()
+}
+
+#[test]
+fn raws_stand_in_the_order_opened_and_a_failed_one_leaves_no_gap() {
+    let (mut app, dng) = super::tests::raw_app();
+    // The first one loads last, the third one not at all.
+    let names = loaded(&mut app, &dng, &["img01.dng", "img02.dng", "img03.dng", "img04.dng"], &[1, 3, 0]);
+    assert_eq!(names, ["img01.dng", "img02.dng", "img04.dng"]);
+    // Raws opened after them follow them.
+    let names = loaded(&mut app, &dng, &["a.dng", "b.dng"], &[1, 0]);
+    assert_eq!(names, ["img01.dng", "img02.dng", "img04.dng", "a.dng", "b.dng"]);
+    let ctx = app.ctx().clone();
+    super::take(&mut app, &ctx);
+    assert_eq!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).map(|r| r.name.as_str()), Some("img01.dng"), "the first one is shown");
+}
+
+#[test]
+fn a_raw_that_loads_while_the_dialog_shows_goes_to_the_end() {
+    let (mut app, dng) = super::tests::raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("one.dng", &dng).unwrap();
+    app.open_bytes("two.dng", &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    // Dropped on the tabs before the others: the dialog's tiles are the raws by their places, so those stay.
+    let raw = photocraft_io::import_with_options("late.dng", &dng, &Default::default()).unwrap();
+    let index = app.session.add_document(raw.document, None);
+    let id = app.session.documents()[index].doc.id;
+    let tab = OpenTab { job: JobId(600), name: "late.dng".into(), path: None, error_source: None, slot: Some(0), order: None };
+    jobs_ui::finish_open_tab(&mut app, &tab, &json!({"document": index, "docId": id.0, "warnings": raw.warnings})).unwrap();
+    assert_eq!(super::open::document_index(&app, id), Some(0));
+    let names: Vec<&str> = app.raw_shelf.iter().map(|held| held.raw.name.as_str()).collect();
+    assert_eq!(names, ["one.dng", "two.dng", "late.dng"]);
+}

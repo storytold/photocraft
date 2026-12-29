@@ -1082,6 +1082,9 @@ mod retone_cache_tests;
 mod cancel_tests;
 
 #[cfg(test)]
+mod filmstrip_order_tests;
+
+#[cfg(test)]
 mod selection_tests;
 
 #[cfg(test)]

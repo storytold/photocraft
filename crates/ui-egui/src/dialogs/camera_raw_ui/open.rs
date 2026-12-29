@@ -69,8 +69,9 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
-/// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
-/// open. A delayed completion for a closed document must not review another photograph.
+/// active tab: the dialog shows on the next frame, its filmstrip in the order of the tabs, or adds
+/// it to the end of its filmstrip when it is already open. A delayed completion for a closed
+/// document must not review another photograph.
 /// `warnings` are the import's: its note says which demosaic method the open developed with.
 pub fn queue_open_dialog(
     app: &mut PhotocraftApp,
@@ -110,7 +111,14 @@ pub fn queue_open_dialog(
         original_from_sidecar: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
-    app.raw_shelf.push(held);
+    // Files opened together load in any order, but their tabs stand in the order they were opened (`jobs_ui::tab_slot`):
+    // the filmstrip follows the tabs. While the dialog shows, its tiles are the raws by their places: a later raw goes
+    // to the end.
+    let shows = app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw);
+    let tab = document_index(app, document);
+    let after = |h: &super::filmstrip::HeldRaw| document_index(app, h.raw.document) > tab;
+    let place = if shows { None } else { app.raw_shelf.iter().position(after) };
+    app.raw_shelf.insert(place.unwrap_or(app.raw_shelf.len()), held);
     Ok(())
 }
 
