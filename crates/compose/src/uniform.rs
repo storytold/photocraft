@@ -18,7 +18,7 @@ use photocraft_raster::Surface;
 /// The surfaces a document composites from, when its composite at each pixel depends only on
 /// their values at that pixel.
 pub(crate) struct UniformAreas<'a> {
-    surfaces: Vec<&'a Surface>,
+    pub(crate) surfaces: Vec<&'a Surface>,
     /// One value per tile (by address), or `None` when its pixels differ: each tile is scanned once.
     tile_values: Mutex<HashMap<usize, Option<Box<[u8]>>>>,
     /// The composite colour of each combination of surface values met so far.
