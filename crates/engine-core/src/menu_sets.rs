@@ -15,7 +15,7 @@
 //! The reference application keeps each set as a `.mnu` file in a menu-sets folder of its settings
 //! directory ([`SETS_DIR`], [`folder`]), the set name being the file name without the extension.
 //! [`to_mnu`] and [`from_mnu`] write and read that layout - UTF-8 XML, one `<command>` element per
-//! changed item, the measured numeric ids ([`REF_ITEMS`]) and colour numbers (0 to 7) - and keep
+//! changed item, the measured numeric ids ([`REF_ITEMS`]) and colour numbers (0 to 11) - and keep
 //! every entry they could not name ([`Mnu::kept`]). A malformed file is an error: bad XML, a colour
 //! number outside the measured list, or a file over [`MAX_MNU_BYTES`]. The preferences stay the
 //! store of what the menus in use are; the files are where the named sets live (#14450).
@@ -31,10 +31,11 @@ use crate::prefs::{MENU_COLORS, MenuCustomization, Preferences};
 pub const DEFAULTS_NAME: &str = crate::shortcut_sets::DEFAULTS_NAME;
 /// Saved sets are small; the cap keeps a hostile settings file or call bounded.
 pub const MAX_SETS: usize = crate::shortcut_sets::MAX_SETS;
-/// The colours with a measured `.mnu` file number, in number order; `none` is no colour. The other
-/// four of Edit › Menus' twelve ([`crate::prefs::MENU_COLORS`], #14336) have no number yet, so a set
-/// file writes no colour for them while the preferences keep it.
-pub const COLORS: [&str; 8] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray"];
+/// Edit › Menus' twelve colours ([`crate::prefs::MENU_COLORS`], #14336) in the `.mnu` file's own
+/// number order, as measured; `none` is no colour. The file numbers them apart from the menu's
+/// order: the eight colours of the older list keep 0 to 7, and the four #14336 added (Seafoam,
+/// Indigo, Magenta, Fuchsia) take 8 to 11 (#15978).
+pub const COLORS: [&str; 12] = ["none", "red", "orange", "yellow", "green", "blue", "violet", "gray", "seafoam", "indigo", "magenta", "fuchsia"];
 
 /// A saved menu set: the same thing the preferences keep as the customization in use, so a set
 /// and the live menus share one shape instead of two that have to be kept in step.
@@ -284,13 +285,13 @@ pub fn ref_command(number: u32) -> Option<&'static str> {
     REF_ITEMS.iter().find(|item| item.number == number).map(|item| item.command)
 }
 
-/// The file's colour number of a colour name: [`COLORS`] in order, so `none` is 0 and `gray` is 7.
+/// The file's colour number of a colour name: [`COLORS`] in order, so `none` is 0, `gray` 7 and
+/// `fuchsia` 11.
 pub fn color_number(color: &str) -> Option<u32> {
     COLORS.iter().position(|c| *c == color).and_then(|at| u32::try_from(at).ok())
 }
 
-/// The colour name of a file's colour number. `None` for a number outside the measured list: 8 to 11
-/// belong to the twelve-entry colour list of #14336, which this issue does not read.
+/// The colour name of a file's colour number. `None` for a number outside the measured 0 to 11.
 pub fn color_name(number: u32) -> Option<&'static str> {
     usize::try_from(number).ok().and_then(|at| COLORS.get(at)).copied()
 }
@@ -520,8 +521,14 @@ pub struct SetFile {
 /// it was read at, with one message per file that could not be read and one per file that names a
 /// set an earlier file already named ([`first_per_set_name`]). A folder that is not there holds
 /// nothing and says nothing: the first Save makes it.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_sets(dir: &Path) -> (Vec<SetFile>, Vec<String>) {
+    read_sets_with_failures(dir, |_, _| {})
+}
+
+/// Also report each unreadable set by name, so a preferences copy cannot be mistaken for a
+/// set without a file. The diagnostic includes the path exactly as the folder listed it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_sets_with_failures(dir: &Path, mut failed: impl FnMut(String, String)) -> (Vec<SetFile>, Vec<String>) {
     let mut sets = Vec::new();
     let mut errors = Vec::new();
     let entries = match std::fs::read_dir(dir) {
@@ -547,7 +554,10 @@ pub fn read_sets(dir: &Path) -> (Vec<SetFile>, Vec<String>) {
             Ok(file) => {
                 sets.push(SetFile { name, path, set: file.set });
             }
-            Err(e) => errors.push(e),
+            Err(e) => {
+                failed(name, e.clone());
+                errors.push(e);
+            }
         }
     }
     (sets, errors)
@@ -576,7 +586,7 @@ pub(crate) fn first_per_set_name(files: Vec<(String, PathBuf)>, errors: &mut Vec
 
 /// The set files in the menu-sets folder `dir`; nothing, where there is no file system.
 #[cfg(target_arch = "wasm32")]
-pub fn read_sets(_: &Path) -> (Vec<SetFile>, Vec<String>) {
+pub fn read_sets_with_failures(_: &Path, _: impl FnMut(String, String)) -> (Vec<SetFile>, Vec<String>) {
     (Vec::new(), Vec::new())
 }
 

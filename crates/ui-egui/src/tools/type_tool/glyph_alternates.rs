@@ -24,7 +24,7 @@ use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
 use photocraft_doc::text::{CharStyle, FontFeature};
 use serde_json::{Map, Value, json};
 
-use super::layout::{deform, doc_point, layout};
+use super::layout::{deform, doc_point_on_line, layout};
 use super::{LayerId, PhotocraftApp, text_layer};
 
 /// How long the pointer's selection stays before the flyout shows, in seconds: the reference application shows it
@@ -36,9 +36,19 @@ pub(crate) const COLUMNS: usize = 4;
 /// The flyout's state between passes, kept in `TypeState::glyph_flyout`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FlyoutState {
-    /// Whether the editor was being dragged in the last pass: the pass it stops is the drag's end.
-    dragging: bool,
+    /// The edit session whose text was being dragged over in the last pass: the pass it stops is the drag's end. A
+    /// session that began since takes no end of it.
+    dragging: Option<String>,
     flyout: Option<Flyout>,
+}
+
+impl FlyoutState {
+    /// The Type tool's own drag, of the press that began the edit `session`, ended: the next pass of the text
+    /// editor takes it as the end of its drag, if it still runs that edit (#27103). Kept here, so a move and a release
+    /// that came in one pass count too.
+    pub(super) fn tool_drag_ended(&mut self, session: String) {
+        self.dragging = Some(session);
+    }
 }
 
 /// The flyout of one selected character: armed by the drag that selected it, shown once the wait is over; or the
@@ -73,8 +83,10 @@ struct Cells {
 /// Runs after the text editor each pass: arms the flyout when the editor's drag ended on one selected character, drops
 /// it when the selection moved off that character, and shows it once the wait is over.
 pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::CanvasView, id: LayerId, editor: &egui::Response) {
+    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).unwrap_or_default();
     let dragging = editor.dragged_by(egui::PointerButton::Primary);
-    let drag_ended = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging) && !dragging;
+    let dragged = std::mem::replace(&mut app.canvas_tools.type_tool.glyph_flyout.dragging, dragging.then(|| session.clone()));
+    let drag_ended = !dragging && dragged.is_some_and(|of| of == session);
     // The preference gates the drag's flyout only; the menu's popup shows because the menu was asked (#19579).
     let hover = app.session.prefs().type_.enable_glyph_alternates;
     if !hover && app.canvas_tools.type_tool.glyph_flyout.flyout.as_ref().is_some_and(|f| !f.from_menu) {
@@ -82,7 +94,6 @@ pub(super) fn after_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &cr
     }
     let selected = super::selected_range(app);
     let now = ui.input(|i| i.time);
-    let session = app.ui.text_edit.as_ref().map(|ed| ed.session.clone()).unwrap_or_default();
     let revision = app.session.active().map_or(0, |st| st.revision);
     if hover
         && drag_ended
@@ -150,8 +161,9 @@ pub(crate) fn selection_in_one_line(app: &PhotocraftApp) -> bool {
     let cached = app
         .type_layout
         .as_ref()
-        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation(), id.0))
-        .map(|(_, l)| Arc::clone(l));
+        .filter(|(key, _)| *key == (st.doc.id.0, st.revision, photocraft_text::fonts::shared_generation()))
+        .and_then(|(_, laid)| laid.get(&id.0))
+        .map(Arc::clone);
     let Some(l) = cached.or_else(|| Some(Arc::new(photocraft_text::shared().lock().ok()?.layout(layer, st.doc.resolution_dpi)))) else { return false };
     let (start, end) = super::byte_range(&layer.text, a, b);
     let mut lines = l.clusters.iter().filter(|c| c.range.start < end && c.range.end > start).map(|c| c.line);
@@ -217,7 +229,7 @@ fn below_character(app: &mut PhotocraftApp, view: &craft::behavior::CanvasView, 
     let line = l.lines.get(cluster.line)?;
     // Type on a path or warped: the point bends with the text, as the caret and selection do.
     let warp = deform(app, id, &l);
-    let p = doc_point(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent);
+    let p = doc_point_on_line(&l, &aff, warp.as_ref(), cluster.x + cluster.advance / 2.0, line.baseline + line.descent, line.baseline);
     Some(view.to_screen(craft::behavior::kurbo::Point::new(p.x, p.y)))
 }
 

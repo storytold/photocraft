@@ -9,6 +9,7 @@
 
 use photocraft_algo::content_aware::FillOptions;
 use photocraft_color::{BlendMode, ColorMode, SampleType};
+use photocraft_engine_core::RoleModel;
 use photocraft_geom::Rect;
 #[cfg(test)]
 use photocraft_geom::TILE_SIZE;
@@ -20,7 +21,10 @@ use crate::color_cmds::swatch_in_doc;
 use crate::commands::{cmyk_param, color_param, layer_param, parse_blend};
 use crate::content_sampling::{content_aware, content_aware_options};
 pub use crate::pixel_fill::greyed_modes;
-use crate::pixel_fill::{AlphaPaint, Blend, Source, alpha_paint_into, blend_into, check_mode_available, keep_in_color_table, snap_black_white};
+use crate::pixel_fill::{
+    AlphaPaint, Blend, Source, alpha_paint_into, blend_into, blend_into_float_quick_mask, check_mode_available, keep_in_color_table, lab8_source,
+    snap_black_white, table_color,
+};
 use crate::{EngineError, Result, Session};
 
 const CMD: &str = "edit.fill";
@@ -120,10 +124,15 @@ fn inks_only(doc: &photocraft_doc::Document) -> bool {
     doc.is_multichannel_inks_only()
 }
 
-/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8-bit Multichannel document, whose ink
-/// channels it fills (#17479).
+/// Fill writes into every ink channel at 8 and 16 bits; 32-bit documents still need one channel targeted.
+fn inks_depth_supported(depth: SampleType) -> bool {
+    matches!(depth, SampleType::U8 | SampleType::U16)
+}
+
+/// Edit › Fill's precondition: a pixel layer or a targeted channel, or an 8- or 16-bit Multichannel document, whose
+/// ink channels it fills (#17479, #25358).
 pub fn enabled(s: &Session) -> std::result::Result<(), String> {
-    if s.active().is_some_and(|st| inks_only(&st.doc) && st.doc.depth == SampleType::U8) {
+    if s.active().is_some_and(|st| inks_only(&st.doc) && inks_depth_supported(st.doc.depth)) {
         return Ok(());
     }
     crate::commands::has_pixel_or_channel(s)
@@ -136,13 +145,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = opacity(p, mode)?;
     let preserve = flag(p, "preserveTransparency", false)?;
     let channel = crate::channel_cmds::is_channel_target(p);
-    if crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask {
-        check_quick_mask(contents, mode, preserve)?;
-    }
+    check_gray_target(crate::channel_cmds::target_of(p), contents, mode, preserve)?;
     // The empty Background is structural: image fills still go into every ink channel (#17479).
     let inks = !channel && crate::channel_cmds::gray_target(p).is_none() && s.active().is_some_and(|st| inks_only(&st.doc));
-    if inks && s.active().is_some_and(|st| st.doc.depth != SampleType::U8) {
-        return Err(EngineError::Other("Fill into every channel of a 16- or 32-bit Multichannel document is not supported yet; target one channel".into()));
+    if inks && s.active().is_some_and(|st| !inks_depth_supported(st.doc.depth)) {
+        return Err(EngineError::Other("Fill into every channel of a 32-bit Multichannel document is not supported yet; target one channel".into()));
     }
     if inks && matches!(contents, "history" | "contentAware") {
         return Err(EngineError::Other(
@@ -163,6 +170,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(
             "Behind and Clear need a target with transparency; the Background layer, a layer mask, a channel and Indexed Color and Bitmap documents have none",
         ));
+    }
+    if alpha_paint.is_some() && (preserve || id.is_some_and(|id| st.doc.effective_locks(id).transparency)) {
+        return Err(bad("Behind and Clear cannot change locked or preserved transparency"));
     }
     if greyed_contents(st.doc.mode).contains(&contents) {
         let label = match contents {
@@ -215,8 +225,8 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let history_doc;
     let source = match contents {
         // As the document takes the swatch: its gray profile's value in a Grayscale document (#11940, #17469).
-        "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0),
-        "background" => color_source(s, swatch_in_doc(s, s.tools.background), 1),
+        "foreground" => color_source(s, swatch_in_doc(s, s.tools.foreground), 0, st.doc.mode),
+        "background" => color_source(s, swatch_in_doc(s, s.tools.background), 1, st.doc.mode),
         "color" => {
             let picked = color_param(CMD, p, "color", s.tools.foreground)?;
             // The picked inks are matched on the colour as picked; only the written value is converted.
@@ -224,7 +234,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             match cmyk_param(CMD, p, "colorCmyk")? {
                 Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                 Some(_) => return Err(bad("`colorCmyk` requires an opaque color")),
-                None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0),
+                None if p.get("color").is_none_or(Value::is_null) => color_source(s, rgba, 0, st.doc.mode),
                 None => match s.tools.matching_cmyk([picked[0], picked[1], picked[2]]) {
                     Some(cmyk) if rgba[3] >= 1.0 => Source::Cmyk { rgba, cmyk },
                     _ => Source::Color(rgba),
@@ -232,7 +242,10 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         "black" => Source::Color([0.0, 0.0, 0.0, 1.0]),
-        "gray" => Source::Color([128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]),
+        "gray" => {
+            let g = half_gray(&st.doc, p);
+            Source::Color([g, g, g, 1.0])
+        }
         "white" => Source::Color([1.0; 4]),
         "pattern" => {
             let pat = crate::pattern_cmds::resolve_param(s, CMD, p)?;
@@ -251,7 +264,11 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             // profile (an 8- or 16-bit Grayscale document in the default grey space), so does
             // Edit › Fill (#14975).
             let space = photocraft_compose::pattern::PatternSpace::of_pixels(&st.doc);
-            let tile = photocraft_compose::pattern::Tile::new_in(&pat, space).ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
+            // A CMYK pattern from a file holds the file's inks, which are read with the document's profile as `apply`
+            // writes them. Define Pattern (it records the source mode) stores inks of the built-in conversion.
+            let cmyk = if pat.source_mode.is_none() { crate::brush_cmds::doc_cmyk_space(s) } else { None };
+            let tile = photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || photocraft_compose::pattern::Tile::new_in(&pat, space))
+                .ok_or_else(|| bad("the pattern is empty or too large to paint"))?;
             out["pattern"] = json!(pat.id);
             // The pattern is rendered over the whole area at once (straight RGBA f32, one allocation
             // that aborts the app when it fails): with no selection that includes the layer's pixels
@@ -288,7 +305,21 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                     "Fill with History needs a source of the document's colour mode and bit depth: set a matching source in the History panel".into(),
                 ));
             }
-            match crate::channel_cmds::read_target_surface(history_doc.as_ref(), id, p) {
+            match crate::history_source::read_source_target(&st.doc, history_doc.as_ref(), id, p) {
+                // A spot channel stores ink and any other channel the grey it shows, so Channel Options turns the samples
+                // over when it switches one into the other: a source of the other kind would fill the opposite level.
+                Ok(_)
+                    if crate::channel_cmds::is_spot_target(&st.doc, p)
+                        != crate::channel_cmds::is_spot_target(
+                            history_doc.as_ref(),
+                            &crate::history_source::source_params(&st.doc, history_doc.as_ref(), p),
+                        ) =>
+                {
+                    return Err(EngineError::Other(
+                        "Fill with History needs a source in which the channel was the same kind (spot or not): a spot channel stores its ink the other way round; set a matching source in the History panel"
+                            .into(),
+                    ));
+                }
                 Ok(src) => Source::Surface(src),
                 // A pixel layer the source state lacks (a new, duplicated or flattened layer) counts as transparent
                 // there, as in the reference application; the Background (after Flatten Image) takes white, not the
@@ -318,6 +349,9 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             let rotations = if rotate { photocraft_algo::content_aware::rotation_level("full") } else { Vec::new() };
             let options = FillOptions { rotations, scale, mirror, ..content_aware_options(adapt, seed) };
             let (sel, p) = (sel.clone(), p.clone());
+            // `apply` writes the result with the document's CMYK profile, so its inks are read with it too; the job may
+            // run on its own thread, so the profile is entered there.
+            let cmyk = crate::brush_cmds::doc_cmyk_space(s);
             // A background job when started with `Session::start`, as Content-Aware Fill's own
             // workspace is: filling a large selection takes seconds (18 s on an 84 MP photo), and
             // the dialog stayed on screen with the window frozen meanwhile.
@@ -327,7 +361,7 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
                 true,
                 move |ctx| {
                     ctx.progress(0.0, "Fill");
-                    content_aware(&surf, &sel, doc_bounds, &options)
+                    photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || content_aware(&surf, &sel, doc_bounds, &options))
                 },
                 move |s, source| {
                     if !area.is_empty() {
@@ -339,23 +373,29 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
-    // The reference writes a colour's one grey into every ink channel; it is not split into inks.
+    // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
+    // or spot channel takes one grey too (#28466), of the colour as picked, not of a Grayscale document's swatch
+    // grey (#28467).
+    let picked = match contents {
+        "foreground" => Some(s.tools.foreground),
+        "background" => Some(s.tools.background),
+        "color" => Some(color_param(CMD, p, "color", s.tools.foreground)?),
+        _ => None,
+    };
+    let ink_grey = picked.and_then(|c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::channel_cmds::ink_grey(s, p, c) });
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
-    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11 (#17485).
+    // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
+    // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if inks && matches!(contents, "foreground" | "background" | "color") => {
-            Source::Color(multichannel_grey(s, c))
+        Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
+            ink_grey.or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
         }
-        Source::Color(c) | Source::Cmyk { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => match quick_mask_gray(s, p, c) {
-            Some(g) => Source::Color(g),
-            None => source,
-        },
         source => source,
     };
     // One colour fills as its nearest table entry, uniform over the area, with no dither.
     let source = match (&table, source) {
-        (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. }) => Source::Color(table_color(t, c)),
+        (Some(t), Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. }) => Source::Color(table_color(t, c)),
         (_, source) => source,
     };
     if !area.is_empty() {
@@ -394,7 +434,15 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
         s.edit("Fill", |doc, _| {
             let sel = doc.selection.clone();
             if how.inks {
-                let blend = Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target: false };
+                let blend = Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: false,
+                    restore: how.restore,
+                    threshold: false,
+                    mask_target: false,
+                    opacity_steps: false,
+                };
                 // A pattern reaches the first ink only; the others come out white, as the reference fills them.
                 let white = Source::Color([1.0; 4]);
                 for (k, surf) in photocraft_engine_core::multichannel_cmds::inks_mut(doc).enumerate() {
@@ -403,22 +451,48 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
                 }
                 return Ok(());
             }
+            let target = crate::channel_cmds::target_of(p);
+            let mask_target = target != crate::channel_cmds::Target::Pixels;
+            // The Quick Mask of a 16- or 32-bit RGB document takes a Normal fill's opacity in steps of 1/255, as
+            // measured: Black at 50 % leaves 127/255 (#28218). Other modes and targets keep the fraction.
+            let opacity_steps =
+                target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth != SampleType::U8 && how.mode == BlendMode::Normal;
+            let spot = crate::channel_cmds::is_spot_target(doc, p);
+            let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
-            let mask_target = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
+            if spot {
+                // The channel stores density, not tone, so the mask's half-down rule does not apply (as on every ink).
+                let blend = Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: false,
+                    restore: how.restore,
+                    threshold: false,
+                    mask_target: false,
+                    opacity_steps,
+                };
+                return ink_fill(surf, area, source, sel.as_ref(), blend);
+            }
             let pre = how.table.as_ref().map(|_| surf.clone());
             if let Some(paint) = how.alpha_paint {
-                // With the alpha kept there is nothing for them to change (as on the Brush).
-                if !(how.preserve || lock) {
-                    alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity)?;
-                }
-                return Ok(());
+                return alpha_paint_into(surf, area, source, sel.as_ref(), paint, how.opacity);
             }
-            blend_into(
+            let lab8 = lab8_source(surf, source, how.mode, how.opacity);
+            let blend = if float_quick_mask { blend_into_float_quick_mask } else { blend_into };
+            blend(
                 surf,
                 area,
-                source,
+                lab8.as_ref().unwrap_or(source),
                 sel.as_ref(),
-                Blend { mode: how.mode, opacity: how.opacity, keep_alpha: how.preserve || lock, restore: how.restore, threshold: how.threshold, mask_target },
+                Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: how.preserve || lock,
+                    restore: how.restore,
+                    threshold: how.threshold,
+                    mask_target,
+                    opacity_steps,
+                },
             )?;
             if how.bitmap {
                 snap_black_white(surf, area, sel.as_ref())?;
@@ -440,31 +514,6 @@ fn indexed_table(doc: &photocraft_doc::Document, p: &Value) -> Option<photocraft
     doc.color_table.clone().filter(|t| pixels && doc.mode == ColorMode::Indexed && !t.colors.is_empty())
 }
 
-/// `c`'s colour as its nearest entry of `table`, keeping `c`'s alpha: Dissolve takes it as its odds,
-/// and the per-pixel table step maps what a partly transparent colour blends to.
-fn table_color(table: &photocraft_doc::ColorTable, c: [f32; 4]) -> [f32; 4] {
-    let mut px = [[c[0], c[1], c[2], 1.0]];
-    photocraft_algo::quantize::quantize(&mut px, 1, &table.colors, photocraft_algo::quantize::Dither::None, 0.0, table.transparent.map(usize::from));
-    let [[r, g, b, _]] = px;
-    [r, g, b, c[3]]
-}
-
-/// A fill colour as a Multichannel document takes it (#17479, #19721): its grey in the working Gray space of
-/// Color Settings, the one value the reference writes into every channel (RGB 200,30,30 gives 82 with the default
-/// Dot Gain 20 % and 104 with Gray Gamma 2.2; the Spot working space plays no part). A failed conversion keeps the colour.
-fn multichannel_grey(s: &Session, c: [f32; 4]) -> [f32; 4] {
-    use crate::color_cmds::ColorExt;
-    let dst = s.color().working(ColorMode::Grayscale);
-    let opts = craft_cms::TransformOptions { intent: craft_cms::Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let Ok(t) = craft_cms::cached(&s.color().working(ColorMode::Rgb), &dst, opts) else { return c };
-    let mut out = [0.0f32; 16];
-    if t.eval(&[c[0], c[1], c[2]], &mut out).is_err() || !out[0].is_finite() {
-        return c;
-    }
-    let g = out[0].clamp(0.0, 1.0);
-    [g, g, g, c[3]]
-}
-
 /// Blends `src` into an ink channel, which stores density, as if over its tone. Normal blends linearly, so the
 /// source is turned into density instead and the channel is filled as it is, solid tiles shared. Other modes turn
 /// the channel into tone and back one tile at a time.
@@ -475,16 +524,34 @@ fn ink_fill(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel
         Source::Pixels(r, px) if blend.mode == BlendMode::Normal => {
             blend_into(surf, area, &Source::Pixels(*r, px.iter().map(|c| density(*c)).collect()), sel, blend)
         }
-        _ => {
-            for tc in area.tiles() {
-                let r = tc.rect().intersect(&area);
-                invert(surf, r)?;
-                blend_into(surf, r, src, sel, blend)?;
-                invert(surf, r)?;
-            }
-            Ok(())
+        // A history state's channel holds density already.
+        Source::Surface(_) if blend.mode == BlendMode::Normal => blend_into(surf, area, src, sel, blend),
+        Source::Surface(ink) => {
+            let tone = crate::channel_cmds::turned_over_within(ink, area)?;
+            fill_tone(surf, area, &Source::Surface(&tone), sel, blend)
         }
+        _ => fill_tone(surf, area, src, sel, blend),
     }
+}
+
+/// Blends `src` over the tone of an ink channel, one tile at a time. A sample the blend left alone (outside the
+/// selection, zero coverage or opacity) goes back as it was stored: turning a 32-bit value over twice can move it by a
+/// rounding step.
+fn fill_tone(surf: &mut photocraft_raster::Surface, area: Rect, src: &Source, sel: Option<&photocraft_raster::Surface>, blend: Blend) -> Result<()> {
+    const WHY: &str = "filling a Multichannel channel";
+    for tc in area.tiles() {
+        let r = tc.rect().intersect(&area);
+        let ink = crate::allocation::read_region(surf, r, WHY)?;
+        invert(surf, r)?;
+        let tone = crate::allocation::read_region(surf, r, WHY)?;
+        blend_into(surf, r, src, sel, blend)?;
+        let mut now = crate::allocation::read_region(surf, r, WHY)?;
+        for ((now, tone), ink) in now.iter_mut().zip(&tone).zip(&ink) {
+            *now = if *now == *tone { *ink } else { 1.0 - *now };
+        }
+        surf.try_write_region(r, &now)?;
+    }
+    Ok(())
 }
 
 /// Inverts `area` of a channel (density to tone and back).
@@ -505,6 +572,9 @@ fn remembered_color(s: &Session, p: &Value, source: &Source) -> Option<Value> {
     let picked = color_param(CMD, p, "color", s.tools.foreground).ok()?;
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut entry = json!({ "color": format!("#{:02x}{:02x}{:02x}", byte(picked[0]), byte(picked[1]), byte(picked[2])) });
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::F32) {
+        entry["exactRgb"] = json!(&picked[..3]);
+    }
     if let Source::Cmyk { cmyk, .. } = source
         && p.get("colorCmyk").is_some_and(|v| !v.is_null())
     {
@@ -597,28 +667,48 @@ fn selected_path(s: &Session, p: &Value) -> Result<photocraft_doc::Path> {
     path.cloned().ok_or_else(|| EngineError::Other(NONE.into()))
 }
 
-/// The reference application refuses Fill on the Quick Mask with a colour-only blend mode, Preserve Transparency or
-/// History contents, and leaves the channel as it was (#17489).
-fn check_quick_mask(contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
+/// The reference application refuses Fill on a mask, an alpha channel or the Quick Mask with a colour-only blend mode or
+/// Preserve Transparency, and on the Quick Mask with History contents too; the target stays as it was (#17489, #27910).
+fn check_gray_target(target: crate::channel_cmds::Target, contents: &str, mode: BlendMode, preserve: bool) -> Result<()> {
+    use crate::channel_cmds::Target;
     use BlendMode::*;
+    let place = match target {
+        Target::Pixels => return Ok(()),
+        Target::Mask => "a layer mask",
+        Target::FilterMask => "a filter mask",
+        Target::Alpha(_) => "a channel",
+        Target::QuickMask => "the Quick Mask",
+    };
     if matches!(mode, Hue | Saturation | Color | Luminosity | DarkerColor | LighterColor) {
-        return Err(bad(format!("{} is not available on the Quick Mask", mode.label())));
+        return Err(bad(format!("{} is not available on {place}", mode.label())));
     }
     if preserve {
-        return Err(bad("Preserve Transparency is not available on the Quick Mask"));
+        return Err(bad(format!("Preserve Transparency is not available on {place}")));
     }
-    if contents == "history" {
+    if target == Target::QuickMask && contents == "history" {
         return Err(bad("History is not available on the Quick Mask"));
     }
     Ok(())
 }
 
+/// The level 50% Gray writes: 128/255, but exactly half in the Quick Mask of a 32-bit RGB document and the nearest
+/// 16-bit level to half in a 16-bit one (#28267). Other targets and modes were not measured and keep 128/255.
+fn half_gray(doc: &photocraft_doc::Document, p: &Value) -> f32 {
+    let quick_mask = crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::QuickMask;
+    match doc.depth {
+        SampleType::F32 if quick_mask && doc.mode == ColorMode::Rgb => 0.5,
+        SampleType::U16 if quick_mask && doc.mode == ColorMode::Rgb => 32768.0 / 65535.0,
+        _ => 128.0 / 255.0,
+    }
+}
+
 /// The grey a colour takes in the Quick Mask of an 8- or 16-bit Grayscale, CMYK or Lab document (the Grayscale
-/// document's own swatch grey), or of an 8- or 16-bit RGB document (round(0.30 R + 0.59 G + 0.11 B), #17485). None
-/// elsewhere: 32-bit documents and the other modes, which were not measured, keep the channel's own conversion.
+/// document's own swatch grey), or of an RGB document at any depth (0.30 R + 0.59 G + 0.11 B on the depth's own grid,
+/// #17485, #28216, #28220; see `rgb_quick_mask_gray`). None
+/// elsewhere: other 32-bit documents and the remaining modes, which were not measured, keep the channel's own conversion.
 fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     let doc = &s.active()?.doc;
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || doc.depth == SampleType::F32 {
+    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::QuickMask || (doc.depth == SampleType::F32 && doc.mode != ColorMode::Rgb) {
         return None;
     }
     match doc.mode {
@@ -629,9 +719,11 @@ fn quick_mask_gray(s: &Session, p: &Value, c: [f32; 4]) -> Option<[f32; 4]> {
     }
 }
 
-/// An RGB colour's grey in the Quick Mask as the reference application writes it: round(0.30 R + 0.59 G + 0.11 B), so
-/// pure red gives 77 where the channel's own Rec.601 conversion gives 76 (#17485). Both depths work in whole levels,
-/// so the .5 cases round up.
+/// An RGB colour's grey in the Quick Mask as the reference application writes it: 0.30 R + 0.59 G + 0.11 B. 8 and 16 bit
+/// round in whole levels, so the .5 cases round up. 8 bit weighs on the 0..=255 grid, so pure red gives 77 where the
+/// channel's own Rec.601 conversion gives 76 (#17485). 16 bit weighs on the 0..=32768 grid and scales the result to
+/// the 16-bit level, so pure red gives 9830/32768 = 19660/65535, a selection of 76 (#28220). 32 bit keeps the sum of the
+/// sRGB numbers unrounded (#28216); greys and colours outside 0..1 keep the channel's own conversion.
 fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
     let g = match depth {
         SampleType::U8 => {
@@ -639,16 +731,32 @@ fn rgb_quick_mask_gray(depth: SampleType, c: [f32; 4]) -> Option<[f32; 4]> {
             ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 255.0
         }
         SampleType::U16 => {
-            let lv = |v: f32| (v.clamp(0.0, 1.0) * 65535.0).round() as u32;
-            ((30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100) as f32 / 65535.0
+            // Weighed on the 0..=32768 grid, as measured: red is 9830/32768, just under 76.5/255, and selects 76 (#28220).
+            // Scaled to the 16-bit level in integers: grey 128 lies so near a half that float error rounds it up.
+            let lv = |v: f32| (v.clamp(0.0, 1.0) * 32768.0).round() as u32;
+            let w = (30 * lv(c[0]) + 59 * lv(c[1]) + 11 * lv(c[2]) + 50) / 100;
+            ((w * 65535 + 16384) / 32768) as f32 / 65535.0
         }
-        _ => return None,
+        SampleType::F32 => {
+            let [r, gr, b, _] = c;
+            if (r == gr && gr == b) || [r, gr, b].iter().any(|v| !(0.0..=1.0).contains(v)) {
+                return None;
+            }
+            0.30 * r + 0.59 * gr + 0.11 * b
+        }
     };
     Some([g, g, g, c[3]])
 }
 
 /// A fill colour: the inks it was picked as when it was picked as CMYK (#4196), else plain sRGB.
-fn color_source(s: &Session, c: [f32; 4], role: usize) -> Source<'static> {
+fn color_source(s: &Session, c: [f32; 4], role: usize, mode: ColorMode) -> Source<'static> {
+    // A colour picked as Lab in a Lab document is written as picked, not as its sRGB clip (#25356).
+    if mode == ColorMode::Lab
+        && c[3] >= 1.0
+        && let Some((RoleModel::Lab, lab)) = s.tools.picked_role_model(role)
+    {
+        return Source::Lab { rgba: c, lab };
+    }
     match s.tools.picked_role_cmyk(role) {
         Some(cmyk) if c[3] >= 1.0 => Source::Cmyk { rgba: c, cmyk },
         _ => Source::Color(c),
@@ -665,10 +773,16 @@ mod behind_clear_tests;
 mod partial_opacity_tests;
 
 #[cfg(test)]
+mod special_modes_opacity_tests;
+
+#[cfg(test)]
 mod mode_by_document_tests;
 
 #[cfg(test)]
 mod threshold_mode_tests;
+
+#[cfg(test)]
+mod lab_partial_opacity_tests;
 
 #[cfg(test)]
 mod pattern_phase_tests;
@@ -693,6 +807,10 @@ mod duotone_grey_value_tests;
 mod fill_quick_mask_mode_gray_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_red_16_bit_tests.rs"]
+mod fill_quick_mask_red_16_bit_tests;
+
+#[cfg(test)]
 mod target_kind_rounding_tests;
 
 #[cfg(test)]
@@ -703,7 +821,14 @@ mod artboard_area_tests;
 mod fill_dissolve_opacity_rounding_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_half_gray_tests.rs"]
+mod fill_quick_mask_half_gray_tests;
+
+#[cfg(test)]
 mod indexed_palette_tests;
+
+#[cfg(test)]
+mod levels_cmyk_composite_tests;
 
 #[cfg(test)]
 mod multichannel_fill_tests;
@@ -712,9 +837,33 @@ mod multichannel_fill_tests;
 mod multichannel_fill_grey_level_tests;
 
 #[cfg(test)]
+#[path = "fill_multichannel_16_bit_tests.rs"]
+mod fill_multichannel_16_bit_tests;
+
+#[cfg(test)]
 #[path = "../fill_quick_mask_gray_weights_tests.rs"]
 mod fill_quick_mask_gray_weights_tests;
 
 #[cfg(test)]
+#[path = "../fill_quick_mask_subtract_32_bit_command_tests.rs"]
+mod fill_quick_mask_subtract_32_bit_command_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_opacity_steps_command_tests.rs"]
+mod fill_quick_mask_opacity_steps_command_tests;
+
+#[cfg(test)]
 #[path = "../fill_history_missing_layer_tests.rs"]
 mod fill_history_missing_layer_tests;
+
+#[cfg(test)]
+#[path = "fill_lab_out_of_srgb_tests.rs"]
+mod fill_lab_out_of_srgb_tests;
+
+#[cfg(test)]
+#[path = "../fill_quick_mask_gray_weights_32_bit_tests.rs"]
+mod fill_quick_mask_gray_weights_32_bit_tests;
+
+#[cfg(test)]
+#[path = "fill_cmyk_profile_large_area_tests.rs"]
+mod fill_cmyk_profile_large_area_tests;

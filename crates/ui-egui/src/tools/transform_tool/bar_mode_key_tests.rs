@@ -1,6 +1,6 @@
 //! #22318: a mode picked from the box's right-click menu is a session edit, not a command, so the options bar's
 //! content and layout keys must hold the mode: on a smart object, Free Transform's bar has no skew fields and a greyed
-//! Anti-alias box, and Skew's bar has the skew fields back.
+//! Anti-alias box, and Scale's bar has the skew fields back.
 
 use std::sync::Arc;
 
@@ -31,6 +31,8 @@ fn smart_object_in_free_transform() -> AppHarness {
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         app
     });
+    // The Properties panel of a smart object has its own Interpolation menu (#12802); these tests look at the options bar.
+    crate::panel_docking::show_panel(h.state_mut(), "properties", Some(false)).unwrap();
     h.run_steps(4);
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
@@ -65,8 +67,8 @@ fn a_box_menu_mode_pick_updates_a_smart_objects_bar_both_ways() {
     let mut h = smart_object_in_free_transform();
     assert!(!shown(&h, SKEW) && !shown(&h, INTERPOLATION) && shown(&h, ANTI_ALIAS), "Free Transform's smart object bar");
 
-    pick_from_box_menu(&mut h, TransformMode::Skew);
-    assert!(shown(&h, SKEW) && shown(&h, INTERPOLATION), "Skew brings the skew fields and Interpolation back without a drag");
+    pick_from_box_menu(&mut h, TransformMode::Scale);
+    assert!(shown(&h, SKEW) && shown(&h, INTERPOLATION), "Scale brings the skew fields and Interpolation back without a drag");
     assert!(!shown(&h, ANTI_ALIAS), "and drops the greyed Anti-alias box");
 
     pick_from_box_menu(&mut h, TransformMode::Free);

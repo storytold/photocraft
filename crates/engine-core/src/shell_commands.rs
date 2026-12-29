@@ -9,6 +9,8 @@
 pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("layer.selectUnderCursor", "Select Layer Under Cursor", &[], None),
     ("ui.symmetryTransform", "Transform Symmetry", &[], None),
+    // The update check's outcome, for CLI and MCP clients that start a check with `help.checkForUpdates` (#15469).
+    ("updates.status", "Update Status", &[], None),
     // Right-click the options bar's tool icon (#2825); `tool.resetAll` asks first.
     ("tool.reset", "Reset Tool", &[], None),
     ("tool.resetAll", "Reset All Tools", &[], None),
@@ -27,6 +29,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // The options bar's grip floats it and the band under the menu bar docks it; no menu row does either.
     ("window.optionsBar.float", "Float Options Bar", &[], None),
     ("window.optionsBar.dock", "Dock Options Bar", &[], None),
+    // The button of Preferences › Workspace; no menu row does it.
+    ("workspace.restoreDefaults", "Restore Default Workspaces", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
@@ -43,6 +47,7 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("edit.transform.skew", "Skew", &["Edit", "Transform"], None),
     ("edit.transform.distort", "Distort", &["Edit", "Transform"], None),
     ("edit.transform.perspective", "Perspective", &["Edit", "Transform"], None),
+    ("edit.transform.toggleWarpGuides", "Toggle Guides", &["Edit", "Transform"], None),
     ("select.selectAndMask", "Select and Mask…", &["Select"], Some("Cmd+Alt+R")),
     ("view.rulers", "Rulers", &["View"], Some("Cmd+R")),
     ("view.show.grid", "Grid", &["View", "Show"], Some("Cmd+'")),
@@ -87,12 +92,14 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("window.nextDocument", "Next Document", &[], Some("Ctrl+Tab")),
     ("window.previousDocument", "Previous Document", &[], Some("Ctrl+Shift+Tab")),
     ("edit.search", "Search…", &["Edit"], Some("Cmd+F")),
+    ("plugin.manage", "Manage Plugins…", &["Plugins"], None),
     ("help.discord", "Join the ArtCraft Discord…", &["Help"], None),
     ("help.website", "PhotoCraft Website", &["Help"], None),
     ("help.artcraftWebsite", "ArtCraft Website", &["Help"], None),
     ("help.github", "PhotoCraft on GitHub", &["Help"], None),
     ("help.reportIssue", "Report an Issue…", &["Help"], None),
     ("help.checkForUpdates", "Check for Updates…", &["Help"], None),
+    ("help.performanceReport", "Performance Report…", &["Help"], None),
     ("help.systemInfo", "System Info…", &["Help"], None),
     ("help.about", "About PhotoCraft", &["Help"], None),
 ];
@@ -128,6 +135,7 @@ pub const TOOLS: &[(&str, &str, Option<&str>)] = &[
     ("tools.select.magicEraser", "Magic Eraser Tool", Some("E")),
     ("tools.select.gradient", "Gradient Tool", Some("G")),
     ("tools.select.paintBucket", "Paint Bucket Tool", Some("G")),
+    ("tools.select.outlineFill", "Outline Fill Tool", Some("G")),
     ("tools.select.type", "Horizontal Type Tool", Some("T")),
     ("tools.select.verticalType", "Vertical Type Tool", Some("T")),
     ("tools.select.horizontalTypeMask", "Horizontal Type Mask Tool", Some("T")),

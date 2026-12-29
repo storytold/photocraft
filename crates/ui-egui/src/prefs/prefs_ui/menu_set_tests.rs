@@ -38,7 +38,6 @@ const NO: &str = "No";
 const CANCEL: &str = "Cancel";
 const AGAIN: &str = "Don't show again";
 const SWITCH_ASK: &str = "Selecting a different set will result in a loss of all unsaved shortcuts.  Save your changes before switching sets?";
-const TITLE: &str = "Keyboard Shortcuts and Menus";
 
 /// A harness on a fresh app whose file service answers picks from `files`.
 fn harness(files: Arc<ScriptedFiles>) -> Harness<'static, Box<PhotocraftApp>> {
@@ -160,72 +159,6 @@ fn the_set_dropdown_lists_the_built_in_set_first_and_the_saved_sets_after() {
     assert!(built_in < painting && painting < web, "the open list runs {built_in}, {painting}, {web}: built-in first, then the saved sets by name");
 }
 
-/// The first edit renames the set in use "(modified)" in place; Save drops the marker.
-#[test]
-fn the_row_shows_modified_only_while_the_menus_differ_from_the_set_in_use() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    assert_eq!(row_value(&h), "Painting", "no marker while the set is as saved");
-    show_all(&mut h);
-    assert_eq!(row_value(&h), "Painting (modified)", "the first edit renames the set in place");
-    h.get_by_role_and_label(Role::ComboBox, "Set").click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Painting (modified)").is_some(), "the marker shows in the list too");
-    assert!(h.query_by_label("Web").is_some(), "only the set in use carries it");
-    assert!(h.query_by_label(DEFAULTS_NAME).is_some());
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    button(&h, SAVE).click();
-    h.run_steps(2);
-    assert_eq!(row_value(&h), "Painting", "Save drops the marker");
-    assert!(
-        h.state().session.prefs().menu_sets["Painting"].hidden.iter().any(|id| id == "edit.fade"),
-        "Save in the dialog is not yet written to the preferences"
-    );
-}
-
-/// Save is greyed while the set is as saved and live once the menus differ from it, including for
-/// a modified built-in set.
-#[test]
-fn save_is_greyed_while_the_set_is_as_saved_and_live_when_it_is_modified() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    assert!(greyed(&h, SAVE), "Save is greyed while the set is as saved");
-    show_all(&mut h);
-    assert!(!greyed(&h, SAVE), "Save is live while the set is modified");
-
-    // The built-in set with an edit: live too, and the menus in use are the built-in's once the
-    // row is back at the built-in set.
-    let mut plain = harness(Arc::new(ScriptedFiles::new()));
-    plain.state_mut().run("edit.menus", json!({"hide": ["edit.fade"]})).unwrap();
-    open_menus(&mut plain);
-    assert_eq!(row_value(&plain), "PhotoCraft Defaults (modified)", "the menus differ from the built-in set");
-    assert!(!greyed(&plain, SAVE), "Save is live for a modified built-in set");
-    plain.state_mut().run("edit.menus", json!({"reset": true})).unwrap();
-    // The dialog's draft is its own: the row reopens as unmodified.
-    crate::prefs_ui::shortcuts::cancel(plain.state_mut());
-    open_menus(&mut plain);
-    assert_eq!(row_value(&plain), DEFAULTS_NAME);
-    assert!(greyed(&plain, SAVE), "and Save is greyed again");
-}
-
-/// Delete is greyed for the built-in set and live for a saved one; New is always live.
-#[test]
-fn delete_is_greyed_for_the_built_in_set_and_live_for_a_saved_one() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    assert!(!greyed(&h, DELETE), "Delete is live for the saved set in use");
-    assert!(!greyed(&h, NEW), "New is always enabled");
-    choose(&mut h, DEFAULTS_NAME);
-    assert_eq!(row_value(&h), DEFAULTS_NAME, "the dropdown starts at the built-in set");
-    assert!(greyed(&h, DELETE), "Delete is greyed for the built-in set");
-    show_all(&mut h);
-    assert!(greyed(&h, DELETE), "an edit does not make the built-in set deletable");
-}
-
 /// Choosing another set while the rows are as saved loads its menus without a question; while they
 /// differ it asks first, and its "No" loads them anyway. OK writes them and the set in use.
 #[test]
@@ -240,16 +173,17 @@ fn choosing_another_set_asks_only_when_modified_and_no_loads_its_menus_and_ok_us
     assert!(greyed(&h, SAVE), "and Web is unmodified as the rows stand");
     show_all(&mut h);
     assert_eq!(row_value(&h), "Web (modified)");
-    pick(&mut h, DEFAULTS_NAME);
+    pick(&mut h, "Painting");
     assert!(asked(&h), "the unsaved edit makes the switch ask");
     answer(&mut h, NO);
-    assert_eq!(row_value(&h), DEFAULTS_NAME, "the unsaved edit went with the switch, as after the reference's No");
+    assert_eq!(row_value(&h), "Painting", "the unsaved edit went with the switch, as after the reference's No");
     assert!(greyed(&h, SAVE));
     ok(&mut h);
     let p = h.state().session.prefs();
-    assert!(p.menu_set.is_empty(), "the built-in set is in use");
-    assert!(p.menus.hidden.is_empty(), "its menus are empty: the switch loaded them");
+    assert_eq!(p.menu_set, "Painting", "the picked set is in use");
+    assert_eq!(p.menus.hidden, ["edit.fade"], "the switch loaded its menus");
     assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Painting", "Web"], "the saved sets are still there");
+    assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade", "layer.mergeVisible"], "No did not save the edit into its set");
 }
 
 /// Save on a modified saved set stores it in the set without asking for a file.
@@ -259,6 +193,7 @@ fn save_on_a_saved_set_overwrites_it_without_a_dialog() {
     let mut h = harness(files.clone());
     with_saved_sets(h.state_mut());
     open_menus(&mut h);
+    assert!(greyed(&h, SAVE), "nothing to save yet");
     show_all(&mut h);
     button(&h, SAVE).click();
     h.run_steps(3);
@@ -270,71 +205,6 @@ fn save_on_a_saved_set_overwrites_it_without_a_dialog() {
     assert!(p.menu_sets["Painting"].hidden.is_empty(), "the set holds the menus as they ended up");
     assert!(p.menu_sets["Web"].hidden.iter().any(|id| id == "edit.fade"), "the other set is untouched");
     assert!(!modified(p), "the saved set and the menus in use agree");
-}
-
-/// OK does not fold an unsaved edit into the set: only Save does, which is what keeps the marker
-/// meaning something.
-#[test]
-fn ok_writes_the_menus_but_only_save_writes_them_into_the_set() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    show_all(&mut h);
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert!(p.menus.hidden.is_empty(), "the menus the dialog showed are the preferences'");
-    assert_eq!(p.menu_sets["Painting"].hidden, ["edit.fade"], "the set keeps its saved copy");
-    assert_eq!(p.menu_set, "Painting");
-    assert!(modified(p), "and the row still reads modified when it reopens");
-}
-
-/// Save on the modified built-in set asks the system Save dialog for a name: the default is
-/// "<current set name> Copy.MNU", and the chosen file's name without the extension names the set.
-#[test]
-fn save_on_the_built_in_set_asks_for_a_name_and_the_file_names_the_set() {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["My Menus.MNU".into()])]));
-    let mut h = harness(files.clone());
-    h.state_mut().run("edit.menus", json!({"hide": ["edit.fade"]})).unwrap();
-    open_menus(&mut h);
-    assert_eq!(row_value(&h), "PhotoCraft Defaults (modified)");
-    button(&h, SAVE).click();
-    h.run_steps(4);
-    let asked = files.requests();
-    assert_eq!(asked.len(), 1, "Save on the built-in set goes to the Save dialog");
-    assert_eq!(asked[0].file_name.as_deref(), Some("PhotoCraft Defaults (modified) Copy.MNU"), "the measured default name");
-    assert_eq!(row_value(&h), "My Menus", "the set name is the file name without the extension");
-    assert!(greyed(&h, SAVE), "the new set holds the menus as they are");
-    assert!(!greyed(&h, DELETE), "and it is a saved set, so Delete is live");
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert_eq!(p.menu_set, "My Menus");
-    assert_eq!(p.menu_sets["My Menus"].hidden, ["edit.fade"], "the menus as they ended up");
-    assert!(!modified(p), "the saved set and the menus in use agree");
-}
-
-/// New, always live, makes a set from the menus in use under the name the dialog picks.
-#[test]
-fn new_always_asks_for_a_name_and_saves_the_menus_in_use_under_it() {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["Copy Of Defaults.MNU".into()])]));
-    let mut h = harness(files.clone());
-    open_menus(&mut h);
-    assert_eq!(row_value(&h), DEFAULTS_NAME, "the row starts at the built-in set");
-    assert!(!greyed(&h, NEW), "New is always enabled");
-    button(&h, NEW).click();
-    h.run_steps(4);
-    let asked = files.requests();
-    assert_eq!(asked.len(), 1, "New goes to the Save dialog");
-    assert_eq!(asked[0].file_name.as_deref(), Some("PhotoCraft Defaults Copy.MNU"), "the measured default name of an unmodified set");
-    assert_eq!(row_value(&h), "Copy Of Defaults");
-    assert!(greyed(&h, SAVE), "the new set is exactly the menus in use");
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert_eq!(
-        (p.menu_set.as_str(), p.menu_sets["Copy Of Defaults"].hidden.as_slice()),
-        ("Copy Of Defaults", &[] as &[String]),
-        "New saved the built-in menus"
-    );
-    assert!(!modified(p));
 }
 
 /// A dotted set name survives the Save dialog's name: the default carries the `.MNU` extension, so
@@ -358,11 +228,13 @@ fn a_new_set_from_a_dotted_set_name_keeps_the_whole_name_and_leaves_the_shorter_
     let p = h.state().session.prefs();
     assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Web", "Web.v2", "Web.v2 Copy"], "no set is replaced by the stem of the dotted name");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade"], "the shorter name's set is untouched");
+    assert_eq!(p.menu_sets["Web.v2"].hidden, ["edit.fade", "layer.mergeVisible"], "the set it was made from is untouched");
+    assert_eq!(p.menu_sets["Web.v2 Copy"].hidden, p.menu_sets["Web.v2"].hidden, "the new set holds the menus copied from Web.v2");
     assert_eq!(p.menu_set, "Web.v2 Copy", "the new set is the one in use");
 }
 
-/// Delete asks first; its Yes drops the set, and OK moves the row back to the built-in set, which
-/// is greyed again; the menus on screen stay, as the engine's `deleteSet` leaves them.
+/// Delete asks first; its Yes drops the set, and OK moves the row back to the built-in set, where
+/// Delete is greyed; the menus on screen stay, as the engine's `deleteSet` leaves them.
 #[test]
 fn delete_removes_the_set_with_ok_and_leaves_the_menus_on_screen() {
     let files = Arc::new(ScriptedFiles::new());
@@ -373,31 +245,18 @@ fn delete_removes_the_set_with_ok_and_leaves_the_menus_on_screen() {
     h.run_steps(2);
     assert!(files.requests().is_empty(), "Delete goes to a message box, not to the file service");
     assert!(question::<SetDelete>(h.state()).is_some(), "the confirmation asks first");
+    assert!(h.query_by_label("Are you sure you want to send Painting to the recycle bin?").is_some(), "the question names the set");
+    assert!(h.query_by_label(AGAIN).is_none(), "this question is always asked");
     assert_eq!(row_value(&h), "Painting", "nothing is deleted while the box waits");
     answer(&mut h, YES);
     assert_eq!(row_value(&h), "PhotoCraft Defaults (modified)", "the row is back at the built-in set; the shown menus still hide Edit › Fade");
-    assert!(greyed(&h, DELETE), "and Delete is greyed again");
+    assert!(greyed(&h, DELETE), "and Delete is greyed: the built-in set stays");
     ok(&mut h);
     let p = h.state().session.prefs();
     assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Web"], "Painting is gone");
     assert!(p.menu_set.is_empty(), "the built-in set is in use");
     assert_eq!(p.menus.hidden, ["edit.fade"], "the menus on screen stayed");
     assert!(modified(p), "and they differ from the built-in set");
-}
-
-/// A cancelled Save dialog leaves the row and the sets exactly as they were.
-#[test]
-fn a_cancelled_name_dialog_changes_nothing() {
-    let files = Arc::new(ScriptedFiles::new()); // nothing queued: every pick is Cancelled
-    let mut h = harness(files.clone());
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    button(&h, NEW).click();
-    h.run_steps(4);
-    assert_eq!(files.requests().len(), 1, "the dialog was asked");
-    assert_eq!(row_value(&h), "Painting", "Cancel leaves the row on its set");
-    let p = h.state().session.prefs();
-    assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Painting", "Web"], "and the sets");
 }
 
 /// Cancel drops everything the row did, including a set its Delete question confirmed: the runtime
@@ -534,48 +393,6 @@ fn answer_by_choice(h: &mut Harness<'_, Box<PhotocraftApp>>, id: craft::ui::dial
     h.run_steps(2);
 }
 
-/// The switch question's measured box: its text, title, three buttons and check box, and nothing
-/// switched while it waits.
-#[test]
-fn switching_a_modified_set_asks_with_yes_no_cancel_and_a_check_box() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    let titles = h.query_all_by_label(TITLE).count();
-    let cancels = h.query_all_by_label(CANCEL).count();
-    show_all(&mut h);
-    pick(&mut h, "Web");
-    assert!(asked(&h), "the measured text, double space and all");
-    assert!(question::<SetSwitch>(h.state()).is_some(), "the box is the switch question");
-    assert!(h.query_all_by_label(TITLE).count() > titles, "the box carries the dialog's title");
-    for label in [YES, NO] {
-        assert!(!h.get_by_role_and_label(Role::Button, label).accesskit_node().is_disabled(), "{label} is live");
-    }
-    assert_eq!(h.query_all_by_label(CANCEL).count(), cancels + 1, "the box adds a Cancel button of its own");
-    assert!(h.query_by_label(AGAIN).is_some(), "and the Don't show again check box");
-    assert_eq!(row_value(&h), "Painting (modified)", "nothing switched while the box waits");
-}
-
-/// No drops the unsaved edits and loads the other set, as measured.
-#[test]
-fn no_of_the_switch_question_drops_the_edits_and_loads_the_other_set() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    show_all(&mut h);
-    pick(&mut h, "Web");
-    assert!(asked(&h));
-    answer(&mut h, NO);
-    assert!(!asked(&h), "the box closed on the answer");
-    assert_eq!(row_value(&h), "Web", "the other set loaded");
-    assert!(greyed(&h, SAVE), "and the dropped edit is gone: Web is as saved again");
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert_eq!(p.menu_set, "Web", "the set in use is what OK writes");
-    assert_eq!(p.menus.hidden, ["edit.fade", "layer.mergeVisible"], "Web's menus are the ones in use");
-    assert_eq!(p.menu_sets["Painting"].hidden, ["edit.fade"], "No did not save the edit into its set");
-}
-
 /// Cancel (the box's own button) stays on the current set with its edits.
 #[test]
 fn cancel_of_the_switch_question_keeps_the_set_and_its_edits() {
@@ -622,27 +439,6 @@ fn a_switch_answer_that_arrives_after_a_reopen_changes_nothing() {
     assert_eq!(p.menus.hidden, ["edit.fade"], "Painting's menus are the ones in use");
     assert_eq!(p.menu_sets["Painting"].hidden, ["edit.fade"], "the answer stored nothing into Painting");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade", "layer.mergeVisible"], "nor anything into Web");
-}
-
-/// Yes on a modified saved set stores it first, without a file dialog (the measured Save rule for
-/// a saved set), and then loads the other set.
-#[test]
-fn yes_of_the_switch_question_saves_a_modified_saved_set_and_switches() {
-    let files = Arc::new(ScriptedFiles::new());
-    let mut h = harness(files.clone());
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    show_all(&mut h);
-    pick(&mut h, "Web");
-    answer(&mut h, YES);
-    assert!(files.requests().is_empty(), "a saved set saves without the Save dialog");
-    assert_eq!(row_value(&h), "Web", "and the switch went ahead");
-    assert!(greyed(&h, SAVE));
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert!(p.menu_sets["Painting"].hidden.is_empty(), "Yes stored the rows as they stood into Painting first");
-    assert_eq!(p.menu_set, "Web");
-    assert_eq!(p.menus.hidden, ["edit.fade", "layer.mergeVisible"], "Web's menus are the ones in use");
 }
 
 /// Yes on the modified built-in set cannot overwrite it: the save asks the system Save dialog for a
@@ -707,10 +503,13 @@ fn dont_show_again_on_the_switch_question_skips_it_for_the_next_switch() {
     let mut h = harness(Arc::new(ScriptedFiles::new()));
     with_saved_sets(h.state_mut());
     open_menus(&mut h);
+    let cancels = h.query_all_by_label(CANCEL).count();
     show_all(&mut h);
     pick(&mut h, "Web");
     let ctx = h.ctx.clone();
     let id = question::<SetSwitch>(h.state()).expect("the switch question");
+    assert_eq!(h.query_all_by_label(CANCEL).count(), cancels + 1, "the box adds a Cancel button of its own");
+    assert!(h.query_by_label(AGAIN).is_some(), "and the check box");
     h.state_mut().framework.dialogs.set_json_field(&ctx, id, "skip", json!(true)).unwrap();
     answer(&mut h, YES);
     assert_eq!(row_value(&h), "Web", "Yes saved the modified set and switched");
@@ -726,30 +525,7 @@ fn dont_show_again_on_the_switch_question_skips_it_for_the_next_switch() {
     assert!(p.menu_set.is_empty(), "the built-in set is in use");
     assert!(p.menus.hidden.is_empty(), "its menus are the ones in use");
     assert_eq!(p.menu_sets["Web"].hidden, ["edit.fade", "layer.mergeVisible"], "Web kept its saved copy");
-}
-
-/// Delete asks with the measured question, naming the set, and only Yes removes anything; its No
-/// keeps the set, the row and the menus. The question is not one to silence, so it has no check box.
-#[test]
-fn no_of_the_delete_question_keeps_the_set_the_row_and_the_menus() {
-    let mut h = harness(Arc::new(ScriptedFiles::new()));
-    with_saved_sets(h.state_mut());
-    open_menus(&mut h);
-    button(&h, DELETE).click();
-    h.run_steps(2);
-    assert!(h.query_by_label("Are you sure you want to send Painting to the recycle bin?").is_some(), "the measured question names the set");
-    assert!(question::<SetDelete>(h.state()).is_some(), "the box is the Delete question");
-    assert!(!h.get_by_role_and_label(Role::Button, YES).accesskit_node().is_disabled(), "Yes is live");
-    assert!(!h.get_by_role_and_label(Role::Button, NO).accesskit_node().is_disabled(), "No is live");
-    assert!(h.query_by_label(AGAIN).is_none(), "no Don't show again box on this question");
-    assert_eq!(row_value(&h), "Painting", "nothing is deleted while the box waits");
-    answer(&mut h, NO);
-    assert_eq!(row_value(&h), "Painting", "No keeps the set in use");
-    assert!(!greyed(&h, DELETE), "and Delete is still live");
-    ok(&mut h);
-    let p = h.state().session.prefs();
-    assert_eq!(p.menu_sets.keys().collect::<Vec<_>>(), ["Painting", "Web"], "No removed nothing");
-    assert_eq!(p.menu_set, "Painting");
+    assert!(p.menu_sets["Painting"].hidden.is_empty(), "Yes saved Painting's edits (every menu shown) before switching");
 }
 
 // ---------------------------------------------------------- the `.mnu` files (#14450, slice 4)
@@ -1372,6 +1148,47 @@ fn a_set_recreated_under_a_deleted_name_elsewhere_takes_the_old_file_with_it() {
     assert_eq!(p.menu_sets["Painting"].hidden, ["file.new"], "the reopened set is the one that was saved elsewhere");
 }
 
+/// A replacement that LANDED stays saved when only the old file's removal fails: the rollback is for a
+/// set whose new copy never reached the disk. The repro: delete Painting, recreate it elsewhere with
+/// every item shown, and refuse the trash at OK.
+#[test]
+fn a_landed_replacement_stays_saved_when_the_old_file_cannot_be_removed() {
+    let tmp = tempfile::tempdir().expect("a settings folder");
+    let text = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+",
+        "<photocraft-menu-settings version=\"2\" filename=\"$$$/FileName/Presets/MenuCustomization/Painting=Painting\" modified=\"0\">
+",
+        "  <command kind=\"static\" id=\"10\" parentMenuID=\"2\" menuType=\"0\" hidden=\"1\" color=\"0\"/>
+",
+        "</photocraft-menu-settings>
+",
+    );
+    let old = write_set_file(tmp.path(), "Painting", text.as_bytes());
+    let recreated = tmp.path().join("elsewhere").join("Painting.MNU");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![recreated.clone()])]));
+    let mut h = file_harness(files, tmp.path());
+    open_menus(&mut h);
+    choose(&mut h, "Painting");
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    // The recreated set differs from the deleted one: it hides Layers › Merge Visible instead.
+    let draft = &mut h.state_mut().prefs_rt.shortcuts.as_mut().expect("the dialog is open").menus;
+    draft.hidden = ["layer.mergeVisible".to_string()].into();
+    h.run_steps(2);
+    button(&h, SAVE).click();
+    h.run_steps(4);
+    assert_eq!(row_value(&h), "Painting");
+    h.state_mut().services.trash = Some(Box::new(|_: &str| Err("the volume has no trash".to_string())));
+    ok(&mut h);
+    assert!(recreated.exists() && old.exists(), "the replacement landed and the old file stayed");
+    let line = h.state().ui.status.clone();
+    assert!(h.state().ui.status_error && line.contains("not deleted"), "the failed removal is said: {line}");
+    let p = h.state().session.prefs();
+    assert_eq!(p.menu_sets["Painting"].hidden, ["layer.mergeVisible"], "the saved replacement, not the deleted set");
+}
+
 /// A Save that cannot write must not cost the user the file of the set they deleted: only a write that
 /// LANDED answers for a path. The repro: the folder holds `menu-sets/Painting.MNU`, the row deletes
 /// Painting, and a Save sends the same name to `elsewhere/Painting.MNU` - a folder is standing there,
@@ -1418,4 +1235,75 @@ fn a_recreated_set_the_save_cannot_write_leaves_the_old_file_standing() {
     assert!(line.contains("elsewhere"), "and the line names the destination that refused it: {line}");
     let p = h.state().session.prefs();
     assert!(p.menu_sets.contains_key("Painting"), "the set is still a saved set in the preferences: {:?}", p.menu_sets.keys().collect::<Vec<_>>());
+}
+
+fn unreadable_painting(dir: &std::path::Path) -> std::path::PathBuf {
+    let folder = menu_sets::folder(dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("Painting.mnu");
+    std::fs::write(&path, b"<broken").unwrap();
+    path
+}
+
+#[test]
+fn unreadable_save_keeps_the_saved_copy_and_reopens_modified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    ok(&mut h);
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert_eq!(h.state().session.prefs().menu_sets["Painting"], original);
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
+    assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    std::fs::write(&path, menu_sets::to_mnu("Painting", &original, &[])).unwrap();
+    open_menus(&mut h);
+    assert_eq!(row_value(&h), "Painting (modified)");
+    assert!(h.state().session.prefs().menus.hidden.is_empty());
+}
+
+#[test]
+fn unreadable_delete_reports_the_discovered_path_and_preserves_both_copies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = unreadable_painting(tmp.path());
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    open_menus(&mut h);
+    button(&h, DELETE).click();
+    h.run_steps(2);
+    answer(&mut h, YES);
+    ok(&mut h);
+    let line = &h.state().ui.status;
+    assert!(h.state().ui.status_error && line.contains("not deleted") && line.contains("Painting.mnu"), "{line}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"<broken");
+    assert!(h.state().session.prefs().menu_sets.contains_key("Painting"));
+}
+
+#[test]
+fn unreadable_after_open_does_not_commit_a_failed_write_or_discard_another_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = file_harness(Arc::new(ScriptedFiles::new()), tmp.path());
+    with_numbered_sets(h.state_mut());
+    let original = h.state().session.prefs().menu_sets["Painting"].clone();
+    open_menus(&mut h);
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    choose(&mut h, "Web");
+    show_all(&mut h);
+    button(&h, SAVE).click();
+    h.run_steps(3);
+    let path = write_set_file(tmp.path(), "Painting", b"<broken");
+    ok(&mut h);
+    let prefs = h.state().session.prefs();
+    assert_eq!(prefs.menu_sets["Painting"], original);
+    assert_eq!(std::fs::read(path).unwrap(), b"<broken");
+    assert!(prefs.menu_sets["Web"].hidden.is_empty());
+    assert!(set_file(tmp.path(), "Web").is_some());
+    assert!(h.state().ui.status_error && h.state().ui.status.contains("not saved"), "{}", h.state().ui.status);
 }

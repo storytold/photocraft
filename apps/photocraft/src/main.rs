@@ -41,11 +41,13 @@ mod crash_guard;
 mod cursor;
 mod gpu_startup;
 mod launch_args;
+mod launch_keys;
 mod launch_profile;
 #[cfg(target_os = "macos")]
 mod mac_window;
 mod process_identity;
 mod profile_root;
+mod reset_preferences;
 // Pure logic is tested on every platform; only Linux runs the check.
 #[cfg(not(target_arch = "wasm32"))]
 mod external_svg;
@@ -60,8 +62,7 @@ mod presentation;
 #[cfg(any(target_os = "linux", test))]
 mod print_portal;
 mod services;
-// macOS gets one instance from LaunchServices (open-documents Apple events).
-#[cfg(any(not(target_os = "macos"), test))]
+// macOS gets one instance from LaunchServices (open-documents Apple events) and uses only the lock.
 mod single_instance;
 mod startup_report;
 // Tablet support (macOS AppKit monitor, Linux X11/Wayland, Windows barrel button).
@@ -70,6 +71,7 @@ mod ui_state;
 mod window_frame;
 
 use photocraft_engine::Session;
+use photocraft_engine::presets::PresetsExt;
 #[cfg(target_os = "linux")]
 use photocraft_engine::print_cmds::PrintExt;
 use photocraft_ui_egui::PhotocraftApp;
@@ -121,6 +123,15 @@ fn automation_workspace_for_profile(
 
 /// The app's name in its default agent folder, `Documents/ArtCraft/Agents/PhotoCraft`.
 const AGENT_APP_NAME: &str = "PhotoCraft";
+
+/// The default agent folder of this launch's profile, as [`automation_workspace`] uses it; `None`
+/// when it can't be had.
+fn agent_default_folder() -> Option<std::path::PathBuf> {
+    match launch_profile::current().root() {
+        Some(root) => profile_root::agent_directory(root).ok(),
+        None => craft::control::agents::default_folder(AGENT_APP_NAME),
+    }
+}
 
 /// [`automation_workspace`] with `default` as the default agent folder (tests use a temporary one).
 fn automation_workspace_in(
@@ -238,6 +249,18 @@ fn attach_log_file(logger: Option<&'static logging::AppLogger>) {
             Ok(path) => log::info!("PhotoCraft {}, log file {}", photocraft_engine::build_info::long_version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
             Err(e) => log::warn!("no log file: {e}"),
+        }
+    }
+}
+
+/// Configure the user plug-ins folder next to the other settings and reload persisted WebAssembly
+/// plug-ins installed in previous sessions (`Filter › Plug-ins › Install Plug-in…`, #24159).
+fn init_user_plugins() {
+    if let Some(dir) = services::config_dir() {
+        photocraft_engine::plugin_cmds::set_user_dir(Some(dir.join("Plugins")));
+        let report = photocraft_engine::plugin_cmds::load_user_dir();
+        for (file, error) in &report.failed {
+            log::warn!("couldn't reload plug-in {file}: {error}");
         }
     }
 }
@@ -588,6 +611,7 @@ fn main() -> eframe::Result {
     let launch_args::LaunchArgs {
         files: _,
         safe_gpu,
+        reset_preferences,
         in_window_menus,
         new_instance,
         present_mode,
@@ -606,6 +630,7 @@ fn main() -> eframe::Result {
     }
 
     attach_log_file(logger);
+    let reset_request = std::sync::Arc::new(reset_preferences::Request::watch(reset_preferences, control_port.is_some()));
 
     // The saved preferences the launch needs before the window opens, read once without opening
     // the settings store (the app opens it later).
@@ -621,13 +646,30 @@ fn main() -> eframe::Result {
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
     let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
+        std::ops::ControlFlow::Break(()) => {
+            if reset_request.by_flag() {
+                reset_preferences::tell_already_running(&prefs.interface.language);
+            }
+            return Ok(());
+        }
         std::ops::ControlFlow::Continue(primary) => primary,
     };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
+    let single_instance = &None::<single_instance::Primary>;
+    #[cfg(target_os = "macos")]
     let _ = (new_instance, &launch_options);
+    if reset_request.wanted_early() {
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), Vec::new(), &Vec::new);
+        return Ok(());
+    }
+    // LaunchServices keeps macOS to one PhotoCraft, except for the program run directly, as with
+    // `--reset-preferences`: that one finds this lock taken.
+    #[cfg(target_os = "macos")]
+    let instance_lock = services::config_dir().and_then(|dir| single_instance::lock_alone(&dir).ok());
+
+    init_user_plugins();
 
     // The primary's one-time work that doesn't need the window runs while the window and the
     // graphics device are created (#20818): opening the settings store (a second read of the
@@ -639,6 +681,10 @@ fn main() -> eframe::Result {
             None
         }
     };
+    // Shared with the window's callback, which takes it; what is left when the window never got
+    // that far is joined before a reset.
+    let settings = std::sync::Arc::new(std::sync::Mutex::new(settings));
+    let settings_in_callback = settings.clone();
     photocraft_ui_egui::warm::startup(&prefs.interface.language);
 
     // Bind and authenticate the authorized control listener before display/GPU initialization.
@@ -741,6 +787,7 @@ fn main() -> eframe::Result {
     let window_shown = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let shown_in_hook = window_shown.clone();
     let started_sentinel = sentinel.clone();
+    let crashed_before = previous.crashed().cloned();
     // After primary IPC claim, before entering the window loop. Stable and secondaries do not
     // own a Nightly record. No document names, paths or diagnostic payload is collected.
     let (nightly_session, session_health_warning) = match nightly_session::Session::begin_with_health(
@@ -768,11 +815,24 @@ fn main() -> eframe::Result {
         let shown = unclean_notice_shown.clone();
         move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))
     };
+    // The reset keys were pressed after the start had read the settings: the window closes before
+    // its first frame, and the question follows below.
+    let reset_wanted = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reset_in_callback = reset_wanted.clone();
+    let request_in_callback = reset_request.clone();
     let result = eframe::run_native(
         os_window::name_for(os_window::identity()),
         options,
         Box::new(move |cc| {
             created_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+            let settings = settings_in_callback.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+            if request_in_callback.finish() {
+                reset_in_callback.store(true, std::sync::atomic::Ordering::Relaxed);
+                // Nothing may still be reading the settings file when it is reset.
+                drop(settings.map(std::thread::JoinHandle::join));
+                return Err("the preferences are about to be reset".into());
+            }
+            gpu_startup::watch_passes(&cc.egui_ctx, &started_sentinel, crashed_before);
             let automation = control.as_ref().map(|(_, _, workspace)| workspace.clone());
             let wake = {
                 let ctx = cc.egui_ctx.clone();
@@ -780,8 +840,15 @@ fn main() -> eframe::Result {
             };
             let settings = settings.and_then(|thread| thread.join().ok()).unwrap_or_else(services::settings_store);
             let interface = settings.0.get().prefs.interface.clone();
-            let mut services = services::native(automation, wake, settings);
+            let mut services = services::native(
+                automation,
+                wake,
+                settings,
+                #[cfg(target_os = "linux")]
+                cc.winit_window().cloned(),
+            );
             services.preset_store = presets;
+            services.scratch_disk_keys_held = launch_keys::ctrl_alt_held(cc);
             #[cfg(target_os = "linux")]
             {
                 use eframe::wgpu::rwh::{HasDisplayHandle, RawDisplayHandle};
@@ -792,14 +859,12 @@ fn main() -> eframe::Result {
                         services::xwayland_command(var("FLATPAK_ID").as_deref(), var("APPIMAGE").as_deref(), std::env::var_os("DISPLAY").is_some());
                 }
             }
+            let mut session = Session::new();
+            session.presets_mut().tool_presets_folder = services::tool_presets_dir();
             #[cfg(target_os = "linux")]
-            let session = {
-                let mut session = Session::new();
+            {
                 *session.print_spooler_mut() = print_portal::spooler();
-                session
-            };
-            #[cfg(not(target_os = "linux"))]
-            let session = Session::new();
+            }
             // Before the first pass: the one install of the craft runtime must see every pass from
             // the first (R71); the app then runs on that context. Its window system lists the
             // connected monitors through winit, so menus and dialogs stay on the monitor that
@@ -807,13 +872,16 @@ fn main() -> eframe::Result {
             let windows = craft::ui::shell::embed::listed_monitors(cc);
             PhotocraftApp::setup_window_with_preferences(&cc.egui_ctx, Default::default(), decision, services::config_dir().as_deref(), &interface, windows);
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
-            app.open_suite(&cc.egui_ctx);
+            app.open_suite(&cc.egui_ctx, app_dirs::suite_themes_dir(app_dirs::current()).as_deref());
             app.min_frame_ms = uncapped.then_some(1000.0 / 240.0);
             // Only the title bar's free gap drags the window, never the menus (mac_window.rs).
             #[cfg(target_os = "macos")]
             mac_window::disable_native_title_drag();
             // Long commands and file opens run as background jobs with progress and Cancel (#210).
             app.background_jobs = std::env::var_os("PHOTOCRAFT_INLINE_JOBS").is_none();
+            if let Some(dir) = app_dirs::recent_thumbnails_dir() {
+                app.keep_recent_thumbnails(dir);
+            }
             // Displays and their profiles (#569): wait briefly so the first frames already use
             // the right profile; a slower reading is applied when it arrives, and the shell reads
             // again when the displays may have changed.
@@ -921,6 +989,8 @@ fn main() -> eframe::Result {
                     craft::automation::agents::AgentLink::new(services::config_dir(), photocraft_engine::build_info::long_version())
                 };
                 app.services.agent_link = Some(link);
+                // Window › Agent works through the same link (`photocraft_automation::in_app`).
+                app.services.agent_tools = Some(services::agent_tools());
             }
 
             #[cfg(target_os = "macos")]
@@ -942,13 +1012,18 @@ fn main() -> eframe::Result {
             app.services.cursor_pos = cursor::service(cc);
             // The physical primary button: it ends a floating document window's OS move by its title bar (#16415).
             app.services.primary_down = cursor::primary_down_service();
+            // Ctrl (Cmd on macOS) held in that move reverses Enable Floating Document Window Docking (#26018).
+            app.services.command_down = Some(Box::new(|| {
+                use craft::window::system::{SystemWindows, WindowSystem as _};
+                SystemWindows.command_held()
+            }));
             // The custom title bar's undecorated window must stay borderless, or its caption and
             // border offset the content and the pointer on some Windows systems (#2246).
             app.services.window_frame = window_frame::service(cc, integrated_frame);
             // Every launch opens in Standard Screen Mode's window, also after a quit in a full-screen mode (#19901).
             app.services.save_window = Some(Box::new(ui_state::save_window));
-            // Caps Lock state (X11/Windows/macOS; `None` on native Wayland): the canvas shows the
-            // precise crosshair for painting tools while it is toggled on (#1758).
+            // Caps Lock state: the canvas shows the precise crosshair for painting tools while it is
+            // toggled on (#1758).
             app.services.caps_lock = caps_lock::service(cc);
             // Tablet pressure/tilt/eraser (winit drops them) into the stylus feed, and on native Wayland the pen's
             // moves and presses into the window's input. It starts here, not before the event loop: AppKit's shared
@@ -1016,11 +1091,18 @@ fn main() -> eframe::Result {
     // earlier interruption: keep that record so the retry, or the next start, still reports it.
     // On macOS a window that was created has already finished in its exit hook; this is then a no-op.
     nightly_session::finish_once(&nightly_session, unclean_notice_shown.load(std::sync::atomic::Ordering::Relaxed));
+    // Without graphics the callback never ran, and a reset may be what the start needs.
+    let reset_wanted = reset_wanted.load(std::sync::atomic::Ordering::Relaxed)
+        || (result.is_err() && !app_created.load(std::sync::atomic::Ordering::Relaxed) && reset_request.finish());
+    #[cfg(target_os = "macos")]
+    drop(instance_lock);
     // The window is gone: refuse further files and free the lock, so a launch that is waiting (or
     // the CPU-compatibility relaunch below) becomes the primary instead of handing its files to a
-    // process that is exiting.
+    // process that is exiting. The reset question keeps both until its own relaunch.
     #[cfg(not(target_os = "macos"))]
-    if let Some(primary) = single_instance {
+    if let Some(primary) = single_instance
+        && !reset_wanted
+    {
         primary.shutdown();
     }
     // Closed or failed outside graphics initialization: not a driver crash. A renderer error
@@ -1035,6 +1117,25 @@ fn main() -> eframe::Result {
         && let Some(s) = sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
     {
         s.finish();
+    }
+    if reset_wanted {
+        // Dropped, not finished: the lock is free for the restart, and a marker kept above (a
+        // renderer error with a safer backend to try) stays for the restarted start to read.
+        drop(sentinel.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        // When the window never got to its callback, the settings-store thread is still detached:
+        // nothing may be reading the settings file when it is reset.
+        drop(settings.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().map(std::thread::JoinHandle::join));
+        #[cfg(target_os = "macos")]
+        let files = apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let files = Vec::new();
+        // Documents opened from Finder while the question is up arrive as Apple events.
+        #[cfg(target_os = "macos")]
+        let more_files = || apple_events.take_files();
+        #[cfg(not(target_os = "macos"))]
+        let more_files = Vec::new;
+        reset_preferences::ask_and_restart(&prefs.interface.language, single_instance.as_ref(), files, &more_files);
+        return Ok(());
     }
     // Retry in a fresh process: winit event loops cannot be recreated reliably in-process.
     // Only renderer initialization failures qualify; never restart after editing has begun.
@@ -1497,7 +1598,8 @@ mod tests {
     /// have a trailing newline or CRLF (a Windows checkout), so it is trimmed, as every reader does.
     #[test]
     fn the_flatpak_manifests_pin_the_craft_i18n_rev() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_else(|_| env!("CARGO_MANIFEST_DIR").to_string());
+        let root = std::path::Path::new(&manifest_dir).join("../..");
         let rev = std::fs::read_to_string(root.join("craft-i18n.rev")).unwrap();
         let rev = rev.trim();
         assert!(rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()), "craft-i18n.rev holds one full SHA: {rev:?}");

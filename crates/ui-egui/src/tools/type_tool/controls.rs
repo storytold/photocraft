@@ -24,9 +24,9 @@ use craft::ui::runtime::env::{Env, Label};
 use photocraft_raster::Surface;
 use serde_json::json;
 
-use super::editing::{cancel, commit_with, edit_home, end_if_left};
+use super::editing::{cancel, commit_with, discard_emptied, edit_home, emptied, end_if_left};
 use super::host::LayerHost;
-use super::layout::{deform, doc_point, drawn_frame, layout};
+use super::layout::{deform, doc_point_on_line, drawn_frame, layout};
 use super::{Affine, LayerId, PhotocraftApp, text_layer};
 
 /// The document key of the text editor. One editing session is open at a time, so one key is enough; the session
@@ -75,9 +75,15 @@ impl MaskSource for GlyphMask<'_> {
     }
 }
 
-/// The controls of the open text edit, over the canvas `canvas` on display `output` (`None`: the main window's). Does
-/// nothing without an edit in this document.
-pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+/// The controls of the open text edit, over the active document's canvas `canvas` on display `output` (`None`: the main
+/// window's). Does nothing without an edit in this document. Only the document's own canvas (`primary`) has the editor and
+/// takes input: with one in every window that shows the document, the one drawn first would take the keyboard, whichever
+/// window the edit began in (#16897).
+pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>, primary: bool) {
+    if !primary {
+        shown_beside(app, ui, canvas, output);
+        return;
+    }
     app.ui.type_box_overflow = false;
     crate::type_transform::cancel_stale(app);
     // A window that lost the focus ends a transform drag whose release it will never see.
@@ -96,6 +102,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
         app.ui.text_edit = None;
         app.ui.text_edit_return_tool = None;
         app.ui.type_mask_layer_changes = None;
+        app.ui.type_mask_start = None;
         return;
     }
     let ctx = ui.ctx().clone();
@@ -105,6 +112,7 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if ed.mask {
         type_mask_tint(app, ui, canvas, id, output);
     }
+    super::edit_marks::sync(app, id);
     if !transform_shown {
         outline(app, ui, canvas, id);
     }
@@ -115,10 +123,24 @@ pub(crate) fn canvas_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas
     if app.ui.text_edit.is_none() {
         return;
     }
+    super::spell_underline::show(app, ui, canvas, &view, id);
     if !transform_shown {
         frame_box(app, ui, canvas, id);
     }
     crate::type_transform::show(app, ui, canvas, true);
+}
+
+/// What another view of the edited document shows of the edit: the mask tint and the outline, which take no input.
+fn shown_beside(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, output: Option<u32>) {
+    let Some(ed) = app.ui.text_edit.clone() else { return };
+    let id = LayerId(ed.layer);
+    if edit_home(app, &ed) != app.session.active_index() || app.session.active().and_then(|st| text_layer(&st.doc, id)).is_none() {
+        return;
+    }
+    if ed.mask {
+        type_mask_tint(app, ui, canvas, id, output);
+    }
+    outline(app, ui, canvas, id);
 }
 
 /// The Type Mask tools while typing: Quick Mask's colour over the document with the glyphs clear, as Photoshop shows
@@ -194,6 +216,7 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
                 }
             }
         }
+        _ if super::edit_marks::line_hidden(app) => return,
         _ => {
             let warp = deform(app, id, &l);
             for ln in &l.lines {
@@ -205,7 +228,7 @@ fn outline(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id: L
                 let pieces = if warp.is_some() { ((x1 - x0) / 4.0).ceil().clamp(1.0, 512.0) as usize } else { 1 };
                 let mut line = BezPath::new();
                 for i in 0..=pieces {
-                    let p = doc_pt(doc_point(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y));
+                    let p = doc_pt(doc_point_on_line(&l, &aff, warp.as_ref(), x0 + (x1 - x0) * i as f32 / pieces as f32, y, ln.baseline));
                     if i == 0 { line.move_to(p) } else { line.line_to(p) }
                 }
                 paths.push(line);
@@ -251,27 +274,38 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
     };
     let quote_style = smart_quotes.then(|| smart_quote_style(app));
     let mask = app.ui.text_edit.as_ref().is_some_and(|ed| ed.mask);
+    // Escape brings the text of an emptied layer back instead of committing (#33088).
+    let was_emptied = emptied(app);
+    super::edit_steps::note_pass(ui.ctx());
     let out = {
-        let mut host = LayerHost::new(app, id);
+        let mut host = LayerHost::for_editor(app, id);
         let mut editor = TextEditor::new(Label::from(&*tl!("Type editor")), &mut host, Bind::bound(&mut selection))
             // A Type Mask commits on Escape whatever "Use ESC to commit" says; the options bar's Cancel still throws it away (#12070).
-            .esc_commits(mask || esc_commits)
+            .esc_commits(mask || (esc_commits && !was_emptied))
             .doc_key(TYPE_EDITOR);
         if let Some(style) = quote_style {
             editor = editor.smart_quotes(style);
         }
-        editor.show_at(ui, rect)
+        let output = editor.show_at(ui, rect);
+        host.finish_copy(ui.ctx());
+        output
     };
-    app.canvas_tools.type_tool.editor = Some(out.response.id);
+    // The document's own view moved to another canvas (its other window was clicked): the keyboard goes along.
+    if app.canvas_tools.type_tool.editor.replace(out.response.id).is_some_and(|last| last != out.response.id) {
+        super::editing::focus_editor(ui.ctx());
+    }
     super::editing::take_editor_focus(ui.ctx());
+    super::editing::note_editor_keyboard(ui.ctx(), craft::ui::runtime::focus::is_focused(ui.ctx(), out.response.id));
     if let Some(ed) = app.ui.text_edit.as_mut() {
         (ed.anchor, ed.caret) = (selection.anchor, selection.caret);
     }
+    super::edit_steps::end_moved_run(app, selection);
     super::glyph_alternates::after_editor(app, ui, view, id, &out.response);
     // A caret move that edits no text (arrows, Home/End, a click) drops the pending font, even when the caret comes
     // back to where the font was chosen. Typing keeps it (`insertion_style::replace` moves it with the caret).
     if out.selection_changed && !out.changed {
         app.ui.type_insertion_style = None;
+        super::edit_marks::selection_changed(app);
     }
     if out.character_panel {
         let _ = crate::menus::invoke(app, ui.ctx(), "window.panel.character", json!({}));
@@ -293,10 +327,23 @@ fn editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &craft::behavior::Ca
             if background_press {
                 app.canvas_tools.type_tool.began_with_session = true;
             }
-            commit_with(app, mods);
+            // A click outside leaves an emptied layer as Escape does (#33088).
+            if !(background_press && discard_emptied(app)) {
+                commit_with(app, mods);
+            }
+        }
+        Some(EditorEnd::Cancel) if was_emptied => {
+            // Text typed in the same pass as the Escape is committed as usual, not thrown away.
+            if !discard_emptied(app) {
+                if esc_commits { commit_with(app, mods) } else { cancel(app) }
+            }
         }
         Some(EditorEnd::Cancel) => cancel(app),
         _ => {}
+    }
+    // The editor that ended has no keyboard left, though this pass noted it before the end.
+    if out.ended.is_some() {
+        super::editing::clear_editor_keyboard(ui.ctx());
     }
 }
 
@@ -348,6 +395,13 @@ fn frame_box(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: egui::Rect, id:
     let out = TransformBox::text_frame(Label::from(&*tl!("Text frame")), Bind::given(BoxState::new(quad, quad[0].midpoint(quad[2]))), start)
         .overflow(overflow)
         .show_at(ui, canvas);
+    // A press on a handle takes the keyboard from the text. Typing goes on once that press has ended, by a release or a
+    // cancel, with or without a drag (#33032); until then no key edits the text under the drag. A handle reached by
+    // keyboard keeps it. The editor was shown earlier in this pass, so it takes the keyboard at once.
+    if out.press_state.is_some() && out.held.is_none() {
+        super::editing::focus_editor(ui.ctx());
+        super::editing::take_editor_focus(ui.ctx());
+    }
     for event in out.edit.events.iter() {
         match event.phase() {
             Some(GesturePhase::Begin) => {

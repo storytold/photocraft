@@ -410,21 +410,37 @@ fn the_measured_command_numbers_name_our_commands_in_both_directions() {
 }
 
 #[test]
-fn the_colour_numbers_are_the_measured_zero_to_seven() {
-    // None 0, Red 1, Orange 2, Yellow 3, Green 4, Blue 5, Violet 6, Gray 7. 8 to 11 are #14336's
-    // twelve-entry list, so they are not this issue's table.
-    for (name, number) in [("none", 0), ("red", 1), ("orange", 2), ("yellow", 3), ("green", 4), ("blue", 5), ("violet", 6), ("gray", 7)] {
+fn the_colour_numbers_are_the_measured_zero_to_eleven() {
+    // None 0, Red 1, Orange 2, Yellow 3, Green 4, Blue 5, Violet 6, Gray 7, then the four colours
+    // #14336 added: Seafoam 8, Indigo 9, Magenta 10, Fuchsia 11 (#15978). The file's order is not
+    // the menu's, where Seafoam follows Green.
+    let numbered = [
+        ("none", 0),
+        ("red", 1),
+        ("orange", 2),
+        ("yellow", 3),
+        ("green", 4),
+        ("blue", 5),
+        ("violet", 6),
+        ("gray", 7),
+        ("seafoam", 8),
+        ("indigo", 9),
+        ("magenta", 10),
+        ("fuchsia", 11),
+    ];
+    for (name, number) in numbered {
         assert_eq!(color_number(name), Some(number), "{name}");
         assert_eq!(color_name(number), Some(name), "{number}");
     }
-    for number in [8, 9, 10, 11, 99] {
-        assert_eq!(color_name(number), None, "{number} is #14336's, not ours");
+    for number in [12, 99] {
+        assert_eq!(color_name(number), None, "{number} is not a measured colour");
     }
-    // Every colour of ours writes its own number, so the two directions agree.
-    for (name, number) in [("red", 1), ("orange", 2), ("yellow", 3), ("green", 4), ("blue", 5), ("violet", 6), ("gray", 7)] {
+    // Every colour of Edit › Menus has a number, and writes it, so the two directions agree.
+    assert!(crate::prefs::MENU_COLORS.iter().all(|c| color_number(c).is_some()), "a menu colour without a file number");
+    for (name, number) in &numbered[1..] {
         let text = to_mnu("Mine", &set(&[], &[("edit.fade", name)]), &[]);
-        assert!(text.contains(&row(1154, 3, 0, 0, number)), "{name} is {number}: {text}");
-        assert_eq!(from_mnu(&text).expect("{name} reads").set.colors["edit.fade"], name);
+        assert!(text.contains(&row(1154, 3, 0, 0, *number)), "{name} is {number}: {text}");
+        assert_eq!(from_mnu(&text).expect("{name} reads").set.colors["edit.fade"], *name);
     }
 }
 
@@ -532,7 +548,7 @@ fn xml_that_is_not_a_set_is_an_error_and_not_a_crash() {
 #[test]
 fn an_unknown_colour_number_is_an_error_and_not_a_crash() {
     // The issue's second malformed case: the reference's number, or anything that is not one.
-    for color in ["8", "9", "11", "12", "-1", "seven", ""] {
+    for color in ["12", "99", "4294967296", "-1", "seven", ""] {
         let text = mnu(&format!("  <command kind=\"static\" id=\"10\" parentMenuID=\"2\" menuType=\"0\" hidden=\"1\" color=\"{color}\"/>\n"));
         assert!(from_mnu(&text).is_err(), "colour `{color}` read as a set");
     }
@@ -801,11 +817,22 @@ fn the_dedupe_keeps_the_first_file_of_a_case_colliding_name_and_says_the_rest() 
     assert!(errors[1].contains("Darkroom.MNU") && errors[1].contains("darkroom.MNU"), "{:?}", errors[1]);
 }
 
-/// The same rule end to end, on a folder that really holds both spellings. Windows refuses to make
-/// the pair - `x.MNU` and `x.mnu` are one file there - so this runs on case-sensitive runners only.
-#[cfg(not(windows))]
+/// Whether the file system under the temp folder folds case: a file written as `probe.mnu` is found as `PROBE.MNU`.
+/// Windows and macOS usually do, but a macOS volume can be case-sensitive, so the file system is asked, not the OS.
+fn temp_folder_folds_case() -> bool {
+    let tmp = tempfile::tempdir().expect("a temp folder");
+    std::fs::write(tmp.path().join("probe.mnu"), "").expect("the probe file is written");
+    tmp.path().join("PROBE.MNU").try_exists().expect("the probe's other spelling can be looked up")
+}
+
+/// The same rule end to end, on a folder that really holds both spellings. A file system that folds case cannot make
+/// the pair - `x.MNU` and `x.mnu` are one file there - so this runs on case-sensitive file systems only (the one
+/// below runs on the others).
 #[test]
 fn two_case_colliding_files_in_one_folder_are_one_set_and_are_said() {
+    if temp_folder_folds_case() {
+        return;
+    }
     let (_tmp, dir) = folder_with(&[("x.MNU", &mnu(&row(10, 2, 0, 1, 0))), ("x.mnu", &mnu(&row(31, 2, 0, 0, 5)))]);
     let (files, errors) = read_sets(&dir);
     assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["x"], "one set, from the first file in sort order");
@@ -817,13 +844,15 @@ fn two_case_colliding_files_in_one_folder_are_one_set_and_are_said() {
     assert!(first.contains("name the same set"), "{first}");
 }
 
-/// The Windows guard the pair above cannot be: the file system itself folds the extension case, so
-/// the menu-sets folder can never hold two spellings of one set name. This pins that practical
-/// half honestly: writing `x.MNU` over the standing `x.mnu` rewrites one file, and the folder
-/// reads back as one set with nothing said.
-#[cfg(windows)]
+/// The guard for a file system that folds case (Windows, usually macOS) the pair above cannot be: the file system
+/// itself folds the extension case, so the menu-sets folder can never hold two spellings of one set name. This pins
+/// that practical half honestly: writing `x.MNU` over the standing `x.mnu` rewrites one file, and the folder
+/// reads back as one set with nothing said. It runs on case-insensitive file systems only.
 #[test]
 fn a_case_insensitive_folder_cannot_hold_two_spellings_of_one_set_name() {
+    if !temp_folder_folds_case() {
+        return;
+    }
     let (_tmp, dir) = folder_with(&[("x.mnu", &mnu(&row(10, 2, 0, 1, 0)))]);
     std::fs::write(dir.join("x.MNU"), mnu(&row(31, 2, 0, 0, 5))).expect("the second spelling is the same file");
     let left: Vec<String> = std::fs::read_dir(&dir).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();

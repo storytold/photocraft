@@ -544,12 +544,12 @@ mod tests {
                         paragraphs: vec![photocraft_doc::text::ParagraphRun { len: 3, style: ParagraphStyle { align, ..Default::default() } }],
                         ..Default::default()
                     };
-                    text.shape = TextShape::Path { path: path.clone(), start: 200.0, end: None, flip };
+                    text.shape = TextShape::Path { path: path.clone(), start: 200.0, end: None, flip, lower_half: false };
                     let old = engine.layout(&text, 72.0);
                     let old_warp = Warp::on_path_with_text_start(&text.shape, f64::from(old.lines[0].x0)).unwrap();
                     let geometry = PathGeometry::new(&path, flip).unwrap();
                     let range = effective_range(&text, &geometry).unwrap();
-                    text.shape = TextShape::Path { path, start: range[0] as f32, end: Some(range[1] as f32), flip };
+                    text.shape = TextShape::Path { path, start: range[0] as f32, end: Some(range[1] as f32), flip, lower_half: false };
                     let new = engine.layout(&text, 72.0);
                     let new_warp = Warp::on_path_with_text_start(&text.shape, f64::from(new.lines[0].x0)).unwrap();
                     assert_eq!(old.glyphs.len(), new.glyphs.len());
@@ -756,6 +756,7 @@ mod tests {
             start: 20.0,
             end: Some(700.0),
             flip: false,
+            lower_half: false,
         };
         let before = shape(&app);
         let count = steps(&app);
@@ -985,7 +986,7 @@ mod tests {
         app.session
             .edit("shorten path beyond start", |doc, _| {
                 let LayerContent::Text(text) = &mut doc.layer_mut(id).unwrap().content else { panic!("expected text") };
-                text.shape = TextShape::Path { path: shortened, start: 50.0, end: Some(80.0), flip: false };
+                text.shape = TextShape::Path { path: shortened, start: 50.0, end: Some(80.0), flip: false, lower_half: false };
                 Ok(())
             })
             .unwrap();
@@ -1023,7 +1024,7 @@ mod tests {
         let geometry = PathGeometry::new(&path, false).unwrap();
         let make_text = |start: f32, end: Option<f32>| TextLayer {
             text: "ABC".into(),
-            shape: TextShape::Path { path: path.clone(), start, end, flip: false },
+            shape: TextShape::Path { path: path.clone(), start, end, flip: false, lower_half: false },
             ..Default::default()
         };
 

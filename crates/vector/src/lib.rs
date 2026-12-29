@@ -4,6 +4,7 @@
 //! shape layers (fill + stroke), vector masks, and the inverse direction (tracing a coverage
 //! mask back into a path for "Make Work Path").
 //!
+//! * [`corners`]: Round Corners for any path (corner anchors between straight or curved segments).
 //! * [`edit`]: point-level path editing (Direct Selection, Convert Point) and hit testing.
 //! * [`feather`]: the Gaussian blur of a feathered mask (vector masks, pixel masks, soft shapes).
 //! * [`flatten`]: cubic Bézier flattening with a distance tolerance.
@@ -21,6 +22,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod align_edges;
+pub mod corners;
 pub mod edit;
 pub mod feather;
 pub mod flatten;
@@ -230,7 +232,7 @@ fn band_tiles(band: Rect, data: &[f32], channels: usize, keep: impl Fn(&[f32]) -
 fn render_bands(surface: &mut Surface, r: Rect, f: &(dyn Fn(Rect) -> Vec<(Rect, Vec<f32>)> + Sync)) {
     let bands = tile_bands(r);
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if photocraft_raster::serial::parallel_allowed() {
         use rayon::prelude::*;
         let group = rayon::current_num_threads().max(1) * 2;
         for chunk in bands.chunks(group) {
@@ -239,8 +241,8 @@ fn render_bands(surface: &mut Surface, r: Rect, f: &(dyn Fn(Rect) -> Vec<(Rect, 
                 surface.write_region(tr, &v);
             }
         }
+        return;
     }
-    #[cfg(target_arch = "wasm32")]
     for b in bands {
         for (tr, v) in f(b) {
             surface.write_region(tr, &v);

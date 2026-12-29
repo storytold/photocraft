@@ -198,6 +198,31 @@ fn manage_ok_with_nothing_chosen_changes_nothing_and_the_box_replaces_everything
     assert_eq!((family(&app, first), family(&app, second)), (default.to_owned(), default.to_owned()), "every missing font is replaced");
 }
 
+/// A run whose PostScript face is installed is not missing, but its stored family label (a PSD's guessed family) is not
+/// installed: the dialog must not offer that label, which would replace a missing font with another missing one.
+#[test]
+fn manage_offers_no_family_label_the_font_database_lacks() {
+    const GUESSED: &str = "Imported Wrong Family";
+    let (mut app, first, _) = app();
+    app.run("type.create", json!({"text": "Guess", "size": 24, "x": 40, "y": 260, "font": GUESSED, "postscriptName": "Inter-SemiBold"})).unwrap();
+    let missing = photocraft_engine::type_extra_cmds::missing_fonts(&app.session.active().unwrap().doc);
+    assert!(!missing.iter().any(|f| f == GUESSED), "the guessed label's run is not missing: {missing:?}");
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    let before = history(&app);
+    assert!(
+        crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}{GUESSED}"))).is_err(),
+        "the uninstalled label is not offered"
+    );
+    let default = photocraft_text::fonts::DEFAULT_FAMILY;
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}{default}"))).expect("the default font is offered");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(history(&app).len(), before.len() + 1, "one history step");
+    assert_eq!(family(&app, first), default);
+}
+
 #[test]
 fn installed_fonts_edit_without_asking() {
     let (mut app, first, _) = app();
@@ -226,4 +251,116 @@ fn replace_on_a_layer_locked_meanwhile_starts_no_edit() {
     assert!(app.ui.text_edit.is_none(), "no edit of a locked layer");
     assert_eq!(history(&app), before);
     assert_eq!(family(&app, first), MISSING);
+}
+
+/// The edit's history step records the clicked layer as active, so undo, redo and cancel keep it active.
+#[test]
+fn undo_redo_and_cancel_after_replace_keep_the_clicked_layer_active() {
+    let active = |app: &PhotocraftApp| app.session.active().unwrap().active_layer;
+    for commit in [true, false] {
+        let (mut app, first, second) = app();
+        assert_eq!(active(&app), Some(second), "the other layer is active before the click");
+        click(&mut app, ON_FIRST);
+        answer(&mut app, "proceed");
+        let edit = app.ui.text_edit.clone().expect("Replace starts editing");
+        assert_eq!(active(&app), Some(first));
+        if commit {
+            app.run("type.edit", json!({"layer": first.0, "replace": {"start": 0, "end": 0, "text": "!"}, "coalesce": edit.session})).unwrap();
+            crate::type_tool::commit(&mut app);
+            app.run("edit.undo", json!({})).unwrap();
+            assert_eq!(family(&app, first), MISSING);
+            assert_eq!(active(&app), Some(first), "undo keeps the clicked layer active");
+            app.run("edit.redo", json!({})).unwrap();
+            assert_eq!(active(&app), Some(first), "redo keeps the clicked layer active");
+        } else {
+            crate::type_tool::cancel(&mut app);
+            assert_eq!(family(&app, first), MISSING, "cancel takes the replacement back");
+            assert_eq!(active(&app), Some(first), "cancel keeps the clicked layer active");
+        }
+    }
+}
+
+/// A run whose stored label is not installed but whose PostScript face is draws in that installed family, so the
+/// dialog offers it.
+#[test]
+fn manage_offers_the_installed_family_a_postscript_face_resolves_to() {
+    const GUESSED: &str = "Imported Wrong Family";
+    let (mut app, first, _) = app();
+    app.run("type.create", json!({"text": "Guess", "size": 24, "x": 40, "y": 260, "font": GUESSED, "postscriptName": "JetBrainsMono-Regular"})).unwrap();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono"))).expect("the resolved installed family is offered");
+    assert!(
+        crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}{GUESSED}"))).is_err(),
+        "the uninstalled label is still not offered"
+    );
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono"))).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(family(&app, first), "JetBrains Mono");
+}
+
+/// A run that shares a missing family label but draws in an installed PostScript face still offers that face's family,
+/// although the label itself is missing because of another run.
+#[test]
+fn manage_offers_the_face_family_of_a_run_sharing_a_missing_label() {
+    let (mut app, first, _) = app();
+    app.run("type.create", json!({"text": "Shared", "size": 24, "x": 40, "y": 260, "font": MISSING, "postscriptName": "JetBrainsMono-Regular"})).unwrap();
+    let missing = photocraft_engine::type_extra_cmds::missing_fonts(&app.session.active().unwrap().doc);
+    assert!(missing.iter().any(|f| f == MISSING), "the first layer keeps the label missing: {missing:?}");
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono")))
+        .expect("the installed family the shared-label run draws in is offered");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(family(&app, first), "JetBrains Mono");
+}
+
+/// An exact PostScript face wins over an installed stored family label, as in layout: the dialog offers the family the
+/// text draws in, not the label.
+#[test]
+fn manage_offers_the_family_an_exact_face_draws_in_over_an_installed_label() {
+    let default = photocraft_text::fonts::DEFAULT_FAMILY;
+    let (mut app, first, _) = app();
+    app.run("type.create", json!({"text": "Exact", "size": 24, "x": 40, "y": 260, "font": default, "postscriptName": "JetBrainsMono-Regular"})).unwrap();
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let id = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, id, &row_of(MISSING), json!(format!("{USE}JetBrains Mono")))
+        .expect("the family the exact face draws in is offered");
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(family(&app, first), "JetBrains Mono");
+}
+
+/// A run with no stored family label but an installed PostScript face draws in that face's family, as in layout, so the
+/// dialog offers it.
+#[test]
+fn manage_offers_the_face_family_of_a_run_with_no_family_label() {
+    let (mut app, first, _) = app();
+    let id = app.run("type.create", json!({"text": "Unlabelled", "size": 24, "x": 40, "y": 260, "postscriptName": "JetBrainsMono-Regular"})).unwrap()["layer"]
+        .as_u64()
+        .unwrap();
+    {
+        let doc = std::sync::Arc::make_mut(app.session.active_mut().unwrap().doc_mut());
+        let LayerContent::Text(t) = &mut doc.layer_mut(LayerId(id)).unwrap().content else { panic!("not a type layer") };
+        t.font_family.clear();
+        for run in &mut t.runs {
+            run.style.font_family.clear();
+        }
+        assert!(t.char_runs().iter().all(|r| r.style.font_family.is_empty()), "the run has no family label");
+    }
+    click(&mut app, ON_FIRST);
+    answer(&mut app, "alternate");
+    let dialog = manage_dialog(&app).expect("Manage opens the dialog");
+    crate::dialogs::testing::show(&mut app);
+    crate::new_layer_ui::testing::set(&mut app, dialog, &row_of(MISSING), json!(format!("{USE}JetBrains Mono")))
+        .expect("the installed family the unlabelled run draws in is offered");
+    assert!(crate::new_layer_ui::testing::set(&mut app, dialog, &row_of(MISSING), json!(USE)).is_err(), "an empty family is never offered");
+    crate::new_layer_ui::testing::set(&mut app, dialog, &row_of(MISSING), json!(format!("{USE}JetBrains Mono"))).unwrap();
+    crate::dialogs::testing::confirm(&mut app, dialog).unwrap();
+    assert_eq!(family(&app, first), "JetBrains Mono");
 }
