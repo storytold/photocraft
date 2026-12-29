@@ -1967,6 +1967,8 @@ fn layer_file_names(docs: &[Document], ext: &str) -> Vec<String> {
 }
 
 fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(&str, &str, Option<u64>) -> String) -> Vec<String> {
+    use std::borrow::Cow;
+
     // A name is taken when its upper-cased or its lower-cased form is: upper-casing joins `σ` and `ς`
     // (Windows folds that way), lower-casing joins `K` and the Kelvin sign `K` (which APFS treats as
     // one name). Neither folding alone catches both.
@@ -1979,10 +1981,16 @@ fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(
         let mut name = generate(&stem, ext, None);
         let mut keys = export_name_keys(&name);
         if keys.iter().any(|key| used.contains(key)) {
-            // Every numbered name uses at most this much of the stem. Equal byte prefixes
-            // produce the same candidates, so previously tried suffixes are still taken.
+            // Every numbered name uses at most this much of the stem. ASCII casing
+            // preserves the byte cut and both collision keys. Keep the exact bytes
+            // elsewhere, where two folded names can truncate differently.
             let prefix = &stem[..stem.floor_char_boundary(numbered_stem_limit)];
-            let cursor = next_suffix.get_mut(prefix);
+            let prefix = if prefix.is_ascii() && prefix.bytes().any(|byte| byte.is_ascii_uppercase()) {
+                Cow::Owned(prefix.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(prefix)
+            };
+            let cursor = next_suffix.get_mut(prefix.as_ref());
             let mut n = cursor.as_deref().copied().unwrap_or(1u64);
             loop {
                 name = generate(&stem, ext, Some(n));
@@ -1995,7 +2003,7 @@ fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(
             if let Some(cursor) = cursor {
                 *cursor = n;
             } else {
-                next_suffix.insert(prefix.to_owned(), n);
+                next_suffix.insert(prefix.into_owned(), n);
             }
         }
         used.extend(keys);

@@ -65,6 +65,29 @@ fn distinct_long_stems_share_numbered_probes_after_truncation() {
 }
 
 #[test]
+fn ascii_case_variants_share_probes_and_keep_their_spelling() {
+    let docs: Vec<_> = (0..1024)
+        .map(|mask| {
+            let spelling: String = b"exportname"
+                .iter()
+                .enumerate()
+                .map(|(bit, &byte)| char::from(if mask & (1 << bit) == 0 { byte } else { byte.to_ascii_uppercase() }))
+                .collect();
+            named(&spelling)
+        })
+        .collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, (name, doc)) in names.iter().zip(&docs).rev().enumerate() {
+        assert_eq!(*name, if i == 0 { format!("{}.png", doc.name) } else { format!("{}-{i}.png", doc.name) });
+    }
+}
+
+#[test]
 fn remembered_suffixes_keep_the_first_available_name_across_literal_gaps_and_aliases() {
     // Top first. The slash and colon produce the same stem; literals take 1 and 3, then 5 after 2 was chosen.
     let layers = ["a/b", "A_B-1", "a_b-3", "a:b", "a_b-5", "a/b", "a:b", "CON", "CON_", "CON", "...", "layer", " . ", "ς", "σ", "ς", "K", "K", "K"];
