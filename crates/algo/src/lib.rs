@@ -905,7 +905,7 @@ fn halo_ext(p: &FilterParams) -> Halo {
         FilterParams::ShapeBlur { radius, .. } | FilterParams::CustomShapeBlur { radius, .. } => r(shape_blur::radius(*radius)),
         FilterParams::TiltShift { blur, .. } => r(gallery::reach(*blur)),
         FilterParams::IrisBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
-        FilterParams::FieldBlur { pins } => r(gallery::disc_reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
+        FilterParams::FieldBlur { pins } => r(gallery::reach(pins.iter().map(|p| p.blur).fold(0.0, f32::max))),
         FilterParams::PathBlur { paths } => r(paths.iter().map(|p| p.speed.abs()).fold(0.0, f32::max) / 2.0 + 1.0),
         FilterParams::Custom { .. } => r(2.0),
         // The farthest row Interpolation reads is three away; `r` adds one.
@@ -1809,7 +1809,12 @@ fn apply_tiled_with_impl(
             (None, Halo::Radius(r)) => {
                 owned = match extent {
                     // Only the pixels inside the image count (#29871).
-                    Some(e) if matches!(params, FilterParams::FieldBlur { .. }) && t.intersect(&e) == *t => Image::read(surface, t.inflate(r).intersect(&e)),
+                    Some(e)
+                        if matches!(params, FilterParams::FieldBlur { .. } | FilterParams::IrisBlur { .. } | FilterParams::TiltShift { .. })
+                            && t.intersect(&e) == *t =>
+                    {
+                        Image::read(surface, t.inflate(r).intersect(&e))
+                    }
                     Some(e) => Image::read_clamped(surface, t.inflate(r), e),
                     None => Image::read(surface, t.inflate(r)),
                 };

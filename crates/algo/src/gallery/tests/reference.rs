@@ -1,107 +1,78 @@
-//! Frozen Iris Blur kernel from base 7722172585a01cbdb93c06f0f5ff2634fcb17999.
+//! Iris Blur and Tilt-Shift worked out the direct way, to compare with: every disc is added up pixel by pixel.
 use super::*;
-fn sigma_of(blur: f32) -> f32 {
-    blur.clamp(0.0, 500.0) * 0.6
-}
 
-const LEVELS: usize = 6;
-
-/// Blurs `src` over `out` with a per-pixel σ (`sigma(x, y)`, ≤ `smax`).
-fn variable_blur(src: &Image, out: Rect, ctx: &Ctx, smax: f32, sigma: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+/// The average of `src`'s premultiplied pixels under the disc of this radius around `(x, y)`.
+fn disc(src: &Image, alpha: bool, x: i32, y: i32, radius: f32) -> Vec<f64> {
     let n = src.ch;
-    if smax < 0.3 {
-        return src.crop(out);
-    }
-    let win = src.rect;
-    let (ww, wh) = (win.width() as usize, win.height() as usize);
-    let (ow, oh) = (out.width() as usize, out.height() as usize);
-    // Level σs: 0, then smax / 2^(LEVELS-1) … smax.
-    let lv: Vec<f32> = std::iter::once(0.0).chain((0..LEVELS).map(|k| smax / 2f32.powi((LEVELS - 1 - k) as i32))).collect();
-    let sig: Vec<f32> = (0..ow * oh)
-        .map(|i| {
-            let (x, y) = xy(out, i);
-            sigma(x as f32 + 0.5, y as f32 + 0.5).clamp(0.0, smax)
-        })
-        .collect();
-    // Hat-function weight of level k for σ s.
-    let weight = |k: usize, s: f32| -> f32 {
-        let c = lv[k];
-        if k > 0 && s >= lv[k - 1] && s <= c {
-            (s - lv[k - 1]) / (c - lv[k - 1]).max(1e-6)
-        } else if k + 1 < lv.len() && s >= c && s <= lv[k + 1] {
-            (lv[k + 1] - s) / (lv[k + 1] - c).max(1e-6)
-        } else if k + 1 == lv.len() && s >= c {
-            1.0
+    let reach = radius.ceil() as i32 + 1;
+    let around = Rect::new(x - reach, y - reach, x + reach + 1, y + reach + 1).intersect(&src.rect);
+    let (mut sum, mut weights) = (vec![0.0f64; n], 0.0f64);
+    for (px, py) in (around.y0..around.y1).flat_map(|py| (around.x0..around.x1).map(move |px| (px, py))) {
+        let weight = if radius <= 0.6 {
+            f32::from(u8::from((px, py) == (x, y)))
         } else {
-            0.0
-        }
-    };
-    let p = premul_window(src, win, ctx.alpha);
-    let mut acc = vec![0.0f32; ow * oh * n];
-    let mut buf = Vec::new();
-    for (k, &lvk) in lv.iter().enumerate() {
-        if !sig.iter().any(|&s| weight(k, s) > 0.0) {
-            continue;
-        }
-        let level: &[f32] = if k == 0 {
-            &p
-        } else {
-            buf.clear();
-            buf.extend_from_slice(&p);
-            gauss_blur_n(&mut buf, ww, wh, n, lvk);
-            &buf
+            ((radius + 0.4 - ((px - x) as f32).hypot((py - y) as f32)) / 1.9).clamp(0.0, 1.0)
         };
-        for (i, &s) in sig.iter().enumerate() {
-            let wk = weight(k, s);
-            if wk <= 0.0 {
-                continue;
+        if weight > 0.0 {
+            let opacity = if alpha { src.get(px, py, n - 1) } else { 1.0 };
+            for (c, sum) in sum.iter_mut().enumerate() {
+                let value = src.get(px, py, c) * if c + 1 < n || !alpha { opacity } else { 1.0 };
+                *sum += f64::from(weight) * f64::from(value);
             }
-            let (x, y) = xy(out, i);
-            let o = (((y - win.y0) as usize) * ww + (x - win.x0) as usize) * n;
-            for c in 0..n {
-                acc[i * n + c] += level[o + c] * wk;
-            }
+            weights += f64::from(weight);
         }
     }
-    for px in acc.chunks_exact_mut(n) {
-        unpremul_px(px, ctx.alpha);
-    }
-    acc
+    sum.iter().map(|v| v / weights).collect()
 }
 
-fn short_side(b: Rect) -> f32 {
-    (b.width().min(b.height()) as f32).max(1.0)
-}
-
-/// Normalized (super)elliptical distance of a point from an iris/spin pin.
-#[allow(clippy::too_many_arguments)]
-fn pin_distance(x: f32, y: f32, b: Rect, px: f32, py: f32, rx: f32, ry: f32, angle: f32, m: f32) -> (f32, f32, f32) {
-    let ss = short_side(b);
-    let (cx, cy) = (b.x0 as f32 + px * b.width() as f32, b.y0 as f32 + py * b.height() as f32);
-    let angle_deg = if angle.is_finite() { angle } else { 0.0 };
-    let (s, c) = angle_deg.to_radians().sin_cos();
-    let (dx, dy) = (x - cx, y - cy);
-    let (u, v) = (dx * c + dy * s, -dx * s + dy * c);
-    let (u, v) = (u / (rx.max(1e-3) * ss), v / (ry.max(1e-3) * ss));
-    let e = if (m - 2.0).abs() < 1e-3 { (u * u + v * v).sqrt() } else { (u.abs().powf(m) + v.abs().powf(m)).powf(1.0 / m) };
-    if !e.is_finite() { (f32::INFINITY, 0.0, 0.0) } else { (e, u, v) }
-}
-
-/// Iris Blur: everything outside each pin's ellipse is blurred; the sharp
-/// core is `feather` of the ellipse. Sharpness from any pin wins.
-pub(crate) fn iris(src: &Image, out: Rect, ctx: &Ctx, pins: &[IrisPin]) -> Vec<f32> {
-    let b = ctx.bounds;
-    let smax = pins.iter().map(|p| sigma_of(p.blur)).fold(0.0, f32::max);
-    if pins.is_empty() {
+/// Every pixel between its two nearest levels: 0 and `most` halved up to five times.
+fn varying(src: &Image, out: Rect, ctx: &Ctx, most: f32, amount: impl Fn(f32, f32) -> f32) -> Vec<f32> {
+    let levels: Vec<f32> = std::iter::once(0.0).chain((0..6).rev().map(|k| most / f32::from(1u8 << k))).collect();
+    if most <= 0.6 {
         return src.crop(out);
     }
-    variable_blur(src, out, ctx, smax, |x, y| {
-        pins.iter()
-            .map(|p| {
-                let m = 2.0 + p.roundness.clamp(0.0, 100.0) / 100.0 * 6.0;
-                let (e, _, _) = pin_distance(x, y, b, p.x, p.y, p.radius_x, p.radius_y, p.angle, m);
-                sigma_of(p.blur) * smoothstep(p.feather.clamp(0.0, 0.999), 1.0, e)
-            })
-            .fold(f32::MAX, f32::min)
+    let mut result = Vec::new();
+    for (x, y) in (out.y0..out.y1).flat_map(|y| (out.x0..out.x1).map(move |x| (x, y))) {
+        let amount = amount(x as f32 + 0.5, y as f32 + 0.5);
+        let amount = if amount.is_nan() { 0.0 } else { amount.clamp(0.0, most) };
+        let upper = levels.iter().position(|&level| amount <= level).unwrap_or(6);
+        let (low, high) = (levels[upper.max(1) - 1], levels[upper]);
+        let share = if high > low { (amount - low) / (high - low) } else { 0.0 };
+        let (a, b) = (disc(src, ctx.alpha, x, y, low), disc(src, ctx.alpha, x, y, high));
+        let mut pixel: Vec<f32> = a.iter().zip(&b).map(|(a, b)| (a + (b - a) * f64::from(share)) as f32).collect();
+        unpremul_px(&mut pixel, ctx.alpha);
+        result.extend(pixel);
+    }
+    result
+}
+
+pub(in crate::gallery) fn iris(src: &Image, out: Rect, ctx: &Ctx, pins: &[IrisPin]) -> Vec<f32> {
+    let most = pins.iter().map(|p| p.blur.clamp(0.0, 500.0)).fold(0.0, f32::max);
+    varying(src, out, ctx, most, |x, y| {
+        let amount = |p: &IrisPin| {
+            let exponent = 2.0 + p.roundness.clamp(0.0, 100.0) / 100.0 * 6.0;
+            let (e, _, _) = pin_distance(x, y, ctx.bounds, p.x, p.y, p.radius_x, p.radius_y, p.angle, exponent);
+            p.blur.clamp(0.0, 500.0) * smoothstep(p.feather.clamp(0.0, 0.999), 1.0, e)
+        };
+        pins.iter().map(amount).fold(f32::MAX, f32::min)
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(in crate::gallery) fn tilt_shift(src: &Image, out: Rect, ctx: &Ctx, blur: f32, centre: (f32, f32), angle: f32, focus: f32, transition: f32) -> Vec<f32> {
+    let (b, most) = (ctx.bounds, blur.clamp(0.0, 500.0));
+    let (cx, cy) = (b.x0 as f32 + centre.0 * b.width() as f32, b.y0 as f32 + centre.1 * b.height() as f32);
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let (start, end) = (focus.max(0.0), focus.max(0.0) + transition.max(1e-3));
+    let most = if most.is_nan() { 0.0 } else { most };
+    varying(src, out, ctx, most, |x, y| most * smoothstep(start, end, ((x - cx) * sin + (y - cy) * cos).abs() / short_side(b)))
+}
+
+/// Both give the same samples but for rounding.
+#[track_caller]
+pub(in crate::gallery) fn same(got: &[f32], want: &[f32], what: &dyn std::fmt::Debug) {
+    assert_eq!(got.len(), want.len(), "{what:?}");
+    for (i, (got, want)) in got.iter().zip(want).enumerate() {
+        assert!((got - want).abs() < 2e-4 || (got.is_nan() && want.is_nan()), "{what:?}, sample {i}: {got}, not {want}");
+    }
 }

@@ -6,7 +6,7 @@
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-use super::{FieldMap, LEVELS, disc, level_sigmas, snapped_weight};
+use super::{FieldMap, LEVELS, disc, level_radii, level_weight};
 use crate::fxutil::unpremul_px;
 use crate::image::{Image, premultiply};
 use crate::photo_util::{par_map, par_rows};
@@ -84,7 +84,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
     let n = fmt.channels();
     let plan = Bands::plan(area, halo, n, budget)?;
     let ctx = crate::Ctx { bounds, mode: fmt.mode, alpha: fmt.alpha };
-    let lv = level_sigmas(map.most);
+    let lv = level_radii(map.most);
     let bands: Vec<Rect> =
         (area.y0..area.y1).step_by(plan.rows as usize).map(|y| Rect::new(area.x0, y, area.x1, y.saturating_add(plan.rows as i32).min(area.y1))).collect();
     let mut out = surface.clone();
@@ -110,7 +110,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
             let mut spans = [(usize::MAX, 0); LEVELS + 1];
             for (i, &s) in sig[row * ow..][..ow].iter().enumerate() {
                 for (k, span) in spans.iter_mut().enumerate() {
-                    if snapped_weight(&lv, k, s) > 0.0 {
+                    if level_weight(&lv, k, s) > 0.0 {
                         *span = (span.0.min(i), i + 1);
                     }
                 }
@@ -147,7 +147,7 @@ pub(crate) fn apply(layer: Layer, params: &FilterParams, area: Rect, bounds: Rec
                 let y = band.y0 + row as i32;
                 let src = &level[((y - lr.y0) as usize * lw + (used.x0 - lr.x0) as usize) * n..][..uw * n];
                 for ((dst, px), &s) in dst[ux0 * n..][..uw * n].chunks_exact_mut(n).zip(src.chunks_exact(n)).zip(s) {
-                    let wk = snapped_weight(&lv, k, s);
+                    let wk = level_weight(&lv, k, s);
                     if wk > 0.0 {
                         for (d, v) in dst.iter_mut().zip(px) {
                             *d += v * wk;
