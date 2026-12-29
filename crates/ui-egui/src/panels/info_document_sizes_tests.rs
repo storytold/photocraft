@@ -1,11 +1,12 @@
 //! #17868: Info reports the active document's memory sizes in the normal and Quick Mask views.
 
+use craft::ui::runtime::env::Env;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::super::chrome_ui::{fmt_bytes, status_values};
-use super::info_panel;
+use super::{document_size_text, info_panel};
 use crate::PhotocraftApp;
 
 #[test]
@@ -23,7 +24,7 @@ fn info_shows_status_bar_document_sizes_and_updates_the_layered_total() {
     h.step();
     let (flat, layered) = status_values(h.state()).document_sizes.expect("the status bar has document sizes");
     assert_eq!(fmt_bytes(flat), "351.6K");
-    let initial = format!("Doc: {}/{}", fmt_bytes(flat), fmt_bytes(layered));
+    let initial = format!("Doc: {}/{}", fmt_bytes(flat), document_size_text(&Env::of_root(&h.ctx).units(), layered));
     assert!(h.query_by_label(&initial).is_some(), "the Info line exposes {initial}");
 
     h.state_mut().run("layer.new.layer", json!({})).unwrap();
@@ -39,4 +40,15 @@ fn info_shows_status_bar_document_sizes_and_updates_the_layered_total() {
     h.state_mut().run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     h.step();
     assert!(h.query_by_label(&updated).is_some(), "Quick Mask keeps the same size line");
+}
+
+/// #29181: a size of zero reads as the status bar writes it; the sizes above it keep their compact units.
+#[test]
+fn a_zero_document_size_reads_zero_bytes() {
+    let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let units = Env::of_root(app.ctx()).units();
+    assert_eq!(document_size_text(&units, 0), "0 bytes");
+    for bytes in [1, 512 * 1024, 3 << 20] {
+        assert_eq!(document_size_text(&units, bytes), fmt_bytes(bytes));
+    }
 }
