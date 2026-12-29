@@ -2160,6 +2160,8 @@ mod guide_layout_preset_memory_tests;
 #[cfg(test)]
 mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
+mod tiles_radio_buttons_tests;
+#[cfg(test)]
 mod tiles_scripted_values_tests;
 #[cfg(test)]
 mod tiles_slider_whole_numbers_tests;
