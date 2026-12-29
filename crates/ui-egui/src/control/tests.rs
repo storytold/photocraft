@@ -2082,7 +2082,7 @@ fn app_open_opens_a_directory_pcraft_and_falls_back_for_the_zip_form() {
     let ctx = app.ctx().clone();
 
     let r = call(&mut app, &ctx, "app.open", json!({"path": "native.pcraft"}));
-    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": []}), "{r}");
+    assert_eq!(r["result"], json!({"path": "native.pcraft", "name": "native.pcraft", "warnings": [], "profile": {"action": "untagged"}}), "{r}");
     assert_eq!(app.session.active().unwrap().doc.name, "Native");
     let r = call(&mut app, &ctx, "app.open", json!({"path": "missing.png"}));
     assert_eq!(r["errorCode"], "file_not_found");
