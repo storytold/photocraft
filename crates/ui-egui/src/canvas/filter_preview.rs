@@ -37,7 +37,7 @@ mod tests;
 /// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
 /// its cells, and OK does not.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
-    // A smart filter edit re-renders the whole stack: every stage constrains the factor.
+    // Only the smart filters rendered by this preview constrain the factor.
     // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must
     // pick it at the factor the preview runs at, not before a cap that does not divide it lowers it (#27718).
     let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));

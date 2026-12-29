@@ -290,10 +290,27 @@ fn quick_mask_blocks(doc: &Document, id: &str) -> bool {
             ))
 }
 
+/// A document whose layers are only pixel layers, groups and adjustment layers without a vector mask, layer style,
+/// video or generative data. Layer styles, video and generative layers were not measured, so they keep All Layers
+/// enabled; so do filter layers.
+fn nothing_to_rasterize(doc: &Document) -> bool {
+    doc.walk().iter().all(|(_, _, l)| {
+        matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_))
+            && l.vector_mask.is_none()
+            && l.effects.items.is_empty()
+            && l.video.is_none()
+            && l.generative.is_none()
+    })
+}
+
 /// Is `id` greyed in Photoshop for this document state, regardless of the engine's own check?
 pub fn disabled_for(doc: &Document, active: Option<&Layer>, id: &str) -> bool {
     let only_background = doc.layers.len() == 1 && doc.layers.first().is_some_and(|b| crate::doc_props_ui::is_background(doc, b));
     if only_background && matches!(id, "layer.mergeVisible" | "layer.flattenImage" | "layer.mergeLayers" | "layer.rasterize.allLayers") {
+        return true;
+    }
+    // Nothing in the document for All Layers to rasterize, in any group, whichever layer is selected (#30595).
+    if id == "layer.rasterize.allLayers" && nothing_to_rasterize(doc) {
         return true;
     }
     // Hiding a lone Background would leave nothing to show (#30569). One that is hidden already can still be shown.
@@ -784,6 +801,11 @@ pub fn disabled(app: &crate::PhotocraftApp, id: &str) -> bool {
     // editable type is among them.
     if transform {
         let targets = photocraft_engine::transform_cmds::selection_targets(st);
+        // A box over the layer leaves a linked Background out, but the layer doesn't warp (#28320). An open box says
+        // itself whether it warps (`transform_tool::is_enabled`): one over the selection outline still does.
+        if id == "edit.transform.warp" && app.ui.transform.is_none() && photocraft_engine::warp_cmds::linked_to_others(&st.doc, &targets) {
+            return true;
+        }
         // Judged on the layers the box moves, linked ones included (#11217): one linked layer
         // selected is a box over its link group, which doesn't warp either.
         let targets = photocraft_engine::transform_cmds::box_targets(&st.doc, &targets);
@@ -1209,6 +1231,10 @@ mod tests {
         assert!(on(&app, "select.loadSelection"), "Quick Mask keeps today's state");
     }
 }
+
+#[cfg(test)]
+#[path = "warp_linked_background_tests.rs"]
+mod warp_linked_background_tests;
 
 #[cfg(test)]
 #[path = "warp_split_enable_tests.rs"]
