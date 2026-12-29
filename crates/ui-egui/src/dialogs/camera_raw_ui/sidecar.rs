@@ -176,8 +176,8 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// dialog's; the status bar names how many were not supported.
 pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     settings(app).ok_or(tl!("RAW Develop isn't open"))?;
-    app.pick_file_bytes_filtered(&["xmp"], |app, name, bytes| {
-        let loaded = load_file(app, &name, &bytes);
+    app.pick_file_bytes_limited(&["xmp"], photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64, |app, file| {
+        let loaded = file.and_then(|(name, bytes)| load_file(app, &name, &bytes));
         if let Err(error) = &loaded {
             tell(app, error.clone(), true);
         }

@@ -36,9 +36,14 @@ pub(super) fn expire(ctx: &egui::Context) {
     ctx.request_repaint_after(SHOWN_FOR);
 }
 
-/// Takes the message off the window: now, or (`due`) only once its time is up.
+/// Takes the message off the window: now, or (`due`) only once its time is up. The time starts over while the preview
+/// develops, as its progress shows in place of the message.
 pub(super) fn clear(app: &mut PhotocraftApp, ctx: &egui::Context, due: bool) {
     let Some(time) = ctx.data(|data| data.get_temp::<f64>(until())) else { return };
+    if due && app.raw.as_ref().is_some_and(|session| session.source.pending()) {
+        expire(ctx);
+        return;
+    }
     let left = time - ctx.input(|input| input.time);
     if due && left > 0.0 {
         ctx.request_repaint_after(Duration::try_from_secs_f64(left).unwrap_or(SHOWN_FOR));

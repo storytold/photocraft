@@ -75,3 +75,26 @@ fn done_that_cannot_save_says_so_in_the_window_that_stays_open() {
     let status = h.state().ui.status.clone();
     assert!(!status.is_empty() && shows(&h, &status), "{status}");
 }
+
+#[test]
+fn a_settings_file_that_cannot_be_read_is_named_in_the_window() {
+    let mut h = window(vec![Picked::Paths(vec!["/no such folder/Missing.xmp".into()])], |_, _| Ok(()));
+    let said = ask(&mut h, json!({"loadSettings": true}));
+    assert!(shows(&h, "Missing.xmp"), "the window says why nothing was loaded: {}", h.state().ui.status);
+    assert!(said.iter().any(|text| text.contains("Missing.xmp")), "and announces it: {said:?}");
+}
+
+#[test]
+fn a_message_waits_for_the_preview_that_hides_it() {
+    let mut h = window(vec![Picked::Paths(vec!["/out/Look.xmp".into()])], |_, _| Ok(()));
+    ask(&mut h, json!({"saveSettings": true}));
+    // As while a slow develop runs, whose progress stands where the message goes.
+    let running = h.state().raw.as_ref().unwrap().source.running.clone();
+    running.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(15);
+    running.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    h.run_steps(5);
+    assert!(shows(&h, "Look.xmp"), "still there for the person to read");
+    h.run_steps(15);
+    assert!(!shows(&h, "Look.xmp"), "and goes after a while");
+}
