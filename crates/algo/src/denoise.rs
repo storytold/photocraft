@@ -288,7 +288,10 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
     if col > 0.0 && model != Model::Gray {
         let r = (1.0 + col * 8.0).round() as usize;
         let eps = (0.01 + 0.05 * col).powi(2);
-        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
+        // The middle settings leave about a quarter of the original chroma in the mix
+        // (#30179). Square the unfiltered share, keeping the same reach and endpoints.
+        let amount = col * (2.0 - col);
+        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, amount);
     }
     if sh > 0.0 {
         let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
@@ -435,7 +438,8 @@ mod tests {
         let mut expected = vec![cleaned];
         for p in &chroma {
             let filtered = reference_guided(&expected[0], p, w, h, chroma_r, chroma_eps);
-            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * col).collect());
+            let amount = 1.0 - (1.0 - col).powi(2);
+            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * amount).collect());
         }
         for (c, expected) in expected.iter().enumerate() {
             let actual: Vec<f32> = out.as_chunks::<3>().0.iter().map(|px| px[c]).collect();
