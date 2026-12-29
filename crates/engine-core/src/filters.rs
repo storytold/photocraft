@@ -628,6 +628,9 @@ pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because th
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
+    if id == "filter.filterGallery" || id.starts_with("filter.gallery.") {
+        return true;
+    }
     matches!(
         id,
         "filter.blur.radialBlur"
