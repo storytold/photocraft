@@ -151,7 +151,8 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     if content_aware {
         // Absolute placement, explicit dimensions and a protection channel cannot
         // be represented by the relative transform that we import.
-        let allowed = ["layer", "target", "reference", "dx", "dy", "scaleX", "scaleY", "amount", "protectSkinTones"];
+        // A layer reference cannot preserve an explicit pixel target. Keep those steps native.
+        let allowed = ["layer", "reference", "dx", "dy", "scaleX", "scaleY", "amount", "protectSkinTones"];
         if !p.as_object()?.keys().all(|k| allowed.contains(&k.as_str()))
             // Adding an anchor to a native scale would change its lock and selection policy on reload.
             || !crate::edit_menu_cmds::relative_content_aware_scale(p)
