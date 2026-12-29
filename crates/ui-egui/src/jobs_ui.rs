@@ -296,6 +296,9 @@ pub struct JobsUi {
     /// Channel loads started in the Channels panel: they warn when nothing ends up more than half selected (#29168),
     /// if their document is still the one shown.
     pub(crate) panel_channel_loads: Vec<JobId>,
+    /// Background brush imports (`brush.presets.importAbr`) that started from a file drop: they report in the status
+    /// bar but leave the panels alone. Taken when the job ends, however it ends.
+    pub(crate) dropped_brush_imports: Vec<JobId>,
     /// Interactive Batch output folders awaiting the jobs that were given those destinations.
     pub(crate) batch_folder_jobs: Vec<(JobId, craft::ui::patterns::form_dialogs::FieldValue)>,
     /// Opened Files can pause for an error decision without creating a worker job.
@@ -365,6 +368,15 @@ fn show_unseen(app: &mut PhotocraftApp) {
         && crate::panels::history::current_key(app).as_ref() == Some(&key)
     {
         app.ui.history_reveal = Some(key);
+    }
+}
+
+impl JobsUi {
+    /// Forget that job `id` was a brush import started from a file drop; true when it was one.
+    pub(crate) fn take_dropped_brush_import(&mut self, id: JobId) -> bool {
+        let before = self.dropped_brush_imports.len();
+        self.dropped_brush_imports.retain(|job| *job != id);
+        self.dropped_brush_imports.len() < before
     }
 }
 
@@ -1288,6 +1300,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     let loads = app.jobs.panel_channel_loads.len();
     app.jobs.panel_channel_loads.retain(|id| *id != e.id);
     let panel_channel_load = app.jobs.panel_channel_loads.len() < loads;
+    // Taken however the import ended; only a finished one decides below whether Brushes is shown.
+    let dropped_brush_import = app.jobs.take_dropped_brush_import(e.id);
     let copies = app.jobs.alerting_copies.len();
     app.jobs.alerting_copies.retain(|id| *id != e.id);
     let alerting_copy = app.jobs.alerting_copies.len() < copies;
@@ -1401,8 +1415,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = imported.clone();
             app.ui.status_error = false;
             crate::notices::io_result_warnings(app, &v, &imported);
-            // The import's result is in the Brushes panel.
-            let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            // The import's result is in the Brushes panel (unless dropped onto the app).
+            let _ = (!dropped_brush_import).then(|| crate::panels::panel_docking::show_panel(app, "brushes", Some(true)));
         }
         JobOutcome::Done(ref result) if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") => {
             app.sync_views();
