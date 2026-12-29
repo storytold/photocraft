@@ -47,7 +47,8 @@ fn odd_overhang_rounds_up_then_grows_both_sides_and_moves_existing_pixels() {
     assert_eq!(place(&mut s, json!({"width": 1001, "height": 5})), [700, 298, 1001, 5]);
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.size, Size::new(2400, 600));
-    assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(810, 20, 812, 22));
+    let placed_pixels = doc.layer(id).unwrap().surface().unwrap().clone();
+    assert_eq!(placed_pixels.content_bounds(), Rect::new(810, 20, 812, 22));
     assert_eq!(s.active().unwrap().color_samplers, [[810.5, 20.5]]);
     s.execute("edit.undo", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
@@ -58,7 +59,9 @@ fn odd_overhang_rounds_up_then_grows_both_sides_and_moves_existing_pixels() {
     s.execute("edit.redo", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.size, Size::new(2400, 600));
-    assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(810, 20, 812, 22));
+    let redone_pixels = doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(redone_pixels.content_bounds(), Rect::new(810, 20, 812, 22));
+    assert!(redone_pixels.same_pixels(&placed_pixels), "redo restores the raster's pixels");
     let artboards = doc.artboards();
     assert_eq!(artboards.len(), 1);
     assert_eq!(xywh(artboards[0].2.rect), [700, 298, 1001, 5]);
