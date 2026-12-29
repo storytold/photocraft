@@ -37,6 +37,20 @@ pub fn check_preview(width: u32, height: u32, max_side: u32) -> Result<(), Autom
     Ok(())
 }
 
+/// Check before the compositor runs when explicit target dimensions are requested (e.g. via `scale`).
+pub fn check_preview_target(source_width: u32, source_height: u32, target_width: u32, target_height: u32) -> Result<(), AutomationError> {
+    if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
+        return Err(bad("automation preview requires nonzero dimensions"));
+    }
+    if u64::from(source_width) * u64::from(source_height) > MAX_RENDER_SOURCE_PIXELS {
+        return Err(AutomationError::BudgetExceeded(format!("automation preview source exceeds {MAX_RENDER_SOURCE_PIXELS} pixels")));
+    }
+    if target_width.max(target_height) > MAX_PREVIEW_SIDE {
+        return Err(AutomationError::BudgetExceeded(format!("automation preview side exceeds {MAX_PREVIEW_SIDE} pixels")));
+    }
+    Ok(())
+}
+
 /// Check before base64 encoding or writing a rendered PNG.
 pub fn check_png(bytes: usize) -> Result<(), AutomationError> {
     if bytes > MAX_PNG_BYTES {
@@ -154,6 +168,12 @@ mod tests {
         assert!(check_preview(8193, 8192, 1024).is_err());
         assert!(check_preview(u32::MAX, u32::MAX, 1).is_err());
         assert!(check_preview(0, 32, 1).is_err());
+        assert!(check_preview_target(1024, 1024, 1024, 1024).is_ok());
+        assert!(check_preview_target(8192, 8192, MAX_PREVIEW_SIDE, MAX_PREVIEW_SIDE).is_ok());
+        assert!(check_preview_target(1024, 1024, MAX_PREVIEW_SIDE + 1, 1024).is_err());
+        assert!(check_preview_target(8193, 8192, 1024, 1024).is_err());
+        assert!(check_preview_target(0, 16, 16, 16).is_err());
+        assert!(check_preview_target(16, 16, 0, 16).is_err());
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //!   `doc.exportDataSets {dir, format?, extension?, dataSets?, naming?, index?}`,
 //!   `doc.importDataSets {path, delimiter?, useFirstColumnForNames?, replace?, index?}` (#3216: the same treatment for the export
 //!   and CSV half of #2810), `doc.save {path?, format?, quality?, index?}`, `doc.inspect {index?}`,
-//!   `doc.render {index?, maxSide?, path?}` (writes a PNG to `path`, else
+//!   `doc.render {index?, maxSide?, region?, scale?, path?}` (writes a PNG to `path`, else
 //!   returns it base64-encoded; adds `warnings` when a renderer fell back), `doc.select {index}`, `doc.close {index?}`
 //! - `batch {steps: [{command, params?, wait?} | {method, params?}], stopOnError?}`
 //! - `methods`: this list.
@@ -261,13 +261,28 @@ impl Headless {
                     Some(Value::String(path)) => Some(path.as_str()),
                     Some(_) => return Err(bad("`path` must be a string")),
                 };
-                let max = match p.get("maxSide") {
-                    None => 1024,
+                let max_side = match p.get("maxSide") {
+                    None => None,
                     Some(value) => {
-                        value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad("maxSide must be an unsigned 32-bit integer"))?
+                        Some(value.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad("maxSide must be an unsigned 32-bit integer"))?)
                     }
                 };
-                let png = self.render_png(index_of(&p)?, max)?;
+                let region = match p.get("region") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => {
+                        Some(serde_json::from_value::<crate::files::PreviewRegion>(value.clone()).map_err(|e| bad(format!("invalid `region`: {e}")))?)
+                    }
+                };
+                let scale = match p.get("scale") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_f64().ok_or_else(|| bad("`scale` must be a number"))?),
+                };
+                if max_side.is_some() && scale.is_some() {
+                    return Err(bad("cannot specify both `scale` and `maxSide`"));
+                }
+                let opts = crate::files::PreviewOptions { max_side, region, scale };
+                let preview = self.render_preview(index_of(&p)?, opts)?;
+                let png = preview.png;
                 // A GPU to CPU fallback is reported with this reply, not on the next save.
                 let warnings = self.drain_diagnostics();
                 let mut reply = match path {

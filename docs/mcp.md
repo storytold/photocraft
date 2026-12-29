@@ -162,7 +162,7 @@ protocol messages. For `serve`, explicit credential flags require `--port` (or
   Every layer (including groups and nested children) reports raster-only `hasMask`,
   `hasVectorMask` for vector mask presence, and `vectorMaskEnabled` (`true`/`false` when
   present, `null` when absent). A disabled vector mask still has `hasVectorMask:true`.
-- `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048).
+- `render_preview`: bounded PNG content; `index` and `max_side` (default 1024, maximum 2048), plus headless-only `region` (`{"x", "y", "w", "h"}` in document pixels, clamped to document bounds) and `scale` (finite positive multiplier, e.g. `1.0` for 1:1 pixel output; mutually exclusive with `max_side`). Bridge mode rejects `index`, `region` and `scale`.
 - `ui_inspect` and `ui_screenshot`: live app state/window in bridge mode.
 
 `render_preview` is the only preview tool listed. Existing clients can still call the

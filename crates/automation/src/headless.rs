@@ -680,19 +680,22 @@ impl Headless {
     }
 
     pub fn render_png(&mut self, index: Option<usize>, max_side: u32) -> Result<Vec<u8>, AutomationError> {
+        self.render_preview(index, files::PreviewOptions { max_side: Some(max_side), region: None, scale: None }).map(|r| r.png)
+    }
+
+    pub fn render_preview(&mut self, index: Option<usize>, opts: files::PreviewOptions) -> Result<files::RenderedPreview, AutomationError> {
         let i = self.doc_index(index)?;
         let doc = &self.session.documents()[i].doc;
-        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
-            crate::budgets::check_preview(doc.size.width, doc.size.height, max_side)?;
-        }
-        let (png, warnings) = files::render_png_with_warnings(doc, max_side, self.renderer.as_mut().map(|b| &mut **b as &mut dyn photocraft_io::BandRenderer))?;
+        let enforce_budgets = !matches!(&self.filesystem, Filesystem::TrustedLocal);
+        let (preview, warnings) =
+            files::render_preview_with_warnings(doc, opts, enforce_budgets, self.renderer.as_mut().map(|b| &mut **b as &mut dyn photocraft_io::BandRenderer))?;
         // Kept here so `drain_diagnostics` returns them whatever the renderer does with
         // `push_diagnostic`.
         self.pending_diagnostics.extend(warnings);
-        if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
-            crate::budgets::check_png(png.len())?;
+        if enforce_budgets {
+            crate::budgets::check_png(preview.png.len())?;
         }
-        Ok(png)
+        Ok(preview)
     }
 
     pub fn session_list(&self) -> Value {

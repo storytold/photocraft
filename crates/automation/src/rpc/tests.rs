@@ -945,6 +945,74 @@ fn trusted_local_render_keeps_full_size_behavior() {
 }
 
 #[test]
+fn doc_render_region_and_scale_render_exact_crops_and_reject_invalid_inputs() {
+    let mut h = Headless::new();
+    // Larger than MAX_PREVIEW_SIDE (2048) so a full-document render would downscale or fail at 1:1.
+    h.handle("doc.new", json!({"width": 3000, "height": 2400, "background": "white"})).unwrap();
+    // Paint a 4x4 red square at (2600, 1900).
+    h.handle("engine.execute", json!({"command": "select.rect", "params": {"x": 2600, "y": 1900, "width": 4, "height": 4}})).unwrap();
+    h.handle("engine.execute", json!({"command": "edit.fill", "params": {"color": "#ff0000"}})).unwrap();
+    h.handle("engine.execute", json!({"command": "select.deselect", "params": {}})).unwrap();
+
+    let decode_render = |h: &mut Headless, params: Value| {
+        let reply = h.handle("doc.render", params).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode(reply["base64"].as_str().unwrap()).unwrap();
+        photocraft_codecs::decode(&png).unwrap()
+    };
+
+    // 1:1 crop around the painted patch.
+    let crop = decode_render(&mut h, json!({"region": {"x": 2596, "y": 1896, "w": 16, "h": 16}, "scale": 1.0}));
+    assert_eq!(crop.dimensions(), (16, 16));
+    let rgba = crop.to_rgba8();
+    let px = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 16 + x) * 4;
+        [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+    };
+    assert_eq!(px(0, 0), [255, 255, 255, 255]);
+    assert_eq!(px(4, 4), [255, 0, 0, 255]);
+    assert_eq!(px(7, 7), [255, 0, 0, 255]);
+    assert_eq!(px(8, 8), [255, 255, 255, 255]);
+
+    // Downscaled crop (0.5x) and upscaled crop (2.0x).
+    let half = decode_render(&mut h, json!({"region": {"x": 2596, "y": 1896, "w": 16, "h": 16}, "scale": 0.5}));
+    assert_eq!(half.dimensions(), (8, 8));
+    let doubled = decode_render(&mut h, json!({"region": {"x": 2596, "y": 1896, "w": 16, "h": 16}, "scale": 2.0}));
+    assert_eq!(doubled.dimensions(), (32, 32));
+    let rgba2 = doubled.to_rgba8();
+    let px2 = |x: usize, y: usize| -> [u8; 4] {
+        let i = (y * 32 + x) * 4;
+        [rgba2[i], rgba2[i + 1], rgba2[i + 2], rgba2[i + 3]]
+    };
+    assert_eq!(px2(7, 7), [255, 255, 255, 255]);
+    assert_eq!(px2(8, 8), [255, 0, 0, 255]);
+    assert_eq!(px2(15, 15), [255, 0, 0, 255]);
+    assert_eq!(px2(16, 16), [255, 255, 255, 255]);
+
+    // Region partially outside document edges clamps cleanly.
+    let edge = decode_render(&mut h, json!({"region": {"x": 2990, "y": 2390, "w": 32, "h": 32}, "scale": 1.0}));
+    assert_eq!(edge.dimensions(), (10, 10));
+    let neg_edge = decode_render(&mut h, json!({"region": {"x": -6, "y": -4, "w": 16, "h": 16}, "scale": 1.0}));
+    assert_eq!(neg_edge.dimensions(), (10, 12));
+
+    // Invalid parameters and budget violations fail cleanly before rendering.
+    for invalid in [
+        json!({"region": {"x": 0, "y": 0, "w": 0, "h": 16}}),
+        json!({"region": {"x": 0, "y": 0, "w": 16, "h": 0}}),
+        json!({"region": {"x": 4000, "y": 0, "w": 16, "h": 16}}),
+        json!({"region": {"x": -32, "y": 0, "w": 16, "h": 16}}),
+        json!({"region": {"x": 0, "y": 0, "w": 16, "h": 16, "extra": 1}}),
+        json!({"scale": 0.0}),
+        json!({"scale": -0.5}),
+        json!({"scale": "1.0"}),
+        json!({"scale": 1.0, "maxSide": 512}),
+        json!({"scale": 1.0}),                                                   // 3000x2400 exceeds MAX_PREVIEW_SIDE (2048)
+        json!({"region": {"x": 0, "y": 0, "w": 1500, "h": 1500}, "scale": 2.0}), // 3000x3000 exceeds 2048
+    ] {
+        assert!(h.handle("doc.render", invalid.clone()).is_err(), "must reject {invalid}");
+    }
+}
+
+#[test]
 fn methods_lists_the_job_methods_and_every_listed_name_is_served() {
     let mut h = Headless::new();
     let listed = h.handle("methods", Value::Null).unwrap();
