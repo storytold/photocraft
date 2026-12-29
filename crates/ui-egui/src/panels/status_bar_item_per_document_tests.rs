@@ -135,3 +135,24 @@ fn the_item_picked_last_is_what_is_saved() {
     let saved = serde_json::to_value(&app.ui.chrome).unwrap();
     assert_eq!(saved["statusInfo"], "efficiency", "{saved}");
 }
+
+/// A document that takes a closed one's ID before the views follow (a reopened file keeps its saved ID) is another
+/// document: it starts with the item picked last, not the closed one's.
+#[test]
+fn a_document_reopened_with_a_closed_ones_id_starts_with_the_item_picked_last() {
+    let mut app = app();
+    new_document(&mut app);
+    new_document(&mut app);
+    activate(&mut app, 0);
+    pick(&mut app, StatusItem::LayerCount);
+    activate(&mut app, 1);
+    pick(&mut app, StatusItem::DocumentSizes);
+    activate(&mut app, 0);
+    let doc = (*app.session.active().unwrap().doc).clone();
+    let index = app.session.active_index().unwrap();
+    app.session.close(index);
+    let reopened = app.session.add_document(doc.clone(), None);
+    assert_eq!(app.session.documents()[reopened].doc.id, doc.id, "the reopened document keeps the ID");
+    app.sync_views();
+    assert_eq!(shown(&app), StatusItem::DocumentSizes, "not the closed document's Layer Count");
+}

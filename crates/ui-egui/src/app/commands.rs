@@ -1139,7 +1139,7 @@ impl PhotocraftApp {
         // The Layers panel filter belongs to the active document (#10877).
         crate::layer_filter_ui::per_document::follow_document(self);
         // So does the status bar item (#27867).
-        let open: Vec<_> = self.session.documents().iter().map(|st| st.doc.id).collect();
+        let open: Vec<_> = self.session.documents().iter().map(|st| (st.doc.id, self.session.document_serial(st.doc.id))).collect();
         crate::chrome_ui::follow_status_items(&mut self.ui.chrome, &open);
         self.sync_document_show();
         // The Paths panel selection and canvas context menu belong to the active document.

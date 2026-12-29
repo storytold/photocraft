@@ -23,6 +23,10 @@ pub struct ChromeState {
     /// Each open document's own status bar item, by document (#27867): session only, a closed document's is dropped.
     #[serde(skip)]
     status_items: std::collections::HashMap<DocId, String>,
+    /// The admission serial (`Session::document_serial`) each item belongs to: a document reopened with a closed one's ID
+    /// is another document and starts with the item picked last.
+    #[serde(skip)]
+    status_serials: std::collections::HashMap<DocId, u64>,
     /// Home screen shown over the open documents (Options bar › Home); holds the document count
     /// when it was opened, so opening or creating a document leaves it.
     pub home: Option<usize>,
@@ -85,6 +89,7 @@ impl Default for ChromeState {
         Self {
             status_info: "dimensions".into(),
             status_items: std::collections::HashMap::new(),
+            status_serials: std::collections::HashMap::new(),
             home: None,
             empty_home_dismissed: false,
             empty_auto_home_visible: false,
@@ -135,13 +140,22 @@ pub(crate) fn set_status_item(chrome: &mut ChromeState, doc: Option<DocId>, item
     }
 }
 
-/// Gives each of the `open` documents not seen yet the item picked last, so a later pick in another document leaves it
-/// alone, and drops the items of closed documents. [`PhotocraftApp::sync_views`] calls it.
-pub(crate) fn follow_status_items(chrome: &mut ChromeState, open: &[DocId]) {
-    chrome.status_items.retain(|doc, _| open.contains(doc));
-    for doc in open {
+/// Gives each of the `open` documents, with their admission serials, not seen yet the item picked last, so a later pick
+/// in another document leaves it alone, and drops the items of closed documents, also of one whose ID a reopened
+/// document took before this ran. [`PhotocraftApp::sync_views`] calls it.
+pub(crate) fn follow_status_items(chrome: &mut ChromeState, open: &[(DocId, Option<u64>)]) {
+    let serials = &mut chrome.status_serials;
+    let same = |doc: &DocId, serials: &std::collections::HashMap<DocId, u64>| {
+        open.iter().any(|(id, serial)| id == doc && serials.get(doc).is_none_or(|held| Some(*held) == *serial))
+    };
+    chrome.status_items.retain(|doc, _| same(doc, serials));
+    serials.retain(|doc, _| open.iter().any(|(id, _)| id == doc));
+    for (doc, serial) in open {
         if !chrome.status_items.contains_key(doc) {
             chrome.status_items.insert(*doc, chrome.status_info.clone());
+        }
+        if let Some(serial) = serial {
+            serials.insert(*doc, *serial);
         }
     }
 }
