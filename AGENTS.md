@@ -97,10 +97,10 @@ The table says what was done on that commit. Keep every row; where something was
 ```markdown
 | Step | Done | Details |
 |---|---|---|
-| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell; or "no": written by hand> |
+| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
-| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: the manual way (<why>): <N> findings fixed, <N> left (<why>) |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: by another agent, without `rp.py` (<why>): <N> findings fixed, <N> left (<why>) |
 | Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
@@ -108,7 +108,7 @@ The table says what was done on that commit. Keep every row; where something was
 | Maintainer-Code | yes | <ten digits, see below> |
 ```
 
-`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write ten digits in a row, in this order, 1 for yes, 0 for no or does not apply. Without an agent, answer for yourself:
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write ten digits in a row, in this order, 1 for yes, 0 for no or does not apply:
 
 1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
 2. The operator asked for many small fixes in general, not for this one in particular.
