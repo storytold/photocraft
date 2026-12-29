@@ -473,6 +473,7 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
         if opened.is_empty() {
             return Err(e);
         }
+        super::trash_after_open::open_failed(app);
         crate::notices::error(app, e);
     }
     close_raws(app, &dropped);
@@ -564,7 +565,8 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
 
 /// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
-    use super::sidecar::{Stored, store_sidecar};
+    use super::sidecar::{Stored, edited as marks_or_settings_edited, store_sidecar};
+    use super::trash_after_open::{AtPath, at_path};
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
     let shown_edited = has_done_edits(raw, Some((settings, original)));
     let held_edited = |held: &HeldRaw| has_done_edits(&held.raw, held.kept.as_ref().map(|(current, original)| (current, original)));
@@ -613,20 +615,49 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     };
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
-    app.raw_shelf.clear();
+    let mut shelf = std::mem::take(&mut app.raw_shelf);
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
-    // even that write fails (in a notice), its document stays open.
-    let mut stay_open = Vec::new();
-    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+    // that can't be written, or another file or none is at its path (whose sidecar is there is not known), it comes back
+    // in the dialog with its edit and mark.
+    let (mut stay_open, mut back) = (Vec::new(), Vec::new());
+    let mut unsaved = None;
+    for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match super::sidecar::store_sidecar(app, &raw, p) {
-            Stored::Written(name) => saved.push(name),
-            Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+        let edited = *edited || (!ignore && marks_or_settings_edited(&raw, p, Some(p)));
+        let (template, error) = match at_path(&raw) {
+            AtPath::Same => match store_sidecar(app, &raw, p) {
+                Stored::Written(name) => {
+                    saved.push(name);
+                    continue;
+                }
+                Stored::Skipped if !edited || ignore => continue,
+                Stored::Defaults => continue,
+                // A notice told why.
+                Stored::Failed | Stored::Skipped => (tl!("Some settings could not be saved; the raws stay open"), None),
+            },
+            AtPath::Another => (tl!("Settings of {name} not saved: it is not the file that was opened. RAW Develop stays open for it"), Some(String::new())),
+            AtPath::Unknown(_) if !edited => continue,
+            AtPath::Unknown(error) => (tl!("Settings of {name} not saved: the photo could not be read ({error}). RAW Develop stays open for it"), Some(error)),
+        };
+        stay_open.push(raw.document);
+        if edited {
+            let message = crate::i18n::fmt(template, &[("name", &raw.name), ("error", error.as_deref().unwrap_or_default())]);
+            if error.is_some() {
+                crate::notices::error(app, message.clone());
+            }
+            unsaved = Some(message);
+            back.push(raw.document);
         }
     }
+    shelf.retain(|held| back.contains(&held.raw.document));
+    if back.contains(&raw.document) && !shelf.iter().any(|held| held.raw.document == raw.document) {
+        let mut held = HeldRaw::new(app, raw.clone());
+        held.kept = Some((settings.clone(), original.clone()));
+        shelf.push(held);
+    }
+    app.raw_shelf = shelf;
     for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
@@ -637,29 +668,45 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
         app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
     }
+    if let Some(message) = unsaved {
+        app.ui.status = message;
+        app.ui.status_error = true;
+    }
     let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
 }
 
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
 /// them back. Never for an automation request (it has no authority over the user's files), and
-/// never deleted for good: a raw without a file, a system without a trash or a move that fails
-/// keeps the file, in a notice. The names moved, and the raws kept.
-fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
+/// never deleted for good: a raw without a file, another file at its path, no trash or a move that fails
+/// keeps the file, in a notice. The names moved, and the raws kept; a file opened twice counts once.
+pub(super) fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
+    use super::trash_after_open::{AtPath, at_path};
     let (mut moved, mut kept) = (Vec::new(), Vec::new());
+    let mut gone = Vec::new();
     for raw in raws {
         if app.automation_input || app.session.authorize.is_some() {
             log::info!("{}: not moved to the trash for an automation request", raw.name);
             kept.push(raw.clone());
             continue;
         }
+        if raw.file.is_some() && gone.contains(&&raw.file) && raw.path.as_ref().is_some_and(|path| !std::path::Path::new(path).exists()) {
+            continue;
+        }
         let result = match (raw.path.as_deref(), app.services.trash.as_mut()) {
-            (Some(path), Some(trash)) => trash(path),
+            (Some(path), Some(trash)) => match at_path(raw) {
+                AtPath::Same if raw.file.is_some() => trash(path),
+                AtPath::Unknown(error) => Err(error),
+                AtPath::Same | AtPath::Another => Err(tl!("it is not the file that was opened").to_string()),
+            },
             (None, _) => Err(tl!("it was not opened from a file").to_string()),
             (_, None) => Err(tl!("this system has no trash").to_string()),
         };
         match result {
-            Ok(()) => moved.push(raw.name.clone()),
+            Ok(()) => {
+                gone.push(&raw.file);
+                moved.push(raw.name.clone());
+            }
             Err(error) => {
                 let message = crate::i18n::fmt(tl!("Kept {name}: it could not be moved to the trash ({error})"), &[("name", &raw.name), ("error", &error)]);
                 crate::notices::error(app, message);

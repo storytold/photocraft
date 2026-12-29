@@ -61,19 +61,21 @@ pub(super) fn read_configured_sidecar(
 /// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
-/// never fatal: a folder that can't be written to is reported in a notice.
-pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) {
+/// never fatal: a folder that can't be written to is reported in a notice. Whether it was written.
+pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) -> bool {
     let defaults = &app.session.prefs().raw_defaults;
     if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars {
-        return;
+        return false;
     }
-    // A rating or label given in the dialog is kept even when no setting moved. The marks the
-    // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
-    // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
-        return;
-    }
-    store_sidecar(app, raw, params);
+    // A sidecar saved elsewhere since the open isn't overwritten.
+    edited(raw, params, loaded) && matches!(store_sidecar(app, raw, params), Stored::Written(_))
+}
+
+/// Whether `params`, or the rating or label of `raw`, are not the ones the open started from. A rating or label given in
+/// the dialog is kept even when no setting moved. The marks the open read are compared as the dialog's tile shows them,
+/// so a label it has no colour for isn't a change.
+pub(super) fn edited(raw: &RawOpen, params: &CameraRaw, loaded: Option<&CameraRaw>) -> bool {
+    loaded != Some(params) || shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
 }
 
 /// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours

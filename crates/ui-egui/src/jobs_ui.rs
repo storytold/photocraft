@@ -476,6 +476,9 @@ pub fn start_open(
 ) -> Result<(), String> {
     let source_name = name;
     let name = &app.open_name(source_name);
+    if let Some(path) = &path {
+        crate::camera_raw_ui::opened_again(app, path, None);
+    }
     let error_source = (path.is_none() && name.as_str() != source_name).then(|| source_name.to_string());
     app.sync_document_snap();
     app.sync_document_show();
@@ -514,6 +517,7 @@ fn track_open(app: &mut PhotocraftApp, tab: OpenTab) {
 /// Open Recent is untouched. Inline (background jobs off, or the web) it finishes at once.
 pub(crate) fn start_open_as_smart_object(app: &mut PhotocraftApp, path: &str, order: Option<OpenOrder>) -> Result<(), String> {
     let name = crate::file_open::display_name(path);
+    crate::camera_raw_ui::opened_again(app, path, None);
     // `confirmDamage`: a damaged PSD waits for the user's answer, as in File › Open.
     let params = json!({"path": path, "confirmDamage": true});
     let started = if app.background_jobs {
@@ -1440,7 +1444,7 @@ fn finish_open_bytes(
         let source = st.opening_raw_source.clone();
         let doc = Arc::try_unwrap(st.into_document()).unwrap_or_else(|d| (*d).clone());
         let mut waiting = held(doc, read_only, None, true, origins);
-        waiting.bytes = source.or(waiting.bytes);
+        waiting.bytes = source.map(|raw| raw.bytes).or(waiting.bytes);
         crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
@@ -1478,11 +1482,12 @@ pub(crate) fn after_open(
         st.source_filename = Some(source_filename);
     }
     if let Some(p) = path {
+        crate::camera_raw_ui::opened_again(app, p, Some(document));
         app.opened_from(p);
     }
     app.sync_views();
     let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
-    let bytes = native_raw.as_ref().or(bytes);
+    let bytes = native_raw.as_ref().map(|raw| &raw.bytes).or(bytes);
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
     let warnings = warnings.as_slice();
@@ -1491,7 +1496,8 @@ pub(crate) fn after_open(
     app.ui.status_error = false;
     // A raw opens in Camera Raw first; the dialog says how it was developed.
     if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        let file = native_raw.as_ref().and_then(|raw| raw.file.clone());
+        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, (bytes, file), warnings)?;
         notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
     } else {
         notices::io_warnings(app, &opened, warnings);
