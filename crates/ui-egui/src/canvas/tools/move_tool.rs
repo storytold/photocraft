@@ -546,7 +546,9 @@ fn press_at(
                     app.session.active().is_some_and(|st| {
                         let id = photocraft_doc::LayerId(id);
                         let locks = photocraft_engine::layer_multi_cmds::move_locks(&st.doc, id);
-                        locks.position || locks.all || st.doc.is_background(id)
+                        // A Background that moves freely (`move_lock::background_moves_freely`) is no locked hit: a
+                        // selection tool's ⌘-drag moves it, as the Move tool does (#33560).
+                        locks.all || (locks.position || st.doc.is_background(id)) && !crate::move_lock::background_moves_freely(st, id)
                     })
                 });
             let (now, refused) = pick_under(app, p, mods, mode, auto);
