@@ -78,16 +78,18 @@ struct OpenMember {
     opening: Option<Opening>,
 }
 
-/// The open tabs, in order, and the position of the active one, as they were when an open's scripts were about to run.
+/// The open tabs, in order, the position of the active one, and the document closing it would leave active
+/// ([`photocraft_engine::Session::active_after_closing`]), as they were when an open's scripts were about to run.
 #[derive(Clone, Debug)]
 struct OpenFocus {
     documents: Vec<DocId>,
     active: usize,
+    falls_to: Option<DocId>,
 }
 
 impl OpenFocus {
-    /// The document the session makes active when only the active tab has been closed since: the tab that takes its
-    /// place, or the last. `None` when any other tab was closed, opened or moved, or the active one is still open.
+    /// The document the session makes active when only the active tab has been closed since, as the session chose it
+    /// then. `None` when any other tab was closed, opened or moved, or the active one is still open.
     fn after_closing_active(&self, now: &[DocId]) -> Option<DocId> {
         if self.active >= self.documents.len() {
             return None;
@@ -97,7 +99,7 @@ impl OpenFocus {
         if rest != now {
             return None;
         }
-        now.get(self.active.min(now.len().checked_sub(1)?)).copied()
+        self.falls_to
     }
 }
 
@@ -567,8 +569,11 @@ pub(crate) fn keep_last_active(app: &mut PhotocraftApp, order: Option<OpenOrder>
 /// Remember the tabs and the active one, just before the "Open Document" scripts of a finished open run, for
 /// [`keep_last_active`].
 pub(crate) fn note_open_focus(app: &mut PhotocraftApp) {
-    app.jobs.open_focus =
-        app.session.active_index().map(|active| OpenFocus { documents: app.session.documents().iter().map(|st| st.doc.id).collect(), active });
+    app.jobs.open_focus = app.session.active_index().map(|active| OpenFocus {
+        documents: app.session.documents().iter().map(|st| st.doc.id).collect(),
+        active,
+        falls_to: app.session.active_after_closing(active),
+    });
 }
 
 /// The tab position for a member of a set that just opened: after the members before it that

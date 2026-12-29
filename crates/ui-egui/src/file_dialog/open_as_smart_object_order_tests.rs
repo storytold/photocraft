@@ -242,13 +242,68 @@ fn a_script_keeps_the_tab_it_goes_to_and_closing_the_member_leaves_the_last_pick
     app.session.set_active(0);
     crate::jobs_ui::keep_last_active(&mut app, first);
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[0]));
-    // Its script closes it instead: the tab next to it is the second pick, and the last pick takes over.
-    app.session.set_active(1);
-    crate::jobs_ui::note_open_focus(&mut app);
+    // Its script closes it instead, in a window whose closes go back to the document used last: that is the last
+    // pick, which stays active.
+    let (mut app, ids, first) = three_picks_with_the_first_just_open(false);
+    app.session.close(1);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]));
+    crate::jobs_ui::keep_last_active(&mut app, first);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]));
+    // In a window whose closes keep the neighbouring tab, the tab next to it is the second pick, and the last pick
+    // takes over.
+    let (mut app, ids, first) = three_picks_with_the_first_just_open(true);
     app.session.close(1);
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[2]));
     crate::jobs_ui::keep_last_active(&mut app, first);
     assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]));
+}
+
+/// A pick the user went to while the set was opening is where closing the member that just opened goes back to: the
+/// last pick takes over from it, as from any member that closing alone leaves active.
+#[test]
+fn closing_the_member_back_to_a_pick_used_meanwhile_leaves_the_last_picked_active() {
+    let (mut app, _files) = app_with(true);
+    for _ in 0..5 {
+        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    }
+    let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let first = Some(crate::jobs_ui::OpenOrder { batch, seq: 0 });
+    for (seq, document) in [(3, ids[4]), (2, ids[3]), (1, ids[2])] {
+        member_opened(&mut app, batch, seq, document);
+    }
+    // The user goes to the third pick; then the first opens and its script closes it.
+    app.session.set_active(3);
+    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder { batch, seq: 0 }, ids[1]);
+    app.session.set_active(1);
+    crate::jobs_ui::note_open_focus(&mut app);
+    app.session.close(1);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]), "the close goes back to the pick used last");
+    crate::jobs_ui::keep_last_active(&mut app, first);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[4]), "the last pick takes over");
+}
+
+/// A document that was open already, then three picks of which the last two have opened (the last one active, as the
+/// set leaves it) and the first has just opened and is active while its "Open Document" scripts run. `neighbour`: the
+/// first pick is in a window whose close keeps the neighbouring tab.
+fn three_picks_with_the_first_just_open(neighbour: bool) -> (Box<PhotocraftApp>, Vec<photocraft_doc::DocId>, Option<crate::jobs_ui::OpenOrder>) {
+    let (mut app, _files) = app_with(true);
+    for _ in 0..4 {
+        app.session.execute("file.new", serde_json::json!({"width": 8, "height": 6, "background": "white"})).unwrap();
+    }
+    let ids: Vec<_> = app.session.documents().iter().map(|d| d.doc.id).collect();
+    let batch = crate::jobs_ui::begin_batch(&mut app);
+    let first = Some(crate::jobs_ui::OpenOrder { batch, seq: 0 });
+    member_opened(&mut app, batch, 2, ids[3]);
+    member_opened(&mut app, batch, 1, ids[2]);
+    assert_eq!(app.session.active().map(|s| s.doc.id), Some(ids[3]));
+    crate::jobs_ui::opened_in_order(&mut app, crate::jobs_ui::OpenOrder { batch, seq: 0 }, ids[1]);
+    if neighbour {
+        app.session.set_neighbour_close_documents(vec![ids[1]]);
+    }
+    app.session.set_active(1);
+    crate::jobs_ui::note_open_focus(&mut app);
+    (app, ids, first)
 }
 
 /// A member Camera Raw re-develops into another document still counts while the earlier picks are opening.
