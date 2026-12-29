@@ -6,7 +6,9 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{FilterParams, WindMethod, apply, apply_tiled};
+use crate::image::Image;
+use crate::stylize2::wind;
+use crate::{Ctx, FilterParams, WindMethod, apply, apply_tiled};
 
 fn wind_surface(w: u32, h: u32, x_bright: i32, bright_width: i32, fg: f32, bg: f32) -> Surface {
     let r = Rect::new(0, 0, w as i32, h as i32);
@@ -34,7 +36,8 @@ fn row_streak_lengths(s: &Surface, start_x: i32, bg: f32) -> Vec<usize> {
                 assert!(v < prev, "row {y}: streak must move monotonically toward dark ({prev} -> {v} at x={x})");
                 prev = v;
                 len += 1;
-            } else if len > 0 {
+            } else {
+                // The first background pixel ends the streak, even when it is the first one downwind.
                 ended = true;
             }
         }
@@ -57,10 +60,10 @@ fn wind_streaks_skip_some_rows_reach_7_to_27_plus_fade_monotonically_and_scale_w
     assert!(in_7_27 * 2 > active.len(), "expected most streaks in 7..=27 px: {in_7_27}/{}", active.len());
     assert!(active.iter().any(|&l| l > 20), "expected some streaks > 20 px: {active:?}");
 
-    // Behind a 10 px white bar, streaks can reach beyond 27 px up to 41 px.
-    let bar = wind_surface(100, 120, 10, 10, 1.0, 0.0);
+    // Behind a 10 px white bar, streaks can reach beyond 27 px, and the longest one reaches the full 41 px.
+    let bar = wind_surface(100, 600, 10, 10, 1.0, 0.0);
     let bar_max = row_streak_lengths(&bar, 20, 0.0).into_iter().max().unwrap_or(0);
-    assert!((28..=41).contains(&bar_max), "expected white bar max in 28..=41 px, got {bar_max}");
+    assert_eq!(bar_max, 41, "expected the longest white bar streak to reach 41 px");
 
     // Lower contrast (step of 16/255 levels from 128/255) gives shorter streaks than white on black.
     let low = wind_surface(100, 120, 10, 1, 128.0 / 255.0, 112.0 / 255.0);
@@ -85,5 +88,22 @@ fn wind_streaks_do_not_depend_on_image_width_or_tile_splits() {
     for tile in [7, 17, 64] {
         let got: Vec<u32> = apply_tiled(&s, &params, area, area, None, tile, Some(area)).read_region(area).into_iter().map(f32::to_bits).collect();
         assert_eq!(got, expected, "tile {tile} changed pixels");
+    }
+}
+
+#[test]
+fn wind_near_the_coordinate_limits_does_not_overflow() {
+    // The streak reach is longer than the distance from these pixels to the end of the coordinate range, so
+    // upstream sources past it must be skipped instead of overflowing.
+    for (from_right, x0) in [(false, i32::MIN + 32), (false, i32::MIN), (true, i32::MAX - 32), (true, i32::MAX - 1)] {
+        let out = Rect::new(x0, 0, x0 + 1, 1);
+        let ctx = Ctx { bounds: out, mode: ColorMode::Rgb, alpha: true };
+        let mut src = Image::new(out, 4);
+        src.data.fill(1.0);
+        for seed in 0..8 {
+            let res = wind(&src, out, &ctx, WindMethod::Wind, from_right, seed);
+            assert_eq!(res.len(), 4);
+            assert!(res.iter().all(|v| v.is_finite()), "from_right {from_right} x0 {x0} seed {seed}: {res:?}");
+        }
     }
 }

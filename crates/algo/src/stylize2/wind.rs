@@ -52,7 +52,8 @@ pub(super) fn streak_len(method: WindMethod, s: i32, y: i32, drop: f32, lmax: i3
             }
             let contrast = if drop.is_nan() { 0.0 } else { (drop * 2.0).clamp(0.0, 1.0).powf(0.72) };
             let full = 7.0 + hash01(s, y, 44, seed).powf(1.6) * 34.0;
-            Some((full * contrast).clamp(1.0, lmax as f32))
+            // Nearest whole pixel, so the longest sampled streak reaches the full `lmax`.
+            Some((full * contrast).round().clamp(1.0, lmax as f32))
         }
         WindMethod::Blast => Some((hash01(s, y, 44, seed).powi(2) * lmax as f32).max(1.0)),
         WindMethod::Stagger => None,

@@ -480,7 +480,10 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         let mut best = (0.0f32, 0.0f32, x);
         let target = lum(x, y, &mut tmp);
         for k in 1..=lmax {
-            let s = x - d * k;
+            // Sources past the coordinate range do not exist, and neither do any further upwind.
+            let Some(s) = x.checked_sub(d * k) else {
+                break;
+            };
             let bright = lum(s, y, &mut tmp);
             let next_luma = lum(s + d, y, &mut tmp2);
             let edge = wind::edge_strength(ctx.mode, method, bright, next_luma);
