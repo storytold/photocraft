@@ -352,7 +352,7 @@ impl PlaceSteps {
 /// The scale that gives a file at `src_ppi` its physical size in a document at `doc_ppi`: below 1
 /// for a file at the higher resolution, else 1 (a file at a lower resolution places at its pixel
 /// size, as one with no resolution stored does).
-fn physical_scale(src_ppi: f64, doc_ppi: f64) -> f64 {
+pub(crate) fn physical_scale(src_ppi: f64, doc_ppi: f64) -> f64 {
     if doc_ppi > 0.0 && src_ppi > doc_ppi && src_ppi.is_finite() { doc_ppi / src_ppi } else { 1.0 }
 }
 
