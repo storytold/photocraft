@@ -627,6 +627,16 @@ fn radial_intervals(path_length: f32, quality: RadialQuality) -> usize {
     path_length.ceil().clamp(1.0, max as f32) as usize
 }
 
+// Fit to the measured Zoom streaks (#30121): sample up to amount/500 of the radius
+// on each side. The interval count uses the full span, as it does for Spin.
+fn zoom_span(amount: f32) -> f32 {
+    amount / 250.0
+}
+
+fn zoom_scale(span: f32, i: usize, n: usize) -> f32 {
+    1.0 + (i as f32 / n as f32 - 0.5) * span
+}
+
 pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: RadialMethod, quality: RadialQuality, center: (f32, f32)) -> Vec<f32> {
     let b = ctx.bounds;
     let (cx, cy) = (b.x0 as f32 + b.width() as f32 * center.0, b.y0 as f32 + b.height() as f32 * center.1);
@@ -649,11 +659,10 @@ pub(crate) fn radial(src: &Image, out: Rect, ctx: &Ctx, amount: f32, method: Rad
                 }
             }
             RadialMethod::Zoom => {
-                // Samples along the ray, up to amount/2 % closer to the centre.
-                let span = amount / 200.0;
+                let span = zoom_span(amount);
                 let n = radial_intervals(span * r, quality);
                 for i in 0..=n {
-                    let k = 1.0 - span * i as f32 / n as f32;
+                    let k = zoom_scale(span, i, n);
                     pts.push((cx + dx * k, cy + dy * k));
                 }
             }
