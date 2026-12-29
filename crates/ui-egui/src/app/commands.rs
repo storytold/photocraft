@@ -1193,6 +1193,9 @@ impl PhotocraftApp {
         // closed one's id (#19610, #32397).
         crate::view_cmds::sync_snap_to(self);
         let ids: Vec<DocId> = self.session.documents().iter().map(|d| d.doc.id).collect();
+        // A document closed and reopened under its id is another opening: the path it interrupted is gone with it.
+        let openings: Vec<(DocId, u64)> = self.session.documents().iter().map(|d| (d.doc.id, d.source())).collect();
+        self.interrupted_pens.retain(|p| openings.contains(&(p.document(), p.source())));
         // Tracked sources identify open instances even when close/reopen preserves the document ID.
         let documents = self.session.documents();
         // The Type tool's kept layouts go with their document, so a file reopened under its id is laid out anew (#5400).

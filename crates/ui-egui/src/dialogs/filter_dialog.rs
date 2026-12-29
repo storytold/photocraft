@@ -292,6 +292,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.zigZag",
     "filter.distort.wave",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -2425,7 +2426,8 @@ fn radial_blur_amount_row(command: &str, p: Param) -> Param {
 }
 
 /// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
-/// numbers, runs as Radial Blur's field shows it: halves show as the even number (#30142).
+/// numbers, runs as Radial Blur's field shows it (#30142). A half remembered or from an action step reaches the field
+/// already rounded up; a smart filter's arrives as it is, and the field shows it as the even number.
 fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == rows::RADIAL_BLUR
         && let Some(amount) = fields.number("amount")
