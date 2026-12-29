@@ -58,7 +58,7 @@ pub(super) fn read_configured_sidecar(
 /// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the open read, unless this dialog wrote it before. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
@@ -70,10 +70,15 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // A rating or label given in the dialog is kept even when no setting moved. The marks the
     // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
     // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
+    if loaded == Some(params) && !marks_changed(raw) && !super::filmstrip::sidecar_saved(app, raw.document) {
         return;
     }
-    store_sidecar(app, raw, params);
+    store_sidecar(app, raw, params, true);
+}
+
+/// Whether the dialog changed the rating or label the open read, as its tile shows them.
+pub(super) fn marks_changed(raw: &RawOpen) -> bool {
+    shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
 }
 
 /// `marks` as the dialog's tile holds them (`filmstrip::film_item`) and the sidecar can keep them: a
@@ -89,6 +94,8 @@ fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::c
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
+    /// Nothing changed in the dialog: PhotoCraft's sidecar stays as it is on disk.
+    Unchanged,
     /// Nothing to keep: default settings, no rating, rejection or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
@@ -98,8 +105,9 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use.
-pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use. Unless
+/// they were `changed` in the dialog, a sidecar PhotoCraft wrote before is left alone.
+pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, changed: bool) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
         return Stored::Skipped;
@@ -121,6 +129,7 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
+        Ok(Some(true)) if !changed => return Stored::Unchanged,
         Ok(None) if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
         _ => {}
     }
@@ -131,6 +140,9 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
         return Stored::Failed;
+    }
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == raw.document) {
+        held.saved = true;
     }
     Stored::Written(name)
 }

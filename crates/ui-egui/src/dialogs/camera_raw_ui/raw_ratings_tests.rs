@@ -216,6 +216,116 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Done writes the sidecar of the photo that was edited and leaves the others beside it, one of them saved again by
+/// another window meanwhile, as they are on disk.
+#[test]
+fn done_leaves_the_sidecars_of_untouched_raws_alone() {
+    let (mut app, dng, dir, first, written) = raw_with_sidecar("untouched", Some(&own_sidecar(10.0, 2, None)));
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second, &dng).unwrap();
+    std::fs::write(sidecar_path(&second), own_sidecar(15.0, 3, None)).unwrap();
+    let open_both = |app: &mut PhotocraftApp| {
+        app.open_file(&first, &dng).unwrap();
+        app.open_file(&second, &dng).unwrap();
+        filmstrip::open_held(app, &ctx, 0).unwrap();
+    };
+    open_both(&mut app);
+    std::fs::write(sidecar_path(&first), own_sidecar(40.0, 5, None)).unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!((r["done"].clone(), r["saved"].clone()), (json!(true), json!([])), "{r}");
+    assert!(written.lock().unwrap().is_empty(), "nothing changed: nothing is written");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    frame(&mut app);
+
+    open_both(&mut app);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 1}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    let writes = written.lock().unwrap();
+    let [(path, bytes)] = writes.as_slice() else { panic!("only the rated photo's sidecar is written: {}", writes.len()) };
+    assert_eq!((path, marks_of(bytes).rating), (&sidecar_path(&first), 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Done that could not save one photo stays open, with the other's sidecar already written: an edit taken back after
+/// that is taken back in the sidecar too.
+#[test]
+fn an_edit_undone_after_a_done_that_stayed_open_leaves_the_sidecar() {
+    let (mut app, dng, dir, first, written) = raw_with_sidecar("undone", Some(&own_sidecar(10.0, 2, None)));
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second, &dng).unwrap();
+    let (sink, refused) = (written.clone(), sidecar_path(&second));
+    app.services.write = Some(Box::new(move |path: &str, bytes: &[u8]| {
+        if path == refused {
+            return Err("in use".to_string());
+        }
+        sink.lock().unwrap().push((path.to_string(), bytes.to_vec()));
+        Ok(())
+    }));
+    app.open_file(&first, &dng).unwrap();
+    app.open_file(&second, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let rate = |app: &mut PhotocraftApp, place: usize, rating: u8| {
+        filmstrip::show_raw(app, &ctx, place).unwrap();
+        menu(app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": rating}}})).unwrap().unwrap();
+    };
+    rate(&mut app, 1, 3);
+    rate(&mut app, 0, 5);
+    assert!(done(&mut app, &ctx).is_err(), "the second sidecar can't be written");
+    rate(&mut app, 0, 2);
+    rate(&mut app, 1, 0);
+    done(&mut app, &ctx).unwrap();
+    let ratings: Vec<u8> = written.lock().unwrap().iter().map(|(_, bytes)| marks_of(bytes).rating).collect();
+    assert_eq!(ratings, [5, 2]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Open writes the sidecar before it develops the raw. When the develop fails, the raw is back in the dialog: an edit
+/// taken back there is taken back in the sidecar too, by Done and by another Open.
+#[test]
+fn an_edit_undone_after_a_failed_open_leaves_the_sidecar() {
+    let exposure_of = |path: &str| {
+        let mut settings = CameraRaw::default();
+        photocraft_io::camera_raw_xmp::load(&mut settings, &std::fs::read(path).unwrap()).unwrap();
+        settings.exposure
+    };
+    let mut start = CameraRaw::default();
+    start.exposure = 1.0;
+    for (background, open_again) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("undone-open-{background}-{open_again}");
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&case, Some(&photocraft_io::camera_raw_xmp::save(&start)));
+        let ctx = app.ctx().clone();
+        app.services.write = Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+        app.open_file(&raw_path, &dng).unwrap();
+        app.raw_shelf[0].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        app.background_jobs = background;
+        let open = |app: &mut PhotocraftApp, exposure: f32| {
+            let _ = menu(app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": exposure}, "commit": true}})).unwrap();
+            for _ in 0..3000 {
+                crate::jobs_ui::tick(app, &ctx);
+                if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            frame(app);
+            assert!(app.raw.is_some(), "{case}: the raw could not be opened, the dialog has it");
+        };
+        open(&mut app, 2.0);
+        assert_eq!(exposure_of(&sidecar_path(&raw_path)), 2.0, "{case}");
+        if open_again {
+            open(&mut app, 1.0);
+        } else {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
+            done(&mut app, &ctx).unwrap();
+        }
+        assert_eq!(exposure_of(&sidecar_path(&raw_path)), 1.0, "{case}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-rate-custom-label", Some(&own_sidecar(10.0, 2, Some("custom"))));
