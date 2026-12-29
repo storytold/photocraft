@@ -275,34 +275,34 @@ fn fill_behind_keeps_todays_behaviour() {
 /// Building the copy doesn't apply the throwaway session's default preferences to the process: a setting the user
 /// changed (multithreaded compositing off) stays as it was while the picker is open. The Layers panel option the copy
 /// needs (no default mask on fill layers) still reaches it.
+///
+/// The setting is process-wide and other tests apply their own preferences while this one runs, so the check runs in a
+/// child process of this test binary that runs only this test.
 #[test]
 fn the_copy_leaves_the_process_settings_alone() {
+    const CHILD: &str = "PHOTOCRAFT_SOLID_FILL_PREFS_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "dialogs::solid_fill_ui::create_preview_tests::the_copy_leaves_the_process_settings_alone"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "isolated test failed: {status}");
+        return;
+    }
     let mut h = harness();
     let app = h.state_mut();
     app.session.edit_prefs(|p| {
         p.performance.multithreaded_compositing = false;
         p.dialogs.insert("ui.layersPanelOptions".into(), json!({"useDefaultMasksOnFillLayers": false}));
     });
+    assert!(!photocraft_compose::multithreaded(), "the user's setting is applied");
     let (doc, _) = before(app);
     open_new(app).unwrap();
-    // The setting is process-wide, and tests running at the same time apply their own preferences, which can switch it
-    // back on between two reads. A copy that applied its defaults switches it on in every build, so one build that
-    // leaves it off out of a few shows the copy leaves it alone.
-    let mut kept = false;
-    let mut masked = None;
-    for _ in 0..5 {
-        photocraft_compose::set_multithreaded(false);
-        app.solid_fill_preview = None;
-        prepare_creation(app);
-        kept = !photocraft_compose::multithreaded();
-        masked = listed(app).and_then(|l| Some(l.doc.layer(added(&l.doc, &doc)?)?.mask.is_some()));
-        if kept {
-            break;
-        }
-    }
-    photocraft_compose::set_multithreaded(true);
+    prepare_creation(app);
+    let masked = listed(app).and_then(|l| Some(l.doc.layer(added(&l.doc, &doc)?)?.mask.is_some()));
     assert_eq!(masked, Some(false), "the copy with the new layer is built, without a mask as the option says");
-    assert!(kept, "building the copy leaves multithreaded compositing off");
+    assert!(!photocraft_compose::multithreaded(), "building the copy leaves multithreaded compositing off");
 }
 
 /// With Select › Isolate Layers on, the Layers panel lists the new layer, as a real creation adds it to the isolated
