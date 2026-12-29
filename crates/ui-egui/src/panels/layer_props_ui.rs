@@ -446,7 +446,9 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// (#17887, #18645). A live shape's fields are greyed as well; the others keep their look. The key holds whether a box
 /// is open and, while one is, the focused widget, so a caret that lands in a field runs the section, which lets it go.
 /// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
-fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
+/// `union`: the box is that of several selected layers together (#17862), which the active shape's hidden state does
+/// not grey (#31449).
+fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool, union: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
@@ -461,11 +463,11 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
     key.feed_hash(&reset_transform_enabled(app, layer));
-    key.feed_hash(&(smart_position_locked(layer), shape_hidden(layer)));
+    key.feed_hash(&(smart_position_locked(layer), shape_hidden(layer) && !union));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, union };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -499,13 +501,19 @@ fn smart_position_locked(layer: &Layer) -> bool {
 
 /// Whether a live shape's Position or All lock leaves its Transform, Appearance and shape fields out of Properties, as
 /// the reference application does (#31449). Only the layer's own locks count: a lock from a group keeps today's page.
+/// A path shape (no live parameters) was not measured and keeps today's page too.
 fn shape_position_locked(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Shape(_)) && (layer.locks.all || layer.locks.position)
+    live_shape(layer) && (layer.locks.all || layer.locks.position)
 }
 
 /// Whether a hidden live shape's Transform fields are greyed (#31449).
 fn shape_hidden(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Shape(_)) && !layer.visible
+    live_shape(layer) && !layer.visible
+}
+
+/// Whether `layer` is a live shape, the only kind of shape the lock and hidden rules above were measured on (#31449).
+pub(crate) fn live_shape(layer: &Layer) -> bool {
+    matches!(&layer.content, LayerContent::Shape(sh) if sh.live.is_some())
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -528,12 +536,14 @@ struct TransformBody<'a> {
     tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
+    #[memo_props(covered_by = "key", reason = "the key holds whether the hidden state greys the box, which this decides")]
+    union: bool,
 }
 
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, union, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -552,7 +562,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
-    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer) || shape_hidden(layer);
+    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer) || (shape_hidden(layer) && !*union);
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -741,18 +751,19 @@ pub(crate) fn changed_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
 /// already shown, in place of the layer's. `several`: the box of several selected layers together, which the Transform
 /// section shows in place of the active layer's own (#17862).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
-    // A live shape that Lock All or Lock Position holds shows no Transform (#31449).
+    // A live shape that Lock All or Lock Position holds shows no Transform (#31449). With several layers selected the
+    // fields stand for their joined box, which stays.
     let left_out = !components && shape_position_locked(layer);
     if !components
-        && !left_out
+        && !(left_out && several.is_none())
         && let Some(s) = layer.surface()
     {
         let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| changed_pixel_box(app, layer).map(|bb| (bb, false)));
         match several.map(|bb| (bb, false)).or_else(changed) {
-            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
+            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box, several.is_some()),
             None => {
                 let bb = frame(layer, app.layer_frame_bounds(layer, s));
-                transform_section(app, ui, layer, bb, false);
+                transform_section(app, ui, layer, bb, false, false);
             }
         }
     }
