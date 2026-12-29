@@ -405,6 +405,11 @@ pub struct Session {
     pub file_menu: state::FileMenuState,
     /// Action recording and playback: the recording target, depths and step counters.
     pub recording: ActionRecording,
+    /// Set while a command runs with values saved or applied before: a step run by an action, a Batch, a droplet or the
+    /// Image Processor, and a Last Filter repeat. A command a script runs is a new one. `recording.playing` and
+    /// `recording.batch_depth` don't tell: a Batch's own steps need not raise `playing`, and a script keeps both (#31164).
+    /// Callers outside the crate set it through [`Session::replace_stored_values`].
+    stored_values: bool,
     /// Gate for every command the session runs, including the ones a command runs on its own
     /// behalf and `actions.play` steps. Untrusted sessions (MCP, the control channel) install
     /// the same check a top-level request sees. `None` runs everything, which is what a local
@@ -673,6 +678,8 @@ mod guide_color_at_creation_tests;
 mod maximum_radius_clamp_tests;
 #[cfg(test)]
 mod mezzotint_seed_tests;
+#[cfg(test)]
+mod motion_blur_script_values_tests;
 #[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]

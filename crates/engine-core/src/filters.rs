@@ -505,7 +505,9 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
     // Whether the filter can run on the target layer as it is: the precondition is checked on the
     // layer the call names, not the active one, as the filter itself resolves it.
     let command = command.filter(|&(_, layer)| !runs_on_layer(s, id, &params, layer));
-    let Some((command, layer)) = command else { return Some(s.dispatch(id, params, background)) };
+    // A Last Filter repeats values that ran already, so they are taken as stored (#31164).
+    let stored = repeats || s.stored_values;
+    let Some((command, layer)) = command else { return Some(s.with_stored_values(stored, |s| s.dispatch(id, params, background))) };
     // The filter would refuse a locked layer after the rasterize step, which a background job can't
     // take back (Last Filter's on a type layer can): refuse it before anything changes.
     if let Some(d) = s.active() {
@@ -536,7 +538,7 @@ pub(crate) fn rasterize_then_filter(s: &mut Session, id: &str, params: &Value, b
         state.coalesce = joined;
     }
     let rasterized = s.active().map(|state| state.doc.clone());
-    let result = s.dispatch(id, params, background);
+    let result = s.with_stored_values(stored, |s| s.dispatch(id, params, background));
     s.shared_step = shared;
     if let (true, Ok(crate::jobs::Started::Job(job)), Some((_, state)), Some(rasterized)) = (one_step, &result, &checkpoint, rasterized) {
         let list_revision = crate::actions_cmds::ActionsExt::actions(s).list.revision();
@@ -817,6 +819,34 @@ fn empty_raster_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     Ok(())
 }
 
+/// The values Motion Blur runs with and records ([`limit_motion_blur`]); also a `run_params` hook, so the journal
+/// (Last Filter, recorded actions) holds them.
+pub(crate) fn motion_blur_values(s: &Session, id: &str, params: &mut Value) {
+    limit_motion_blur(id, params, s.stored_values);
+}
+
+/// New Motion Blur commands clamp the angle (the dialog already folded it) and use
+/// whole pixels for distance. Unversioned actions may hold a previously valid angle or
+/// fractional distance. `stored` values ([`crate::Session::stored_values`]) keep
+/// those, just as stored smart filters keep their original decoder (#31164).
+pub(crate) fn limit_motion_blur(id: &str, params: &mut Value, stored: bool) {
+    if id != "filter.blur.motionBlur" {
+        return;
+    }
+    for key in ["angle", "distance"] {
+        let Some(value) = params.get_mut(key) else { continue };
+        let Some(n) = value.as_f64() else { continue };
+        let used = match key {
+            "angle" if !stored || !(-360.0..=360.0).contains(&n) => n.clamp(-90.0, 90.0),
+            "distance" if !stored || !(1.0..=2000.0).contains(&n) => n.round().clamp(1.0, 2000.0),
+            _ => continue,
+        };
+        if used != n {
+            *value = json!(used);
+        }
+    }
+}
+
 /// The layer a filter with `p` runs on: an alpha channel or the Quick Mask is filtered without one, as every ink is after the
 /// layers were deselected (#32178), so there it may be `None`; a layer the call names is still looked up, and every other
 /// target needs one.
@@ -836,6 +866,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     smart_halftone_refusal(s, id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    motion_blur_values(s, id, &mut prepared);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
     crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
@@ -1431,7 +1462,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     return (spec.run)(s, &params);
                 }
-                run_filter(s, &id, &params)
+                s.with_stored_values(true, |s| run_filter(s, &id, &params))
             },
             journal: true,
         },

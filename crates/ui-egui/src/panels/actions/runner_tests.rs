@@ -1617,6 +1617,41 @@ fn pause_child(app: &mut PhotocraftApp) -> u64 {
     v["paused"]["dialog"].as_u64().unwrap()
 }
 
+/// #31164: the shell's playback takes an older step's Motion Blur values as they are, and so does Last Filter repeating
+/// them.
+#[test]
+fn last_filter_after_an_older_motion_blur_step_draws_the_same_pixels() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 13, "height": 11, "background": "black"})).unwrap();
+    app.run("select.all", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+    app.run("select.rect", json!({"x": 6, "y": 5, "width": 1, "height": 1})).unwrap();
+    app.run("select.inverse", json!({})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let pixels = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        let area = photocraft_geom::Rect::new(0, 0, 13, 11);
+        st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(area)
+    };
+    let before = pixels(&app);
+    add_action(&mut app, new_action("Older", vec![("filter.blur.motionBlur".into(), json!({"angle": 135, "distance": 7.5}))]));
+
+    let report = play(&mut app, &json!({"action": "Older"})).unwrap();
+    assert!(report.get("failed").is_none(), "{report}");
+    let played = pixels(&app);
+    assert!(!app.session.stored_values(), "the playback hands the caller's state back");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(pixels(&app), before);
+    app.run("filter.lastFilter", json!({})).unwrap();
+    assert_eq!(pixels(&app), played);
+    // A new command with the same values draws another blur.
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("filter.blur.motionBlur", json!({"angle": 135, "distance": 7.5})).unwrap();
+    assert_ne!(pixels(&app), played);
+}
+
 #[test]
 fn a_recorded_call_paused_by_a_dialog_records_one_call_and_replays_once() {
     let mut app = recording_with_dialog_child();

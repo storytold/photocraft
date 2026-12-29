@@ -48,6 +48,9 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // The step holds the remembered values it runs with, also when the call leaves them out (#27720, #32465, #29822,
     // #31661, #32176, #30880), so playing it later runs the same.
     crate::filters_ext::supply_last_values(s, &selected.command, &mut params);
+    // These are new settings: the step stores the values that run now, or its playback would take them as an older
+    // step's (#31164).
+    crate::filters::limit_motion_blur(&selected.command, &mut params, false);
     let original =
         s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)).cloned().ok_or_else(|| bad(COMMAND, "step is out of range"))?;
     let revision = s.actions().list.revision();

@@ -132,7 +132,8 @@ fn run_steps(s: &mut Session, steps: &[(String, Value)]) -> Vec<Value> {
             results.push(json!({"command": id, "error": format!("the script ran more than {MAX_SCRIPT_STEPS} steps in all (scripts calling scripts)")}));
             break;
         }
-        match s.execute(id, params.clone()) {
+        // A script's command is a new one, also when an action step runs the script (#31164).
+        match s.with_stored_values(false, |s| s.execute(id, params.clone())) {
             Ok(r) => {
                 // Direct Batch calls report file errors successfully to scripts, but running out of
                 // script steps, a cancel or a failed error log stops it. Called actions still fail it.
@@ -1078,7 +1079,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
                     s.recording.script_steps += 1;
                 }
                 let params = crate::actions_cmds::playback_params(s, id, params)?;
-                let response = s.execute(id, params)?;
+                let response = s.with_stored_values(true, |s| s.execute(id, params))?;
                 // A nested batch, droplet or played action that hit the nesting or shared playback
                 // limit fails this input too, instead of letting it pass as processed - Batch's own
                 // step-loop promotion, mirrored so the stop reaches the outermost answer.
