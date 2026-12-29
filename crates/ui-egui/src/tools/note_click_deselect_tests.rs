@@ -19,6 +19,22 @@ fn clicking_the_selected_note_restores_tool_defaults_without_an_edit() {
     assert_eq!(super::super::selected_note(&app), Some(0));
     assert_eq!(app.session.active().unwrap().doc.notes[0].position, [50.0, 20.0]);
     let past = app.session.active().unwrap().history.past_len();
+    crate::panel_docking::show_panel(&mut app, "notes", Some(false)).unwrap();
+    assert!(!crate::panel_docking::is_front(&app, "notes"));
+    click(&mut app, 52.0, 52.0);
+    assert!(crate::panel_docking::is_front(&app, "notes"));
+    assert_eq!(super::super::selected_note(&app), Some(0));
+
+    for event in [
+        ToolEvent::Down { x: 52.0, y: 22.0, pressure: 1.0 },
+        ToolEvent::Move { x: 90.0, y: 22.0, pressure: 1.0 },
+        ToolEvent::Move { x: 52.0, y: 22.0, pressure: 1.0 },
+        ToolEvent::Up { x: 52.0, y: 22.0 },
+    ] {
+        crate::canvas::tool_event(&mut app, event, egui::Modifiers::NONE);
+    }
+    assert_eq!(super::super::selected_note(&app), Some(0));
+    assert_eq!(app.session.active().unwrap().doc.notes[0].position, [50.0, 20.0]);
     click(&mut app, 52.0, 52.0);
     assert_eq!(super::super::selected_note(&app), None);
     assert_eq!(app.ui.analysis.note_author, "Editor");

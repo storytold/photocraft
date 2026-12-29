@@ -831,7 +831,7 @@ enum NoteEvent {
 /// The Note tool's state: the note a drag holds and the events not yet drained.
 #[derive(Debug, Default)]
 pub(crate) struct NoteTool {
-    /// The pressed note, grab offset and whether it was already selected at press time.
+    /// The pressed note, grab offset and whether a click can deselect it.
     moving: Option<(usize, [f64; 2], bool)>,
     events: Vec<NoteEvent>,
 }
@@ -853,14 +853,15 @@ impl CanvasTool for NotePass<'_> {
         let hit = self.scope.with_app(|app| {
             let notes = &app.session.active()?.doc.notes;
             let i = note_at(notes.iter().map(|n| view.to_screen(Point::new(n.position[0], n.position[1]))), pointer.pos)?;
-            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]], super::selected_note(app) == Some(i)))
+            let toggle = pointer.mods == Mods::NONE && super::selected_note(app) == Some(i) && crate::panel_docking::is_front(app, "notes");
+            Some((i, [at[0] - notes[i].position[0], at[1] - notes[i].position[1]], toggle))
         });
         match hit {
-            Some((index, offset, selected)) => {
-                if !selected {
+            Some((index, offset, toggle)) => {
+                if !toggle {
                     self.state.events.push(NoteEvent::Select { index });
                 }
-                self.state.moving = Some((index, offset, selected));
+                self.state.moving = Some((index, offset, toggle));
                 ToolAction::Claimed
             }
             None => {
@@ -873,14 +874,19 @@ impl CanvasTool for NotePass<'_> {
     fn drag(&mut self, _: &ToolPointer, _: &mut ToolContext<'_>) {}
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        let Some((index, offset, selected)) = self.state.moving.take() else { return };
+        let Some((index, offset, toggle)) = self.state.moving.take() else { return };
         let Some(at) = doc_at(cx, pointer.pos) else { return };
         let to = [(at[0] - offset[0]).round(), (at[1] - offset[1]).round()];
         // A press and release on one spot moves nothing.
         let from = self.scope.with_app(|app| app.session.active().and_then(|d| d.doc.notes.get(index)).map(|n| n.position));
         if from.is_some_and(|from| dist(from, to) >= 1.0) {
             self.state.events.push(NoteEvent::Move { index, to });
-        } else if selected && from.is_some() {
+        } else if toggle
+            && from.is_some()
+            && pointer.mods == Mods::NONE
+            && self.scope.with_app(|app| app.ctx().input(|i| i.pointer.button_clicked(egui::PointerButton::Primary)))
+        {
+            // A drag that returns to its starting point is a release here, but never a click.
             self.state.events.push(NoteEvent::Deselect { index });
         }
     }
