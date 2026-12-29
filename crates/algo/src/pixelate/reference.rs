@@ -67,37 +67,55 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
 }
 
 pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+    let _ = ctx;
     let n = src.ch;
-    let r = 2i32;
-    let mut res = src.crop(out);
-    let mut tmp = [0.0f32; MAXC];
-    for (i, px) in res.chunks_exact_mut(n).enumerate() {
-        let (x, y) = xy(out, i);
-        let mut best = (f32::MAX, [0.0f32; MAXC]);
-        for (qx, qy) in [(-r, -r), (0, -r), (-r, 0), (0, 0)] {
-            let mut sum = [0.0f32; MAXC];
-            let (mut s, mut s2) = (0.0f32, 0.0f32);
-            for yy in y + qy..=y + qy + r {
-                for xx in x + qx..=x + qx + r {
-                    for (c, t) in tmp.iter_mut().enumerate().take(n) {
-                        *t = src.get(xx, yy, c);
-                        sum[c] += *t;
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
+    let offsets = [(-2, -2), (-1, -2), (0, -2), (-2, -1), (0, -1), (-2, 0), (-1, 0), (0, 0), (-1, -1)];
+    for y in out.y0..out.y1 {
+        for x in out.x0..out.x1 {
+            for c in 0..n {
+                let mut wins = [(0.0f64, 0.0f32); 9];
+                let mut min_var = f64::MAX;
+                for (wi, &(qx, qy)) in offsets.iter().enumerate() {
+                    let mut samples = [0.0f32; 9];
+                    let mut k = 0;
+                    for yy in y + qy..=y + qy + 2 {
+                        for xx in x + qx..=x + qx + 2 {
+                            samples[k] = src.get(xx, yy, c);
+                            k += 1;
+                        }
                     }
-                    let l = luma(ctx, &tmp[..n]);
-                    s += l;
-                    s2 += l * l;
+                    let first = samples[0];
+                    let mut sum = 0.0_f64;
+                    let mut flat = true;
+                    for v in samples {
+                        flat &= v == first;
+                        sum += f64::from(v);
+                    }
+                    let (var, mean) = if flat {
+                        (0.0, first)
+                    } else {
+                        let m = sum / 9.0;
+                        let mut ss = 0.0_f64;
+                        for v in samples {
+                            let d = f64::from(v) - m;
+                            ss += d * d;
+                        }
+                        (ss / 9.0, m as f32)
+                    };
+                    min_var = min_var.min(var);
+                    wins[wi] = (var, mean);
                 }
-            }
-            let cnt = ((r + 1) * (r + 1)) as f32;
-            let var = s2 / cnt - (s / cnt).powi(2);
-            if var < best.0 {
-                for v in sum.iter_mut() {
-                    *v /= cnt;
+                let limit = min_var * (1.0 + 1e-6);
+                let mut best = 0.0f32;
+                for &(var, mean) in &wins {
+                    if var <= limit {
+                        best = mean;
+                    }
                 }
-                best = (var, sum);
+                res.push(best);
             }
         }
-        px.copy_from_slice(&best.1[..n]);
     }
     res
 }

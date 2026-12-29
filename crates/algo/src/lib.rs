@@ -48,6 +48,8 @@ mod dust_and_scratches_window_tests;
 pub mod erase;
 pub mod exif;
 pub mod faces;
+#[cfg(test)]
+mod facet_result_tests;
 pub mod features;
 #[cfg(test)]
 mod filter_gallery_glass_tests;
