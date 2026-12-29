@@ -654,9 +654,9 @@ mod smart_blur_quality_default_tests;
 #[cfg(test)]
 mod guides_from_hidden_layer_tests;
 #[cfg(test)]
-mod liquify_modes_tests;
-#[cfg(test)]
 mod high_pass_lab16_channel_target_tests;
+#[cfg(test)]
+mod liquify_modes_tests;
 #[cfg(test)]
 mod solarize_lab_tests;
 #[cfg(test)]
