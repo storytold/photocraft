@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use craft::imaging::scopes::histogram_statistics;
+use craft::imaging::scopes::{HistogramStatistics, histogram_statistics};
 use craft::imaging::ui::adjust::{ToneChannel, ToneSpace as UiToneSpace};
 use craft::imaging::ui::histogram::{ChannelColor, LevelRange};
 use craft::imaging::ui::scopes::{
@@ -229,16 +229,28 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
     }
 }
 
-/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`).
+/// Whether a Lab document's Composite shows the pooled Lab counts of `h`: only a histogram counted in Lab has
+/// them. One counted before a conversion to Lab (shown until the recount lands) keeps its own composite,
+/// `h[0]`.
+fn pooled_lab(h: &Histograms, mode: ColorMode, channel: HistChannel) -> bool {
+    use HistChannel::*;
+    tone_space(mode) == ToneSpace::Lab && !matches!(channel, Lightness | A | B | Luminosity) && h.has_lab_composite()
+}
+
+/// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`, or, until the recount of a
+/// converted document lands, in the space it had). A Lab Composite plots the pooled counts, fitted to `u32`
+/// bins by one common factor when they would not fit ([`statistics`] reads them exactly).
 pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
+    if pooled_lab(h, mode, channel) {
+        return &h.lab_composite_plot;
+    }
     if tone_space(mode) == ToneSpace::Lab {
         return match channel {
-            Lightness => &h[0],
             A => &h[1],
             B => &h[2],
             Luminosity => &h.lum,
-            _ => &h.lab_composite,
+            _ => &h[0],
         };
     }
     let i = match (tone_space(mode), channel) {
@@ -258,7 +270,8 @@ pub fn channel_label(mode: ColorMode, channel: HistChannel) -> &'static str {
 }
 
 /// The level of `channel` at a straight RGBA 0..1 pixel, as the histogram bins it (the Color
-/// Sampler marks).
+/// Sampler marks). The exception is a Lab document's Composite: the histogram counts the pixel's
+/// quantized Lightness, a and b levels separately (pooled), while the single mark is their average.
 pub fn channel_level(mode: ColorMode, channel: HistChannel, rgba: [f32; 4]) -> u8 {
     use HistChannel::*;
     let rgb = [rgba[0], rgba[1], rgba[2]].map(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
@@ -720,11 +733,46 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, _ctx: &egui::Context, command: 
     true
 }
 
-/// The statistics `ui.inspect` reports for `bins`, inspecting `levels`. `pixels` is the count the Pixels row reports:
+/// The statistics of `channel` in `h`, over `levels`: exact for a Lab Composite, whose pooled bins can exceed `u32`.
+fn statistics(h: &Histograms, mode: ColorMode, channel: HistChannel, levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    if pooled_lab(h, mode, channel) { wide_statistics(&h.lab_composite, levels) } else { histogram_statistics(bins(h, mode, channel), levels) }
+}
+
+/// [`histogram_statistics`] for `u64` bins, by the same rules.
+fn wide_statistics(bins: &[u64; 256], levels: Option<[u8; 2]>) -> Option<HistogramStatistics> {
+    let total: u64 = bins.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let total_f = total as f64;
+    let mean = bins.iter().enumerate().map(|(level, count)| level as f64 * *count as f64).sum::<f64>() / total_f;
+    let variance = bins.iter().enumerate().map(|(level, count)| (level as f64 - mean).powi(2) * *count as f64).sum::<f64>() / total_f;
+    let mut running = 0u64;
+    let median = bins
+        .iter()
+        .position(|count| {
+            running += count;
+            running * 2 >= total
+        })
+        .unwrap_or(0);
+    let level = levels.map(|[a, b]| [a.min(b), a.max(b)]);
+    let sum = |lo: u8, hi: u8| bins[usize::from(lo)..=usize::from(hi)].iter().sum::<u64>();
+    Some(HistogramStatistics {
+        mean,
+        standard_deviation: variance.sqrt(),
+        median: u8::try_from(median).unwrap_or(u8::MAX),
+        pixels: total,
+        level,
+        count: level.map(|[lo, hi]| sum(lo, hi)),
+        percentile: level.map(|[lo, hi]| 100.0 * (if lo == hi { sum(0, hi) } else { sum(lo, hi) }) as f64 / total_f),
+        clipped: [100.0 * bins[0] as f64 / total_f, 100.0 * bins[255] as f64 / total_f],
+    })
+}
+
+/// The statistics `ui.inspect` reports for `visible`, inspecting `levels`. `pixels` is the count the Pixels row reports:
 /// every pixel the count kept, transparent ones included, so with a selection it is the selection's size, while the
 /// moments and ratios come from the bins, which hold only the visible pixels. `None` when nothing was counted.
-fn statistics_json(bins: &[u32], levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
-    let visible = histogram_statistics(bins, levels);
+fn statistics_json(visible: Option<HistogramStatistics>, levels: Option<[u8; 2]>, pixels: u64) -> Option<Value> {
     if visible.is_none() && pixels == 0 {
         return None;
     }
@@ -779,7 +827,7 @@ pub fn inspect(app: &PhotocraftApp) -> Value {
         "current": entry.zip(committed).is_some_and(|(e, k)| e.key == HistKey { preview: e.key.preview, ..k }),
         "cacheLevel": entry.map(|e| e.hist.level.max(1)),
         "maxCacheLevel": max_cache_level(app),
-        "stats": entry.and_then(|e| statistics_json(bins(&e.hist, mode, ch), range, e.hist.pixel_count)),
+        "stats": entry.and_then(|e| statistics_json(statistics(&e.hist, mode, ch, range), range, e.hist.pixel_count)),
     })
 }
 

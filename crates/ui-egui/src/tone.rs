@@ -16,19 +16,27 @@ use crate::PhotocraftApp;
 static EMPTY: [u32; 256] = [0; 256];
 
 /// 256-bin histograms: the composite then one per channel of the space (RGB: the channel mean, R, G, B;
-/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). `lab_composite` pools L, a and b for
-/// the Histogram panel's Composite view while keeping `ch` as `[L, a, b]` for tone editors. Native partial
-/// selections ([`HistSource::Colors`]) always use combined, then native components, including Lab.
-/// `tag` identifies what they were computed from (see [`HistSource`]).
+/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). A Lab composite count also pools L, a
+/// and b for the Histogram panel's Composite view ([`Histograms::lab_composite`]) while `ch` stays
+/// `[L, a, b]` for tone editors. Native partial selections ([`HistSource::Colors`]) always use combined,
+/// then native components, including Lab. `tag` identifies what they were computed from (see
+/// [`HistSource`]).
 #[derive(Clone, Debug)]
 pub struct Histograms {
     pub tag: u64,
+    /// The space `ch` was counted in. A panel can still show a histogram counted in the space a document
+    /// had before a mode conversion, until the recount lands, so its readers ask this and not the mode.
+    pub space: ToneSpace,
     pub ch: Vec<[u32; 256]>,
     /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
-    /// Pooled Lab histogram (`L + a + b` across all pixels) for the Histogram panel's Composite entry.
-    pub lab_composite: [u32; 256],
+    /// The exact pooled Lab histogram (`L + a + b` per level, over all pixels) behind the Histogram
+    /// panel's Composite entry and its statistics. Empty unless `space` is Lab and a composite was counted.
+    pub lab_composite: [u64; 256],
+    /// [`Histograms::lab_composite`] for plotting, whose bins are `u32`: the same bins, all scaled by one
+    /// common factor when the largest would not fit, so their relative heights stay true.
+    pub lab_composite_plot: [u32; 256],
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
     /// was counted, `n` when a proxy 2^(n-1) times smaller stood in; 0 for a gray plane's.
     pub level: u32,
@@ -40,8 +48,42 @@ pub struct Histograms {
 
 impl Default for Histograms {
     fn default() -> Self {
-        Self { tag: 0, ch: Vec::new(), lum: [0; 256], lab_composite: [0; 256], level: 0, pixel_count: 0 }
+        Self {
+            tag: 0,
+            space: ToneSpace::default(),
+            ch: Vec::new(),
+            lum: [0; 256],
+            lab_composite: [0; 256],
+            lab_composite_plot: [0; 256],
+            level: 0,
+            pixel_count: 0,
+        }
     }
+}
+
+impl Histograms {
+    /// Whether the pooled Lab composite was counted: a composite count (it has a cache level) in Lab.
+    pub fn has_lab_composite(&self) -> bool {
+        self.space == ToneSpace::Lab && self.ch.len() == 3 && self.level > 0
+    }
+}
+
+/// Pools the Lab channels' bins, level by level, exactly (a pooled bin can exceed `u32`), and the same
+/// bins fitted to `u32` for plotting.
+pub(crate) fn pool_lab(l: &[u32; 256], a: &[u32; 256], b: &[u32; 256]) -> ([u64; 256], [u32; 256]) {
+    let mut exact = [0u64; 256];
+    for (dst, ((l, a), b)) in exact.iter_mut().zip(l.iter().zip(a).zip(b)) {
+        *dst = u64::from(*l) + u64::from(*a) + u64::from(*b);
+    }
+    (exact, fit_u32(&exact))
+}
+
+/// `bins` as `u32`s: unchanged when the largest fits, else every bin scaled by the factor that brings the
+/// largest to `u32::MAX`, keeping the bins' proportions.
+fn fit_u32(bins: &[u64; 256]) -> [u32; 256] {
+    let max = bins.iter().copied().max().unwrap_or(0);
+    let limit = u64::from(u32::MAX);
+    bins.map(|v| if max <= limit { v as u32 } else { (u128::from(v) * u128::from(limit) / u128::from(max)) as u32 })
 }
 
 impl std::ops::Index<usize> for Histograms {
@@ -183,7 +225,8 @@ pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, 
 pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32) -> Histograms {
     let (mut level, mut pixels) = (0, 0u64);
     let mut lum = [0u32; 256];
-    let mut lab_composite = [0u32; 256];
+    let mut lab_composite = [0u64; 256];
+    let mut lab_composite_plot = [0u32; 256];
     let mut h = vec![
         [0u32; 256];
         match space {
@@ -245,14 +288,12 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
                 lum = l;
             }
             if space == ToneSpace::Lab && h.len() == 3 {
-                for (dst, ((l, a), b)) in lab_composite.iter_mut().zip(h[0].iter().zip(&h[1]).zip(&h[2])) {
-                    *dst = l.saturating_add(*a).saturating_add(*b);
-                }
+                (lab_composite, lab_composite_plot) = pool_lab(&h[0], &h[1], &h[2]);
             }
         }
     }
     let sel_tag = if scope == HistScope::Selection { selection_key(doc) } else { 0 };
-    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, lab_composite, level, pixel_count: pixels }
+    Histograms { tag: tag(source, space, scope, sel_tag), space, ch: h, lum, lab_composite, lab_composite_plot, level, pixel_count: pixels }
 }
 
 /// The largest document counted pixel by pixel at the automatic cache level. The web build counts

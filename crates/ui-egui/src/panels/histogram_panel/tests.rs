@@ -470,3 +470,37 @@ fn the_panel_recounts_after_a_scratch_read_error_transition() {
     assert_ne!(recounted.key.source, counted.key.source, "counted again for the new generation");
     assert_eq!(inspect(&app)["current"], true);
 }
+
+#[test]
+fn a_pooled_lab_bin_past_u32_keeps_exact_statistics_and_proportional_plot_bins() {
+    // A 50,000 x 50,000 black document: Lightness counts 2.5e9 at 0, a and b each at 128, so the pooled
+    // level 128 holds 5e9, more than a u32.
+    let count = 2_500_000_000u32;
+    let (mut l, mut a, mut b) = ([0u32; 256], [0u32; 256], [0u32; 256]);
+    l[0] = count;
+    a[128] = count;
+    b[128] = count;
+    let h = Histograms { space: ToneSpace::Lab, ch: vec![l, a, b], level: 1, pixel_count: u64::from(count), ..Histograms::default() };
+    let (exact, plot) = tone::pool_lab(&h.ch[0], &h.ch[1], &h.ch[2]);
+    assert_eq!(exact[128], 2 * u64::from(count));
+    assert_eq!(exact[0], u64::from(count));
+    assert_eq!(plot[128], u32::MAX);
+    let ratio = f64::from(plot[0]) / f64::from(plot[128]);
+    assert!((ratio - 0.5).abs() < 1e-6, "relative heights kept: {ratio}");
+
+    let stats = wide_statistics(&exact, Some([128, 128])).unwrap();
+    assert_eq!(stats.pixels, 3 * u64::from(count));
+    assert_eq!(stats.count, Some(2 * u64::from(count)));
+    assert!((stats.mean - 128.0 * 2.0 / 3.0).abs() < 1e-9, "mean={}", stats.mean);
+    assert_eq!(stats.median, 128);
+    assert!((stats.percentile.unwrap() - 100.0).abs() < 1e-9);
+    assert!((stats.clipped[0] - 100.0 / 3.0).abs() < 1e-9);
+
+    // Bins that fit are not rescaled, and the wide statistics agree with the u32 ones.
+    let small = [1u64, 2, 3, 0, 4];
+    let mut bins = [0u64; 256];
+    bins[..5].copy_from_slice(&small);
+    let narrow: Vec<u32> = bins.iter().map(|&n| n as u32).collect();
+    assert_eq!(wide_statistics(&bins, Some([3, 1])), histogram_statistics(&narrow, Some([3, 1])));
+    assert_eq!(wide_statistics(&[0; 256], None), None);
+}

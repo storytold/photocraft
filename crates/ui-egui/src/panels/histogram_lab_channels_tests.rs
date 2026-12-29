@@ -34,7 +34,7 @@ fn settle(app: &mut PhotocraftApp) {
 
 /// The test document from #30365: 200 x 100 px RGB 8-bit converted to Lab (after flattening the
 /// two halves grey 64 / grey 192, a 50 x 50 red square, and an Invert adjustment layer).
-fn lab_test_app() -> Box<PhotocraftApp> {
+fn rgb_test_app() -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
@@ -48,6 +48,11 @@ fn lab_test_app() -> Box<PhotocraftApp> {
     app.run("select.deselect", json!({})).unwrap();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.run("layer.flattenImage", json!({})).unwrap();
+    app
+}
+
+fn lab_test_app() -> Box<PhotocraftApp> {
+    let mut app = rgb_test_app();
     app.run("image.mode.lab", json!({})).unwrap();
     app
 }
@@ -106,4 +111,35 @@ fn lab_composite_pools_lightness_a_and_b_while_editors_keep_lightness_at_slot_ze
     let cyan_comp = channel_level(ColorMode::Lab, HistChannel::Composite, [0.0, 1.0, 1.0, 1.0]);
     assert_eq!(cyan_comp, ((u16::from(cyan_l) + u16::from(cyan_a) + u16::from(cyan_b)) / 3) as u8);
     assert_ne!(cyan_comp, cyan_l);
+}
+
+#[test]
+fn converting_to_lab_keeps_the_counted_composite_until_the_lab_count_lands() {
+    let mut app = rgb_test_app();
+    settle(&mut app);
+    let rgb = histogram_panel::inspect(&app)["stats"].clone();
+    assert_eq!(rgb["pixels"], 20_000);
+    let rgb_mean = rgb["mean"].as_f64().unwrap();
+    assert!(rgb_mean > 0.0);
+
+    // The conversion keeps the document, so the RGB count stays on show (stale) in the new mode.
+    app.run("image.mode.lab", json!({})).unwrap();
+    let info = histogram_panel::inspect(&app);
+    assert_eq!(info["current"], false, "the cached count is not the Lab one");
+    assert_eq!(info["channel"], "composite");
+    assert_eq!(info["stats"]["pixels"], 20_000);
+    assert_eq!(info["stats"]["mean"].as_f64().unwrap(), rgb_mean, "the previous composite, not an empty one");
+    let cached = app.doc_hist.as_ref().unwrap().hist.clone();
+    assert!(!cached.has_lab_composite());
+    assert!(bins(&cached, ColorMode::Lab, HistChannel::Composite).iter().any(|&n| n > 0));
+    assert_eq!(bins(&cached, ColorMode::Lab, HistChannel::Composite), &cached[0]);
+
+    // Once the Lab count lands, Composite is the pooled one.
+    settle(&mut app);
+    let settled = app.doc_hist.as_ref().unwrap().hist.clone();
+    assert!(settled.has_lab_composite());
+    let pooled = bins(&settled, ColorMode::Lab, HistChannel::Composite);
+    assert_eq!(pooled.iter().sum::<u32>(), settled[0].iter().chain(&settled[1]).chain(&settled[2]).sum::<u32>());
+    assert_ne!(pooled, &settled[0]);
+    assert!(histogram_panel::inspect(&app)["stats"]["mean"].as_f64().unwrap() > 0.0);
 }
