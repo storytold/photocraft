@@ -69,6 +69,8 @@ mod lens_flare;
 #[cfg(test)]
 mod lens_flare_brightness_tests;
 mod lens_flare_data;
+#[cfg(test)]
+mod lens_flare_streak_tests;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
