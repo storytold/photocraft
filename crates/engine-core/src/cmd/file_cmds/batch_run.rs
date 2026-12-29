@@ -1491,7 +1491,13 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             // On Unix a final backslash belongs to the folder name. Keep the caller's
             // slash convention on Windows, including the leading pair on UNC paths.
             let destination = |input: &BatchInput| {
-                let name = format!("{}.{format}", stem(&input.path));
+                // A backslash in a Unix source name is part of the name, just as in the recorded folder.
+                let source = if cfg!(unix) {
+                    Path::new(&input.path).file_stem().and_then(|name| name.to_str()).map(str::to_owned).unwrap_or_else(|| stem(&input.path))
+                } else {
+                    stem(&input.path)
+                };
+                let name = format!("{source}.{format}");
                 if cfg!(windows) { join(folder, &name) } else { Path::new(folder).join(name).to_string_lossy().into_owned() }
             };
             Some(inputs.iter().map(destination).collect())

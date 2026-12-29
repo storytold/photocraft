@@ -3477,6 +3477,28 @@ fn same_as_source_only_parses_recorded_options_for_matching_inputs() {
 
 #[cfg(unix)]
 #[test]
+fn recorded_batch_keeps_backslashes_in_discovered_input_names() {
+    let dir = tmp("batch-recorded-input-backslash");
+    let folder = join(&dir, "recorded");
+    png(&dir, r"a\photo.png", 8, 6, "#ff0000");
+    png(&dir, "photo.png", 12, 9, "#0000ff");
+    let mut s = crate::session();
+    let request = json!({
+        "input": dir, "includeSubfolders": true, "output": join(&dir, "unused"), "overrideSaveAs": false,
+        "steps": [["file.saveAs", {"folder": folder, "extension": "jpg"}]]
+    });
+    let result = s.execute("file.automate.batch", request).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    let width = |name: &str| {
+        let bytes = std::fs::read(join(&folder, name)).unwrap();
+        photocraft_io::import("result.jpg", &bytes).unwrap().document.size.width
+    };
+    assert_eq!(width(r"a\photo.jpg"), 8);
+    assert_eq!(width("photo.jpg"), 12);
+}
+
+#[cfg(unix)]
+#[test]
 fn recorded_batch_folder_ending_in_a_backslash_keeps_the_file_inside_it() {
     let dir = tmp("batch-recorded-backslash");
     let source = png(&dir, "source.png", 8, 6, "#ff0000");
