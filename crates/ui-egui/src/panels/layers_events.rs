@@ -45,7 +45,7 @@ const ARTBOARD_MASK_TARGET_AFTER_ROW_CLICK: &str = "ui.artboardMaskTargetAfterRo
 
 /// The Move tool is the tool shown and the one chosen: a spring-loaded Move over another tool, or another tool
 /// spring-loaded over Move, is not.
-fn move_is_current(app: &PhotocraftApp) -> bool {
+pub(crate) fn move_is_current(app: &PhotocraftApp) -> bool {
     app.ui.tool == crate::state::Tool::Move && crate::tool_memory::selected(app) == crate::state::Tool::Move
 }
 
