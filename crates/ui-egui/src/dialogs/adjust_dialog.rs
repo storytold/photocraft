@@ -1589,12 +1589,12 @@ fn seed_again(app: &mut PhotocraftApp, id: DialogId, seeded: Seeded) {
     let Some(kind) = app.adjust_open.as_ref().map(|open| open.kind.clone()) else { return };
     let setup = build_setup(app, &kind, &seeded.target, seeded.mode, false);
     let Some(open) = app.adjust_open.as_mut() else { return };
+    // Rows kept for an open Auto Color Correction Options' Cancel belong to the target before (#28031).
+    open.auto_before = None;
     if let Ok(mut shared) = open.setup.lock() {
         *shared = setup;
     }
     (open.mode, open.target, open.unresolved, open.picker_base, open.picked) = (seeded.mode, seeded.target, false, None, None);
-    // Rows kept for an open Auto Color Correction Options' Cancel belong to the target before (#28031).
-    open.auto_before = None;
     if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
         dialog.seed(DialogValue { value: seeded.value, cx: seeded.cx });
     }
