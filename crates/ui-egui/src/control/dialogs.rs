@@ -716,6 +716,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // Load Default Type Styles asks about one kind after the other, then loads: the reply names the next question or gives
     // the load's refusal.
     let asks_styles = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::type_styles_clash_prompt::StylesClash>(app) == Some(id);
+    let reports_status = asks_styles || host(app).get_by_id::<crate::panels::apply_data_set_ui::ApplyDataSetDialog>(id).is_some();
     let declines_replace = is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && answers_cancel(app, id);
     // Yes on the replace or the delete question was judged above (`command_of`), so its answer is not judged again as
     // synthetic input.
@@ -737,7 +738,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
             crate::dialogs::confirm(app, ctx, id).map_err(photocraft_engine::EngineError::Other)?;
             return Ok(crate::dialogs::mode_change_vibrance::open_question(app).map_or(Value::Null, crate::menus::dialog_reply));
         }
-        if asks_styles {
+        if reports_status {
             app.ui.status_error = false;
         }
         let from_input = app.automation_input;
@@ -748,7 +749,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
             return outcome.map_err(photocraft_engine::EngineError::Other);
         }
-        if asks_styles && app.ui.status_error {
+        if reports_status && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));
         }
         let opened = if asks_styles {

@@ -5,6 +5,40 @@ use super::*;
 use crate::{PhotocraftApp, Services};
 use photocraft_engine::Session;
 
+#[test]
+fn retyping_a_variable_gives_every_set_an_editable_value_of_the_new_kind() {
+    let mut app = PhotocraftApp::new(Session::new(), Services::default());
+    app.run("file.new", json!({"width": 120, "height": 80})).unwrap();
+    let layer = app.run("type.create", json!({"x": 5, "y": 50, "text": "Old"})).unwrap()["layer"].as_u64().unwrap();
+    let mut state: VariablesState = serde_json::from_value(json!({
+        "page": "dataSets", "cur": 0,
+        "defs": [{"name": "title", "layer": layer, "type": "visibility"}],
+        "dataSets": [{"name": "Front"}, {"name": "Back"}]
+    }))
+    .unwrap();
+    state.sync_values(true);
+    let mut dialog = VariablesDialog::new(state, layer_options(&app));
+    let ctx = egui::Context::default();
+    let defs = |kind: &str| json!([{"name": "title", "layer": layer, "type": kind}]);
+    dialog.set_json_field(&ctx, "defs", defs("textReplacement")).unwrap();
+    let state = &mut dialog.state;
+    for row in &mut state.data_sets {
+        let Cell::Text(text) = &mut row.values[0].value else { panic!("expected a text editor") };
+        text.clone_from(&row.name);
+    }
+    state.sync_values(true);
+    save(&mut app, state, Some(1)).unwrap();
+    let doc = &app.session.active().unwrap().doc;
+    let photocraft_doc::LayerContent::Text(title) = &doc.layer(photocraft_doc::LayerId(layer)).unwrap().content else { panic!("expected text") };
+    assert_eq!(title.text, "Back");
+    dialog.set_json_field(&ctx, "defs", defs("pixelReplacement")).unwrap();
+    assert!(dialog.state.data_sets.iter().all(|row| matches!(&row.values[0].value, Cell::Text(path) if path.is_empty())));
+    dialog.state.data_sets[0].values[0].value = Cell::Text("cover.png".into());
+    let before = dialog.state.data_sets.clone();
+    dialog.set_json_field(&ctx, "defs", defs("pixel")).unwrap();
+    assert_eq!(dialog.state.data_sets, before);
+}
+
 /// An app whose document binds `kept` and `stale` to a layer each, with a data set holding a value for both, and
 /// then loses the `stale` layer outside a layer delete, as an older file does.
 fn app() -> Box<PhotocraftApp> {

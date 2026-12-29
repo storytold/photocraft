@@ -108,6 +108,33 @@ fn define_apply_visibility_and_text() {
 }
 
 #[test]
+fn applying_a_set_after_retyping_a_variable_reports_it_and_applies_nothing() {
+    let (mut s, _, badge, title) = session();
+    let mut defs = json!([
+        {"name": "showBadge", "layer": badge.0, "type": "visibility"},
+        {"name": "headline", "layer": title.0, "type": "visibility"},
+    ]);
+    s.execute(
+        "image.variables.define",
+        json!({"defs": defs, "dataSets": [{"name": "Front", "values": [
+            {"variable": "showBadge", "kind": "visibility", "value": false},
+            {"variable": "headline", "kind": "visibility", "value": false},
+        ]}]}),
+    )
+    .unwrap();
+    defs[1]["type"] = json!("textReplacement");
+    s.execute("image.variables.define", json!({"defs": defs})).unwrap();
+
+    let before = s.active().unwrap().history.entries().len();
+    let error = s.execute("image.applyDataSet", json!({"name": "Front"})).unwrap_err().to_string();
+    assert!(error.contains("headline") && error.contains("Front"), "{error}");
+    assert!(doc(&s).layer(badge).unwrap().visible);
+    assert_eq!(doc(&s).variables.active, None);
+    assert_eq!(s.active().unwrap().history.entries().len(), before);
+    assert!(data_set_preview(&s, 0).is_err());
+}
+
+#[test]
 fn listed_pixel_methods_can_be_used_to_redefine_variables() {
     for method in ["fit", "fill", "asIs", "conform"] {
         let (mut s, photo, _badge, _title) = session();

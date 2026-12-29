@@ -5,6 +5,28 @@ use craft::color_ui::ui::{SampleSize, SampleSource};
 use craft::keymap::CommandRef;
 use photocraft_engine::actions_cmds::ActionsExt;
 
+#[test]
+fn apply_data_set_confirmation_returns_the_stale_value_error() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    let layer = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    app.session.execute("image.variables.define", json!({"defs": [{"name": "cover", "layer": layer, "type": "visibility"}]})).unwrap();
+    app.session
+        .execute(
+            "image.variables.dataSets",
+            json!({"dataSets": [{"name": "Front", "values": [
+                {"variable": "cover", "kind": "text", "value": "title"}
+            ]}]}),
+        )
+        .unwrap();
+    app.sync_views();
+    let id = crate::panels::apply_data_set_ui::open(&mut app);
+    let ctx = egui::Context::default();
+    let result = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id.value().to_string()}));
+    assert_eq!(result["ok"], false, "{result}");
+    assert!(result.to_string().contains("cover"), "{result}");
+}
+
 /// An action named `name` whose steps run the given commands.
 // PLAN: assumed `app.session.actions.list` is craft-automation's `ActionList`
 fn action(name: &str, steps: Vec<(&str, Value)>) -> Action {

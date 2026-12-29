@@ -278,7 +278,9 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
             (VarKind::PixelReplacement { method, align, clip }, VarValue::Pixels(path)) => {
                 replace_pixels(doc, def.layer, path, *method, *align, *clip, ctx)?;
             }
-            _ => {} // value type doesn't match the variable kind: skip
+            _ => {
+                return Err(EngineError::Other(format!("The value in data set `{}` does not match the type of variable `{}`.", set.name, def.name)));
+            }
         }
     }
     Ok(())
