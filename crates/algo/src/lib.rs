@@ -52,6 +52,8 @@ pub mod features;
 #[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
+mod filter_gallery_displacement_colors_tests;
+#[cfg(test)]
 mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
