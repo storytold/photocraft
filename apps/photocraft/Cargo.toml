@@ -124,6 +124,8 @@ async-io = "=2.6.0"
 # SIGTERM, SIGINT and SIGHUP while the GPU startup marker is held (gpu_startup.rs, #12401): a
 # safe signal stream. Already in Cargo.lock (async-process, under zbus); pinned exactly.
 async-signal = "=0.2.14"
+# Ends the process on those signals without running exit handlers: a safe `_exit` (gpu_startup.rs). Pinned exactly.
+signal-hook = { version = "=0.3.18", default-features = false }
 # Open the window through Xwayland by preference (Linux display server = X11): eframe doesn't
 # re-export winit's `EventLoopBuilderExtX11`. Already in Cargo.lock (eframe); pinned exactly.
 winit = { version = "=0.30.13", default-features = false, features = ["wayland-csd-adwaita-notitle", "x11"] }

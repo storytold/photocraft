@@ -278,6 +278,10 @@ Copyright (c) 2009-2013 Mozilla Foundation
 Copyright (c) 2006-2009 Graydon Hoare
 Source: https://crates.io/crates/md-5/0.11.0 and https://github.com/RustCrypto/hashes.
 
+signal-hook 0.3.18 (unmodified dependency), Apache-2.0 OR MIT.
+Copyright (c) 2017 tokio-jsonrpc developers
+Source: https://crates.io/crates/signal-hook/0.3.18 and https://github.com/vorner/signal-hook.
+
 sysinfo 0.39.6 (unmodified dependency), MIT.
 Copyright (c) 2015 Guillaume Gomez
 Source: https://crates.io/crates/sysinfo/0.39.6 and https://github.com/GuillaumeGomez/sysinfo.

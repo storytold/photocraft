@@ -954,7 +954,10 @@ fn release_on_termination_with(
         };
         log::info!("{signal:?} received: ending without counting it as a graphics crash");
         release_without_crash(&sentinel, previous.as_ref());
-        std::process::exit(128 + signal as i32);
+        // `_exit`, not `std::process::exit`: exit() runs the graphics driver's exit handlers on this thread while the
+        // main thread may still be drawing, and NVIDIA's then crash the process and fault the GPU (SIGSEGV, Xid 13).
+        // Nothing is lost: std's exit runs no Rust destructors either.
+        signal_hook::low_level::exit(128 + signal as i32);
     });
     match spawned {
         Ok(_) => registered.recv().unwrap_or(false),
