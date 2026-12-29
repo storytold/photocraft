@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::workspace::{ExportSequence, authorize_engine_command, authorize_engine_step};
 use crate::{AuthorizedWorkspace, AutomationError, files};
 
+const RENDER_VIDEO: &str = "file.export.renderVideo";
+
 fn untrusted(filesystem: Filesystem) -> Headless {
     let mut session = Session::new();
     session.authorize = Some(authorize_engine_step);
@@ -235,23 +237,33 @@ impl Headless {
                 "alreadyOpen": true,
             }));
         }
-        let (mut o, save_path, document_fonts) = match &self.filesystem {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
+        let raw_defaults = &self.session.prefs().raw_defaults;
+        let keep_raw_source = raw_defaults.may_apply_opening_preset();
+        let mut opts = opts.clone();
+        if opts.camera_matching.is_none() {
+            opts.camera_matching = raw_defaults.camera_matching();
+        }
+        let (mut o, save_path, raw_source, document_fonts) = match &self.filesystem {
             Filesystem::Denied => {
                 return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: read authority is absent".into()));
             }
             Filesystem::TrustedLocal => {
                 let fonts = photocraft_engine::document_fonts::activate(path);
-                (files::open_with_options(path, opts)?, Some(requested.to_string()), fonts)
+                let (opened, source) = files::open_with_raw_source(path, &opts, keep_raw_source)?;
+                (opened, Some(requested.to_string()), source, fonts)
             }
             Filesystem::Workspace(workspace) => {
                 let (bytes, save_path) = workspace.read_with_save_path(requested)?;
                 let fonts = workspace.activate_document_fonts(requested);
-                let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
-                (files::open_bytes_with_options(name, &bytes, opts)?, save_path, fonts)
+                (files::open_bytes_with_options(name, &bytes, &opts)?, save_path, keep_raw_source.then_some(bytes), fonts)
             }
         };
         // Preferences › Raw Defaults › Resolution, as the app's File › Open applies it.
         file_cmds::raw_defaults(&self.session, &o.warnings, &mut o.document);
+        // A missing preset still needs a diagnostic when there was no reason to retain the source.
+        let bytes = raw_source.as_deref().unwrap_or_default();
+        file_cmds::apply_raw_opening_preset(&self.session, name, bytes, &mut o.document, &mut o.warnings)?;
         let path = match file_cmds::template_name(&self.session, requested) {
             Some(untitled) => {
                 o.document.name = untitled;
@@ -600,7 +612,7 @@ impl Headless {
                     // Keep the export diagnostics for the caller, as the local save path does:
                     // they are reported with the write error and by the next drain, even when the
                     // renderer's `push_diagnostic` is the default no-op.
-                    self.pending_diagnostics.extend(warnings);
+                    self.pending_diagnostics.extend(files::kept_after_failed_write(warnings));
                     return Err(error);
                 }
                 warnings
@@ -633,6 +645,21 @@ impl Headless {
                 photocraft_engine::history_options_cmds::snapshot_on_save(&mut this.session);
                 Ok(())
             })?;
+        } else {
+            // A copy over the document's own file (a flat export, or a file that drops part of the document) leaves the
+            // document as unsaved as it was, but Revert goes back to the canvas that was written.
+            let own = stored_path.as_deref() == Some(target_text)
+                || (matches!(&self.filesystem, Filesystem::TrustedLocal) && stored_path.as_deref().is_some_and(|own| file_cmds::same_file(target_text, own)))
+                || self.sources.get(&doc.id.0).is_some_and(|source| self.replaces_source(target_text, source));
+            if own {
+                let written = doc.canvas_state;
+                self.on_doc(Some(i), |this| {
+                    if let Some(state) = this.session.active_mut() {
+                        state.own_file_rewritten(written);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         Ok(json!({ "path": target.to_string_lossy(), "warnings": warnings }))
     }
@@ -788,7 +815,7 @@ impl Headless {
     fn admit(&mut self, id: &str, params: Value) -> Result<Admitted, AutomationError> {
         let params = if params.is_null() { json!({}) } else { params };
         if !matches!(&self.filesystem, Filesystem::TrustedLocal) {
-            if id == "file.export.renderVideo" {
+            if id == RENDER_VIDEO {
                 return self.render_video(params, |_, _| true).map(Admitted::Done);
             }
             photocraft_engine::registry::spec(id)?;
@@ -825,6 +852,11 @@ impl Headless {
         let Filesystem::Workspace(workspace) = &self.filesystem else {
             return Err(AutomationError::PathNotAuthorized("automation filesystem access is not granted: write authority is absent".into()));
         };
+        // As a trusted session: a command listed as disabled doesn't run (#26991). This is the
+        // reason `command.list` reports: the precondition and a job still running on the document.
+        if let Some(why) = self.session.disabled_reason_with(RENDER_VIDEO, &params) {
+            return Err(photocraft_engine::EngineError::Disabled(RENDER_VIDEO.into(), why).into());
+        }
         let dir = params.get("dir").and_then(Value::as_str).ok_or_else(|| AutomationError::BadRequest("renderVideo needs `dir`".into()))?;
         let mut outputs = workspace.export_sequence(dir)?;
         let result = photocraft_engine::render_video_with(

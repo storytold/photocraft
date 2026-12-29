@@ -63,8 +63,8 @@ fn options_bar_fields_that_alert_past_their_range() {
         (Tool::MagicEraser, "Tolerance", "300", 255.0, true, |a| a.ui.tool_options.magic_eraser_tolerance),
         (Tool::Sponge, "Flow", "150", 100.0, true, |a| a.ui.tool_options.sponge_flow),
         (Tool::Blur, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
-        (Tool::Sharpen, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
-        (Tool::Smudge, "Strength", "0", 1.0, true, |a| a.ui.tool_options.strength),
+        (Tool::Sharpen, "Strength", "0", 1.0, true, |a| a.ui.tool_options.sharpen_strength),
+        (Tool::Smudge, "Strength", "0", 1.0, true, |a| a.ui.tool_options.smudge_strength),
         (Tool::ColorReplacement, "Tolerance", "150", 100.0, true, |a| a.ui.tool_options.cr_tolerance),
         (Tool::BackgroundEraser, "Tolerance", "33.6", 34.0, false, |a| a.ui.tool_options.bg_tolerance),
     ];

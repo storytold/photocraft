@@ -57,8 +57,8 @@ fn the_groups_stand_as_in_the_reference_application() {
         assert!(frame.contains_rect(rect), "{label} {rect:?} is in its box {frame:?}");
         rect
     };
-    inside(Role::SpinButton, "Per-document RAM limit (MB)", memory);
-    inside(Role::CheckBox, "Memory Usage Percent", memory);
+    inside(Role::SpinButton, "Let PhotoCraft Use:", memory);
+    inside(Role::Slider, "Let PhotoCraft Use:", memory);
     inside(Role::CheckBox, USE_GRAPHICS, graphics);
     inside(Role::Button, "Advanced Settings…", graphics);
     let button = inside(Role::Button, "Huge Pixel Dimensions", history);
@@ -75,6 +75,29 @@ fn the_groups_stand_as_in_the_reference_application() {
         (Role::CheckBox, "Foreground Composite Caching"),
     ] {
         assert!(h.get_by_role_and_label(role, label).rect().top() >= history.bottom(), "{label} is below History & Cache");
+    }
+    // The web build hides Multithreaded compositing.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // These two rows share the untitled group of additional Performance settings.
+        let first = h.get_by_role_and_label(Role::CheckBox, "Multithreaded compositing");
+        let settings = std::iter::successors(first.parent(), |node| node.parent())
+            .find(|scope| scope.query_by_role_and_label(Role::CheckBox, "Foreground Composite Caching").is_some())
+            .expect("the Performance settings contain both checkboxes");
+        let threading = first.rect();
+        let caching = settings.get_by_role_and_label(Role::CheckBox, "Foreground Composite Caching").rect();
+        assert!(threading.top() >= history.bottom(), "Multithreaded compositing is below History & Cache");
+        assert!(threading.bottom() <= caching.top(), "Foreground Composite Caching follows Multithreaded compositing");
+        let column = threading.union(caching).x_range();
+        for role in [Role::CheckBox, Role::SpinButton, Role::ComboBox, Role::Button, Role::Slider] {
+            for node in settings.query_all_by_role(role) {
+                let rect = node.rect();
+                if rect.x_range().intersects(column) {
+                    let y = rect.center().y;
+                    assert!(y <= threading.bottom() || y >= caching.top(), "an intervening control: {:?}", node.accesskit_node().label());
+                }
+            }
+        }
     }
 }
 
@@ -206,7 +229,11 @@ fn the_popup_sliders_run_over_the_whole_range() {
         for (at_end, expected) in [(false, 1), (true, most)] {
             let mut h = page();
             click(&mut h, Role::Button, &format!("{label} slider"));
-            let track = h.get_by_role(Role::Slider).rect();
+            let track = h
+                .query_all_by_role(Role::Slider)
+                .find(|n| n.accesskit_node().label().as_deref() != Some("Let PhotoCraft Use:"))
+                .expect("the popup slider")
+                .rect();
             let (from, to) = (track.center(), egui::pos2(if at_end { track.right() + 20.0 } else { track.left() - 20.0 }, track.center().y));
             h.hover_at(from);
             h.drag_at(from);
@@ -229,8 +256,8 @@ fn the_popup_sliders_run_over_the_whole_range() {
 #[test]
 fn search_finds_every_setting_under_its_label() {
     for (query, role, label) in [
-        ("Memory Usage Percent", Role::CheckBox, "Memory Usage Percent"),
-        ("Per-document RAM limit (MB)", Role::SpinButton, "Per-document RAM limit (MB)"),
+        ("Memory Usage", Role::SpinButton, "Let PhotoCraft Use:"),
+        ("Available RAM", Role::SpinButton, "Let PhotoCraft Use:"),
         ("Graphics Processor", Role::CheckBox, USE_GRAPHICS),
         ("GPU Backend", Role::Button, "Advanced Settings…"),
         ("Advanced Settings", Role::Button, "Advanced Settings…"),
