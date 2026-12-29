@@ -423,6 +423,9 @@ enum TranslationCheck {
     GrayscaleLuma,
 }
 
+/// Shared body of [`register`]. The whole-pixel translation check (`translation_check`) runs
+/// only when no source's longest side exceeds [`REGISTER_SIDE`] (1,200 px, so the downsampling
+/// factor is 1); larger sources keep the existing `panorama::align` fit.
 fn register_features(images: &[(&Surface, Rect)], mut opts: AlignOptions, focal35: Option<f64>, translation_check: TranslationCheck) -> Option<Alignment> {
     let side = images.iter().map(|(_, r)| r.width().max(r.height()) as usize).max().unwrap_or(1);
     let k = side.div_ceil(REGISTER_SIDE).max(1);
