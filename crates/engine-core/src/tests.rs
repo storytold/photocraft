@@ -16,6 +16,32 @@ pub(crate) fn fill_active(s: &mut Session, area: Option<photocraft_geom::Rect>, 
     .unwrap();
 }
 
+/// For tests that need two draws to differ, which random draws don't promise.
+pub(crate) mod controlled_draws {
+    use std::cell::Cell;
+
+    thread_local!(static NEXT: Cell<Option<u32>> = const { Cell::new(None) });
+
+    pub(crate) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            NEXT.set(None);
+        }
+    }
+
+    /// While the guard lives, [`crate::filters_ext::fresh_seed`] on this thread returns `first`, `first + 1`, …
+    #[must_use]
+    pub(crate) fn start(first: u32) -> Guard {
+        NEXT.set(Some(first));
+        Guard
+    }
+
+    pub(crate) fn next() -> Option<u32> {
+        NEXT.get().inspect(|seed| NEXT.set(Some(seed + 1)))
+    }
+}
+
 fn session_with_doc() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 64, "height": 48})).unwrap();

@@ -20,6 +20,9 @@
 //! listed and written back unchanged. While its imported effect is visible, only removing the
 //! filter can allow the stack to be rendered again.
 //!
+//! Crystallize and Pointillize entries also carry PhotoCraft's seed (`pcSd`), which Photoshop has
+//! no setting for.
+//!
 //! Camera Raw and Displace keep their whole item as a template next to the editable settings
 //! (Displace's carries the embedded displacement map, see `displace_map.rs`); so does Perspective
 //! Warp (`perspective_warp_map.rs`), whose quads become the planes of its command. Hue/Saturation

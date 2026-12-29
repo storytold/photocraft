@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use crate::tests::controlled_draws;
 
 const POINTILLIZE: &str = "filter.pixelate.pointillize";
 
@@ -45,6 +46,7 @@ fn a_run_without_a_size_uses_the_last_one_and_5_before_any_run() {
 
 #[test]
 fn neither_the_seed_nor_the_background_colour_is_remembered() {
+    let _draws = controlled_draws::start(100);
     let mut s = session();
     let (first, _) = run(&mut s, POINTILLIZE, json!({}));
     s.execute(POINTILLIZE, json!({"cellSize": 12, "seed": 9, "background": [1.0, 0.0, 0.0]})).unwrap();
@@ -52,8 +54,9 @@ fn neither_the_seed_nor_the_background_colour_is_remembered() {
     let reply = s.execute(POINTILLIZE, json!({})).unwrap();
     let filter = &reply["filter"];
     assert_eq!((&filter["cellSize"], &filter["background"]), (&json!(12.0), &first["background"]));
-    assert_ne!(filter["seed"], json!(9), "the earlier run's seed is not remembered");
-    assert_ne!(filter["seed"], json!(0), "a run without a seed draws a fresh nonzero seed (#31653)");
+    let seed = filter["seed"].as_u64().expect("the run's seed");
+    assert_ne!(seed, 9, "the earlier run's seed is not remembered");
+    assert_ne!(seed, 0, "a run without a seed draws a fresh nonzero seed (#31653)");
 }
 
 #[test]
