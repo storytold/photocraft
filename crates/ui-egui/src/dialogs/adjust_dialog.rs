@@ -16,7 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
 use craft::imaging::ui::adjust::{
-    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, Levels, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
+    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
 };
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
@@ -252,6 +252,9 @@ pub(crate) struct OpenAdjust {
     pub(crate) smart_filter: Option<(usize, Value)>,
     /// The target did not resolve at open: the dialog shows defaults and seeds again once it does.
     pub(crate) unresolved: bool,
+    /// The Levels rows from before Auto Color Correction Options opened over the dialog, which its Cancel puts back
+    /// (#28031).
+    auto_before: Option<Vec<craft::imaging::ui::adjust::Levels>>,
     /// The parameters before the armed point picker's last sample, which a second sample of the same picker replaces.
     pub(crate) picker_base: Option<Value>,
     /// The picker and parameters its last sample produced: the sample is the latest edit while the parameters still match.
@@ -264,9 +267,6 @@ pub(crate) struct OpenAdjust {
     remember_choices: bool,
     /// The captured parameters a Smart Filter edit lays over the recorded ones through the engine's normal form.
     normalized: Option<Value>,
-    /// The Levels rows from before Auto Color Correction Options opened over the dialog, which its Cancel puts back
-    /// (#28031).
-    auto_before: Option<Vec<Levels>>,
 }
 
 /// The conversion context of a value in `mode` with the parameters `base` and the isolated plane `isolated`.
@@ -1080,13 +1080,13 @@ fn open_hosted(
         target: seeded.target,
         smart_filter: smart,
         unresolved: seeded.unresolved,
+        auto_before: None,
         picker_base: None,
         picked: None,
         setup,
         recorded,
         remember_choices,
         normalized,
-        auto_before: None,
     });
     Ok(id)
 }
@@ -1315,7 +1315,7 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
 }
 
 /// The Levels rows from before the options dialog opened over the dialog `id`, once.
-fn take_auto_before(app: &mut PhotocraftApp, id: DialogId) -> Option<Vec<Levels>> {
+fn take_auto_before(app: &mut PhotocraftApp, id: DialogId) -> Option<Vec<craft::imaging::ui::adjust::Levels>> {
     app.adjust_open.as_mut().filter(|open| open.id == id).and_then(|open| open.auto_before.take())
 }
 
@@ -1710,13 +1710,13 @@ mod photo_filter_reset_tests;
 mod selective_color_remembered_tests;
 
 #[cfg(test)]
+#[path = "adjust_editors/auto_options_live_tests.rs"]
+mod auto_options_live_tests;
+
+#[cfg(test)]
 #[path = "adjust_editors/threshold_histogram_selection_tests.rs"]
 mod threshold_histogram_selection_tests;
 
 #[cfg(test)]
 #[path = "adjust_editors/levels_auto_options_tests.rs"]
 mod levels_auto_options_tests;
-
-#[cfg(test)]
-#[path = "adjust_editors/auto_options_live_tests.rs"]
-mod auto_options_live_tests;

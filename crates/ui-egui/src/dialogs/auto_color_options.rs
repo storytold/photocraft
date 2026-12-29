@@ -218,10 +218,10 @@ pub(crate) struct AutoOptionsDialog {
     available: [bool; 4],
     /// The parent's target is an RGB image without a pixel to measure, which is why nothing is available.
     empty: bool,
-    /// A Clip value typed past the range, until the host shows its alert ([`take_range_alert`]).
-    range_alert: Option<PastRange>,
     /// The options Auto last ran with while the dialog is open ([`live_change`]), without Save as defaults.
     ran: Option<AutoOptions>,
+    /// A Clip value typed past the range, until the host shows its alert ([`take_range_alert`]).
+    range_alert: Option<PastRange>,
 }
 
 /// What the range alert of a Clip field says: the number typed, the one kept and the range.
