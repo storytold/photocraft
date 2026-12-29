@@ -152,6 +152,7 @@ put(COUNT, "**6 of 9 menu items live (66.7%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
 put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
 put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
+put("crates/a/src/loc.rs", "// fn draw is in craft-libs\n")
 put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
 git("add", "scripts")
 
@@ -177,6 +178,9 @@ check("the rest of a long range follows", "  162 \t" in rp.fetch(ch, ["show crat
 got = rp.fetch(ch, ["show crates/a/src/far.rs 11-171", "show crates/a/src/far.rs 172-190", "show crates/a/src/far.rs 1-195"])
 check("only the new lines around a shown range are printed, all of them", all(len(re.findall(rf"(?m)^\s*{n} \t", got)) == 1 for n in range(1, 196)) and "cut after" not in got)
 check("a request without a verb or a text is answered as such", "struct WidgetBox" in rp.fetch(ch, ["WidgetBox"]) and "no text" in rp.fetch(ch, ["readers "]) and "    1 \t" in rp.fetch(ch, ["show crates/a/src/aa.rs 2"]))
+check("a name without its folders is looked for in the reviewed head, not in the checkout's index", "calls_far" in rp.fetch(ch, ["show far.rs 1-3"]) and "no such file" not in rp.fetch(ch, ["show far.rs 1-3"]))
+got = rp.fetch(ch, ["fn calls_far", "readers far", "show crates/a/src/far.rs 1-3"])
+check("lines shown by one kind of request are not printed again by another", got.count("pub fn calls_far") == 1 and "(shown above)" in got)
 
 
 class Shared:
@@ -187,13 +191,18 @@ class Shared:
         return [("crates/w.rs", n, x) for n, x in enumerate(self.code.splitlines(), 1) if re.search(pat, x)]
 
     def git(self, *a):
-        return self.code if a[1] == "x:crates/w.rs" else None
+        return self.code if a[1] == "x:crates/w.rs" else "library text\n" if a[1] == "x:crates/a/src/aa.rs" else None
 
 
 libs, ch.src.libs = ch.src.libs, Shared
 check("a whole name in craft-libs is found beside longer names here", all(x in rp.fetch(ch, ["readers Widg"]) for x in ("struct WidgetBox", "if Widg {}", "1 lines of craft-libs")))
 check("a craft-libs file is shown, once", rp.fetch(ch, ["show crates/w.rs 1-3", "show craft-libs crates/w.rs 1-2"]).count("if Widg") == 1)
+got = rp.fetch(ch, ["show craft-libs crates/a/src/aa.rs 1-1"])
+check("an explicit craft-libs request is not answered from this repository", "library text" in got and "farther" not in got)
+got = rp.fetch(ch, ["fn draw"])
+check("a place that is no function does not keep the library from answering", "pub fn draw(widg" in got and "it stands in crates/a/src/loc.rs:1" in got)
 ch.src.libs = libs
+check("with nothing in the library the place is named", "it stands in crates/a/src/loc.rs:1" in rp.fetch(ch, ["fn draw"]))
 rp.fetch(ch, ["fn calls_far"], cap=5)
 check("a search that did not fit is noted", ch.left == ["fn calls_far"])
 put("docs/scorecard.md", "**6 of 9 menu items live**\n")
