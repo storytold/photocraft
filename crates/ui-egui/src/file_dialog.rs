@@ -518,6 +518,18 @@ impl PhotocraftApp {
         self.pick_file_bytes_filtered(&[], then)
     }
 
+    /// Leave a desktop path unread for the footage loader, which applies its own size limits.
+    pub(crate) fn pick_footage(&mut self, then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let mut request = filters::footage_request(cfg!(target_os = "macos"));
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
+            let file = picked_files(answer)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
+        })
+    }
+
     /// Same asynchronous picker, with a platform-native extension filter (desktop and web).
     pub(crate) fn pick_file_bytes_filtered(
         &mut self,
@@ -896,17 +908,26 @@ impl PhotocraftApp {
     }
 }
 
+/// The web host uses File › Open's filters for None. An empty list leaves the browser's accept attribute empty.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn web_open_extensions(request: &PickRequest) -> Option<Vec<String>> {
+    let first = request.filters.first()?;
+    if first.extensions.iter().any(|e| e == "*") {
+        return Some(Vec::new());
+    }
+    if first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {
+        return None;
+    }
+    Some(request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect())
+}
+
 /// The web dialog request for `request`.
 #[cfg(target_arch = "wasm32")]
 fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // File › Open's types (All Formats first) leave the dialog open to every file; a
-            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
-            // and PAL).
-            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
-            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
+            let extensions = web_open_extensions(request);
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -1210,6 +1231,10 @@ mod save_dialog_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/replace_title_tests.rs"]
 mod replace_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/replace_footage_filter_tests.rs"]
+mod replace_footage_filter_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
