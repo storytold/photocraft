@@ -2895,3 +2895,37 @@ fn a_paused_action_keeps_its_own_missing_shape_report() {
     let shown = answer_ok(&mut app, preset).unwrap_err();
     assert!(shown.contains("Gone"), "{shown}");
 }
+
+/// A Reduce Noise step's own Reduce Color Noise amount survives its editor on a Grayscale document, where the row is
+/// disabled and blank: Record Again and a paused playback answer with the step's amount, not the row's default.
+#[test]
+fn a_grayscale_reduce_noise_editor_keeps_the_steps_colour_amount() {
+    const COMMAND: &str = "filter.noise.reduceNoise";
+    for recorded in [json!({"strength": 4, "reduceColorNoise": 73}), json!({"strength": 4})] {
+        let own = recorded["reduceColorNoise"].as_f64();
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        // The amount a colour document last confirmed must not stand in for the step's own.
+        app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        let colour = crate::filter_dialog::open(&mut app, COMMAND).unwrap().value();
+        set_field(&mut app, colour, "reduceColorNoise", json!(20)).unwrap();
+        answer_ok(&mut app, colour).unwrap();
+        app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+        add_action(&mut app, new_action("Noise", vec![(COMMAND.into(), recorded.clone())]));
+
+        let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
+        set_field(&mut app, id, "strength", json!(8)).unwrap();
+        assert!(set_field(&mut app, id, "reduceColorNoise", json!(10)).is_err(), "the disabled row takes no outside edit");
+        answer_ok(&mut app, id).unwrap();
+        let stored = app.session.actions().list.actions()[0].steps[0].params.clone();
+        assert_eq!(stored["strength"].as_f64(), Some(8.0), "the edit of Strength is stored");
+        assert_eq!(stored["reduceColorNoise"].as_f64(), Some(own.unwrap_or(45.0)), "Record Again keeps the amount of {recorded}");
+
+        let mut action = new_action("Played", vec![(COMMAND.into(), recorded.clone())]);
+        action.dialogs.insert(0);
+        add_action(&mut app, action);
+        let paused = play(&mut app, &json!({"action": "Played"})).unwrap()["paused"]["dialog"].as_u64().unwrap();
+        answer_ok(&mut app, paused).unwrap();
+        let (_, run) = app.session.journal.iter().rfind(|(command, _)| command == COMMAND).cloned().unwrap();
+        assert_eq!(run["reduceColorNoise"].as_f64(), Some(own.unwrap_or(45.0)), "a paused playback runs the amount of {recorded}");
+    }
+}
