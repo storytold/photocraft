@@ -127,6 +127,11 @@ fn a_deleted_pattern_falls_back_to_the_first_library_pattern() {
     let (pattern, mut expected) = commit_custom_overlay(&mut app);
     let first_library_pattern = app.session.patterns.items[0].id.clone();
     app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
+    // The document that used it still holds it.
+    app.run("layer.new.layer", json!({})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog), expected);
+    cancel(&mut app, dialog);
     new_document(&mut app);
     expected["pattern"] = json!(first_library_pattern);
 
@@ -136,6 +141,62 @@ fn a_deleted_pattern_falls_back_to_the_first_library_pattern() {
     let applied = layer_effects(&app.session);
     let [Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("committed Pattern Overlay") };
     assert_eq!(id, &first_library_pattern);
+}
+
+#[test]
+fn a_remembered_pattern_id_does_not_find_a_pattern_of_that_name() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let (pattern, mut expected) = commit_custom_overlay(&mut app);
+    let [first, other] = [0, 1].map(|index| app.session.patterns.items[index].id.clone());
+    app.run("pattern.rename", json!({"pattern": other, "name": pattern})).unwrap();
+    // The document holds the renamed pattern as well as the library.
+    new_document(&mut app);
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": other})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog), expected);
+    cancel(&mut app, dialog);
+
+    app.run("pattern.delete", json!({"pattern": pattern})).unwrap();
+    expected["pattern"] = json!(first);
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog), expected);
+}
+
+/// A file can hold a pattern without an id, which only its name finds.
+#[test]
+fn a_pattern_without_an_id_is_remembered_by_name() {
+    const NAME: &str = "Custom Overlay Tile";
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let id = custom_pattern(&mut app);
+    let index = app.session.patterns.items.iter().position(|pattern| pattern.id == id).unwrap();
+    app.session.patterns.items[index].id.clear();
+    let dialog = open_pattern_overlay(&mut app);
+    set_overlay(&mut app, dialog, NAME);
+    let mut expected = params(&app, dialog);
+    ok(&mut app, dialog);
+
+    new_document(&mut app);
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog), expected);
+    cancel(&mut app, dialog);
+
+    // The name does not find another pattern by its id either.
+    let pattern = &mut app.session.patterns.items[index];
+    (pattern.id, pattern.name) = (NAME.into(), "Other".into());
+    expected["pattern"] = json!(app.session.patterns.items[0].id);
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog), expected);
+}
+
+#[test]
+fn a_made_default_can_name_its_pattern() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let pattern = custom_pattern(&mut app);
+    app.run("layer.layerStyle.makeDefault", json!({"kind": PATTERN.key(), "params": {"pattern": "Custom Overlay Tile"}})).unwrap();
+
+    let dialog = open_pattern_overlay(&mut app);
+    assert_eq!(params(&app, dialog)["pattern"], json!(pattern));
 }
 
 #[test]
@@ -213,11 +274,15 @@ fn rejected_or_disabled_overlays_do_not_replace_the_last_ok() {
     assert_eq!(params(&app, next), expected);
 }
 
-fn open_with_two_overlays(app: &mut PhotocraftApp) -> DialogId {
+fn add_two_overlays(app: &mut PhotocraftApp) {
     let (pattern, _) = commit_custom_overlay(app);
     new_document(app);
     let effects = [40.0, 80.0].map(|opacity| json!({"kind": PATTERN.key(), "params": {"pattern": pattern.as_str(), "opacity": opacity}}));
     app.run("layer.layerStyle.replace", json!({"effects": effects})).unwrap();
+}
+
+fn open_with_two_overlays(app: &mut PhotocraftApp) -> DialogId {
+    add_two_overlays(app);
     open_pattern_overlay(app)
 }
 
@@ -351,4 +416,213 @@ fn remembers_a_new_overlay_that_reuses_a_deleted_overlays_id() {
     ok(&mut app, dialog);
 
     assert_remembered_opacity(&mut app, 80.0);
+}
+
+#[test]
+fn remembers_a_loaded_overlay_turned_on_in_the_dialog() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let (pattern, _) = commit_custom_overlay(&mut app);
+    new_document(&mut app);
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": pattern, "opacity": 80, "enabled": false})).unwrap();
+    let dialog = open(&mut app, Some(BLENDING)).unwrap();
+    let overlay = first_of(&app, dialog, PATTERN);
+    assert!(!draft(&app, dialog).style.effect(overlay).unwrap().on);
+
+    edit(&mut app, dialog, |draft| draft.toggle(overlay));
+    ok(&mut app, dialog);
+
+    assert_remembered_opacity(&mut app, 80.0);
+}
+
+/// Resets `overlay` to a saved default that differs from its opening values only in Link with Layer, then links it again.
+fn reset_then_relink(app: &mut PhotocraftApp, dialog: DialogId, overlay: EffectId) {
+    let mut default = style_params_json(&draft(app, dialog).style.effect(overlay).unwrap().params);
+    default["link"] = json!(false);
+    app.run("layer.layerStyle.makeDefault", json!({"kind": PATTERN.key(), "params": default})).unwrap();
+    reset_to_default(app, dialog, overlay);
+    edit_on_pass(app, dialog, |draft| assert_eq!(draft.style.effect(overlay).unwrap().params.bool("link"), Some(false)));
+    edit_on_pass(app, dialog, |draft| draft.set_param(overlay, "link", StyleValue::Bool(true)));
+}
+
+#[test]
+fn a_reset_overlay_linked_again_does_not_replace_the_previous_edit() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let dialog = open_with_two_overlays(&mut app);
+    let [first, second] = two_overlay_ids(&app, dialog);
+    let loaded = layer_effects(&app.session);
+
+    edit_on_pass(&mut app, dialog, |draft| draft.set_param(first, "opacity", StyleValue::Number(50.0)));
+    reset_then_relink(&mut app, dialog, second);
+    ok(&mut app, dialog);
+
+    assert_eq!(layer_effects(&app.session)[1], loaded[1]);
+    assert_remembered_opacity(&mut app, 50.0);
+}
+
+/// Away from the canvas origin the same reset leaves the pattern elsewhere: unlinked, the default's phase is on the canvas.
+#[test]
+fn remembers_a_reset_overlay_whose_pattern_moved() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    add_two_overlays(&mut app);
+    app.run("edit.fill", json!({"color": "#654321"})).unwrap();
+    app.run("layer.translate", json!({"dx": 5, "dy": 3})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    let [first, second] = two_overlay_ids(&app, dialog);
+
+    edit_on_pass(&mut app, dialog, |draft| draft.set_param(first, "opacity", StyleValue::Number(50.0)));
+    reset_then_relink(&mut app, dialog, second);
+    ok(&mut app, dialog);
+
+    new_document(&mut app);
+    let next = open_pattern_overlay(&mut app);
+    let remembered = params(&app, next);
+    assert_eq!(["opacity", "phaseX", "phaseY"].map(|key| remembered[key].as_f64()), [Some(80.0), Some(-5.0), Some(-3.0)]);
+}
+
+/// OK gives an overlay that a file names by its pattern's name alone the pattern's id. That is no edit, nor is a reset to
+/// a default with the same pattern.
+#[test]
+fn an_undone_edit_of_an_overlay_without_a_pattern_id_does_not_replace_the_previous_edit() {
+    for reset in [false, true] {
+        let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+        add_two_overlays(&mut app);
+        app.session
+            .edit("Drop the pattern's id", |doc, active| {
+                let Effect::PatternOverlay { id, .. } = &mut doc.layer_mut(active.unwrap()).unwrap().effects.items[1] else { panic!("a Pattern Overlay") };
+                id.clear();
+                Ok(())
+            })
+            .unwrap();
+        let dialog = open_pattern_overlay(&mut app);
+        let [first, second] = two_overlay_ids(&app, dialog);
+
+        edit_on_pass(&mut app, dialog, |draft| draft.set_param(first, "opacity", StyleValue::Number(50.0)));
+        if reset {
+            reset_then_relink(&mut app, dialog, second);
+        } else {
+            for opacity in [90.0, 80.0] {
+                edit_on_pass(&mut app, dialog, |draft| draft.set_param(second, "opacity", StyleValue::Number(opacity)));
+            }
+        }
+        ok(&mut app, dialog);
+
+        let applied = layer_effects(&app.session);
+        let [Effect::PatternOverlay { id: kept, .. }, Effect::PatternOverlay { id, .. }] = applied.as_slice() else { panic!("two overlays: {applied:?}") };
+        assert_eq!(id, kept);
+        assert_remembered_opacity(&mut app, 50.0);
+    }
+}
+
+/// Applies the style preset `name` in the dialog and then presses Reset, which Alt makes of Cancel.
+fn apply_preset_then_reset(app: Box<PhotocraftApp>, dialog: DialogId, name: &str) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    use egui_kittest::kittest::Queryable;
+
+    let opened = draft(&app, dialog).style.effects.clone();
+    let mut harness = super::tests::harness(app);
+    apply_style_preset(harness.state_mut(), dialog, name);
+    harness.run_steps(3);
+    assert_ne!(draft(harness.state(), dialog).style.effects, opened);
+    harness.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    harness.run_steps(2);
+    harness.get_by_role_and_label(egui::accesskit::Role::Button, "Reset").click_modifiers(egui::Modifiers::ALT);
+    harness.run_steps(3);
+    assert_eq!(draft(harness.state(), dialog).style.effects, opened);
+    harness
+}
+
+/// The preset, saved from the layer with a change, has an overlay with the id of the layer's own, which the dialog's Reset
+/// brings back.
+#[test]
+fn an_overlay_brought_back_by_reset_is_the_layers_own() {
+    type Then = fn(&mut PhotocraftApp, DialogId, EffectId);
+    let nothing: Then = |_, _, _| {};
+    let edit_to_80: Then = |app, dialog, overlay| edit_on_pass(app, dialog, |draft| draft.set_param(overlay, "opacity", StyleValue::Number(80.0)));
+    let cases = [
+        (json!({"opacity": 80}), nothing, 40.0),
+        (json!({"opacity": 80}), edit_to_80, 80.0),
+        (json!({"opacity": 80}), reset_then_relink, 40.0),
+        (json!({"link": false}), nothing, 40.0),
+    ];
+    for (change, then, remembered) in cases {
+        let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+        let (pattern, _) = commit_custom_overlay(&mut app);
+        new_document(&mut app);
+        app.run("layer.layerStyle.patternOverlay", json!({"pattern": pattern, "opacity": 60})).unwrap();
+        let own = layer_effects(&app.session).remove(0);
+        app.run("style.presets.new", json!({"name": "Overlay", "effects": [[PATTERN.key(), change, own]]})).unwrap();
+        let dialog = open_pattern_overlay(&mut app);
+
+        let mut harness = apply_preset_then_reset(app, dialog, "Overlay");
+        let app = harness.state_mut();
+        let overlay = first_of(app, dialog, PATTERN);
+        then(app, dialog, overlay);
+        ok(app, dialog);
+
+        assert_remembered_opacity(app, remembered);
+    }
+}
+
+/// The record of what the dialog loaded is the same for every effect that starts from the last OK.
+#[test]
+fn another_effect_brought_back_by_reset_is_not_remembered() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    new_document(&mut app);
+    app.run("layer.layerStyle.dropShadow", json!({"size": 9})).unwrap();
+    app.run("style.presets.new", json!({"name": "Shadow", "effects": [["dropShadow", {"size": 12}]]})).unwrap();
+    let dialog = open(&mut app, Some("dropShadow")).unwrap();
+
+    let mut harness = apply_preset_then_reset(app, dialog, "Shadow");
+    ok(harness.state_mut(), dialog);
+
+    assert_eq!(last_committed_values(harness.state(), EffectKind::DropShadow), None);
+}
+
+/// Clicks Make Default on the open dialog's only overlay, deletes it and adds a new one, which reuses its id.
+fn replace_with_made_default(app: Box<PhotocraftApp>, dialog: DialogId) -> egui_kittest::Harness<'static, Box<PhotocraftApp>> {
+    use egui_kittest::kittest::Queryable;
+
+    let removed = first_of(&app, dialog, PATTERN);
+    let mut harness = super::tests::harness(app);
+    harness.get_by_label("Make Default").click();
+    harness.run_steps(4);
+    harness.get_by_label("Delete effect").click();
+    harness.run_steps(4);
+    assert_eq!(draft(harness.state(), dialog).style.instances(PATTERN).count(), 0);
+    harness.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Pattern Overlay").click();
+    harness.run_steps(4);
+    assert_eq!(first_of(harness.state(), dialog, PATTERN), removed);
+    harness
+}
+
+#[test]
+fn remembers_an_overlay_added_from_the_default_of_the_one_it_replaces() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let (pattern, _) = commit_custom_overlay(&mut app);
+    new_document(&mut app);
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": pattern, "opacity": 80})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+
+    let mut harness = replace_with_made_default(app, dialog);
+    ok(harness.state_mut(), dialog);
+
+    assert_remembered_opacity(harness.state_mut(), 80.0);
+}
+
+/// Unlinked, the phase is on the canvas. Make Default converts it, and OK must not convert it again for the new overlay.
+#[test]
+fn an_overlay_added_from_an_unlinked_default_keeps_the_pattern_in_place() {
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    let pattern = custom_pattern(&mut app);
+    app.run("layer.translate", json!({"dx": 5, "dy": 3})).unwrap();
+    app.run("layer.layerStyle.patternOverlay", json!({"pattern": pattern})).unwrap();
+    let dialog = open_pattern_overlay(&mut app);
+    let overlay = first_of(&app, dialog, PATTERN);
+    edit_on_pass(&mut app, dialog, |draft| draft.set_param(overlay, "link", StyleValue::Bool(false)));
+
+    let mut harness = replace_with_made_default(app, dialog);
+    ok(harness.state_mut(), dialog);
+
+    let applied = layer_effects(&harness.state().session);
+    let [Effect::PatternOverlay { link: false, phase, .. }] = applied.as_slice() else { panic!("an unlinked Pattern Overlay: {applied:?}") };
+    assert_eq!(*phase, (5.0, 3.0));
 }
