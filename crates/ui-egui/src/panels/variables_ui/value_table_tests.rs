@@ -149,6 +149,31 @@ fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
     assert_eq!(h.state().table.selected, Some(0));
 }
 
+#[test]
+fn reset_from_define_restores_data_sets_in_name_order() {
+    let mut h = harness(true);
+    click_header(&mut h, "Layer");
+    sorted(&h, "Layer", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::ColumnHeader, "Layer").is_none());
+
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.run_steps(2);
+    let reset = h.get_by_role_and_label(Role::Button, "Reset").rect().center();
+    h.event(Event::PointerMoved(reset));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(Event::PointerButton { pos: reset, button: PointerButton::Primary, pressed, modifiers: Modifiers::ALT });
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+
+    sorted(&h, "Name", SortDirection::Ascending, ["Badge", "Photo", "Title"]);
+}
+
 fn edit_title(h: &mut PageHarness) {
     h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").click();
     h.run_steps(3);
