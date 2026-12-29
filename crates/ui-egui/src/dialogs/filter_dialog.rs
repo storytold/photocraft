@@ -844,9 +844,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
-    let zigzag = command == "filter.distort.zigZag";
+    let opened = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
+    // Read after the filter layer prefix is stripped, so a Zig Zag filter layer's editor keeps its access keys.
+    let zigzag = command == "filter.distort.zigZag";
     let documents = document_keys(spec);
     let names: Vec<String> = app.session.documents().iter().map(|d| d.doc.name.clone()).collect();
     let allowed = (command == "edit.assignProfile").then(|| {
@@ -982,6 +984,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            // Filter layers keep their existing precision when created or reopened (#32034).
+            p = match (opened, p.key.as_str()) {
+                ("filter.sharpen.smartSharpen", "amount" | "reduceNoise") => p.decimals(0),
+                ("filter.sharpen.smartSharpen", "radius") => p.decimals(1).typed_decimals(1),
+                _ => p,
+            };
             p = match (zigzag, p.key.as_str()) {
                 (true, "amount") => p.access_key('A'),
                 (true, "ridges") => p.access_key('R'),
@@ -2484,7 +2492,10 @@ pub(crate) fn color_halftone_raw_angles<'a>(values: impl IntoIterator<Item = (&'
 /// `open_step_editor`). The dialog remembers nothing itself; [`finish`] remembers a recorded step's OK.
 pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<String, Value>, target: Value) -> Result<DialogId, String> {
     let spec = photocraft_engine::commands::find(command).ok_or_else(|| format!("{command} has no dialog"))?;
-    let mut params = params(app, command, spec.params);
+    // A filter layer's editor takes the rows of the dialog that made the layer (#11408).
+    let layer_rows = command.strip_prefix("filter.").filter(|_| crate::filter_layer_dialog::is_target(&target));
+    let layer_rows = layer_rows.map(|filter| format!("{}{filter}", photocraft_engine::filter_layer::NEW_PREFIX));
+    let mut params = params(app, layer_rows.as_deref().unwrap_or(command), spec.params);
     let library_shape = command == rows::SHAPE_BLUR && rows::offer_library_shape(&mut params, recorded);
     let base = fields(app, command, &params);
     let reset = reset_values(command, &params, &base);
