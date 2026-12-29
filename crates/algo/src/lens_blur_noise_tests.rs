@@ -56,7 +56,7 @@ fn lens_blur_adds_seeded_monochromatic_noise_after_the_blur() {
     assert!(flat_gray(0.0, 0.0, Distribution::Gaussian, false).as_chunks::<4>().0.iter().all(|p| *p == [gray, gray, gray, 1.0]));
 }
 
-fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution) -> f64 {
+fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution, noise: f32) -> f64 {
     let area = Rect::new(0, 0, 100, 100);
     let mut source = Surface::new(format);
     let gray = 128.0 / 255.0;
@@ -76,7 +76,7 @@ fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution
         invert_depth: false,
         brightness: 0.0,
         threshold: 255.0,
-        noise: 50.0,
+        noise,
         distribution,
         monochromatic: false,
         seed: 27,
@@ -89,14 +89,76 @@ fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution
     (samples.map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt()
 }
 
+/// The earlier scaling: a quarter of the amount, and Gaussian halved again. At 8-bit RGB the full
+/// scaling gives the same spread for an amount that is already scaled down this way, so the
+/// weaker formats and documents must match it closely, which catches either factor changing.
+fn legacy_equivalent(distribution: Distribution, noise: f32) -> f32 {
+    match distribution {
+        Distribution::Uniform => noise * 0.25,
+        Distribution::Gaussian => noise * 0.25 * 0.5,
+    }
+}
+
+fn assert_legacy_spread(spread: f64, distribution: Distribution, label: &str) {
+    let expected = flat_spread(photocraft_color::PixelFormat::RGBA8, distribution, legacy_equivalent(distribution, 50.0));
+    assert!(expected > 1.0, "{distribution:?}: reference {expected}");
+    assert!((spread - expected).abs() <= expected * 0.05, "{distribution:?} {label}: {spread} against {expected}");
+}
+
 #[test]
 fn lens_blur_noise_keeps_the_weaker_scaling_outside_8_bit_rgb() {
+    use photocraft_color::{ColorMode, PixelFormat, SampleType};
+    for distribution in [Distribution::Uniform, Distribution::Gaussian] {
+        for format in [PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::CMYKA8, PixelFormat::new(ColorMode::Lab, SampleType::U8, true)] {
+            assert_legacy_spread(flat_spread(format, distribution, 50.0), distribution, &format!("{format:?}"));
+        }
+    }
+}
+
+#[test]
+fn lens_blur_noise_keeps_the_earlier_scaling_in_non_rgb_documents_with_rgb_layers() {
+    use photocraft_color::{ColorMode, PixelFormat};
+    for distribution in [Distribution::Uniform, Distribution::Gaussian] {
+        for mode in [ColorMode::Indexed, ColorMode::Multichannel] {
+            let spread = paint::in_document_mode(Some(mode), || flat_spread(PixelFormat::RGBA8, distribution, 50.0));
+            assert_legacy_spread(spread, distribution, &format!("{mode:?} document"));
+        }
+        let full = paint::in_document_mode(Some(ColorMode::Rgb), || flat_spread(PixelFormat::RGBA8, distribution, 50.0));
+        assert!(full > flat_spread(PixelFormat::RGBA8, distribution, legacy_equivalent(distribution, 50.0)) * 2.0);
+    }
+}
+
+#[test]
+fn lens_blur_direct_kernel_keeps_the_earlier_scaling() {
     use photocraft_color::PixelFormat;
     for distribution in [Distribution::Uniform, Distribution::Gaussian] {
-        let measured = flat_spread(PixelFormat::RGBA8, distribution);
-        for format in [PixelFormat::RGBA16, PixelFormat::RGBA32F, PixelFormat::CMYKA8] {
-            let spread = flat_spread(format, distribution);
-            assert!(spread > 0.0 && spread < measured * 0.5, "{distribution:?} {format:?}: {spread} against {measured}");
-        }
+        let area = Rect::new(0, 0, 100, 100);
+        let mut source = Surface::new(PixelFormat::RGBA16);
+        let gray = 128.0 / 255.0;
+        source.fill_rect(area, &[gray, gray, gray, 1.0]);
+        let params = FilterParams::LensBlur {
+            radius: 0.0,
+            blades: 6,
+            curvature: 0.0,
+            rotation: 0.0,
+            depth: DepthSource::None,
+            focal_distance: 0.0,
+            invert_depth: false,
+            brightness: 0.0,
+            threshold: 255.0,
+            noise: 50.0,
+            distribution,
+            monochromatic: false,
+            seed: 27,
+            depth_map: None,
+        };
+        let image = Image::read(&source, area);
+        let ctx = Ctx { bounds: area, mode: PixelFormat::RGBA16.mode, alpha: true };
+        let out = kernel(&params, &image, area, &ctx);
+        let samples = out.as_chunks::<4>().0.iter().map(|p| f64::from(p[0]) * 255.0);
+        let count = samples.len() as f64;
+        let mean = samples.clone().sum::<f64>() / count;
+        let spread = (samples.map(|v| (v - mean).powi(2)).sum::<f64>() / count).sqrt();
+        assert_legacy_spread(spread, distribution, "direct kernel");
     }
 }
