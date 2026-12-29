@@ -70,6 +70,10 @@ pub(super) fn streaks(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, fro
     let d = if from_right { -1 } else { 1 };
     // Include the upstream halo. Each source is compared with its downwind neighbour.
     let start = if from_right { out.x1.checked_add(lmax - 1)? } else { out.x0.checked_sub(lmax)? };
+    // A halo ending at the exclusive coordinate limit needs the bounded direct scan.
+    if start == i32::MAX {
+        return None;
+    }
     // The last pixel of `out` has nothing downwind of it to streak into.
     let sources = w.checked_add(lmax as usize)? - 1;
     // Per target: how much its best streak brightens it, that streak's weight, and its distance.

@@ -480,7 +480,8 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         let mut best = (0.0f32, 0.0f32, x);
         let target = lum(x, y, &mut tmp);
         for k in 1..=lmax {
-            let s = x - d * k;
+            // No half-open image contains i32::MAX. Farther sources are out of range too.
+            let Some(s) = x.checked_sub(d * k).filter(|&s| s != i32::MAX) else { break };
             // Each source pixel starts a streak of random length; only drops start visible ones.
             let len = wind::length(method, s, y, seed);
             if (k as f32) > len {
