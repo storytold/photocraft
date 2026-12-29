@@ -229,7 +229,7 @@ fn export_loses(p: &Value, st: &WebSettings) -> bool {
         None => positive("width").is_some() || positive("height").is_some(),
     };
     // Without `dir`, the command writes slices only with `path` and `slices`; `html` adds a page only to written slices.
-    let sliced = given("dir") || given("numbers") || (given("path") && given("slices"));
+    let sliced = jstr(p, "dir").is_some_and(|v| !v.is_empty()) || given("numbers") || (given("path") && given("slices"));
     let table = st.palette != default.palette || st.color_table.is_some() || st.web_snap != default.web_snap;
     let dither = st.dither != default.dither || st.dither_amount != default.dither_amount;
     resized

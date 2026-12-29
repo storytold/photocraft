@@ -172,7 +172,8 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
                 .iter()
                 .filter(|a| Some(a.name.as_str()) == name && (set.is_none() || a.set.as_deref() == r["set"].as_str()))
                 .find_map(|a| {
-                    let step = step.and_then(|i| a.steps.get(i))?;
+                    let index = step?;
+                    let step = a.steps.get(index)?;
                     if photocraft_engine::atn_cmds::duplicate_targets_artboard(&step.command, &step.params) {
                         Some(tl!("Action `{action}` was not saved: its step {step} duplicates a layer into an artboard, which an Actions file can't hold"))
                     } else if photocraft_engine::atn_cmds::bitmap_seed_unsupported(&step.command, &step.params) {
@@ -183,7 +184,8 @@ pub(super) fn save_dialog(app: &mut PhotocraftApp, set: Option<String>) -> Resul
                         Some(tl!(
                             "Action `{action}` was not saved: its step {step} pastes at the copied place, which an Actions file can't hold. Record the paste with the whole canvas in view."
                         ))
-                    } else if photocraft_engine::atn_cmds::save_for_web_unsupported(&step.command, &step.params) {
+                    } else if !a.disabled.contains(&index) && photocraft_engine::atn_cmds::save_for_web_unsupported(&step.command, &step.params) {
+                        // An unchecked step does not run, so it is left out and counted like any other.
                         Some(tl!("Action `{action}` was not saved: its step {step} is a Save for Web export that an Actions file can't hold"))
                     } else {
                         None

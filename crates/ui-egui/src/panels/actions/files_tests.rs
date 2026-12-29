@@ -305,23 +305,26 @@ fn save_actions_refuses_an_action_with_a_seeded_diffusion_bitmap_step() {
 }
 
 /// #28909: Save Actions… does not write the file without a Save for Web export whose options it can't hold. A step that
-/// names no destination writes nothing, so leaving it out does not stop the save.
+/// names no destination writes nothing, and an unchecked one does not run, so leaving it out does not stop the save.
 #[test]
 fn save_actions_refuses_an_action_that_would_lose_a_save_for_web_export() {
     use craft::automation::actions::{Action, ActionStep};
     let cases = [
-        (json!({"path": "/tmp/a.gif", "format": "gif", "lossy": 60}), false),
-        (json!({"folder": "/tmp", "percent": 50}), false),
-        (json!({"dir": "/tmp/site"}), false),
-        (json!({"path": "/tmp/a.gif", "format": "gif"}), true),
-        (json!({"format": "gif", "lossy": 60}), true),
+        (json!({"path": "/tmp/a.gif", "format": "gif", "lossy": 60}), true, false),
+        (json!({"path": "/tmp/a.gif", "format": "gif", "lossy": 60}), false, true),
+        (json!({"folder": "/tmp", "percent": 50}), true, false),
+        (json!({"dir": "/tmp/site"}), true, false),
+        (json!({"path": "/tmp/a.gif", "format": "gif"}), true, true),
+        (json!({"format": "gif", "lossy": 60}), true, true),
     ];
-    for (params, saves) in cases {
+    for (params, checked, saves) in cases {
         let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
         let mut app = super::runner_tests::disk_app(fake.clone());
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
         let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("file.export.saveForWebLegacy", params.clone())];
-        app.session.actions_mut().list.push(Action::new("Web", steps)).unwrap();
+        let mut action = Action::new("Web", steps);
+        action.disabled.extend((!checked).then_some(1));
+        app.session.actions_mut().list.push(action).unwrap();
         let saved = files::save_dialog(&mut app, None);
         settle(&mut app);
         assert_eq!(saved.is_ok(), saves, "{params}: {saved:?}");
