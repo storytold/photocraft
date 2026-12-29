@@ -17,8 +17,13 @@ use crate::dialogs::params::{captured, open_param};
 /// The command of the Blending Options dialog, which is also its dialog key.
 pub const COMMAND: &str = "layer.smartFilter.blendingOptions";
 
+/// The "Don't show again" preference of the notice about the filters above the edited one.
+pub(crate) const FILTERS_ABOVE_PREF: &str = "layer.smartFilter.blendingOptions.filtersAbove";
+
 #[cfg(test)]
 mod modes_by_document_tests;
+#[cfg(test)]
+mod stacked_preview_tests;
 
 /// Identify the Smart Filter at `layer`/`index` (document, revision, filter) so a stale dialog can be told apart from a current one.
 fn snapshot(app: &PhotocraftApp, layer: LayerId, index: usize) -> Result<Value, String> {
@@ -63,7 +68,8 @@ pub(crate) fn validate_target(app: &PhotocraftApp, target: &Value) -> Result<(La
     Ok((layer, index))
 }
 
-/// Open on the filter's recorded mode (Normal if unavailable) and opacity (shown as a percentage).
+/// Open on the filter's recorded mode (Normal if unavailable) and opacity (shown as a percentage). A filter with
+/// others above it first says, with OK and "Don't show again", that those do not preview while it is edited (#26617).
 pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<DialogId, String> {
     use photocraft_color::{BlendMode::Normal, ColorMode, SampleType};
 
@@ -79,6 +85,7 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
         _ => &[],
     };
     let blend = if greyed.contains(&filter.blend) { Normal } else { filter.blend };
+    let stacked_under = sm.smart_filters.len() > index.saturating_add(1);
     let name = crate::smart_ui::filter_label(filter).to_string();
     let title = Label::from(crate::i18n::fmt(tl!("Blending Options ({filter})"), &[("filter", name.as_str())]));
     let params = vec![
@@ -91,7 +98,19 @@ pub fn open(app: &mut PhotocraftApp, layer: LayerId, index: usize) -> Result<Dia
     fields.set("blend", blend.key().to_string());
     fields.set("opacity", f64::from(filter.opacity) * 100.0);
     app.filter_preview = None;
-    Ok(open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true)))
+    let id = open_param(app, COMMAND, fields, target, move |f| ParamDialog::new(COMMAND, title.clone(), params.clone()).values(Bind::bound(f)).previews(true));
+    if stacked_under {
+        // A child of the dialog: answered before the dialog's own OK, and closed with it.
+        let _ = crate::dialogs::alerts::info_once_in(
+            app,
+            tl!(
+                "Smart filters stacked on top of this filter will not preview while this filter is being edited. They will be applied after committing the filter parameters dialog."
+            ),
+            FILTERS_ABOVE_PREF,
+            id,
+        );
+    }
+    Ok(id)
 }
 
 /// Whether the dialog `key` is the Blending Options dialog rather than another Smart Filter editor.
