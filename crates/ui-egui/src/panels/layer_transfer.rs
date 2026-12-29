@@ -20,7 +20,7 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::tools::move_tool::{LockedRelease, MoveLayerDrag};
+use crate::canvas::tools::move_tool::{LockedRelease, MoveLayerDrag, drags_background};
 use crate::state::ViewKey;
 
 /// The layers being dragged and where from.
@@ -36,9 +36,9 @@ struct Transfer {
     /// Destination resolved on release by [`prepare`], carried to [`finish`] so layout/stacking
     /// changes during `extra_windows` cannot redirect an already-cancelled Move.
     prepared_target: Option<(DocId, DropTarget)>,
-    /// A lone Background's drag: what a release back in its own document opens, as if it had never left (#27054).
+    /// A Background's drag: what a release back in its own document opens, as if it had never left (#27054).
     locked: Option<LockedRelease>,
-    /// The layer is the lone Background of its document: [`drop`] copies it only while it still is (#27054).
+    /// The layer is its document's Background: [`drop`] copies it only while [`drags_background`] still holds (#27054).
     background: bool,
 }
 
@@ -93,7 +93,7 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
 }
 
 /// Starts a Move-tool transfer of `layers` from the active document; `grab` is the document point
-/// the drag grabbed. `background`: they are the lone Background. `whole`: the drag moves whole layers although there
+/// the drag grabbed. `background`: they are the Background. `whole`: the drag moves whole layers although there
 /// is a selection.
 fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], locked: Option<LockedRelease>, background: bool, whole: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
@@ -125,7 +125,7 @@ fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
 }
 
 /// A Move-tool drag that can become a transfer under way, of whole layers (also one pressed outside the
-/// selection, #27053), of the selected pixels, or of a lone Background: the document point it grabbed.
+/// selection, #27053), of the selected pixels, or of a Background: the document point it grabbed.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
     let st = app.session.active()?;
@@ -273,14 +273,14 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
     if transfer(app, ctx).is_none() {
         let Some(grab) = move_drag(app, ctx) else { return false };
         let Some(drag) = layer_drag(app) else { return false };
-        // Auto-Select's marquee may have cleared the selection of a lone Background: the drag still holds it (#27054).
+        // Auto-Select's marquee may have cleared the selection of the Background: the drag still holds it (#27054).
         let Some(active) = drag.background.map(|(_, layer)| layer).or_else(|| app.session.active()?.active_layer) else { return false };
         if app.session.active_index() == Some(index) {
             return false;
         }
-        // An edit since the press (a control request, say) may have added layers or changed the Background: the grabbed
-        // layer is copied only while it is still the document's only layer. Checked first, so the drag stays a move.
-        if drag.background.is_some() && !app.session.active().is_some_and(|st| is_lone_background(&st.doc, active)) {
+        // An edit since the press (a control request, say) may have added layers or changed the Background. Checked
+        // first, so the drag stays a move.
+        if drag.background.is_some() && !app.session.active().is_some_and(|st| drags_background(app, &st.doc, active)) {
             return false;
         }
         // Asked before the Move drag ends below, which forgets it.
@@ -339,11 +339,6 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         }
     }
     true
-}
-
-/// `layer` is the document's only layer and its Background.
-fn is_lone_background(doc: &photocraft_doc::Document, layer: LayerId) -> bool {
-    matches!(doc.layers.as_slice(), [only] if only.id == layer) && doc.is_background(layer)
 }
 
 pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
@@ -601,7 +596,7 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
         return;
     }
     // An edit since the transfer began may have added layers or changed the Background, as before it (`arm_move_transfer`).
-    if t.background && !t.layers.iter().all(|id| is_lone_background(&docs[src].doc, LayerId(*id))) {
+    if t.background && !t.layers.iter().all(|id| drags_background(app, &docs[src].doc, LayerId(*id))) {
         return;
     }
     if dest == src
@@ -626,7 +621,7 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     }
     let Some(to) = docs.get(dest).filter(|_| dest != src) else { return };
     let same_size = to.doc.size == docs[src].doc.size;
-    let mut p = json!({"document": dest, "source": src, "layers": t.layers});
+    let mut p = json!({"document": dest, "source": src, "layers": t.layers, "dragged": true});
     p["selectionOnly"] = json!(t.selection_only);
     match target {
         DropTarget::Canvas(at) if !shift => match t.grab {

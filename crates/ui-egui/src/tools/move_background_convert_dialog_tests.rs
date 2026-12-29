@@ -138,30 +138,21 @@ fn app_with_background_below_another_layer(zoom: f32) -> Box<PhotocraftApp> {
     app
 }
 
+/// At every zoom: the drag can still reach another document (#27368).
 #[test]
-fn a_background_under_another_layer_keeps_the_existing_lock_alert() {
-    let mut app = app_with_background_below_another_layer(0.75);
-    let before = app.session.active().unwrap().history.past_len();
-    assert!(drag_until_held(&mut app).is_none());
-    let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
-    assert_eq!(alert["message"], MESSAGE);
-    release(&mut app);
-    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
-    assert_eq!(app.session.active().unwrap().history.past_len(), before);
-}
+fn a_background_under_another_layer_shows_the_lock_alert_on_release() {
+    for zoom in [0.75, 1.0] {
+        let mut app = app_with_background_below_another_layer(zoom);
+        let before = app.session.active().unwrap().history.past_len();
+        assert!(drag_until_held(&mut app).is_none());
+        assert!(app.framework.dialogs.get::<HostedAlert>().is_none(), "the lock alert waits for release at {zoom}");
 
-#[test]
-fn a_background_under_another_layer_at_actual_size_shows_the_lock_alert_on_release() {
-    let mut app = app_with_background_below_another_layer(1.0);
-    let before = app.session.active().unwrap().history.past_len();
-    assert!(drag_until_held(&mut app).is_none());
-    assert!(app.framework.dialogs.get::<HostedAlert>().is_none(), "the lock alert waits for release");
-
-    release(&mut app);
-    let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
-    assert_eq!(alert["message"], MESSAGE);
-    assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
-    assert_eq!(app.session.active().unwrap().history.past_len(), before);
+        release(&mut app);
+        let alert = app.framework.dialogs.get::<HostedAlert>().unwrap().json_fields().unwrap();
+        assert_eq!(alert["message"], MESSAGE);
+        assert!(alerts::prompt_tagged::<BackgroundTarget>(&app).is_none());
+        assert_eq!(app.session.active().unwrap().history.past_len(), before);
+    }
 }
 
 #[test]
