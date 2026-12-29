@@ -88,6 +88,23 @@ pub fn fresh_seed() -> u32 {
     let v = h.finish();
     ((v >> 32) as u32 ^ v as u32).max(1)
 }
+
+/// Render › Fibers. A run without a seed draws one before it starts, for the run and its journal entry, so Last Filter and
+/// a recorded step repeat its pattern, unlike the filters of [`draws_new_pattern`]; 0 is a seed like any other (#29838).
+pub const FIBERS: &str = "filter.render.fibers";
+
+/// Gives a [`FIBERS`] run that names no seed a new one.
+pub(crate) fn supply_fibers_seed(id: &str, params: &mut Value) {
+    if id != FIBERS || params.get("seed").is_some() {
+        return;
+    }
+    match params {
+        Value::Object(map) => drop(map.insert("seed".into(), json!(fresh_seed()))),
+        Value::Null => *params = json!({ "seed": fresh_seed() }),
+        _ => {}
+    }
+}
+
 /// Straight RGBA colour from `[r, g, b(, a)]` (0–1) or `#rrggbb`.
 fn colour(p: &Value, k: &str, d: [f32; 4]) -> [f32; 4] {
     match p.get(k) {
@@ -1141,7 +1158,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.render.fibers",
             "Fibers…",
             ["Filter", "Render"],
-            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32|i32=0 (a negative seed is its 32-bit pattern, as actions record it),"foreground":json,"background":json}"##
+            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32|i32=0 (without one, a run draws a new seed and names it in its reply; a negative seed is its 32-bit pattern, as actions record it),"foreground":json,"background":json}"##
         ),
         cmd!(
             "filter.render.lensFlare",

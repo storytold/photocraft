@@ -88,10 +88,12 @@ fn reset_returns_to_the_opening_values() {
     press(&mut h, "Cancel");
 
     let id = open(&mut h);
-    assert_eq!(values(&h, id), [30.0, 10.0, 607_567.0]);
+    let opened = values(&h, id);
+    assert_eq!(opened[..2], [30.0, 10.0]);
+    assert!(![7.0, 607_567.0].contains(&opened[2]), "a new seed after a Cancel (#29838)");
     set_all(&mut h, id, [64, 1, 3]);
     alt_reset(&mut h);
-    assert_eq!(values(&h, id), [30.0, 10.0, 607_567.0], "and the dialog stays open");
+    assert_eq!(values(&h, id), opened, "and the dialog stays open");
 }
 
 #[test]
