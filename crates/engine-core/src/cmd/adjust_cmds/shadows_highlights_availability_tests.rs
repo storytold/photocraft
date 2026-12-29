@@ -113,8 +113,10 @@ fn an_empty_layer_refuses_before_a_floating_selection_is_dropped() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let st = s.active().unwrap();
     let (before, revision) = (steps(&s), st.revision);
     let err = s.execute(SH, params()).unwrap_err().to_string();
@@ -182,6 +184,6 @@ fn the_other_adjustments_keep_todays_behaviour() {
     let mut s = doc();
     s.execute("layer.setProps", json!({"visible": false})).unwrap();
     assert!(s.is_enabled("image.adjustments.levels"), "Levels on a hidden layer");
-    assert!(s.is_enabled("image.adjustments.replaceColor"), "Replace Color on a hidden layer");
+    assert!(s.is_enabled("image.adjustments.matchColor"), "Match Color on a hidden layer");
     assert!(s.is_enabled("image.adjustments.levels") && doc_at(32).is_enabled("image.adjustments.levels"), "Levels in 32 bit");
 }

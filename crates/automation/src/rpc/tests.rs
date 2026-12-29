@@ -52,7 +52,7 @@ fn serve_exports_measurement_log_csv_without_writing_a_file() {
     let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 6);
     assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
-    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area\n256.0\n"}));
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area,Length,Angle\n256.0,,\n"}));
     assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
     let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
     let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});

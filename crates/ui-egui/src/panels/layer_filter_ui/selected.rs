@@ -1,14 +1,14 @@
 //! #10882: the Layers panel filter's Selected type, and Select › Isolate Layers, which is that type, as in the
 //! reference application. Selected lists the layers selected when it was picked, each without the groups and
 //! artboards that hold them: a snapshot, so a click on one listed row or a layer added to the selection later doesn't
-//! change the list, and picking the type again takes a new one. With nothing selected nothing is listed ("No layers
+//! change the list; a layer made meanwhile joins it (#27799), and picking the type again takes a new one. With nothing selected nothing is listed ("No layers
 //! match the filter."). The set is the active document's `DocState::isolated_layers`, which `select.isolateLayers`
 //! takes and drops; Isolate Layers is the filter's Selected type with the switch on (#18186, [`isolating`]), the panel's
 //! filter and that set kept in step here ([`sync`] when the type or the switch changes, [`follow`] when the command
 //! runs). Turning the switch off and on again takes a new snapshot.
 
 use craft::layers::ui::filter::{FilterBy, LayerFilter};
-use photocraft_doc::LayerId;
+use photocraft_doc::{Document, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -22,11 +22,14 @@ pub(crate) fn isolating(ui: &UiState) -> bool {
     !ui.layer_filter_off && ui.layer_filter.by == FilterBy::Selected
 }
 
-/// Whether the Selected type lists `id`. `stored` is the panel's filter as stored when the model was built: while it
-/// is Selected the snapshot `set` decides; while it is another type, the Selected the panel is being switched to in
-/// this pass lists the selection it is about to take, so the switch deselects nothing.
-pub(crate) fn lists(stored: &LayerFilter, set: &[LayerId], selected: &[LayerId], id: &LayerId) -> bool {
-    if stored.by == FilterBy::Selected { set.contains(id) } else { selected.contains(id) }
+/// Whether the Selected type lists `id`: it, or a group or artboard that holds it (#27796), is in the set. `stored` is
+/// the panel's filter as stored when the model was built: while it is Selected the snapshot `set` decides; while it is
+/// another type, the Selected the panel is being switched to in this pass lists the selection it is about to take, so
+/// the switch deselects nothing.
+pub(crate) fn lists(stored: &LayerFilter, set: &[LayerId], selected: &[LayerId], doc: &Document, id: &LayerId) -> bool {
+    let set = if stored.by == FilterBy::Selected { set } else { selected };
+    let index = doc.layers.index();
+    std::iter::successors(Some(*id), |at| index.parent(*at)).any(|at| set.contains(&at))
 }
 
 /// The params Isolate Layers runs with in the app: without `on` it toggles the panel's Selected type, so the

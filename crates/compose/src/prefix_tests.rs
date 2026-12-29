@@ -225,6 +225,27 @@ fn a_render_prepared_before_its_document_was_forgotten_keeps_nothing() {
 }
 
 #[test]
+fn a_released_document_stays_out_and_leaves_another_ones_tiles() {
+    let released = stack(SampleType::U8);
+    let mut other = stack(SampleType::U8);
+    other.id = photocraft_doc::DocId(released.id.0.wrapping_add(1));
+    let t = Rect::new(0, 0, 256, 256);
+    let cache = PrefixCache::default();
+    // Released before the other document's first render: that one still fills the cache.
+    cache.release(released.id);
+    let _ = render_cached(&other, t, &cache);
+    assert_eq!(cache.owner(), Some(other.id));
+    // A cancelled render still finishing, also after the other document's budget was set.
+    cache.set_budget(other.id, PREFIX_CACHE_BYTES);
+    same_bits(&render_cached(&released, t, &cache), &render(&released, t), "released");
+    assert_eq!(cache.owner(), Some(other.id), "the released document took the cache over");
+    // The CPU compositor draws it again.
+    cache.set_budget(released.id, PREFIX_CACHE_BYTES);
+    let _ = render_cached(&released, t, &cache);
+    assert_eq!(cache.owner(), Some(released.id));
+}
+
+#[test]
 fn the_budget_bounds_the_cache() {
     let d = stack(SampleType::F32);
     let bounds = d.bounds();
@@ -239,7 +260,7 @@ fn the_budget_bounds_the_cache() {
         assert!(small.bytes() <= 2 * tile);
     }
     assert!(small.hits() >= 1, "what fits is used");
-    small.set_budget(tile);
+    small.set_budget(d.id, tile);
     assert_eq!(small.bytes(), 0, "over the new budget: dropped");
     small.forget(d.id);
     let cache = PrefixCache::default();
@@ -269,4 +290,22 @@ fn renders_off_the_tile_grid_add_nothing() {
     d.layers[7].opacity = 1.0;
     let _ = render_cached(&d, edge, &cache);
     assert!(cache.bytes() >= before, "the edge tile is kept");
+}
+
+/// A stopped render gives no picture, and leaves nothing behind that the next one would show.
+#[test]
+fn a_stopped_render_gives_nothing_and_the_next_one_matches() {
+    let rgb = stack(SampleType::U8);
+    let mut cmyk = Document::with_background("inks", Size::new(700, 600), ColorMode::Cmyk, SampleType::U8, Color::WHITE);
+    let over = solid(&cmyk, "over", cmyk.bounds(), [0.2, 0.6, 0.4, 0.5]);
+    cmyk.layers.push(over);
+    assert!(crate::cmyk::blends_on_inks(&cmyk));
+    for d in [rgb, cmyk] {
+        let cache = PrefixCache::default();
+        let stop = std::sync::atomic::AtomicBool::new(true);
+        assert!(render_until(&d, d.bounds(), Some(&cache), &stop).is_none());
+        stop.store(false, std::sync::atomic::Ordering::Relaxed);
+        let picture = render_until(&d, d.bounds(), Some(&cache), &stop).expect("not stopped");
+        same_bits(&picture, &render(&d, d.bounds()), &d.name);
+    }
 }

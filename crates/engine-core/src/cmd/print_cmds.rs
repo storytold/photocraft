@@ -18,6 +18,7 @@
 //! PostScript file (`m`/`L`/`C` path construction, `n`/`N` unpainted closed/open paths, `*u`/`*U`
 //! compound paths), following the public PostScript Language Reference and the AI3 format notes.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
 mod windows_marks;
@@ -1286,11 +1287,13 @@ fn do_print_remembering(s: &mut Session, p: &Value, remembered: &Value, cmd: &st
                 // a closed source has no document left to modify, as for background saves.
                 let viewed = s.active().map(|st| st.doc.id);
                 if let Some(index) = s.documents().iter().position(|st| st.doc.id == doc_id) {
+                    let used = s.use_order();
                     s.set_active(index);
                     crate::automate_cmds::fire_event(s, "print");
                     if let Some(index) = viewed.and_then(|id| s.documents().iter().position(|st| st.doc.id == id)) {
                         s.set_active(index);
                     }
+                    s.restore_use_order(used);
                 }
                 Ok(result)
             },
@@ -1343,7 +1346,7 @@ fn driver_printable(p: &Value) -> Option<Value> {
 }
 
 /// The document's tab title without a view (#14142): "name (Layer 1, RGB/8)", the name, the active layer unless it
-/// is the Background, and the mode and depth, as the tab shows them for a document at the given zoom.
+/// is the Background, and the mode or the targeted channel with the depth, as the tab shows them.
 fn headless_title(d: &crate::DocState) -> String {
     let doc = &d.doc;
     let layer = d.active_layer.and_then(|id| doc.layer(id)).filter(|l| !doc.is_background(l.id)).map(|l| format!("{}, ", l.name)).unwrap_or_default();
@@ -1357,7 +1360,7 @@ fn label_text(d: &crate::DocState, p: &Value) -> Option<String> {
         return None;
     }
     let title = p.get("labelText").and_then(Value::as_str).filter(|t| !t.is_empty()).map_or_else(|| headless_title(d), str::to_string);
-    Some(if d.is_dirty() { format!("{title} *") } else { title })
+    Some(if !d.at_saved_revision() { format!("{title} *") } else { title })
 }
 
 /// Lays out and renders the print page as a PDF for `cmd` and, when the params ask for it, sends
@@ -1966,8 +1969,14 @@ struct Links<'a> {
     refused: &'a dyn Fn(&str) -> bool,
     /// (the link's path, its copy's path once installed)
     copied: Vec<(String, String)>,
+    /// Indexes of `copied` (copy path by link path, and the copies' lower-case names) and of
+    /// `missing`: a document names many links, and scanning the lists for every layer made
+    /// packaging quadratic in their number.
+    copied_by_source: HashMap<String, String>,
+    copied_names: HashSet<String>,
     /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
     missing: Vec<String>,
+    missing_set: HashSet<String>,
     /// Warnings from writing embedded contents back.
     warnings: Vec<String>,
     /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
@@ -1983,18 +1992,25 @@ type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
 type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
 
 impl Links<'_> {
+    /// Lists `path` as missing, once.
+    fn miss(&mut self, path: &str) {
+        if self.missing_set.insert(path.to_string()) {
+            self.missing.push(path.to_string());
+        }
+    }
+
     /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
     /// be copied, which is then listed as missing.
     fn copy(&mut self, path: &str) -> Result<Option<String>> {
-        if let Some((_, t)) = self.copied.iter().find(|(src, _)| src == path) {
+        if let Some(t) = self.copied_by_source.get(path) {
             return Ok(Some(t.clone()));
         }
-        if self.missing.iter().any(|m| m == path) {
+        if self.missing_set.contains(path) {
             return Ok(None);
         }
         // A path that is not followed is packaged as missing, like a file that is gone.
         let Ok(file) = crate::doc_path::resolve_in(path, self.document) else {
-            self.missing.push(path.to_string());
+            self.miss(path);
             return Ok(None);
         };
         // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
@@ -2002,8 +2018,8 @@ impl Links<'_> {
         // already in the folder's `Links` keeps.
         let (links_dir, build_links, own) = (self.links_dir, self.build_links, self.own);
         let base = file_name(path);
-        let taken = |copied: &[(String, String)], n: &str| {
-            copied.iter().any(|(_, t)| file_name(t).to_lowercase() == n.to_lowercase())
+        let taken = |n: &str| {
+            self.copied_names.contains(&n.to_lowercase())
                 || own.iter().any(|(name, f)| *name == n.to_lowercase() && *f != file)
                 || std::path::Path::new(&join(build_links, n)).exists()
                 || std::fs::read_dir(build_links)
@@ -2020,7 +2036,7 @@ impl Links<'_> {
             _ => (base.as_str(), String::new()),
         };
         let mut n = 1usize;
-        while taken(&self.copied, &fname) {
+        while taken(&fname) {
             fname = format!("{clash_stem}_{n}{clash_ext}");
             n += 1;
         }
@@ -2031,7 +2047,7 @@ impl Links<'_> {
         // command the renderer reads the file with too. `file.package` sees its own params
         // (a gate may approve it by `dir`) with the link's `path` added.
         if (self.refused)(path) || (self.refused)(&file.to_string_lossy()) {
-            self.missing.push(path.to_string());
+            self.miss(path);
             return Ok(None);
         }
         // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
@@ -2039,10 +2055,12 @@ impl Links<'_> {
             Some(bytes) => {
                 write_file(&join(build_links, &fname), &bytes)?;
                 self.copied.push((path.to_string(), t.clone()));
+                self.copied_by_source.insert(path.to_string(), t.clone());
+                self.copied_names.insert(fname.to_lowercase());
                 Ok(Some(t))
             }
             None => {
-                self.missing.push(path.to_string());
+                self.miss(path);
                 Ok(None)
             }
         }
@@ -2158,9 +2176,7 @@ impl Links<'_> {
             None => {
                 // Left as it is, the contents still reach every link inside them, at any depth.
                 for src in &used {
-                    if !self.missing.contains(src) {
-                        self.missing.push(src.clone());
-                    }
+                    self.miss(src);
                 }
                 Ok((None, used))
             }
@@ -2248,7 +2264,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let doc = (*d.doc).clone();
-    let document = d.path.clone();
+    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
+    let document = d.link_path().map(str::to_string);
     let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
     // file) support yet, so a PSD package would embed or flatten them.
@@ -2339,7 +2356,10 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         own: &own,
         refused,
         copied: Vec::new(),
+        copied_by_source: HashMap::new(),
+        copied_names: HashSet::new(),
         missing: Vec::new(),
+        missing_set: HashSet::new(),
         warnings: Vec::new(),
         embedded_done: std::collections::HashMap::new(),
     };
