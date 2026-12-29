@@ -2954,7 +2954,7 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 })
             }))
         }
-        "layer.videoLayers.newVideoLayerFromFile" => {
+        "layer.videoLayers.newVideoLayerFromFile" | "layer.videoLayers.replaceFootage" => {
             let doc = match app.active_doc_id() {
                 Ok(doc) => doc,
                 Err(e) => return Some(Err(e)),
@@ -2966,22 +2966,8 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok(), false);
+                    footage_imported(app, &path, r.as_ref().ok(), cmd == "layer.videoLayers.replaceFootage");
                     r.map_err(|e| app.footage_read_failed(&path, &e))
-                })
-            }))
-        }
-        "layer.videoLayers.replaceFootage" => {
-            let doc = match app.active_doc_id() {
-                Ok(doc) => doc,
-                Err(e) => return Some(Err(e)),
-            };
-            let cmd = id.to_string();
-            Some(app.pick_file_bytes(move |app, path, _bytes| {
-                app.with_document(doc, |app| {
-                    let r = app.run(&cmd, json!({"path": path}));
-                    footage_imported(app, &path, r.as_ref().ok(), true);
-                    r
                 })
             }))
         }
