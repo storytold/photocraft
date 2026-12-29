@@ -8,11 +8,12 @@
 use craft::behavior::IconId;
 use craft::ui::bars::{AlignAction, AlignBar};
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Show as _, Trigger};
+use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
 use craft::ui::menu::Menu;
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::sections::Section;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -111,6 +112,52 @@ pub(crate) fn align_to(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(canvas) = picked.filter(|&c| c != app.ui.tool_options.move_align_to_canvas) {
         app.ui.tool_options.move_align_to_canvas = canvas;
     }
+}
+
+/// An action's icon and the name its button and tooltip carry, as the bar words it.
+fn button_words(action: AlignAction) -> (&'static str, &'static str) {
+    match action {
+        AlignAction::AlignLeftEdges => ("align_edge_left", "Align left edges"),
+        AlignAction::AlignHorizontalCenters => ("align_edge_hcenter", "Align horizontal centers"),
+        AlignAction::AlignRightEdges => ("align_edge_right", "Align right edges"),
+        AlignAction::AlignTopEdges => ("align_edge_top", "Align top edges"),
+        AlignAction::AlignVerticalCenters => ("align_edge_vcenter", "Align vertical centers"),
+        AlignAction::AlignBottomEdges => ("align_edge_bottom", "Align bottom edges"),
+        AlignAction::DistributeTopEdges => ("distribute_top", "Distribute top edges"),
+        AlignAction::DistributeVerticalCenters => ("distribute_vcenter", "Distribute vertical centers"),
+        AlignAction::DistributeBottomEdges => ("distribute_bottom", "Distribute bottom edges"),
+        AlignAction::DistributeLeftEdges => ("distribute_left", "Distribute left edges"),
+        AlignAction::DistributeHorizontalCenters => ("distribute_hcenter", "Distribute horizontal centers"),
+        AlignAction::DistributeRightEdges => ("distribute_right", "Distribute right edges"),
+        AlignAction::DistributeHorizontally => ("distribute_horizontal", "Distribute horizontally"),
+        AlignAction::DistributeVertically => ("distribute_vertical", "Distribute vertically"),
+        // `AlignAction` is `#[non_exhaustive]`; `all()` yields only the actions above.
+        _ => ("", ""),
+    }
+}
+
+/// The Properties panel's Align and Distribute controls (#31334): the six align buttons in a row of their own, then a
+/// foldable Distribute part with the six edge and centre distributes and a Spacing group (vertical, then horizontal).
+/// The buttons are enabled as their commands are ([`source_states`]) and run through the same command source as the
+/// Move tool's bar ([`run_fired`]). Folding Distribute leaves the section open; its state is the section's own, kept
+/// while the whole section is folded.
+pub(crate) fn rows(app: &PhotocraftApp, ui: &mut egui::Ui) {
+    let states = source_states(app, "align");
+    let button = |ui: &mut egui::Ui, action: AlignAction| {
+        let (icon, label) = button_words(action);
+        let command = CommandRef::new(action.id());
+        let enabled = states.iter().any(|(c, state)| *c == command && state.is_enabled());
+        IconButton::command(IconId::new(icon), command).enabled(enabled).label(tl!(label)).tooltip(TooltipSpec::new(tl!(label).to_string())).show(ui);
+    };
+    ui.horizontal_wrapped(|ui| AlignAction::ALIGN.into_iter().for_each(|action| button(ui, action)));
+    Section::new(tl!("Distribute")).level(1).id_salt("distribute").show(ui, |ui, _| {
+        ui.horizontal_wrapped(|ui| AlignAction::DISTRIBUTE[..6].iter().for_each(|action| button(ui, *action)));
+        Section::fixed(tl!("Spacing")).level(2).id_salt("spacing").show(ui, |ui, _| {
+            ui.horizontal_wrapped(|ui| {
+                [AlignAction::DistributeVertically, AlignAction::DistributeHorizontally].into_iter().for_each(|action| button(ui, action))
+            });
+        });
+    });
 }
 
 /// The bar, Align To, then the gear.

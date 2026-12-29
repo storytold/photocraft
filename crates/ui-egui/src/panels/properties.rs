@@ -65,6 +65,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "align_distribute_rows_tests.rs"]
+mod align_distribute_rows_tests;
+
+#[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
 mod combine_shapes_visibility_tests;
 

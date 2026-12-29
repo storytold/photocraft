@@ -869,11 +869,11 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
-/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+/// The Align and Distribute section: the six align buttons, a foldable Distribute part below them, then Align To
+/// (#10337, #31334). The align commands are app commands that `crate::align_bar` states and runs, with Align To.
 fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
-        crate::align_bar::bar(app, ui);
+        crate::align_bar::rows(app, ui);
         Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
 }
