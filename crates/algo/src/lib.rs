@@ -2263,6 +2263,8 @@ mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;
 #[cfg(test)]
+mod radial_blur_zoom_extent_tests;
+#[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
 mod reduce_noise_jpeg_tests;
