@@ -207,8 +207,28 @@ fn a_document_tagged_with_the_working_space_opens_on_working() {
     assert_eq!(Value::from(shown), json!("working"));
 }
 
+/// The entry the dialog opened on stands for the document's tag: when Color Settings changes the working space
+/// while the dialog is open, OK on the untouched `working` entry would replace the tag, so it refuses.
+#[test]
+fn ok_on_working_after_the_working_space_changed_is_refused() {
+    let mut app = app_with(None);
+    app.run("edit.assignProfile", json!({"profile": "working"})).unwrap();
+    let before = tag(&app);
+    let (id, shown) = opens_on(&mut app);
+    assert_eq!(shown, "working");
+    app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
+    let steps = history(&app);
+    confirm_unchecked(&mut app, id);
+    assert_eq!(tag(&app), before, "the document keeps its profile");
+    assert_eq!(history(&app), steps, "nothing ran");
+    let ctx = app.ctx().clone();
+    assert!(app.framework.dialogs.get_by_id::<HostedParamDialog>(id).is_some(), "a refused OK keeps the dialog open");
+    app.framework.dialogs.cancel_by_id(&ctx, id);
+}
+
 /// Documents the specification does not cover (32-bit Gray, Duotone) keep opening on the choice
-/// last confirmed on one of them, as they did before. An OK on a measured document does not erase it.
+/// last confirmed on one of them, as they did before. An OK on a measured document that only keeps its own
+/// profile does not erase it; a profile the user picked there is remembered for them, as before.
 #[test]
 fn documents_outside_the_specification_keep_the_remembered_choice() {
     let mut app = app_with(Some("image.mode.grayscale"));
@@ -217,22 +237,30 @@ fn documents_outside_the_specification_keep_the_remembered_choice() {
     let (id, _) = opens_on(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("sgray")).unwrap();
     confirm(&mut app, id);
-    // An OK on a document whose opening is specified remembers nothing for the others.
+    let others = |app: &mut PhotocraftApp, expected: &str, why: &str| {
+        for mode in ["image.mode.bits32", "image.mode.duotone"] {
+            new_document(app, Some("image.mode.grayscale"));
+            if mode == "image.mode.duotone" {
+                app.run(mode, json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})).unwrap();
+            } else {
+                app.run(mode, json!({})).unwrap();
+            }
+            let (id, shown) = opens_on(app);
+            assert_eq!(shown, expected, "{mode}: {why}");
+            app.framework.dialogs.cancel_by_id(&ctx, id);
+        }
+    };
+    // An OK that keeps the opening choice of a measured document remembers nothing for the others.
+    new_document(&mut app, Some("image.mode.grayscale"));
+    let (id, _) = opens_on(&mut app);
+    confirm(&mut app, id);
+    others(&mut app, "sgray", "opens on the choice last confirmed on such a document");
+    // A profile picked on a measured document is an explicit choice, remembered as before.
     new_document(&mut app, Some("image.mode.grayscale"));
     let (id, _) = opens_on(&mut app);
     app.framework.dialogs.set_json_field(&ctx, id, "profile", json!("dot-gain-20-compat")).unwrap();
     confirm(&mut app, id);
-    for mode in ["image.mode.bits32", "image.mode.duotone"] {
-        new_document(&mut app, Some("image.mode.grayscale"));
-        if mode == "image.mode.duotone" {
-            app.run(mode, json!({"type": "duotone", "inks": [{"name": "Black"}, {"name": "Orange", "color": "#ff8000"}]})).unwrap();
-        } else {
-            app.run(mode, json!({})).unwrap();
-        }
-        let (id, shown) = opens_on(&mut app);
-        assert_eq!(shown, "sgray", "{mode}: opens on the choice last confirmed on such a document");
-        app.framework.dialogs.cancel_by_id(&ctx, id);
-    }
+    others(&mut app, "dot-gain-20-compat", "opens on the profile picked on a measured document");
 }
 
 /// An embedded profile that shares its description with the working space but has other colours is

@@ -1132,7 +1132,31 @@ fn validate_assign_profile_document(app: &PhotocraftApp, command: &str, captured
     }
     let changed = active.is_some_and(|st| captured.get(ASSIGN_PROFILE_TAG).and_then(Value::as_u64) != Some(assign_profile_tag(&st.doc)));
     let untouched = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str).is_some_and(|id| fields.get("profile").and_then(Value::as_str) == Some(id));
-    if changed && untouched { Err("the profile of the document changed while Assign Profile was open".into()) } else { Ok(()) }
+    if changed && untouched {
+        return Err("the profile of the document changed while Assign Profile was open".into());
+    }
+    // An entry chosen because it is the document's tag stands for that tag only while it still resolves to it: `working`
+    // after Color Settings changed the working space, or an installed profile whose file changed or went away, would
+    // assign something else than the tag the document has. A choice the user changed is theirs and is not checked.
+    if untouched
+        && let Some(st) = active
+        && let Some(id) = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str)
+        && !matches!(id, "none" | "document")
+        && let Some(tagged) = st.doc.icc_profile.as_ref().and_then(|bytes| photocraft_engine::color_cmds::profile_from_bytes(bytes).ok())
+        && !assign_profile_entry_is(app, &st.doc, id, &tagged)
+    {
+        return Err("the profile Assign Profile opened on is no longer the document's profile".into());
+    }
+    Ok(())
+}
+
+/// Whether the menu entry `id` resolves, for this document, to the profile `tagged` (same colour space, description
+/// and colours).
+fn assign_profile_entry_is(app: &PhotocraftApp, doc: &Document, id: &str, tagged: &craft::cms::Profile) -> bool {
+    app.session
+        .color()
+        .resolve(id, Some(doc), None)
+        .is_ok_and(|p| p.color_space == photocraft_engine::color_cmds::mode_space(doc.mode) && p.description == tagged.description && p.same_colors(tagged))
 }
 
 /// The chosen source must be an open document, and an explicit source layer must be in it: a closed or invalid source
@@ -1287,16 +1311,25 @@ fn assign_profile_restrict(options: &mut Vec<(String, Label)>, allowed: &[String
 
 /// Remembers the choices of the confirmed Assign Profile dialog. On a document whose `profile` row follows the
 /// document the row is not remembered, so the framework would replace the saved values with a map without it and
-/// wipe the choice a Duotone or 32-bit Gray document opens on (#14233): the choice saved before is put back then.
-fn remember_assign_profile(ctx: &egui::Context, result: &ParamResult) {
+/// wipe the choice a Duotone or 32-bit Gray document opens on (#14233). The choice saved before is put back then,
+/// unless the user picked another entry than the one the dialog opened on: an explicit choice is remembered, as it was
+/// before the opening followed the document. The document's own entry (a profile the menu does not list) is not a choice
+/// to carry to other documents.
+fn remember_assign_profile(ctx: &egui::Context, result: &ParamResult, captured: &Value) {
     use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
     let key = SaveKey::named(super::params::memory_scope(&result.key));
     let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get("profile").cloned());
     result.remember(ctx);
-    if let Some(before) = before {
+    let opened_on = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str);
+    let chosen = result.fields.text("profile").filter(|id| !id.is_empty() && *id != "document" && Some(*id) != opened_on);
+    let keep = match chosen {
+        Some(id) => Some(FieldValue::Text(id.to_owned())),
+        None => before,
+    };
+    if let Some(keep) = keep {
         let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
         if !saved.contains("profile") {
-            saved.set("profile", before);
+            saved.set("profile", keep);
             set_saved_value(ctx, &key, Some(saved));
         }
     }
@@ -1357,14 +1390,7 @@ fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
         .into_iter()
         .filter(|i| i.is_destination() && i.color_space == space && (described.is_empty() || i.description == described))
         .map(|i| i.path);
-    let same = |id: &String| {
-        !matches!(id.as_str(), "none" | "working")
-            && app
-                .session
-                .color()
-                .resolve(id, Some(doc), None)
-                .is_ok_and(|p| p.color_space == space && p.description == tagged.description && p.same_colors(&tagged))
-    };
+    let same = |id: &String| !matches!(id.as_str(), "none" | "working") && assign_profile_entry_is(app, doc, id, &tagged);
     let listed = builtin.chain(installed).find(same);
     Some(match listed {
         Some(id) => AssignOpen { id, description: None },
@@ -1589,7 +1615,7 @@ fn finish(
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
         if command == "edit.assignProfile" {
-            remember_assign_profile(ctx, result);
+            remember_assign_profile(ctx, result, captured);
         } else {
             result.remember(ctx);
         }
