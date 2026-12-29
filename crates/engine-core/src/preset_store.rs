@@ -278,6 +278,19 @@ pub struct DirBackend {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+const STORE_LOCK_FILE: &str = ".preset-store.lock";
+
+#[cfg(not(target_arch = "wasm32"))]
+struct StoreLock(std::fs::File);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl DirBackend {
     pub fn new(root: impl Into<std::path::PathBuf>) -> Self {
         DirBackend { root: root.into() }
@@ -290,6 +303,37 @@ impl DirBackend {
             return Err(format!("invalid store file name `{name}`"));
         }
         Ok(self.root.join(name))
+    }
+    fn lock_store(&self) -> Result<StoreLock, String> {
+        std::fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        let lock_path = self.root.join(STORE_LOCK_FILE);
+        if std::fs::symlink_metadata(&lock_path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{STORE_LOCK_FILE}: a symbolic link is not a lock file"));
+        }
+        let file =
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path).map_err(|e| format!("{STORE_LOCK_FILE}: {e}"))?;
+        file.lock().map_err(|e| format!("{STORE_LOCK_FILE}: {e}"))?;
+        Ok(StoreLock(file))
+    }
+    fn write_unlocked(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let path = self.path(name)?;
+        let dir = path.parent().ok_or_else(|| format!("{name}: no parent directory"))?;
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        // The document writer follows a symlink to the file it points at on purpose; a preset
+        // entry is managed by this store, and a link someone put there would carry the write
+        // outside the directory the store confines itself to.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{name}: a symbolic link is not a preset file"));
+        }
+        // No-follow: a link swapped in after the check above is replaced, never written through.
+        photocraft_format::atomic_write_no_follow(&path, bytes).map_err(|e| format!("{name}: {e}"))
+    }
+    fn remove_unlocked(&self, name: &str) -> Result<(), String> {
+        match std::fs::remove_file(self.path(name)?) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("{name}: {e}")),
+        }
     }
     fn list_dir(&self, sub: &str, out: &mut Vec<(String, u64)>) -> Result<(), String> {
         let dir = if sub.is_empty() { self.root.clone() } else { self.root.join(sub) };
@@ -336,24 +380,46 @@ impl PresetBackend for DirBackend {
         Ok(out)
     }
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = self.path(name)?;
-        let dir = path.parent().ok_or_else(|| format!("{name}: no parent directory"))?;
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        // The document writer follows a symlink to the file it points at on purpose; a preset
-        // entry is managed by this store, and a link someone put there would carry the write
-        // outside the directory the store confines itself to.
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("{name}: a symbolic link is not a preset file"));
-        }
-        // No-follow: a link swapped in after the check above is replaced, never written through.
-        photocraft_format::atomic_write_no_follow(&path, bytes).map_err(|e| format!("{name}: {e}"))
+        let _ = self.path(name)?;
+        let _lock = self.lock_store()?;
+        self.write_unlocked(name, bytes)
     }
     fn remove(&self, name: &str) -> Result<(), String> {
-        match std::fs::remove_file(self.path(name)?) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(format!("{name}: {e}")),
+        let _ = self.path(name)?;
+        if !self.root.exists() {
+            return Ok(());
         }
+        let _lock = self.lock_store()?;
+        self.remove_unlocked(name)
+    }
+    fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
+        let _ = self.path(name).map_err(CasError::Failed)?;
+        let _lock = self.lock_store().map_err(CasError::Failed)?;
+        let current = match self.read(name, max_read) {
+            Ok(b) => Some(b),
+            Err(e) if missing_file(&e) => None,
+            Err(e) => return Err(CasError::Failed(e)),
+        };
+        if current.as_deref().map(record_hash) != expected {
+            return Err(CasError::Stale(current));
+        }
+        self.write_unlocked(name, bytes).map_err(CasError::Failed)
+    }
+    fn compare_and_remove(&self, name: &str, expected: Option<RecordHash>, max_read: u64) -> Result<(), CasError> {
+        let _ = self.path(name).map_err(CasError::Failed)?;
+        if !self.root.exists() {
+            return Ok(());
+        }
+        let _lock = self.lock_store().map_err(CasError::Failed)?;
+        let current = match self.read(name, max_read) {
+            Ok(b) => b,
+            Err(e) if missing_file(&e) => return Ok(()),
+            Err(e) => return Err(CasError::Failed(e)),
+        };
+        if Some(record_hash(&current)) != expected {
+            return Err(CasError::Stale(Some(current)));
+        }
+        self.remove_unlocked(name).map_err(CasError::Failed)
     }
 }
 
@@ -1359,8 +1425,11 @@ impl PresetStore {
         // write needs, and a group stays while a preset not written yet still points to one of its
         // tips. A file whose presets moved to a group that failed to save (a renamed built-in group,
         // #17654) is kept with its tips, and the next sync tries again.
-        let (kept, pending_tips) =
-            if full { self.recover_full_store(presets, &order, &files) } else { (HashSet::new(), self.unwritten_tips(presets, &order, &files)) };
+        let (kept, pending_tips) = if full {
+            self.recover_full_store(presets, &order, &files, &mut merged_groups)
+        } else {
+            (HashSet::new(), self.unwritten_tips(presets, &order, &files))
+        };
         let mut gone: Vec<String> = Vec::new();
         for (f, g) in self.groups.iter().filter(|(f, _)| !files.contains(f)) {
             if g.presets.iter().any(|p| unwritten.holds_name(&p.name)) {
@@ -1400,13 +1469,7 @@ impl PresetStore {
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
         let unused: Vec<String> =
             self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
-        let unknown_remote_groups = !unused.is_empty()
-            && self.backend.list().ok().is_some_and(|listed| {
-                listed
-                    .iter()
-                    .any(|(n, _)| !n.contains('/') && n.ends_with(&format!(".{GROUP_EXT}")) && !self.groups.contains_key(n) && !self.skipped.contains(n))
-            });
-        if !saw_group_conflict && !unknown_remote_groups {
+        if !unused.is_empty() && !saw_group_conflict && self.remote_groups_unchanged() {
             for h in unused {
                 match self.backend.remove(&tip_file(&h)) {
                     Ok(()) => {
@@ -1431,6 +1494,31 @@ impl PresetStore {
         !pending
     }
 
+    /// Verify that no unknown group file appeared in the backend and every known group file still
+    /// matches our last synced hash. Returns `false` if any group changed remotely or cannot be
+    /// verified, so orphan tip cleanup never deletes a tip newly referenced by another session.
+    fn remote_groups_unchanged(&self) -> bool {
+        let Ok(listed) = self.backend.list() else {
+            return false;
+        };
+        let suffix = format!(".{GROUP_EXT}");
+        for (name, _) in listed {
+            if name.contains('/') || !name.ends_with(&suffix) || self.skipped.contains(&name) {
+                continue;
+            }
+            let Some(synced) = self.groups.get(&name) else {
+                return false;
+            };
+            let Ok(bytes) = self.backend.read(&name, MAX_GROUP_BYTES) else {
+                return false;
+            };
+            if Some(record_hash(&bytes)) != synced.hash {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Compare-and-swap `index.json`, three-way merging with another session's index when stale.
     /// Returns `false` when the index could not be committed and should be retried.
     fn sync_index(&mut self, want: IndexFile, presets: &mut std::sync::Arc<Vec<BrushPreset>>) -> bool {
@@ -1446,7 +1534,8 @@ impl PresetStore {
             return true;
         }
         let base_index = self.index.clone().unwrap_or_default();
-        let mut candidate = want;
+        let local_index = want;
+        let mut candidate = local_index.clone();
         let mut expected_hash = self.index_hash;
         let mut merged_from_remote = false;
         let mut committed = None;
@@ -1479,7 +1568,7 @@ impl PresetStore {
                         },
                         None => IndexFile::default(),
                     };
-                    candidate = merge::merge_index(&base_index, &candidate, &remote_ix);
+                    candidate = merge::merge_index(&base_index, &local_index, &remote_ix);
                     expected_hash = remote_bytes.as_deref().map(record_hash);
                     merged_from_remote = true;
                 }
@@ -1587,6 +1676,7 @@ impl PresetStore {
         presets: &mut Arc<Vec<BrushPreset>>,
         order: &[(String, Vec<usize>)],
         files: &[String],
+        merged_groups: &mut Vec<(String, Vec<BrushPreset>)>,
     ) -> (HashSet<String>, HashSet<String>) {
         let kept = presets.iter().filter(|p| !p.builtin).map(|p| p.name.to_ascii_lowercase()).collect::<HashSet<_>>();
         let pending_tips = self.unwritten_tips(presets, order, files);
@@ -1627,7 +1717,12 @@ impl PresetStore {
             let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             match self.write_group(file, group, &mut items) {
                 // The rewrite dropped presets, so the pending write may fit now: try again.
-                Ok(_) => self.retry_wanted = true,
+                Ok(merged) => {
+                    if let Some(rebuilt) = merged {
+                        merged_groups.push((group.clone(), rebuilt));
+                    }
+                    self.retry_wanted = true;
+                }
                 Err(e) => {
                     let message = format!("Couldn't save brush presets `{group}`: {}", e.message);
                     if self.sync_warned.insert(message.clone()) {
@@ -1696,7 +1791,7 @@ impl PresetStore {
             });
             tiles.push(refs);
         }
-        let mut candidate = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
+        let local_file = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
         let base_file = self.groups.get(file).map(|s| s.base_file.clone()).unwrap_or_else(|| GroupFile {
             format: GROUP_FORMAT.into(),
             version: 1,
@@ -1705,6 +1800,7 @@ impl PresetStore {
             tips: BTreeMap::new(),
             current_names: true,
         });
+        let mut candidate = local_file.clone();
         let mut expected_hash = self.groups.get(file).and_then(|s| s.hash);
         let mut merged_from_remote = false;
         let mut committed = None;
@@ -1719,9 +1815,13 @@ impl PresetStore {
             if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
                 return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
             }
+            // Validate that every merged preset and its referenced tips can be reconstructed
+            // BEFORE committing via CAS, so an unreadable remote tip never installs a shortened
+            // live list or overwrites the remote record.
+            let pre_decoded = if merged_from_remote { Some(self.try_decode_merged_group(&candidate, group)?) } else { None };
             match self.backend.compare_and_swap(file, expected_hash, MAX_GROUP_BYTES, &bytes) {
                 Ok(()) => {
-                    committed = Some((bytes.len() as u64, record_hash(&bytes), candidate));
+                    committed = Some((bytes.len() as u64, record_hash(&bytes), candidate, pre_decoded));
                     break;
                 }
                 Err(CasError::Failed(e)) => return Err(e.into()),
@@ -1737,13 +1837,13 @@ impl PresetStore {
                             current_names: true,
                         },
                     };
-                    candidate = merge::merge_group(&base_file, &candidate, &remote_gf);
+                    candidate = merge::merge_group(&base_file, &local_file, &remote_gf);
                     expected_hash = remote_bytes.as_deref().map(record_hash);
                     merged_from_remote = true;
                 }
             }
         }
-        let Some((written_len, written_hash, saved_gf)) = committed else {
+        let Some((written_len, written_hash, saved_gf, pre_decoded)) = committed else {
             return Err(format!("{file} changed concurrently in another session").into());
         };
         for (p, refs) in items.iter_mut().zip(tiles) {
@@ -1752,10 +1852,12 @@ impl PresetStore {
         for h in &hashes {
             self.fresh_tips.remove(h);
         }
-        let (presets, merged_return) = if merged_from_remote {
-            let (rebuilt, rebuilt_hashes) = self.decode_merged_group(&saved_gf, group);
-            hashes = rebuilt_hashes;
-            (rebuilt.clone(), Some(rebuilt))
+        let (presets, merged_return) = if let Some(decoded) = pre_decoded {
+            for (h, sz) in decoded.discovered_tips {
+                self.tips.insert(h, sz);
+            }
+            hashes = decoded.hashes;
+            (decoded.presets.clone(), Some(decoded.presets))
         } else {
             (items.iter().map(|p| (**p).clone()).collect(), None)
         };
@@ -1763,9 +1865,10 @@ impl PresetStore {
         Ok(merged_return)
     }
 
-    /// Decode a merged [`GroupFile`] back into live [`BrushPreset`]s and register any remotely
-    /// added tip hashes in `self.tips` so orphan GC never deletes them.
-    fn decode_merged_group(&mut self, gf: &GroupFile, group: &str) -> (Vec<BrushPreset>, Vec<String>) {
+    /// Reconstruct every preset in a merged [`GroupFile`] without mutating `self`. Fails if any
+    /// preset's referenced tip or preview cannot be read or decoded, so callers never commit a
+    /// merged group they cannot represent in the live library.
+    fn try_decode_merged_group(&self, gf: &GroupFile, group: &str) -> Result<DecodedMergedGroup, WriteError> {
         let mut tip_sizes = self.tips.clone();
         if let Ok(listed) = self.backend.list() {
             let prefix = format!("{TIPS_DIR}/");
@@ -1781,34 +1884,38 @@ impl PresetStore {
             gf.presets.iter().flat_map(|p| p.tips.hashes()).filter(|h| seen.insert(h.as_str())).cloned().collect()
         };
         let info: HashMap<String, TipInfo> = gf.tips.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        let (tiles, _) = load_tiles(self.backend.as_ref(), &wanted, &tip_sizes, &info, &mut self.warnings);
+        let mut decode_warnings = Vec::new();
+        let (tiles, _) = load_tiles(self.backend.as_ref(), &wanted, &tip_sizes, &info, &mut decode_warnings);
         let mut items = Vec::with_capacity(gf.presets.len());
         let mut hashes = Vec::new();
+        let mut discovered_tips = Vec::new();
         for sp in &gf.presets {
-            if let Some(brush) = join_tips(sp.brush.clone(), &sp.tips, &tiles) {
-                for h in sp.tips.hashes() {
-                    hashes.push(h.clone());
-                    if let Some(sz) = tip_sizes.get(h) {
-                        self.tips.insert(h.clone(), *sz);
-                    }
-                    if let Some(i) = info.get(h).filter(|i| tip_sizes.contains_key(&i.preview)) {
-                        hashes.push(i.preview.clone());
-                        if let Some(sz) = tip_sizes.get(&i.preview) {
-                            self.tips.insert(i.preview.clone(), *sz);
-                        }
+            let Some(brush) = join_tips(sp.brush.clone(), &sp.tips, &tiles) else {
+                let detail = decode_warnings.into_iter().next().unwrap_or_else(|| "missing or unreadable tip".into());
+                return Err(format!("merged preset `{}` could not be loaded ({detail})", sp.name).into());
+            };
+            for h in sp.tips.hashes() {
+                hashes.push(h.clone());
+                if let Some(sz) = tip_sizes.get(h) {
+                    discovered_tips.push((h.clone(), *sz));
+                }
+                if let Some(i) = info.get(h).filter(|i| tip_sizes.contains_key(&i.preview)) {
+                    hashes.push(i.preview.clone());
+                    if let Some(sz) = tip_sizes.get(&i.preview) {
+                        discovered_tips.push((i.preview.clone(), *sz));
                     }
                 }
-                items.push(BrushPreset {
-                    name: sp.name.clone(),
-                    brush,
-                    builtin: false,
-                    group: group.to_string(),
-                    folder: sanitize_folder(sp.folder.clone()),
-                    captures: sp.captures.clone(),
-                });
             }
+            items.push(BrushPreset {
+                name: sp.name.clone(),
+                brush,
+                builtin: false,
+                group: group.to_string(),
+                folder: sanitize_folder(sp.folder.clone()),
+                captures: sp.captures.clone(),
+            });
         }
-        (items, hashes)
+        Ok(DecodedMergedGroup { presets: items, hashes, discovered_tips })
     }
 
     /// Write the pattern library's changes (see [`patterns`]).
@@ -1847,7 +1954,8 @@ impl PresetStore {
             self.actions_rev = rev;
             return;
         }
-        let mut candidate = list.to_file();
+        let local_file = list.to_file();
+        let mut candidate = local_file.clone();
         let mut expected_hash = self.actions_hash;
         let mut merged_from_remote = false;
         let mut committed = None;
@@ -1894,7 +2002,7 @@ impl PresetStore {
                         }
                         None => ActionsFile::new(Vec::new(), Vec::new()),
                     };
-                    candidate = merge::merge_actions(&self.actions_base, &candidate, &remote_file);
+                    candidate = merge::merge_actions(&self.actions_base, &local_file, &remote_file);
                     expected_hash = remote_bytes.as_deref().map(record_hash);
                     merged_from_remote = true;
                 }
@@ -2208,16 +2316,50 @@ impl PresetStoreExt for Session {
             return vec![format!("the preset store was not reloaded: {error}")];
         }
         let Opened { mut store, presets, hidden_builtins, order, warnings, patterns, .. } = opened;
+        let builtins = crate::pattern_cmds::builtin();
+        let mut unaccepted_groups: Vec<(String, Vec<BrushPreset>)> = Vec::new();
+        let mut unaccepted_patterns: Vec<(photocraft_doc::Pattern, Option<(u32, u32)>)> = Vec::new();
+        let mut prev_brushes_unsynced = false;
+        let mut prev_brushes_stuck = false;
+        let mut prev_patterns_pixels_unsynced = false;
         // Preserve Actions tracking from the existing store; Actions have their own paired revision flow.
+        // Also collect any live brush/pattern edits the backend had not accepted (e.g. a group or
+        // pattern that failed size limits) so reloading a merged remote snapshot never wipes them.
         if let Some(prev) = self.preset_store() {
             store.actions_rev = prev.actions_rev;
             store.actions_hash = prev.actions_hash;
             store.actions_base = prev.actions_base.clone();
             store.actions_skipped = prev.actions_skipped;
+            prev_brushes_unsynced = prev.synced_rev != Some(self.tools.presets_rev);
+            prev_brushes_stuck = prev.stuck_rev == Some(self.tools.presets_rev);
+            prev_patterns_pixels_unsynced = prev.patterns.pixels_rev != self.patterns.pixels_rev;
+
+            let mut live_by_group: Vec<(String, Vec<BrushPreset>)> = Vec::new();
+            for p in self.tools.presets.iter().filter(|p| !p.builtin) {
+                match live_by_group.iter_mut().find(|(g, _)| *g == p.group) {
+                    Some((_, items)) => items.push(p.clone()),
+                    None => live_by_group.push((p.group.clone(), vec![p.clone()])),
+                }
+            }
+            for (group, live_items) in live_by_group {
+                let file = group_file_name(&group);
+                let accepted = prev.groups.get(&file).is_some_and(|s| !s.stale && s.presets == live_items);
+                if !accepted {
+                    unaccepted_groups.push((group, live_items));
+                }
+            }
+
+            let persisted_pattern_ids: HashSet<&str> = prev.patterns.index.iter().map(|e| e.id.as_str()).collect();
+            for p in &self.patterns.items {
+                if !crate::pattern_cmds::is_pristine_builtin(p, &builtins)
+                    && (!persisted_pattern_ids.contains(p.id.as_str()) || prev.patterns.failed.contains(&p.id))
+                {
+                    unaccepted_patterns.push((p.clone(), self.patterns.stored.get(&p.id).copied()));
+                }
+            }
         }
         // Rebuild the pattern library from built-ins + merged stored patterns.
         let mut new_patterns = crate::pattern_cmds::PatternLibrary::default();
-        let builtins = crate::pattern_cmds::builtin();
         let mut by_id: HashMap<String, usize> = new_patterns.items.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
         for l in patterns {
             let id = l.pattern.id.clone();
@@ -2238,8 +2380,20 @@ impl PresetStoreExt for Session {
                 }
             }
         }
+        let mut preserved_patterns = false;
+        for (p, stored_size) in unaccepted_patterns {
+            if !by_id.contains_key(&p.id) {
+                by_id.insert(p.id.clone(), new_patterns.items.len());
+                if let Some(size) = stored_size {
+                    new_patterns.stored.insert(p.id.clone(), size);
+                }
+                new_patterns.items.push(p);
+                preserved_patterns = true;
+            }
+        }
         new_patterns.pixels_rev = self.patterns.pixels_rev.wrapping_add(1);
-        store.patterns.pixels_rev = new_patterns.pixels_rev;
+        store.patterns.pixels_rev =
+            if preserved_patterns || prev_patterns_pixels_unsynced { new_patterns.pixels_rev.wrapping_sub(1) } else { new_patterns.pixels_rev };
         self.patterns = new_patterns;
 
         // Rebuild the brush preset list from built-ins (minus hidden) + merged user presets in saved order.
@@ -2273,15 +2427,32 @@ impl PresetStoreExt for Session {
                 Arc::make_mut(&mut rebuilt_arc).sort_by_key(key);
             }
         }
+        let has_unaccepted_brushes = !unaccepted_groups.is_empty();
+        if has_unaccepted_brushes {
+            apply_merged_groups(&mut rebuilt_arc, unaccepted_groups);
+        }
         *self.tools.presets = rebuilt_arc;
         self.tools.presets_rev = self.tools.presets_rev.wrapping_add(1);
         self.tools.forget_missing_presets();
-        store.synced_rev = Some(self.tools.presets_rev);
+        if has_unaccepted_brushes || prev_brushes_unsynced {
+            store.synced_rev = None;
+            if prev_brushes_stuck {
+                store.stuck_rev = Some(self.tools.presets_rev);
+            }
+        } else {
+            store.synced_rev = Some(self.tools.presets_rev);
+        }
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(store);
         }
         warnings
     }
+}
+
+struct DecodedMergedGroup {
+    presets: Vec<BrushPreset>,
+    hashes: Vec<String>,
+    discovered_tips: Vec<(String, u64)>,
 }
 
 /// Replace each merged group's non-builtin presets in the session's live library at the group's

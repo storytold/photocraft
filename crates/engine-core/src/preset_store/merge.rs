@@ -12,7 +12,7 @@ use super::patterns::{self, Entry as PatternEntry, MAX_PATTERNS};
 use super::type_styles::{self, MAX_TYPE_STYLES, StylesFile};
 use super::{
     ACTIONS_FILE, GROUP_EXT, GROUP_FORMAT, GroupFile, INDEX_FILE, IndexFile, MAX_ACTIONS_BYTES, MAX_GROUP_BYTES, MAX_GROUP_NAME_BYTES, MAX_PRESETS_PER_GROUP,
-    PATTERNS_FILE, StoredPreset, TYPE_STYLES_FILE, TipInfo,
+    PATTERNS_FILE, TYPE_STYLES_FILE, TipInfo,
 };
 
 /// Three-way merge of `index.json`: preserves built-in deletions, group additions/removals, and
@@ -99,51 +99,92 @@ pub(super) fn merge_index(base: &IndexFile, local: &IndexFile, remote: &IndexFil
     IndexFile { version: 1, groups, hidden_builtins, order, entry_order }
 }
 
-fn keyed_presets(items: &[StoredPreset]) -> Vec<((String, usize), &StoredPreset)> {
-    let mut counts: HashMap<String, usize> = HashMap::new();
-    items
-        .iter()
-        .map(|p| {
-            let lower = p.name.to_ascii_lowercase();
-            let occ = counts.entry(lower.clone()).or_default();
-            let key = (lower, *occ);
-            *occ += 1;
-            (key, p)
-        })
-        .collect()
+/// Match each item in `side` to an item in `base` within the same name bucket `K`:
+/// first pair exact/unchanged items (`side[s] == base[b]`), then pair remaining unmatched items
+/// positionally within each bucket. Returns `(side_to_base, base_to_side)` index maps.
+fn match_to_base<T: PartialEq, K: Eq + std::hash::Hash>(base: &[T], side: &[T], key_of: impl Fn(&T) -> K) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    let mut base_buckets: HashMap<K, Vec<usize>> = HashMap::new();
+    for (bi, item) in base.iter().enumerate() {
+        base_buckets.entry(key_of(item)).or_default().push(bi);
+    }
+    let mut side_buckets: HashMap<K, Vec<usize>> = HashMap::new();
+    for (si, item) in side.iter().enumerate() {
+        side_buckets.entry(key_of(item)).or_default().push(si);
+    }
+
+    let mut side_to_base = vec![None; side.len()];
+    let mut base_to_side = vec![None; base.len()];
+
+    for (key, side_indices) in side_buckets {
+        let Some(base_indices) = base_buckets.get(&key) else { continue };
+        // Pass 1: exact content matches first so deleting an earlier namesake never shifts
+        // the identity of an unchanged surviving namesake.
+        for &si in &side_indices {
+            if let Some(&bi) = base_indices.iter().find(|&&bi| base_to_side[bi].is_none() && side[si] == base[bi]) {
+                side_to_base[si] = Some(bi);
+                base_to_side[bi] = Some(si);
+            }
+        }
+        // Pass 2: positional fallback for remaining edited/unmatched items in the same bucket.
+        let unmatched_base: Vec<usize> = base_indices.iter().copied().filter(|&bi| base_to_side[bi].is_none()).collect();
+        let mut unmatched_iter = unmatched_base.into_iter();
+        for &si in &side_indices {
+            if side_to_base[si].is_none() {
+                if let Some(bi) = unmatched_iter.next() {
+                    side_to_base[si] = Some(bi);
+                    base_to_side[bi] = Some(si);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    (side_to_base, base_to_side)
+}
+
+/// Three-way merge of items without unique IDs, matching `local` and `remote` against `base`
+/// within each name bucket before applying local edits/deletions and both sides' additions.
+fn merge_named_items<T: Clone + PartialEq, K: Eq + std::hash::Hash>(base: &[T], local: &[T], remote: &[T], key_of: impl Fn(&T) -> K) -> Vec<T> {
+    let (local_to_base, base_to_local) = match_to_base(base, local, &key_of);
+    let (remote_to_base, _) = match_to_base(base, remote, &key_of);
+
+    let mut merged = Vec::new();
+    let mut remote_additions: Vec<usize> = Vec::new();
+    for (ri, remote_item) in remote.iter().enumerate() {
+        if let Some(bi) = remote_to_base[ri] {
+            match base_to_local[bi] {
+                None => {
+                    // Deleted locally; honor the deletion.
+                }
+                Some(li) if local[li] != base[bi] => merged.push(local[li].clone()),
+                Some(_) => merged.push(remote_item.clone()),
+            }
+        } else {
+            // Added remotely.
+            remote_additions.push(ri);
+            merged.push(remote_item.clone());
+        }
+    }
+
+    let mut used_remote_add = vec![false; remote_additions.len()];
+    for (li, local_item) in local.iter().enumerate() {
+        if local_to_base[li].is_none() {
+            // Added locally; deduplicate one-to-one against identical remote additions.
+            if let Some(pos) = remote_additions.iter().enumerate().find_map(|(pos, &ri)| (!used_remote_add[pos] && remote[ri] == *local_item).then_some(pos)) {
+                used_remote_add[pos] = true;
+            } else {
+                merged.push(local_item.clone());
+            }
+        }
+    }
+    merged
 }
 
 /// Three-way merge of a `.pcbrushes` group file: preserves additions, edits, and deletions from
 /// both tabs and unions the `TipInfo` table for all surviving presets.
 pub(super) fn merge_group(base: &GroupFile, local: &GroupFile, remote: &GroupFile) -> GroupFile {
-    let base_keyed = keyed_presets(&base.presets);
-    let local_keyed = keyed_presets(&local.presets);
-    let remote_keyed = keyed_presets(&remote.presets);
-
-    let base_map: HashMap<(String, usize), &StoredPreset> = base_keyed.into_iter().collect();
-    let local_map: HashMap<(String, usize), &StoredPreset> = local_keyed.iter().cloned().collect();
-    let remote_keys: HashSet<(String, usize)> = remote_keyed.iter().map(|(k, _)| k.clone()).collect();
-
-    let mut merged = Vec::new();
-    for (key, remote_p) in &remote_keyed {
-        if let Some(base_p) = base_map.get(key) {
-            match local_map.get(key) {
-                None => {
-                    // Deleted locally; honor the deletion.
-                }
-                Some(local_p) if *local_p != *base_p => merged.push((*local_p).clone()),
-                Some(_) => merged.push((*remote_p).clone()),
-            }
-        } else {
-            // Added remotely.
-            merged.push((*remote_p).clone());
-        }
-    }
-    for (key, local_p) in &local_keyed {
-        if !base_map.contains_key(key) && (!remote_keys.contains(key) || remote.presets.iter().all(|rp| rp != *local_p)) {
-            merged.push((*local_p).clone());
-        }
-    }
+    let merged = merge_named_items(&base.presets, &local.presets, &remote.presets, |p| p.name.to_ascii_lowercase());
 
     let mut tips: BTreeMap<String, TipInfo> = BTreeMap::new();
     for p in &merged {
@@ -219,22 +260,6 @@ pub(super) fn merge_pattern_entries(base: &[PatternEntry], local: &[PatternEntry
     merged
 }
 
-type ActionKey = (String, Option<String>, usize);
-
-fn keyed_actions(items: &[crate::actions_cmds::Action]) -> Vec<(ActionKey, &crate::actions_cmds::Action)> {
-    let mut counts: HashMap<(String, Option<String>), usize> = HashMap::new();
-    items
-        .iter()
-        .map(|a| {
-            let k = (a.name.clone(), a.set.clone());
-            let occ = counts.entry(k.clone()).or_default();
-            let key = (k.0, k.1, *occ);
-            *occ += 1;
-            (key, a)
-        })
-        .collect()
-}
-
 /// Three-way merge of `actions.json`: preserves set and action additions, edits, and deletions
 /// across two sessions sharing one backend.
 pub(super) fn merge_actions(base: &ActionsFile, local: &ActionsFile, remote: &ActionsFile) -> ActionsFile {
@@ -255,32 +280,7 @@ pub(super) fn merge_actions(base: &ActionsFile, local: &ActionsFile, remote: &Ac
         }
     }
 
-    let base_keyed = keyed_actions(&base.actions);
-    let local_keyed = keyed_actions(&local.actions);
-    let remote_keyed = keyed_actions(&remote.actions);
-
-    let base_map: HashMap<ActionKey, &crate::actions_cmds::Action> = base_keyed.into_iter().collect();
-    let local_map: HashMap<ActionKey, &crate::actions_cmds::Action> = local_keyed.iter().cloned().collect();
-    let remote_keys: HashSet<ActionKey> = remote_keyed.iter().map(|(k, _)| k.clone()).collect();
-
-    let mut actions = Vec::new();
-    for (key, remote_a) in &remote_keyed {
-        if let Some(base_a) = base_map.get(key) {
-            match local_map.get(key) {
-                None => {}
-                Some(local_a) if *local_a != *base_a => actions.push((*local_a).clone()),
-                Some(_) => actions.push((*remote_a).clone()),
-            }
-        } else {
-            actions.push((*remote_a).clone());
-        }
-    }
-    for (key, local_a) in &local_keyed {
-        if !base_map.contains_key(key) && (!remote_keys.contains(key) || remote.actions.iter().all(|ra| ra != *local_a)) {
-            actions.push((*local_a).clone());
-        }
-    }
-
+    let actions = merge_named_items(&base.actions, &local.actions, &remote.actions, |a| (a.name.clone(), a.set.clone()));
     ActionsFile::new(actions, sets)
 }
 

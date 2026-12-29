@@ -358,7 +358,8 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         }
     }
-    let mut candidate = written;
+    let local_entries = written;
+    let mut candidate = local_entries.clone();
     let mut expected_hash = files.index_hash;
     let mut merged_from_remote = false;
     let mut committed_hash = None;
@@ -390,7 +391,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
                     },
                     None => Vec::new(),
                 };
-                candidate = super::merge::merge_pattern_entries(&files.index, &candidate, &remote_entries);
+                candidate = super::merge::merge_pattern_entries(&files.index, &local_entries, &remote_entries);
                 expected_hash = remote_bytes.as_deref().map(record_hash);
                 merged_from_remote = true;
             }
@@ -414,14 +415,21 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         }
     }
     if merged_from_remote {
-        reconcile_library_with_index(backend, library, &files.index, &candidate, warnings);
+        reconcile_library_with_index(backend, library, &files.index, &candidate, &mut files.skipped, warnings);
     }
     files.index = candidate;
     files.index_hash = Some(new_hash);
     files.pixels_rev = library.pixels_rev;
 }
 
-fn reconcile_library_with_index(backend: &dyn PresetBackend, library: &mut PatternLibrary, previous: &[Entry], merged: &[Entry], warnings: &mut Vec<String>) {
+fn reconcile_library_with_index(
+    backend: &dyn PresetBackend,
+    library: &mut PatternLibrary,
+    previous: &[Entry],
+    merged: &[Entry],
+    skipped: &mut HashSet<String>,
+    warnings: &mut Vec<String>,
+) {
     let prev_ids: HashSet<&str> = previous.iter().map(|e| e.id.as_str()).collect();
     let merged_by_id: std::collections::HashMap<&str, &Entry> = merged.iter().map(|e| (e.id.as_str(), e)).collect();
     let builtins = crate::pattern_cmds::builtin();
@@ -445,6 +453,7 @@ fn reconcile_library_with_index(backend: &dyn PresetBackend, library: &mut Patte
         if !present.contains(&entry.id) {
             match load_entry(backend, entry) {
                 Ok(loaded) => {
+                    skipped.remove(&entry.file);
                     if let Some(size) = loaded.full {
                         library.stored.insert(loaded.pattern.id.clone(), size);
                     }
@@ -452,6 +461,7 @@ fn reconcile_library_with_index(backend: &dyn PresetBackend, library: &mut Patte
                 }
                 Err(err) => {
                     warnings.push(format!("patterns: {} (\"{}\") skipped: {err}", entry.file, entry.name));
+                    skipped.insert(entry.file.clone());
                 }
             }
         }

@@ -2029,3 +2029,295 @@ fn two_sessions_preserve_each_others_action_deletions_and_additions() {
     assert!(names.contains(&"From A"), "Tab A's added action must survive: {names:?}");
     assert!(names.contains(&"From B"), "Tab B's added action must be saved: {names:?}");
 }
+
+#[test]
+fn cas_retry_recomputes_from_original_local_without_resurrecting_deleted_remote_addition() {
+    struct ScriptedCasBackend {
+        inner: MemBackend,
+        target: String,
+        attempt: std::sync::atomic::AtomicUsize,
+        remote_v1: Vec<u8>,
+        remote_v1_tip: (String, Vec<u8>),
+        remote_v2: Vec<u8>,
+    }
+    impl PresetBackend for ScriptedCasBackend {
+        fn list(&self) -> Result<Vec<(String, u64)>, String> {
+            self.inner.list()
+        }
+        fn read(&self, name: &str, max: u64) -> Result<Vec<u8>, String> {
+            self.inner.read(name, max)
+        }
+        fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String> {
+            self.inner.write(name, bytes)
+        }
+        fn remove(&self, name: &str) -> Result<(), String> {
+            self.inner.remove(name)
+        }
+        fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
+            if name == self.target {
+                let n = self.attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if n == 0 {
+                    let _ = self.inner.write(&self.remote_v1_tip.0, &self.remote_v1_tip.1);
+                    let _ = self.inner.write(name, &self.remote_v1);
+                    return Err(CasError::Stale(Some(self.remote_v1.clone())));
+                }
+                if n == 1 {
+                    let _ = self.inner.write(name, &self.remote_v2);
+                    return Err(CasError::Stale(Some(self.remote_v2.clone())));
+                }
+            }
+            self.inner.compare_and_swap(name, expected, max_read, bytes)
+        }
+    }
+
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Base", "Shared", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    let group_file = group_file_name("Shared");
+    let remote_v2 = mem.read(&group_file, MAX_GROUP_BYTES).unwrap();
+
+    // Build remote_v1 = [Base, TempRemote] (remote adds TempRemote, then deletes it in remote_v2).
+    let temp_tip = tip8(8, 8, 2);
+    let temp_tip_path = tip_file(&tip_hash(&temp_tip));
+    let (mut remote_s, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *remote_s.tools.presets).push(sampled("TempRemote", "Shared", temp_tip));
+    remote_s.brush_presets_changed();
+    remote_s.sync_preset_store();
+    let remote_v1 = mem.read(&group_file, MAX_GROUP_BYTES).unwrap();
+    let remote_v1_tip = (temp_tip_path.clone(), mem.read(&temp_tip_path, MAX_TIP_BYTES).unwrap());
+    // Restore base on backend so our test session opens at [Base].
+    mem.write(&group_file, &remote_v2).unwrap();
+
+    let scripted = ScriptedCasBackend {
+        inner: mem.clone(),
+        target: group_file.clone(),
+        attempt: std::sync::atomic::AtomicUsize::new(0),
+        remote_v1,
+        remote_v1_tip,
+        remote_v2,
+    };
+    let mut s = crate::session();
+    let attach_warnings = s.attach_preset_store(open(Box::new(scripted)));
+    assert!(attach_warnings.is_empty(), "{attach_warnings:?}");
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("LocalAdd", "Shared", tip8(8, 8, 3)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    let sync_warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(sync_warnings.is_empty(), "sync warnings: {sync_warnings:?}");
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Base").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "LocalAdd").is_some());
+    assert!(
+        photocraft_paint::presets::find(&reopened.tools.presets, "TempRemote").is_none(),
+        "remote addition deleted before CAS attempt 2 must not be resurrected as a local addition"
+    );
+}
+
+#[test]
+fn unreadable_remotely_added_pattern_is_recorded_as_skipped_and_preserved() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Alpha", "#101010", 8);
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A defines "RemoteBroken", then its .pat asset becomes corrupt/unreadable.
+    define_pattern(&mut tab_a, "RemoteBroken", "#202020", 8);
+    let broken_entry = tab_a.preset_store().unwrap().patterns.index.iter().find(|e| e.name == "RemoteBroken").unwrap().clone();
+    mem.write(&broken_entry.file, b"corrupt pat bytes").unwrap();
+
+    // Tab B (stale) defines "Local1" -> merges patterns.json, fails to load RemoteBroken, marks it skipped.
+    define_pattern(&mut tab_b, "Local1", "#303030", 8);
+    assert!(tab_b.preset_store().unwrap().patterns.skipped.contains(&broken_entry.file), "unreadable remotely added pattern must be recorded in files.skipped");
+
+    // Tab B defines "Local2" -> next sync must still keep RemoteBroken's index entry and file.
+    define_pattern(&mut tab_b, "Local2", "#404040", 8);
+    let raw_index = mem.read(PATTERNS_FILE, MAX_PATTERNS_BYTES).unwrap();
+    let text = std::str::from_utf8(&raw_index).unwrap();
+    assert!(text.contains(&broken_entry.id), "skipped remote pattern must remain in patterns.json");
+    assert!(mem.read(&broken_entry.file, MAX_PATTERN_BYTES).is_ok(), "skipped remote pattern file must not be deleted");
+}
+
+#[test]
+fn recover_full_store_reconciles_merged_remote_additions_into_live_library() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    for (name, seed_val) in [("Delete me", 1), ("Keep me", 2)] {
+        std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled(name, "Existing", tip8(8, 8, seed_val)));
+    }
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds "Remote Add" to "Existing".
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("Remote Add", "Existing", tip8(8, 8, 9)));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B hits full-store recovery while deleting "Delete me" from "Existing" and adding "Fresh" in "New".
+    tab_b.preset_store_mut().unwrap().groups.get_mut(&group_file_name("Existing")).unwrap().bytes = MAX_STORE_BYTES;
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "Delete me");
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("Fresh", "New", tip8(8, 8, 3)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert!(
+        photocraft_paint::presets::find(&tab_b.tools.presets, "Remote Add").is_some(),
+        "recover_full_store must reconcile remotely merged presets into the live library"
+    );
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "Keep me").is_some());
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "Delete me").is_none());
+}
+
+#[test]
+fn write_group_aborts_before_cas_when_merged_remote_tip_cannot_be_decoded() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Base", "Shared", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds a preset with a new tip, then that tip becomes unreadable/missing in storage.
+    let remote_tip = tip8(8, 8, 42);
+    let remote_hash = tip_hash(&remote_tip);
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("RemoteTip", "Shared", remote_tip));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+    let remote_group_bytes = mem.read(&group_file_name("Shared"), MAX_GROUP_BYTES).unwrap();
+    mem.remove(&tip_file(&remote_hash)).unwrap();
+
+    // Tab B (stale) adds a local preset and syncs: pre-CAS reconstruction must fail and leave remote intact.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("LocalAdd", "Shared", tip8(8, 8, 7)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert_eq!(
+        mem.read(&group_file_name("Shared"), MAX_GROUP_BYTES).unwrap(),
+        remote_group_bytes,
+        "remote group file must not be overwritten when merged preset reconstruction fails"
+    );
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "local write must stay pending after failed merged reconstruction");
+}
+
+#[test]
+fn tip_cleanup_skips_deletion_when_known_group_changed_remotely() {
+    let mem = MemBackend::default();
+    let shared_tip = tip8(8, 8, 77);
+    let shared_hash = tip_hash(&shared_tip);
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("InA", "GroupA", shared_tip.clone()));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Other", "GroupB", tip8(8, 8, 2)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A adds a preset referencing `shared_tip` into known group `GroupB`.
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("UsesShared", "GroupB", shared_tip));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B deletes "InA" from GroupA (leaving GroupB untouched locally) and syncs.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != "InA");
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    assert!(mem.read(&tip_file(&shared_hash), MAX_TIP_BYTES).is_ok(), "tip referenced by remotely modified known group GroupB must not be deleted");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_unaccepted_live_edits() {
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Saved", "Good", tip8(8, 8, 1)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+
+    // Add a preset in an unsaveable group (exceeds MAX_GROUP_NAME_BYTES) so backend rejects it.
+    let bad_group = "g".repeat(MAX_GROUP_NAME_BYTES + 1);
+    std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("PendingLive", &bad_group, tip8(8, 8, 2)));
+    s.brush_presets_changed();
+    s.sync_preset_store();
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev));
+
+    let opened = open(Box::new(mem.clone()));
+    let _ = s.reload_presets_from_backend(opened);
+    assert!(photocraft_paint::presets::find(&s.tools.presets, "PendingLive").is_some(), "unaccepted live brush edit must survive reload_presets_from_backend");
+    assert_ne!(s.preset_store().unwrap().synced_rev, Some(s.tools.presets_rev), "reloaded store must not mark unaccepted live edits as synchronized");
+}
+
+#[test]
+fn merge_named_items_preserves_remote_edit_when_earlier_namesake_deleted() {
+    let make_sp = |name: &str, diameter: f32| {
+        let brush = BrushSettings { size: diameter, ..Default::default() };
+        StoredPreset { name: name.into(), brush, tips: TipRefs::default(), folder: Vec::new(), captures: Default::default() }
+    };
+    let base = GroupFile {
+        format: GROUP_FORMAT.into(),
+        version: 1,
+        group: "G".into(),
+        presets: vec![make_sp("Ink", 10.0), make_sp("Ink", 20.0)],
+        tips: BTreeMap::new(),
+        current_names: true,
+    };
+    // Local deletes the first namesake (size 10), keeping the second unchanged (size 20).
+    let local = GroupFile { presets: vec![make_sp("Ink", 20.0)], ..base.clone() };
+    // Remote keeps the first unchanged (size 10) and edits the second (size 20 -> 25).
+    let remote = GroupFile { presets: vec![make_sp("Ink", 10.0), make_sp("Ink", 25.0)], ..base.clone() };
+
+    let merged = merge::merge_group(&base, &local, &remote);
+    assert_eq!(merged.presets.len(), 1, "deleted first namesake must stay deleted");
+    assert_eq!(merged.presets[0].brush.size, 25.0, "remote edit to surviving namesake must be preserved");
+
+    // Same scenario for Actions.
+    let step = |id: &str| crate::actions_cmds::ActionStep::new(id, serde_json::json!({}));
+    let a0 = crate::actions_cmds::Action::new("Run", vec![step("a.first")]);
+    let a1 = crate::actions_cmds::Action::new("Run", vec![step("a.second")]);
+    let a1_edited = crate::actions_cmds::Action::new("Run", vec![step("a.second.edited")]);
+    let act_base = ActionsFile::new(vec![a0.clone(), a1.clone()], Vec::new());
+    let act_local = ActionsFile::new(vec![a1], Vec::new());
+    let act_remote = ActionsFile::new(vec![a0, a1_edited.clone()], Vec::new());
+    let act_merged = merge::merge_actions(&act_base, &act_local, &act_remote);
+    assert_eq!(act_merged.actions, vec![a1_edited]);
+}
+
+#[test]
+fn dir_backend_compare_and_swap_and_lockfile_hidden_from_list() {
+    let dir = TempDir::new("dir-cas-lock");
+    let backend = DirBackend::new(&dir.0);
+
+    // Initial CAS expecting absent file succeeds.
+    backend.compare_and_swap("index.json", None, MAX_INDEX_BYTES, b"v1").unwrap();
+    let h1 = record_hash(b"v1");
+
+    // Stale CAS fails with current bytes.
+    let err = backend.compare_and_swap("index.json", None, MAX_INDEX_BYTES, b"v2").unwrap_err();
+    assert_eq!(err, CasError::Stale(Some(b"v1".to_vec())));
+
+    // Matching CAS succeeds.
+    backend.compare_and_swap("index.json", Some(h1), MAX_INDEX_BYTES, b"v2").unwrap();
+    let h2 = record_hash(b"v2");
+
+    // Stale compare_and_remove fails; matching succeeds.
+    assert_eq!(backend.compare_and_remove("index.json", Some(h1), MAX_INDEX_BYTES).unwrap_err(), CasError::Stale(Some(b"v2".to_vec())));
+    backend.compare_and_remove("index.json", Some(h2), MAX_INDEX_BYTES).unwrap();
+
+    // Lockfile must never appear in list().
+    let listed = backend.list().unwrap();
+    assert!(listed.iter().all(|(n, _)| n != STORE_LOCK_FILE), "lockfile must be hidden from list(): {listed:?}");
+}

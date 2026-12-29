@@ -432,7 +432,10 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
             new_dirty.insert(ACTIONS_FILE.to_string());
         }
         let mut new_committed_base: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
+        let mut new_revisions = snapshot.revisions.clone();
+        let mut new_rejected: BTreeMap<String, String> = BTreeMap::new();
         let mut merge_error: Option<String> = None;
+        let mut unreadable_group = false;
 
         for name in all_names {
             let local_dirty = s.dirty.contains(&name) || s.committed_base.contains_key(&name);
@@ -472,40 +475,59 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
                     }
                 }
                 Err(err) => {
-                    // Never overwrite a corrupt or oversized remote record.
-                    if let Some(bytes) = remote_bytes {
-                        merged_files.insert(name, bytes);
+                    // Never overwrite a corrupt or oversized remote record, and never discard the
+                    // user's local edit: keep the local copy in memory, leave its revision at
+                    // `old_rev` so IndexedDB will not overwrite the newer remote record, and mark
+                    // the record rejected so `unsaved()` stays true until the user recovers.
+                    if !name.contains('/') && name.ends_with(".pcbrushes") {
+                        unreadable_group = true;
                     }
+                    if let Some(bytes) = local_bytes {
+                        merged_files.insert(name.clone(), bytes);
+                    }
+                    if old_rev != 0 {
+                        new_revisions.insert(name.clone(), old_rev);
+                    } else {
+                        new_revisions.remove(&name);
+                    }
+                    new_committed_base.insert(name.clone(), base_bytes);
+                    new_rejected.insert(name, err.clone());
                     merge_error.get_or_insert(err);
                 }
             }
         }
 
-        // Protect any tip file scheduled for deletion if a remotely merged group still references it.
+        // Protect any tip file scheduled for deletion if a remotely merged group still references
+        // it, or if any group file is unreadable and could reference any tip.
         let mut referenced_tips: BTreeSet<String> = BTreeSet::new();
         for (name, bytes) in &merged_files {
-            if !name.contains('/')
-                && name.ends_with(".pcbrushes")
-                && let Some(hashes) = group_referenced_tips(bytes)
-            {
-                referenced_tips.extend(hashes);
+            if !name.contains('/') && name.ends_with(".pcbrushes") {
+                if let Some(hashes) = group_referenced_tips(bytes) {
+                    referenced_tips.extend(hashes);
+                } else {
+                    unreadable_group = true;
+                }
             }
+        }
+        if unreadable_group {
+            s.preserve_tips = true;
         }
         let restore_tips: Vec<String> = new_dirty
             .iter()
             .filter(|name| {
                 name.starts_with("tips/")
                     && !merged_files.contains_key(*name)
-                    && name.strip_prefix("tips/").and_then(|leaf| leaf.strip_suffix(".pctip")).is_some_and(|hash| referenced_tips.contains(hash))
+                    && (unreadable_group
+                        || name.strip_prefix("tips/").and_then(|leaf| leaf.strip_suffix(".pctip")).is_some_and(|hash| referenced_tips.contains(hash)))
             })
             .cloned()
             .collect();
         for tip_key in restore_tips {
             if let Some(bytes) = snapshot.files.get(&tip_key) {
                 merged_files.insert(tip_key.clone(), bytes.clone());
-                new_dirty.remove(&tip_key);
-                new_committed_base.remove(&tip_key);
             }
+            new_dirty.remove(&tip_key);
+            new_committed_base.remove(&tip_key);
         }
 
         let total_bytes: u64 = merged_files.values().fold(0u64, |acc, b| acc.saturating_add(b.len() as u64));
@@ -516,7 +538,8 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
             s.bytes = total_bytes;
             s.dirty = new_dirty;
             s.committed_base = new_committed_base;
-            s.file_revisions = snapshot.revisions;
+            s.file_revisions = new_revisions;
+            s.rejected.extend(new_rejected);
         }
         if let Some(err) = merge_error {
             s.error = Some(err);
@@ -524,6 +547,9 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
     }
 
     let opened = preset_store::open(Box::new(backend.clone()));
+    if !opened.warnings.is_empty() {
+        backend.state().preserve_tips = true;
+    }
     let _ = session.reload_presets_from_backend(opened);
     true
 }
@@ -1140,7 +1166,41 @@ mod tests {
         bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
         assert!(reconcile_remote(&bridge, &mut tab));
         assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
+        assert!(bridge.unsaved(), "local edit must remain unsaved when remote record is corrupt");
+        assert!(tab.patterns.items.iter().any(|p| p.name == "Local"), "local pattern edit must not be discarded");
         assert_eq!(idb.records[PATTERNS_FILE].1.as_ref(), Some(&corrupt), "corrupt remote record must never be overwritten");
+        // Retrying clears transient `error`, but rejected local edit must stay unsaved and reported.
+        bridge.retry();
+        assert!(bridge.unsaved(), "rejected corrupt-remote edit must stay unsaved after retry");
+        assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
+    }
+
+    #[test]
+    fn unreadable_group_during_reconcile_cancels_tip_deletions_and_preserves_tips() {
+        let mut idb = MockIdb::default();
+        let tip = "tips/feedface.pctip";
+        let tip_bytes: Arc<[u8]> = Arc::from(&b"tip bytes"[..]);
+        idb.records.insert(tip.into(), (1, Some(tip_bytes.clone())));
+
+        let (bridge, mut tab) = idb.hydrate();
+        assert!(!bridge.state().preserve_tips);
+        // Another tab corrupts a group file and updates index.json to force a stale conflict.
+        idb.records.insert("other.pcbrushes".into(), (1, Some(Arc::from(&b"{not valid json"[..]))));
+        idb.records.insert(INDEX_FILE.into(), (2, Some(Arc::from(&b"{\"version\":1}"[..]))));
+
+        bridge.write(INDEX_FILE, b"{\"version\":1,\"groups\":[]}").unwrap();
+        bridge.remove(tip).unwrap();
+        let batch = bridge.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+
+        assert!(reconcile_remote(&bridge, &mut tab));
+        assert!(bridge.read(tip, MAX_TIP_BYTES).is_ok(), "pending tip deletion must be cancelled when any group is unreadable");
+        assert!(bridge.state().preserve_tips, "preserve_tips must be enabled when any group is unreadable");
+        // Subsequent tip removals must be ignored while preserve_tips is active.
+        bridge.remove(tip).unwrap();
+        assert!(bridge.read(tip, MAX_TIP_BYTES).is_ok(), "preserve_tips must block subsequent tip deletions");
     }
 
     #[test]
