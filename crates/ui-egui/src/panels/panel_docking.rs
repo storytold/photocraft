@@ -85,6 +85,14 @@ pub(crate) fn is_front(app: &PhotocraftApp, id: &str) -> bool {
     layout.panel_state(&panel) == PanelState::Front || (layout.opens_in_flyout(&panel) && app.ui.flyout.as_ref() == Some(&panel))
 }
 
+/// Whether `panel` is in front ([`is_front`]) and the shell shows it: Tab and Shift+Tab hide panels that keep their
+/// place in the layout.
+pub(crate) fn is_on_screen(app: &PhotocraftApp, id: &str) -> bool {
+    let layout = app.ui.docking.layout();
+    let shows = |shell: &ShellCx| layout.place(&id.to_owned()).is_some_and(|place| shows_place(shell, layout, &place));
+    is_front(app, id) && (shows_over_hidden(app, id) || app.dock_model.shell.as_ref().is_none_or(shows))
+}
+
 /// The panel that is a transient window: a fresh launch closes it, and a toggle that finds it in front closes it.
 const TRANSIENT_PANEL: &str = "brushSettings";
 
@@ -443,6 +451,8 @@ pub(crate) struct DockModel {
     pub(super) layers_name: LayersName,
     /// The panel whose group shows while Tab or Shift+Tab hides the others ([`show_over_hidden`]).
     over_hidden: Option<OverHidden>,
+    /// The window's shell in the last pass, which says what it hides ([`is_on_screen`]).
+    shell: Option<ShellCx>,
 }
 
 /// A panel shown while the others are hidden, and the panels of its group as the last pass kept them.
@@ -479,6 +489,7 @@ impl Default for DockModel {
             flyout_layer: None,
             toolbar_extra: 0,
             over_hidden: None,
+            shell: None,
             layers_name: LayersName::default(),
         }
     }
@@ -1176,6 +1187,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, panels_hidden: bo
                 Some(Node::Dock { side: DockEdge::Start, columns, .. }) if columns.len() == 2));
     let shell = Env::of(ui).get::<ShellEntry>().0;
     let over_hidden = kept_over_hidden(app, shell.as_ref(), panels_hidden && !hide_toolbar);
+    app.dock_model.shell.clone_from(&shell);
     // A flyout hidden with the panels opens anew when they show again.
     let shown_flyout = flyout.clone().filter(|panel| {
         let kept = over_hidden.as_ref().is_some_and(|keep| keep.contains(&PanelKey::of(panel)));

@@ -1,9 +1,11 @@
 //! Window › Recent Brushes: which brushes the lists hold, the star that pins one, and what a restart keeps.
 
+use craft::settings::testing::MemoryFiles;
 use egui::accesskit::Role;
 use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::preset_store::{MemBackend, open};
 use serde_json::json;
 
 use super::*;
@@ -191,8 +193,9 @@ fn lists_saved_as_names_still_load() {
 }
 
 #[test]
-fn picks_wait_under_their_new_names_and_are_kept_at_exit() {
-    let mut h = harness(vec2(1440.0, 900.0), |app| {
+fn picks_wait_under_their_new_names_and_are_saved_at_exit() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut h = harness_over(crate::testing::services_over(&files), vec2(1440.0, 900.0), |app| {
         let n = names(app);
         for name in [&n[1], &n[0], &n[3]] {
             pick(app, name);
@@ -210,8 +213,96 @@ fn picks_wait_under_their_new_names_and_are_kept_at_exit() {
     assert_eq!(lists(h.state()).1, before);
     h.state_mut().run("brush.presets.rename", json!({"name": n[0], "newName": "Renamed"})).unwrap();
     h.run_steps(2);
-    flush(h.state_mut());
-    assert_eq!(lists(h.state()).1, [n[1].clone(), "Renamed".to_owned(), n[3].clone()]);
+    // No frame runs between these and the exit.
+    h.state_mut().run("brush.presets.rename", json!({"name": n[3], "newName": "Renamed last"})).unwrap();
+    h.state_mut().run("tools.setBrush", json!({ "preset": n[4] })).unwrap();
+    eframe::App::on_exit(h.state_mut());
+    let restarted = PhotocraftApp::new(photocraft_engine::Session::new(), crate::testing::services_over(&files));
+    assert_eq!(lists(&restarted).1, [n[4].clone(), n[1].clone(), "Renamed".to_owned(), "Renamed last".to_owned()]);
+}
+
+#[test]
+fn every_pick_of_the_control_channel_in_one_frame_is_kept() {
+    let app = app();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut app = app.with_control(rx);
+    let (n, ctx) = (names(&app), app.ctx().clone());
+    let mut replies = Vec::new();
+    let picks = [&n[1], &n[2]].map(|name| ("tools.setBrush", json!({ "preset": name })));
+    for (command, params) in picks.into_iter().chain([("brush.presets.rename", json!({"name": n[1], "newName": "Renamed"}))]) {
+        let (request, reply) = crate::control::ControlRequest::new("engine.execute", json!({"command": command, "params": params}));
+        tx.send(request).unwrap();
+        replies.push(reply);
+    }
+    app.drain_control(&ctx);
+    frame(&mut app);
+    assert_eq!(lists(&app).1[..2], [n[2].clone(), "Renamed".to_owned()]);
+}
+
+#[test]
+fn picks_after_a_library_edit_of_the_same_frame_are_of_the_brushes_that_were_picked() {
+    let mut app = app();
+    let other = names(&app)[0].clone();
+    twins(&mut app);
+    for nth in [0, 1] {
+        app.run("tools.setBrush", json!({ "preset": "Dup", "presetOccurrence": nth })).unwrap();
+        frame(&mut app);
+    }
+    app.run("brush.presets.move", json!({"name": "Dup", "occurrence": 1, "before": "Dup", "beforeOccurrence": 0})).unwrap();
+    // The second one is the first now.
+    let picks = [BrushKey::preset("Dup", 0), BrushKey::preset(&other, 0)].map(BrushPick::Select);
+    run_picks(&mut app, picks.into(), &[]);
+    frame(&mut app);
+    assert_eq!(lists(&app).1, [other, "Dup".to_owned(), "Dup#1".to_owned()]);
+}
+
+#[test]
+fn the_stored_library_moves_only_brushes_listed_before_it_loaded() {
+    let named = |app: &mut PhotocraftApp| {
+        for name in ["Drawn", "Pinned", "Saved"] {
+            let mut preset = app.session.tools.presets[0].clone();
+            (preset.name, preset.builtin) = (name.into(), false);
+            Arc::make_mut(&mut *app.session.tools.presets).push(preset);
+        }
+        app.session.brush_presets_changed();
+    };
+    let files = MemBackend::default();
+    let mut before = app();
+    before.session.attach_preset_store(open(Box::new(files.clone())));
+    // Two of each name: the store then keeps the library's order, which puts the stored brushes first.
+    named(&mut before);
+    named(&mut before);
+    before.session.sync_preset_store();
+
+    let mut app = app();
+    named(&mut app);
+    app.session.prefs.edit(|p| p.pinned_brushes = vec![BrushRef { name: "Saved".into(), occurrence: 0 }]);
+    frame(&mut app);
+    pick(&mut app, "Drawn");
+    pin(&mut app, "Pinned", true);
+    app.session.attach_preset_store(open(Box::new(files)));
+    frame(&mut app);
+    assert_eq!(lists(&app), (vec!["Saved".to_owned(), "Pinned#2".to_owned()], vec!["Drawn#2".to_owned()]));
+}
+
+#[test]
+fn a_panel_hidden_with_tab_holds_no_picks() {
+    let mut h = harness(vec2(1440.0, 900.0), |_| {});
+    let (n, ctx) = (names(h.state()), h.ctx.clone());
+    let at = h.state().ui.recent_brushes.area.expect("the panel was drawn").1.center();
+    h.event(Event::PointerMoved(at));
+    h.run_steps(2);
+    assert!(pointer_on_panel(h.state(), &ctx));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert!(crate::panel_docking::is_front(h.state(), "recentBrushes"), "it keeps its place");
+    assert!(!pointer_on_panel(h.state(), &ctx));
+    h.state_mut().run("tools.setBrush", json!({ "preset": n[2] })).unwrap();
+    h.run_steps(2);
+    assert_eq!(lists(h.state()).1[0], n[2]);
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert!(pointer_on_panel(h.state(), &ctx), "shown again");
 }
 
 #[test]
@@ -245,13 +336,17 @@ fn a_click_on_the_current_brush_brings_it_to_the_front() {
 }
 
 fn harness(size: egui::Vec2, app: impl FnOnce(&mut PhotocraftApp) + 'static) -> H {
+    harness_over(crate::Services::default(), size, app)
+}
+
+fn harness_over(services: crate::Services, size: egui::Vec2, app: impl FnOnce(&mut PhotocraftApp) + 'static) -> H {
     let builder = Harness::builder().with_size(size).with_max_steps(64).with_step_dt(1.0 / 60.0);
     let builder = if std::env::var_os("PHOTOCRAFT_RECENT_SNAPSHOT").is_some() { builder.wgpu() } else { builder };
     let mut h = builder.build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
         let mut session = photocraft_engine::Session::new();
         session.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
-        let mut a = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default());
+        let mut a = PhotocraftApp::with_context(cc.egui_ctx.clone(), session, services);
         a.ui.tool = Tool::Brush;
         app(&mut a);
         a
