@@ -203,7 +203,7 @@ pub(crate) struct MovePreview {
     /// hidden: of a drag too costly to show live, or one that is smoother that way.
     snapshot: Option<Snapshot>,
     /// The drag has its snapshot only because it is smoother ([`smoother_as_snapshot`]): it goes on
-    /// live once a view no longer suits it ([`views_suit_snapshot`]).
+    /// live once a view ([`views_suit_snapshot`]) or a tone ([`tones_suit_snapshot`]) no longer suits it.
     smoother: bool,
     /// View › Pattern Preview: pixels wrap, so a partial damage rect would leave the far edge stale.
     pattern: bool,
@@ -222,6 +222,8 @@ pub(crate) struct Snapshot {
     rx: Option<std::sync::mpsc::Receiver<photocraft_compose::Buffer>>,
     /// The render once arrived, as composited: each display converts its own texture from it.
     picture: Option<photocraft_compose::Buffer>,
+    /// The arrived picture has see-through pixels beyond its soft edges ([`see_through`]).
+    see_through: bool,
     /// Its textures, by display (`CanvasDisplay::key`; 0 unconverted): two views on monitors
     /// with different profiles each show it in their own colours, and a profile changed
     /// mid-drag converts it again.
@@ -303,7 +305,7 @@ fn start_snapshot_thread(doc: &Document, moving: &[LayerId], rect: Rect, clip: R
         let _ = tx.send(picture);
     });
     started.ok()?;
-    Some(Snapshot { asked, rect, clip, rx: Some(rx), picture: None, textures: Vec::new() })
+    Some(Snapshot { asked, rect, clip, rx: Some(rx), picture: None, see_through: false, textures: Vec::new() })
 }
 
 /// What a drag snapshot of the layers `moving` renders: `doc` with every other layer hidden (and
@@ -435,6 +437,7 @@ pub(crate) fn collect_snapshot(app: &mut PhotocraftApp, ctx: &egui::Context) {
         Ok(buf) => {
             let size = [buf.rect.width() as usize, buf.rect.height() as usize];
             if buf.px.len() == size[0] * size[1] {
+                s.see_through = see_through(&buf);
                 s.picture = Some(buf);
                 // This frame's views hide the layers under it (`display_doc`).
                 ctx.request_repaint();
@@ -445,6 +448,19 @@ pub(crate) fn collect_snapshot(app: &mut PhotocraftApp, ctx: &egui::Context) {
         // The render thread can't wake the UI: look again soon, even if the pointer rests.
         Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
     }
+}
+
+/// Whether `picture` has see-through pixels other than the thin edge the reduction softens: one whose
+/// eight neighbours are see-through too.
+fn see_through(picture: &photocraft_compose::Buffer) -> bool {
+    // Neither clear nor opaque once shown in 8 bits.
+    let soft = |p: &[f32; 4]| p[3] > 0.5 / 255.0 && p[3] < 254.5 / 255.0;
+    let w = picture.rect.width() as usize;
+    if w < 3 {
+        return false;
+    }
+    let rows: Vec<&[[f32; 4]]> = picture.px.chunks_exact(w).collect();
+    rows.windows(3).any(|three| (0..w - 2).any(|x| three.iter().all(|row| row.iter().skip(x).take(3).all(soft))))
 }
 
 /// A drag's snapshot at the pointer, as shapes for the picture slot of a canvas showing document
@@ -618,10 +634,15 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
         app.move_preview = None;
     }
     let fresh = app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision);
-    // Zoomed in, or shown another way, mid-drag: the drag goes on live. Its offsets stay, so the
-    // canvas showing the layers hidden knows what to redraw.
+    // Zoomed in, or shown another way, mid-drag, or a picture that arrives with see-through pixels over the
+    // checkerboard: the drag goes on live. Its offsets stay, so the canvas showing the layers hidden knows what to
+    // redraw.
     if fresh
-        && app.move_preview.as_ref().is_some_and(|p| p.smoother && !p.bounds.is_some_and(|b| views_suit_snapshot(app, idx, &doc, b)))
+        && app.move_preview.as_ref().is_some_and(|p| {
+            p.smoother
+                && !(p.bounds.is_some_and(|b| views_suit_snapshot(app, idx, &doc, b))
+                    && tones_suit_snapshot(app, &doc, &p.moving, p.snapshot.as_ref().is_some_and(|s| s.see_through)))
+        })
         && let Some(p) = app.move_preview.as_mut()
     {
         (p.smoother, p.too_big, p.snapshot, p.shown) = (false, false, None, None);
@@ -802,7 +823,8 @@ const SNAPSHOT_AREA_PX: u64 = 6_000_000;
 /// each offset ([`shape_renders_again`]), no fill among them is a gradient or pattern (laid out on
 /// the canvas, which stays put), no moving layer has a feathered mask (the picture is a reduced
 /// copy, and its mask is built over the canvas only), no group fades them together with layers
-/// that stay put, and the document's views suit it ([`views_suit_snapshot`]).
+/// that stay put, and the document's views ([`views_suit_snapshot`]) and the layers' tones
+/// ([`tones_suit_snapshot`]) suit it.
 fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: Option<Rect>, moving: &[LayerId]) -> bool {
     use photocraft_doc::{Layer, LayerContent};
     let Some(b) = bounds else { return false };
@@ -812,18 +834,13 @@ fn smoother_as_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds:
         || !matches!(doc.mode, photocraft_color::ColorMode::Rgb | photocraft_color::ColorMode::Grayscale)
         || doc.depth == photocraft_color::SampleType::F32
         || !views_suit_snapshot(app, idx, doc, b)
+        // Its pixels are looked at once the picture has arrived ([`display_doc`]).
+        || !tones_suit_snapshot(app, doc, moving, false)
     {
         return false;
     }
-    // Bottom to top; groups come before what they hold.
-    fn shown<'a>(layers: &'a [Layer], out: &mut Vec<&'a Layer>) {
-        for l in layers.iter().filter(|l| l.visible) {
-            out.push(l);
-            shown(l.children().unwrap_or_default(), out);
-        }
-    }
     let mut layers = Vec::new();
-    shown(&doc.layers, &mut layers);
+    visible_layers(&doc.layers, &mut layers);
     // Small layers far apart, or a mostly empty one, are redrawn live as fast as they are small:
     // what counts is the tiles they store, not the box around them.
     let stored = |l: &Layer| match l.surface() {
@@ -872,6 +889,42 @@ fn views_suit_snapshot(app: &PhotocraftApp, idx: usize, doc: &Document, bounds: 
         && !proof.enabled
         && !proof.gamut_warning
         && app.session.documents().get(idx).is_some_and(|st| st.channel_view.is_plain(doc))
+}
+
+/// The visible layers of `layers` and inside them, bottom to top; groups come before what they hold.
+fn visible_layers<'a>(layers: &'a [photocraft_doc::Layer], out: &mut Vec<&'a photocraft_doc::Layer>) {
+    for l in layers.iter().filter(|l| l.visible) {
+        out.push(l);
+        visible_layers(l.children().unwrap_or_default(), out);
+    }
+}
+
+/// Whether a snapshot of the layers `moving` of `doc`, rendered alone and drawn over the canvas, keeps
+/// their tones. Not with a type layer among them while the text blending gamma is on: it mixes type
+/// with what lies beneath, and the picture has nothing there. Nor where they are see-through over the
+/// transparency checkerboard, which the canvas mixes with them in linear light and the picture drawn
+/// over it can't: with reduced opacity, fill or mask density, or with `see_through` pixels in the
+/// picture. A visible opaque Background hides the checkerboard.
+fn tones_suit_snapshot(app: &PhotocraftApp, doc: &Document, moving: &[LayerId], see_through: bool) -> bool {
+    let mut layers = Vec::new();
+    visible_layers(&doc.layers, &mut layers);
+    layers.retain(|l| moving.contains(&l.id));
+    if layers.iter().any(|l| photocraft_compose::text_gamma(l) != 1.0) {
+        return false;
+    }
+    let backed = doc
+        .background()
+        .is_some_and(|b| b.visible && b.opacity >= 1.0 && b.fill_opacity >= 1.0 && b.mask.as_ref().is_none_or(|m| !m.enabled) && !moving.contains(&b.id));
+    if backed || super::document_display::checkerboard(app).is_none() {
+        return true;
+    }
+    !see_through
+        && !layers.iter().any(|l| {
+            l.opacity < 1.0
+                || l.fill_opacity < 1.0
+                || l.mask.as_ref().is_some_and(|m| m.enabled && m.density < 1.0)
+                || l.vector_mask.as_ref().is_some_and(|m| m.enabled && m.density < 1.0)
+        })
 }
 
 /// Whether one of `ids` lies inside `l`, at any depth.

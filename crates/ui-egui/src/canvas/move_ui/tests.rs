@@ -1521,6 +1521,16 @@ fn with_large_layer(mut app: Box<PhotocraftApp>) -> Box<PhotocraftApp> {
     app
 }
 
+/// Hides the Background, so the transparency checkerboard shows under the layers.
+fn hide_background(app: &mut PhotocraftApp) {
+    app.session
+        .edit("hide", |doc, _| {
+            doc.background_mut().unwrap().visible = false;
+            Ok(())
+        })
+        .unwrap();
+}
+
 /// Edits the active layer.
 fn edit_active(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
     app.session
@@ -1560,7 +1570,7 @@ fn in_group(app: &mut PhotocraftApp, f: fn(&mut photocraft_doc::Layer)) {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() {
-    let live: [(&str, Setup); 15] = [
+    let live: [(&str, Setup); 19] = [
         ("under a layer that stays put", |app| {
             add_above(app, |l| l.surface_mut().unwrap().fill_rect(Rect::new(9, 9, 99, 99), &[0.0, 0.0, 1.0, 1.0]));
         }),
@@ -1575,6 +1585,32 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
         }),
         ("in a group with a mask", |app| in_group(app, |g| g.mask = Some(photocraft_doc::LayerMask::reveal_all()))),
         ("in a faded group", |app| in_group(app, |g| g.opacity = 0.5)),
+        ("at 50 % over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| l.opacity = 0.5);
+        }),
+        ("at 50 % fill over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| l.fill_opacity = 0.5);
+        }),
+        ("with a mask at 50 % density over the checkerboard", |app| {
+            hide_background(app);
+            edit_active(app, |l| {
+                let mut mask = photocraft_doc::LayerMask::reveal_all();
+                mask.density = 0.5;
+                l.mask = Some(mask);
+            });
+        }),
+        ("a large type layer at 50 %", |app| {
+            app.session.execute("type.create", json!({"text": "Ab", "x": 40, "y": 120})).unwrap();
+            edit_active(app, |l| {
+                l.opacity = 0.5;
+                if let photocraft_doc::LayerContent::Text(t) = &mut l.content {
+                    // Its pixels as large as the photo's, without a font that fills the canvas.
+                    t.cache.as_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[0.0, 0.0, 0.0, 1.0]);
+                }
+            });
+        }),
         ("in Pixel Art Preview", |app| app.ui.view.pixel_art_preview = true),
         ("with Proof Colors on", |app| {
             app.session.execute("view.proofColors", json!({"on": true})).unwrap();
@@ -1706,6 +1742,38 @@ fn a_large_layer_drags_as_a_snapshot_only_where_that_looks_like_the_live_drag() 
     assert!(suits(&app), "two views zoomed out");
     super::super::document_windows::view_mut(&mut app, first).unwrap().zoom = 4.0;
     assert!(!suits(&app), "the other view zoomed in");
+}
+
+/// See-through pixels are known only from the picture: once it has arrived, a drag over the transparency
+/// checkerboard goes on live. Opaque pixels keep the picture, as do see-through ones over a Background.
+#[test]
+fn a_picture_that_arrives_see_through_over_the_checkerboard_sends_the_drag_on_live() {
+    let cases: [(&str, Setup, f32, bool); 3] = [
+        ("see-through over the checkerboard", hide_background, 0.5, true),
+        ("opaque over the checkerboard", hide_background, 1.0, false),
+        ("see-through over the Background", |_| {}, 0.5, false),
+    ];
+    for (case, setup, alpha, live) in cases {
+        let mut app = large_layer_app();
+        setup(&mut app);
+        let moving = app.session.active().unwrap().active_layer.unwrap();
+        app.session
+            .edit("paint", |doc, a| {
+                doc.layer_mut(a.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 3072, 2048), &[1.0, 0.0, 0.0, alpha]);
+                Ok(())
+            })
+            .unwrap();
+        start_costly_drag(&mut app);
+        assert!(super::snapshot_drag(&app), "{case}: the press starts the render");
+        let ctx = egui::Context::default();
+        while app.move_preview.as_ref().and_then(|p| p.snapshot.as_ref()).is_some_and(|s| s.rx.is_some()) {
+            super::collect_snapshot(&mut app, &ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (shown, _) = super::display_doc(&mut app, 0).unwrap_or_else(|| panic!("{case}: nothing shown"));
+        assert_eq!(!super::snapshot_drag(&app), live, "{case}");
+        assert_eq!(shown.layer(moving).unwrap().visible, live, "{case}: the layer itself, or hidden under its picture");
+    }
 }
 
 /// A snapshot that arrives while the pointer still rests where it pressed is not drawn over the
