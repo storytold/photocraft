@@ -271,14 +271,19 @@ pub struct FreeTransform {
     /// The box part the canvas's open press holds and what its drag does; `None` between presses
     /// ([`note_press`](Self::note_press)).
     pub(crate) drag: Option<(BoxPart, Option<BoxDrag>)>,
+
+    /// The part of the Content-Aware Scale box the open press holds, else the one a press at the pointer would take,
+    /// as the canvas last reported it: the box's Info hint follows it (#30956). `None` off the box and its handles,
+    /// and for every other box.
+    pub(crate) pointed: Option<BoxPart>,
 }
 
 /// What the Info panel's hint says about an open box ([`FreeTransform::hint_state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TransformHint {
-    /// No drag runs on the box, or Content-Aware Scale with the pointer outside it.
+    /// No drag runs on the box; for Content-Aware Scale, also the pointer is off the box and its handles.
     Idle,
-    /// Content-Aware Scale with the pointer inside the box.
+    /// Content-Aware Scale with the pointer where a drag moves the box.
     Move,
     /// A corner or an edge is dragged in Skew, Distort or Perspective mode.
     Skew,
@@ -303,16 +308,23 @@ impl FreeTransform {
     }
 
     /// What the Info panel's hint describes (#25382, #30956). `None` for what was not measured in the reference
-    /// application, which leaves the line to the active tool: Warp, Content-Aware Scale during a drag, and the other
-    /// drags (an edge scale, a move, the reference point, a corner or edge that Ctrl or Command distorts or skews in
-    /// Free mode). Where the box refuses to distort (editable type) those keys do nothing and the corner drag is a
-    /// plain scale, so it is named so.
+    /// application, which leaves the line to the active tool: Warp, Content-Aware Scale during a drag or with the
+    /// pointer on a handle or the reference point, and the other drags (an edge scale, a move, the reference point, a
+    /// corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box refuses to distort
+    /// (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
     pub(crate) fn hint_state(&self) -> Option<TransformHint> {
         if self.session.phase() == TransformPhase::Warp {
             return None;
         }
         if self.content_aware.is_some() {
-            return (!self.session.dragging()).then_some(TransformHint::Idle);
+            if self.session.dragging() {
+                return None;
+            }
+            return match self.pointed {
+                Some(BoxPart::Inside) => Some(TransformHint::Move),
+                Some(BoxPart::Corner(_) | BoxPart::Edge(_) | BoxPart::Pivot) => None,
+                _ => Some(TransformHint::Idle),
+            };
         }
         // A press that has not moved is not a drag yet, and a field's scrub holds no part of the box.
         let Some((part, kind)) = self.drag.filter(|_| self.session.dragging()) else { return Some(TransformHint::Idle) };

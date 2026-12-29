@@ -45,6 +45,8 @@ pub(super) struct Shown {
     snapped: Vec<SnapLine>,
     /// The part of the box the open press holds.
     held: Option<BoxPart>,
+    /// The part of the Content-Aware Scale box under the pointer or its press ([`FreeTransform::pointed`]).
+    pointed: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
     /// The click outside the box that `apply` reports landed within the box's zone ([`near_click`]).
@@ -90,7 +92,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, held, apply, far_press, near_click, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, pointed, apply, far_press, near_click, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
         // The pass that lands or cancels a drag ends it; the button is down for the passes between its steps.
@@ -106,7 +108,9 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         need_warp = apply_edits(t, &edits, now);
         turned = (held == Some(BoxPart::Outside)).then(|| (angle, crate::haptics::box_angle(t.session.quad())));
         t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
-        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
+        t.pointed = pointed;
+        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382) or, for
+        // Content-Aware Scale, what is under the pointer (#30956).
         if t.hint_state() != hint {
             ui.ctx().request_repaint();
         }
@@ -204,6 +208,7 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
                 out.discard = shown.discard;
+                out.pointed = shown.pointed;
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
