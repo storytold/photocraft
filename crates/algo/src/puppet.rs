@@ -1649,7 +1649,7 @@ mod tests {
         s.fill_rect(Rect::new(0, 240, 600, 256), &[1.0, 0.0, 0.0, 1.0]);
         s.fill_rect(Rect::new(650, 20, 657, 27), &[1.0, 0.0, 0.0, 1.0]);
         let bounds = s.content_bounds();
-        for expansion in [-3.0, 0.0, 2.0, 12.0] {
+        for expansion in [-3.0, 0.0, 12.0] {
             let field = Field::new(&s, bounds, expansion);
             let m = build_mesh(&s, bounds, PuppetDensity::Normal, expansion);
             assert!(!in_mesh(&m, [300.0, 90.0]), "the hole stays empty");

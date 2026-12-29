@@ -47,12 +47,11 @@ fn left(w: &Window, name: &str) -> i32 {
 
 #[test]
 fn an_arrow_after_a_click_on_layer_rows_nudges_the_selected_layers() {
-    for picked in [&["A"][..], &["A", "B"]] {
-        let mut w = window();
-        for (at, name) in picked.iter().enumerate() {
-            let row = crate::layers_panel_nodes::name_point(&w, name);
-            crate::layers_panel_nodes::click(&mut w, row, if at == 0 { Modifiers::NONE } else { Modifiers::COMMAND });
-        }
+    let mut w = window();
+    // A click on A alone, then a Ctrl/Cmd+click that adds B.
+    for (clicked, mods, picked) in [("A", Modifiers::NONE, &["A"][..]), ("B", Modifiers::COMMAND, &["A", "B"])] {
+        let row = crate::layers_panel_nodes::name_point(&w, clicked);
+        crate::layers_panel_nodes::click(&mut w, row, mods);
         let selected = w.state().session.active().unwrap().selected_layers().to_vec();
         assert_eq!(selected.len(), picked.len(), "{picked:?}: the clicks select the rows");
         let before: Vec<i32> = ["A", "B"].iter().map(|n| left(&w, n)).collect();
@@ -135,4 +134,25 @@ fn an_arrow_in_the_same_batch_as_a_canvas_click_nudges_the_layer_it_selects() {
     assert_eq!(picked, ["B"], "the canvas click selects B");
     assert_eq!(left(&w, "A"), before[0], "the layer the canvas click deselects stays put");
     assert!(left(&w, "B") > before[1], "the clicked layer takes the nudge");
+}
+
+/// #27028: with the rows focused by a click, a shortcut the user gave Ctrl+Right runs and nudges nothing, as with the
+/// canvas focused.
+#[test]
+fn a_custom_ctrl_arrow_after_a_row_click_runs_its_command() {
+    let mut w = window();
+    w.state_mut().session.edit_prefs(|p| {
+        p.shortcuts.insert("view.zoomIn".into(), "Cmd+Right".into());
+    });
+    w.run_steps(3);
+    let a = crate::layers_panel_nodes::name_point(&w, "A");
+    crate::layers_panel_nodes::click(&mut w, a, Modifiers::NONE);
+    let (x, zoom) = (left(&w, "A"), w.state().current_zoom());
+    for pressed in [true, false] {
+        w.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::COMMAND });
+        w.step();
+    }
+    w.run_steps(3);
+    assert!(w.state().current_zoom() > zoom, "the bound arrow zooms in");
+    assert_eq!(left(&w, "A"), x, "and nudges nothing");
 }

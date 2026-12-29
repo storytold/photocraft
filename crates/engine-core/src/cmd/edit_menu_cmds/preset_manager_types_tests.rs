@@ -103,17 +103,17 @@ fn tools_list_every_tool_preset_and_edits_reach_the_tool_presets_panel() {
     assert!(presets.len() >= 3, "{presets:?}");
     assert_eq!(manager(&mut s, "tools"), presets);
 
-    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Wide Frame"})).unwrap();
+    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Frame"})).unwrap();
     let renamed = panel_presets(&mut s);
-    assert_eq!(renamed[1], "Wide Frame");
+    assert_eq!(renamed[1], "Frame");
     assert_eq!(renamed.len(), presets.len());
 
     s.execute(CMD, json!({"action": "move", "kind": "tools", "index": 1, "to": 0})).unwrap();
-    assert_eq!(panel_presets(&mut s)[0], "Wide Frame");
+    assert_eq!(panel_presets(&mut s)[0], "Frame");
 
-    s.execute(CMD, json!({"action": "delete", "kind": "tools", "name": "Wide Frame"})).unwrap();
+    s.execute(CMD, json!({"action": "delete", "kind": "tools", "name": "Frame"})).unwrap();
     let left = panel_presets(&mut s);
-    assert!(!left.contains(&"Wide Frame".to_string()) && left.len() == presets.len() - 1, "{left:?}");
+    assert!(!left.contains(&"Frame".to_string()) && left.len() == presets.len() - 1, "{left:?}");
     assert_eq!(manager(&mut s, "tools"), left);
 }
 
@@ -129,6 +129,24 @@ fn a_tool_preset_move_is_refused_while_sort_by_tool_is_on() {
     s.presets_mut().tool_presets_sorted = false;
     s.execute(CMD, json!({"action": "move", "kind": "tools", "index": 1, "to": 0})).unwrap();
     assert_eq!(panel_presets(&mut s)[0], before[1], "moves again once Sort by Tool is off");
+}
+
+/// autocraft-bot: a loaded set can hold a name twice; a rename or delete changes the picked row, not the first of the name.
+#[test]
+fn an_edit_of_a_repeated_tool_preset_name_changes_the_picked_row() {
+    use crate::presets::tools::ToolPreset;
+    let mut s = crate::session();
+    s.presets_mut().tool_presets =
+        [("Twin", "brush"), ("Twin", "crop")].map(|(name, tool)| ToolPreset { name: name.into(), tool: tool.into(), options: json!({}) }).into();
+    let rows = |s: &Session| s.presets().tool_presets.iter().map(|p| (p.name.clone(), p.tool.clone())).collect::<Vec<_>>();
+    let row = |name: &str, tool: &str| (name.to_string(), tool.to_string());
+
+    s.execute(CMD, json!({"action": "rename", "kind": "tools", "index": 1, "newName": "Other"})).unwrap();
+    assert_eq!(rows(&s), [row("Twin", "brush"), row("Other", "crop")]);
+
+    s.presets_mut().tool_presets[1].name = "Twin".into();
+    s.execute(CMD, json!({"action": "delete", "kind": "tools", "index": 1})).unwrap();
+    assert_eq!(rows(&s), [row("Twin", "brush")]);
 }
 
 /// CodeRabbit: a suffixed user contour name stays within the 255 characters a reload keeps, so the suffix cannot move to
