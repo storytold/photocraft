@@ -505,6 +505,7 @@ fn place_aligned(doc: &mut Document, cmd: &str, ids: &[LayerId], placed: &[Layer
                 for frame in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
                     *frame = translate_checked(frame, extra)?;
                 }
+                v.moved = (v.moved.0.saturating_add(extra.0), v.moved.1.saturating_add(extra.1));
             }
             // A generative layer's variations move with the pixels it shows (#17243).
             if let Some(g) = &mut l.generative {

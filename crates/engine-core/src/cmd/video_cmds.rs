@@ -866,12 +866,21 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.replaceFootage".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, fps, fps_stated } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, fps, fps_stated } = load_frames(&path, fmt, &footage_import_options(s))?;
     // Only timing the file states replaces the layer's rate; an untimed still keeps it.
     let fps = fps.filter(|_| fps_stated);
     let mut out = edit_video(s, "Replace Footage", move |v| {
         if let Some(rate) = fps {
             v.fps = rate;
+        }
+        // Footage takes the place of the footage before it (#31784). On a blank video layer it lands at the origin.
+        if matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
+            let (dx, dy) = v.moved;
+            for frame in &mut frames {
+                *frame = crate::layer_multi_cmds::shift_surface(frame, dx, dy);
+            }
+        } else {
+            v.moved = (0, 0);
         }
         v.original_frames = Some(frames.clone());
         v.frames = frames;
@@ -1325,6 +1334,9 @@ mod clip_start_tests;
 
 #[cfg(test)]
 mod replace_footage_enabled_tests;
+
+#[cfg(test)]
+mod replace_footage_position_tests;
 
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
