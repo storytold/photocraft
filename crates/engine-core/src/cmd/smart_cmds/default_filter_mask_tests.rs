@@ -233,3 +233,34 @@ fn dragging_one_filter_leaves_the_target_mask_alone() {
     assert_eq!(filters(&s, b), 2);
     assert_eq!(mask(&s, b), Some(white));
 }
+
+#[test]
+fn psd_export_of_a_stack_mode_object_warns_only_about_a_mask_it_cannot_carry() {
+    for case in ["white", "selection", "black"] {
+        let (mut s, id) = smart_session("rgb", 8);
+        s.execute("layer.smartObjects.stackMode.mean", json!({})).unwrap();
+        if case == "selection" {
+            s.execute("select.rect", json!({"x": 10, "y": 6, "width": 12, "height": 10})).unwrap();
+        }
+        s.execute(BLUR, json!({"radius": 3})).unwrap();
+        if case == "black" {
+            s.edit("setup", |doc, _| {
+                let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("not a smart object") };
+                sm.filter_mask = Some(LayerMask::hide_all());
+                Ok(())
+            })
+            .unwrap();
+        }
+        let exported = photocraft_io::export(&s.active().unwrap().doc, "test.psd", &Default::default()).unwrap();
+        let warned = exported.warnings.iter().any(|w| w.contains("smart filter mask was not written"));
+        assert_eq!(warned, case != "white", "{case}: {:?}", exported.warnings);
+        if case == "white" {
+            let reopened = photocraft_io::import("test.psd", &exported.bytes).unwrap().document;
+            let kept = reopened.walk().into_iter().find_map(|(_, _, l)| match &l.content {
+                LayerContent::Smart(sm) => sm.filter_mask.clone(),
+                _ => None,
+            });
+            assert_eq!(kept, mask(&s, id), "the white mask comes back from the switches");
+        }
+    }
+}
