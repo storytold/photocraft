@@ -67,6 +67,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        notify_open: false,
     };
     let mut app = PhotocraftApp::new(session, crate::Services::default());
     app.sync_views();

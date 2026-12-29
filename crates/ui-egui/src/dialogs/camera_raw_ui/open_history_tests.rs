@@ -241,3 +241,93 @@ fn undo_after_subsequent_edit_returns_to_developed_state() {
     assert_eq!(st.doc.depth, SampleType::U8);
     assert_eq!(st.doc.resolution_dpi, 300.0);
 }
+
+#[test]
+fn open_document_script_after_unchanged_dialog_stays_undoable() {
+    let (mut baseline_app, dng) = default_raw_app();
+    let baseline_ctx = baseline_app.ctx().clone();
+    baseline_app.open_bytes("IMG_0030.dng", &dng).unwrap();
+    let baseline_raw = take_queued(&mut baseline_app).unwrap();
+    open_raw(&mut baseline_app, &baseline_ctx, baseline_raw).unwrap();
+    menu(&mut baseline_app, &baseline_ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let developed_pixels = sample_pixels(&baseline_app);
+    let developed_profile = baseline_app.session.active().unwrap().doc.icc_profile.clone();
+
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.session
+        .execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "openDocument", "steps": [["image.imageRotation.90cw", {}]]}}))
+        .unwrap();
+    app.open_bytes("IMG_0030.dng", &dng).unwrap();
+    {
+        let st = app.session.active().unwrap();
+        let bounds = st.doc.bounds();
+        assert_eq!((bounds.width(), bounds.height()), (48, 32), "Open Document script must wait until RAW dialog commits");
+        assert!(!st.is_dirty());
+    }
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+
+    {
+        let st = app.session.active().unwrap();
+        let bounds = st.doc.bounds();
+        assert_eq!((bounds.width(), bounds.height()), (32, 48), "Open Document rotation runs once after RAW dialog commits");
+        assert_eq!(st.history.entries().len(), 2, "history has Open plus the script rotation: {:?}", st.history.entries());
+        assert_eq!(st.history.entries()[0], "Open");
+        assert!(st.history.can_undo(), "script edit must remain undoable");
+        assert!(st.is_dirty(), "script edit must leave document modified");
+    }
+
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    let st = app.session.active().unwrap();
+    let bounds = st.doc.bounds();
+    assert_eq!((bounds.width(), bounds.height()), (48, 32), "Undo restores the unrotated developed image");
+    assert_eq!(sample_pixels(&app), developed_pixels, "Undo restores the developed pixels");
+    assert_eq!(st.doc.icc_profile, developed_profile, "Undo preserves the developed profile");
+    assert_eq!(st.doc.depth, SampleType::U16);
+    assert_eq!(st.history.entries(), ["Open"]);
+    assert!(!st.history.can_undo());
+    assert!(!app.session.is_enabled("history.undo"));
+}
+
+#[test]
+fn open_document_script_after_background_redevelop_fires_once_on_replacement() {
+    let (mut app, dng) = default_raw_app();
+    let ctx = app.ctx().clone();
+    app.session
+        .execute("file.scripts.scriptEventsManager", json!({"enabled": true, "add": {"event": "openDocument", "steps": [["image.imageRotation.90cw", {}]]}}))
+        .unwrap();
+    app.open_bytes("IMG_0031.dng", &dng).unwrap();
+    let original_id = app.session.active().unwrap().doc.id;
+    let raw = take_queued(&mut app).expect("raw open queues dialog");
+    open_raw(&mut app, &ctx, raw).unwrap();
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 0.5, "contrast": 20}, "commit": true}})).unwrap().unwrap();
+
+    let start = std::time::Instant::now();
+    while !app.raw_redevelop.is_empty() && start.elapsed() < std::time::Duration::from_secs(30) {
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty(), "background redevelop and filter jobs finished");
+
+    {
+        let st = app.session.active().unwrap();
+        assert_ne!(st.doc.id, original_id, "sensor edit replaced the document");
+        let bounds = st.doc.bounds();
+        assert_eq!((bounds.width(), bounds.height()), (32, 48), "Open Document rotation runs once on the replacement document");
+        assert_eq!(st.history.entries().len(), 2, "history has Open plus the script rotation: {:?}", st.history.entries());
+        assert_eq!(st.history.entries()[0], "Open");
+        assert!(st.history.can_undo());
+        assert!(st.is_dirty());
+    }
+
+    assert_eq!(app.session.execute("history.undo", json!({})).unwrap(), json!(true));
+    let st = app.session.active().unwrap();
+    let bounds = st.doc.bounds();
+    assert_eq!((bounds.width(), bounds.height()), (48, 32));
+    assert_eq!(st.history.entries(), ["Open"]);
+    assert!(!st.history.can_undo());
+    assert!(!app.session.is_enabled("history.undo"));
+}

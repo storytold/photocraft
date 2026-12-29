@@ -54,6 +54,8 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+    /// Fire Open Document once interactive RAW development and history finalization finish.
+    pub(super) notify_open: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -108,6 +110,7 @@ pub fn queue_open_dialog(
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
+        notify_open: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -339,15 +342,17 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         }
         photocraft_engine::jobs::Started::Job(job) => {
             let defaults = app.session.prefs().raw_defaults.clone();
+            let mut pending_raw = raw.clone();
+            pending_raw.notify_open = false;
             app.raw_redevelop.push(Redevelop {
                 job,
                 params: params.clone(),
-                raw: raw.clone(),
+                raw: pending_raw,
                 filter_step: false,
                 defaults,
                 back_to_filmstrip: None,
                 remember: false,
-                notify_open: false,
+                notify_open: raw.notify_open,
             });
             app.ui.status = label;
             app.ui.status_error = false;
@@ -480,15 +485,17 @@ fn finish_open_raw(
             && let Some(job) = r.get("job").and_then(Value::as_u64)
         {
             let job = photocraft_engine::jobs::JobId(job);
+            let mut pending_raw = raw.clone();
+            pending_raw.notify_open = false;
             app.raw_redevelop.push(Redevelop {
                 job,
                 params: rest.clone(),
-                raw: raw.clone(),
+                raw: pending_raw,
                 filter_step: true,
                 defaults: d.clone(),
                 back_to_filmstrip: None,
                 remember: false,
-                notify_open: false,
+                notify_open: raw.notify_open,
             });
             result["filter"] = r;
             mark_unmodified(app, index);
@@ -502,6 +509,9 @@ fn finish_open_raw(
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
     finish_open_history(app, index);
+    if raw.notify_open {
+        fire_document_opened(app, raw.document);
+    }
     Ok(result)
 }
 
@@ -537,6 +547,7 @@ pub fn opened_without_dialog(
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        notify_open: false,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
         raw.crop = report.crop;
@@ -627,13 +638,30 @@ fn finish_open_history(app: &mut PhotocraftApp, index: usize) {
     app.sync_views();
 }
 
-/// A no-dialog open can start a sensor job followed by a filter job. Each completion
-/// transfers the event to the next job, or fires it for the original document once unlocked.
+/// A raw open can wait in the open-time RAW dialog or run a sensor job followed by a filter job.
+/// Each stage transfers the Open Document event to the next, or fires it once the final document
+/// is developed and its opening history state is finalized.
 pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
+    let mut deferred = false;
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == document) {
+        held.raw.notify_open = true;
+        deferred = true;
+    }
+    if let Some(raw) = app.raw.as_mut().and_then(|session| session.raw_open.as_mut()).filter(|raw| raw.document == document) {
+        raw.notify_open = true;
+        deferred = true;
+    }
+    if deferred {
+        return;
+    }
     if let Some(job) = app.raw_redevelop.iter_mut().find(|job| job.raw.document == document) {
         job.notify_open = true;
         return;
     }
+    fire_document_opened(app, document);
+}
+
+fn fire_document_opened(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
     let Some(index) = document_index(app, document) else { return };
     let previous = app.session.active().map(|state| state.doc.id);
     app.session.set_active(index);
