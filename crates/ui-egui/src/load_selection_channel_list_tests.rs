@@ -150,3 +150,26 @@ fn a_separator_sits_between_the_layer_entries_and_the_alpha_channels_only_when_b
     alpha(&mut alphas_only, "Alpha 1");
     assert_eq!(drawn(alphas_only, "Alpha 1"), ["Alpha 1"]);
 }
+
+/// Indexed Color, Multichannel, Bitmap and Duotone documents were not measured and keep the list from before, with the
+/// composite and Selection, although their layers store RGB or Gray pixels.
+#[test]
+fn indexed_multichannel_bitmap_and_duotone_documents_keep_the_old_list() {
+    let ink = json!({"name": "Red", "color": "#ff0000"});
+    let steps: [(&str, Vec<(&str, serde_json::Value)>); 4] = [
+        ("Indexed Color", vec![("image.mode.indexedColor", json!({}))]),
+        ("Multichannel", vec![("image.mode.multichannel", json!({}))]),
+        ("Bitmap", vec![("image.mode.grayscale", json!({})), ("image.mode.bitmap", json!({"method": "threshold"}))]),
+        ("Duotone", vec![("image.mode.grayscale", json!({})), ("image.mode.duotone", json!({"type": "monotone", "inks": [ink]}))]),
+    ];
+    for (name, commands) in steps {
+        let mut app = app();
+        for (command, params) in commands {
+            app.run(command, params).unwrap();
+        }
+        alpha(&mut app, "Alpha 1");
+        let list = ids(&mut app);
+        assert!(list.contains(&"selection".to_owned()), "{name}: the old list ends with Selection: {list:?}");
+        assert!(list.len() > 2, "{name}: the composite comes first, as before: {list:?}");
+    }
+}

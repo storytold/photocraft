@@ -1696,8 +1696,9 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             let mut first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
             // RGB, CMYK and Grayscale documents list the active layer's own entries by name, a separator, then the
             // alpha channels, with no composite, colour channels or Selection (#30737). The other modes were not
-            // measured and keep the list above.
-            let layered = matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale);
+            // measured and keep the list above: the document's own mode decides, as Indexed Color and Multichannel
+            // layers store RGB pixels and Bitmap and Duotone ones Gray.
+            let layered = matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale);
             let mut layer_entries: Vec<(String, Label)> = Vec::new();
             if layered {
                 let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
