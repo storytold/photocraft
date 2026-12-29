@@ -16,7 +16,7 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
         return res;
     }
     // Channel value at a point averaged over five taps.
-    let value = |x: f32, y: f32, c: usize| -> f32 {
+    let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
         let mut visible = Vec::with_capacity(5);
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
@@ -27,10 +27,17 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
             }
         }
         if visible.is_empty() {
-            let dots = Rect::new((x - rmax).floor() as i32, (y - rmax).floor() as i32, (x + rmax).ceil() as i32, (y + rmax).ceil() as i32).intersect(&clip);
+            // Screen-relative centre in f64 and a pixel of slack: the coverage test is relative
+            // to the origin, and layer pixels outside the bounds still count.
+            let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
+            let reach = f64::from(rmax) + 1.0;
+            let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
+            let dots =
+                Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
+                    .intersect(&src.rect);
             let closest =
                 (dots.y0..dots.y1).flat_map(|iy| (dots.x0..dots.x1).map(move |ix| (ix, iy))).filter(|&(ix, iy)| src.get(ix, iy, cc) > 0.0).min_by(|&a, &b| {
-                    let dist = |(ix, iy): (i32, i32)| (ix as f32 + 0.5 - x).powi(2) + (iy as f32 + 0.5 - y).powi(2);
+                    let dist = |(ix, iy): (i32, i32)| ((f64::from(ix) + 0.5 - bx - cx) as f32).powi(2) + ((f64::from(iy) + 0.5 - by - cy) as f32).powi(2);
                     dist(a).total_cmp(&dist(b))
                 });
             visible.resize(5, closest.map_or(0.0, |(ix, iy)| src.get(ix, iy, c)));
@@ -59,8 +66,9 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
                         continue;
                     }
                     // Back to document space to read the cell's value.
-                    let (dx, dy) = (mu * co - mv * s + ox, mu * s + mv * co + oy);
-                    let raw = value(dx, dy, c).clamp(0.0, 1.0);
+                    let rel = (mu * co - mv * s, mu * s + mv * co);
+                    let (dx, dy) = (rel.0 + ox, rel.1 + oy);
+                    let raw = value(dx, dy, rel, c).clamp(0.0, 1.0);
                     let ink = if sub { raw } else { 1.0 - raw };
                     // Dot area tracks ink: πr² = ink·cell² until dots touch, then grow to cover the corners.
                     let touch = std::f32::consts::FRAC_PI_4;

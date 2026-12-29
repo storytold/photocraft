@@ -41,7 +41,8 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
         return res;
     }
     // Channel value at a point averaged over five taps.
-    let value = |x: f32, y: f32, c: usize| -> f32 {
+    // `rel` is the dot centre relative to the screen origin, as the coverage test sees it.
+    let value = |x: f32, y: f32, rel: (f32, f32), c: usize| -> f32 {
         let d = cell * 0.25;
         let mut taps = [0.0; 5];
         let mut count = 0;
@@ -58,12 +59,19 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
             // visible pixel in its footprint, independently of which tile asked first.
             let mut best = f32::INFINITY;
             let mut nearest = 0.0;
+            // The footprint is built from the screen-relative centre in f64, with a pixel of
+            // slack at every side for the antialiased edge, so adding a large origin in f32
+            // cannot drop a covered pixel. Layer pixels outside the screen bounds count too.
+            let (cx, cy) = (f64::from(rel.0), f64::from(rel.1));
+            let reach = f64::from(rmax) + 1.0;
+            let (bx, by) = (f64::from(b.x0), f64::from(b.y0));
             let footprint =
-                Rect::new((x - rmax).floor() as i32, (y - rmax).floor() as i32, (x + rmax).ceil() as i32, (y + rmax).ceil() as i32).intersect(&clip);
+                Rect::new((bx + cx - reach).floor() as i32, (by + cy - reach).floor() as i32, (bx + cx + reach).ceil() as i32, (by + cy + reach).ceil() as i32)
+                    .intersect(&src.rect);
             for iy in footprint.y0..footprint.y1 {
                 for ix in footprint.x0..footprint.x1 {
                     if src.get(ix, iy, cc) > 0.0 {
-                        let distance = (ix as f32 + 0.5 - x).powi(2) + (iy as f32 + 0.5 - y).powi(2);
+                        let distance = ((f64::from(ix) + 0.5 - bx - cx) as f32).powi(2) + ((f64::from(iy) + 0.5 - by - cy) as f32).powi(2);
                         if distance < best {
                             best = distance;
                             nearest = src.get(ix, iy, c);
@@ -107,11 +115,12 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                         continue;
                     }
                     // Back to document space to read the cell's value.
-                    let (dx, dy) = (mu * co - mv * s + ox, mu * s + mv * co + oy);
+                    let rel = (mu * co - mv * s, mu * s + mv * co);
+                    let (dx, dy) = (rel.0 + ox, rel.1 + oy);
                     // The five source taps and ink-to-radius mapping depend only on
                     // the screen cell, not on the output pixel inside that cell.
                     let radius = || {
-                        let raw = value(dx, dy, c).clamp(0.0, 1.0);
+                        let raw = value(dx, dy, rel, c).clamp(0.0, 1.0);
                         let ink = if sub { raw } else { 1.0 - raw };
                         let touch = std::f32::consts::FRAC_PI_4;
                         if ink <= touch {

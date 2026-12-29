@@ -44,3 +44,50 @@ fn dots_at_transparent_edges_match_a_solid_fill_and_keep_alpha() {
         }
     }
 }
+
+/// Filters `visible` pixels (white, opaque) on a transparent white layer and a solid white fill over the
+/// layer `extent`, with the screen anchored at `canvas`, and compares every visible pixel.
+fn assert_white_shape_matches_solid(extent: Rect, canvas: Rect, visible: &[Rect], max_radius: f32, tiles: &[i32]) {
+    let params = FilterParams::ColorHalftone { max_radius, angles: [0.0; 4] };
+    let format = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let n = format.channels();
+    let mut solid = Surface::new(format);
+    solid.write_interleaved(extent, &[255u8].repeat(extent.size().area() as usize * n));
+    let mut shape = Surface::new(format);
+    let mut pixels = Vec::new();
+    for y in extent.y0..extent.y1 {
+        for x in extent.x0..extent.x1 {
+            let on = visible.iter().any(|r| r.contains(x, y));
+            pixels.extend_from_slice(&[255, 255, 255, if on { 255 } else { 0 }]);
+        }
+    }
+    shape.write_interleaved(extent, &pixels);
+    let expected = apply_tiled(&solid, &params, extent, canvas, None, 64, Some(extent)).read_region(extent);
+    for &tile in tiles {
+        let actual = apply_tiled(&shape, &params, extent, canvas, None, tile, Some(extent)).read_region(extent);
+        for (i, ((got, want), input)) in actual.chunks_exact(n).zip(expected.chunks_exact(n)).zip(pixels.chunks_exact(n)).enumerate() {
+            let on = input[3] != 0;
+            assert_eq!((got[3] * 255.0).round() as u8, input[3], "alpha at {i}, tile {tile}");
+            if on {
+                assert_eq!(&got[..3], &want[..3], "pixel {i}, tile {tile}");
+            }
+        }
+    }
+}
+
+#[test]
+fn dots_reaching_layer_pixels_off_the_canvas_match_a_solid_fill() {
+    // The layer starts left of the canvas; the opaque patch around (-6, 5) lies in the part that
+    // the screen bounds do not cover, and every tap of the dot near (-5.66, 5.66) is transparent.
+    let extent = Rect::new(-40, -30, 60, 50);
+    let canvas = Rect::new(0, 0, 60, 50);
+    assert_white_shape_matches_solid(extent, canvas, &[Rect::new(-8, 4, -4, 7)], 8.0, &[16, 37, 256]);
+}
+
+#[test]
+fn dots_at_an_offset_screen_origin_still_reach_a_pixel_inside_their_coverage() {
+    // The first dot's centre is about (70.00357, 70.00357) from the origin, which an f32 sum with
+    // 65536 rounds to 65606; pixel (65705, 70) is still inside the 99.5 pixel coverage radius.
+    let extent = Rect::new(65_536, 0, 65_536 + 212, 212);
+    assert_white_shape_matches_solid(extent, extent, &[Rect::new(65_705, 70, 65_706, 71)], 99.0, &[256]);
+}
