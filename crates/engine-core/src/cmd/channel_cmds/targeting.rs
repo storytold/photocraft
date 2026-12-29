@@ -518,7 +518,14 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
             }
         }
         // The INK_FILTERS outside that table (Shape Blur, Displace, Shear, ZigZag, Facet, Fragment, Trace Contour).
-        Target::Alpha(i) if INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len()) => Some(Ok(())),
+        // The runner resolves a layer before it reaches the channel, so a document without one stays refused.
+        Target::Alpha(i)
+            if INK_FILTERS.contains(&id)
+                && s.active().is_some_and(|st| st.channel_view.all_inks && i < st.doc.channels.len())
+                && crate::commands::layer_param(s, p).is_ok() =>
+        {
+            Some(Ok(()))
+        }
         _ => None,
     }
 }
@@ -751,10 +758,12 @@ pub const INK_FILTERS: [&str; 27] = [
 
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
 /// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
-/// Displace with the document as its own map, which each ink would change for the next.
+/// Displace with the document as its own map, which each ink would change for the next, and not in a
+/// document without a layer (a Multichannel PSD has none), where the filter runner has no layer to start from.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
     INK_FILTERS.contains(&id)
         && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
+        && crate::commands::layer_param(s, params).is_ok()
         && !crate::filters_ext::maps_by_active_document(s, params)
 }
 

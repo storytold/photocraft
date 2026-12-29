@@ -131,3 +131,44 @@ fn explicit_seed_is_preserved_across_inks_and_in_journal() {
     let (_, last_params) = crate::filters::last_filter(&s).unwrap();
     assert_eq!(last_params, Value::Object(serde_json::Map::from_iter([("seed".into(), json!(77))])));
 }
+
+/// A Multichannel PSD opens with its channels and no layers: the plates have no layer for the filter to start from.
+fn layerless(s: &mut Session) {
+    s.edit("strip layers", |doc, active| {
+        doc.layers.clear();
+        *active = None;
+        Ok(())
+    })
+    .unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(s.active().unwrap().channel_view.all_inks && doc(s).layers.is_empty());
+}
+
+#[test]
+fn layerless_multichannel_keeps_clouds_and_last_filter_disabled() {
+    for id in [CLOUDS, DIFFERENCE] {
+        let mut s = converted(8);
+        s.execute(id, json!({})).unwrap();
+        layerless(&mut s);
+        let before = channels(&s);
+        assert!(!s.is_enabled(id), "{id} needs a layer to start from");
+        assert!(!s.is_enabled("filter.lastFilter"), "Last Filter repeating {id} needs a layer too");
+        assert!(s.execute(id, json!({})).is_err());
+        assert_eq!(channels(&s), before, "{id}: a refused run leaves every plate as it was");
+    }
+}
+
+#[test]
+fn drawn_seed_past_u32_is_replaced_once_for_the_whole_run() {
+    for id in [CLOUDS, DIFFERENCE] {
+        let mut s = converted(8);
+        let reply = s.execute(id, json!({"_drawnSeed": 4_294_967_296u64})).unwrap();
+        let seed = reply["filter"]["seed"].as_u64().expect("drawn seed in filter reply");
+        assert!(seed != 0 && u32::try_from(seed).is_ok(), "{id}: one valid seed, got {seed}");
+        let after = channels(&s);
+        if id == CLOUDS {
+            assert_eq!(after[0], after[1]);
+            assert_eq!(after[1], after[2]);
+        }
+    }
+}

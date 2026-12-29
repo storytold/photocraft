@@ -2458,7 +2458,8 @@ impl Session {
         // passed via `DRAWN_SEED` so the journal and recorded actions keep no seed.
         if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
             && params.get("seed").and_then(Value::as_f64).is_none_or(|n| (n.round() as i64 as u32) == 0)
-            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).unwrap_or(0) == 0
+            // A supplied seed the renderer would reject (zero, or past u32) is drawn over once for the whole run.
+            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).is_none_or(|v| v == 0)
         {
             if !params.is_object() {
                 params = json!({});
