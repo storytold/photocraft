@@ -84,8 +84,8 @@ fn empty_ellipse_drags_warn_once_and_keep_one_history_state() {
             for feather in [0.0, 3.0] {
                 for (width, height) in [(1.0, 1.0), (1.0, 4.0), (4.0, 1.0)] {
                     let mut app = app(depth);
-                    app.ui.tool_options.anti_alias = anti_alias;
-                    app.ui.tool_options.feather = feather;
+                    app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
+                    app.ui.tool_options.set_feather(Tool::EllipseMarquee, feather);
                     let before = history(&app).0;
                     empty_drag(&mut app, width, height, Modifiers::NONE);
                     assert!(no_selection(&app), "clipped {width}x{height}, AA={anti_alias}, feather={feather}, depth={depth}");
@@ -104,7 +104,7 @@ fn on_canvas_one_pixel_drags_warn() {
     for anti_alias in [false, true] {
         for (width, height) in [(0.8, 0.8), (0.8, 3.0), (3.0, 0.8)] {
             let mut app = app(8);
-            app.ui.tool_options.anti_alias = anti_alias;
+            app.ui.tool_options.set_selection_anti_alias(Tool::EllipseMarquee, anti_alias);
             let before = history(&app).0;
             drag(&mut app, width, height, Modifiers::NONE);
             let (command, params) = app.session.journal.last().unwrap();
@@ -165,12 +165,22 @@ fn clicks_nonempty_results_and_other_tools_keep_their_behavior() {
     assert_eq!(alerts(&click), 0);
     assert_eq!(history(&click), before, "a click is not a committed ellipse drag");
 
-    for tool in [Tool::EllipseMarquee, Tool::RectMarquee, Tool::Lasso] {
+    for tool in [Tool::EllipseMarquee, Tool::RectMarquee] {
         let mut app = app(8);
         app.ui.tool = tool;
         drag(&mut app, 12.0, 12.0, Modifiers::NONE);
         assert_eq!(alerts(&app), 0, "{tool:?}: nonempty/other tool");
     }
+
+    // The Lasso needs an outline with an area: along a line it selects nothing and warns (#34060).
+    let mut lasso = app(8);
+    lasso.ui.tool = Tool::Lasso;
+    tool_event(&mut lasso, ToolEvent::Down { x: 20.1, y: 20.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Move { x: 35.1, y: 20.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Move { x: 35.1, y: 35.1, pressure: 1.0 }, Modifiers::NONE);
+    tool_event(&mut lasso, ToolEvent::Up { x: 35.1, y: 35.1 }, Modifiers::NONE);
+    assert!(!no_selection(&lasso), "the outline selects pixels");
+    assert_eq!(alerts(&lasso), 0, "a nonempty Lasso drag doesn't warn");
 
     let mut add = app(8);
     add.run("select.rect", json!({"x": 2, "y": 2, "width": 4, "height": 4})).unwrap();
