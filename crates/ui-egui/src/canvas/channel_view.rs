@@ -134,21 +134,24 @@ fn proxy(doc: &Document, r: Rect, factor: u32) -> Option<Document> {
 /// Composite RGBA (over white, like Photoshop's channel views) at `factor` stride.
 /// Render in bands instead of allocating a full-resolution float composite to sample a preview.
 fn composite(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
+    map_composite(doc, r, factor, over_white)
+}
+
+fn over_white(p: [f32; 4]) -> [f32; 4] {
+    let a = p[3].clamp(0.0, 1.0);
+    [p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]
+}
+
+/// Convert each band straight to the caller's output format, on the same grid for proxy and full composites.
+fn map_composite<T>(doc: &Document, r: Rect, factor: u32, pixel: impl Fn([f32; 4]) -> T) -> Vec<T> {
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
     if let Some(p) = proxy(doc, r, factor) {
-        let mut out = Vec::with_capacity((w * h) as usize);
-        let _ = photocraft_compose::render_bands(&p, Rect::new(0, 0, w as i32, h as i32), 0, |band| -> Result<(), ()> {
-            out.extend(band.px.iter().map(|p| {
-                let a = p[3].clamp(0.0, 1.0);
-                [p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]
-            }));
-            Ok(())
-        });
+        let out = map_sampled(&p, Rect::new(0, 0, w as i32, h as i32), 1, &pixel);
         if out.len() == (w * h) as usize {
             return out;
         }
     }
-    composite_sampled(doc, r, factor)
+    map_sampled(doc, r, factor, &pixel)
 }
 
 /// A CMYK document's inks (see [`ink_samples`]) of `r` at `factor` stride, from the [`proxy`]
@@ -205,16 +208,22 @@ fn shows_inks(doc: &Document, v: &ChannelView) -> bool {
 
 /// [`composite`] sampled from the full-resolution composite, rendered in bands.
 fn composite_sampled(doc: &Document, r: Rect, factor: u32) -> Vec<[f32; 4]> {
+    map_sampled(doc, r, factor, &over_white)
+}
+
+fn map_sampled<T>(doc: &Document, r: Rect, factor: u32, pixel: &impl Fn([f32; 4]) -> T) -> Vec<T> {
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
     let mut out = Vec::with_capacity((w * h) as usize);
     let f = factor as i32;
     let _ = photocraft_compose::render_bands(doc, r, 0, |band| -> Result<(), ()> {
+        if factor == 1 {
+            out.extend(band.px.iter().copied().map(pixel));
+            return Ok(());
+        }
         let first = band.rect.y0 + (r.y0 - band.rect.y0).rem_euclid(f);
         for y in (first..band.rect.y1).step_by(factor as usize) {
             for x in (r.x0..r.x1).step_by(factor as usize) {
-                let p = band.get(x, y);
-                let a = p[3].clamp(0.0, 1.0);
-                out.push([p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]);
+                out.push(pixel(band.get(x, y)));
             }
         }
         Ok(())
@@ -409,6 +418,24 @@ fn render_with_source(
     // Several alphas and masks with no colour channel left are tints over white, as they are over
     // the composite (#29069). Next to an ink the first channel stays the picture.
     let shown = overlays.len() + usize::from(doc.quick_mask.is_some() && !v.quick_mask_hidden) + usize::from(shown_mask.is_some());
+    // A solo RGB channel needs no float image for later tints or inks. Pack each band directly
+    // into the display pixels instead of keeping two full-size RGBA images (#16488).
+    if doc.mode == ColorMode::Rgb
+        && vis == 1
+        && shown == 0
+        && spots.is_empty()
+        && let Some(k) = (0..3).find(|&k| v.color_visible(k))
+    {
+        return Some(map_composite(doc, r, factor, |p| {
+            let g = q(over_white(p)[k]);
+            if !in_color {
+                return Color32::from_gray(g);
+            }
+            let mut rgb = [0; 3];
+            rgb[k] = g;
+            Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+        }));
+    }
     let has_ink = doc.mode == ColorMode::Multichannel || overlays.iter().any(|&i| doc.channels.get(i).is_some_and(|c| c.spot.is_some()));
     // Premultiplied RGBA accumulator. With no colour channel left, the only channel shown
     // (alpha, spot, Quick Mask, or layer mask) is the picture — grayscale, not a rubylith over nothing.
