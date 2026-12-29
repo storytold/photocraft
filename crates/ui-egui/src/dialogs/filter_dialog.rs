@@ -1141,7 +1141,7 @@ fn validate_assign_profile_document(app: &PhotocraftApp, command: &str, captured
     if untouched
         && let Some(st) = active
         && let Some(id) = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str)
-        && !matches!(id, "none" | "document")
+        && !matches!(id, "none" | "document" | "embedded")
         && let Some(tagged) = st.doc.icc_profile.as_ref().and_then(|bytes| photocraft_engine::color_cmds::profile_from_bytes(bytes).ok())
         && !assign_profile_entry_is(app, &st.doc, id, &tagged)
     {
@@ -1321,7 +1321,7 @@ fn remember_assign_profile(ctx: &egui::Context, result: &ParamResult, captured: 
     let before = saved_value::<Option<DialogFields>>(ctx, &key).and_then(|saved| saved.get("profile").cloned());
     result.remember(ctx);
     let opened_on = captured.get(ASSIGN_PROFILE_OPENED_ON).and_then(Value::as_str);
-    let chosen = result.fields.text("profile").filter(|id| !id.is_empty() && *id != "document" && Some(*id) != opened_on);
+    let chosen = result.fields.text("profile").filter(|id| !id.is_empty() && !matches!(*id, "document" | "embedded") && Some(*id) != opened_on);
     let keep = match chosen {
         Some(id) => Some(FieldValue::Text(id.to_owned())),
         None => before,
@@ -1354,8 +1354,8 @@ fn assign_profile_measured(app: &PhotocraftApp) -> bool {
 /// The entry Assign Profile opens on, so OK at once keeps the document's profile (#14233): `none`
 /// for an untagged document, `working` for one tagged with its colour model's working space, else
 /// the listed profile with the same description and colours, else a `document` entry for the
-/// embedded one. A tag that cannot be read (corrupt, or for another colour space) also opens on a
-/// `document` entry, which the command assigns as it is. `None` for a document whose opening is not
+/// embedded one. A tag that cannot be read (corrupt, or for another colour space) opens on an
+/// `embedded` entry, which the command keeps as it is. `None` for a document whose opening is not
 /// specified (see [`assign_profile_measured`]).
 fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     use photocraft_engine::color_cmds::{mode_space, profile_from_bytes};
@@ -1366,10 +1366,10 @@ fn assign_profile_open(app: &PhotocraftApp) -> Option<AssignOpen> {
     let space = mode_space(doc.mode);
     let tagged = doc.icc_profile.as_ref().and_then(|bytes| profile_from_bytes(bytes).ok()).filter(|p| p.color_space == space);
     let Some(tagged) = tagged else {
-        // A tag that cannot be read is still the document's profile: it gets its own entry, which assigns it as it
-        // is, so OK at once does not remove it. Only an absent tag is `none`.
+        // A tag that cannot be read is still the document's profile: it gets its own `embedded` entry, which the command
+        // keeps byte for byte (`document` would replace it with the working profile), so OK at once does not remove it. Only an absent tag is `none`.
         return Some(match doc.icc_profile {
-            Some(_) => AssignOpen { id: "document".into(), description: Some(tl!("Embedded profile (not readable)").to_string()) },
+            Some(_) => AssignOpen { id: "embedded".into(), description: Some(tl!("Embedded profile (not readable)").to_string()) },
             None => AssignOpen { id: "none".into(), description: None },
         });
     };
