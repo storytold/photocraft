@@ -1,0 +1,132 @@
+//! #29053: choosing Custom… in the Indexed Color dialog's Matte list opens "Color Picker (Matte Color)" at once, at
+//! white the first time whatever the foreground colour; Cancel puts back the Matte chosen before, OK applies the colour.
+//! Automation still sets `matte` to `custom` with `matteColor` and opens no picker.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
+
+use super::filter_dialog::open;
+use crate::PhotocraftApp;
+use crate::color_picker_ui::{testing as picker, title_for};
+use crate::dialogs::testing::{cancel, confirm};
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+/// A 2 x 1 32-bit document whose left pixel is red at 75 % and whose right pixel is clear, with a black foreground.
+fn harness() -> H {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 2, "height": 1, "depth": 32, "background": "transparent"})).unwrap();
+    session
+        .edit("fixture", |doc, active| {
+            let bounds = doc.bounds();
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_region(bounds, &[1.0, 0.0, 0.0, 0.75, 0.0, 0.0, 0.0, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+    session.execute("tools.setColors", json!({"foreground": "#000000"})).unwrap();
+    let app = PhotocraftApp::new(session, crate::Services::default());
+    let h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(900.0, 1000.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h
+}
+
+fn open_indexed(h: &mut H) -> DialogId {
+    let id = open(h.state_mut(), "image.mode.indexedColor").unwrap();
+    h.run_steps(3);
+    set(h, id, "palette", json!("exact"));
+    id
+}
+
+fn fields(h: &H, id: DialogId) -> DialogFields {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Indexed Color is open").fields().clone()
+}
+
+fn set(h: &mut H, id: DialogId, key: &str, value: Value) {
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, id, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
+    h.run_steps(2);
+}
+
+/// Opens the Matte list, which shows `shown`, and chooses `entry` in it, as clicks do; returns the picker that opened.
+fn choose_matte(h: &mut H, shown: &str, entry: &str) -> Option<DialogId> {
+    h.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some(shown)).expect("Matte list").click();
+    h.run_steps(2);
+    h.get_by_label(entry).click();
+    h.run_steps(4);
+    crate::color_picker_ui::top(h.state())
+}
+
+fn edge(h: &H) -> [f32; 4] {
+    h.state().session.active().unwrap().doc.layers[0].surface().unwrap().rgba(0, 0)
+}
+
+#[test]
+fn custom_opens_the_matte_color_picker_at_white() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("Custom… opens the Color Picker at once");
+    assert!(h.query_all_by_label(&title_for(tl!("Matte Color"))).next().is_some(), "titled Color Picker (Matte Color)");
+    let start = picker::current(h.state(), picker_id).expect("the picker shows a colour").color.to_rgb_array();
+    assert_eq!(start, [1.0, 1.0, 1.0], "white the first time, though the foreground is black");
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+}
+
+#[test]
+fn cancel_puts_back_the_matte_chosen_before() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none(), "a named matte opens no picker");
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert!(crate::color_picker_ui::top(h.state()).is_none(), "Cancel closes the picker");
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"), "the Matte chosen before is back");
+    assert!(h.query_all_by_role(Role::ComboBox).any(|node| node.value().as_deref() == Some("50% Gray")), "the list shows it");
+}
+
+#[test]
+fn cancel_right_after_opening_puts_back_the_opening_matte() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("none"));
+}
+
+#[test]
+fn ok_applies_the_picked_colour() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    let picker_id = choose_matte(&mut h, "None", "Custom…").expect("the picker opens");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(3);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
+    confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    let [r, g, b, a] = edge(&h);
+    let want = [0.75, 0.0, 0.25];
+    assert!([r, g, b].iter().zip(want).all(|(got, want)| (got - want).abs() <= 1.0 / 255.0) && a == 1.0, "{:?}", edge(&h));
+}
+
+#[test]
+fn automation_sets_a_custom_matte_without_a_picker() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "matte", json!("custom"));
+    set(&mut h, id, "matteColor", json!([0.0, 0.0, 1.0]));
+    assert!(crate::color_picker_ui::top(h.state()).is_none(), "no picker opens for automation");
+    confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    let [r, g, b, _] = edge(&h);
+    assert!((r - 0.75).abs() <= 1.0 / 255.0 && g.abs() <= 1.0 / 255.0 && (b - 0.25).abs() <= 1.0 / 255.0, "{:?}", edge(&h));
+}

@@ -250,46 +250,6 @@ fn proof_setup_still_selects_the_installed_profile() {
 }
 
 #[test]
-fn indexed_matte_tool_seeds_use_document_encoded_rgb() {
-    use craft::cms::Transform;
-
-    let mut session = photocraft_engine::Session::new();
-    session.execute("file.new", json!({"width": 2, "height": 2, "background": "transparent"})).unwrap();
-    session.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"})).unwrap();
-    let mut app = PhotocraftApp::new(session, crate::Services::default());
-    app.run("edit.colorSettings", json!({"workingRgb": "display-p3"})).unwrap();
-    // The app holds the tool colours as a preferences section: they are set after it starts.
-    app.run("tools.setColors", json!({"foreground": "#3366cc", "background": "#cc6633"})).unwrap();
-    let colors = rows::indexed_matte_defaults(&app);
-
-    let doc = app.session.active().unwrap().doc.clone();
-    let source = app.session.color().working(photocraft_doc::ColorMode::Rgb);
-    let destination = photocraft_engine::color_cmds::document_profile(&doc);
-    let transform = Transform::new(&source, &destination, app.session.color().settings.intent(), app.session.color().settings.bpc).unwrap();
-    let swatches = [("foreground", [0.2, 0.4, 0.8]), ("background", [0.8, 0.4, 0.2])];
-    for (value, input) in swatches {
-        let mut output = [0.0; 16];
-        transform.eval(&input, &mut output).unwrap();
-        let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
-        for c in 0..3 {
-            assert!((got[c] - output[c]).abs() < 1e-4, "{value}: channel {c} is {} want {}", got[c], output[c]);
-        }
-    }
-
-    app.run("edit.assignProfile", json!({"profile": "none"})).unwrap();
-    let doc = &app.session.active().unwrap().doc;
-    assert!(doc.icc_profile.is_none());
-    assert_ne!(source.content_hash(), photocraft_engine::color_cmds::document_profile(doc).content_hash());
-    let colors = rows::indexed_matte_defaults(&app);
-    for (value, input) in swatches {
-        let got = rows::indexed_matte_seed(&colors, value).unwrap_or_else(|| panic!("{value}: no seed"));
-        for c in 0..3 {
-            assert!((got[c] - input[c]).abs() < 1e-4, "{value}: untagged working RGB channel {c} is {} want {}", got[c], input[c]);
-        }
-    }
-}
-
-#[test]
 fn only_direction_angles_get_the_dial() {
     // Every listed command still has a degree `angle` row, so the list cannot go stale.
     let mut app = new_app();
@@ -2720,8 +2680,10 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
         harness.get_by_label(choice).click();
         harness.run_steps(3);
         if choice == "Custom…" {
-            assert_eq!(top_dialog(harness.state()), id, "the matte colour is a row of the dialog, not a child picker");
-            set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
+            // Custom… opens the Matte Color picker at once (#29053).
+            let picker_id = crate::color_picker_ui::top(harness.state()).expect("Custom… opens the Color Picker");
+            crate::color_picker_ui::testing::set_color(harness.state_mut(), picker_id, "#0000ff");
+            crate::dialogs::testing::confirm(harness.state_mut(), picker_id).unwrap();
             harness.run_steps(3);
         }
         harness.get_by_label("OK").click();
@@ -2736,7 +2698,7 @@ fn indexed_matte_dropdown_and_picker_change_the_applied_edge_color() {
     }
 }
 
-/// Custom… shows the Matte Color row in the same dialog, None hides it again.
+/// Custom… opens the Matte Color picker (#29053) and shows the Matte Color row in the dialog; None hides it again.
 #[test]
 fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     use egui::accesskit::Role;
@@ -2747,12 +2709,16 @@ fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     let mut harness = harness(app, egui::vec2(900.0, 1000.0));
     let id = open(harness.state_mut(), "image.mode.indexedColor").unwrap();
     harness.run_steps(3);
-    assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "no colour row while the matte is None");
+    assert!(harness.query_all_by_label("Matte Color").next().is_none(), "no colour row while the matte is None");
     harness.query_all_by_role(Role::ComboBox).find(|node| node.value().as_deref() == Some("None")).expect("Matte dropdown").click();
     harness.run_steps(2);
     harness.get_by_label("Custom…").click();
     harness.run_steps(3);
-    assert_eq!(top_dialog(harness.state()), id, "Custom… opens no child dialog");
+    let picker_id = crate::color_picker_ui::top(harness.state()).expect("Custom… opens the Matte Color picker");
+    crate::color_picker_ui::testing::set_color(harness.state_mut(), picker_id, "#0000ff");
+    crate::dialogs::testing::confirm(harness.state_mut(), picker_id).unwrap();
+    harness.run_steps(3);
+    assert_eq!(top_dialog(harness.state()), id);
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("custom"));
     set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0]));
 
@@ -2761,7 +2727,7 @@ fn indexed_matte_custom_shows_the_color_row_and_none_hides_it() {
     harness.get_by_label("None").click();
     harness.run_steps(3);
     assert_eq!(fields_of(harness.state(), id).text("matte"), Some("none"));
-    assert!(try_set(harness.state_mut(), id, "matteColor", json!([0.0, 0.0, 1.0])).is_err(), "None hides the colour row");
+    assert!(harness.query_all_by_label("Matte Color").next().is_none(), "None hides the colour row");
 }
 
 /// An alpha channel chosen as Lens Blur's depth map reaches the command as the `channel` source and its index: the

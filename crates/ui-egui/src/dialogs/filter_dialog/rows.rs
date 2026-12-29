@@ -51,6 +51,8 @@ const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
+/// The Matte chosen before Custom…, kept so a cancelled Matte Color picker puts it back (#29053).
+pub(crate) const MATTE_BEFORE: &str = "matteBefore";
 /// The Replace Color dropper armed: `sample`, `add`, `subtract`, or empty when none is.
 pub(crate) const SAMPLE_TOOL: &str = "sampleTool";
 /// The colour the Result swatch's Color Picker answers into; it is there only from the answer to the next pass.
@@ -68,7 +70,7 @@ const LUT_PICKED: &str = "lutPicked";
 pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut Vec<Param>) {
     match command {
         POLAR_COORDINATES => polar_coordinates(params),
-        INDEXED_COLOR => indexed_color(app, params),
+        INDEXED_COLOR => indexed_color(params),
         LENS_BLUR => lens_blur(app, params),
         MATCH_COLOR => match_color(app, params),
         photocraft_engine::lens_cmds::LENS => lens_correction(params),
@@ -257,7 +259,7 @@ fn matte_options() -> Vec<(String, Label)> {
     ])
 }
 
-fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
+fn indexed_color(params: &mut Vec<Param>) {
     retype(params, "colors", |old| {
         let default = match old {
             ParamKind::Range { default, .. } => default.round().clamp(2.0, 256.0) as i64,
@@ -292,35 +294,34 @@ fn indexed_color(app: &PhotocraftApp, params: &mut Vec<Param>) {
     relist(params, "dither", dither, &[1]);
     let Some(at) = params.iter().position(|p| p.key == "matte") else { return };
     relist(params, "matte", matte_options(), &[1, 7]);
-    // The picker opens on the document-encoded foreground, as the named matte it replaces would.
-    let seed = indexed_matte_seed(&indexed_matte_defaults(app), "foreground").unwrap_or([1.0; 3]);
-    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some(seed))).visible_when("matte", "custom");
+    // Choosing Custom…, also while it is the current one, opens "Color Picker (Matte Color)" at once (#29053), at white
+    // the first time, as the reference does, then at the colour picked last. A cancelled picker puts back the Matte
+    // chosen before ([`restore_matte`]).
+    if let Some(matte) = row(params, "matte") {
+        *matte = matte.clone().option_picks_color("custom", MATTE_COLOR, tl!("Matte Color")).on_change(keep_matte);
+    }
+    let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).visible_when("matte", "custom");
     params.insert(at + 1, matte_color);
 }
 
-/// The tool colours as the active document encodes them; `None` where the document cannot hold the colour.
-pub(crate) struct MatteColors {
-    foreground: Option<[f32; 3]>,
-    background: Option<[f32; 3]>,
+/// Keeps the Matte chosen last other than Custom… under [`MATTE_BEFORE`].
+fn keep_matte(fields: &mut DialogFields) {
+    if let Some(matte) = fields.text("matte").filter(|matte| *matte != "custom").map(str::to_owned) {
+        fields.set(MATTE_BEFORE, FieldValue::Text(matte));
+    }
 }
 
-/// The foreground and background in the active document's encoding.
-pub(crate) fn indexed_matte_defaults(app: &PhotocraftApp) -> MatteColors {
-    let Some(doc) = app.session.active().map(|state| state.doc.as_ref()) else { return MatteColors { foreground: None, background: None } };
-    let convert = |color| photocraft_engine::mode_cmds::indexed_matte_from_working_rgb(&app.session, doc, color).ok();
-    MatteColors { foreground: convert(app.session.tools.foreground), background: convert(app.session.tools.background) }
-}
-
-/// The colour a matte choice or `#rrggbb` stands for, in the document's encoding.
-pub(crate) fn indexed_matte_seed(colors: &MatteColors, value: &str) -> Option<[f32; 3]> {
-    match value {
-        "foreground" => colors.foreground,
-        "background" => colors.background,
-        "black" => Some([0.0; 3]),
-        "gray" => Some([128.0 / 255.0; 3]),
-        "netscapeGray" => Some([192.0 / 255.0; 3]),
-        "none" | "white" => Some([1.0; 3]),
-        _ => Srgba::from_hex(value).map(Srgba::to_rgb_array),
+/// The Matte Color picker of the Indexed Color dialog `parent` was cancelled: the Matte chosen before Custom… comes
+/// back, in the list and the preview (#29053). Nothing changes for another dialog.
+pub(crate) fn restore_matte(app: &mut PhotocraftApp, parent: DialogId) {
+    let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(parent) else { return };
+    if dialog.key() != Some("image.mode.indexedColor") {
+        return;
+    }
+    // With no other Matte chosen in this dialog, it opened on the row's default: that comes back.
+    match dialog.fields().text(MATTE_BEFORE).map(str::to_owned) {
+        Some(before) => dialog.set_field("matte", FieldValue::Text(before)),
+        None => dialog.clear_field("matte"),
     }
 }
 

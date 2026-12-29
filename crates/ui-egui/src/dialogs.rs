@@ -1308,6 +1308,8 @@ pub(crate) mod image_processor_ui;
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
 mod indexed_color_lists_tests;
+#[cfg(test)]
+mod indexed_color_matte_picker_tests;
 pub mod jpeg_options_ui;
 #[cfg(test)]
 mod layer_delete_menu_confirm_tests;
