@@ -322,10 +322,14 @@ fn new_spot_memory() -> SaveKey {
 }
 
 /// Whether `name` is one New Spot Channel works out itself ("Spot Color N" as the engine numbers it, without a leading
-/// zero, or an empty name, which the command turns into one): it is not kept, so the next one is the next free number,
-/// as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim: `channel.newSpot` keeps them.
+/// zero and no larger than a `u128`, or an empty name, which the command turns into one): it is not kept, so the next
+/// one is the next free number, as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim:
+/// `channel.newSpot` keeps them.
 fn automatic_spot_name(name: &str) -> bool {
-    name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+    name.is_empty()
+        || name
+            .strip_prefix("Spot Color ")
+            .is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u128>().is_ok())
 }
 
 /// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): `name` is

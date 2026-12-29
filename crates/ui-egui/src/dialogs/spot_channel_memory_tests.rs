@@ -187,6 +187,17 @@ fn a_name_with_a_leading_zero_is_kept() {
     assert_eq!(opens_with(&mut app), ("Spot Color 07".into(), "#0000ff".into(), 40.0));
 }
 
+/// The engine numbers spot channels as a `u128` and never past it, so a longer "Spot Color N" is a custom name and is
+/// kept.
+#[test]
+fn a_number_past_u128_is_a_custom_name() {
+    let mut app = app();
+    let name = format!("Spot Color {}", "9".repeat(40));
+    confirm_new_spot(&mut app, Some(&name), [0.0, 0.0, 1.0], 40.0);
+    assert_eq!(app.session.active().unwrap().doc.channels.last().unwrap().name, name);
+    assert_eq!(opens_with(&mut app), (name, "#0000ff".into(), 40.0));
+}
+
 /// New Spot Channel keeps the spaces around a name, so " Spot Color 7 " is the channel's custom name and is kept.
 #[test]
 fn new_spot_keeps_a_name_with_spaces_around_it() {
