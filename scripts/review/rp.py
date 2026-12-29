@@ -1520,7 +1520,7 @@ def main():
         s.reconfigure(encoding="utf-8", errors="replace")
     a = sys.argv[1:]
     if len(a) > 1 and a[0] == "run" and not CLAUDE:
-        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH (on Windows: claude.exe, the native install): see `Without the claude command` in SKILL.md")
+        sys.exit("`run` asks the model through the `claude` command line tool, which is not on PATH (on Windows: claude.exe, the native install): see `The manual way` in SKILL.md")
     if len(a) < 2 or a[0] not in ("run", "check", "pack", "answer", "ready"):
         sys.stderr.write(__doc__)
         sys.exit(1)
