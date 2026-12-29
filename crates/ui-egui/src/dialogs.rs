@@ -1414,6 +1414,8 @@ mod tests;
 #[cfg(test)]
 mod text_field_right_click_menu_tests;
 pub mod tiff_options_ui;
+#[cfg(test)]
+mod tree_colors_tests;
 pub(crate) mod type_styles_clash_prompt;
 #[cfg(test)]
 mod vector_mask_trash_skip_tests;

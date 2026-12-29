@@ -737,6 +737,17 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
 
+    fn tree_color_row(command: &str, p: Param) -> Param {
+        if command != "filter.render.tree" {
+            return p;
+        }
+        match p.key.as_str() {
+            "leavesColor" => p.enabled_when("customLeavesColor", true),
+            "branchesColor" => p.enabled_when("customBranchColor", true),
+            _ => p,
+        }
+    }
+
     fn wave_limit_row(command: &str, p: Param) -> Param {
         if command != "filter.distort.wave" {
             return p;
@@ -808,6 +819,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            p = tree_color_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
