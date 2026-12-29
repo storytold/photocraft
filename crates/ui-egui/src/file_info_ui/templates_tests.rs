@@ -48,6 +48,7 @@ fn file_info_templates_export_uses_unsaved_draft_picker_folder_and_full_packet()
     let (mut app, dir, files) = app();
     let opening = app.session.active().unwrap().doc.metadata.xmp.clone();
     let steps = app.session.active().unwrap().history.past_len();
+    let recorded = app.session.journal.len();
     set_title(&mut app, "Unsaved title");
     let owner = owner(&app).unwrap();
     choose(&mut app, owner, Choice::Export).unwrap();
@@ -65,6 +66,7 @@ fn file_info_templates_export_uses_unsaved_draft_picker_folder_and_full_packet()
     assert_eq!(draft(&app).templates.files, [("Exported".to_owned(), path.to_str().unwrap().to_owned())]);
     assert_eq!(app.session.active().unwrap().doc.metadata.xmp, opening);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+    assert_eq!(app.session.journal.len(), recorded, "an export writes a file and is never a replayable step");
 }
 
 #[test]

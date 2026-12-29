@@ -323,16 +323,17 @@ pub fn replayable(id: &str) -> bool {
 }
 
 /// A call that keeps nothing: the Customize Toolbar dialog's preset previews (`edit.toolbar` with
-/// `apply: false`, #23793) and File Info's template reads (`file.fileInfo` with `template`) are not
-/// steps of the action being recorded. Saving to a path still writes a file, so that call is recorded.
+/// `apply: false`, #23793) and File Info's template operations (`file.fileInfo` with `template`:
+/// list, apply and export) are not steps of the action being recorded. An export that writes a
+/// template file is not a document edit either: replaying it would write that path again without
+/// asking. Only the accepted File Info edit is a step.
 pub fn keeps_nothing(id: &str, params: &Value) -> bool {
-    let writes = |operation: Option<&Value>| operation.and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
     match id {
-        "edit.toolbar" => params.get("apply").and_then(Value::as_bool) == Some(false) && !writes(params.get("savePreset")),
-        "file.fileInfo" => {
-            let template = params.get("template");
-            template.is_some_and(|template| template.get("action").and_then(Value::as_str) != Some("export") || !writes(Some(template)))
+        "edit.toolbar" => {
+            let writes = params.get("savePreset").and_then(|operation| operation.get("path")).and_then(Value::as_str).is_some();
+            params.get("apply").and_then(Value::as_bool) == Some(false) && !writes
         }
+        "file.fileInfo" => params.get("template").is_some(),
         _ => false,
     }
 }
