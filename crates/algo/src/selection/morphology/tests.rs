@@ -16,7 +16,19 @@ fn oracle(m: &[f32], w: usize, h: usize, r: f32, kind: Kind) -> Vec<f32> {
             let outside: Vec<bool> = inside.iter().map(|v| !v).collect();
             let di = edt(&inside, w, h);
             let dout = edt(&outside, w, h);
-            inside.iter().zip(di.iter().zip(&dout)).map(|(sel, (di, dout))| (1.0 - ((if *sel { dout } else { di }) - 1.0) / r).clamp(0.0, 1.0)).collect()
+            let on: Vec<[usize; 2]> = (0..m.len()).filter(|i| inside[*i]).map(|i| [i % w, i / w]).collect();
+            let extent = |axis: usize| on.iter().map(|p| p[axis]).max().unwrap_or(0) + 1 - on.iter().map(|p| p[axis]).min().unwrap_or(0);
+            let rectangle = on.len() == extent(0) * extent(1);
+            let ramp = |sel: bool, d: f32| match r {
+                // Around one rectangle, whole widths up to 20 px in whole levels of 255 (#26935).
+                _ if rectangle && r <= 20.0 && r.fract() == 0.0 => {
+                    let odd = r % 2.0;
+                    let from_full = if sel { d - 1.0 } else { d - 1.0 + odd };
+                    if from_full < r + odd { ((255.0 - from_full * (255.0 / (r + odd)).round()) / 255.0).max(0.0) } else { 0.0 }
+                }
+                _ => (1.0 - (d - 1.0) / r).clamp(0.0, 1.0),
+            };
+            inside.iter().zip(di.iter().zip(&dout)).map(|(sel, (di, dout))| ramp(*sel, if *sel { *dout } else { *di })).collect()
         }
     }
 }

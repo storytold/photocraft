@@ -48,6 +48,7 @@ fn app() -> (Box<PhotocraftApp>, Layers) {
 }
 
 fn app_with(services: photocraft_ui_egui::Services) -> (Box<PhotocraftApp>, Layers) {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     let (photo, badge, title) = app

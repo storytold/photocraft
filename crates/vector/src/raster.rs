@@ -202,7 +202,7 @@ impl Rasterizer {
         #[cfg(not(target_arch = "wasm32"))]
         const STRIP: usize = 32;
         #[cfg(not(target_arch = "wasm32"))]
-        if h > STRIP && w * h > 64 * 1024 {
+        if h > STRIP && w * h > 64 * 1024 && photocraft_raster::serial::parallel_allowed() {
             use rayon::prelude::*;
             out.par_chunks_mut(w * STRIP).enumerate().try_for_each(|(i, chunk)| {
                 let y0 = rect.y0 + (i * STRIP) as i32;
@@ -486,6 +486,32 @@ mod tests {
 
     fn sum(v: &[f32]) -> f64 {
         v.iter().map(|x| f64::from(*x)).sum()
+    }
+
+    /// #25961: a caller that asks for its own thread keeps the rasterizer and the shape bands on it.
+    #[test]
+    fn a_serial_caller_keeps_the_work_on_its_thread() {
+        use std::collections::HashSet;
+        let threads = std::sync::Mutex::new(HashSet::new());
+        let note = || {
+            threads.lock().unwrap().insert(std::thread::current().id());
+        };
+        let cancel = || {
+            note();
+            false
+        };
+        let mut r = Rasterizer::new(false);
+        r.add_component(&[square(2.0, 2.0, 900.0)], PathOp::Combine, FillRule::NonZero);
+        let area = Rect::new(0, 0, 1000, 1000);
+        photocraft_raster::serial::on_this_thread(|| {
+            assert!(r.render_with(area, &Interrupt::cancel_only(&cancel)).is_some());
+            let mut s = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+            crate::render_bands(&mut s, area, &|_| {
+                note();
+                Vec::new()
+            });
+        });
+        assert_eq!(*threads.lock().unwrap(), HashSet::from([std::thread::current().id()]));
     }
 
     #[test]
