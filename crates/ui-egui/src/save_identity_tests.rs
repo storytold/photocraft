@@ -385,6 +385,28 @@ fn save_settings_start_at_the_opened_files_encoding() {
     assert!(app.save_settings().webp_lossless);
 }
 
+/// #27810: the working spaces a save hands the writer are read from Color Settings, but an automated request does not
+/// read one that is a profile file (it is outside the granted paths); a person's save and a built-in space are unaffected.
+#[test]
+fn an_automated_save_does_not_read_a_working_space_file() {
+    fn gate(_: &str, _: &serde_json::Value) -> photocraft_engine::Result<()> {
+        Ok(())
+    }
+    use photocraft_engine::color_cmds::ColorExt as _;
+    let mut app = app();
+    assert!(app.save_settings().untagged.0.is_some(), "a built-in working space is handed over");
+    app.session.authorize = Some(gate);
+    let built_in = app.save_settings().untagged;
+    assert!(built_in.0.is_some() && built_in.1.is_some(), "an automated save keeps a built-in working space");
+
+    let path = std::env::temp_dir().join("photocraft-working-space-never-read.icc");
+    app.session.color_mut().settings.working_rgb = path.to_string_lossy().into_owned();
+    assert!(app.save_settings().untagged.0.is_none(), "an automated save leaves the file-backed RGB space out");
+    assert!(app.save_settings().untagged.1.is_some(), "and keeps the other");
+    app.session.authorize = None;
+    assert!(app.save_settings().untagged.0.is_some(), "a person's save reads the file, falling back to the default when it fails");
+}
+
 /// The names of the active document's History panel snapshots.
 fn snapshots(app: &PhotocraftApp) -> Vec<String> {
     app.session.active().unwrap().snapshots().iter().map(|s| s.name.clone()).collect()

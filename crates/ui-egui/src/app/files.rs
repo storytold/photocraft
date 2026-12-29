@@ -709,11 +709,14 @@ impl PhotocraftApp {
             // turns this off (`ParkedSave::settings`, `write_copy`).
             document_save: true,
             // A flat file that can't hold the document's profile reopens in these spaces, so a
-            // profile with their colours is left out instead of converted (#27810).
-            untagged: (
-                Some(self.session.color().working(photocraft_doc::ColorMode::Rgb)),
-                Some(self.session.color().working(photocraft_doc::ColorMode::Grayscale)),
-            ),
+            // profile with their colours is left out instead of converted (#27810). An automated request does not
+            // read a working space that is a profile file (outside the granted paths): it takes the built-in
+            // default and converts as before.
+            untagged: {
+                let automated = self.session.authorize.is_some();
+                let space = |mode| (!(automated && self.session.color().working_reads_file(None, mode))).then(|| self.session.color().working(mode));
+                (space(photocraft_doc::ColorMode::Rgb), space(photocraft_doc::ColorMode::Grayscale))
+            },
             ..ExportSettings::default()
         };
         if let Some(st) = self.session.active() {

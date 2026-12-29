@@ -285,8 +285,9 @@ impl ExportSettings {
 /// the writer leaves out a profile with the colours of that space and stores the samples unconverted
 /// ([`PhotocraftApp::save_settings`] gives it that space), so the document's profile must be that space. It converts
 /// any other profile to sRGB or sGray. Anything else still goes through Save As, so the original is never overwritten
-/// with less than the document has.
-pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft_engine::color_cmds::ColorState) -> bool {
+/// with less than the document has. An automated session (`automated`) does not read a working space that is a profile
+/// file to judge that: it is outside the granted paths, so a profile that needs the comparison goes through Save As.
+pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft_engine::color_cmds::ColorState, automated: bool) -> bool {
     let Some(layer) = plain_raster(doc) else { return false };
     let Some(format) = photocraft_engine::file_cmds::extension(path).and_then(|e| photocraft_formats::from_extension(&e)) else {
         return false;
@@ -311,7 +312,7 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str, color: &photocraft
         })
         && doc.channels.is_empty()
         && matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
-        && (caps.icc || color.untagged_file_keeps_colors(doc))
+        && (caps.icc || doc.icc_profile.is_none() || (!(automated && color.working_reads_file(None, doc.mode)) && color.untagged_file_keeps_colors(doc)))
         // Last: it may read every tile.
         && (keeps_alpha || doc.is_background(layer.id) || opaque_layer(doc, layer))
 }

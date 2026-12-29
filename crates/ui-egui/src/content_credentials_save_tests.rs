@@ -191,8 +191,8 @@ fn a_parked_save_is_a_copy_by_what_the_credentials_are_when_it_is_answered() {
 fn credentials_end_saving_a_flat_file_in_place() {
     let mut app = app();
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(!crate::saves_flat_in_place(&doc, "a.png", app.session.color()));
+    assert!(!crate::saves_flat_in_place(&doc, "a.png", app.session.color(), false));
     app.run("file.setContentCredentials", json!({"enabled": false})).unwrap();
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(crate::saves_flat_in_place(&doc, "a.png", app.session.color()));
+    assert!(crate::saves_flat_in_place(&doc, "a.png", app.session.color(), false));
 }
