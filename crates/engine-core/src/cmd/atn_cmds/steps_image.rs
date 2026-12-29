@@ -638,27 +638,40 @@ pub(super) fn color_range_to(_: &str, p: &Value) -> Option<Descriptor> {
 const RADIAL_BLUR_FIELDS: &[F] =
     &[F("Amnt", "amount", Kind::Long), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
 
+/// The optional centre is a point in fractions of the image dimensions (#30156).
+/// Keep an unrecognised point as a raw step so replay never silently moves it to the middle.
 pub(super) fn radial_blur_from(d: &Descriptor) -> Mapped {
-    match fields_from(d, RADIAL_BLUR_FIELDS) {
-        Some(m) => step("filter.blur.radialBlur", Value::Object(m)),
-        None => Mapped::Unsupported { harmless: false },
-    }
+    let mapped = || {
+        let mut m = fields_from(d, RADIAL_BLUR_FIELDS)?;
+        if let Some(center) = d.get("Cntr") {
+            let D::Descriptor(point) = center else { return None };
+            if !point.class_id.is("Pnt ") || point.items.len() != 2 || d.items.iter().filter(|(k, _)| k.is("Cntr")).count() != 1 {
+                return None;
+            }
+            for (key, param) in [("Hrzn", "centerX"), ("Vrtc", "centerY")] {
+                let D::Double(n) = point.get(key)? else { return None };
+                if !n.is_finite() {
+                    return None;
+                }
+                m.insert(param.into(), Value::from(n.clamp(0.0, 1.0)));
+            }
+        }
+        Some(Value::Object(m))
+    };
+    mapped().map_or(Mapped::Unsupported { harmless: false }, |params| step("filter.blur.radialBlur", params))
 }
 
 pub(super) fn radial_blur_to(_: &str, p: &Value) -> Option<Descriptor> {
     if !pixel_target(p) {
         return None;
     }
-    // Photoshop's Radial Blur has no center parameter and always blurs from the center (0.5, 0.5).
-    // An explicit center must match 0.5 exactly; any non-default center cannot be faithfully exported.
-    let is_default_center = |k: &str| match p.get(k) {
-        None | Some(Value::Null) => true,
-        Some(v) => v.as_f64() == Some(0.5),
-    };
-    if !is_default_center("centerX") || !is_default_center("centerY") {
-        return None;
+    let mut d = fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))?;
+    if p.get("centerX").is_some() || p.get("centerY").is_some() {
+        let axis = |key: &str| if p.get(key).is_some() { jnum(p, key) } else { Some(0.5) };
+        let point = desc("Pnt ").with("Hrzn", D::Double(axis("centerX")?)).with("Vrtc", D::Double(axis("centerY")?));
+        d = d.with("Cntr", D::Descriptor(point));
     }
-    fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))
+    Some(d)
 }
 
 // ------------------------------------------------------------------ newer features (#10610)
