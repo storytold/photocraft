@@ -424,7 +424,10 @@ pub(crate) fn lens_blur_enabled(s: &Session) -> std::result::Result<(), String> 
 }
 
 fn lens_blur_not_on_smart_object(s: &Session) -> std::result::Result<(), String> {
-    if crate::channel_cmds::edits_channel(s) {
+    // Judged on the target the call runs with: a layer mask, filter mask, alpha channel or Quick Mask is not the smart
+    // object's pixels (Last Filter after a Lens Blur on a targeted mask, as Lens Blur itself).
+    let target = crate::channel_cmds::target_of(&crate::channel_cmds::inject_target(s, "filter.blur.lensBlur", Value::Null));
+    if target != crate::channel_cmds::Target::Pixels {
         return Ok(());
     }
     let d = s.active().ok_or("no document open")?;

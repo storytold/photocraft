@@ -71,3 +71,18 @@ fn lens_blur_still_works_on_pixels_and_a_channel_and_a_stored_smart_filter_is_ke
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert!(s.is_enabled(LENS));
 }
+
+#[test]
+fn last_filter_repeats_lens_blur_on_a_smart_objects_targeted_layer_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 16})).unwrap();
+    s.execute(LENS, json!({"radius": 4})).unwrap();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.execute("channel.target", json!({"channel": "mask"})).unwrap();
+    assert!(s.is_enabled(LENS), "Lens Blur itself filters the mask");
+    assert!(s.is_enabled(LAST), "and so does its repeat");
+    let past = s.active().unwrap().history.past_len();
+    s.execute(LAST, json!({})).unwrap();
+    assert_eq!((smart_filter_count(&s), s.active().unwrap().history.past_len()), (0, past + 1), "the mask was filtered, no smart filter added");
+}
