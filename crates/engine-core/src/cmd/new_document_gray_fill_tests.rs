@@ -81,3 +81,37 @@ fn a_denied_working_profile_leaves_a_floating_selection_in_place() {
     assert!(std::sync::Arc::ptr_eq(&st.doc, &original));
     assert_eq!(st.history.entries(), history);
 }
+
+fn deny_private_gray(s: &mut Session) {
+    s.color_mut().settings.working_gray = "private-gray.icc".into();
+    s.authorize = Some(|id, p| {
+        if id == "edit.profileInfo" && p["profile"] == "private-gray.icc" {
+            return Err(crate::EngineError::Other("profile denied".into()));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn black_and_white_keep_their_levels_at_any_alpha_without_reading_the_profile() {
+    let mut s = crate::session();
+    deny_private_gray(&mut s);
+    for (fill, expected) in [("#00000080", 0), ("#ffffff80", 255), ("#000000", 0), ("#ffffff", 255)] {
+        s.execute("file.new", json!({"width":2,"height":2,"mode":"gray","background":fill})).unwrap();
+        assert_eq!(level(&s), expected, "{fill}");
+    }
+}
+
+#[test]
+fn session_intent_and_black_point_setting_match_convert_to_profile() {
+    let mut s = crate::session();
+    let gamma = "gray-gamma-2.2";
+    for (intent, bpc) in [("perceptual", false), ("perceptual", true), ("relative", false)] {
+        s.execute("edit.colorSettings", json!({"intent": intent, "bpc": bpc})).unwrap();
+        s.execute("file.new", json!({"width":2,"height":2,"background":"#0ac81e"})).unwrap();
+        s.execute("edit.convertToProfile", json!({"profile":gamma,"dither":false})).unwrap();
+        let converted = level(&s);
+        s.execute("file.new", json!({"width":2,"height":2,"mode":"gray","background":"#0ac81e","profile":gamma})).unwrap();
+        assert_eq!(level(&s), converted, "{intent} bpc {bpc}");
+    }
+}

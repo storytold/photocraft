@@ -65,15 +65,15 @@ pub fn specs() -> Vec<CommandSpec> {
                     crate::artboard_cmds::new_artboard_document(name, Size::new(w, h), mode, depth, background)
                 } else if let Some(mut c) = background {
                     // Only managed 8-bit gray backgrounds use the profile conversion (#28328).
-                    // Black and white already have their final levels and need no working files.
-                    if mode == ColorMode::Grayscale && depth == SampleType::U8 && spec != "none" && c != Color::BLACK && c != Color::WHITE {
+                    // Black and white (at any alpha) already have their final levels and need no working files.
+                    if mode == ColorMode::Grayscale && depth == SampleType::U8 && spec != "none" && !matches!(c.to_rgb(), [0.0, 0.0, 0.0] | [1.0, 1.0, 1.0]) {
                         let rgb = crate::color_cmds::export_working_profile(s, ColorMode::Rgb)?;
                         let gray = match &profile {
                             Some(profile) => profile.clone(),
                             None => crate::color_cmds::export_working_profile(s, mode)?,
                         };
                         let [r, g, b] = c.to_rgb();
-                        let [r, g, b, a] = crate::color_cmds::swatch_to_gray(&rgb, &gray, [r, g, b, c.alpha])
+                        let [r, g, b, a] = crate::color_cmds::swatch_to_gray_in_session(s, &rgb, &gray, [r, g, b, c.alpha])
                             .ok_or_else(|| EngineError::Other("Cannot convert the background colour to the gray profile".into()))?;
                         c = Color::rgba(r, g, b, a);
                     }
