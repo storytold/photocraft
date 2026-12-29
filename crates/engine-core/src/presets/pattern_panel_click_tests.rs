@@ -219,3 +219,25 @@ fn a_pattern_too_large_to_paint_is_refused() {
     assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
     assert_eq!(history(&s), steps);
 }
+
+/// Only choosing a pattern is no edit: a moved piece keeps floating.
+#[test]
+fn choosing_a_pattern_leaves_a_floating_selection_floating() {
+    for (what, params) in [("a tool's picker", json!({"pattern": "Dots", "applyToLayer": false})), ("the Background", json!({"pattern": "Dots"}))] {
+        let mut s = session(json!({}));
+        if what != "the Background" {
+            new_layer(&mut s);
+            s.edit("paint", |doc, active| {
+                doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 20, 20), &[1.0, 0.0, 0.0, 1.0]);
+                Ok(())
+            })
+            .unwrap();
+        }
+        s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+        s.execute("select.float", json!({"dx": 10})).unwrap();
+        let steps = history(&s);
+        s.execute("pattern.presets.select", params).unwrap();
+        assert!(s.active().unwrap().floating.is_some(), "{what}");
+        assert_eq!(history(&s), steps, "{what}");
+    }
+}

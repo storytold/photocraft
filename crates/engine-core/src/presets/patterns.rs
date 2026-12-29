@@ -93,7 +93,8 @@ fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
     let st = s.active()?;
     let (doc, id) = (&st.doc, st.active_layer?);
     let layer = doc.layer(id)?;
-    let measured = matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab) && layer.frame.is_none();
+    let measured =
+        matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab) && crate::frame_cmds::frame_of(doc, id).is_none();
     if !measured || doc.is_background(id) {
         return None;
     }
@@ -119,7 +120,7 @@ fn applies(p: &Value) -> bool {
 fn click(s: &Session, p: &Value) -> Result<Option<(LayerId, Drop, Pattern)>> {
     let Some((id, effect)) = click_effect(s).filter(|_| applies(p)) else { return Ok(None) };
     let pat = pattern_key(s, p, SELECT)?;
-    let pat = if matches!(effect, Drop::Replace) { pat } else { crate::pattern_cmds::resolve_param(s, SELECT, &json!({"pattern": pat.id}))? };
+    let pat = if matches!(effect, Drop::Replace) { pat } else { crate::pattern_cmds::paintable(SELECT, pat)? };
     if let Some(gate) = s.authorize {
         gate(effect.command(), &json!({"pattern": pat.id, "layer": id.0}))?;
     }
@@ -130,6 +131,11 @@ fn click(s: &Session, p: &Value) -> Result<Option<(LayerId, Drop, Pattern)>> {
 /// added. `select` asks again once the piece is placed.
 pub(crate) fn authorize_click(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == SELECT { click(s, p).map(|_| ()) } else { Ok(()) }
+}
+
+/// Whether `pattern.presets.select` with `p` changes no layer and only selects the pattern: a floating selection stays then.
+pub(crate) fn only_selects(s: &Session, id: &str, p: &Value) -> bool {
+    id == SELECT && (!applies(p) || click_effect(s).is_none() && active_pattern_fill(s).is_none())
 }
 
 fn select(s: &mut Session, p: &Value) -> Result<Value> {

@@ -157,7 +157,7 @@ fn locate_named<'a>(s: &'a Session, key: &str, p: &Value) -> Option<(&'a Pattern
 
 /// `pat`, or the reason it would paint nothing: a pattern too large for the compositor renders as
 /// transparent, so a command that would use one says so up front.
-fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
+pub(crate) fn paintable(cmd: &str, pat: Pattern) -> Result<Pattern> {
     match pat.paint_problem() {
         Some(why) => Err(bad(cmd, format!("pattern \"{}\" would paint nothing: {why}", pat.display_name()))),
         None => Ok(pat),
