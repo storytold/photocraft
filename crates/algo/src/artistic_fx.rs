@@ -1418,13 +1418,27 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Chrome => {
-            let (det, sm) = (g("detail") / 10.0, g("smoothness") / 10.0);
-            let mut l = win.lum();
-            blur1(&mut l, w, h, 1.0 + sm * 4.0);
-            let edge = grad_mag(&l, w, h);
+            let (detail, sm) = (g("detail"), g("smoothness"));
+            let mut fine: Vec<_> = win.c.iter().map(photocopy_tone).collect();
+            let mut local = fine.clone();
+            let mut wide = fine.clone();
+            // The broad slope determines where the surface reflects light. Its
+            // extra two pixels and the Sobel tap fit Chrome's existing reach.
+            blur1(&mut wide, w, h, 1.0 + sm * 0.4);
+            box_blur_n(&mut wide, w, h, 1, 2);
+            let slope = grad_mag(&wide, w, h);
+            blur1(&mut local, w, h, 0.7 + 0.03 * sm * sm);
+            let gain = 0.8 + 0.6 * detail;
+            let ripple = (detail - 4.0).max(0.0) * 0.95;
+            if ripple > 0.0 {
+                blur1(&mut fine, w, h, 1.0);
+            }
             for i in 0..win.c.len() {
-                let v = 0.5 + 0.5 * ((l[i] * (2.5 + det * 3.0) + edge[i] * 6.0) * 2.0 * PI).sin();
-                win.c[i] = grey(smoothstep(0.05, 0.95, v));
+                // Both differences vanish on a ramp. Curvature lights one side
+                // of a border and shades the other, with finer rims at high Detail.
+                let v = 0.75 + gain * (wide[i] - local[i]) + ripple * (fine[i] - local[i]);
+                let reflect = smoothstep(0.0, 1.0 / 255.0, slope[i]);
+                win.c[i] = grey(local[i] + reflect * (clamp01(v) - local[i]));
             }
         }
         F::ConteCrayon => {
