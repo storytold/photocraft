@@ -62,14 +62,19 @@ const TILE: i32 = 256;
 /// and the width of the transition. σ between points is interpolated linearly.
 const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
-/// Smooth without any other refinement rounds corners and leaves straight edges alone (#31856). It compares the mask with
-/// its Gaussian blur: beside a straight edge a selected pixel keeps at least half of it, at a corner less. This is the σ
-/// in pixels at 100%, and below, per Smooth, the blurred coverage under which a selected pixel is gone and the one from
-/// which it stays whole. Fitted to the corner rows measured in the reference application at 25, 50 and 100%.
+/// Smooth without any other refinement rounds the corners of a hard mask and leaves straight edges alone (#31856, see
+/// [`round_corners`]). It compares the mask with its Gaussian blur: beside a straight edge a selected pixel keeps at least
+/// half of it, at a corner less. This is the σ in pixels at 100%, and below, per Smooth, the blurred coverage under which a
+/// selected pixel is gone and the one from which it stays whole. Fitted to the corner rows measured in the reference
+/// application at 25, 50 and 100%.
 const CORNER_SIGMA: f32 = 12.8;
 const CORNER_RAMPS: [(f32, f32, f32); 3] = [(25.0, 0.18, 0.31), (50.0, 0.285, 0.484), (100.0, 0.37, 0.5)];
-/// Smooth does nothing below this, as when it blurs the mask (a σ of 0.3 pixels there).
-const LEAST_SMOOTH: f32 = 7.5;
+/// The share of a line through a pixel that has to be selected for the pixel to lie on a straight edge or in a stripe:
+/// under the first it does not, from the second on it does.
+const STRAIGHT: (f32, f32) = (0.8, 0.95);
+/// The blurred coverage a shape reaches somewhere near a pixel: under the first it is thin or small there, from the
+/// second on it is thick.
+const THICK: (f32, f32) = (0.7, 0.9);
 
 impl RefineParams {
     /// Whether Smooth is the only refinement. With another one it was not measured and blurs the mask as before.
@@ -88,7 +93,16 @@ impl RefineParams {
         self.radius.ceil().clamp(1.0, 64.0) as usize
     }
     fn smooth_sigma(&self) -> f32 {
-        self.smooth.clamp(0.0, 100.0) / 100.0 * if self.smooth_only() { CORNER_SIGMA } else { 4.0 }
+        self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
+    }
+    /// The σ of [`round_corners`].
+    fn corner_sigma(&self) -> f32 {
+        self.smooth.clamp(0.0, 100.0) / 100.0 * CORNER_SIGMA
+    }
+    /// Pixels Smooth reads around an output pixel.
+    fn smooth_halo(&self) -> f32 {
+        // The blur reaches 3 σ, and it is looked at up to 2 σ away.
+        if self.smooth_only() { 5.0 * self.corner_sigma() } else { 3.0 * self.smooth_sigma() }
     }
     fn feather_sigma(&self) -> f32 {
         // The same bound the Select and Mask command applies; `clamp` would pass a NaN through.
@@ -118,12 +132,12 @@ impl RefineParams {
         } else {
             0
         };
-        edge.saturating_add((3.0 * self.smooth_sigma()).ceil() as i32).saturating_add((3.0 * self.feather_sigma()).ceil() as i32).saturating_add(2)
+        edge.saturating_add(self.smooth_halo().ceil() as i32).saturating_add((3.0 * self.feather_sigma()).ceil() as i32).saturating_add(2)
     }
     /// How far the refined mask can extend beyond the original.
     pub fn spread(&self) -> i32 {
         (if self.uses_image() { self.radius.ceil() as i32 } else { 0 })
-            .saturating_add((3.0 * self.smooth_sigma()).ceil() as i32)
+            .saturating_add((3.0 * if self.smooth_only() { self.corner_sigma() } else { self.smooth_sigma() }).ceil() as i32)
             .saturating_add((3.0 * self.feather_sigma()).ceil() as i32)
             .saturating_add(1)
     }
@@ -361,6 +375,82 @@ pub fn edge_width(img: &RgbImage, r: usize) -> Vec<f32> {
     (0..w * h).map(|i| (hi[i] - lo[i]) / gm[i].max(1e-4)).collect()
 }
 
+/// How far `v` is on the way from the first to the second value of `ends`.
+fn between((from, to): (f32, f32), v: f32) -> f32 {
+    ((v - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// Smooth on its own (#31856): rounds the corners of the mask `m` in `smoothed`, which holds `m` blurred and steepened, and
+/// makes its straight edges hard again. Corners that point outwards lose coverage and inner ones gain it in the same way.
+/// `smoothed` stays where the mask is soft, and where a shape or a gap is thin or small: those were not measured.
+fn round_corners(m: &[f32], smoothed: &mut [f32], w: usize, h: usize, p: &RefineParams) {
+    let sigma = p.corner_sigma();
+    let reach = (2.0 * sigma).ceil() as usize;
+    let blurred = gaussian_blur(m, w, h, sigma);
+    let soft: Vec<f32> = m.iter().map(|v| f32::from(*v > 0.0 && *v < 1.0)).collect();
+    let soft = max_square(&soft, w, h, reach, true);
+    let most = max_square(&blurred, w, h, reach, true);
+    let least = max_square(&blurred, w, h, reach, false);
+    let ramp = p.corner_ramp();
+    let lines = Lines::new(sigma);
+    for (i, out) in smoothed.iter_mut().enumerate() {
+        let selected = m[i] >= 0.5;
+        // The coverage of the pixel's own side. Both sides have to be thick nearby.
+        let own = if selected { blurred[i] } else { 1.0 - blurred[i] };
+        let thick = between(THICK, most[i].min(1.0 - least[i])) * (1.0 - soft[i]);
+        if thick <= 0.0 {
+            continue;
+        }
+        let mut stays = between(ramp, own);
+        if stays < 1.0 {
+            stays = stays.max(between(STRAIGHT, lines.longest(m, w, h, i, selected)));
+        }
+        let rounded = if selected { stays } else { 1.0 - stays };
+        *out += (rounded - *out) * thick;
+    }
+}
+
+/// Lines through a pixel in eight directions, weighted like a Gaussian from the pixel outwards.
+struct Lines {
+    /// The steps of each direction, nearest first: both ends of a step have the same weight.
+    steps: Vec<Vec<(isize, isize, f32)>>,
+    centre: f32,
+}
+
+impl Lines {
+    fn new(sigma: f32) -> Self {
+        let reach = (3.0 * sigma).ceil() as i32;
+        let weight = |i: i32| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp();
+        let total: f32 = (-reach..=reach).map(weight).sum();
+        let steps = (0..8)
+            .map(|d| {
+                let (sin, cos) = (std::f32::consts::PI * d as f32 / 8.0).sin_cos();
+                (1..=reach).map(|i| ((i as f32 * cos).round() as isize, (i as f32 * sin).round() as isize, weight(i) / total)).collect()
+            })
+            .collect();
+        Self { steps, centre: 1.0 / total }
+    }
+
+    /// The largest share of a line through pixel `i` of the hard mask `m` that lies on the pixel's own side, up to the
+    /// share that makes a straight edge. Beyond the buffer its edge goes on, as for the blur.
+    fn longest(&self, m: &[f32], w: usize, h: usize, i: usize, selected: bool) -> f32 {
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let own = |dx: isize, dy: isize| {
+            let (x, y) = ((x + dx).clamp(0, w as isize - 1), (y + dy).clamp(0, h as isize - 1));
+            (m[y as usize * w + x as usize] >= 0.5) == selected
+        };
+        let mut longest = 0.0f32;
+        for steps in &self.steps {
+            let share: f32 = steps.iter().map(|(dx, dy, weight)| weight * f32::from(u8::from(own(*dx, *dy)) + u8::from(own(-dx, -dy)))).sum();
+            longest = longest.max(share + self.centre);
+            if longest >= STRAIGHT.1 {
+                break;
+            }
+        }
+        longest
+    }
+}
+
 /// Refines a soft mask buffer `m` (`w × h`) with `img` as guide (required when `radius > 0`).
 pub fn refine_buffer(img: Option<&RgbImage>, m: &[f32], w: usize, h: usize, p: &RefineParams) -> Vec<f32> {
     refine_buffer_with(img, m, w, h, p, None, (0..w, 0..h))
@@ -428,21 +518,15 @@ fn refine_buffer_with(
         }
     }
     let ss = p.smooth_sigma();
-    if p.smooth_only() {
-        if p.smooth >= LEAST_SMOOTH {
-            let blurred = gaussian_blur(&a, w, h, ss);
-            let (gone, whole) = p.corner_ramp();
-            let stays = |b: f32| ((b - gone) / (whole - gone)).clamp(0.0, 1.0);
-            // Corners that point outwards lose coverage, and inner ones gain it in the same way.
-            for (v, b) in a.iter_mut().zip(&blurred) {
-                *v = *v * stays(*b) + (1.0 - *v) * (1.0 - stays(1.0 - *b));
-            }
-        }
-    } else if ss >= 0.3 {
+    if ss >= 0.3 {
+        let hard = p.smooth_only().then(|| a.clone());
         a = gaussian_blur(&a, w, h, ss);
         let gain = 1.0 + ss;
         for v in &mut a {
             *v = ((*v - 0.5) * gain + 0.5).clamp(0.0, 1.0);
+        }
+        if let Some(hard) = hard {
+            round_corners(&hard, &mut a, w, h, p);
         }
     }
     a = gaussian_window(&a, w, h, p.feather_sigma(), output);

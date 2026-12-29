@@ -53,3 +53,56 @@ fn an_inner_corner_fills_up_the_same_way() {
     let (outer, inner) = (square(&smooth(100.0), false), square(&smooth(100.0), true));
     assert!(outer.iter().zip(&inner).all(|(a, b)| (a + b - 255).abs() <= 1));
 }
+
+/// `mask` refined with Smooth on its own, and as Smooth together with another refinement that does nothing here.
+fn new_and_old(mask: &[f32], amount: f32) -> (Vec<f32>, Vec<f32>) {
+    let params = smooth(amount);
+    // Contrast this small leaves the mask as it is, but Smooth is no longer the only refinement.
+    let with_other = RefineParams { contrast: 1e-6, ..params };
+    let refine = |params: &RefineParams| refine_buffer(None, mask, SIZE, SIZE, params);
+    (refine(&params), refine(&with_other))
+}
+
+fn close(a: &[f32], b: &[f32]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
+}
+
+/// Stripes and spots smaller than the rounding were not measured: they do not vanish, and stay as they were.
+#[test]
+fn thin_and_soft_shapes_are_smoothed_as_before() {
+    let mask = |inside: &dyn Fn(usize, usize) -> f32| -> Vec<f32> { (0..SIZE * SIZE).map(|i| inside(i % SIZE, i / SIZE)).collect() };
+    let stripe = mask(&|x, _| f32::from((100..110).contains(&x)));
+    let spot = mask(&|x, y| f32::from((100..110).contains(&x) && (100..110).contains(&y)));
+    let gap = mask(&|x, _| f32::from(!(100..110).contains(&x)));
+    let faint = mask(&|_, _| 0.25);
+    let ramp = mask(&|x, _| (x as f32 / SIZE as f32).clamp(0.01, 0.99));
+    // At 25 ten pixels are wide enough for the new rule.
+    let (small, any) = (&[50.0, 100.0][..], &[25.0, 50.0, 100.0][..]);
+    for (name, mask, amounts) in [("stripe", stripe, small), ("spot", spot, small), ("gap", gap, small), ("faint", faint, any), ("ramp", ramp, any)] {
+        for &amount in amounts {
+            let (new, old) = new_and_old(&mask, amount);
+            assert!(close(&new, &old), "{name}, Smooth {amount}");
+        }
+    }
+}
+
+/// A stripe that comes out of a large shape is not cut off from it.
+#[test]
+fn a_stripe_stays_attached_to_a_large_shape() {
+    let inside = |v: usize| (FROM..SIZE - FROM).contains(&v);
+    let mask: Vec<f32> = (0..SIZE * SIZE)
+        .map(|i| (i % SIZE, i / SIZE))
+        .map(|(x, y)| f32::from((inside(x) && inside(y)) || (x >= SIZE - FROM && (105..115).contains(&y))))
+        .collect();
+    let (new, _) = new_and_old(&mask, 100.0);
+    assert!((SIZE / 2..SIZE).all(|x| new[110 * SIZE + x] == 1.0));
+}
+
+/// An edge in any direction stays hard, not only a level or upright one.
+#[test]
+fn a_tilted_edge_stays_hard() {
+    let mask: Vec<f32> = (0..SIZE * SIZE).map(|i| (i % SIZE, i / SIZE)).map(|(x, y)| f32::from(5 * x + 2 * y < 7 * SIZE / 2)).collect();
+    let (new, _) = new_and_old(&mask, 100.0);
+    let row = SIZE / 2 * SIZE..(SIZE / 2 + 1) * SIZE;
+    assert!(new[row.clone()].iter().zip(&mask[row]).all(|(new, mask)| (new - mask).abs() < 0.1));
+}
