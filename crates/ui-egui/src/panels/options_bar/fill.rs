@@ -203,7 +203,9 @@ fn pattern_swatch(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let id = held.map(|p| p.id.clone()).unwrap_or_default();
     let tip = held.map(pattern_tip);
     let on = app.ui.tool_options.bucket_fill_pattern;
-    let picked = ui.add_enabled_ui(on, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip)).inner;
+    use craft::ui::contract::ShowContainer as _;
+    use craft::ui::layout_components::Row;
+    let picked = Row::new().enabled(on).show(ui, |ui, _| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &id, tip.clone())).inner.flatten();
     if let Some(pattern) = picked {
         select_bucket_pattern(app, &pattern);
     }
@@ -419,6 +421,10 @@ mod bucket_clear_background_tests;
 #[cfg(test)]
 #[path = "paint_bucket_indexed_bar_tests.rs"]
 mod paint_bucket_indexed_bar_tests;
+
+#[cfg(test)]
+#[path = "../pattern_swatch_alignment_tests.rs"]
+mod pattern_swatch_alignment_tests;
 
 #[cfg(test)]
 #[path = "fill_opacity_slider_tests.rs"]

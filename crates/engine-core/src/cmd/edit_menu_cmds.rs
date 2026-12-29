@@ -49,6 +49,14 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
         keep_after_visibility(s, id, params);
         return;
     }
+    // This document's own record, taken whatever the outcome below, so a later step never reads this run's.
+    let colors_hint = match s.active().map(|st| st.doc.id) {
+        Some(doc) if matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE) => {
+            let hints = &mut s.edit_state.whole_layer_hints;
+            hints.iter().position(|(d, _)| *d == doc).map(|i| hints.remove(i).1)
+        }
+        _ => None,
+    };
     let Some(st) = s.active() else { return };
     // With History States = 1 no past row is left (`undo_label` is `None`): the current state's label
     // names the step, and its own record still holds the document before it.
@@ -79,13 +87,66 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
             _ => doc.quick_mask.as_ref().map(|c| &c.surface),
         }
     }
-    let channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+    let mut channel = channel.filter(|target| prev.is_none_or(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+    // Auto Tone and Auto Contrast on the composite of a Multichannel image made of inks change the inks, not the
+    // Background. Fade follows the one ink that changed; it cannot blend several, so it is off then.
+    if matches!(id, "image.autoTone" | "image.autoContrast") && crate::channel_cmds::target_of(&run) == Target::Pixels && st.doc.is_multichannel_inks_only() {
+        let mut changed = (0..st.doc.channels.len())
+            .map(FadeTarget::Channel)
+            .filter(|target| prev.is_some_and(|prev| !surf_eq(channel_surface(&st.doc, target), channel_surface(prev, target))));
+        channel = changed.next().filter(|_| changed.next().is_none());
+        if channel.is_none() {
+            s.edit_state.fade = None;
+            return;
+        }
+    }
     if let Some(target) = channel {
-        s.edit_state.fade =
-            Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+        s.edit_state.fade = Some(FadeSource {
+            doc: st.doc.id,
+            revision: st.revision,
+            before,
+            before_doc,
+            target,
+            label,
+            op_state: current_state(st),
+            faded: None,
+            ignored_selection: false,
+        });
         return;
     }
-    let Some(layer) = st.active_layer else { return };
+    // Lens Correction and Adaptive Wide Angle may edit a layer their `layer` param names while
+    // another is active: Fade follows the edit, never a layer the step left alone.
+    let lens = matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE);
+    let layer = if lens && !matches!(params.get("layer"), None | Some(Value::Null)) {
+        let changed: Vec<LayerId> = prev.map_or_else(Vec::new, |prev| {
+            let layers = st.doc.walk().into_iter().map(|(_, _, l)| l);
+            layers.filter(|l| !surf_eq(l.surface(), prev.layer(l.id).and_then(Layer::surface))).map(|l| l.id).collect()
+        });
+        // A Background that became "Layer 0" no longer answers to its selector, and a stack index
+        // counts differently without it: the selector is looked up in the document before the step
+        // too, and the layer the step touched (pixels changed, or a smart object) is the one named.
+        let is_smart = |id: &LayerId| st.doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
+        let now = crate::commands::explicit_layer(s, params).ok().flatten();
+        let then = prev.and_then(|prev| named_before(prev, st.active_layer, params));
+        let named = [now, then].into_iter().flatten().find(|id| changed.contains(id) || is_smart(id)).or(now).or(then);
+        let smart = named.filter(is_smart);
+        match (smart, &changed[..]) {
+            // A smart object takes a smart filter and keeps its pixels: the named one, whatever else changed.
+            (Some(id), _) => Some(id),
+            // The pixels tell even when the selector no longer does.
+            (None, [only]) => Some(*only),
+            // None (a layer mask took the edit) or several (a coalesced step): the named one.
+            _ => named.filter(|id| changed.is_empty() || changed.contains(id)),
+        }
+    } else {
+        st.active_layer
+    };
+    let Some(layer) = layer else {
+        if lens {
+            s.edit_state.fade = None;
+        }
+        return;
+    };
     let mask = st.doc.layer(layer).is_some_and(|l| l.mask.is_some())
         && prev.is_some_and(|prev| {
             // The mask changed and the pixels didn't: the command painted the mask.
@@ -95,7 +156,48 @@ pub(crate) fn after_command(s: &mut Session, id: &str, params: &Value) {
                 && !surf_eq(now.and_then(|l| l.mask.as_ref().map(|m| &m.surface)), was.and_then(|l| l.mask.as_ref().map(|m| &m.surface)))
         });
     let target = if mask { FadeTarget::Mask(layer) } else { FadeTarget::Pixels(layer) };
-    s.edit_state.fade = Some(FadeSource { doc: st.doc.id, revision: st.revision, before, before_doc, target, label, op_state: current_state(st), faded: None });
+    // Lens Correction and Adaptive Wide Angle change the whole pixel layer, not just the selection;
+    // only a targeted set of colour channels still keeps them inside it (`lens_cmds::run_filter`).
+    // The run's own view of the targeted channels, not the Channels view as it is now (a job finishes later).
+    let no_colors = match colors_hint {
+        Some(none) => none,
+        None => crate::color_channels::target(s, params).is_ok_and(|colors| colors.is_none()),
+    };
+    let ignored_selection = lens && matches!(target, FadeTarget::Pixels(_)) && no_colors;
+    s.edit_state.fade = Some(FadeSource {
+        doc: st.doc.id,
+        revision: st.revision,
+        before,
+        before_doc,
+        target,
+        label,
+        op_state: current_state(st),
+        faded: None,
+        ignored_selection,
+    });
+}
+
+/// The layer a `layer` param (a name, `{"name":..}`, `{"background":true}`, `{"index":n}`, `{"ordinal":..}`
+/// or `{"psdId":n}`) names in `doc`, as [`crate::commands::explicit_layer`] finds it; ids are not looked up
+/// here, they outlast the step. `active` is the layer the ordinals count from.
+fn named_before(doc: &Document, active: Option<LayerId>, params: &Value) -> Option<LayerId> {
+    let layers = doc.walk();
+    let by_name = |name: &str| {
+        let mut top_down = layers.iter().rev().map(|(_, _, l)| l);
+        top_down.clone().find(|l| l.name == name).or_else(|| top_down.find(|l| l.name.to_lowercase() == name.to_lowercase())).map(|l| l.id)
+    };
+    match params.get("layer")? {
+        Value::String(name) => by_name(name),
+        selector @ Value::Object(o) if o.len() == 1 && ["index", "ordinal", "psdId"].iter().any(|key| o.contains_key(*key)) => {
+            crate::commands::recorded_layer_in(doc, active, selector).ok().flatten()
+        }
+        Value::Object(o) if o.len() == 1 => match (o.get("name").and_then(Value::as_str), o.get("background")) {
+            (Some(name), _) => by_name(name),
+            (None, Some(Value::Bool(true))) => doc.background().map(|l| l.id),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Hiding or showing another layer right after a fadeable step keeps Fade available, as in
@@ -186,6 +288,18 @@ pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<La
     let locks = d.doc.effective_locks(id);
     if locks.all || locks.pixels {
         return Err(format!("the layer \"{}\" is locked", l.name));
+    }
+    Ok(id)
+}
+
+/// `id` if Content-Aware Scale can scale it: an unlocked pixel layer, and on the Background only selected pixels, as the
+/// Edit menu has it (#30946). A run is refused by this. The command's `enabled` check leaves the Background's selection
+/// out: the app greys the entry itself, and tells by that check that a selection or a normal layer is all that is missing.
+pub(crate) fn content_aware_scale_layer(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
+    let id = pixel_layer_id(s, id)?;
+    let doc = &s.active().ok_or("no document open")?.doc;
+    if doc.is_background(id) && doc.selection.is_none() {
+        return Err("the Background needs a selection to scale".into());
     }
     Ok(id)
 }

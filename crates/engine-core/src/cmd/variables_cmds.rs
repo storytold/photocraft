@@ -287,7 +287,15 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
 /// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
 /// aligned.
 fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    let target_layer = doc.layer(layer);
+    // These layers can have a variable, but changing their rendered pixels would leave
+    // the fill or shape that generates them unchanged.
+    if let Some(l) = target_layer
+        && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_))
+    {
+        return Err(EngineError::Other(format!("Pixel Replacement is not supported for the fill or shape layer “{}”.", l.name)));
+    }
+    let target = target_layer.and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
     }
@@ -299,7 +307,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         std::io::ErrorKind::NotFound => EngineError::Other(format!("{DATA_SET_FILE_MISSING} ({path})")),
         _ => EngineError::Other(format!("read `{path}`: {e}")),
     })?;
-    let src = crate::file_cmds::import(path, &bytes)?;
+    let src = crate::file_cmds::import_placed(path, &bytes)?;
     let img = crate::file_cmds::flattened(&src, fmt);
     let (iw, ih) = (src.size.width.max(1) as f64, src.size.height.max(1) as f64);
     let (tw, th) = (target.width() as f64, target.height() as f64);
@@ -490,7 +498,7 @@ fn import_data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 /// A boolean parameter that is `default` when absent; any other type is an error (#13927).
 fn bool_param(p: &Value, key: &str, default: bool) -> Result<bool> {
     match p.get(key) {
-        None | Some(Value::Null) => Ok(default),
+        None => Ok(default),
         Some(Value::Bool(b)) => Ok(*b),
         Some(_) => Err(bad("file.import.variableDataSets", format!("`{key}` must be a boolean"))),
     }
@@ -550,7 +558,8 @@ pub fn decode_data_sets(bytes: &[u8], p: &Value) -> Result<String> {
 /// tab-separated and anything else comma-separated (#13932). `replace` (default true) swaps the
 /// document's data sets for the file's, false appends them (#13927). `useFirstColumnForNames`
 /// (default false) names each set after its first column, which still feeds its variable; a name
-/// the document already has falls back to "Data Set N" (#13928).
+/// the document already has, or an earlier row of the file used, falls back to the next free
+/// "Data Set N" (#13928).
 pub fn import_data_sets_text(s: &mut Session, text: &str, p: &Value) -> Result<Value> {
     let replace = bool_param(p, "replace", true)?;
     let vars = s.active().ok_or(EngineError::NoDocument)?.doc.variables.clone();
@@ -625,7 +634,11 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     let Some(header_line) = records.by_ref().find(|r| !r.trim().is_empty()) else {
         return Err(ImportProblem::EmptyFile.into());
     };
-    let delim = p.get("delimiter").and_then(Value::as_str).and_then(|d| d.bytes().next()).unwrap_or(if header_line.contains('\t') { b'\t' } else { b',' });
+    let delim = p
+        .get("delimiter")
+        .and_then(Value::as_str)
+        .and_then(|d| d.bytes().next())
+        .unwrap_or(if header_line.split('"').step_by(2).any(|outside| outside.contains('\t')) { b'\t' } else { b',' });
     // A line of only whitespace is blank, but one that holds a delimiter is a row of empty values (a
     // tab is whitespace too), which the row checks refuse.
     let records = records.filter(|r| !r.trim().is_empty() || r.as_bytes().contains(&delim));
@@ -655,8 +668,8 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         return Err(ImportProblem::DuplicateName(name.clone()).into());
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
-    // The names an appended set cannot reuse are the document's own; a repeat within the file stays as it is.
-    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
+    let mut occupied: HashSet<String> = kept.iter().map(|d| d.name.clone()).collect();
+    let mut next_number = kept.len() + 1;
     let mut sets = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
@@ -667,12 +680,25 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
             return Err(ImportProblem::MissingValue(place).into());
         }
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + row + 1);
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(c.as_str())).cloned().unwrap_or_else(numbered)
+        // "Data Set N" counts places in the list after the import, so appended sets continue it;
+        // when that number is in use (an explicit name can take it) the next free one is used.
+        // Occupied names never become free during an import, so `next_number` only moves forward.
+        let mut numbered = |pos: usize, occupied: &mut HashSet<String>| {
+            let mut n = next_number.max(pos);
+            loop {
+                let candidate = format!("Data Set {n}");
+                n += 1;
+                if occupied.insert(candidate.clone()) {
+                    next_number = n;
+                    return candidate;
+                }
+            }
+        };
+        let pos = kept.len() + sets.len() + 1;
+        let name = if first_column_names && let Some(first) = cells.first().filter(|c| !c.trim().is_empty()) {
+            if occupied.insert(first.clone()) { first.clone() } else { numbered(pos, &mut occupied) }
         } else {
-            numbered()
+            numbered(pos, &mut occupied)
         };
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
@@ -992,10 +1018,28 @@ impl DataSetExport {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let original = st.doc.clone();
         let vars = original.variables.clone();
-        let wanted: Option<Vec<String>> =
-            p.get("dataSets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+        let wanted = match p.get("dataSets") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let invalid = || bad("file.export.dataSetsAsFiles", "`dataSets` must be a list of names");
+                let available: HashSet<_> = vars.data_sets.iter().map(|d| d.name.as_str()).collect();
+                let mut selected = HashSet::new();
+                for entry in value.as_array().ok_or_else(invalid)? {
+                    let name = entry.as_str().ok_or_else(invalid)?;
+                    // Prefer an exact match when the full name was stored. Otherwise try
+                    // the 255-character form of a truncated name (#34840).
+                    let stored = available.get(name).or_else(|| {
+                        let (end, _) = name.char_indices().nth(255)?;
+                        available.get(name.get(..end)?)
+                    });
+                    selected.insert(*stored.ok_or_else(|| bad("file.export.dataSetsAsFiles", format!("no data set `{name}`")))?);
+                }
+                Some(selected)
+            }
+        };
         // Each chosen set keeps its place among the document's data sets, whatever its name repeats (CodeRabbit on #16239).
-        let chosen: Vec<(usize, &DataSet)> = vars.data_sets.iter().enumerate().filter(|(_, d)| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).collect();
+        let chosen: Vec<(usize, &DataSet)> =
+            vars.data_sets.iter().enumerate().filter(|(_, d)| wanted.as_ref().is_none_or(|w| w.contains(d.name.as_str()))).collect();
         let positions: Vec<usize> = chosen.iter().map(|(i, _)| *i).collect();
         let sets: Vec<DataSet> = chosen.into_iter().map(|(_, d)| d.clone()).collect();
         if sets.is_empty() {
@@ -1250,7 +1294,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names] (each must match before writing, exact name first then the first 255 characters), missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
