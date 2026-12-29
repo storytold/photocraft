@@ -107,7 +107,8 @@ fn blur_more_with_locked_transparency_keeps_todays_result() {
     assert_eq!(active_pixel_u8(&s, 4, 5), vec![182, 73, 0, 255]);
     assert_eq!(active_pixel_u8(&s, 5, 5), vec![73, 182, 0, 128]);
     assert_eq!(active_pixel_u8(&s, 9, 5), vec![0, 255, 0, 128]);
-    assert_eq!(active_pixel_u8(&s, 10, 5), vec![0, 0, 0, 0]);
+    // An empty pixel stays empty; the convolution still leaves its (invisible) colour, as before.
+    assert_eq!(active_pixel_u8(&s, 10, 5), vec![0, 73, 0, 0]);
 }
 
 #[test]
@@ -122,9 +123,21 @@ fn blur_more_handles_16_bit_and_32_bit_transparent_layers_cleanly() {
         let LayerContent::Raster(surf) = &active.doc.layer(active.active_layer.unwrap()).unwrap().content else {
             panic!("expected raster layer");
         };
-        let inside = surf.pixel(4, 3);
-        let spread = surf.pixel(5, 3);
-        assert!((inside[1] - 1.0).abs() < 1e-3 && (inside[3] - 5.0 / 14.0).abs() < 1e-3, "depth {depth} inside={inside:?}");
-        assert!((spread[1] - 1.0).abs() < 1e-3 && (spread[3] - 2.0 / 14.0).abs() < 1e-3, "depth {depth} spread={spread:?}");
+        // Custom keeps alpha, and counts an empty neighbour's colour as the pixel's own.
+        let (inside, outside) = (surf.pixel(4, 3), surf.pixel(5, 3));
+        assert!((inside[3] - 0.5).abs() < 1e-3 && (inside[1] - 1.0).abs() < 1e-3, "depth {depth} inside={inside:?}");
+        assert!(outside[3].abs() < 1e-3, "depth {depth} outside={outside:?}");
     }
+}
+
+#[test]
+fn blur_more_with_locked_transparency_rounds_a_tie_as_it_did_before() {
+    // The sum for red is 189 · 3 = 567 over 14: exactly 40.5, which the Custom convolution stored as 40.
+    let mut s = new_doc(3, 3, "rgb", 8, true);
+    fill_active(&mut s, Rect::new(0, 0, 3, 3), &[0.0, 0.0, 0.0, 1.0]);
+    fill_active(&mut s, Rect::new(1, 1, 2, 2), &[189.0 / 255.0, 0.0, 0.0, 1.0]);
+    fill_active(&mut s, Rect::new(2, 2, 3, 3), &[0.0, 0.0, 0.0, 0.0]);
+    s.execute("layer.lockLayers", json!({"transparency": true})).unwrap();
+    s.execute("filter.blur.blurMore", json!({})).unwrap();
+    assert_eq!(active_pixel_u8(&s, 1, 1)[0], 40);
 }

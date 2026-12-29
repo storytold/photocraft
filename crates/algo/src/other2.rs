@@ -77,6 +77,7 @@ pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Ve
 }
 
 /// Blur More: the fixed [`BLUR_MORE_KERNEL`]. Shares [`blur_kernel`]'s alpha weighting and lock handling.
+/// `apply` runs it only on 8-bit RGB layers with transparency unlocked ([`unmeasured_blur_more`] otherwise).
 pub(crate) fn blur_more_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     blur_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
 }
@@ -85,12 +86,16 @@ fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &C
     let n = src.ch;
     let cc = ncol(ctx, n);
     let locked = locked && ctx.alpha;
-    let inv = f32::from(denom);
+    let inv64 = f64::from(denom);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        // Weights that add up to 1, so a large 32-bit value cannot overflow the sum.
-        let sum = |c: usize| -> f32 { taps.iter().map(|&(dx, dy, w)| (f32::from(w) / inv) * blur_sample(src, (x, y), (dx, dy), c, locked)).sum() };
+        // The whole-number weighted samples add up in f64 and are divided once, so that samples
+        // which cancel do cancel, and a large 32-bit value cannot overflow the sum.
+        let sum = |c: usize| -> f32 {
+            let total: f64 = taps.iter().map(|&(dx, dy, w)| f64::from(w) * f64::from(blur_sample(src, (x, y), (dx, dy), c, locked))).sum();
+            (total / inv64) as f32
+        };
         match BlurColor::of(ctx, locked, px[n - 1]) {
             BlurColor::Skip => {}
             BlurColor::Plain => {
@@ -101,10 +106,17 @@ fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &C
             BlurColor::Weighted => {
                 // In f64: rounded f32 sums can divide to just above the largest f32.
                 let at = |dx: i32, dy: i32, c: usize| f64::from(src.get(x + dx, y + dy, c));
-                let inv64 = f64::from(inv);
                 let alpha: f64 = taps.iter().map(|&(dx, dy, w)| (f64::from(w) / inv64) * at(dx, dy, cc)).sum();
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    let weighted: f64 = taps.iter().map(|&(dx, dy, w)| (f64::from(w) / inv64) * at(dx, dy, cc) * at(dx, dy, c)).sum();
+                    // A fully transparent neighbour has no colour: it is skipped, not multiplied by
+                    // zero, so a NaN or infinite value hidden in it cannot reach a visible pixel.
+                    let weighted: f64 = taps
+                        .iter()
+                        .map(|&(dx, dy, w)| {
+                            let a = at(dx, dy, cc);
+                            if a == 0.0 { 0.0 } else { (f64::from(w) / inv64) * a * at(dx, dy, c) }
+                        })
+                        .sum();
                     *v = if alpha > 0.0 { (weighted / alpha) as f32 } else { 0.0 };
                 }
                 px[cc] = alpha as f32;
@@ -119,6 +131,31 @@ fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &C
 /// CMYK rounds on `255 - ink`; Lab's a and b are weighted by their distance from neutral (128).
 pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     blur_u8_with(&BLUR_KERNEL, 8, src, out, ctx, locked)
+}
+
+/// What Blur More runs as where its alpha weighting was not measured: `Some` Custom convolution for
+/// a locked layer, an opaque one, or any mode or depth but 8-bit RGB; `None` for the measured case
+/// and for every other filter.
+pub(crate) fn unmeasured_blur_more(params: &crate::FilterParams, format: photocraft_color::PixelFormat) -> Option<crate::FilterParams> {
+    let crate::FilterParams::BlurMore { transparency_locked } = params else { return None };
+    let measured = !transparency_locked && format.alpha && format.mode == ColorMode::Rgb && format.sample == photocraft_color::SampleType::U8;
+    (!measured).then(blur_more_custom)
+}
+
+/// Blur More as [`custom`] runs it (the same kernel as halves over 7, whose whole-number rounding
+/// was not measured, #27886).
+fn blur_more_custom() -> crate::FilterParams {
+    crate::FilterParams::Custom {
+        kernel: vec![
+            0.0, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 0.5, 1.0, 0.5, 0.0, //
+            0.0, 1.0, 1.0, 1.0, 0.0, //
+            0.0, 0.5, 1.0, 0.5, 0.0, //
+            0.0, 0.0, 0.0, 0.0, 0.0,
+        ],
+        scale: 7.0,
+        offset: 0.0,
+    }
 }
 
 /// [`blur_more_kernel`] in 8-bit whole numbers, rounding sums with `(sum + 7) / 14`.
@@ -470,6 +507,56 @@ mod tests {
                 assert_eq!((actual[0], actual[2]), (0.0, 1.0));
             }
         }
+    }
+
+    /// A 3×3 RGBA float image with every pixel opaque black; Blur More's centre output is `(1, 1)`.
+    fn blur_more_fixture() -> (Image, Rect, Ctx) {
+        let b = Rect::new(0, 0, 3, 3);
+        let mut src = Image::new(b, 4);
+        for px in src.data.as_chunks_mut::<4>().0.iter_mut() {
+            px[3] = 1.0;
+        }
+        (src, Rect::new(1, 1, 2, 2), Ctx { bounds: b, mode: ColorMode::Rgb, alpha: true })
+    }
+
+    #[test]
+    fn blur_more_locked_float_samples_that_cancel_leave_black() {
+        let (mut src, out, ctx) = blur_more_fixture();
+        // The first four taps weigh 1, 2, 1 and 2: 2^26 · (1 + 2 − 1 − 2) is exactly zero.
+        let big = 2.0_f32.powi(26);
+        for (i, v) in [big, big, -big, -big].into_iter().enumerate() {
+            src.data[i * 4] = v;
+        }
+        for locked in [true, false] {
+            assert_eq!(blur_more_kernel(&src, out, &ctx, locked)[0], 0.0, "locked {locked}");
+        }
+    }
+
+    #[test]
+    fn blur_more_ignores_the_colour_of_a_transparent_neighbour() {
+        let (mut src, out, ctx) = blur_more_fixture();
+        for px in src.data.as_chunks_mut::<4>().0.iter_mut() {
+            px[0] = 0.5;
+        }
+        // The top left neighbour is empty and holds NaN and infinity.
+        src.data[..4].copy_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0]);
+        let got = blur_more_kernel(&src, out, &ctx, false);
+        assert!(got.iter().all(|v| v.is_finite()), "{got:?}");
+        assert!((got[0] - 0.5).abs() < 1e-6 && (got[3] - 13.0 / 14.0).abs() < 1e-6, "{got:?}");
+    }
+
+    #[test]
+    fn a_feathered_selection_does_not_bring_back_a_hidden_non_finite_colour() {
+        let b = Rect::new(0, 0, 1, 1);
+        let mut orig = Image::new(b, 4);
+        orig.data.copy_from_slice(&[f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0]);
+        let mut data = vec![0.2, 0.4, 0.6, 1.0];
+        let mut sel = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+        sel.fill_rect(b, &[0.5]);
+        crate::mix_selection(&mut data, b, &sel, &orig, true);
+        assert!(data.iter().all(|v| v.is_finite()), "{data:?}");
+        assert_eq!(&data[..3], &[0.2, 0.4, 0.6], "{data:?}");
+        assert_eq!(data[3], 0.5);
     }
 
     #[test]

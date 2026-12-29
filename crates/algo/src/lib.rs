@@ -584,7 +584,9 @@ pub enum FilterParams {
     Blur {
         transparency_locked: bool,
     },
-    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting and lock rules as [`FilterParams::Blur`].
+    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting and lock rules as [`FilterParams::Blur`],
+    /// measured only on 8-bit RGB layers that have alpha and unlocked transparency: `apply` runs every other layer
+    /// as the Custom convolution of the same kernel, as before.
     BlurMore {
         transparency_locked: bool,
     },
@@ -1648,6 +1650,11 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    // Blur More's alpha weighting was measured on 8-bit RGB layers with transparent pixels and
+    // unlocked transparency. Everything else (a locked layer, an opaque one, another mode or
+    // depth) keeps the Custom convolution it used to run.
+    let unmeasured_blur_more = other2::unmeasured_blur_more(params, fmt);
+    let params = unmeasured_blur_more.as_ref().unwrap_or(params);
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1799,9 +1806,7 @@ fn apply_tiled_with_impl(
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
-                FilterParams::BlurMore { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
-                    Some(other2::blur_more_kernel_u8(src, *t, &ctx, transparency_locked))
-                }
+                FilterParams::BlurMore { transparency_locked } => Some(other2::blur_more_kernel_u8(src, *t, &ctx, transparency_locked)),
                 FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
                 // Only 8-bit Custom in an RGB document rounds in whole numbers, and a kernel is told
@@ -2010,10 +2015,13 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
                 }
                 let original_weight = original_alpha * (1.0 - k);
                 let filtered_weight = filtered_alpha * k;
+                // A colour with no weight is left out, not multiplied by zero: a hidden NaN or
+                // infinite colour (a 32-bit layer's) must not come back into the result.
+                let part = |colour: f32, weight: f32| if weight == 0.0 { 0.0 } else { colour * weight };
                 for (c, v) in px[..a].iter_mut().enumerate() {
                     let original = orig.get(x, y, c);
                     let filtered = *v;
-                    *v = if mixed_alpha > 0.0 { (original * original_weight + filtered * filtered_weight) / mixed_alpha } else { 0.0 };
+                    *v = if mixed_alpha > 0.0 { (part(original, original_weight) + part(filtered, filtered_weight)) / mixed_alpha } else { 0.0 };
                     if !v.is_finite() && [original, filtered, original_alpha, filtered_alpha, k].into_iter().all(f32::is_finite) {
                         let ow = f64::from(original_alpha) * (1. - f64::from(k));
                         let fw = f64::from(filtered_alpha) * f64::from(k);
