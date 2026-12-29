@@ -452,6 +452,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Grain if grain_streaks(e) => gs(STREAK_SIGMA),
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
@@ -1624,6 +1625,37 @@ fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
     out
 }
 
+const STREAK_SIGMA: f32 = 3.0;
+
+fn grain_streaks(e: &GalleryEffect) -> bool {
+    e.get("intensity") > 0.0 && matches!(e.choice("grainType"), "horizontal" | "vertical")
+}
+
+/// Approximate the patch tones and correlations in #28849. Only the hue comes from
+/// the blurred image, so even small black and white checks keep their sharp edges.
+fn streak_grain(p: Px, tint: Px, x: i32, y: i32, vertical: bool, intensity: f32) -> Px {
+    let (along, across, seed) = if vertical { (y, x, 217) } else { (x, y, 216) };
+    // A common value along each line plus a two-pixel average for fine grain.
+    // Share some of each with adjacent lines to give the streaks their width.
+    let line = |row: i32| {
+        let base = hash01(row, 0, 0, seed) - 0.5;
+        let grain = hash01(row, along, 1, seed) + hash01(row, along.wrapping_sub(1), 1, seed) - 1.0;
+        base + 0.6 * grain
+    };
+    let noise = line(across) + 0.4 * (line(across.wrapping_sub(1)) + line(across.wrapping_add(1)));
+
+    // Equal weights keep the three primaries equally dark. Steepen the ramp and
+    // taper the noise at both ends. Vertical has darker midtones than Horizontal.
+    let mean = (p[0] + p[1] + p[2]) / 3.0;
+    let u = clamp01(mean + 0.11 * (brightness(&p) - mean));
+    let tone = u * u / (u * u + (1.0 - u) * (1.0 - u));
+    let middle = 4.0 * tone * (1.0 - tone);
+    let center = if vertical { tone - 0.1 * middle * middle * middle } else { tone };
+    let target = clamp01(center + middle * noise * intensity * 0.92);
+    // Fade in the tone curve up to the measured default, then increase the noise.
+    mix(p, with_brightness(tint, target), (intensity / 0.4).min(1.0))
+}
+
 /// Grain's Contrast, `co` in 0..=1. It moves the largest channel of the noisy pixel and scales the
 /// other two with it, so the hue stays. 0.5 is neutral, 0 squeezes everything into a narrow band
 /// near middle gray, and 1 is a hard split at middle gray; the line steepens steadily in between.
@@ -1683,6 +1715,11 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
+            let tint = grain_streaks(e).then(|| {
+                let mut colors = win.c.clone();
+                blur3(&mut colors, w, h, STREAK_SIGMA);
+                colors
+            });
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -1717,8 +1754,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                         let share = 0.08 + 0.92 * clamp01((mid - 0.25) * 2.0);
                         if hash01(x, y, 5, 211) < share { bg } else { fg }
                     }
-                    "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
-                    "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
+                    "horizontal" | "vertical" => tint.as_ref().map_or(p, |colors| streak_grain(p, colors[i], x, y, ty == "vertical", it)),
                     "speckle" => {
                         if hash01(x, y, 6, 211) < it * 0.1 {
                             mix(p, fg, 0.85)
