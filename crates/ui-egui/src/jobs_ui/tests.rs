@@ -1631,3 +1631,32 @@ fn a_queued_open_hands_its_guess_to_the_open() {
     assert!(tab.may_be_raw.wait_settled(std::time::Duration::from_secs(30)));
     assert!(tab.may_be_raw.may_be_raw(), "the open keeps the queued guess instead of reading the file again");
 }
+
+/// A TIFF queued behind the job limit is not read whole: it stays a possible raw until its open starts, which then
+/// reads it and rules a plain TIFF out. Other files are settled from their first bytes while queued.
+#[test]
+fn a_queued_tiff_is_read_whole_only_once_its_open_starts() {
+    let (png, tiff) = {
+        let mut s = photocraft_engine::Session::new();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        let doc = (*s.active().unwrap().doc).clone();
+        let export = |name: &str| photocraft_io::export(&doc, name, &Default::default()).unwrap().bytes;
+        (export("a.png"), export("a.tif"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let queued = |name: &str, bytes: &[u8]| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let path = path.to_str().unwrap().to_string();
+        let guess = super::RawGuess::of_queued_path(&path);
+        assert!(guess.wait_settled(std::time::Duration::from_secs(30)), "the guess was never answered");
+        (path, guess)
+    };
+    let (_, guess) = queued("queued.png", &png);
+    assert!(!guess.may_be_raw());
+    let (path, guess) = queued("queued.tif", &tiff);
+    assert!(guess.may_be_raw(), "a queued TIFF is not read whole");
+    guess.start_whole_read(&path);
+    assert!(guess.wait_settled(std::time::Duration::from_secs(30)));
+    assert!(!guess.may_be_raw(), "the started open reads the TIFF and finds it plain");
+}
