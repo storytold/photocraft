@@ -127,7 +127,7 @@ fn without_an_undone_stroke_the_line_starts_at_the_last_stroke() {
     let new_layer = |app: &mut PhotocraftApp| {
         app.run("layer.new.layer", json!({})).unwrap();
     };
-    assert_eq!(joined(&both, new_layer), [SECOND], "on another layer");
+    assert_eq!(joined(&both, new_layer), [] as [[f64; 2]; 0], "on another layer");
 }
 
 #[test]

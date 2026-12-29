@@ -30,6 +30,8 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if app.automation_input || command != COMMAND || params.get("__trash").and_then(Value::as_bool) != Some(true) || alerts::dismissed(app, PREF) {
         return None;
     }
+    // A delete that Lock All refuses asks nothing, so the engine reports it (#30489).
+    photocraft_engine::commands::delete_refusal(&app.session, params).ok()?;
     let state = app.session.active()?;
     let selected = state.selected_layers();
     let explicit = params.get("layer").and_then(Value::as_u64).map(photocraft_doc::LayerId);
@@ -230,6 +232,22 @@ mod tests {
         assert!(fresh.session.active().unwrap().doc.layer(fresh_layer).is_none(), "a remembered skip deletes without asking");
     }
 
+    /// #30489: a delete that Lock All refuses asks neither the trash button's question nor the group's.
+    #[test]
+    fn a_lock_all_layer_is_refused_without_a_question() {
+        let mut app = make_app();
+        for group in [false, true] {
+            if group {
+                app.session.execute("layer.setProps", json!({"locked": false})).unwrap();
+                app.session.execute("layer.groupLayers", json!({})).unwrap();
+            }
+            app.session.execute("layer.setProps", json!({"locked": true})).unwrap();
+            let params = if group { json!({}) } else { json!({"__trash": true}) };
+            let error = app.run(COMMAND, params).unwrap_err();
+            assert!(error.contains("is locked") && app.framework.dialogs.is_empty(), "group {group}: {error}");
+        }
+    }
+
     #[test]
     fn changed_document_refuses_confirmation_and_clear_does_not_prompt() {
         let mut app = make_app();
@@ -240,6 +258,7 @@ mod tests {
         crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
         assert!(app.ui.status_error, "the stale answer reports why nothing was deleted");
         assert_eq!(app.session.documents()[0].doc.layer_count(), 2);
+        app.run("select.all", json!({})).unwrap();
         app.run("edit.clear", json!({})).unwrap();
         assert!(app.framework.dialogs.is_empty());
     }

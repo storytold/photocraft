@@ -583,6 +583,7 @@ impl Session {
             self.smart_origins.retain(|(doc, _, _, _)| *doc != id);
         }
         let d = self.docs.remove(index).into_inner();
+        self.release_image_processor_raw_preview(d.doc.id);
         self.pcraft_caches.remove(&d.doc.id);
         self.document_instances.remove(&d.doc.id);
         self.open_serials.remove(&d.doc.id);

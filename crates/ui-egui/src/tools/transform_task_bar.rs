@@ -1,7 +1,8 @@
 //! Free Transform's contextual task bar, using the framework's shared `TaskBar`. The box Transform On Drop puts on a
 //! dropped patch (`cam_transform`) has the same bar (#33101).
 //! Presets edit the open box; Cancel and Done use the existing session actions.
-//! Crop, Warp, Transform Selection, Content-Aware Scale and Frame keep their controls.
+//! Content-Aware Scale has the same bar with the rotate and flip icons greyed (#30936).
+//! Crop, Warp, Transform Selection and Frame keep their controls.
 //! As in the reference application the bar has no More menu (Window > Contextual Task Bar hides it) (#16756)
 //! and hangs centred under the box (#28378).
 
@@ -28,6 +29,8 @@ enum Action {
 struct OpenBox {
     context: TaskBarContext,
     corners: [Point; 4],
+    /// Content-Aware Scale: Rotate and Flip do nothing in this session, so the icons are greyed.
+    content_aware: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -49,11 +52,11 @@ fn open_box(app: &PhotocraftApp, chrome_hides_bar: bool) -> Option<OpenBox> {
         && let Some(t) = crate::cam_transform::current(app)
     {
         let context = TaskBarContext::DroppedPatch { doc: t.document, session: t.id };
-        return Some(OpenBox { context, corners: t.session.quad() });
+        return Some(OpenBox { context, corners: t.session.quad(), content_aware: false });
     }
     let doc = app.session.active()?.doc.id.0;
     let t = free_transform(app)?;
-    Some(OpenBox { context: TaskBarContext::Transform { doc, session: t.id }, corners: t.session.quad() })
+    Some(OpenBox { context: TaskBarContext::Transform { doc, session: t.id }, corners: t.session.quad(), content_aware: t.content_aware.is_some() })
 }
 
 fn free_transform(app: &PhotocraftApp) -> Option<&FreeTransform> {
@@ -65,7 +68,6 @@ fn free_transform(app: &PhotocraftApp) -> Option<&FreeTransform> {
     app.ui.transform.as_ref().filter(|t| {
         t.session.phase() == TransformPhase::Box
             && !t.selection
-            && t.content_aware.is_none()
             // Main's Frame tool has its own task bar and must keep it.
             && !crate::frame_tool::frame_transform(t)
     })
@@ -86,7 +88,7 @@ pub(crate) fn shown_rect(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f3
 pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> bool {
     let hidden = crate::view_cmds::chrome_hiding_in(app, ui);
     // The canvas run that shows the bar records where; a replay of that run shows it there still.
-    let Some(OpenBox { context, corners }) = open_box(app, hidden) else {
+    let Some(OpenBox { context, corners, content_aware }) = open_box(app, hidden) else {
         ui.ctx().data_mut(|data| data.remove::<ShownRect>(shown_id()));
         return false;
     };
@@ -105,7 +107,7 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
                 ("flip_horizontal", tl!("Flip Horizontal"), "edit.transform.flipHorizontal"),
                 ("flip_vertical", tl!("Flip Vertical"), "edit.transform.flipVertical"),
             ] {
-                if IconButton::new(IconId::new(icon)).label(label).show(ui).clicked() {
+                if IconButton::new(IconId::new(icon)).label(label).enabled(!content_aware).show(ui).clicked() {
                     action = Some(Action::Preset(id));
                 }
             }
@@ -150,6 +152,10 @@ pub fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) -> boo
 #[cfg(test)]
 #[path = "../task_bar_free_transform_controls_tests.rs"]
 mod task_bar_free_transform_controls_tests;
+
+#[cfg(test)]
+#[path = "cas_task_bar_tests.rs"]
+mod cas_task_bar_tests;
 
 #[cfg(test)]
 #[path = "task_bar_shift_tab_hide_tests.rs"]

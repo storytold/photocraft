@@ -68,6 +68,7 @@ fn save_a_copy_with_credentials_on_carries_no_warning() {
         path: "credentials.tga".into(),
         copy: record == "file.saveACopy",
         record,
+        picked: record != "file.save",
         format: crate::format_prompts::ParkedFormat::Targa,
     };
     assert!(!parked("file.saveACopy").settings(&mut app).document_save);

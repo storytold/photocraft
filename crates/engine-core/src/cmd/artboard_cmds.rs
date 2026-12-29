@@ -1105,6 +1105,7 @@ pub fn artboard_document(doc: &Document, id: LayerId) -> Result<Option<Document>
     one.quick_mask = None;
     one.layer_comps.clear();
     one.last_applied_comp = None;
+    one.layout_comp = None;
     one.last_document_state = None;
     // Paths, notes, slices and Count/Ruler marks move with the board. This also shifts
     // `one.guides`, but they are rebuilt below from the source's, so nothing moves twice.

@@ -4,6 +4,8 @@ use photocraft_color::SampleType;
 
 #[path = "calculations_new_channel_view_tests.rs"]
 mod calculations_new_channel_view_tests;
+#[path = "new_spot_order_tests.rs"]
+mod new_spot_order_tests;
 
 fn session_depth(depth: u32) -> Session {
     let mut s = crate::session();
@@ -445,7 +447,9 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 Ok(())
             })
             .unwrap();
-            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))] {
+            // New Spot Channel is not available in 32-bit documents (#32128).
+            let spot = depth != 32;
+            for (command, params) in [("channel.newSpot", json!({})), ("channel.new", json!({"fill":"selection"}))].into_iter().skip(usize::from(!spot)) {
                 s.execute(command, params).unwrap();
                 let channel = &doc(&s).channels.last().unwrap().surface;
                 assert!(channel == &expected, "all stored samples, depth {depth}, default {default}, {command}");
@@ -468,9 +472,11 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
             }
-            s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
-            assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
-            assert!(s.undo());
+            if spot {
+                s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+                assert_eq!(doc(&s).channels[0].surface.tile_count(), 0);
+                assert!(s.undo());
+            }
         }
     }
 }
@@ -799,7 +805,7 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     s.execute("image.mode.multichannel", json!({})).unwrap();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
     let before_inks: Vec<_> = (0..doc(&s).channels.len()).map(|i| chan(&s, i, 2, 2)).collect();
-    let replacement = if before_inks[0] < 0.5 { 1.0 } else { 0.0 };
+    let replacement = if before_inks[0] < 0.5 { 0.0 } else { 1.0 };
     s.tools.background = [replacement, replacement, replacement, 1.0];
 
     assert!(!s.is_enabled("edit.clear"), "the composite keeps the empty Background's Clear refusal");
@@ -813,7 +819,8 @@ fn clear_on_the_multichannel_composite_does_not_clear_the_first_ink_channel() {
     // One ink has its own colour pair (#28469).
     s.tools.background = [replacement, replacement, replacement, 1.0];
     s.execute("edit.clear", json!({})).unwrap();
-    assert_eq!(chan(&s, 0, 2, 2), replacement, "Clear still changes an individually targeted ink");
+    // The channel stores ink: black clears to full ink (#28466).
+    assert_eq!(chan(&s, 0, 2, 2), 1.0 - replacement, "Clear still changes an individually targeted ink");
 }
 
 #[test]

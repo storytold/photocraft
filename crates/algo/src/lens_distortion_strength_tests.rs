@@ -47,7 +47,7 @@ fn auto_scale_leaves_no_uncovered_edge() {
     let frame = Rect::new(0, 0, 200, 150);
     let lc = slider(50.0);
     assert!(lowest_alpha(frame, &lc) < 0.01, "without it the sides are uncovered");
-    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame), ..lc.clone() }) > 0.998);
+    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame, ColorMode::Rgb), ..lc.clone() }) > 0.998);
 }
 
 /// Scaled down to 50 %, the border of this picture samples inside it again, but a ring within does not.
@@ -55,7 +55,7 @@ fn auto_scale_leaves_no_uncovered_edge() {
 fn auto_scale_covers_the_inside_too() {
     let frame = Rect::new(0, 0, 200, 200);
     let lc = LensCorrection { scale: 50.0, angle: 30.0, ..slider(46.0) };
-    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame), ..lc.clone() }) > 0.998);
+    assert!(lowest_alpha(frame, &LensCorrection { scale: auto_scale(&lc, frame, ColorMode::Rgb), ..lc.clone() }) > 0.998);
 }
 
 /// At 0 the slider adds nothing to a lens profile.
