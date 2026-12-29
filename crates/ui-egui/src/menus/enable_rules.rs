@@ -618,8 +618,8 @@ pub fn refusal(app: &crate::PhotocraftApp, id: &str, params: &serde_json::Value)
     })
 }
 
-/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers with every top-level
-/// layer hidden: no layer would remain, so the reference greys the entry (#30492), also for one group that holds
+/// Layer › Delete › Layer over a selection that holds every top-level layer, or Hidden Layers when it would remove every
+/// top-level layer (each hidden, or clipped to a hidden base): no layer would remain, so the reference greys the entry (#30492), also for one group that holds
 /// everything, whose layers Ungroup Layers keeps. The commands keep their own refusal for scripts. Artboards, Quick
 /// Mask, an open transform box and a running type edit were not measured and keep their state.
 pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool {
@@ -632,7 +632,9 @@ pub(crate) fn deletes_every_layer(app: &crate::PhotocraftApp, id: &str) -> bool 
     }
     let layers = &st.doc.layers;
     if id == "layer.delete.hiddenLayers" {
-        return !layers.is_empty() && layers.iter().all(|l| !l.visible);
+        // The command's own list: hidden layers and the visible ones clipped to a hidden base.
+        let doomed: std::collections::HashSet<LayerId> = photocraft_engine::extra_cmds::hidden_layers(&st.doc).into_iter().collect();
+        return !layers.is_empty() && layers.iter().all(|l| doomed.contains(&l.id));
     }
     let selected: std::collections::HashSet<LayerId> = st.selected_layers().iter().copied().collect();
     !layers.is_empty() && layers.iter().all(|l| selected.contains(&l.id))

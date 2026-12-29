@@ -58,3 +58,22 @@ fn delete_is_greyed_when_no_layer_would_remain() {
     select(&mut app, &[child]);
     assert!(!greyed(&mut app, LAYER), "the group remains");
 }
+
+#[test]
+fn hidden_layers_counts_a_visible_layer_clipped_to_a_hidden_base() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.session.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    let background = app.session.active().unwrap().doc.layers[0].id.0;
+    let base = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    let clipped = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+    app.session.execute("layer.setProps", json!({"layer": clipped, "clipped": true})).unwrap();
+    app.session.execute("layer.setProps", json!({"layer": base, "visible": false})).unwrap();
+    assert!(!greyed(&mut app, HIDDEN), "the Background remains");
+
+    app.session.execute("layer.delete", json!({"layer": background})).unwrap();
+    assert!(greyed(&mut app, HIDDEN), "the visible layer goes with its hidden base, so no layer would remain");
+
+    // Lock All keeps the clipped layer, so a layer remains.
+    app.session.execute("layer.setProps", json!({"layer": clipped, "locks": {"all": true}})).unwrap();
+    assert!(!greyed(&mut app, HIDDEN), "the locked layer stays");
+}
