@@ -14,7 +14,7 @@ use crate::{EngineError, Result, Session};
 /// The paste commands' `"target"` param (for `concat!` into their params docs).
 macro_rules! paste_target {
     () => {
-        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel)"#
+        r#""target":"pixels"|"mask"|"quickMask"|{"channel":i}=Channels panel target (not pixels: the luminosity pasted into that mask or channel; Paste and Paste in Place add layers copied whole as layers unless the mask is shown or named here)"#
     };
 }
 pub(crate) use paste_target;
@@ -135,6 +135,11 @@ fn multi_copy_ids(d: &crate::DocState) -> Vec<LayerId> {
         return Vec::new();
     }
     crate::layer_multi_cmds::top_level(&d.doc, selected)
+}
+
+/// Whether Copy takes layers whole, one ([`takes_whole`]) or several ([`multi_copy_ids`]), not selected pixels.
+pub(crate) fn copies_whole_layers(d: &crate::DocState) -> bool {
+    !multi_copy_ids(d).is_empty() || d.active_layer.is_some_and(|id| takes_whole(d, id))
 }
 
 /// Every selected layer, whole ([`multi_copy_ids`]), in a scratch document: Paste recreates them
@@ -2251,7 +2256,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy",
             &["Edit"],
             Some("Cmd+C"),
-            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale; a colour set copies its selected components)"##,
+            r##"{"target":"mask|filterMask"|{"color":i}|{"colors":[i,…]}?=Channels panel target,"layer":id|name?=active (colour targets only)} (a targeted mask, colour or alpha channel copies that channel as grayscale, but without a selection a layer mask that is targeted and not shown copies the whole layer; a colour set copies its selected components)"##,
             can_copy,
             |s, p| {
                 if crate::commands::is_mask_target(p) {
