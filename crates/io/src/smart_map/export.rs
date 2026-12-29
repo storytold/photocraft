@@ -136,6 +136,15 @@ fn bool_param(p: &J, key: &str) -> Value {
     Value::Boolean(p.get(key).and_then(J::as_bool).unwrap_or(false))
 }
 
+/// The seed Add Noise draws with (engine `filters::seed`) as its 32-bit pattern. One past 32 bits, from an older file, is
+/// the largest `long` there, not its low bits as for the render filters.
+fn noise_seed(p: &J) -> Value {
+    match p.get("seed").and_then(J::as_u64).and_then(|seed| u32::try_from(seed).ok()) {
+        Some(seed) => Value::Integer(seed as i32),
+        None => pi(p, "seed", 0.0),
+    }
+}
+
 /// The `Fltr` descriptor of a modelled filter (`None` = written without options).
 fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
     let d = Descriptor::new(k.class);
@@ -153,7 +162,7 @@ fn fltr_for(k: &Known, p: &J) -> Result<Option<Descriptor>, String> {
             d.with("Dstr", Value::Enumerated { type_id: Id::new("Dstr"), value: Id::new(if gauss { "Gsn " } else { "Unfr" }) })
                 .with("Nose", unit(b"#Prc", pf(p, "amount", 12.5)))
                 .with("Mnch", Value::Boolean(p.get("monochromatic").and_then(J::as_bool).unwrap_or(false)))
-                .with("FlRs", seed_param(p))
+                .with("FlRs", noise_seed(p))
         }
         "surfaceBlur" => d.with("Rds ", unit(b"#Pxl", pf_range(p, "radius", 5.0, 1.0, 100.0)?)).with("Thsh", pi_range(p, "threshold", 15.0, 2, 255)?),
         "SmrB" => d
