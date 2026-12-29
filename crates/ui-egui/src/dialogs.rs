@@ -567,7 +567,7 @@ pub(crate) mod params {
                     let env = craft::ui::runtime::env::Env::of_root(ctx);
                     range = filter_dialog::range_alert(&env, command, dialog.fields(), &edited).or(range);
                 }
-            } else if key.as_deref() == Some("filter.blur.surfaceBlur")
+            } else if matches!(key.as_deref(), Some("filter.blur.surfaceBlur" | "layer.newFilterLayer.blur.surfaceBlur"))
                 && let Some(alert) = range.take()
             {
                 // Only Threshold's bounds lose their unit. Radius can be at its limit at the same time (#32142).

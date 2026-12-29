@@ -10,12 +10,21 @@ use crate::new_layer_ui::testing::fields;
 
 #[test]
 fn threshold_speaks_in_levels_and_still_takes_plain_numbers() {
+    check_threshold("filter.blur.surfaceBlur");
+}
+
+#[test]
+fn new_filter_layer_threshold_also_keeps_the_alert_bounds_plain() {
+    check_threshold("layer.newFilterLayer.blur.surfaceBlur");
+}
+
+fn check_threshold(command: &str) {
     let mut app = app();
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 60, "height": 40, "background": "#808080"})).unwrap();
     let mut h = harness(app);
     crate::PhotocraftApp::setup_context(&h.ctx, Default::default());
-    let id = crate::filter_dialog::open(h.state_mut(), "filter.blur.surfaceBlur").unwrap();
+    let id = crate::filter_dialog::open(h.state_mut(), command).unwrap();
     h.run_steps(4);
 
     for (typed, kept) in [("42", 42.0), ("300", 255.0)] {
