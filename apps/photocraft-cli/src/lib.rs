@@ -12,10 +12,12 @@ mod actions;
 mod args;
 mod automation;
 mod batch;
+mod command_file;
 mod document;
 mod error;
 mod gpu;
 mod output;
+mod perf_report;
 
 pub use actions::{ActionsError, Steps, load_actions, load_actions_file, parse_actions};
 use args::{Command, parse};
@@ -68,13 +70,19 @@ where
             .scratch_directory()
             .map(|dir| photocraft_engine::CliScratch::start(dir).map_err(|error| CliError::Other(format!("--scratch-dir {}: {error}", dir.display()))))
             .transpose()?;
+        // Once the command is certain to start: a refusal before it leaves the process's font policy alone.
+        if cli.command.no_system_fonts() {
+            photocraft_text::turn_system_fonts_off();
+        }
         match &cli.command {
             Command::Convert(a) => convert(a, out, err),
             Command::Info(a) => info(a, out),
+            Command::Run(a) if a.control.is_some() => command_file::run(a, out),
             Command::Run(a) => run_cmds(a, out, err),
             Command::Batch(a) => batch(a, out, err),
             Command::Droplet(a) => droplet(a, out, err),
             Command::Commands(a) => commands(a, out),
+            Command::PerfReport(a) => perf_report::perf_report(a, out, err),
             Command::Mcp(a) => mcp(a, err),
             Command::Serve(a) => serve(a, err),
         }

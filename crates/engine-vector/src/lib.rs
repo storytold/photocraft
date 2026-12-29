@@ -11,7 +11,7 @@
 // (photocraft#15710).
 use photocraft_engine_core::{
     EngineError, Result, Session, active_layer_of, allocation, analysis_cmds, canvas_geom, channel_cmds, commands, document_preset_cmds, error, extra_cmds,
-    file_cmds, image_cmds, layer_multi_cmds, layer_place, photo_cmds, smart_cmds, transform_cmds, type_cmds, type_extra_cmds, vector_cmds,
+    file_cmds, image_cmds, layer_multi_cmds, layer_place, photo_cmds, smart_cmds, transform_cmds, type_cmds, type_extra_cmds, type_restyle, vector_cmds,
 };
 #[cfg(test)]
 use photocraft_engine_core::{actions_cmds, command_specs, inspect};
@@ -35,3 +35,8 @@ pub use cmd::type_caret_cmds;
 pub use cmd::type_mask_cmds;
 pub use cmd::type_styles_cmds;
 pub use install::{command_tables, install, register, session};
+
+#[cfg(test)]
+mod character_styles_load_tests;
+#[cfg(test)]
+mod paragraph_styles_load_tests;

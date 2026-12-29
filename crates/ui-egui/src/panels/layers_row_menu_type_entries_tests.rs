@@ -1,16 +1,18 @@
+use craft::layers::ui::panel::{LayersEvent, MenuTarget};
+use craft::layers::ui::tree::LayerRowKey;
+use craft::ui::menu::MenuRow;
 use craft::ui::patterns::form_dialogs::HostedParamDialog;
 use egui::accesskit::{Role, Toggled};
-use egui::{Event, Modifiers, PointerButton, Pos2, vec2};
-use egui_kittest::Harness;
+use egui::{Modifiers, Pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use photocraft_doc::text::{AntiAlias, Orientation, TextShape};
 use photocraft_doc::{LayerContent, TextLayer};
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::layers_panel_nodes::{click, layer_id, name_point};
-
-type AppHarness = Harness<'static, Box<PhotocraftApp>>;
+use crate::layers_panel_nodes::{H as AppHarness, click, harness, layer_id, name_point, right_click};
+use crate::panels::layers_events::apply_layers_events;
+use crate::panels::layers_tree::{PhotoLayers, row_menu_rows};
 
 const TARGET: &str = "Type target";
 const OTHER: &str = "Other type";
@@ -22,7 +24,7 @@ const POINT: &str = "Convert to Point Text";
 const PARAGRAPH: &str = "Convert to Paragraph Text";
 const WARP: &str = "Warp Text…";
 
-fn harness() -> AppHarness {
+fn session() -> photocraft_engine::Session {
     let mut session = photocraft_engine::Session::new();
     session.execute("file.new", json!({"width": 140, "height": 100})).unwrap();
     session.execute("layer.new.layer", json!({"name": PIXEL})).unwrap();
@@ -30,30 +32,84 @@ fn harness() -> AppHarness {
     session.execute("type.antiAlias.crisp", json!({})).unwrap();
     session.execute("type.warpText", json!({"style": "flag", "bend": 15})).unwrap();
     session.execute("type.create", json!({"name": OTHER, "text": "Second", "x": 70, "y": 20})).unwrap();
-    let mut h = Harness::builder().with_size(vec2(1440.0, 1200.0)).with_max_steps(64).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        PhotocraftApp::with_context(cc.egui_ctx.clone(), session, crate::Services::default())
-    });
-    h.run_steps(8);
-    h
+    session
 }
 
-fn text<'a>(h: &'a AppHarness, name: &str) -> &'a TextLayer {
-    let app = h.state();
+fn select(app: &mut PhotocraftApp, names: &[&str]) {
+    let ids: Vec<_> = names.iter().map(|name| layer_id(app, name).0).collect();
+    app.run("layer.select", json!({"layers": ids})).unwrap();
+}
+
+fn text<'a>(app: &'a PhotocraftApp, name: &str) -> &'a TextLayer {
     let layer = app.session.active().unwrap().doc.layer(layer_id(app, name)).unwrap();
     let LayerContent::Text(text) = &layer.content else { panic!("{name} is a type layer") };
     text
 }
 
-fn open_row_menu(h: &mut AppHarness, name: &str) {
-    let at = name_point(h, name);
-    h.event(Event::PointerMoved(at));
-    h.step();
-    for pressed in [true, false] {
-        h.event(Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
-        h.step();
+/// The menu a right-click on the name of the layer `name` opens.
+fn rows(app: &PhotocraftApp, name: &str) -> Vec<MenuRow<String>> {
+    let target = MenuTarget::new(Some(LayerRowKey::Layer(layer_id(app, name))));
+    row_menu_rows(app, &PhotoLayers::new(app, app.session.active().unwrap(), &Default::default(), false, None), &target)
+}
+
+fn label(row: &MenuRow<String>) -> &str {
+    match row {
+        MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) => entry.label().as_str(),
+        MenuRow::Submenu(label, _) => label.as_str(),
+        _ => "",
     }
-    h.run_steps(4);
+}
+
+fn labels(rows: &[MenuRow<String>]) -> Vec<&str> {
+    rows.iter().map(label).collect()
+}
+
+/// The enabled entries of the submenu `name` as (label, checked).
+fn submenu(rows: &[MenuRow<String>], name: &str) -> Vec<(String, bool)> {
+    let inner = rows.iter().find_map(|row| match row {
+        MenuRow::Submenu(label, inner) if label.as_str() == name => Some(inner),
+        _ => None,
+    });
+    let entries = inner.unwrap_or_else(|| panic!("no submenu {name}")).iter().filter_map(|row| match row {
+        MenuRow::Entry(entry) if entry.is_enabled() => Some((entry.label().as_str().to_owned(), entry.is_checked())),
+        _ => None,
+    });
+    entries.collect()
+}
+
+/// Picks the entry `name` in the menu of the row of `TARGET`, which the right-click has made the active layer.
+fn pick_entry(app: &mut PhotocraftApp, name: &str) {
+    pick_in(app, None, name);
+}
+
+/// Picks the entry `name` in the submenu `submenu` of the row menu of `TARGET`.
+fn pick_submenu_entry(app: &mut PhotocraftApp, submenu: &str, name: &str) {
+    pick_in(app, Some(submenu), name);
+}
+
+fn pick_in(app: &mut PhotocraftApp, submenu: Option<&str>, name: &str) {
+    select(app, &[TARGET]);
+    let menu = rows(app, TARGET);
+    let entries: &[MenuRow<String>] = match submenu {
+        None => &menu,
+        Some(title) => menu
+            .iter()
+            .find_map(|row| match row {
+                MenuRow::Submenu(label, inner) if label.as_str() == title => Some(inner.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no submenu {title}")),
+    };
+    let command = entries
+        .iter()
+        .find_map(|row| match row {
+            MenuRow::Entry(entry) | MenuRow::Shortcut(entry, _) if entry.label().as_str() == name && entry.is_enabled() => entry.value().cloned(),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no live entry {name}"));
+    let target = MenuTarget::new(Some(LayerRowKey::Layer(layer_id(app, TARGET))));
+    let ctx = app.ctx().clone();
+    apply_layers_events(app, &ctx, vec![LayersEvent::menu(target, command)]);
 }
 
 fn is_menu_item(role: Role) -> bool {
@@ -81,79 +137,69 @@ fn assert_absent(h: &AppHarness, label: &str) {
     assert!(!h.query_all_by_label(label).any(|node| is_menu_item(node.accesskit_node().role())), "{label} is absent from the row menu");
 }
 
+/// In the window: the menu of a row that is not active reads and edits the clicked layer, and a right-click on a
+/// selected row keeps the selection and its generic menu.
 #[test]
-fn text_formatting_submenus_show_and_apply_the_clicked_layers_own_settings() {
+fn the_orientation_submenu_shows_and_applies_the_clicked_layers_own_setting() {
     let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    let pixel = layer_id(h.state(), PIXEL);
-    h.state_mut().run("layer.select", json!({"layer": pixel.0, "mode": "replace"})).unwrap();
+    let mut h = harness(session());
+    select(h.state_mut(), &[PIXEL]);
     h.run_steps(4);
-    assert_eq!(h.state().session.active().unwrap().active_layer, Some(pixel));
-    let other_antialiasing = text(&h, OTHER).antialias;
-
-    open_row_menu(&mut h, TARGET);
+    let at = name_point(&h, TARGET);
+    right_click(&mut h, at);
     pick(&mut h, ORIENTATION);
     assert_checked(&h, "Vertical");
     pick(&mut h, "Horizontal");
-    assert_eq!(text(&h, TARGET).orientation, Orientation::Horizontal);
+    assert_eq!(text(h.state(), TARGET).orientation, Orientation::Horizontal);
 
-    open_row_menu(&mut h, TARGET);
-    pick(&mut h, ANTI_ALIASING);
-    assert_checked(&h, "Crisp");
-    for mode in ["None", "Sharp", "Crisp", "Strong", "Smooth", "Windows LCD", "Windows"] {
-        menu_point(&h, mode);
-    }
-    pick(&mut h, "Sharp");
-    assert_eq!(text(&h, TARGET).antialias, AntiAlias::Sharp);
-    assert_eq!(text(&h, OTHER).antialias, other_antialiasing);
-
-    open_row_menu(&mut h, PIXEL);
-    h.get_by_label("Rename Layer…");
-    for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
-        assert_absent(&h, item);
-    }
-}
-
-#[test]
-fn text_conversion_label_follows_the_shape_and_warp_opens_for_the_clicked_row() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    open_row_menu(&mut h, TARGET);
-    let order = ["Create Clipping Mask", ORIENTATION, ANTI_ALIASING, PARAGRAPH, WARP, "Create Work Path"];
-    for pair in order.windows(2) {
-        assert!(menu_point(&h, pair[0]).y < menu_point(&h, pair[1]).y, "{} is above {}", pair[0], pair[1]);
-    }
-    assert_absent(&h, POINT);
-    pick(&mut h, PARAGRAPH);
-    assert!(matches!(text(&h, TARGET).shape, TextShape::Box { .. }));
-    assert!(matches!(text(&h, OTHER).shape, TextShape::Point));
-
-    open_row_menu(&mut h, TARGET);
-    assert_absent(&h, PARAGRAPH);
-    pick(&mut h, POINT);
-    assert!(matches!(text(&h, TARGET).shape, TextShape::Point));
-
-    let other = layer_id(h.state(), OTHER);
-    h.state_mut().run("layer.select", json!({"layer": other.0, "mode": "replace"})).unwrap();
+    select(h.state_mut(), &[PIXEL, TARGET]);
     h.run_steps(4);
-    open_row_menu(&mut h, TARGET);
-    pick(&mut h, WARP);
-    let dialog = h.state().framework.dialogs.get::<HostedParamDialog>().expect("the row opens the Warp Text dialog");
-    assert_eq!(dialog.fields().text("style"), Some("flag"), "the dialog reads the clicked layer's stored warp");
-}
-
-#[test]
-fn right_click_on_selected_type_keeps_the_mixed_selection_on_the_generic_menu() {
-    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
-    let mut h = harness();
-    let target = layer_id(h.state(), TARGET);
-    let pixel = layer_id(h.state(), PIXEL);
-    h.state_mut().run("layer.select", json!({"layers": [pixel.0, target.0]})).unwrap();
-    h.run_steps(4);
-    open_row_menu(&mut h, TARGET);
+    let at = name_point(&h, TARGET);
+    right_click(&mut h, at);
     assert_eq!(h.state().session.active().unwrap().selected_layers().len(), 2);
     h.get_by_label("Duplicate Layers…");
     for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
         assert_absent(&h, item);
+    }
+}
+
+#[test]
+fn a_type_rows_entries_follow_the_clicked_layer_and_its_shape() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(session(), crate::Services::default());
+    select(&mut app, &[TARGET]);
+    let menu = rows(&app, TARGET);
+    let shown = labels(&menu);
+    let at = |name: &str| shown.iter().position(|l| *l == name).unwrap_or_else(|| panic!("{name} is listed: {shown:?}"));
+    let order = ["Create Clipping Mask", ORIENTATION, ANTI_ALIASING, PARAGRAPH, WARP, "Create Work Path"].map(at);
+    assert!(order.is_sorted(), "{shown:?}");
+    assert!(!shown.contains(&POINT), "point type offers paragraph type only");
+    let checked = |name| submenu(&menu, name).into_iter().filter(|e| e.1).map(|e| e.0).collect::<Vec<_>>();
+    assert_eq!((checked(ORIENTATION), checked(ANTI_ALIASING)), (vec!["Vertical".to_string()], vec!["Crisp".to_string()]));
+    let modes: Vec<_> = submenu(&menu, ANTI_ALIASING).into_iter().map(|e| e.0).collect();
+    for mode in ["None", "Sharp", "Crisp", "Strong", "Smooth", "Windows LCD", "Windows"] {
+        assert!(modes.iter().any(|m| m == mode), "{mode}: {modes:?}");
+    }
+
+    let other_antialias = text(&app, OTHER).antialias;
+    assert_ne!(other_antialias, AntiAlias::Sharp, "the other layer starts with a different anti-aliasing");
+    pick_submenu_entry(&mut app, ANTI_ALIASING, "Sharp");
+    assert_eq!(text(&app, TARGET).antialias, AntiAlias::Sharp);
+    assert_eq!(text(&app, OTHER).antialias, other_antialias, "the pick edits the clicked layer only");
+
+    pick_entry(&mut app, PARAGRAPH);
+    assert!(matches!(text(&app, TARGET).shape, TextShape::Box { .. }));
+    assert!(matches!(text(&app, OTHER).shape, TextShape::Point));
+    assert!(!labels(&rows(&app, TARGET)).contains(&PARAGRAPH), "paragraph type offers point type only");
+    pick_entry(&mut app, POINT);
+    assert!(matches!(text(&app, TARGET).shape, TextShape::Point));
+    pick_entry(&mut app, WARP);
+    let dialog = app.framework.dialogs.get::<HostedParamDialog>().expect("the row opens the Warp Text dialog");
+    assert_eq!(dialog.fields().text("style"), Some("flag"), "the dialog reads the clicked layer's stored warp");
+
+    let pixel_rows = rows(&app, PIXEL);
+    assert!(labels(&pixel_rows).contains(&"Rename Layer…"));
+    for item in [ORIENTATION, ANTI_ALIASING, POINT, PARAGRAPH, WARP] {
+        assert!(!labels(&pixel_rows).contains(&item), "a pixel layer's menu lists no {item}");
     }
 }

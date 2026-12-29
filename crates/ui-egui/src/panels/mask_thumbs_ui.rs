@@ -76,7 +76,7 @@ pub fn double_click_command(app: &PhotocraftApp, kind: MaskKind) -> Option<(&'st
         && app.session.prefs().tools.double_click_layer_mask_launches_select_and_mask
         && crate::menus::is_enabled(app, "select.selectAndMask")
     {
-        Some(("select.selectAndMask", Value::Null))
+        Some(("select.selectAndMask", crate::select_mask_ui::on_mask_params()))
     } else {
         None
     }
@@ -84,12 +84,12 @@ pub fn double_click_command(app: &PhotocraftApp, kind: MaskKind) -> Option<(&'st
 
 /// Runs the pixel-mask activation after the Layers panel has targeted its thumbnail.
 pub(crate) fn activate_pixel(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId) {
-    let Some((command, _)) = double_click_command(app, MaskKind::Pixel) else {
+    let Some((command, params)) = double_click_command(app, MaskKind::Pixel) else {
         show_properties(app);
         return;
     };
     if app.session.prefs().tools.layer_mask_double_click_answered {
-        let result = crate::menus::invoke(app, ctx, command, json!({}));
+        let result = crate::menus::invoke(app, ctx, command, params);
         alerts::report(app, result);
         return;
     }
@@ -175,7 +175,7 @@ pub(crate) fn take_double_click_answer(app: &mut PhotocraftApp, ctx: &egui::Cont
         return;
     }
     if enter_workspace {
-        let result = crate::menus::invoke(app, ctx, "select.selectAndMask", json!({}));
+        let result = crate::menus::invoke(app, ctx, "select.selectAndMask", crate::select_mask_ui::on_mask_params());
         alerts::report(app, result);
     } else {
         show_properties(app);
