@@ -428,8 +428,13 @@ fn beside_straight_edges(outline: Vec<Option<f32>>, w: usize, h: usize) -> Vec<f
     let mut value: Vec<f32> = outline.iter().map(|v| v.unwrap_or(0.0)).collect();
     for _ in 0..NEAR_EDGE {
         let next: Vec<f32> = edge.iter().map(|i| around(*i).map(|j| value[j]).fold(0.0, f32::max)).collect();
+        let mut changed = false;
         for (i, v) in edge.iter().zip(next) {
+            changed |= value[*i] != v;
             value[*i] = v;
+        }
+        if !changed {
+            break;
         }
     }
     // Ring by ring: a pixel takes the largest value of the ring before it, in whatever order the ring is walked.
