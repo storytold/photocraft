@@ -1,6 +1,6 @@
 //! While View › Snap is off, the checked View › Snap To targets show the mixed dash instead of a check (#19608).
 
-use craft::menu::{ItemKind, Row};
+use craft::menu::ItemKind;
 use craft::window::policy::{CaptionFamily, Captions, Decision, Desktop, DesktopKind, Frame};
 use egui::accesskit::{Role, Toggled};
 use egui::{Event, Modifiers, PointerButton};
@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 
 use crate::control::{ControlRequest, Reply};
 use crate::input::shortcut_dispatch::tests::app_harness;
-use crate::menus::items::with_state;
 use crate::menus::{menu_rows, row};
 use crate::{PhotocraftApp, Services};
 
@@ -47,27 +46,7 @@ fn listed_checked(app: &mut PhotocraftApp) -> Vec<Value> {
 }
 
 #[test]
-fn checked_targets_are_dashed_only_while_snap_is_off() {
-    let mut app = app();
-    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
-
-    set_snap(&mut app, false);
-    for id in TARGETS {
-        assert_eq!(kind(&app, id), ItemKind::Mixed, "{id} with Snap off");
-    }
-    assert_eq!(kind(&app, "view.snap"), ItemKind::Check(false), "View › Snap keeps its own plain mark");
-    assert!(matches!(kind(&app, "view.show.grid"), ItemKind::Check(_)), "other View toggles keep a plain mark");
-
-    set_snap(&mut app, true);
-    for id in TARGETS {
-        assert_eq!(kind(&app, id), ItemKind::Check(true), "{id} with Snap on");
-    }
-    assert_eq!(kind(&app, "view.snap"), ItemKind::Check(true));
-    assert!(matches!(kind(&app, "view.show.grid"), ItemKind::Check(_)));
-}
-
-#[test]
-fn unchecked_targets_show_no_mark_in_either_mode() {
+fn checked_targets_are_dashed_only_while_snap_is_off_and_unchecked_ones_never() {
     let mut app = app();
     assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
     for id in ["view.snapTo.layers", "view.snapTo.slices"] {
@@ -82,20 +61,8 @@ fn unchecked_targets_show_no_mark_in_either_mode() {
         for id in ["view.snapTo.guides", "view.snapTo.grid", "view.snapTo.documentBounds"] {
             assert_eq!(kind(&app, id), still_checked, "{id} with Snap {on}");
         }
-    }
-}
-
-#[test]
-fn greyed_grid_and_slices_rows_keep_the_dash_and_their_greying() {
-    let mut app = app();
-    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
-    for (on, want) in [(false, ItemKind::Mixed), (true, ItemKind::Check(true))] {
-        set_snap(&mut app, on);
-        for (id, label) in [("view.snapTo.grid", "Grid"), ("view.snapTo.slices", "Slices")] {
-            let greyed = with_state(&app, id, Row::new(&["View", "Snap To"], id, label).enabled(false));
-            assert_eq!(greyed.kind, want, "{id} with Snap {on}");
-            assert!(!greyed.enabled, "{id} stays greyed with Snap {on}");
-        }
+        assert_eq!(kind(&app, "view.snap"), ItemKind::Check(on), "View › Snap keeps its own plain mark");
+        assert!(matches!(kind(&app, "view.show.grid"), ItemKind::Check(_)), "other View toggles keep a plain mark");
     }
 }
 
@@ -106,6 +73,31 @@ fn menu_list_reports_the_targets_as_checked_in_both_modes() {
     for on in [false, true] {
         set_snap(&mut app, on);
         assert_eq!(listed_checked(&mut app), vec![Value::Bool(true); TARGETS.len()], "Snap {on}");
+    }
+}
+
+/// The Mac layout model of the menu bar (what craft-menu hands to AppKit) carries the mixed kind for a checked target
+/// while Snap is off, also on the rows Extras off greys (#23447). It reads the model's kinds only; the mark AppKit draws
+/// for them is checked in craft-libs, on macOS.
+#[test]
+fn the_macos_menu_layout_keeps_the_dash_on_greyed_targets() {
+    let mut app = app();
+    assert_eq!(menu(&mut app, "view.snapTo.all", json!({})), true);
+    assert_eq!(menu(&mut app, "view.snapTo.layers", json!({"on": false})), false);
+    assert_eq!(menu(&mut app, "view.extras", json!({"on": false})), false);
+    let greyed = ["view.snapTo.guides", "view.snapTo.grid", "view.snapTo.slices"];
+    for on in [false, true] {
+        set_snap(&mut app, on);
+        let ctx = app.ctx().clone();
+        let bar = crate::menus::native_menu::laid_out(&mut app, &ctx).bar;
+        let item = |id: &str| bar.items().into_iter().find(|item| item.command.id == id).unwrap_or_else(|| panic!("missing item {id}"));
+        let checked = if on { ItemKind::Check(true) } else { ItemKind::Mixed };
+        for id in TARGETS {
+            let item = item(id);
+            let want = if id == "view.snapTo.layers" { ItemKind::Check(false) } else { checked };
+            assert_eq!(item.kind, want, "{id} with Snap {on}");
+            assert_eq!(item.enabled, !greyed.contains(&id), "{id} greying with Snap {on}");
+        }
     }
 }
 

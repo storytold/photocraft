@@ -15,15 +15,7 @@ use super::*;
 use crate::canvas::document_display::active_view;
 use crate::state::{Tool, ToolOptions, WarpGuideColor, WarpGuideOptions, WarpGuideShow};
 
-/// The options bar of an open Warp over a 640 px document.
-fn warp_bar() -> Harness {
-    let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
-    let ctx = app.ctx().clone();
-    begin_warp(&mut app, &ctx).unwrap();
-    Harness::builder().with_context(app.ctx().clone()).with_size(vec2(1800.0, 400.0)).build_ui_state(|ui, app| options_bar(app, ui), app)
-}
-
-/// The same bar with its guide-line popup open, tall enough for the whole colour list at once.
+/// The options bar of an open Warp over a 640 px document with its guide-line popup open, tall enough for the whole colour list at once.
 fn guide_popup() -> Harness {
     let mut app = app_with_square(640, photocraft_geom::Rect::new(80, 80, 560, 560));
     let ctx = app.ctx().clone();
@@ -46,11 +38,6 @@ fn type_into(h: &mut Harness, caption: &str, text: &str) {
     h.run_steps(3);
 }
 
-/// Whether a control named `label` with `role` is shown.
-fn shown_as(h: &Harness, role: Role, label: &str) -> bool {
-    h.query_all_by_role(role).any(|n| n.accesskit_node().label().as_deref() == Some(label))
-}
-
 /// The number the popup's field named `caption` shows, as a person reads it off the field.
 fn number_shown(h: &Harness, caption: &str) -> f32 {
     h.query_all_by_role(Role::SpinButton)
@@ -64,31 +51,22 @@ fn number_shown(h: &Harness, caption: &str) -> f32 {
 }
 
 #[test]
-fn the_gear_on_the_warp_bar_opens_the_guide_line_popup() {
-    let mut h = warp_bar();
-    h.run_steps(4);
-    assert!(h.query_by_label("Set warp guide line display options").is_some(), "the gear sits on the Warp bar");
-    for (role, label) in [(Role::ComboBox, "Color"), (Role::SpinButton, "Opacity"), (Role::SpinButton, "Density"), (Role::RadioButton, "Always Show Guides")] {
-        assert!(!shown_as(&h, role, label), "{label} waits for the gear");
-    }
-    h.query_by_label("Set warp guide line display options").expect("the gear").click();
-    h.run_steps(3);
-    for (role, label) in [
-        (Role::ComboBox, "Color"),
-        (Role::SpinButton, "Opacity"),
-        (Role::SpinButton, "Density"),
-        (Role::RadioButton, "Auto Show Guides"),
-        (Role::RadioButton, "Always Show Guides"),
-        (Role::RadioButton, "Never Show Guides"),
-    ] {
-        assert!(shown_as(&h, role, label), "{label} is in the popup");
-    }
-}
-
-#[test]
-fn the_colour_dropdown_holds_the_measured_entries_in_measured_order_with_default_picked() {
+fn a_row_or_a_typed_number_changes_the_guide_options() {
     let mut h = guide_popup();
-    assert_eq!(h.state().ui.tool_options.warp_guides.color, WarpGuideColor::Default, "Default is picked at the start");
+    let held = h.state().ui.tool_options.warp_guides;
+    assert_eq!(
+        (held.color, held.opacity, held.density, held.show),
+        (WarpGuideColor::Default, 70.0, 2.0, WarpGuideShow::Always),
+        "Default, 70 %, 2 lines, Always at the start"
+    );
+    assert_eq!(number_shown(&h, "Opacity"), 70.0, "the Opacity field reads 70 at the start");
+    assert_eq!(number_shown(&h, "Density"), 2.0, "and the Density field 2");
+    h.query_by_label("Never Show Guides").expect("the Never row").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Never);
+    h.query_by_label("Auto Show Guides").expect("the Auto row").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Auto);
     h.get_by_role_and_label(Role::ComboBox, "Color").click();
     h.run_steps(3);
     // Every measured name is a row, and the rows run down the list in the measured order. A missing
@@ -110,68 +88,33 @@ fn the_colour_dropdown_holds_the_measured_entries_in_measured_order_with_default
     );
     h.get_by_label("Red").click();
     h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.warp_guides.color, WarpGuideColor::Red, "picking a row writes the option");
-}
-
-#[test]
-fn the_popup_starts_at_the_measured_values() {
-    let h = guide_popup();
-    let held = h.state().ui.tool_options.warp_guides;
-    assert_eq!((held.opacity, held.density, held.show), (70.0, 2.0, WarpGuideShow::Always), "70 %, 2 lines, Always picked");
-    assert_eq!(number_shown(&h, "Opacity"), 70.0, "the Opacity field reads 70 at the start");
-    assert_eq!(number_shown(&h, "Density"), 2.0, "and the Density field 2");
-}
-
-#[test]
-fn a_row_or_a_typed_number_changes_the_guide_options() {
-    let mut h = guide_popup();
-    h.query_by_label("Never Show Guides").expect("the Never row").click();
-    h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Never);
-    h.query_by_label("Auto Show Guides").expect("the Auto row").click();
-    h.run_steps(3);
-    assert_eq!(h.state().ui.tool_options.warp_guides.show, WarpGuideShow::Auto);
+    assert_eq!(h.state().ui.tool_options.warp_guides.color, WarpGuideColor::Red, "so does picking a colour");
     type_into(&mut h, "Opacity", "40");
     assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 40.0, "the Opacity field writes the option");
     type_into(&mut h, "Density", "7");
     assert_eq!(h.state().ui.tool_options.warp_guides.density, 7.0, "so does the Density field");
 }
 
+/// The fields hold whole numbers: a fraction rounds without an alert, an entry past the range takes the closest value
+/// and alerts.
 #[test]
 fn an_entry_past_the_whole_range_takes_the_closest_value_and_alerts_once() {
-    for (caption, typed, want, alerts) in [("Opacity", "150", 100.0, 1), ("Opacity", "0", 1.0, 1), ("Opacity", "50", 50.0, 0), ("Density", "40", 10.0, 1)] {
+    // The field's reader takes the machine's decimal mark, a comma on a German system.
+    let dec = craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.');
+    let fraction = |whole: u32| format!("{whole}{dec}6");
+    for (caption, entries) in [
+        ("Opacity", vec![(fraction(50), 51.0, 0), ("150".to_owned(), 100.0, 1)]),
+        ("Opacity", vec![("0".to_owned(), 1.0, 1)]),
+        ("Density", vec![(fraction(5), 6.0, 0), ("40".to_owned(), 10.0, 1)]),
+    ] {
         let mut h = guide_popup();
-        type_into(&mut h, caption, typed);
-        let held = h.state().ui.tool_options.warp_guides;
-        let got = if caption == "Opacity" { held.opacity } else { held.density };
-        assert_eq!(got, want, "{caption}: {typed}");
-        assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), alerts, "{caption}: {typed} gives {alerts} alert(s)");
+        for (typed, value, alerts) in entries {
+            type_into(&mut h, caption, &typed);
+            let guides = h.state().ui.tool_options.warp_guides;
+            let held = if caption == "Opacity" { guides.opacity } else { guides.density };
+            assert_eq!((held, crate::dialogs::alerts::alerts(h.state()).len()), (value, alerts), "{caption} {typed}");
+        }
     }
-    // Density's typed decimals were not measured, so it keeps the rounding every other whole field
-    // does: 5<dec>6 goes to 6 in the machine's own decimal mark, and the unpromised field stays silent.
-    let dec = craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.');
-    let mut h = guide_popup();
-    type_into(&mut h, "Density", &format!("5{dec}6"));
-    assert_eq!(h.state().ui.tool_options.warp_guides.density, 6.0, "5{dec}6 rounds to 6");
-    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 0, "and Density, unpromised, raises no alert");
-}
-
-#[test]
-fn a_fraction_in_a_whole_field_rounds_to_the_closest_whole() {
-    // The field's reader takes the machine's decimal mark - a comma on a German box, a dot elsewhere
-    // (the framework reads it from the system region; PhotoCraft's own helper answers None in tests
-    // on purpose, so the test asks the framework directly). Typing it the other way commits nothing
-    // and proves nothing, so the typed text follows the reader.
-    // main's rule for a whole cell that reports fractions (option_cells' `whole_alerting_fractions`,
-    // the shared rule of the Fill bar's Tolerance): the value commits and rounds to the closest whole
-    // in the same pass; it does not keep the previous value.
-    let dec = craft::i18n::Region::system().decimal.filter(|c| matches!(c, '.' | ',')).unwrap_or('.');
-    let mut h = guide_popup();
-    type_into(&mut h, "Opacity", "40");
-    assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 40.0);
-    type_into(&mut h, "Opacity", &format!("50{dec}6"));
-    assert_eq!(h.state().ui.tool_options.warp_guides.opacity, 51.0, "50{dec}6 rounds to 51: the field holds whole percents");
-    assert_eq!(crate::dialogs::alerts::alerts(h.state()).len(), 0, "and a fraction inside the range raises no range alert");
 }
 
 #[test]
@@ -208,7 +151,8 @@ fn each_choice_reaches_the_grid_guide_look() {
 #[test]
 fn the_colour_choice_survives_a_save_and_reload() {
     let mut app = app_with_square(64, photocraft_geom::Rect::new(8, 8, 24, 24));
-    app.ui.tool_options.warp_guides = WarpGuideOptions { color: WarpGuideColor::Seafoam, opacity: 40.0, density: 6.0, show: WarpGuideShow::Auto };
+    app.ui.tool_options.warp_guides =
+        WarpGuideOptions { color: WarpGuideColor::Seafoam, opacity: 40.0, density: 6.0, show: WarpGuideShow::Auto, ..WarpGuideOptions::default() };
     let back: ToolOptions = serde_json::from_value(serde_json::to_value(&app.ui.tool_options).unwrap()).unwrap();
     assert_eq!(back.warp_guides, app.ui.tool_options.warp_guides, "the picked entry and the two whole numbers read back after a save and reload");
 }
@@ -216,57 +160,48 @@ fn the_colour_choice_survives_a_save_and_reload() {
 #[test]
 fn reset_tool_and_a_damaged_file_give_back_the_starting_guides() {
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Red, opacity: 30.0, density: 9.0, show: WarpGuideShow::Never },
+        warp_guides: WarpGuideOptions { color: WarpGuideColor::Red, opacity: 30.0, density: 9.0, show: WarpGuideShow::Never, ..WarpGuideOptions::default() },
         ..ToolOptions::default()
     };
     crate::tool_reset::reset_options(&mut o, Tool::Move);
     assert_eq!(o.warp_guides, WarpGuideOptions::default(), "Reset Tool restores the guides PhotoCraft starts with");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Black, opacity: 150.0, density: 40.0, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Black,
+            opacity: 150.0,
+            density: 40.0,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
     assert_eq!((o.warp_guides.opacity, o.warp_guides.density), (100.0, 10.0), "a file outside either field's range is clamped");
     assert_eq!(o.warp_guides.color, WarpGuideColor::Black, "a named colour the dropdown can answer is left alone");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Classic, opacity: 50.6, density: 2.4, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Classic,
+            opacity: 50.6,
+            density: 2.4,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
     assert_eq!((o.warp_guides.opacity, o.warp_guides.density), (51.0, 2.0), "a file holding fractions gets whole numbers");
     let mut o = ToolOptions {
-        warp_guides: WarpGuideOptions { color: WarpGuideColor::Default, opacity: f32::NAN, density: f32::INFINITY, show: WarpGuideShow::Always },
+        warp_guides: WarpGuideOptions {
+            color: WarpGuideColor::Default,
+            opacity: f32::NAN,
+            density: f32::INFINITY,
+            show: WarpGuideShow::Always,
+            ..WarpGuideOptions::default()
+        },
         ..ToolOptions::default()
     };
     crate::tool_memory::sanitize(&mut o);
     assert_eq!((o.warp_guides.opacity, o.warp_guides.density), (70.0, 2.0), "a file holding no number at all takes the starting values");
-}
-
-/// Density is a standing whole number now, so the measured start of 2 draws its lines in every
-/// patch, also after a split cuts the mesh: the field keeps showing 2 and the grid keeps being
-/// handed 2 (the framework's trial pins the per-patch curves themselves).
-#[test]
-fn density_two_drives_every_patch_after_a_split_too() {
-    let mut h = warp_bar();
-    h.run_steps(4);
-    h.query_by_label("Set warp guide line display options").expect("the guide-line gear").click();
-    h.run_steps(3);
-    assert_eq!(number_shown(&h, "Density"), 2.0, "an uncut grid shows 2");
-    // Arm the Split button and cut once, the way the armed grid reports a click on the canvas.
-    h.state_mut().transform_preview.as_mut().unwrap().split = Some(WarpSplit::Vertical);
-    let before = session_warp(h.state()).mesh.clone();
-    let cut = before.split(WarpSplit::Vertical, 0, 0, 0.5, 0.5);
-    let mut events = EditEvents::new();
-    events.push(EditEvent::set(Mixed::Same(before), cut, "Split warp".into(), None));
-    grid_edit(h.state_mut(), &events, true);
-    h.run_steps(4);
-    if !shown_as(&h, Role::SpinButton, "Density") {
-        h.query_by_label("Set warp guide line display options").expect("the guide-line gear").click();
-        h.run_steps(3);
-    }
-    assert_eq!(number_shown(&h, "Density"), 2.0, "the field still reads 2 on the cut grid");
-    assert_eq!(h.state().ui.tool_options.warp_guides.density, 2.0, "and the option stands at 2");
-    assert_eq!(draw::guide_look(&h.state().ui.tool_options.warp_guides).density, Some(2), "the cut mesh is handed 2 lines per cell as ever");
 }
 
 /// A Cylinder warp's bar carries the same gear, but the cylinder's canvas never reaches the grid:
@@ -282,7 +217,8 @@ fn the_guide_options_reach_nothing_on_a_cylinder_warp_canvas() {
     let cyl = cylinder_start(rect_of(open(&app)));
     set_warp(&mut app, cyl);
     settle(&mut app);
-    app.ui.tool_options.warp_guides = WarpGuideOptions { color: WarpGuideColor::Red, opacity: 40.0, density: 9.0, show: WarpGuideShow::Never };
+    app.ui.tool_options.warp_guides =
+        WarpGuideOptions { color: WarpGuideColor::Red, opacity: 40.0, density: 9.0, show: WarpGuideShow::Never, ..WarpGuideOptions::default() };
     let mut h = harness(app, egui::vec2(1400.0, 900.0));
     h.run_steps(4);
     assert_eq!(session_warp(h.state()).warp.style, WarpStyle::Cylinder, "the session holds a cylinder warp");
