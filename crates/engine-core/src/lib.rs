@@ -487,6 +487,8 @@ mod clear_guides_greyed_tests;
 #[cfg(test)]
 mod clone_source_closed_document_tests;
 #[cfg(test)]
+mod clouds_multichannel_tests;
+#[cfg(test)]
 mod compare_before_image_tests;
 #[cfg(test)]
 mod deinterlace_modes_tests;

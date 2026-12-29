@@ -2442,7 +2442,7 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2454,6 +2454,17 @@ impl Session {
         // One key for the plates, so their edits share a step; a key the caller gave stays theirs.
         let key =
             params.get("coalesce").and_then(Value::as_str).map_or_else(|| format!("inks:{id}:{:?}:{}", checkpoint.doc.id, checkpoint.revision), str::to_string);
+        // Clouds / Difference Clouds without an explicit seed draw one shared pattern across every ink (#30235),
+        // passed via `DRAWN_SEED` so the journal and recorded actions keep no seed.
+        if matches!(id, "filter.render.clouds" | "filter.render.differenceClouds")
+            && params.get("seed").and_then(Value::as_f64).is_none_or(|n| (n.round() as i64 as u32) == 0)
+            && params.get(crate::filters_ext::DRAWN_SEED).and_then(Value::as_u64).unwrap_or(0) == 0
+        {
+            if !params.is_object() {
+                params = json!({});
+            }
+            params[crate::filters_ext::DRAWN_SEED] = json!(crate::filters_ext::fresh_seed());
+        }
         let mut last = Value::Null;
         // Each plate is a single-channel target while its command runs, so it isn't fanned out again.
         if let Some(st) = self.active_mut() {
