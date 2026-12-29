@@ -69,6 +69,69 @@ fn paste_centres_pixels_from_another_document() {
     assert_eq!(r["offset"], json!([0, 0]));
 }
 
+/// The rightmost 10 pixels of the painted 40 × 20 rectangle in `session` (#27459).
+fn copy_masked_pixels(vector: bool, linked: bool, enabled: bool, hidden: bool) -> Session {
+    let mut s = session();
+    if vector {
+        let path = json!({"subpaths": [{"closed": true, "knots": [[40, 0], [60, 0], [60, 40], [40, 40]]}]});
+        s.execute("layer.vectorMask.add", json!({"path": path})).unwrap();
+    }
+    s.edit("mask", |doc, active| {
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        if let Some(mask) = &mut layer.vector_mask {
+            mask.linked = linked;
+            mask.enabled = enabled;
+        } else {
+            let mut mask = photocraft_doc::LayerMask::hide_all();
+            mask.linked = linked;
+            mask.enabled = enabled;
+            if !hidden {
+                mask.surface.fill_rect(Rect::new(40, 0, 60, 40), &[1.0]);
+            }
+            layer.mask = Some(mask);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("edit.copy", json!({"target": "pixels"})).unwrap();
+    s
+}
+
+#[test]
+fn paste_centres_the_visible_part_and_carries_the_mask_and_hidden_pixels() {
+    for vector in [false, true] {
+        for linked in [false, true] {
+            let mut s = copy_masked_pixels(vector, linked, true, false);
+            s.execute("file.new", json!({"width": 160, "height": 80})).unwrap();
+            s.execute("edit.paste", json!({})).unwrap();
+            let st = s.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            let painted = layer.surface().unwrap().covered_bounds();
+            assert_eq!(painted, Rect::new(45, 30, 85, 50), "vector {vector}, linked {linked}");
+            assert_eq!(crate::layer_copy_cmds::shown_bounds(layer), Some(Rect::new(75, 30, 85, 50)));
+            assert_eq!(if vector { layer.vector_mask.as_ref().unwrap().linked } else { layer.mask.as_ref().unwrap().linked }, linked);
+        }
+    }
+}
+
+#[test]
+fn paste_clamps_only_visible_pixels_and_keeps_a_fully_hidden_layer_in_place() {
+    let mut s = copy_masked_pixels(false, false, true, false);
+    let centred = s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(centred["offset"], json!([5, 30]), "centre the strip in its own document too");
+    let unchanged = s.execute("edit.pasteSpecial.pasteInPlace", json!({})).unwrap();
+    assert_eq!(unchanged["offset"], json!([0, 0]));
+    s.execute("file.new", json!({"width": 24, "height": 28})).unwrap();
+    let clamped = s.execute("edit.paste", json!({"viewportCenter": [20, 11]})).unwrap();
+    assert_eq!(clamped["offset"], json!([-26, -9]), "right edge at 24, vertical centre at 11");
+    for (enabled, hidden, expected) in [(false, false, [50, 20]), (true, true, [0, 0])] {
+        let mut s = copy_masked_pixels(false, true, enabled, hidden);
+        s.execute("file.new", json!({"width": 160, "height": 80})).unwrap();
+        let result = s.execute("edit.paste", json!({})).unwrap();
+        assert_eq!(result["offset"], json!(expected), "enabled {enabled}, hidden {hidden}");
+    }
+}
+
 #[test]
 fn ordinary_raster_paste_centers_cross_document_pixels_on_selection_without_a_mask() {
     let mut s = crate::session();
