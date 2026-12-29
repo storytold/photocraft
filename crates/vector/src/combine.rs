@@ -76,11 +76,12 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
         .map(|(i, sp)| {
             let mut out = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
             for (k, a) in out.knots.iter_mut().zip(&sp.anchors) {
-                let Some(input) = nearest_input(&index, k.anchor) else { continue };
+                let Some((input, keeps)) = source_input(&index, k.anchor, a) else { continue };
                 // A knot whose handles are the ones it had, or those cut shorter by a crossing along its
                 // curves (in either order: a hole winds the other way), was not met by another curve,
-                // however its handles line up: it keeps its flag.
-                if input.keeps(a) {
+                // however its handles line up: it keeps its flag. Where input knots of two components
+                // share the anchor, it is the flag of the one whose curves it has.
+                if keeps {
                     k.smooth = input.smooth;
                     continue;
                 }
@@ -134,21 +135,35 @@ fn cell(p: Point) -> (i64, i64) {
     ((p.x / SAME_ANCHOR).floor() as i64, (p.y / SAME_ANCHOR).floor() as i64)
 }
 
-/// The input knot nearest to `at` within [`SAME_ANCHOR`], if there is one.
-fn nearest_input(index: &HashMap<(i64, i64), Vec<Input>>, at: Point) -> Option<&Input> {
+/// The input knot the output knot `a` at `at` came from, if there is one within [`SAME_ANCHOR`], and
+/// whether `a` is that knot with its own curves ([`Input::keeps`]). Where several input knots share the
+/// anchor (two components touching there), the one `a` keeps its curves of wins, the nearest of them
+/// first; when none does, the nearest one is the best guess.
+fn source_input<'a>(index: &'a HashMap<(i64, i64), Vec<Input>>, at: Point, a: &Anchor) -> Option<(&'a Input, bool)> {
     let (cx, cy) = cell(at);
     let mut best: Option<(f64, &Input)> = None;
+    let mut kept: Option<(f64, &Input)> = None;
     for x in [cx.saturating_sub(1), cx, cx.saturating_add(1)] {
         for y in [cy.saturating_sub(1), cy, cy.saturating_add(1)] {
             for input in index.get(&(x, y)).into_iter().flatten() {
                 let d = (input.at.x - at.x).abs().max((input.at.y - at.y).abs());
-                if d <= SAME_ANCHOR && best.is_none_or(|(b, _)| d < b) {
+                if d > SAME_ANCHOR {
+                    continue;
+                }
+                if best.is_none_or(|(b, _)| d < b) {
                     best = Some((d, input));
+                }
+                if kept.is_none_or(|(b, _)| d < b) && input.keeps(a) {
+                    kept = Some((d, input));
                 }
             }
         }
     }
-    best.map(|(_, input)| input)
+    match (kept, best) {
+        (Some((_, input)), _) => Some((input, true)),
+        (None, Some((_, input))) => Some((input, false)),
+        (None, None) => None,
+    }
 }
 
 fn apply(a: &Area, b: &Area, op: BoolOp) -> Option<Area> {

@@ -827,6 +827,23 @@ fn combined_outlines_keep_the_flag_of_an_off_line_knot_next_to_a_crossing() {
     assert!(top.smooth, "the smooth knot stays smooth");
 }
 
+/// Where the knots of two components share an anchor, the flag comes from the one whose curves the
+/// output knot has, whatever the order of the components.
+#[test]
+fn combined_outlines_take_the_flag_from_the_knot_whose_curves_stay() {
+    use crate::shapes::ellipse;
+    use photocraft_doc::Subpath;
+    // The triangle lies inside the ellipse and touches it at the ellipse's left anchor, (0, 30).
+    let triangle = Subpath::polygon(&[(0.0, 30.0), (30.0, 10.0), (30.0, 50.0)]);
+    let oval = ellipse(0.0, 0.0, 100.0, 60.0).subpaths.remove(0);
+    for triangle_first in [true, false] {
+        let subpaths = if triangle_first { vec![triangle.clone(), oval.clone()] } else { vec![oval.clone(), triangle.clone()] };
+        let merged = combine::combined_outlines(&Path::new(subpaths.into_iter().map(|s| s.with_op(PathOp::Combine)).collect())).expect("combinable");
+        let left = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 0.0 && k.anchor.y == 30.0).expect("left anchor survives");
+        assert!(left.smooth, "the ellipse's smooth knot stays smooth (triangle first: {triangle_first})");
+    }
+}
+
 /// A hole winds the other way, which swaps the handles of its knots: the flags still follow the anchors.
 #[test]
 fn combined_outlines_keep_the_flags_of_a_hole() {
