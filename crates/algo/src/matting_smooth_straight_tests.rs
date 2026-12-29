@@ -125,3 +125,85 @@ fn a_tilted_edge_stays_hard() {
         }
     }
 }
+
+/// The mask of the pixels `inside` accepts.
+fn hard(inside: impl Fn(i32, i32) -> bool) -> Vec<f32> {
+    (0..SIZE * SIZE).map(|i| f32::from(inside((i % SIZE) as i32, (i / SIZE) as i32))).collect()
+}
+
+/// The largest difference between `a` and `b` over the pixels `at` accepts.
+fn difference(a: &[f32], b: &[f32], at: impl Fn(i32, i32) -> bool) -> f32 {
+    (0..SIZE * SIZE).filter(|i| at((i % SIZE) as i32, (i / SIZE) as i32)).map(|i| (a[i] - b[i]).abs()).fold(0.0, f32::max)
+}
+
+/// Turns `mask` by a quarter turn.
+fn turned(mask: &[f32]) -> Vec<f32> {
+    (0..SIZE * SIZE).map(|i| mask[(SIZE - 1 - i % SIZE) * SIZE + i / SIZE]).collect()
+}
+
+/// A square that ends a pixel before the border of the canvas has its corner there rounded like any other.
+#[test]
+fn a_corner_beside_the_border_is_rounded() {
+    for left in [1, 2] {
+        let mut mask = hard(|x, y| (left..left + 100).contains(&x) && (60..160).contains(&y));
+        for _ in 0..4 {
+            for inverted in [false, true] {
+                let mask: Vec<f32> = mask.iter().map(|v| if inverted { 1.0 - v } else { *v }).collect();
+                let result = new_and_old(&mask, 100.0).0;
+                let corners = (0..SIZE * SIZE).filter(|i| {
+                    let (x, y) = (i % SIZE, i / SIZE);
+                    let changes = |j: usize| (mask[j] >= 0.5) != (mask[*i] >= 0.5);
+                    let own = (mask[*i] >= 0.5) != inverted;
+                    own && (x > 0 && changes(i - 1) || x + 1 < SIZE && changes(i + 1)) && (y > 0 && changes(i - SIZE) || y + 1 < SIZE && changes(i + SIZE))
+                });
+                let gone: Vec<f32> = corners.map(|i| (result[i] - mask[i]).abs()).collect();
+                assert_eq!(gone.len(), 4);
+                assert!(gone.iter().all(|v| *v > 0.99), "{left} px from the border, inverted {inverted}: {gone:?}");
+            }
+            mask = turned(&mask);
+        }
+    }
+}
+
+/// Noise and teeth have no straight edge, though half of every blurred pixel is selected.
+#[test]
+fn noise_and_jagged_edges_are_smoothed_as_before() {
+    let checkerboard = hard(|x, y| (x + y) % 2 == 0);
+    let comb = hard(|x, y| y >= 110 + x % 2);
+    for (name, mask) in [("checkerboard", checkerboard), ("comb", comb.clone()), ("comb, turned", turned(&comb))] {
+        for amount in [25.0, 50.0, 100.0] {
+            let (new, old) = new_and_old(&mask, amount);
+            assert!(close(&new, &old), "{name}, Smooth {amount}");
+        }
+    }
+}
+
+/// A speck of one pixel close to a straight edge goes away as before, and a hole of one pixel fills up. The edge stays hard.
+#[test]
+fn a_speck_beside_a_straight_edge_goes_away() {
+    for gap in 1..=3 {
+        let speck = |x: i32, y: i32| x == 110 && y == 99 - gap;
+        let plane = hard(|_, y| y >= 100);
+        let mask = hard(|x, y| y >= 100 || speck(x, y));
+        for inverted in [false, true] {
+            let of = |v: &[f32]| -> Vec<f32> { v.iter().map(|v| if inverted { 1.0 - v } else { *v }).collect() };
+            let result = new_and_old(&of(&mask), 100.0).0;
+            assert!(difference(&result, &of(&plane), |_, _| true) < 1e-3, "{gap} px apart, inverted {inverted}");
+        }
+    }
+}
+
+/// Every side of a rectangle stays hard but for its rounded corners, the short ones too.
+#[test]
+fn the_short_sides_of_a_rectangle_stay_hard() {
+    let upright = hard(|x, y| (90..130).contains(&x) && (10..210).contains(&y));
+    for (amount, corner) in [(25.0, 8), (50.0, 16)] {
+        let away = |v: i32, from: i32, to: i32| v < from - corner || (from + corner..to - corner).contains(&v) || v >= to + corner;
+        let result = new_and_old(&upright, amount).0;
+        assert!(difference(&result, &upright, |x, y| away(x, 90, 130) || away(y, 10, 210)) < 1e-3, "Smooth {amount}");
+    }
+    for amount in [25.0, 50.0, 100.0] {
+        let (a, b) = (new_and_old(&turned(&upright), amount).0, turned(&new_and_old(&upright, amount).0));
+        assert!(difference(&a, &b, |_, _| true) < 1e-3, "Smooth {amount}: a rectangle lying down is rounded the same");
+    }
+}

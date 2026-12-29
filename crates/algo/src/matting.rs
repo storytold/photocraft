@@ -72,15 +72,22 @@ const CORNER_RAMPS: [(f32, f32, f32); 3] = [(25.0, 0.18, 0.31), (50.0, 0.285, 0.
 /// The share of a line through a pixel that has to be selected for the pixel to lie on a straight edge or in a stripe:
 /// under the first it does not, from the second on it does.
 const STRAIGHT: (f32, f32) = (0.8, 0.95);
-/// How far the blurred coverage on an outline lies from one half: up to the first the outline is straight there, from the
-/// second on it bends, as a circle of 60 pixels radius does.
-const BENT: (f32, f32) = (0.012, 0.03);
-/// A corner is rounded up to this many pixels along the outline away from a straight edge.
-const NEAR_EDGE: usize = 26;
-/// The bend of an outline is taken over this many pixels around, to even out its steps.
-const OUTLINE: usize = 4;
+/// An outline is straight where a piece of it this long (px, end to end) is.
+const STRAIGHT_RUN: f32 = 32.0;
+/// How wide a band around its line the pixel corners of a piece of outline take up (px): up to the first the piece is
+/// straight, as the steps of a straight edge in any direction are, from the second on it bends, as a circle of 60 pixels
+/// radius does.
+const BENT: (f32, f32) = (1.6, 2.1);
+/// How far the mask has to go on on both sides of a straight edge (px), and the share of the edge where it has to: under
+/// the first the edge belongs to a stripe or a gap, from the second on it does not.
+const DEEP: usize = 28;
+const DEEP_SHARE: (f32, f32) = (0.5, 0.75);
+/// Smooth on its own leaves a hard mask alone this close to a soft pixel.
+const NEAR_SOFT: usize = 26;
 /// Pixels up to this far from an outline follow it. Smooth changes nothing farther away.
 const BESIDE: usize = 13;
+/// An outline meets the border of the buffer up to this many steps from where it ends there. Less than the halo.
+const TO_BORDER: usize = 56;
 
 impl RefineParams {
     /// Whether Smooth is the only refinement. With another one it was not measured and blurs the mask as before.
@@ -98,6 +105,10 @@ impl RefineParams {
     fn gf_radius(&self) -> usize {
         self.radius.ceil().clamp(1.0, 64.0) as usize
     }
+    /// Whether Smooth is large enough to change the mask.
+    fn smooths(&self) -> bool {
+        self.smooth_sigma() >= 0.3
+    }
     fn smooth_sigma(&self) -> f32 {
         self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
     }
@@ -107,8 +118,14 @@ impl RefineParams {
     }
     /// Pixels Smooth reads around an output pixel.
     fn smooth_halo(&self) -> f32 {
-        // Whether an edge is straight takes the widest blur at any Smooth, and is looked up near the pixel.
-        if self.smooth_only() { 3.0 * CORNER_SIGMA + (NEAR_EDGE + OUTLINE + BESIDE + 1) as f32 } else { 3.0 * self.smooth_sigma() }
+        if !self.smooths() {
+            0.0
+        } else if self.smooth_only() {
+            // The outline beside the pixel, the piece of it that has to be straight, and what lies on both sides of that.
+            (3.0 * CORNER_SIGMA).max(STRAIGHT_RUN + (BESIDE + DEEP + 2) as f32)
+        } else {
+            3.0 * self.smooth_sigma()
+        }
     }
     fn feather_sigma(&self) -> f32 {
         // The same bound the Select and Mask command applies; `clamp` would pass a NaN through.
@@ -143,7 +160,7 @@ impl RefineParams {
     /// How far the refined mask can extend beyond the original.
     pub fn spread(&self) -> i32 {
         (if self.uses_image() { self.radius.ceil() as i32 } else { 0 })
-            .saturating_add((3.0 * if self.smooth_only() { self.corner_sigma() } else { self.smooth_sigma() }).ceil() as i32)
+            .saturating_add((3.0 * if self.smooth_only() && self.smooths() { self.corner_sigma() } else { self.smooth_sigma() }).ceil() as i32)
             .saturating_add((3.0 * self.feather_sigma()).ceil() as i32)
             .saturating_add(1)
     }
@@ -388,18 +405,24 @@ fn between((from, to): (f32, f32), v: f32) -> f32 {
 
 /// Smooth on its own (#31856): rounds the corners of the mask `m` in `smoothed`, which holds `m` blurred and steepened, and
 /// makes its straight edges hard again. Corners that point outwards lose coverage and inner ones gain it in the same way.
-/// `smoothed` stays where the mask is soft and away from straight edges, so for curves and for thin or small shapes: those
-/// were not measured.
+/// `smoothed` stays where the mask is soft and away from straight edges, so for curves, jagged edges, noise and thin or
+/// small shapes: those were not measured.
 fn round_corners(m: &[f32], smoothed: &mut [f32], w: usize, h: usize, p: &RefineParams) {
+    let soft: Vec<f32> = m.iter().map(|v| f32::from(*v > 0.0 && *v < 1.0)).collect();
+    let soft = max_square(&soft, w, h, NEAR_SOFT, true);
+    if soft.iter().all(|v| *v > 0.0) {
+        return;
+    }
+    let edges = beside_straight_edges(m, w, h);
+    if edges.iter().all(|edge| edge.straight <= 0.0) {
+        return;
+    }
     let sigma = p.corner_sigma();
     let blurred = gaussian_blur(m, w, h, sigma);
-    let straight = beside_straight_edges(straight_outline(m, w, h), w, h);
-    let soft: Vec<f32> = m.iter().map(|v| f32::from(*v > 0.0 && *v < 1.0)).collect();
-    let soft = max_square(&soft, w, h, NEAR_EDGE, true);
     let ramp = p.corner_ramp();
     let lines = Lines::new(sigma);
     for (i, out) in smoothed.iter_mut().enumerate() {
-        let rounded = straight[i] * (1.0 - soft[i]);
+        let rounded = edges[i].straight * (1.0 - soft[i]);
         if rounded <= 0.0 {
             continue;
         }
@@ -409,7 +432,7 @@ fn round_corners(m: &[f32], smoothed: &mut [f32], w: usize, h: usize, p: &Refine
         if stays < 1.0 {
             stays = stays.max(between(STRAIGHT, lines.longest(m, w, h, i, selected)));
         }
-        if stays < 1.0 {
+        if stays < 1.0 && edges[i].meets_border {
             stays = stays.max(between(ramp, lines.own_side_at_border(m, w, h, i, selected)));
         }
         let value = if selected { stays } else { 1.0 - stays };
@@ -417,63 +440,253 @@ fn round_corners(m: &[f32], smoothed: &mut [f32], w: usize, h: usize, p: &Refine
     }
 }
 
-/// Carries the values on an outline along it and then to the pixels beside it, each to those it is nearest to. A small
-/// shape next to a straight edge so keeps its own value.
-fn beside_straight_edges(outline: Vec<Option<f32>>, w: usize, h: usize) -> Vec<f32> {
-    let around = |i: usize| {
-        let (x, y) = (i % w, i / w);
-        (y.saturating_sub(1)..(y + 2).min(h)).flat_map(move |y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| y * w + x))
-    };
-    let mut edge: Vec<usize> = (0..w * h).filter(|i| outline[*i].is_some()).collect();
-    let mut value: Vec<f32> = outline.iter().map(|v| v.unwrap_or(0.0)).collect();
-    for _ in 0..NEAR_EDGE {
-        let next: Vec<f32> = edge.iter().map(|i| around(*i).map(|j| value[j]).fold(0.0, f32::max)).collect();
-        let mut changed = false;
-        for (i, v) in edge.iter().zip(next) {
-            changed |= value[*i] != v;
-            value[*i] = v;
-        }
-        if !changed {
-            break;
-        }
-    }
-    // Ring by ring: a pixel takes the largest value of the ring before it, in whatever order the ring is walked.
-    let mut ring: Vec<usize> = outline.iter().map(|v| if v.is_some() { 0 } else { usize::MAX }).collect();
-    for step in 1..=BESIDE {
-        let mut next = Vec::new();
-        for &i in &edge {
-            for j in around(i) {
-                if ring[j] == usize::MAX {
-                    ring[j] = step;
-                    next.push(j);
-                }
-                if ring[j] == step {
-                    value[j] = value[j].max(value[i]);
-                }
-            }
-        }
-        edge = next;
-    }
-    value
+/// What the outline of a mask is at a pixel on it or, away from it, where it is nearest.
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    /// 1 on a straight edge, 0 on a curve, a jagged edge or a thin or small shape.
+    straight: f32,
+    /// The outline runs to the border of the buffer close by.
+    meets_border: bool,
 }
 
-/// How straight the outline of the hard mask `m` is, at the pixels on both sides of it. The blurred coverage of the
-/// two pixels beside a straight edge averages one half. A bend, a corner or another edge close by moves it.
-fn straight_outline(m: &[f32], w: usize, h: usize) -> Vec<Option<f32>> {
-    let blurred = gaussian_blur(m, w, h, CORNER_SIGMA);
-    let (mut edges, mut offset) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
-    for i in 0..w * h {
-        let right = (i % w + 1 < w).then_some(i + 1);
-        let below = (i + w < w * h).then_some(i + w);
-        for other in [right, below].into_iter().flatten().filter(|other| (m[*other] >= 0.5) != (m[i] >= 0.5)) {
-            for side in [i, other] {
-                edges[side] += 1.0;
-                offset[side] += (blurred[i] + blurred[other]) / 2.0 - 0.5;
+impl Edge {
+    fn join(&mut self, other: Edge) {
+        self.straight = self.straight.max(other.straight);
+        self.meets_border |= other.meets_border;
+    }
+}
+
+/// The [`Edge`] of every pixel of the hard mask `m` up to [`BESIDE`] pixels from its outline, each from the outline it is
+/// nearest to: a small shape next to a straight edge so keeps its own.
+fn beside_straight_edges(m: &[f32], w: usize, h: usize) -> Vec<Edge> {
+    let mut edges = vec![Edge::default(); w * h];
+    let mut ring = vec![usize::MAX; w * h];
+    let mut last = Vec::new();
+    for outline in outlines(m, w, h) {
+        let straight = outline.straightness(m, w, h);
+        for (k, (step, straight)) in outline.steps.iter().zip(straight).enumerate() {
+            let to_end = k.min(outline.steps.len() - 1 - k);
+            let edge = Edge { straight, meets_border: !outline.closed && to_end < TO_BORDER };
+            for side in [step.selected, step.other(w)] {
+                edges[side].join(edge);
+                if ring[side] != 0 {
+                    ring[side] = 0;
+                    last.push(side);
+                }
             }
         }
     }
-    let (around, offset) = (box_mean(&edges, w, h, OUTLINE), box_mean(&offset, w, h, OUTLINE));
-    edges.iter().zip(around).zip(offset).map(|((edge, around), offset)| (*edge > 0.0).then(|| 1.0 - between(BENT, (offset / around).abs()))).collect()
+    // Ring by ring: a pixel joins those of the ring before it, in whatever order the ring is walked.
+    for distance in 1..=BESIDE {
+        let mut next = Vec::new();
+        for &i in &last {
+            let (x, y, edge) = (i % w, i / w, edges[i]);
+            for j in (y.saturating_sub(1)..(y + 2).min(h)).flat_map(|y| (x.saturating_sub(1)..(x + 2).min(w)).map(move |x| y * w + x)) {
+                if ring[j] == usize::MAX {
+                    ring[j] = distance;
+                    next.push(j);
+                }
+                if ring[j] == distance {
+                    edges[j].join(edge);
+                }
+            }
+        }
+        last = next;
+    }
+    edges
+}
+
+/// One step of an outline: the side of a selected pixel towards one that is not, walked with the selected one on the right.
+#[derive(Clone, Copy)]
+struct Step {
+    selected: usize,
+    /// 0 to the right along the top side, 1 down the right side, 2 to the left along the bottom side, 3 up the left side.
+    direction: u8,
+}
+
+impl Step {
+    fn delta(self) -> (isize, isize) {
+        [(1, 0), (0, 1), (-1, 0), (0, -1)][usize::from(self.direction)]
+    }
+    /// The pixel on the left, which is not selected.
+    fn other(self, w: usize) -> usize {
+        match self.direction {
+            0 => self.selected - w,
+            1 => self.selected + 1,
+            2 => self.selected + w,
+            _ => self.selected - 1,
+        }
+    }
+    /// The pixel corner the step starts at.
+    fn start(self, w: usize) -> (isize, isize) {
+        let (x, y) = ((self.selected % w) as isize, (self.selected / w) as isize);
+        [(x, y), (x + 1, y), (x + 1, y + 1), (x, y + 1)][usize::from(self.direction)]
+    }
+}
+
+/// A connected outline of the hard mask: around a shape or a hole, or from border to border of the buffer.
+struct Outline {
+    steps: Vec<Step>,
+    closed: bool,
+}
+
+/// The outlines of the hard mask `m`. The border of the buffer is none: the mask goes on there.
+fn outlines(m: &[f32], w: usize, h: usize) -> Vec<Outline> {
+    let on = |x: isize, y: isize| {
+        let inside = (0..w as isize).contains(&x) && (0..h as isize).contains(&y);
+        inside.then(|| m[y as usize * w + x as usize] >= 0.5)
+    };
+    let is_step = |i: usize, direction: u8| {
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let (dx, dy) = [(0, -1), (1, 0), (0, 1), (-1, 0)][usize::from(direction)];
+        on(x, y) == Some(true) && on(x + dx, y + dy) == Some(false)
+    };
+    // The step after `step`; none at the border. Two selected pixels that touch at a corner only are not connected.
+    let after = |step: Step| {
+        let ((x, y), (dx, dy)) = (((step.selected % w) as isize, (step.selected / w) as isize), step.delta());
+        let ahead = on(x + dx, y + dy)?;
+        if !ahead {
+            return Some(Step { direction: (step.direction + 1) % 4, ..step });
+        }
+        // The pixel ahead on the left, one to the left of the walking direction.
+        let (lx, ly) = (x + dx + dy, y + dy - dx);
+        let at = |x: isize, y: isize| y as usize * w + x as usize;
+        Some(if on(lx, ly) == Some(true) {
+            Step { selected: at(lx, ly), direction: (step.direction + 3) % 4 }
+        } else {
+            Step { selected: at(x + dx, y + dy), direction: step.direction }
+        })
+    };
+    let mut walked = vec![0u8; w * h];
+    let mut found = Vec::new();
+    let mut walk = |first: Step| {
+        let (mut steps, mut step, mut closed) = (Vec::new(), Some(first), false);
+        while let Some(at) = step {
+            let bit = 1u8 << at.direction;
+            if walked[at.selected] & bit != 0 {
+                closed = true;
+                break;
+            }
+            walked[at.selected] |= bit;
+            steps.push(at);
+            step = after(at);
+        }
+        if !steps.is_empty() {
+            found.push(Outline { steps, closed });
+        }
+    };
+    // Those that start at the border first, from there.
+    let rows = (0..h).flat_map(|y| [(y * w, 0u8), (y * w + w - 1, 2)]);
+    let columns = (0..w).flat_map(|x| [(x, 1u8), ((h - 1) * w + x, 3)]);
+    let everywhere = (0..w * h).flat_map(|i| (0..4u8).map(move |direction| (i, direction)));
+    let mut started = vec![0u8; w * h];
+    for (i, direction) in rows.chain(columns).chain(everywhere) {
+        let bit = 1u8 << direction;
+        if started[i] & bit == 0 && is_step(i, direction) {
+            started[i] |= bit;
+            walk(Step { selected: i, direction });
+        }
+    }
+    found
+}
+
+impl Outline {
+    /// How straight the outline is at each step: the best of the pieces of [`STRAIGHT_RUN`] length the step is in.
+    fn straightness(&self, m: &[f32], w: usize, h: usize) -> Vec<f32> {
+        let n = self.steps.len();
+        let mut straight = vec![0.0f32; n];
+        let mut piece = Vec::new();
+        for first in 0..n {
+            let Some(len) = self.piece(first, &mut piece) else { continue };
+            let bend = bend(&piece);
+            let mut score = 1.0 - between(BENT, bend.width);
+            if score > 0.0 {
+                score *= between(DEEP_SHARE, self.deep_share(first, len, bend.along, m, w, h));
+            }
+            if score > 0.0 {
+                for k in first..first + len {
+                    straight[k % n] = straight[k % n].max(score);
+                }
+            }
+        }
+        straight
+    }
+
+    /// The pixel corners of the piece of [`STRAIGHT_RUN`] length from step `first` on, and its number of steps. None where the
+    /// outline ends before, or goes back, as it does around noise, teeth and corners.
+    fn piece(&self, first: usize, corners: &mut Vec<(f32, f32)>) -> Option<usize> {
+        corners.clear();
+        let (mut x, mut y, mut seen) = (0isize, 0isize, 0u8);
+        corners.push((0.0, 0.0));
+        for k in 0..self.steps.len() {
+            let step = match self.steps.get(first + k) {
+                Some(step) => step,
+                None if self.closed => &self.steps[first + k - self.steps.len()],
+                None => return None,
+            };
+            seen |= 1 << step.direction;
+            if seen & 0b0101 == 0b0101 || seen & 0b1010 == 0b1010 {
+                return None;
+            }
+            let (dx, dy) = step.delta();
+            (x, y) = (x + dx, y + dy);
+            corners.push((x as f32, y as f32));
+            if (x * x + y * y) as f32 >= STRAIGHT_RUN * STRAIGHT_RUN {
+                return Some(k + 1);
+            }
+        }
+        None
+    }
+
+    /// The share of the piece of `len` steps from `first` on whose two sides go on for [`DEEP`] pixels, straight away from its
+    /// direction `along`. The border of the buffer ends nothing.
+    fn deep_share(&self, first: usize, len: usize, along: (f32, f32), m: &[f32], w: usize, h: usize) -> f32 {
+        // To the right of the walking direction, where the selected side is.
+        let normal = (-along.1, along.0);
+        let goes_on = |step: Step, sign: f32| {
+            let (x, y) = step.start(w);
+            let (dx, dy) = step.delta();
+            let middle = (x as f32 + dx as f32 / 2.0, y as f32 + dy as f32 / 2.0);
+            // The first pixels may still belong to a step of the edge.
+            (2..=DEEP).all(|t| {
+                let at = |v: f32, n: f32| (v + sign * n * t as f32).floor();
+                let (x, y) = (at(middle.0, normal.0), at(middle.1, normal.1));
+                let inside = x >= 0.0 && y >= 0.0 && x < w as f32 && y < h as f32;
+                !inside || (m[y as usize * w + x as usize] >= 0.5) == (sign > 0.0)
+            })
+        };
+        let (mut asked, mut deep) = (0u32, 0u32);
+        for k in (first..first + len).step_by(3) {
+            let step = self.steps[k % self.steps.len()];
+            asked += 1;
+            deep += u32::from(goes_on(step, 1.0) && goes_on(step, -1.0));
+        }
+        deep as f32 / asked as f32
+    }
+}
+
+/// How a piece of outline lies around its line.
+struct Bend {
+    /// The width of the band its corners take up.
+    width: f32,
+    /// The direction of the line, one pixel long, from the first corner to the last.
+    along: (f32, f32),
+}
+
+/// The line that fits `corners` best, and the band around it.
+fn bend(corners: &[(f32, f32)]) -> Bend {
+    let n = corners.len() as f32;
+    let sum = corners.iter().fold((0.0, 0.0), |sum, c| (sum.0 + c.0, sum.1 + c.1));
+    let mean = (sum.0 / n, sum.1 / n);
+    let (mut xx, mut xy, mut yy) = (0.0f32, 0.0f32, 0.0f32);
+    for (x, y) in corners.iter().map(|c| (c.0 - mean.0, c.1 - mean.1)) {
+        (xx, xy, yy) = (xx + x * x, xy + x * y, yy + y * y);
+    }
+    let (sin, cos) = (0.5 * (2.0 * xy).atan2(xx - yy)).sin_cos();
+    let (first, last) = (corners[0], corners[corners.len() - 1]);
+    let sign = if (last.0 - first.0) * cos + (last.1 - first.1) * sin < 0.0 { -1.0 } else { 1.0 };
+    let (lo, hi) = corners.iter().map(|(x, y)| y * cos - x * sin).fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    Bend { width: hi - lo, along: (cos * sign, sin * sign) }
 }
 
 /// Lines through a pixel in eight directions, weighted like a Gaussian from the pixel outwards.
@@ -616,7 +829,7 @@ fn refine_buffer_with(
         }
     }
     let ss = p.smooth_sigma();
-    if ss >= 0.3 {
+    if p.smooths() {
         let hard = p.smooth_only().then(|| a.clone());
         a = gaussian_blur(&a, w, h, ss);
         let gain = 1.0 + ss;
