@@ -453,7 +453,7 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A smart object's Reset Transform button is greyed where its command is (Lock All, several layers selected).
     key.feed_hash(&reset_transform_enabled(app, layer));
-    key.feed_hash(&smart_position_locked(layer));
+    key.feed_hash(&smart_position_locked(app, layer));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
@@ -483,10 +483,12 @@ fn reset_transform_enabled(app: &PhotocraftApp, layer: &Layer) -> Option<bool> {
     matches!(layer.content, LayerContent::Smart(_)).then(|| crate::menus::is_enabled(app, RESET_TRANSFORM))
 }
 
-/// Whether a smart object's position is locked (Lock All or Lock Position): its W, H, X and Y are greyed then, as the
-/// reference application greys them, instead of looking usable while the command refuses what is typed (#31375).
-fn smart_position_locked(layer: &Layer) -> bool {
-    matches!(layer.content, LayerContent::Smart(_)) && (layer.locks.all || layer.locks.position)
+/// Whether a smart object's position is locked (Lock All or Lock Position, its own or a group's around it, as the move
+/// commands count them): its W, H, X and Y are greyed then, as the reference application greys them, instead of
+/// looking usable while the command refuses what is typed (#31375).
+fn smart_position_locked(app: &PhotocraftApp, layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Smart(_))
+        && app.session.active().is_some_and(|st| photocraft_engine::layer_multi_cmds::locked_for_move(&st.doc, layer.id))
 }
 
 /// The Transform section's props: its key and what it reads, which the key stands for.
@@ -533,7 +535,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
-    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(layer);
+    let greyed = (boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)))) || smart_position_locked(app, layer);
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
