@@ -237,7 +237,7 @@ fn the_shown_extent_ends_with_what_the_layers_show() {
     let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
     let extent = |layers: Vec<Layer>| {
         let mut doc = Document::new("extent", Size::new(canvas.width(), canvas.height()), ColorMode::Rgb, SampleType::U8);
-        doc.layers = layers;
+        doc.layers = layers.into();
         shown_extent(&doc, layers_reach(&doc, canvas), canvas, look(1))
     };
     // 14 px square, its right edge at 138.
