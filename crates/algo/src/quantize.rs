@@ -813,9 +813,11 @@ impl<'a> BitmapStrips<'a> {
             BitmapMethod::Halftone { cell, angle, shape } => {
                 // Only a cell that really is a whole number of pixels, 2 or more, gets the matrix: a
                 // frequency above the output resolution (a cell under 2 px) stays on the sampled
-                // screen at the 2 px minimum.
+                // screen at the 2 px minimum. Whole allows only the rounding of resolution / frequency
+                // in f32 (a few units in the last place); a cell any further off keeps its own pitch on
+                // the sampled screen, which a matrix repeating every `n` pixels would change.
                 let n = cell.round();
-                let whole = cell >= 2.0 - 1e-4 && (cell - n).abs() <= 1e-4 && n <= MAX_THRESHOLD_CELL as f32;
+                let whole = n >= 2.0 && (cell - n).abs() <= 4.0 * f32::EPSILON * n && n <= MAX_THRESHOLD_CELL as f32;
                 let cell = cell.max(2.0);
                 if angle.rem_euclid(90.0) == 0.0 && whole {
                     let n = n as usize;

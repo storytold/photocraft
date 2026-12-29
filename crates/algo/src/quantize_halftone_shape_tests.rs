@@ -328,3 +328,20 @@ fn a_frequency_above_the_output_resolution_stays_on_the_sampled_screen() {
     let strips = BitmapStrips::new(8, BitmapMethod::Halftone { cell: 2.0, angle: 0.0, shape: HalftoneShape::Round });
     assert!(matches!(strips.kind, StripKind::HalftoneCell { n: 2, .. }), "a 2 px cell at 0° uses the matrix");
 }
+
+/// Only a whole-pixel cell gets the matrix that repeats every `n` pixels: a cell a hair over 2 px (144 ppi at 71.9975
+/// lines/inch) stays on the sampled screen at its own pitch. A cell that is whole but for the rounding of the division
+/// (300 ppi at 2.4 lines/inch, 125 px) still gets the matrix (review on #34408).
+#[test]
+fn only_whole_pixel_cells_get_the_matrix() {
+    let matrix = |cell: f32| {
+        matches!(BitmapStrips::new(8, BitmapMethod::Halftone { cell, angle: 0.0, shape: HalftoneShape::Round }).kind, StripKind::HalftoneCell { .. })
+    };
+    let fractional = 144.0_f32 / 71.9975_f64 as f32;
+    assert!(fractional > 2.0 && fractional < 2.001, "{fractional}");
+    assert!(!matrix(fractional), "a cell of {fractional} px is not whole");
+    let rounded = 300.0_f32 / 2.4_f64 as f32;
+    assert_ne!(rounded, 125.0, "the division rounds");
+    assert!(matrix(rounded), "a cell of {rounded} px is 125 px but for rounding");
+    assert!(matrix(2.0) && matrix(16.0) && !matrix(5.5));
+}
