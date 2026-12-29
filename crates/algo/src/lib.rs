@@ -2278,4 +2278,7 @@ mod clouds_cmyk_tests;
 mod twirl_mapping_tests;
 
 #[cfg(test)]
+mod filter_gallery_spatter_radius_tests;
+
+#[cfg(test)]
 mod find_edges_transparency_tests;

@@ -1137,13 +1137,13 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Spatter => {
-            // Smoothness smooths the random displacement: a larger feature size and, as with any
-            // averaged noise, a smaller reach. Low smoothness sprays specks out to the full
-            // radius; high smoothness leaves a torn but attached, hard edge (what Photoshop
-            // shows at Smoothness 15).
             let rad = g("sprayRadius");
             let feature = 1.0 + g("smoothness") * 0.35;
-            let reach = (rad * 1.2 / feature).min(rad);
+            // Keep the short throw through the default radius. By radius 25, compensate
+            // for the full feature width at Smoothness 5. Smoother sprays still travel
+            // less far, and the per-axis displacement stays within 1.5 times the radius.
+            let scale = 1.2 + (2.75 - 1.2) * smoothstep(10.0, 25.0, rad);
+            let reach = (rad * scale / feature).min(rad);
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
