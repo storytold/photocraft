@@ -157,8 +157,13 @@ pub(crate) fn create(app: &mut PhotocraftApp, options: &DocumentOptions) {
     let mut kept = options.clone();
     kept.name.clear();
     craft::ui::runtime::memory::set_saved_value(app.ctx(), &LAST_CREATED, Some(kept));
-    // Best effort: the document exists either way.
-    let _ = app.run("document.recent.add", json!({"settings": to_settings(options)}));
+    // file.new already recorded this creation. Only the dialog knows the chosen display units.
+    app.session.presets_mut().edit(|presets| {
+        if let Some(entry) = presets.recent_documents.first_mut() {
+            entry.unit = unit_key(options.unit).into();
+            entry.resolution_unit = if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" }.into();
+        }
+    });
 }
 
 /// View › Pixel Aspect Ratio's saved custom ratios as the dialog's own entries: `(id, name)` with the view's

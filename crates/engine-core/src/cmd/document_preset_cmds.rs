@@ -268,16 +268,32 @@ pub(crate) fn load_recent(value: Value) -> Vec<DocumentSettings> {
     recent
 }
 
-/// Record settings a document was just created with: first in Recent, the oldest dropped past
-/// the cap. An equal older entry stays, as in Photoshop: two documents made alike are two items.
+/// Use the actual pixel dimensions (including file.new's defaults) and the last display units.
+pub(crate) fn recent_settings(s: &Session, p: &Value, width: u32, height: u32) -> Result<DocumentSettings> {
+    let mut fields = p.clone();
+    fields["width"] = json!(width);
+    fields["height"] = json!(height);
+    if let Some(last) = s.presets().recent_documents.first() {
+        fields["unit"] = json!(last.unit);
+        fields["resolutionUnit"] = json!(last.resolution_unit);
+    }
+    DocumentSettings::from_params(s, &fields, "file.new")
+}
+
 fn add_recent(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "document.recent.add";
     let settings = DocumentSettings::from_params(s, p.get("settings").unwrap_or(&Value::Null), CMD)?;
+    push_recent(s, settings);
+    Ok(json!({"recent":s.presets().recent_documents}))
+}
+
+/// Record settings a document was just created with: first in Recent, the oldest dropped past
+/// the cap. An equal older entry stays, as in Photoshop: two documents made alike are two items.
+pub(crate) fn push_recent(s: &mut Session, settings: DocumentSettings) {
     let recent = &mut s.presets_mut().recent_documents;
     recent.insert(0, settings);
     recent.truncate(MAX_RECENT);
     presets_changed(s);
-    Ok(json!({"recent":s.presets().recent_documents}))
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {

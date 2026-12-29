@@ -69,7 +69,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 doc.metadata.xmp = Some(crate::file_cmds::starting_xmp(&doc).into());
                 doc.content_credentials = crate::file_cmds::new_document_credentials(s);
+                let recent = crate::document_preset_cmds::recent_settings(s, p, w, h)?;
                 let i = s.add_document(doc, None);
+                crate::document_preset_cmds::push_recent(s, recent);
                 // A new document's first History state is "New"; opened files keep "Open" (#14029).
                 if let Some(st) = s.active_mut() {
                     st.history.set_current_label("New");
