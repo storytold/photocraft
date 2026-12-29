@@ -1178,10 +1178,12 @@ fn export_contents_suggests_the_contents_file_name() {
     let (mut app, files, written, _) = smart_app();
     let ctx = egui::Context::default();
     menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).unwrap();
-    assert_eq!(asked_save(&files), "Layer 1.pcraft");
-    answer(&files, chose("/out/contents.pcraft"));
+    // Converted layers are suggested and written as a PSB, with no message after saving (#26913).
+    assert_eq!(asked_save(&files), "Layer 1.psb");
+    answer(&files, chose("/out/contents.psb"));
     app.poll_file_dialog();
-    assert_eq!(*written.borrow(), ["/out/contents.pcraft"]);
+    assert_eq!(*written.borrow(), ["/out/contents.psb"]);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
 #[test]
@@ -1213,10 +1215,10 @@ fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_
     assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
     assert_eq!(files.open(), 0);
     menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
-    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
-    answer(&files, chose("/out/named.pcraft"));
+    assert_eq!(asked_save(&files), "Layer 1.psb", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.psb"));
     app.poll_file_dialog();
-    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    assert_eq!(*written.borrow(), ["/out/named.psb"]);
     // With a path the engine writes the file, and no picker opens.
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("direct.pcraft");
