@@ -2049,9 +2049,9 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
-    // Crystallize draws new cells on every run: the preview and OK share a seed drawn here, and the Seed field keeps
-    // its 0 (#27685).
-    if command == "filter.pixelate.crystallize" {
+    // Crystallize and Pointillize draw new patterns on every run: the preview and OK share a seed drawn here,
+    // and the Seed field keeps its 0 (#27685, #31653).
+    if matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.pointillize") {
         fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
     }
     if let Some(recorded) = recorded {
