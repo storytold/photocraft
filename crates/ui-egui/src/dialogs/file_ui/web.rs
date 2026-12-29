@@ -18,14 +18,15 @@ use serde_json::{Value, json};
 
 use super::{PhotocraftApp, web_preview};
 
-/// The engine's name of each format; the one table `options_of` and `params_of` share.
+/// The engine's name of each format; the one table `options_of` and `params_of` share. In the order of the
+/// dialog's format list (`WebFormat::ALL`), so both read the same.
 const WEB_FORMATS: [(WebFormat, &str); 6] = [
     (WebFormat::Gif, "gif"),
+    (WebFormat::Jpeg, "jpeg"),
     (WebFormat::Png8, "png8"),
     (WebFormat::Png24, "png24"),
-    (WebFormat::Jpeg, "jpeg"),
-    (WebFormat::WebP, "webp"),
     (WebFormat::Wbmp, "wbmp"),
+    (WebFormat::WebP, "webp"),
 ];
 const PALETTES: [(ColorTable, &str); 5] = [
     (ColorTable::Perceptual, "perceptual"),
@@ -165,6 +166,9 @@ pub(super) fn options_of(p: &Value) -> SaveForWebOptions {
     if let Some(v) = num("webSnap") {
         o.web_snap = v.round().clamp(0.0, 100.0) as u8;
     }
+    if let Some(v) = num("lossy") {
+        o.lossy = v.round().clamp(0.0, 100.0) as u8;
+    }
     o.transparency = flag("transparency").unwrap_or(o.transparency);
     o.interlaced = flag("interlaced").unwrap_or(o.interlaced);
     o.progressive = flag("progressive").unwrap_or(o.progressive);
@@ -220,6 +224,7 @@ pub(super) fn params_of(o: &SaveForWebOptions, has_slices: bool) -> Value {
         "percent": o.percent,
         "resample": name_of(&RESAMPLES, o.resample),
         "webSnap": o.web_snap,
+        "lossy": o.lossy,
     });
     if let Some(size) = o.size {
         if let Some(map) = p.as_object_mut() {
@@ -507,9 +512,9 @@ fn pick_save(app: &mut PhotocraftApp, id: DialogId, source: DocId, key: String, 
 }
 
 /// OK: the export runs with the confirmed options and the picked path; the settings are remembered once it succeeded.
-/// Done writes nothing and remembers the settings.
+/// Done writes no file and remembers the settings.
 fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: SaveForWebResult, shifted: &[([u8; 3], [u8; 3])]) {
-    let Some(picked) = result.path.as_deref() else { return result.remember(ctx) };
+    let Some(picked) = result.path.as_deref() else { return keep_settings(app, source, &result.options) };
     let outcome = app
         .with_document(source, |app| {
             let doc = &app.session.active().ok_or("no document")?.doc;
@@ -542,16 +547,20 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: S
     }
 }
 
-/// Remember (Done while Alt is held): the settings become the ones the next opening seeds from, the preferences'
-/// copy an export writes (`web_cmds::remember_web_settings`). The dialog stays open; no file is written and no
-/// history step is added.
+/// Remember (Done while Alt is held): the settings become the ones the next opening seeds from, as Done keeps them
+/// (`keep_settings`). The dialog stays open; no file is written and no history step is added.
 fn remember(app: &mut PhotocraftApp, ctx: &egui::Context, source: DocId, result: &SaveForWebResult) {
-    let has_slices = app.session.documents().iter().find(|st| st.doc.id == source).is_some_and(|st| !st.doc.slices.is_empty());
-    let settings = params_of(&result.options, has_slices);
-    app.session.prefs.edit(|p| {
-        p.dialogs.insert(WEB_COMMAND.into(), settings);
-    });
+    keep_settings(app, source, &result.options);
     result.remember(ctx);
+}
+
+/// Done: keeps the settings where an export keeps them, so the next dialog starts from them.
+fn keep_settings(app: &mut PhotocraftApp, source: DocId, options: &SaveForWebOptions) {
+    let has_slices = app.session.documents().iter().any(|st| st.doc.id == source && !st.doc.slices.is_empty());
+    let settings = params_of(options, has_slices);
+    app.session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(WEB_COMMAND.into(), settings);
+    });
 }
 
 /// Whether the export policy lets `p` through. Checked while the control/input policy is still installed,
@@ -639,6 +648,13 @@ mod table_tests {
         assert_eq!(full.magnification, egui::TextureFilter::Nearest);
         let proxy = pane_filter([2048, 1024], egui::vec2(4096.0, 2048.0));
         assert_ne!(proxy.magnification, full.magnification);
+    }
+
+    /// The engine's format table lists the formats in the order of the dialog's format list (#26480).
+    #[test]
+    fn format_table_follows_the_format_list() {
+        let table: Vec<WebFormat> = WEB_FORMATS.iter().map(|(format, _)| *format).collect();
+        assert_eq!(table, WebFormat::ALL.to_vec());
     }
 
     fn event(edit: ColorTableEdit, colors: &[[u8; 3]]) -> (ColorTableEdit, Vec<[u8; 3]>) {
