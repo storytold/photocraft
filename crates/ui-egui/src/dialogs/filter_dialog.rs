@@ -2585,6 +2585,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == super::auto_align_ui::COMMAND {
         super::auto_align_ui::command_params(&mut map, fields);
     }
+    nest_under_new_artboard(command, &mut map);
     adapt_calculations_sources(command, &mut map);
     // After dialog keys have been reshaped into command keys (Image Processor's jpeg/width
     // becomes jpeg.width, and so on). Doing this earlier dropped those rows.
@@ -2599,6 +2600,13 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         map.retain(|key, _| key.starts_with('_') || KEEP.contains(&key.as_str()) || schema.has_key(key));
     }
     params_of(&map)
+}
+
+/// New Artboard's OK moves the layers the board meets into it (#25788); direct calls keep an empty board.
+fn nest_under_new_artboard(command: &str, map: &mut Map<String, Value>) {
+    if command == "layer.new.artboard" {
+        map.insert("nestLayers".into(), json!(true));
+    }
 }
 
 /// Nest the Calculations picker fields before command-schema filtering.

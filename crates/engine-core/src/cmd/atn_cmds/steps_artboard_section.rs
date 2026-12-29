@@ -172,13 +172,14 @@ fn native_rect(p: &Value) -> Option<[i64; 4]> {
 
 /// A native step the event holds. New Artboard needs its position and size, and neither form may
 /// set what the step doesn't record: a preset, a background other than the default white, a
-/// colour, the Background taken into the first board, or (Artboard from Layers) a size of its
-/// own. Those refuse export rather than play differently. `exactFit` (the Artboard tool's canvas
-/// growth, not measured in the reference) is not recorded.
+/// colour, the Background taken into the first board, the layers nested under the board
+/// (`nestLayers`, #25788: a loaded step makes an empty board), or (Artboard from Layers) a size of
+/// its own. Those refuse export rather than play differently. `exactFit` (the Artboard tool's
+/// canvas growth, not measured in the reference) is not recorded.
 fn native(id: &str, p: &Value) -> Option<Settings> {
     let m = p.as_object()?;
     let allowed: &[&str] = if id == NEW {
-        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "exactFit", SOURCE]
+        &["rect", "x", "y", "width", "height", "name", "preset", "background", "takeBackground", "nestLayers", "exactFit", SOURCE]
     } else {
         &["name", "width", "height", "background", SOURCE]
     };
@@ -192,7 +193,7 @@ fn native(id: &str, p: &Value) -> Option<Settings> {
         Some(_) => return None,
     };
     let section = if id == NEW {
-        if !unset_or(p, "preset", &json!("")) || !unset_or(p, "takeBackground", &json!(false)) {
+        if !unset_or(p, "preset", &json!("")) || !["takeBackground", "nestLayers"].iter().all(|k| unset_or(p, k, &json!(false))) {
             return None;
         }
         Section::Board(native_rect(p)?)

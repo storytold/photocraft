@@ -78,3 +78,19 @@ fn preset_derivation_updates_the_values_seen_by_automation_confirmation() {
     super::derive(COMMAND, &mut fields);
     assert_eq!((fields.int("width"), fields.int("height")), (Some(1280), Some(800)));
 }
+
+/// OK sends `nestLayers` (#25788): the board, made over the canvas, takes the Background in as "Layer 0".
+#[test]
+fn ok_moves_the_background_into_the_new_board() {
+    let mut app = app();
+    let id = open(&mut app);
+    passes(&mut app);
+    let ctx = app.ctx().clone();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    passes(&mut app);
+    let doc = &app.session.active().unwrap().doc;
+    assert!(doc.background().is_none(), "the Background left the top level");
+    let board = doc.layer(doc.artboards()[0].0).unwrap();
+    let inside: Vec<_> = board.children().unwrap().iter().map(|layer| layer.name.as_str()).collect();
+    assert_eq!(inside, ["Layer 0"]);
+}

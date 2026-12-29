@@ -209,7 +209,7 @@ fn native_steps_save_the_measured_keys() {
         (NEW, json!({"rect": [10, 20, 100, 50], "name": "Hero"}), no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0]))),
         (
             NEW,
-            json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false}),
+            json!({"x": 10, "y": 20, "width": 100, "height": 50, "name": "Hero", "preset": "", "background": "white", "takeBackground": false, "nestLayers": false}),
             no_ids(new_board("Hero", [20.0, 10.0, 70.0, 110.0])),
         ),
         (NEW, json!({"rect": [10.0, 20, 100, 50], "name": ""}), unnamed.clone()),
@@ -232,8 +232,9 @@ fn native_steps_save_the_measured_keys() {
 
 /// A native step the event can't hold is refused: a board without a position (it lands beside
 /// the last one), a fractional or empty size, an edge past the 32-bit range, a preset, another
-/// background or colour, the Background taken into the first board, a size of its own for
-/// Artboard from Layers, a layer target, or a name that isn't text.
+/// background or colour, the Background taken into the first board, the layers nested under the
+/// board (the New Artboard dialog's OK, #25788: a loaded step makes an empty board), a size of its
+/// own for Artboard from Layers, a layer target, or a name that isn't text.
 #[test]
 fn settings_the_event_cannot_hold_are_refused() {
     for (id, p) in [
@@ -253,6 +254,7 @@ fn settings_the_event_cannot_hold_are_refused() {
         (NEW, json!({"rect": [10, 20, 100, 50], "background": "custom", "color": "#00ff00"})),
         (NEW, json!({"rect": [10, 20, 100, 50], "color": "#ffffff"})),
         (NEW, json!({"rect": [10, 20, 100, 50], "takeBackground": true})),
+        (NEW, json!({"rect": [10, 20, 100, 50], "nestLayers": true})),
         (NEW, json!({"rect": [10, 20, 100, 50], "name": 3})),
         (FROM_LAYERS, json!({"width": 1080, "height": 0})),
         (FROM_LAYERS, json!({"height": 1350})),
