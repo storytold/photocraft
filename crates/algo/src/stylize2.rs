@@ -169,11 +169,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
         while yy < r.y1 {
             let mut xx = r.x0;
             while xx < r.x1 {
-                let a = if ctx.alpha { src.get(xx, yy, n - 1) } else { 1.0 };
-                for (c, v) in acc.iter_mut().enumerate().take(n) {
-                    let s = src.get(xx, yy, c);
-                    *v += if ctx.alpha && c < n - 1 { s * a } else { s };
-                }
+                extrude::add_sample(src, ctx, xx, yy, &mut acc);
                 cnt += 1.0;
                 xx += step;
             }
@@ -193,9 +189,6 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
         let sub = subtractive(ctx);
         for c in 0..cc {
             px[c] = if sub { 1.0 - (1.0 - col[c]) * k } else { col[c] * k }.clamp(0.0, 1.0);
-        }
-        if ctx.alpha {
-            px[n - 1] = col[n - 1];
         }
     };
     type CellInfo = ((i32, i32), ([f32; MAXC], f32));
@@ -229,6 +222,9 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                     continue;
                 }
                 let (col, h) = info(gx, gy);
+                if extrude::empty(ctx, &col[..n]) {
+                    continue;
+                }
                 let (u, v) = (fx - (r.x0 as f32 + cs as f32 / 2.0), fy - (r.y0 as f32 + cs as f32 / 2.0));
                 // Face normals of a pyramid of height H over a cell of half-size s; light from the top-left.
                 let hgt = h * spec.depth.clamp(1.0, 255.0) / 255.0 * cs as f32;
@@ -253,8 +249,8 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         if spec.mask_incomplete && incomplete(&r) {
                             continue;
                         }
-                        let h = info(cx, cy).1;
-                        if best.is_some_and(|bb| bb.0 >= h) {
+                        let (col, h) = info(cx, cy);
+                        if best.is_some_and(|bb| bb.0 >= h) || extrude::empty(ctx, &col[..n]) {
                             continue;
                         }
                         // Front face offset grows with height and distance from the centre.
@@ -302,9 +298,7 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                         // Image texture shifted with the face.
                         let (sx, sy) = ((fx - (mx - bcx) * off).floor() as i32, (fy - (my - bcy) * off).floor() as i32);
                         let (sx, sy) = (sx.clamp(r.x0, r.x1 - 1), sy.clamp(r.y0, r.y1 - 1));
-                        for (c, v) in px.iter_mut().enumerate() {
-                            *v = src.get(sx, sy, c);
-                        }
+                        extrude::front(src, ctx, (sx, sy), &col, px);
                     }
                 } else {
                     shade(px, &col, extrude::face_shade(face));
