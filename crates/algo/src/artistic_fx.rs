@@ -488,7 +488,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
         F::Stamp => gs(0.3 + g("smoothness") * 0.3),
         F::TornEdges => gs(1.0),
-        F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
+        F::WaterPaper => water_paper_reach(e) as i32,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
         F::GlowingEdges => 2 * glowing_edges_spread(e),
         F::Craquelure => 0,
@@ -639,6 +639,11 @@ fn watercolor_radius(e: &GalleryEffect) -> usize {
 /// setter's clamp, and the reach estimate and the blur radius must agree on one bounded value.
 fn fiber_length(e: &GalleryEffect) -> f32 {
     e.get("fiberLength").clamp(3.0, 50.0)
+}
+
+/// Maximum run of a dark fibre along either axis, including the 6 px default.
+fn water_paper_reach(e: &GalleryEffect) -> usize {
+    (0.4 * fiber_length(e)).ceil() as usize
 }
 
 fn basrelief_sigma(e: &GalleryEffect) -> f32 {
@@ -1583,14 +1588,38 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         }
         F::WaterPaper => {
             let fl = fiber_length(e);
+            let reach = water_paper_reach(e);
             let (br, co) = (g("brightness") / 100.0, g("contrast") / 100.0);
-            let r = (fl / 6.0) as usize;
-            line_blur3(&mut win.c, w, h, (1, 0), r);
-            line_blur3(&mut win.c, w, h, (0, 1), r);
+            // Approximate the measured ramp in #28819. Brightness shifts it before
+            // Contrast steepens it, from a narrow band of grey to a hard split.
+            let shift = 0.05 + (br - 0.6) * if br < 0.6 { 1.4 } else { 1.25 };
+            let slope = 0.06 + 0.45 * co / (1.0 - co).max(0.001);
+            // Soften the colour transition, but draw fibres from unblurred tones.
+            let peaks: Vec<_> = win.c.iter().map(brightness).collect();
+            line_blur3(&mut win.c, w, h, (1, 0), reach / 2);
+            line_blur3(&mut win.c, w, h, (0, 1), reach / 2);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let fib = strokes(x, y, (1, 0), fl, 1.0, 191).max(strokes(x, y, (0, 1), fl, 1.0, 192));
-                win.c[i] = map(win.c[i], |v| (v * (0.85 + 0.25 * fib) - 0.5) * (co * 1.6 + 0.2) + 0.5 + (br - 0.5) * 0.8);
+                // Vary how far dark pigment spreads on each row and column.
+                // The noise only changes the result near an edge.
+                let span = |dir, seed| {
+                    let noise = strokes(x, y, dir, fl, 1.0, seed);
+                    ((reach as f32 * (noise + 0.25) - 1.0).round() as usize).min(reach)
+                };
+                let (rx, ry) = (span((1, 0), 191), span((0, 1), 192));
+                let (col, row) = (i % w, i / w);
+                let mut dark = peaks[i];
+                for xx in col.saturating_sub(rx)..=(col + rx).min(w - 1) {
+                    dark = dark.min(peaks[row * w + xx]);
+                }
+                for yy in row.saturating_sub(ry)..=(row + ry).min(h - 1) {
+                    dark = dark.min(peaks[yy * w + col]);
+                }
+                // Keep a shallow ramp from shifting by the full fibre length.
+                let base = brightness(&win.c[i]);
+                let delta = base - dark;
+                let tone = base - 0.8 * delta * smoothstep(0.0, 0.25, delta.abs());
+                win.c[i] = with_brightness(win.c[i], clamp01(0.5 + slope * (tone + shift - 0.5)));
             }
         }
         _ => return false,
