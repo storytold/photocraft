@@ -310,7 +310,7 @@ fn batch_descriptor(component: &str) -> Descriptor {
 }
 
 /// Preserve the recorded template in the generic registry round-trip witness.
-fn batch_case() -> Value {
+pub(super) fn batch_case() -> Value {
     json!({"input":"/input","output":"/output","action":"Child","set":"S","flatOutput":true,"includeSubfolders":false,"overrideSaveAs":false,"stopOnError":true,"includeNonImages":true,
         "namingComponents":[{"component":"serial3"}],"startingSerial":7,"compatibility":{"macintosh":true,"windows":false,"unix":true},
         "__atnBatch":b64(&batch_descriptor("threeDigit").to_bytes())})
@@ -612,7 +612,7 @@ fn load_maps_events_keeps_flags_and_plays() {
     assert_eq!(a.steps[3].params, json!({"layer": "Shadow"}));
     assert_eq!(a.steps[5].params, json!({"message": "Check the result", "allowContinue": true}));
     assert_eq!(a.steps[6].params["event"], "syntheticFill");
-    assert_eq!(a.steps[7].params, json!({"action": "Finish"}));
+    assert_eq!(a.steps[7].params, json!({"action": "Finish", "set": a.set}), "the call names the file's set");
     assert_eq!(a.dialogs.iter().copied().collect::<Vec<_>>(), [0], "the dialog toggle is kept");
     assert_eq!(a.disabled.iter().copied().collect::<Vec<_>>(), [4, 8], "tool selections are switched off, as is the step the file had off");
     assert_eq!(s.actions().list.actions()[1].steps, [ActionStep::new("select.inverse", json!({}))]);
@@ -630,36 +630,43 @@ fn load_maps_events_keeps_flags_and_plays() {
     assert_eq!(d.doc.layer(d.active_layer.unwrap()).unwrap().name, "Shadow");
     assert!(d.doc.walk().iter().any(|(_, _, l)| l.name.starts_with("Levels")));
 
-    // Loading the same set again replaces it; a different set with the same action names
-    // gets unique names and its Play steps follow.
+    // Loading the same set again replaces it; a different set with the same action names keeps
+    // them (#26172) and its Play steps reach its own Finish.
     s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     assert_eq!(s.actions().list.actions().len(), 2);
     let r = s.execute("actions.load", json!({"data": b64(&bytes), "set": "Other"})).unwrap();
-    assert_eq!(r["actions"], json!(["Soften 2", "Finish 2"]));
-    assert_eq!(s.actions().list.actions()[2].steps[7].params, json!({"action": "Finish 2"}));
+    assert_eq!(r["actions"], json!(["Soften", "Finish"]));
+    let call = &s.actions().list.actions()[2].steps[7].params;
+    assert_eq!(call, &json!({"action": "Finish", "set": "Other"}));
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), call, "t").unwrap(), 3, "Other's Finish");
     assert_eq!(s.actions().list.actions()[2].set.as_deref(), Some("Other"));
 }
 
-/// A name the file shares with the list is renamed to the first free one, and the file's own names stay: "A" becomes
-/// "A 3" while the file's "A 2" keeps its name. Each Play and Conditional target is rewritten once, to the renamed
-/// copy of the action it named.
+/// A name the file shares with the list is kept (#26172): the file's "A" stays "A" beside the list's, and each Play and
+/// Conditional call to an action of the file names the file's set, so it reaches the file's action. The function key goes
+/// to the file's A, not the list's.
 #[test]
-fn load_renames_each_play_target_once() {
+fn load_keeps_names_and_points_calls_at_the_files_actions() {
     let mut s = crate::session();
     let mut mine = Action::new("A", vec![]);
     mine.set = Some("Mine".into());
     s.actions_mut().list.push(mine).unwrap();
     let a = Action::new("A", vec![ActionStep::new("actions.conditional", json!({"if": "always", "then": "A", "else": "A 2"}))]);
     let a2 = Action::new("A 2", vec![ActionStep::new("actions.play", json!({"action": "A"}))]);
-    let keys = [("A".to_string(), "F4".to_string())];
+    let keys = [(0, "F4".to_string())];
     let (bytes, _) = export("File", &[&a, &a2], &keys, false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    assert_eq!(r["actions"], json!(["A 3", "A 2"]));
-    let get = |n: &str| s.actions().list.actions().iter().find(|a| a.name == n && a.set.as_deref() == Some("File")).unwrap();
-    assert_eq!(get("A 2").steps[0].params["action"], "A 3", "plays the file's A, which is now A 3");
-    let cond = &get("A 3").steps[0].params;
-    assert_eq!((&cond["then"], &cond["else"]), (&json!("A 3"), &json!("A 2")), "{cond}");
-    assert_eq!(r["functionKeys"], json!([{"action": "A 3", "key": "F4"}]));
+    assert_eq!(r["actions"], json!(["A", "A 2"]));
+    let list = s.actions().list.actions();
+    let get = |n: &str| list.iter().find(|a| a.name == n && a.set.as_deref() == Some("File")).unwrap();
+    let play = &get("A 2").steps[0].params;
+    assert_eq!(crate::actions_cmds::resolve_call(list, play, "t").unwrap(), 1, "plays the file's A: {play}");
+    let cond = &get("A").steps[0].params;
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, cond, "then"), Some(1), "{cond}");
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, cond, "else"), Some(2), "{cond}");
+    assert_eq!(r["functionKeys"], json!([{"action": "A", "key": "F4"}]));
+    assert_eq!(s.prefs().shortcuts.get(&crate::actions_cmds::play_shortcut_id(list, 1).unwrap()).map(String::as_str), Some("F4"));
+    assert!(!s.prefs().shortcuts.contains_key(&crate::actions_cmds::play_shortcut_id(list, 0).unwrap()), "the list's A has no key");
 
     // Adding to a set of the same name leaves the Play steps already in it alone.
     let mut s = crate::session();
@@ -670,14 +677,15 @@ fn load_renames_each_play_target_once() {
     }
     let (bytes, _) = export("File", &[&Action::new("A", vec![])], &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes), "replace": false})).unwrap();
-    assert_eq!(r["actions"], json!(["A 2"]));
-    assert_eq!(s.actions().list.actions()[1].steps[0].params, json!({"action": "A"}), "B still plays the A it had");
+    assert_eq!(r["actions"], json!(["A"]));
+    assert_eq!(s.actions().list.actions()[1].steps[0].params, json!({"action": "A"}), "B's step is left as it was");
+    assert_eq!(crate::actions_cmds::resolve_call(s.actions().list.actions(), &json!({"action": "A"}), "t").unwrap(), 0, "and plays the A it had");
 }
 
 /// A name over the 1,024-character limit is clipped for the action and for the steps that call it,
-/// so a rename still finds its Play target.
+/// so the call still finds the file's action beside the list's of the clipped name.
 #[test]
-fn load_renames_play_targets_longer_than_the_name_limit() {
+fn load_clips_play_targets_longer_than_the_name_limit() {
     let mut s = crate::session();
     let long = "x".repeat(2000);
     let clipped = "x".repeat(1024);
@@ -688,9 +696,10 @@ fn load_renames_play_targets_longer_than_the_name_limit() {
     let caller = Action::new("Caller", vec![ActionStep::new("actions.play", json!({"action": long}))]);
     let (bytes, _) = export("File", &[&a, &caller], &[], false).unwrap();
     s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    let renamed = format!("{clipped} 2");
-    let caller = s.actions().list.actions().iter().find(|a| a.name == "Caller").unwrap();
-    assert_eq!(caller.steps[0].params["action"], renamed.as_str());
+    let list = s.actions().list.actions();
+    let caller = list.iter().find(|a| a.name == "Caller").unwrap();
+    assert_eq!(caller.steps[0].params["action"], clipped.as_str());
+    assert_eq!(crate::actions_cmds::resolve_call(list, &caller.steps[0].params, "t").unwrap(), 1, "the file's action, not the list's");
 }
 
 /// #11523: the report's three sets, as the reference application serializes them. Red and Blue each
@@ -761,10 +770,10 @@ fn a_play_step_naming_a_missing_child_of_its_own_set_does_not_play_another_sets_
         assert_eq!(pixel(&mut s), [1.0, 1.0, 1.0, 1.0], "an unresolvable call plays nothing, not the Red child");
     }
 }
-/// The same step with the child present in its own set keeps the bare form and plays that child,
-/// whichever other set holds a child of the name.
+/// The same step with the child present in its own set keeps naming its set and reaches that child,
+/// whichever other set holds a child of the name (#26172).
 #[test]
-fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
+fn a_play_step_naming_a_child_of_its_own_set_keeps_its_set_and_reaches_it() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4, "mode": "rgb", "depth": 8, "background": "white"})).unwrap();
     s.execute("actions.load", json!({"data": RED_ATN})).unwrap();
@@ -773,8 +782,11 @@ fn a_play_step_naming_a_child_of_its_own_set_stays_bare_and_plays_it() {
     let (bytes, _) = export("Own", &[&child, &caller], &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
     assert_eq!(r["warnings"], json!([]), "{r}");
-    let outer = s.actions().list.actions().iter().find(|a| a.name == "Outer").unwrap();
-    assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child 2"}))]);
+    let list = s.actions().list.actions();
+    let outer = list.iter().find(|a| a.name == "Outer").unwrap();
+    assert_eq!(outer.steps, [ActionStep::new("actions.play", json!({"action": "Child", "set": "Own"}))]);
+    let own = list.iter().position(|a| a.name == "Child" && a.set.as_deref() == Some("Own")).unwrap();
+    assert_eq!(crate::actions_cmds::resolve_call(list, &outer.steps[0].params, "t").unwrap(), own);
 }
 /// The load warning tells the two reasons apart: a set the session has not loaded at all, and a
 /// loaded set that simply does not hold the child the call names (#11523).
@@ -818,15 +830,14 @@ fn load_clips_an_overlong_set_override() {
 }
 
 #[test]
-fn load_many_duplicate_names_get_sequential_suffixes() {
-    // Several actions share one base name. Deduplication must stay O(n) overall and produce
-    // the sequence A, A 2, A 3, A 4 (the next-suffix cache cannot skip or repeat a number).
+fn load_keeps_names_a_file_repeats() {
+    // Several actions share one name: each keeps it, as the reference application loads them (#26172).
     let mut s = crate::session();
     let dupes: Vec<Action> = (0..4).map(|_| Action::new("A", vec![])).collect();
     let refs: Vec<&Action> = dupes.iter().collect();
     let (bytes, _) = export("File", &refs, &[], false).unwrap();
     let r = s.execute("actions.load", json!({"data": b64(&bytes)})).unwrap();
-    assert_eq!(r["actions"], json!(["A", "A 2", "A 3", "A 4"]));
+    assert_eq!(r["actions"], json!(["A", "A", "A", "A"]));
 }
 
 #[test]
@@ -998,6 +1009,30 @@ fn settings_at_the_value_the_event_plays_still_export() {
 
 /// Every exported command has a canonical import, including recorded full-stack navigation.
 #[test]
+/// 32 Bits/Channel with an explicit `flatten` choice (`false` is OK in the mode prompt, `true` is Flatten) has no ATN field, so it is not written as a plain `Dpth` that replays as the merge.
+fn bits32_discard_choice_is_not_exported_as_a_plain_depth() {
+    crate::install().unwrap();
+    assert!(export_item("image.mode.bits32", &json!({"flatten": false}), "S").is_none());
+    assert!(export_item("image.mode.bits32", &json!({"flatten": true}), "S").is_none());
+    assert!(export_item("image.mode.bits32", &json!({}), "S").is_some());
+}
+
+/// The Bitmap event has no field for a Diffusion Dither step's own grain seed, so saving names the step instead of
+/// losing the seed. The other methods ignore the key.
+#[test]
+fn a_bitmap_step_with_a_grain_seed_is_not_saved_without_it() {
+    let save = |method: &str, skip: bool| {
+        let step = ActionStep::new("image.mode.bitmap", json!({"method": method, "seed": 37}));
+        let mut s = crate::session();
+        s.actions_mut().list.push(Action::new("Dither", vec![step])).unwrap();
+        s.execute("actions.save", json!({"action": "Dither", "skipUnsupported": skip}))
+    };
+    assert!(save("diffusion", false).unwrap_err().to_string().contains("image.mode.bitmap"));
+    assert_eq!(save("diffusion", true).unwrap()["skipped"][0]["id"], json!("image.mode.bitmap"));
+    assert_eq!(save("threshold", false).unwrap()["skipped"], json!([]));
+}
+
+#[test]
 /// Each mapped command retains its parameters through its corresponding ATN descriptor.
 fn every_mapped_command_exports_and_imports_back() {
     crate::install().unwrap();
@@ -1165,6 +1200,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("image.crop", json!({"x": 10, "y": 20, "width": 100, "height": 50, "deleteCroppedPixels": true})),
         ("image.trim", json!({"basedOn": "transparent", "top": true, "bottom": true, "left": false, "right": true})),
         ("image.mode.grayscale", json!({})),
+        ("image.mode.cmyk", json!({"flatten": true})),
         ("image.mode.bits16", json!({})),
         ("layer.duplicate", json!({"name": "copy"})),
         // Duplicate into a new document is a `Mk`, not a `Dplc` (the three shapes of
@@ -1205,6 +1241,13 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.automate.conditionalModeChange", json!({"from": ["grayscale", "rgb"], "to": "cmyk"})),
         ("layer.videoLayers.duplicateFrame", json!({})),
         ("layer.videoLayers.deleteFrame", json!({})),
+        ("layer.videoLayers.restoreFrame", json!({})),
+        ("layer.videoLayers.restoreAllFrames", json!({})),
+        ("layer.videoLayers.reloadFrame", json!({})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -1215,6 +1258,7 @@ fn every_mapped_command_exports_and_imports_back() {
             json!({"background":"custom","color":[0.25,0.5,0.75],"recordedPreset":"","guideIDs":[],"recordedRect":[2,2,6,6],"changeSizes":8,"changeBackground":1}),
         ),
         ("layer.new.layerViaCopy", json!({})),
+        ("layer.new.layerViaCopy", json!({"pixels": true})),
         ("layer.newFillLayer.solidColor", json!({"color": "#336699"})),
         ("layer.newAdjustmentLayer.hueSaturation", json!({})),
         ("layer.newAdjustmentLayer.threshold", json!({"level": 77})),
@@ -1514,7 +1558,6 @@ fn every_mapped_command_exports_and_imports_back() {
         "image.imageRotation.flipCanvasHorizontal",
         "image.mode.bits32",
         "image.mode.bits8",
-        "image.mode.cmyk",
         "image.mode.lab",
         "image.mode.multichannel",
         "image.mode.rgb",
@@ -1577,6 +1620,8 @@ fn every_mapped_command_exports_and_imports_back() {
         "filter.sharpen.sharpenMore",
         // Saves back only as the descriptor it was loaded from (loaded_camera_raw_filter_steps_save_back_unchanged).
         "filter.cameraRaw",
+        // Saves back only as the descriptor it was loaded from (flame_tests).
+        "filter.render.flame",
         // Load with the recorded descriptor riding along (gradient_fill_steps_export_and_import_back).
         "gradient.fill.set",
         "layer.newFillLayer.gradient",
@@ -2877,18 +2922,13 @@ fn transform_selection_keeps_its_interpolation_and_refuses_what_it_cannot_carry(
     }
 }
 
-/// #7540-#7542: Feather, Contract and Smooth (and Expand) with Apply Effect at Canvas Bounds, and
-/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase, can't be
-/// written, so strict export refuses them. Their defaults still export and round-trip.
+/// #7543-#7546: a pattern Paint Bucket with a chosen pattern, scale, angle or phase can't be
+/// written, so strict export refuses it. Its defaults still export and round-trip. (Feather and
+/// Smooth with Apply Effect at Canvas Bounds, #7540-#7542, now carry that choice: see
+/// `feather_canvas_bounds_tests` and `smooth_canvas_bounds_tests`.)
 #[test]
 fn canvas_bound_modify_and_placed_pattern_bucket_refuse_strict_export() {
     let one = |id: &str, p: Value| Action { name: "Probe".into(), steps: vec![ActionStep::new(id, p)], ..Default::default() };
-    for id in ["select.modify.feather", "select.modify.expand", "select.modify.contract", "select.modify.smooth"] {
-        assert!(export("Audit7", &[&one(id, json!({"radius": 2, "applyAtCanvasBounds": true}))], &[], false).is_err(), "{id}");
-        let plain = json!({"radius": 2, "applyAtCanvasBounds": false});
-        let (bytes, _) = export("Audit7", &[&one(id, plain)], &[], false).unwrap_or_else(|e| panic!("{id}: {e}"));
-        assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new(id, json!({"radius": 2}))]);
-    }
     let bucket = |extra: Value| {
         let mut p = json!({"x": 5, "y": 5, "contents": "pattern", "opacity": 70, "tolerance": 80});
         if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
@@ -3272,6 +3312,20 @@ fn emboss_saves_as_photoshops_event_and_loads_back() {
     assert_eq!(t.actions().list.actions()[0].steps, vec![ActionStep::new("filter.stylize.emboss", params)]);
 }
 
+/// An action file holds a whole angle: one just short of a whole turn, which points almost to 0, would be saved as 360, which
+/// Emboss draws as 180 (#29756). Such a step is refused, or left out and reported; a whole turn and any other angle are saved.
+#[test]
+fn an_emboss_angle_just_short_of_a_whole_turn_is_not_saved_as_one() {
+    for (angle, saved) in [(359.6, false), (-359.6, false), (359.4, true), (360.0, true), (-360.0, true), (134.6, true)] {
+        let mut s = crate::session();
+        let step = ActionStep::new("filter.stylize.emboss", json!({"angle": angle}));
+        s.actions_mut().list.push(Action::new("Pore", vec![step])).unwrap();
+        assert_eq!(s.execute("actions.save", json!({"action": "Pore"})).is_ok(), saved, "{angle}");
+        let lenient = s.execute("actions.save", json!({"action": "Pore", "skipUnsupported": true})).unwrap();
+        assert_eq!(lenient["skipped"].as_array().unwrap().len(), usize::from(!saved), "{angle}");
+    }
+}
+
 /// A filter recorded against a layer mask must not export as a plain filter that edits the
 /// layer's pixels on replay: Photoshop's descriptor has no field for PhotoCraft's `target`.
 #[test]
@@ -3302,12 +3356,31 @@ fn duplicate_in_place_is_not_exported_as_plain_duplicate() {
     assert!(export("Audit5", &[&in_place], &[], false).is_err());
     let (_, skipped) = export("Audit5", &[&in_place], &[], true).unwrap();
     assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "layer.duplicate".into() }]);
+    let to_board = Action { name: "Board".into(), steps: vec![ActionStep::new("layer.duplicate", json!({"artboard": "One"}))], ..Default::default() };
+    assert!(export("Audit5", &[&to_board], &[], false).is_err(), "nor is one into another artboard");
     for params in [json!({}), json!({"inPlace": false})] {
         let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("layer.duplicate", params)], ..Default::default() };
         let (bytes, skipped) = export("Audit5", &[&plain], &[], false).unwrap();
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
         assert_eq!(imported.actions[0].steps, vec![ActionStep::new("layer.duplicate", json!({}))]);
+    }
+}
+
+/// A Paste step in the file has no field for where the copy lands: a paste that keeps its origin (recorded by Edit >
+/// Paste in a view of a part of the canvas) must not export as a plain Paste, which replays centred on the canvas.
+#[test]
+fn paste_that_keeps_its_position_is_not_exported_as_plain_paste() {
+    let kept = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.paste", json!({"keepPosition": true}))], ..Default::default() };
+    assert!(export("Audit6", &[&kept], &[], false).is_err());
+    let (_, skipped) = export("Audit6", &[&kept], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.paste".into() }]);
+    for params in [json!({}), json!({"keepPosition": false})] {
+        let plain = Action { name: "Plain".into(), steps: vec![ActionStep::new("edit.paste", params)], ..Default::default() };
+        let (bytes, skipped) = export("Audit6", &[&plain], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = import(&bytes).unwrap();
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("edit.paste", json!({}))]);
     }
 }
 
@@ -3321,12 +3394,12 @@ fn partial_play_action_is_not_exported_as_whole_action_call() {
     assert_eq!(skipped, vec![Skipped { action: "Parent".into(), step: 0, id: "actions.play".into() }]);
     for params in [json!({"action": "Child"}), json!({"action": "Child", "from": 0})] {
         let whole = Action { name: "Parent".into(), steps: vec![ActionStep::new("actions.play", params)], ..Default::default() };
-        // The called action is in the file, so the call keeps its bare form (#11523).
+        // The called action is in the file: the call names the file's set, as the file does (#11523, #26172).
         let child = Action { name: "Child".into(), ..Default::default() };
         let (bytes, skipped) = export("Set", &[&child, &whole], &[], false).unwrap();
         assert!(skipped.is_empty());
         let imported = import(&bytes).unwrap();
-        assert_eq!(imported.actions[1].steps, vec![ActionStep::new("actions.play", json!({"action": "Child"}))]);
+        assert_eq!(imported.actions[1].steps, vec![ActionStep::new("actions.play", json!({"action": "Child", "set": "Set"}))]);
     }
 }
 
@@ -3659,6 +3732,26 @@ fn transform_with_mask_or_channel_target_is_not_exported_as_layer_transform() {
     for form in [json!({"quad": [[0, 0], [1, 0], [1, 1], [0, 1]]}), json!({"matrix": [1, 0, 0, 1, 0, 0]}), json!({"rect": [0, 0, 1, 1]})] {
         assert!(transform_to("edit.transform", &form).is_none());
     }
+}
+
+/// A relative transform that takes the Background along (#28318) has no `Trnf` field for it: exporting it
+/// would drop the key, so the step stays a kept one instead.
+#[test]
+fn transform_with_background_is_not_exported_without_it() {
+    let relative = json!({"dx": 3, "dy": 2, "scaleX": 50, "interpolation": "nearest"});
+    let with = |flag: Value| {
+        let mut p = relative.clone();
+        p["withBackground"] = flag;
+        p
+    };
+    assert!(transform_to("edit.transform", &with(json!(true))).is_none());
+    for off in [json!(false), Value::Null] {
+        assert!(transform_to("edit.transform", &with(off)).is_some());
+    }
+    let a = Action { name: "Probe".into(), steps: vec![ActionStep::new("edit.transform", with(json!(true)))], ..Default::default() };
+    assert!(export("Targets", &[&a], &[], false).is_err());
+    let (_, skipped) = export("Targets", &[&a], &[], true).unwrap();
+    assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "edit.transform".into() }]);
 }
 
 /// Apply Image's optional blending mask has no `.atn` mapping: a strict export must refuse the
@@ -4238,8 +4331,6 @@ fn save_as_that_cannot_be_mapped_stops_playback_instead_of_saving_over_the_file(
     // action was played on.
     let file = one_action(vec![
         item("save", "Save", Some(save_as("PNGF", "/out/folder"))),
-        // Save a Copy into a folder under the document's own name has no PhotoCraft step.
-        item("save", "Save", Some(save_as("PNGF", "/out").with("DIDr", D::Boolean(true)).with("Cpy ", D::Boolean(true)))),
         item("save", "Save", Some(save_as("Not a format", "/out").with("DIDr", D::Boolean(true)))),
         item("save", "Save", Some(save_as("PNGF", "/out/result.webp"))),
         item("save", "Save", Some(save_as("GIFf", "/out/result.gif"))),
@@ -4252,7 +4343,7 @@ fn save_as_that_cannot_be_mapped_stops_playback_instead_of_saving_over_the_file(
     ]);
     let imp = import(&atn::write(&file).unwrap()).unwrap();
     let ids: Vec<&str> = imp.actions[0].steps.iter().map(|st| st.command.as_str()).collect();
-    assert_eq!(ids, [PHOTOSHOP_STEP; 9]);
+    assert_eq!(ids, [PHOTOSHOP_STEP; 8]);
     assert!(imp.actions[0].disabled.is_empty(), "kept saves stay on, so playback stops on them");
     // The kept steps are written back byte for byte.
     let a = &imp.actions[0];
@@ -4290,11 +4381,9 @@ fn save_as_into_a_folder_imports_as_a_folder_step_and_saves_back() {
         }
     }
     assert_eq!(import(&bytes).unwrap().actions[0].steps, steps);
-    // A folder step without its extension, or as a copy, has no Photoshop event.
+    // A folder step without its extension has no Photoshop event.
     let odd = Action::new("B", vec![ActionStep::new("file.saveAs", json!({"folder": "/out"}))]);
     assert!(export("Saves", &[&odd], &[], false).is_err());
-    let copy = Action::new("C", vec![ActionStep::new("file.saveACopy", json!({"folder": "/out", "extension": "png"}))]);
-    assert!(export("Saves", &[&copy], &[], false).is_err());
 }
 
 #[test]
@@ -4304,7 +4393,7 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
     let file = one_action(vec![
         item("save", "Save", Some(save_as("Google WebPShop", "C:\\out\\"))),
         item("save", "Save", Some(save_as("PNGF", "/out/web/"))),
-        // As a Copy stays kept, as it does with `DIDr`.
+        // As a Copy is the same folder form of Save a Copy (#17197).
         item("save", "Save", Some(save_as("PNGF", "C:\\out\\").with("Cpy ", D::Boolean(true)))),
     ]);
     let imp = import(&atn::write(&file).unwrap()).unwrap();
@@ -4316,7 +4405,31 @@ fn save_as_into_a_folder_recorded_without_didr_imports_as_a_folder_step() {
             ActionStep::new("file.saveAs", json!({"folder": "/out/web/", "extension": "png"})),
         ]
     );
-    assert_eq!(steps[2].command, PHOTOSHOP_STEP);
+    assert_eq!(steps[2], ActionStep::new("file.saveACopy", json!({"folder": "C:\\out\\", "extension": "png"})));
+    assert!(imp.unsupported.is_empty());
+    // Exported again, the copy keeps its folder and `Cpy`, and imports back as the same step.
+    let (bytes, skipped) = export("Saves", &[&imp.actions[0]], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let back = atn::parse(&bytes).unwrap();
+    let copy = back.actions[0].items[2].descriptor.as_ref().unwrap();
+    assert_eq!(get_bool(copy, "Cpy "), Some(true));
+    assert_eq!(get_bool(copy, "DIDr"), Some(true));
+    assert_eq!(import(&bytes).unwrap().actions[0].steps[2], steps[2]);
+}
+
+/// The folder form carries only the folder and the format: a Save a Copy with another save option (a layered TIFF)
+/// is not exported as a plain copy that would play back without it (#17197).
+#[test]
+fn a_folder_copy_with_save_options_is_not_exported_without_them() {
+    use super::steps_doc::save_to;
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif", "tiffLayers": true})).is_none());
+    assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": "tif"})).is_some(), "the option-free copy still round-trips");
+    // The descriptor plays back with the format's first extension: a copy with another suffix would come back changed.
+    for ext in ["tiff", "jpeg", "PNG"] {
+        assert!(save_to("file.saveACopy", &json!({"folder": "/out", "extension": ext})).is_none(), "{ext}");
+    }
+    // A recorded Save As into a folder carries its format options and still exports, as it did before (#17197).
+    assert!(save_to("file.saveAs", &json!({"folder": "/out", "extension": "png", "interlaced": true})).is_some());
 }
 
 #[test]
@@ -4633,7 +4746,8 @@ fn channel_and_color_steps_load_and_save_back() {
             ActionStep::new("channel.split", json!({})),
             ActionStep::new("channel.mergeSpot", json!({})),
             ActionStep::new("image.trap", json!({"width": 2})),
-            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25})),
+            // No `selection` key: Ignore Selection when Applying Adjustment was checked (#25767).
+            ActionStep::new("image.adjustments.matchColor", json!({"luminance": 120, "intensity": 80, "fade": 25, "ignoreSelection": true})),
         ]
     );
     let saved = s.execute("actions.save", json!({"action": "Inks"})).unwrap();
@@ -4668,7 +4782,7 @@ fn channel_and_color_steps_default_clamp_and_keep() {
         Mapped::Steps(s) => s[0].1.clone(),
         Mapped::Unsupported { .. } => panic!("kept"),
     };
-    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0}));
+    assert_eq!(params(from("matchColor", desc("null"))), json!({"luminance": 100, "intensity": 100, "fade": 0, "ignoreSelection": true}));
     assert_eq!(params(from("Trap", desc("null").with("Wdth", px(99_999.0)))), json!({"width": 32767.0}));
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     assert!(kept(from("matchColor", desc("null").with("noReference", D::Boolean(false)))));
@@ -4842,7 +4956,13 @@ fn trap_step_without_a_width_saves_back_the_same() {
 fn match_color_recorded_with_source_none_saves() {
     let none = json!({"source": -1, "luminance": 100.0, "intensity": 100.0, "fade": 0.0, "neutralize": false, "useSelectionInSource": false, "useSelectionInTarget": false});
     let d = export_item("image.adjustments.matchColor", &none, "S").unwrap().descriptor.unwrap();
-    let expected = desc("null").with("Lght", D::Integer(100)).with("ClrR", D::Integer(100)).with("Fade", D::Integer(0)).with("noReference", D::Boolean(true));
+    // The selection option at its default (unchecked) is written as `selection` true (#25767).
+    let expected = desc("null")
+        .with("Lght", D::Integer(100))
+        .with("ClrR", D::Integer(100))
+        .with("Fade", D::Integer(0))
+        .with("noReference", D::Boolean(true))
+        .with("selection", D::Boolean(true));
     assert_eq!(d.items, expected.items);
     assert!(export_item("image.adjustments.matchColor", &json!({"source": -1, "sourceLayer": 4}), "S").is_some());
     for source in [json!({"source": 0}), json!({"source": 0, "sourceLayer": 4}), json!({"source": "x"}), json!({"source": -1, "neutralize": true})] {
@@ -5236,14 +5356,14 @@ fn mapped_shape_creation_is_kept_with_its_geometry_and_stroke() {
 /// Copy and Cut retain all recorded layer options, including labels and fractional opacity.
 #[test]
 fn mapped_copy_cut_layer_options_survive_export() {
-    for (copy, id) in [(true, "layer.new.layerViaCopy"), (false, "layer.new.layerViaCut")] {
+    for (copy, id, params) in [(true, "layer.new.layerViaCopy", json!({"pixels": true})), (false, "layer.new.layerViaCut", json!({}))] {
         let options = desc("Lyr ").with("Nm  ", text("Extracted")).with("Md  ", enm("BlnM", "Mltp")).with("Opct", pct(37.5)).with("Clr ", enm("Clr ", "Bl  "));
         let d = desc("null").with("Nw  ", D::Descriptor(options)).with("Usng", enm("ArSl", "Slct")).with("Cpy ", D::Boolean(copy));
         let loaded = mapped_recording("Mk  ", d);
         assert_eq!(
             loaded.actions[0].steps,
             vec![
-                ActionStep::new(id, json!({})),
+                ActionStep::new(id, params),
                 ActionStep::new("layer.setLabelColor", json!({"color":"blue"})),
                 ActionStep::new("layer.setProps", json!({"name":"Extracted","blend":"Multiply","opacity":0.375}))
             ]
@@ -5905,8 +6025,9 @@ fn video_other_and_matting_steps_load_play_and_save_back() {
     // Missing keys are Photoshop's defaults.
     let Mapped::Steps(steps) = other_step("Dntr", desc("null")) else { panic!("kept") };
     assert_eq!(steps[0].1, json!({"eliminate": "oddFields", "createBy": "interpolation"}));
+    // HSB/HSL without settings changes no pixel (#30245): see `hsb_hsl_empty_step_tests`.
     let Mapped::Steps(steps) = other_step("HsbP", desc("null")) else { panic!("kept") };
-    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "hsb"}));
+    assert_eq!(steps[0].1, json!({"inputMode": "rgb", "rowOrder": "rgb"}));
 }
 
 /// A step the commands cannot play keeps the Photoshop step: a Custom matrix that is not 5 × 5,
@@ -6026,6 +6147,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";
@@ -6088,6 +6218,7 @@ fn displace_map_paths_a_document_may_not_name_stay_kept_steps() {
 fn unmeasured_displace_stays_opaque_and_lossy_export_is_refused() {
     crate::install().unwrap();
     assert!(!super::menu_item_commands().contains(&"filter.distort.displace"));
+    assert!(!super::menu_item_commands().contains(&"filter.render.flame"));
     let path = r"C:\map.psd";
     let wire = path_value(path);
     let descriptor = displace_descriptor(wire.clone());
@@ -6376,7 +6507,8 @@ fn distort_filter_steps_with_a_wrong_typed_setting_are_kept() {
 }
 
 /// An integer outside the range Photoshop clamps the key to refuses the step: written as is, it
-/// would load back clamped, as another value (#10605).
+/// would load back clamped, as another value (#10605). Wave is written with the closest allowed
+/// value instead (#32483).
 #[test]
 fn distort_filter_steps_outside_photoshops_range_are_refused() {
     for (id, params) in [
@@ -6385,8 +6517,6 @@ fn distort_filter_steps_outside_photoshops_range_are_refused() {
         ("filter.distort.twirl", json!({"angle": 1000})),
         ("filter.distort.zigZag", json!({"ridges": 21})),
         ("filter.distort.zigZag", json!({"ridges": -1})),
-        ("filter.distort.wave", json!({"generators": 0})),
-        ("filter.distort.wave", json!({"amplitudeMax": 1000})),
     ] {
         assert!(export_item(id, &params, "S").is_none(), "{id} {params} exported");
     }
@@ -6457,17 +6587,13 @@ fn distort_filter_steps_with_an_enumeration_of_another_type_are_kept() {
 
 /// Photoshop clamps Wave's wavelengths and amplitudes to 1..999, but `filter.distort.wave`
 /// takes a minimum wavelength of 1..998, a maximum of 2..999 and a minimum amplitude of 1..998.
-/// A value the command rejects keeps the Photoshop step on import and refuses it on export,
-/// rather than mapping a step that fails when it plays; a minimum above its maximum, which the
-/// command takes, maps and plays (#10605).
+/// A value past those keeps the Photoshop step on import, rather than mapping a step that plays
+/// with another value; a minimum above its maximum, which the command takes, maps and plays (#10605).
 #[test]
-fn wave_values_the_command_rejects_are_kept_or_refused() {
+fn wave_values_past_the_commands_range_are_kept() {
     let kept = |m: Mapped| matches!(m, Mapped::Unsupported { harmless: false });
     for (key, n) in [("WLMn", 999), ("WLMn", 5000), ("WLMx", 1), ("WLMx", 0), ("AmMn", 999), ("AmMn", 1200)] {
         assert!(kept(distort("Wave", desc("null").with(key, D::Integer(n)))), "{key} {n} was mapped");
-    }
-    for (param, n) in [("wavelengthMin", 999), ("wavelengthMax", 1), ("amplitudeMin", 999)] {
-        assert!(export_item("filter.distort.wave", &json!({ param: n }), "S").is_none(), "{param} {n} exported");
     }
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 24})).unwrap();
@@ -6511,6 +6637,36 @@ fn pattern_steps_named_only_by_pattern_name_export_the_name() {
     let steps = import(&bytes).unwrap().actions[0].steps.clone();
     assert_eq!(steps[0].command, "layer.newFillLayer.pattern");
     assert_eq!(steps[0].params["pattern"], json!("Checkerboard"), "{}", steps[0].params);
+}
+
+#[test]
+fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
+    for (key, value) in
+        [("name", json!("Pat X")), ("labelColor", json!("blue")), ("mode", json!("Multiply")), ("opacity", json!(0.5)), ("clipped", json!(true))]
+    {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+#[test]
+fn pattern_layer_creation_with_explicit_default_properties_refuses_atn_export() {
+    // On a reused empty layer an explicit default resets the layer's own value; the descriptor would leave it alone.
+    for (key, value) in [("labelColor", json!("none")), ("mode", json!("Normal")), ("opacity", json!(1.0)), ("name", json!("Pattern Fill 1"))] {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+/// A step that leaves the properties out (what an untouched menu form records) loses nothing, and neither does an
+/// unclipped one: a reused layer's clipping is never assigned.
+#[test]
+fn pattern_layer_creation_with_default_properties_still_exports() {
+    for params in [json!({"pattern": "Checkerboard"}), json!({"pattern": "Checkerboard", "clipped": false})] {
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some(), "{params}");
+    }
 }
 
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an
@@ -7076,6 +7232,26 @@ fn recorded_linear_gradient_fill_set_plays_classic_smoothness() {
     assert_eq!((i.method.as_str(), i.smoothness), ("classic", 100.0));
 }
 
+/// #24795: transparency stops out of location order save in order, so the step loads back as
+/// the same gradient instead of an unsupported step; playback sorts them the same way.
+#[test]
+fn gradient_fill_step_with_unsorted_transparency_loads_back() {
+    for (id, p) in [
+        ("layer.newFillLayer.gradient", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[1, 40], [0, 100]]})),
+        ("gradient.fill.set", json!({"stops": [[0, "#ff0000"], [1, "#0000ff"]], "transparency": [[1, 40], [0.5, 70], [0, 100]], "midpoints": [0.5]})),
+    ] {
+        let item = export_item(id, &p, "S").unwrap_or_else(|| panic!("{id} did not export"));
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(item.descriptor.as_ref().unwrap()) else { panic!("{id} did not import") };
+        assert_eq!(steps[0].0, id);
+        let mut sorted: Vec<Value> = p["transparency"].as_array().unwrap().clone();
+        sorted.reverse();
+        let (mut got, mut want) = (json!({"t": steps[0].1["transparency"]}), json!({"t": sorted}));
+        normalise(&mut got);
+        normalise(&mut want);
+        assert_eq!(got, want, "{id}");
+    }
+}
+
 /// #10771: a Noise gradient, smoothness below 100 % or a transparency midpoint stay Photoshop
 /// steps rather than playing as a different fill.
 #[test]
@@ -7238,8 +7414,9 @@ fn blend_if_with_the_recorded_effects_scale_saves_back_unchanged() {
     assert_eq!(imp.actions[0].steps.iter().map(|st| st.command.as_str()).collect::<Vec<_>>(), [PHOTOSHOP_STEP], "{:?}", imp.actions[0].steps);
 }
 
-/// #10771: Blend If entries that are not whole levels, out of order, with half the Underlying
-/// sliders or an unknown key stay Photoshop steps.
+/// #10771: Blend If entries that are not whole levels, with an inverted pair, with half the
+/// Underlying sliders or an unknown key stay Photoshop steps. A crossing black/white pair is
+/// valid (#23998) and plays.
 #[test]
 fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     let with = |key: &str| match blend_if_entry("gray", [0, 0, 255, 255], None) {
@@ -7247,7 +7424,7 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
         e => e,
     };
     let (half, unknown) = (with("DstB"), with("Zzzz"));
-    let inverted = blend_if_entry("gray", [0, 200, 100, 255], None);
+    let inverted = blend_if_entry("gray", [0, 200, 150, 100], None);
     for e in [blend_if_entry("gray", [0, 0, 300, 255], None), inverted, half, unknown] {
         let imp = import(&atn::write(&one_action(vec![layer_set(desc("Lyr ").with("Blnd", D::List(vec![e])))])).unwrap()).unwrap();
         assert_eq!(imp.actions[0].steps[0].command, PHOTOSHOP_STEP);
@@ -7255,11 +7432,43 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     for p in [
         json!({"blendIf": null}),
         json!({"blendIf": {"channel": 2, "thisLayer": [0, 255]}}),
-        json!({"blendIf": {"channel": "gray", "thisLayer": [200, 100]}}),
+        json!({"blendIf": {"channel": "gray", "thisLayer": [0, 255, 10, 5]}}),
         json!({"blendIf": {"channel": "gray", "underlying": [0, 255]}}),
     ] {
         assert!(export_item("layer.layerStyle.blendingOptions", &p, "S").is_none(), "{p}");
     }
+}
+
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
+}
+
+/// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is
+/// valid, so an ATN Blnd carrying it imports, plays and saves back unchanged.
+#[test]
+fn blend_if_crossing_pairs_import_and_play() {
+    let blnd = D::List(vec![blend_if_entry("gray", [100, 200, 50, 150], None)]);
+    let mut s = blend_layers(8);
+    let loaded =
+        s.execute("actions.load", json!({"data": b64(&atn::write(&one_action(vec![layer_set(desc("Lyr ").with("Blnd", blnd.clone()))])).unwrap())})).unwrap();
+    assert_eq!(loaded["unsupported"], json!([]), "{loaded}");
+    assert_eq!(s.actions().list.actions()[0].steps[0].command, "layer.layerStyle.blendingOptions");
+    let played = s.execute("actions.play", json!({"action": "A"})).unwrap();
+    assert!(played.get("failed").is_none(), "{played}");
+    assert_eq!(active_info(&s)["blendIf"][0]["thisLayer"], json!([100, 200, 50, 150]));
+    let (_, d) = saved_first(&mut s);
+    assert_eq!(get_obj(d.as_ref().unwrap(), "T   ").unwrap().get("Blnd"), Some(&blnd));
 }
 
 /// Save one action of steps through `actions.save`, returning the skipped list and the steps
@@ -7487,8 +7696,12 @@ fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
     let (bytes, _) = export("Original", &[&caller, &target], &[], false).unwrap();
     s.execute("actions.load", json!({"data": b64(&bytes), "set": "Renamed"})).unwrap();
     let mut branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
-    assert_eq!(branches, json!({"if": "always", "then": "Target 2", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
-    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target 2");
+    assert_eq!(branches, json!({"if": "always", "then": "Target", "thenSet": "Renamed", "else": "Target", "elseSet": "Foreign"}));
+    let list = s.actions().list.actions();
+    let loaded = list.iter().position(|a| a.name == "Target" && a.set.as_deref() == Some("Renamed")).unwrap();
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, &branches, "then"), Some(loaded));
+    assert_eq!(crate::actions_edit_cmds::conditional_branch_index(list, &branches, "else"), Some(0));
+    assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
 
     branches["if"] = json!("never");
     assert_eq!(s.execute("actions.conditional", branches.clone()).unwrap()["played"], "Target");
@@ -7497,11 +7710,11 @@ fn single_atn_load_and_play_keep_each_conditional_branch_in_its_set() {
     assert!(error.to_string().contains("Missing"), "{error}");
     let mut steps = vec![("actions.conditional".into(), branches)];
     let captured = crate::actions_cmds::called_actions(s.actions().list.actions(), &mut steps);
-    assert_eq!(captured.iter().map(|action| action.name.as_str()).collect::<Vec<_>>(), ["Target 2"]);
+    assert_eq!(captured.iter().map(|action| (action.name.as_str(), action.set.as_deref())).collect::<Vec<_>>(), [("Target", Some("Renamed"))]);
 
     s.execute("actions.rename", json!({"action": "Target", "name": "Foreign Target"})).unwrap();
     let branches = s.execute("actions.get", json!({"action": "Caller"})).unwrap()["steps"][0][1].clone();
-    assert_eq!(branches["then"], "Target 2");
+    assert_eq!(branches["then"], "Target", "the loaded set's Target keeps its name");
     assert_eq!(branches["else"], "Foreign Target");
 }
 
@@ -7523,3 +7736,88 @@ fn an_indexed_conditional_set_stays_explicit_in_an_atn_round_trip() {
 /// Every engine command id, one per line: the app's registry order, which the top crate's order
 /// test keeps equal to the ids every engine crate installs.
 const ENGINE_COMMAND_IDS: &str = include_str!("../../../../engine/src/install/command_ids.txt");
+
+#[test]
+fn image_size_atn_records_and_replays_reduce_noise() {
+    let mut session = crate::session();
+    session.execute("file.new", json!({"width":8,"height":8})).unwrap();
+    session.execute("actions.record", json!({"name":"Resize"})).unwrap();
+    session.execute("image.imageSize", json!({"resample":"preserveDetails","percent":200,"noise":40})).unwrap();
+    session.execute("actions.stop", json!({})).unwrap();
+    let saved = session.execute("actions.save", json!({"action":"Resize"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]));
+    let file = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    let descriptor = file.actions[0].items[0].descriptor.as_ref().unwrap();
+    assert_eq!(descriptor.get("Nose"), Some(&pct(40.0)));
+
+    let mut playback = crate::session();
+    playback.execute("file.new", json!({"width":6,"height":6})).unwrap();
+    playback.execute("actions.load", json!({"data":saved["data"]})).unwrap();
+    let step = playback.execute("actions.get", json!({"action":"Resize"})).unwrap()["steps"][0][1].clone();
+    assert_eq!(step["noise"], 40);
+    assert_eq!(step["resample"], "preserveDetails");
+    playback.execute("actions.play", json!({"action":"Resize"})).unwrap();
+    assert_eq!(playback.active().unwrap().doc.size.width, 12);
+}
+
+#[test]
+fn image_size_atn_keeps_noise_independent_of_playback_size() {
+    for params in [
+        json!({"width":4,"percent":50,"resample":"preserveDetails","noise":1}),
+        json!({"height":2,"units":"pt","resample":"preserveDetails","noise":100}),
+        json!({"resolution":72,"keepPrintSize":true,"resample":"preserveDetails","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":40}),
+        json!({"percent":100,"resample":"preserveDetails","noise":40}),
+        json!({"percent":200,"resample":"bicubic","noise":40}),
+        json!({"width":80,"resolution":72,"resample":"none","noise":40}),
+        json!({"percent":50,"resample":"preserveDetails","noise":0}),
+    ] {
+        assert_eq!(image_size_round_trip(&params).unwrap()["noise"], params["noise"]);
+    }
+}
+
+#[test]
+fn image_size_atn_does_not_silently_drop_malformed_noise() {
+    let params = json!({"percent":200,"resample":"preserveDetails"});
+    assert!(image_size_round_trip(&params).unwrap().get("noise").is_none());
+    for bad in [json!(-1), json!(101), json!(0.5), json!("40"), Value::Null] {
+        let mut invalid = params.clone();
+        invalid["noise"] = bad;
+        assert!(image_size_round_trip(&invalid).is_none());
+    }
+    let item = export_item("image.imageSize", &params, "S").unwrap();
+    let event = event_for(&item.event).unwrap();
+    let descriptor = item.descriptor.unwrap();
+    for bad in [pct(-1.0), pct(101.0), pct(0.5), pct(f64::NAN), px(40.0), D::Boolean(true)] {
+        assert!(matches!((event.from)(&descriptor.clone().with("Nose", bad)), Mapped::Unsupported { harmless: false }));
+    }
+}
+
+#[test]
+fn hue_saturation_exports_the_active_named_set_with_top_level_overrides() {
+    let id = "image.adjustments.hueSaturation";
+    let mut p = json!({"masterValues": {"hue": -30, "lightness": 12}, "colorizeValues": {"hue": 200, "saturation": 50}});
+    let (_, master) = group_round_trip(id, &p).unwrap();
+    assert_eq!(master["hue"], -30.0);
+    assert_eq!(master["lightness"], 12.0);
+
+    p["colorize"] = json!(true);
+    let (_, colorized) = group_round_trip(id, &p).unwrap();
+    assert_eq!(colorized["hue"], 200.0);
+    assert_eq!(colorized["saturation"], 50.0);
+    assert_eq!(colorized["lightness"], 0.0);
+
+    p["saturation"] = json!(0);
+    let (_, overridden) = group_round_trip(id, &p).unwrap();
+    assert_eq!(overridden["hue"], 200.0);
+    assert_eq!(overridden["saturation"], 0.0);
+}
+
+/// An ATN step can't say "the whole layer", so such a step is left out instead of replaying as a refused one (#29608).
+#[test]
+fn a_whole_layer_cut_or_clear_is_not_written() {
+    for command in ["edit.cut", "edit.clear"] {
+        assert!(export_item(command, &json!({}), "S").is_some(), "{command}");
+        assert!(export_item(command, &json!({"wholeLayer": true}), "S").is_none(), "{command}");
+    }
+}

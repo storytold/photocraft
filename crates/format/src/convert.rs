@@ -1,6 +1,7 @@
 //! Document ⇄ manifest conversion. Binary data is routed through a
 //! [`Sink`] (save) or [`Fetch`] (load) keyed by BLAKE3 hash.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_color::{PixelFormat, SampleType};
@@ -142,6 +143,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
+        start: v.start,
     }
 }
 
@@ -173,6 +175,9 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             warp: t.warp.clone(),
             fractional_widths: (!t.fractional_widths).then_some(false),
             dynamic: t.dynamic.map(photocraft_doc::text::DynamicText::normalized),
+            hyphenation_limits: true,
+            paragraph_spacing: true,
+            hanging_punctuation: true,
         },
         LayerContent::Shape(s) => ContentM::Shape {
             fill: s.fill.clone(),
@@ -223,6 +228,7 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             warp: s.warp.clone(),
             stack_mode: s.stack_mode,
             interpolation: s.interpolation,
+            drawn_interpolation: s.drawn_interpolation,
             perspective: s.perspective,
         },
         LayerContent::Filter(f) => ContentM::Filter { filter: f.clone() },
@@ -275,8 +281,8 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
 
 /// `shown_gray`: a saved channel (the gray it shows); the Quick Mask stores selection strength.
 fn channel_m(c: &AlphaChannel, sink: &mut dyn Sink, shown_gray: bool) -> ChannelM {
-    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved.
-    let AlphaChannel { name, surface, spot, color, opacity, indicates } = c;
+    // Destructured so a new `AlphaChannel` field fails to compile here until it is saved. Only `id` isn't: a loaded channel is another one.
+    let AlphaChannel { name, surface, spot, color, opacity, indicates, id: _ } = c;
     ChannelM { name: name.clone(), surface: surface_m(surface, sink), spot: *spot, color: *color, opacity: *opacity, indicates: *indicates, shown_gray }
 }
 
@@ -287,6 +293,29 @@ fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     if ch.spot.is_none() && ch.indicates == photocraft_doc::ColorIndicates::SelectedAreas {
         ch.surface.map_color(|v| 1.0 - v);
     }
+}
+
+/// The comp the manifest names as `last_applied_comp`. A duplicated comp takes the apply marker
+/// without being applied, and a build that does not know `layout_comp` would compare the layers with
+/// that copy. So while `layout_comp` is set, `last_applied_comp` names the comp the layers came from
+/// (none for the document's own state or a comp that no longer exists) and `marked_comp` carries the
+/// real marker. Such a build reads and saves a consistent file, which at worst loses the marker on
+/// the copy.
+fn written_last_applied(d: &Document) -> Option<u32> {
+    match d.layout_comp {
+        Some(source) => Some(source).filter(|id| *id != 0 && d.comp(*id).is_some()),
+        None => d.last_applied_comp,
+    }
+}
+
+/// Keep ancestry marks for current roots only, in their document order, so stale marks and
+/// reordering the roots do not make a native save/load/save change the manifest.
+fn artboard_roots(layers: &[Layer], ids: impl IntoIterator<Item = LayerId>) -> Vec<LayerId> {
+    let marked: HashSet<_> = ids.into_iter().collect();
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    layers.iter().filter(|l| marked.contains(&l.id)).map(|l| l.id).collect()
 }
 
 /// Build native document manifest data, sending durable conversion provenance through the same bounded content sink as
@@ -343,21 +372,27 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         color_table: d.color_table.clone(),
         // Only while they hold for the layer saved here (and the document is Indexed Color): on
         // open, identical tiles load as one, so loaded pixels can't show a change made since.
-        color_indices: d
-            .color_indices
-            .as_ref()
-            .filter(|c| d.color_table.is_some() && d.layer(c.layer).and_then(Layer::surface).is_some_and(|p| c.holds(c.layer, p)))
-            .map(|c| ColorIndicesM { layer: c.layer.0, indices: surface_m(&c.indices, sink) }),
+        // Indices that no longer hold are saved as the marker of lost indices, so a reopened
+        // document knows its pixels' origin is lost, as the open one does.
+        color_indices: d.color_indices.as_ref().filter(|_| d.color_table.is_some()).and_then(|c| {
+            let pixels = d.layer(c.layer).and_then(Layer::surface)?;
+            let indices = if c.holds(c.layer, pixels) { surface_m(&c.indices, sink) } else { surface_m(&ColorIndices::unknown(c.layer).indices, sink) };
+            Some(ColorIndicesM { layer: c.layer.0, indices })
+        }),
         duotone: d.duotone.clone(),
         variables: d.variables.clone(),
         timeline: d.timeline.clone(),
         file_encoding: d.file_encoding,
+        content_credentials: d.content_credentials,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
-        last_applied_comp: d.last_applied_comp,
+        last_applied_comp: written_last_applied(d),
+        layout_comp: d.layout_comp,
+        marked_comp: d.layout_comp.and(d.last_applied_comp),
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
         measurement: d.measurement.clone(),
         notes: d.notes.clone(),
         text_styles: d.text_styles.clone(),
+        from_artboard: artboard_roots(&d.layers, d.from_artboard.iter().copied()).into_iter().map(|id| id.0).collect(),
         slices: d.slices.clone(),
     })
 }
@@ -419,7 +454,7 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered, start: m.start })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
@@ -576,6 +611,9 @@ impl Loader<'_> {
                 warp,
                 fractional_widths,
                 dynamic,
+                hyphenation_limits: _,
+                paragraph_spacing: _,
+                hanging_punctuation: _,
             } => {
                 let cache = self.opt_surface(cache)?;
                 let psd_raw = self.opt_blob(psd_raw)?;
@@ -635,6 +673,7 @@ impl Loader<'_> {
                 warp,
                 stack_mode,
                 interpolation,
+                drawn_interpolation,
                 perspective,
             } => LayerContent::Smart(SmartObject {
                 contents_id: self.contents_id(*contents_id, source),
@@ -668,9 +707,11 @@ impl Loader<'_> {
                     }),
                     None => None,
                 },
+                filter_mask_deleted: false,
                 warp: warp.clone().filter(|w| w.mesh.as_ref().is_none_or(|m| m.is_valid())),
                 stack_mode: *stack_mode,
                 interpolation: *interpolation,
+                drawn_interpolation: *drawn_interpolation,
                 perspective: perspective.filter(|p| p.iter().all(|v| v.is_finite())),
             }),
             ContentM::Filter { filter } => LayerContent::Filter(filter.clone()),
@@ -821,6 +862,7 @@ impl Loader<'_> {
                 vd.layer = self.id_map.get(&vd.layer.0).copied().unwrap_or(LayerId(u64::MAX - vd.layer.0.min(u64::MAX / 2)));
             }
         }
+        let from_artboard = artboard_roots(&layers, m.from_artboard.iter().filter_map(|id| self.id_map.get(id).copied()));
         let id = if self.preserve_ids { DocId(m.id) } else { DocId::fresh() };
         let mut doc = Document {
             id,
@@ -830,6 +872,7 @@ impl Loader<'_> {
             mode: m.mode,
             depth: m.depth,
             icc_profile: self.opt_blob(&m.icc_profile)?,
+            gray_before_linear: None,
             layers: layers.into(),
             channels,
             guides: m.guides.clone(),
@@ -851,14 +894,42 @@ impl Loader<'_> {
             variables,
             timeline: m.timeline.clone(),
             file_encoding: m.file_encoding,
+            content_credentials: m.content_credentials,
             layer_comps,
-            last_applied_comp: m.last_applied_comp,
+            // With `layout_comp` the manifest's `last_applied_comp` names the layout source (see
+            // `written_last_applied`) and the marker is `marked_comp`.
+            last_applied_comp: if m.layout_comp.is_some() { m.marked_comp } else { m.last_applied_comp },
+            layout_comp: m.layout_comp,
             last_document_state,
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),
             slices,
+            from_artboard,
+            first_ids: Default::default(),
+            effects_hidden: false,
+            canvas_state: Default::default(),
         };
+        // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing
+        // and glyph scaling, holds the defaults in them; the values are in its kept type data and the document's shared
+        // text block, which an unedited PSD export compares them with (#29151, #29156). One saved before they
+        // kept hanging punctuation has it off, and its type data says what the file had (#31472).
+        let mut legacy = Vec::new();
+        legacy_paragraph_layers(&m.layers, &mut legacy);
+        if !legacy.is_empty() {
+            let txt2 = m
+                .metadata
+                .psd_global_blocks
+                .iter()
+                .find(|(_, k, _)| key4(k).is_ok_and(|k| &k == b"Txt2"))
+                .and_then(|(_, _, h)| self.fetch.blob(h).ok())
+                .and_then(|data| crate::legacy_hyphenation::parse_txt2(&data));
+            for (raw, missing) in legacy {
+                if let Some(LayerContent::Text(t)) = self.id_map.get(&raw).and_then(|id| doc.layer_mut(*id)).map(|l| &mut l.content) {
+                    crate::legacy_hyphenation::restore(t, txt2.as_ref(), missing);
+                }
+            }
+        }
         // Saved only while they held for the layer as saved, so they pair with its pixels as
         // loaded. Optional side data: indices of a layer the file doesn't hold, or damaged ones,
         // are dropped (Color Table then maps by nearest colour) rather than failing the open.
@@ -871,7 +942,32 @@ impl Loader<'_> {
     }
 
     fn channel(&mut self, c: &ChannelM) -> Result<AlphaChannel> {
-        Ok(AlphaChannel { name: c.name.clone(), surface: self.surface(&c.surface)?, spot: c.spot, color: c.color, opacity: c.opacity, indicates: c.indicates })
+        Ok(AlphaChannel {
+            spot: c.spot,
+            color: c.color,
+            opacity: c.opacity,
+            indicates: c.indicates,
+            ..AlphaChannel::new(c.name.clone(), self.surface(&c.surface)?)
+        })
+    }
+}
+
+/// The ids of the type layers in `layers` (and their groups) that carry type data but were saved
+/// before paragraphs kept their hyphenation limits, spacing ranges or hanging punctuation, with what they lack.
+fn legacy_paragraph_layers(layers: &[LayerM], out: &mut Vec<(u64, crate::legacy_hyphenation::Missing)>) {
+    for l in layers {
+        match &l.content {
+            ContentM::Text { psd_raw: Some(_), hyphenation_limits, paragraph_spacing, hanging_punctuation, .. }
+                if !(*hyphenation_limits && *paragraph_spacing && *hanging_punctuation) =>
+            {
+                out.push((
+                    l.id,
+                    crate::legacy_hyphenation::Missing { limits: !hyphenation_limits, spacing: !paragraph_spacing, hanging: !hanging_punctuation },
+                ));
+            }
+            ContentM::Group { children, .. } => legacy_paragraph_layers(children, out),
+            _ => {}
+        }
     }
 }
 

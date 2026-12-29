@@ -3,13 +3,90 @@ use super::{D50, HueRange, SRGB_TO_XYZ_D50, SampleType, Transfer, XYZ_D50_TO_SRG
 
 /// Hue/Saturation's range edits as three hue-indexed tables (hue shift in degrees, saturation and
 /// lightness as fractions), sampled at hue `k / (len - 1)` turns. Ranges add up where they overlap.
-pub fn hue_range_tables(ranges: &[HueRange; 6]) -> [Vec<f32>; 3] {
+/// Saturations add as the changes they make to the saturation's factor, not as amounts: two
+/// ranges over the same hues at +89 and -92 scale a dull blue's saturation about 8 times in
+/// Photoshop's merged image of psd-tools' huesaturation_saturation_rgb.psd, where adding the
+/// amounts gave -3. The sum is stored as the one saturation with that factor.
+///
+/// At 8 bits the ranges take the reference's measured edges ([`HueRange::weight_8bit`]) and a hard
+/// edge takes in the table step it falls in, at the weight just inside the edge, so the lookup's
+/// interpolation doesn't fade the hues just inside it: hue 15.06 is fully in 345/345/15/15 (#14744),
+/// and 345.85 is at 0.97 in 345/345/345/15, where the inner sliders meet. Other depths were not
+/// measured and keep the sliders' ramp.
+///
+/// At 32 bits the saturations add as amounts, as before: that depth scales a range's saturation
+/// in its own steps ([`hdr_saturation_factor`]), and no reference image shows how overlapping
+/// ranges combine there.
+pub fn hue_range_tables(ranges: &[HueRange; 6], depth: Option<SampleType>) -> [Vec<f32>; 3] {
+    let step = 360.0 / (LUT_SIZE - 1) as f32;
+    let weight = |r: &HueRange, deg: f32| {
+        if depth != Some(SampleType::U8) {
+            return r.weight(deg);
+        }
+        let [a, b, c, d] = r.bounds;
+        // A hard edge is a jump from 0 to the weight just inside it, which is 1 unless the inner
+        // sliders meet the edge (345/345/345/15 jumps to 0.97). The sample just outside it, within
+        // one step, takes that weight, so the lookup's interpolation doesn't fade the hues inside.
+        let across = |toward: f32| {
+            let (mut outside, mut inside) = (deg, deg + toward);
+            for _ in 0..24 {
+                let mid = (outside + inside) / 2.0;
+                if r.weight_8bit(mid) > 0.0 { inside = mid } else { outside = mid }
+            }
+            r.weight_8bit(inside)
+        };
+        let w = r.weight_8bit(deg);
+        if w == 0.0 {
+            if a == b && r.weight_8bit(deg + step) > 0.0 {
+                return across(step);
+            }
+            if c == d && r.weight_8bit(deg - step) > 0.0 {
+                return across(-step);
+            }
+        }
+        // A range narrower than a step can lie between two samples: both take it, or it does nothing.
+        let around = |middle: f32| (middle - deg + 180.0).rem_euclid(360.0) - 180.0;
+        if r.hard_middle_8bit().is_some_and(|m| around(m).abs() < step) { 1.0 } else { w }
+    };
+    // What a range adds to the saturation's factor where it covers a hue by `w`, and the factor's
+    // inverse, which the compositor reads back. It depends only on the range's own setting and
+    // coverage, so raising one range never lowers another's. Where it covers the hue fully the
+    // factor is the compositor's own (up to 512, as a master of the same value); in its fade +100
+    // counts as 128 times: a +100 range fading in over a -61 one raises a pale green only slightly
+    // in huesaturation_rgb.psd's merged image, where a larger factor saturated it fully. Past 0.9
+    // coverage the limit eases up to 512, so +99.3 and up don't step at the range's full edge. No
+    // reference image shows that stretch. In f64, so the fades stay smooth.
+    const FULL_MAX: f64 = 512.0;
+    const FADE_MAX: f64 = 128.0;
+    const EASE_FROM: f64 = 0.9;
+    let change = |s: f64, w: f64| {
+        if s > 0.0 {
+            let factor = |max: f64| 1.0 / (1.0 - s).max(1.0 / max);
+            let ease = ((w - EASE_FROM) / (1.0 - EASE_FROM)).max(0.0);
+            w * (factor(FADE_MAX) - 1.0) + ease * (factor(FULL_MAX) - factor(FADE_MAX))
+        } else {
+            w * s
+        }
+    };
+    let amount = |f: f64| if f > 1.0 { 1.0 - 1.0 / f } else { f - 1.0 };
     let at = |k: usize| {
         let deg = k as f32 / (LUT_SIZE - 1) as f32 * 360.0;
-        ranges.iter().filter(|r| !r.is_neutral()).fold([0.0f32; 3], |acc, r| {
-            let w = r.weight(deg);
-            [acc[0] + w * r.hue, acc[1] + w * r.saturation / 100.0, acc[2] + w * r.lightness / 100.0]
-        })
+        let covering = || ranges.iter().filter(|r| !r.is_neutral()).map(move |r| (r, weight(r, deg))).filter(|&(_, w)| w > 0.0);
+        let (hue, factor_change, lightness) = covering().fold((0.0f32, 0.0f64, 0.0f32), |acc, (r, w)| {
+            let added = change(f64::from((r.saturation / 100.0).clamp(-1.0, 1.0)), f64::from(w));
+            (acc.0 + w * r.hue, acc.1 + added, acc.2 + w * r.lightness / 100.0)
+        });
+        // Only ranges that change saturation count here: a hue or lightness edit leaves it alone.
+        let saturating = || covering().filter(|(r, _)| r.saturation != 0.0);
+        // A hue one range covers fully, and no other that changes saturation, keeps that range's
+        // saturation exactly as set, bit for bit what a master of the same value gives.
+        let mut it = saturating();
+        let saturation = match (it.next(), it.next()) {
+            _ if depth == Some(SampleType::F32) => saturating().map(|(r, w)| w * r.saturation / 100.0).sum(),
+            (Some((r, w)), None) if w >= 1.0 => (r.saturation / 100.0).clamp(-1.0, 1.0),
+            _ => amount(1.0 + factor_change) as f32,
+        };
+        [hue, saturation, lightness]
     };
     let rows: Vec<[f32; 3]> = (0..LUT_SIZE).map(at).collect();
     std::array::from_fn(|i| rows.iter().map(|r| r[i]).collect())
@@ -26,73 +103,7 @@ pub fn colorize_saturation(s: f32, lightness: f32, colorize: bool, depth: Option
     if colorize && depth == Some(SampleType::F32) { s.clamp(-1.0, 1.0) * (1.0 - lightness.abs().min(1.0)) } else { s }
 }
 
-/// One Hue/Saturation evaluation: hue shift in degrees, saturation and lightness in -1..=1.
-/// Colorize sets the hue and saturation instead of shifting them; at 0% it leaves only the
-/// lightness, as in Photoshop (#2326). Ticking Colorize in the dialog starts saturation at 25%.
-pub fn hue_saturation(c: [f32; 3], hue: f32, s: f32, l: f32, colorize: bool) -> [f32; 3] {
-    hue_saturation_in(c, hue, s, 0.0, l, colorize, None)
-}
-
-/// [`hue_saturation`] in a document of `depth`. At 32 bits Photoshop doesn't clip the raised
-/// saturation, so saturated colours leave 0..1 (red with Hue +40, Saturation +25, Lightness -10
-/// becomes (1.0477, 0.649, -0.1477)), and it scales each colour's chroma around its lightness by
-/// [`hdr_saturation_factor`], so colours at or above lightness 1 keep their hue too: the photoshop
-/// corpus's rgb32 hue-saturation.psd is exact so. A colour range's saturation `range_s` scales
-/// the pixel's saturation again after the master's, so their factors multiply: Master -50 with
-/// Reds -50 leaves a quarter of red's saturation, (255, 0, 0) becomes (159, 95, 95) in the
-/// reference application (#14741). Colorize ignores it, as ranges don't apply there.
-pub fn hue_saturation_in(c: [f32; 3], hue: f32, s: f32, range_s: f32, l: f32, colorize: bool, depth: Option<SampleType>) -> [f32; 3] {
-    let hdr = depth == Some(SampleType::F32);
-    let lighten = |v: f32| if l > 0.0 { v + (1.0 - v) * l } else { v * (1.0 + l) };
-    if colorize {
-        // Colorize builds the colour at the lightened (or darkened) lightness, so black with
-        // Lightness +30 becomes a 30 % lightness colour, not grey (measured in Photoshop 27.11).
-        let (_, _, ll) = rgb_to_hsl(c);
-        return hsl_to_rgb(hue.rem_euclid(360.0) / 360.0, s.abs().min(1.0), lighten(ll));
-    }
-    // Photoshop applies Lightness first, then rotates the hue and scales the saturation of the
-    // result: Hue +40, Saturation +25, Lightness -10 turns (240, 160, 30) into (173, 243, 0), not
-    // (168, 230, 14) (Photoshop 27.11 corpus file adjustments/rgb8/hue-saturation).
-    let lc = c.map(lighten);
-    let (hh, ss, ll) = rgb_to_hsl(lc);
-    let hh = (hh + hue / 360.0).rem_euclid(1.0);
-    if hdr {
-        // The chroma, not the HSL saturation, whose `2 - max - min` divisor is 0 at lightness 1
-        // and negative above it: (2, 0, 0) with Hue +40 becomes (2, 1.333, 0) in Photoshop.
-        let d = (lc[0].max(lc[1]).max(lc[2]) - lc[0].min(lc[1]).min(lc[2])) * (hdr_saturation_factor(s) * hdr_saturation_factor(range_s));
-        return hue_rgb(hh, ll - d / 2.0, ll + d / 2.0);
-    }
-    // Raising saturation divides by 1 - s, lowering it multiplies by 1 + s: +50 % doubles it
-    // (measured in Photoshop 27.11); +100 % saturates any colour that has some.
-    let scale = |v: f32, by: f32| if by > 0.0 { v / (1.0 - by).max(1.0 / 512.0) } else { v * (1.0 + by) };
-    let ss = scale(scale(ss, s), range_s).clamp(0.0, 1.0);
-    hsl_to_rgb(hh, ss, ll)
-}
-
-/// The factor 32-bit Hue/Saturation scales chroma by for saturation `s` (-1..1), as Photoshop
-/// computes it (measured at every whole percent from -100 to +100 on a 32-bit document): lowering
-/// cuts `s` to 1/256 steps, raising cuts it to 254 steps out of 255, takes 255 / (255 - steps) to
-/// 1/256 and stops at 32767/256, so +25 % gives 340/256, +99 % 63.75 and +100 % 127.996.
-/// compose.wgsl's Hue/Saturation does the same in whole numbers.
-pub fn hdr_saturation_factor(s: f32) -> f32 {
-    // The 1e-4 keeps a value a rounding error under a step on that step: 0.49999997 is +50 %.
-    let s = s.clamp(-1.0, 1.0);
-    if s <= 0.0 {
-        return 1.0 - (-s * 256.0 + 1e-4).floor() / 256.0;
-    }
-    let steps = (s * 254.0 + 1e-4).floor() as u32;
-    (65280 / 255u32.saturating_sub(steps).max(1)).min(32767) as f32 / 256.0
-}
-
-/// A colour range's Lightness, applied after the master edits. It moves each channel towards the
-/// pixel's brightest channel when raised and towards its darkest when lowered, not towards white
-/// or black: Blues +50 turns (0, 29, 115) into (57, 71, 115), Blues -50 turns (102, 128, 204) into
-/// (102, 115, 153) (measured in Photoshop 27.11).
-pub fn range_lightness(c: [f32; 3], l: f32) -> [f32; 3] {
-    let l = l.clamp(-1.0, 1.0);
-    let target = if l > 0.0 { c[0].max(c[1]).max(c[2]) } else { c[0].min(c[1]).min(c[2]) };
-    c.map(|v| v + (target - v) * l.abs())
-}
+pub use photocraft_algo::tone::hue_saturation::{hdr_saturation_factor, hsl_to_rgb, hue_saturation, hue_saturation_in, range_lightness, rgb_to_hsl};
 
 /// Black & White grey value. Each colour is the sum of a grey part (its smallest channel), a
 /// secondary-colour part (yellow, cyan or magenta: middle − smallest) and a primary part (red,
@@ -125,6 +136,32 @@ pub fn black_white_gray(c: [f32; 3], weights: &[f32; 6]) -> f32 {
 pub fn bayer4(x: i32, y: i32) -> f32 {
     const M: [f32; 16] = [0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0];
     (M[((y & 3) * 4 + (x & 3)) as usize] + 0.5) / 16.0 - 0.5
+}
+
+/// Deterministic per-pixel dither value in -0.69..0.69 for Gradient Map at document pixel (x, y).
+pub fn gradient_dither(x: i32, y: i32) -> (f32, f32) {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ 0x9e37_79b9;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2c1b_3c6d);
+    h ^= h >> 12;
+    let a = (h & 0xffff) as f32 / 65536.0 - 0.5;
+    let b = ((h >> 16) & 0xffff) as f32 / 65536.0 - 0.5;
+    (a + 0.38 * b, 0.0)
+}
+
+/// Gradient Map dither amplitude, in 8-bit levels, for a gradient whose steepest channel changes
+/// `slope` levels per input level. Piecewise linear through fitted knots and flat past the last,
+/// so neighbouring pixels on either side of a knot get the same grain (#14700).
+pub fn gradient_dither_amp(slope: f32) -> f32 {
+    const KNOTS: [(f32, f32); 8] = [(0.0, 0.50), (0.50, 1.425), (1.00, 2.12), (1.45, 2.39), (1.75, 3.60), (2.20, 3.70), (2.454, 3.70), (4.05, 8.29)];
+    let s = slope.max(0.0);
+    for w in KNOTS.windows(2) {
+        let ((s0, a0), (s1, a1)) = (w[0], w[1]);
+        if s < s1 {
+            return a0 + (a1 - a0) * (s - s0) / (s1 - s0);
+        }
+    }
+    KNOTS[KNOTS.len() - 1].1
 }
 
 /// Samples a 3D LUT (`n`³ RGB triplets, red fastest) at `c`, trilinear or tetrahedral.
@@ -360,17 +397,13 @@ pub fn vibrance_px(c: [f32; 3], v: f32, s: f32, transfer: Transfer, hi: f32) -> 
 /// Weights of the grey Photoshop's Vibrance › Saturation desaturates to (R, G; blue has none).
 pub const VIBRANCE_GREY: [f32; 2] = [0.288, 0.712];
 
-/// Positive Vibrance's saturation boost, fitted to the measurements (see [`vibrance_lin`]).
-pub const VIBRANCE_BOOST: [f32; 7] = [0.5001, 0.0887, 0.4374, 0.7573, -0.8113, 0.5154, 2.8026];
+/// Positive Vibrance fit from the colour and slider sweeps in #26731. The shader receives
+/// the three ordinary shadow coefficients followed by the four skin coefficients.
+pub const VIBRANCE_BOOST: [f32; 7] = [1.87, 1.59, 0.42, 1.459, 1.826, 0.626, 0.299];
 
-/// The Vibrance slider (`v` in [-1, 1]) on a linear-light pixel. With `t = 1 - min/max` (HSV
-/// saturation) and `V = max`:
-/// - below 0 (`a = -v`): `t' = t (1 - a/4) (1 - a + a t (1 + t) / 2)` and
-///   `V' = V - a t (1 - t) (2 - t + t²) V (1 - V)`; exact (0.2/255 mean) except in the deepest
-///   shadows (`V` under 0.05), which Photoshop desaturates less.
-/// - above 0: `V' = V + v/4 t (1 - t) (2 - t + t²) V (1 - V)` (exact) and a saturation boost that
-///   grows as `t` and `V` fall, damped on reds and skin (HSV hue 0–30°, fading out by 45° and in
-///   from 300°): a fit, 0.4 (+10) to 5 (+100) /255 off on average.
+/// Legacy Vibrance (`v` in [-1, 1]) keeps linear-light HSV hue. The saturation fit (#26731)
+/// tapers the boost at both grey and full saturation, blending in a gentler curve for skin.
+/// Negative Vibrance rolls off the remaining saturation in the deepest shadows (V < 1/16).
 pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
     let mx = c[0].max(c[1]).max(c[2]);
     let mn = c[0].min(c[1]).min(c[2]);
@@ -378,16 +411,21 @@ pub fn vibrance_lin(c: [f32; 3], v: f32) -> [f32; 3] {
         return c;
     }
     let t = 1.0 - mn / mx;
-    let shape = t * (1.0 - t) * (2.0 - t + t * t) * mx * (1.0 - mx).max(0.0);
+    let x = 1.0 - t;
+    let z = (1.0 - mx).max(0.0);
+    let shape = t * x * (2.0 - t + t * t) * mx * z;
     let (t2, v2) = if v < 0.0 {
         let a = -v;
-        (t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0), mx - a * shape)
+        let shadow = (1.0 - mx * 16.0).max(0.0);
+        let reduced = t * (1.0 - a / 4.0) * (1.0 - a + a * t * (1.0 + t) / 2.0);
+        (reduced * (1.0 + v * shadow * shadow), mx - a * shape)
     } else {
-        let [c0, c1, p, q, r0, ra, rt] = VIBRANCE_BOOST;
+        let [gain, falloff, depth, skin_gain, skin_bias, skin_depth, skin_chroma] = VIBRANCE_BOOST;
         let w = vibrance_skin(hsv_hue(c, mx, mn));
-        let a = v * (1.0 - w) + 0.64 * v.powf(1.6) * w;
-        let boost = (c0 * a + c1 * a * a) * t.powf(p) * (1.0 - t).powf(q) * ((r0 + ra * a + rt * (1.0 - t)) * (1.0 - mx).max(0.0)).exp();
-        ((t * (1.0 + boost)).min(1.0), mx + v / 4.0 * shape)
+        let ordinary = 0.85 * t + x * (0.14 + z * (0.17 + v * (gain - falloff * t + depth * z)));
+        let skin = 0.83 * t + x * (t * (skin_gain * v - skin_bias) + z * (skin_depth * v + skin_chroma * t));
+        let boost = (ordinary + w * (skin - ordinary)).max(0.0);
+        ((t + v * t * x * boost).min(1.0), mx + v / 4.0 * shape)
     };
     let m2 = v2 * (1.0 - t2);
     let k = (v2 - m2) / (mx - mn);
@@ -440,46 +478,31 @@ pub(super) fn gradient(stops: &[(f32, [f32; 3])], t: f32) -> [f32; 3] {
     }
 }
 
-pub fn rgb_to_hsl(c: [f32; 3]) -> (f32, f32, f32) {
-    let max = c[0].max(c[1]).max(c[2]);
-    let min = c[0].min(c[1]).min(c[2]);
-    let l = (max + min) / 2.0;
-    if (max - min).abs() < 1e-7 {
-        return (0.0, 0.0, l);
-    }
-    let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-    let h = if max == c[0] {
-        ((c[1] - c[2]) / d).rem_euclid(6.0)
-    } else if max == c[1] {
-        (c[2] - c[0]) / d + 2.0
-    } else {
-        (c[0] - c[1]) / d + 4.0
-    };
-    (h / 6.0, s, l)
-}
-
-pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
-    if s <= 0.0 {
-        return [l; 3];
-    }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    hue_rgb(h, 2.0 * l - q, q)
-}
-
-/// The colour of hue `h` (0..1) with its smallest channel at `p` and its largest at `q`.
-fn hue_rgb(h: f32, p: f32, q: f32) -> [f32; 3] {
-    let f = |mut t: f32| {
-        t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
+/// [`gradient`] at three positions in one scan of the stops: each result is exactly what
+/// `gradient(stops, ts[i])` returns, but the stops are walked once, not three times.
+pub(super) fn gradient3(stops: &[(f32, [f32; 3])], ts: [f32; 3]) -> [[f32; 3]; 3] {
+    match stops {
+        [] => ts.map(|t| [t; 3]),
+        [s] => [s.1; 3],
+        _ => {
+            let mut out: [Option<[f32; 3]>; 3] = ts.map(|t| (t <= stops[0].0).then_some(stops[0].1));
+            for w in stops.windows(2) {
+                if out.iter().all(Option::is_some) {
+                    break;
+                }
+                for (o, &t) in out.iter_mut().zip(&ts) {
+                    if o.is_none() && t <= w[1].0 {
+                        let k = if w[1].0 > w[0].0 { (t - w[0].0) / (w[1].0 - w[0].0) } else { 0.0 };
+                        *o = Some(std::array::from_fn(|i| w[0].1[i] + (w[1].1[i] - w[0].1[i]) * k));
+                    }
+                }
+            }
+            let last = stops[stops.len() - 1].1;
+            out.map(|o| o.unwrap_or(last))
         }
-    };
-    [f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0)]
+    }
 }
+
+#[cfg(test)]
+#[path = "vibrance_positive_results_tests.rs"]
+mod vibrance_positive_results_tests;

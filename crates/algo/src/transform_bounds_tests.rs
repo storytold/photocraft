@@ -2,8 +2,7 @@
 
 use super::*;
 
-#[test]
-fn integer_edges_of_centered_scale_leave_no_ghost_colour() {
+fn grid_layer() -> (Surface, Rect) {
     let mut src = Surface::new(PixelFormat::RGBA8);
     let area = Rect::new(100, 75, 300, 225);
     src.fill_rect(area, &[128.0 / 255.0, 128.0 / 255.0, 128.0 / 255.0, 1.0]);
@@ -13,6 +12,12 @@ fn integer_edges_of_centered_scale_leave_no_ghost_colour() {
     for y in (75..225).step_by(10) {
         src.fill_rect(Rect::new(100, y, 300, y + 1), &[0.0, 0.0, 0.0, 1.0]);
     }
+    (src, area)
+}
+
+#[test]
+fn integer_edges_of_centered_scale_leave_no_ghost_colour() {
+    let (src, area) = grid_layer();
     let scale = 1.73;
     let h = Homography([scale, 0.0, 200.0 * (1.0 - scale), 0.0, scale, 150.0 * (1.0 - scale), 0.0, 0.0, 1.0]);
     for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
@@ -25,18 +30,65 @@ fn integer_edges_of_centered_scale_leave_no_ghost_colour() {
     }
 }
 
+/// Measured in the reference application (#25183): scaling the 200×150 layer at (100, 75) by
+/// 91.3 % × 87.1 % with offset (0.37, 0.21) places edges at x 109.07 / 291.67 and
+/// y 84.885 / 215.535. Every entry gives rounded bounds 109,85–292,216 with fully opaque edge
+/// pixels, while the interior follows the exact unrounded transform.
 #[test]
-fn a_fractionally_translated_scale_keeps_its_real_edge_alpha() {
-    let area = Rect::new(100, 75, 300, 225);
-    let mut src = Surface::new(PixelFormat::RGBA8);
-    src.fill_rect(area, &[0.5, 0.5, 0.5, 1.0]);
-    let scale = 1.73;
-    let h = Homography([scale, 0.0, 200.0 * (1.0 - scale) + 0.25, 0.0, scale, 150.0 * (1.0 - scale), 0.0, 0.0, 1.0]);
-    for interp in [Interp::Bilinear, Interp::Bicubic] {
+fn fractional_scale_edges_are_opaque_at_rounded_bounds() {
+    let (src, area) = grid_layer();
+    let (sx, sy) = (0.913, 0.871);
+    let h = Homography([sx, 0.0, 200.0 * (1.0 - sx) + 0.37, 0.0, sy, 150.0 * (1.0 - sy) + 0.21, 0.0, 0.0, 1.0]);
+    let expected = Rect::new(109, 85, 292, 216);
+    let interior = Rect::new(112, 88, 289, 213);
+    let edge_clip = Rect::new(280, 82, 295, 220);
+    for interp in [Interp::Nearest, Interp::Bilinear, Interp::Bicubic] {
         let warped = warp_surface(&src, area, &h, interp).unwrap();
-        assert_eq!(warped.covered_bounds().x1, 374, "{interp:?}: the last column really is painted");
-        let edge = warped.sample_channel(373, 150, 3);
-        assert!((edge - 0.25).abs() < 1.0 / 255.0, "{interp:?}: the last column is one-quarter covered ({edge})");
+        assert_eq!(warped.covered_bounds(), expected, "{interp:?}: covered bounds");
+        assert_eq!(warped.content_bounds(), expected, "{interp:?}: no ghost colour outside rounded bounds");
+        for x in expected.x0..expected.x1 {
+            for y in [expected.y0, expected.y1 - 1] {
+                let a = warped.sample_channel(x, y, 3);
+                assert!((a - 1.0).abs() < 1e-6, "{interp:?}: horizontal edge ({x}, {y}) alpha = {a}");
+            }
+        }
+        for y in expected.y0..expected.y1 {
+            for x in [expected.x0, expected.x1 - 1] {
+                let a = warped.sample_channel(x, y, 3);
+                assert!((a - 1.0).abs() < 1e-6, "{interp:?}: vertical edge ({x}, {y}) alpha = {a}");
+            }
+        }
+        // Row 84 (covered 0.115) is completely empty.
+        for x in expected.x0..expected.x1 {
+            assert_eq!(warped.sample_channel(x, 84, 3), 0.0, "{interp:?}: row 84 at x={x} must be empty");
+        }
+        // Interior keeps the exact unrounded transform within 1 level.
+        let reference = warp_surface_in_canvas(&src, area, &h, interp, area).unwrap();
+        let got = warped.read_region(interior);
+        let want = reference.read_region(interior);
+        let max_diff = got.iter().zip(&want).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+        assert!(max_diff <= 1.0 / 255.0 + 1e-6, "{interp:?}: interior differed by {} levels", max_diff * 255.0);
+        // Clipped warp agrees pixel-for-pixel across fractional edges.
+        let clipped = warp_surface_clipped(&src, area, &h, interp, edge_clip).unwrap();
+        assert_eq!(clipped.read_region(edge_clip), warped.read_region(edge_clip), "{interp:?}: clipped mismatch");
+    }
+    // Along row 152, Bilinear matches an exact unrounded bilinear resample within half a level.
+    let bilinear = warp_surface(&src, area, &h, Interp::Bilinear).unwrap();
+    let inv = h.inverse().unwrap();
+    for x in interior.x0..interior.x1 {
+        let (u, v) = inv.apply(x as f64 + 0.5, 152.5);
+        let (u, v) = (u - 0.5, v - 0.5);
+        let (ix, iy) = (u.floor() as i32, v.floor() as i32);
+        let (fx, fy) = (u - ix as f64, v - iy as f64);
+        let mut exact = 0.0f64;
+        for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
+            for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
+                exact += f64::from(src.sample_channel(ix + dx, iy + dy, 0)) * wx * wy;
+            }
+        }
+        let got = f64::from(bilinear.sample_channel(x, 152, 0)) * 255.0;
+        let want = exact * 255.0;
+        assert!((got - want).abs() <= 0.51, "row 152 x={x}: got {got:.2}, exact {want:.2}");
     }
 }
 
@@ -134,4 +186,79 @@ fn a_reduced_bicubic_turn_keeps_the_columns_of_its_given_corners() {
     let b = warp_surface(&src, area, &h, Interp::Bicubic).unwrap().covered_bounds();
     assert!(b.x0 >= left && b.x1 <= right, "{b:?} outside columns {left}..{right}");
     assert!(b.x0 <= left + 1 && b.x1 >= right - 1, "{b:?} lost columns of {left}..{right}");
+}
+
+/// A scale about the layer centre (200,150), then a move.
+fn scale_about_centre(sx: f64, sy: f64, dx: f64, dy: f64) -> Homography {
+    Homography([sx, 0.0, 200.0 * (1.0 - sx) + dx, 0.0, sy, 150.0 * (1.0 - sy) + dy, 0.0, 0.0, 1.0])
+}
+
+/// Measured in the reference application (#28926): the 200×150 layer at (100,75), enlarged, reduced
+/// or both, gives these bounds at 8, 16 and 32 bits, with every edge pixel opaque.
+#[test]
+fn a_scale_has_opaque_edges_at_rounded_bounds_at_every_depth() {
+    let (src8, area) = lined_layer();
+    let measured = [
+        ((1.73, 1.73, 0.0, 0.0), Rect::new(27, 20, 373, 280)),
+        ((0.57, 0.57, 0.0, 0.0), Rect::new(143, 107, 257, 193)),
+        ((1.303, 1.177, 0.37, 0.21), Rect::new(70, 62, 331, 238)),
+        ((0.913, 0.871, 0.37, 0.21), Rect::new(109, 85, 292, 216)),
+        ((1.303, 0.871, 0.0, 0.0), Rect::new(70, 85, 330, 215)),
+    ];
+    for sample in [photocraft_color::SampleType::U8, photocraft_color::SampleType::U16, photocraft_color::SampleType::F32] {
+        let src = src8.try_convert(PixelFormat::new(src8.format().mode, sample, true)).unwrap();
+        for ((sx, sy, dx, dy), bounds) in measured {
+            let h = scale_about_centre(sx, sy, dx, dy);
+            for interp in [Interp::Bilinear, Interp::Bicubic] {
+                let what = format!("{sample:?} {interp:?} {sx} x {sy}");
+                let warped = warp_surface(&src, area, &h, interp).unwrap();
+                assert_eq!(warped.content_bounds(), bounds, "{what}");
+                let px = warped.read_region(bounds);
+                // Nearer to 1 than a 16-bit step, with room for the rounding of 32-bit pixels.
+                assert!(px.as_chunks::<4>().0.iter().all(|p| p[3] > 1.0 - 1e-6), "{what}: a partly transparent pixel");
+                // Only the edges changed: inside them the unclipped sampler draws the same.
+                let inside = Rect::new(bounds.x0 + 3, bounds.y0 + 3, bounds.x1 - 3, bounds.y1 - 3);
+                let open = warp_surface_in_canvas(&src, area, &h, interp, area).unwrap().read_region(inside);
+                let far = warped.read_region(inside).iter().zip(&open).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+                assert!(far <= 1.0 / 255.0 + 1e-6, "{what}: the interior moved by {far}");
+            }
+        }
+    }
+}
+
+/// A line scaled to a box that rounds to no pixel keeps a trace instead of vanishing: reduced on a
+/// deep layer, or thinned while it gets longer at any depth.
+#[test]
+fn a_line_scaled_below_a_pixel_does_not_vanish() {
+    let line = Rect::new(101, 75, 102, 225);
+    let reduced = Homography([0.5, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]);
+    let thinned = Homography([0.3, 0.0, -0.2, 0.0, 2.0, 0.0, 0.0, 0.0, 1.0]);
+    let cases = [
+        (PixelFormat::RGBA16, reduced),
+        (PixelFormat::RGBA32F, reduced),
+        (PixelFormat::RGBA8, thinned),
+        (PixelFormat::RGBA16, thinned),
+        (PixelFormat::RGBA32F, thinned),
+    ];
+    for (format, h) in cases {
+        let mut src = Surface::new(format);
+        src.fill_rect(line, &[0.5, 0.5, 0.5, 1.0]);
+        for interp in [Interp::Bilinear, Interp::Bicubic] {
+            let warped = warp_surface(&src, line, &h, interp).unwrap();
+            assert!(!warped.content_bounds().is_empty(), "{format:?} {interp:?} {h:?}");
+        }
+    }
+}
+
+/// A box moved by part of a pixel keeps soft edges, also when its quad's scale is a rounding error off 1.
+#[test]
+fn a_fractional_move_with_a_rounding_error_in_its_scale_is_drawn_as_a_move() {
+    let (src, area) = lined_layer();
+    let alpha = |s: &Surface| [99, 100, 299, 300].map(|x| (s.sample_channel(x, 150, 3) * 255.0).round());
+    let plain = alpha(&warp_surface(&src, area, &scale_about_centre(1.0, 1.0, 0.25, 0.0), Interp::Bilinear).unwrap());
+    assert!([plain[1], plain[3]].iter().all(|a| *a > 0.0 && *a < 255.0), "the move itself has soft edges: {plain:?}");
+    for error in [-1e-12, 1e-12] {
+        let moved = warp_surface(&src, area, &scale_about_centre(1.0 + error, 1.0 + error, 0.25, 0.0), Interp::Bilinear).unwrap();
+        assert_eq!(alpha(&moved), plain, "scale off by {error}");
+    }
 }

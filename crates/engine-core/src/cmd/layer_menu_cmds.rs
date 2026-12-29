@@ -45,9 +45,73 @@ fn has_raster(s: &Session) -> Enabled {
     }
 }
 
+/// The Layer › Matting commands: a pixel layer that isn't the Background (#30578), as their menu entries have it.
+fn can_matte(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let layer = active_layer(s)?;
+    if s.active().is_some_and(|d| d.doc.is_background(layer.id)) {
+        return Err("the Background layer has no transparent edge to matte (Layer › New › Layer from Background makes it a normal layer)".into());
+    }
+    Ok(())
+}
+
+/// Remove Black Matte and Remove White Matte: [`can_matte`], and not with the Background among the selected layers,
+/// whichever is active (#30604). Several ordinary pixel layers aren't measured and keep them on the active layer.
+fn can_remove_matte(s: &Session) -> Enabled {
+    can_matte(s)?;
+    if s.active().is_some_and(|d| d.selected_layers().iter().any(|id| d.doc.is_background(*id))) {
+        return Err("the Background layer is among the selected layers: select only the pixel layer".into());
+    }
+    Ok(())
+}
+
+fn can_mask_from_transparency(s: &Session) -> Enabled {
+    has_raster(s)?;
+    let d = s.active().ok_or("no document open")?;
+    unlocked_for_transparency_mask(&d.doc, active_layer(s)?)
+}
+
+/// From Transparency's lock rule: the layer's own locks, not a group's.
+fn unlocked_for_transparency_mask(doc: &Document, layer: &Layer) -> Enabled {
+    // The Background's built-in transparency lock goes away when this command converts it.
+    if layer.locks.pixels || layer.locks.all || (layer.locks.transparency && !doc.is_background(layer.id)) {
+        return Err("the layer's pixels or transparency are locked".into());
+    }
+    Ok(())
+}
+
+/// From Transparency naming its layer is judged on that layer, not on the active one, as the run
+/// is. `None` for other commands and calls that name no layer.
+pub(crate) fn explicit_mask_from_transparency_enabled(s: &Session, id: &str, p: &Value) -> Option<Enabled> {
+    if id != "layer.layerMask.fromTransparency" {
+        return None;
+    }
+    let target = match explicit_layer(s, p) {
+        Ok(target) => target?,
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    let doc = &s.active()?.doc;
+    let Some(layer) = doc.layer(target) else {
+        return Some(Err(format!("no layer with id {}", target.0)));
+    };
+    if !matches!(layer.content, LayerContent::Raster(_)) {
+        return Some(Err(format!("the layer is {} {} layer, not a pixel layer", layer.content.article(), layer.content.kind_name())));
+    }
+    Some(unlocked_for_transparency_mask(doc, layer))
+}
+
 fn has_raster_with_mask(s: &Session) -> Enabled {
     has_raster(s)?;
     if active_layer(s)?.mask.is_some() { Ok(()) } else { Err("the layer has no layer mask".into()) }
+}
+
+/// [`can_matte`] that also needs an enabled layer mask. Color Decontaminate is for a layer
+/// cut out with a layer mask (#27187), so it is greyed without an enabled one, as in the reference:
+/// no mask, a disabled mask, or a vector mask alone (#27198).
+fn has_raster_with_enabled_mask(s: &Session) -> Enabled {
+    can_matte(s)?;
+    has_raster_with_mask(s)?;
+    if active_layer(s)?.mask.as_ref().is_some_and(|m| m.enabled) { Ok(()) } else { Err("the layer mask is disabled".into()) }
 }
 
 fn has_selection_layer(s: &Session) -> Enabled {
@@ -90,14 +154,18 @@ fn scale_effects_enabled(s: &Session) -> Enabled {
 }
 
 fn has_content_options(s: &Session) -> Enabled {
+    // Measured greyed with several layers selected: it would edit only the active one (#27155).
+    if s.active().is_some_and(|d| d.selected_layers().len() > 1) {
+        return Err("Layer Content Options needs a single selected layer".into());
+    }
     let l = active_layer(s)?;
+    // The layer's own Lock All only: a group's was not measured (#27154).
+    if l.locks.all && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_)) {
+        return Err("the layer is locked".into());
+    }
     match l.content {
-        LayerContent::Adjustment(_)
-        | LayerContent::Fill(_)
-        | LayerContent::Text(_)
-        | LayerContent::Smart(_)
-        | LayerContent::Shape(_)
-        | LayerContent::Filter(_) => Ok(()),
+        // Adjustment, type and smart object layers are greyed in the reference (#27151).
+        LayerContent::Fill(_) | LayerContent::Shape(_) | LayerContent::Filter(_) => Ok(()),
         _ => Err(format!("{} layers have no content options", l.content.kind_name())),
     }
 }
@@ -142,19 +210,32 @@ fn edit_rgba(s: &mut Session, label: &str, grow: i32, f: impl FnOnce(&mut Vec<[f
 
 // ---------- layer masks ----------
 
+/// The area Apply Layer Mask bakes: the pixels that differ from the surface's default pixel and,
+/// when that default is not clear, the pixels the mask itself differs on. A pixel equal to a
+/// non-clear default (a hole whitened by From Transparency) still needs its mask coverage baked.
+fn bake_bounds(surf: &Surface, mask: &LayerMask) -> Rect {
+    let r = surf.content_bounds();
+    if surf.default_is_clear() { r } else { r.union(&mask.surface.content_bounds()) }
+}
+
 /// Layer › Layer Mask › Apply: multiply the pixels' alpha by the mask, then delete the mask.
+/// A disabled mask cuts like an enabled one, as measured in the reference (#30521).
 fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     s.edit("Apply Layer Mask", |doc, _| {
+        // Readers of a disabled mask see it as all white. Undo brings it back disabled.
+        if let Some(mask) = doc.layer_mut(id).and_then(|l| l.mask.as_mut()) {
+            mask.enabled = true;
+        }
         // Applying a feathered mask must bake the same softened coverage the compositor
         // displays. LayerMask::values_into accounts for density but not feather (#3044).
         let feathered = {
             let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
-            // The pixels are read over their content bounds (distant tiles span the gaps between
+            // The pixels are read over their bake bounds (distant tiles span the gaps between
             // them) as native samples, straight RGBA, the mask's coverage and the re-encoded
             // output; a feathered mask is also rendered over the canvas and those bounds.
-            if let Some(surf) = layer.surface() {
-                let r = surf.content_bounds();
+            if let (Some(surf), Some(mask)) = (layer.surface(), layer.mask.as_ref()) {
+                let r = bake_bounds(surf, mask);
                 let n = surf.channels() as u64;
                 crate::allocation::check_dense(r, n.saturating_mul(8).saturating_add(20), "applying the layer mask")?;
                 if layer.mask.as_ref().is_some_and(|m| m.enabled && photocraft_compose::masks::feather_sigma(m.feather) > 0.0) {
@@ -167,15 +248,25 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
                 mask_only.vector_mask = None;
                 // Cover off-canvas pixels too: outside its area the combined mask is only the
                 // mask's default value, which would hide moved-off content (#3043).
-                let area = layer.surface().map_or(doc.bounds(), |surf| doc.bounds().union(&surf.content_bounds()));
+                let area = match (layer.surface(), layer.mask.as_ref()) {
+                    (Some(surf), Some(mask)) => doc.bounds().union(&bake_bounds(surf, mask)),
+                    _ => doc.bounds(),
+                };
                 photocraft_compose::masks::combined_mask(&mask_only, area)
             } else {
                 None
             }
         };
-        let mask = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+        let mask = layer.mask.take().ok_or_else(|| other("the layer has no layer mask"))?;
+        // Apply accepts the layer's own image-pixel lock alone. Let paint_surface enforce
+        // inherited locks and the usual editing restrictions on the edit's working copy.
+        let pixel_lock_only = layer.locks == (photocraft_doc::Locks { pixels: true, ..Default::default() });
+        if pixel_lock_only {
+            layer.locks.pixels = false;
+        }
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
-        let r = surf.content_bounds();
+        let r = bake_bounds(surf, &mask);
         if !r.is_empty() {
             let mut px = read_rgba(surf, r);
             let mut m = Vec::new();
@@ -190,29 +281,76 @@ fn apply_mask(s: &mut Session, p: &Value) -> Result<Value> {
             write_rgba(surf, r, &px);
             surf.prune();
         }
+        if pixel_lock_only {
+            doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.locks.pixels = true;
+        }
         Ok(Value::Null)
     })
 }
 
-/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque.
+/// Layer › Layer Mask › From Transparency: the alpha becomes a layer mask and the pixels opaque,
+/// over the whole canvas. Fully transparent pixels turn white, whatever the background colour (#30516).
+/// With an effect laid out over the bounds of the layer or a group around it, or when the canvas
+/// would take the layer past what Apply Layer Mask can bake, only the pixels within the layer's
+/// bounds change.
 fn mask_from_transparency(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    s.edit("From Transparency", |doc, _| {
-        let depth = doc.depth;
+    s.edit("Add Layer Mask", |doc, _| {
+        let (depth, canvas) = (doc.depth, doc.bounds());
+        // Effects laid out over the bounds of the layer or a group around it (an aligned Gradient
+        // Overlay) would stretch with a canvas-wide fill and change the picture.
+        let path = doc.path_of(id).unwrap_or_default();
+        let keep_bounds = (1..=path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(photocraft_compose::effects::spans_frame);
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         // Masks are attached to layer coordinates, including pixels temporarily off-canvas.
         // Clipping to document bounds loses their alpha permanently when moved back (#3043).
-        let r = surf.content_bounds();
-        let mut mask = crate::commands::mask_at_depth(LayerMask::hide_all(), depth)?;
+        let mut r = surf.content_bounds();
+        let fmt = surf.format();
+        // The canvas beyond the layer's content is only made opaque and white when the layer, with
+        // the canvas, stays one Apply Layer Mask can bake (distant tiles span the gaps between
+        // pixels). Past that the layer turns white only within its own bounds, as with a spanning
+        // effect.
+        let apply_per_px = (fmt.channels() as u64).saturating_mul(8).saturating_add(20);
+        let fits_apply = crate::allocation::check_dense(r.union(&canvas), apply_per_px, "adding the layer mask").is_ok();
+        let outside = if surf.default_is_clear() {
+            LayerMask::hide_all()
+        } else {
+            // A default pixel that is not clear is content too, although no tile stores it. Over
+            // the canvas it moves into the mask; past a canvas too large to bake, it stays the
+            // surface's default under a mask that shows it as it is.
+            if fits_apply {
+                r = r.union(&canvas);
+            }
+            LayerMask::reveal_all()
+        };
+        // This command holds the native samples and the mask's coverage as f32 over `r`.
+        crate::allocation::check_dense(r, (fmt.channels() as u64).saturating_mul(4).saturating_add(4), "adding the layer mask")?;
+        let fill_canvas = !keep_bounds && fits_apply;
+        let mut mask = crate::commands::mask_at_depth(outside, depth)?;
+        let white = photocraft_raster::from_rgba(&fmt, [1.0; 4]);
+        // The layer's own channels, so that no colour goes through RGB and back.
+        let mut px = crate::allocation::read_region(surf, r, "adding the layer mask")?;
+        if fill_canvas {
+            surf.fill_rect(canvas, &white);
+        }
         if !r.is_empty() {
-            let mut px = read_rgba(surf, r);
-            let alpha: Vec<f32> = px.iter().map(|q| q[3]).collect();
+            let mut alpha = crate::allocation::capacity(px.len() / fmt.channels(), "adding the layer mask")?;
+            for q in px.chunks_exact_mut(fmt.channels()) {
+                // Without an alpha channel every pixel is opaque and the last sample is a colour.
+                let a = if fmt.alpha { q[q.len() - 1] } else { 1.0 };
+                alpha.push(a);
+                if !fmt.alpha {
+                    continue;
+                }
+                if a <= 0.0 {
+                    q.copy_from_slice(&white);
+                } else if let Some(a) = q.last_mut() {
+                    *a = 1.0;
+                }
+            }
             mask.surface.write_region(r, &alpha);
             mask.surface.prune();
-            for q in &mut px {
-                q[3] = 1.0;
-            }
-            write_rgba(surf, r, &px);
+            surf.write_region(r, &px);
         }
         crate::extra_cmds::background_to_layer_for_mask(doc, id);
         doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.mask = Some(mask);
@@ -336,13 +474,35 @@ fn matting_defringe(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Remove Black / White Matte: un-premultiply colours that were composited over black or white.
 fn remove_matte(s: &mut Session, white: bool) -> Result<Value> {
-    edit_rgba(s, if white { "Remove White Matte" } else { "Remove Black Matte" }, 0, |px, _| {
-        for q in px.iter_mut().filter(|q| q[3] > 0.0 && q[3] < 1.0) {
-            let a = q[3];
-            for v in &mut q[..3] {
-                *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
-            }
+    let id = layer_param(s, &Value::Null)?;
+    let label = if white { "Remove White Matte" } else { "Remove Black Matte" };
+    s.edit(label, |doc, _| {
+        let bounds = doc.bounds();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let r = surf.content_bounds().intersect(&bounds);
+        if r.is_empty() {
+            return Ok(Value::Null);
         }
+        let fmt = surf.format();
+        let mut pixels = surf.try_read_region(r)?;
+        for px in pixels.chunks_exact_mut(fmt.channels()) {
+            let a = if fmt.alpha { px[fmt.mode.color_channels()] } else { 1.0 };
+            let partial = a > 0.0 && a < 1.0;
+            // An RGB round trip changes even untouched CMYK inks, including those hidden by zero alpha.
+            if fmt.mode == ColorMode::Cmyk && !partial {
+                continue;
+            }
+            let mut q = to_rgba(&fmt, px);
+            if partial {
+                for v in &mut q[..3] {
+                    *v = if white { (*v - (1.0 - a)) / a } else { *v / a }.clamp(0.0, 1.0);
+                }
+            }
+            from_rgba_into(&fmt, q, px);
+        }
+        surf.try_write_region(r, &pixels)?;
+        surf.prune();
+        Ok(Value::Null)
     })
 }
 
@@ -389,16 +549,49 @@ fn decontamination_alpha(surf: &Surface, r: Rect) -> Surface {
     alpha
 }
 
+/// Whether every pixel of `r` is fully opaque in `surf`, which has an alpha channel. At its own depth: in 8 bits an
+/// almost opaque pixel of a 16-bit layer would count too.
+fn is_opaque(surf: &Surface, r: Rect) -> bool {
+    r.tiles().all(|tc| surf.read_region(tc.rect().intersect(&r)).chunks_exact(surf.channels()).all(|px| px.last().is_some_and(|a| *a >= 1.0)))
+}
+
+/// Color Decontaminate on an opaque layer with a layer mask (#27187): the colours the mask fully reveals spread over
+/// the pixels it doesn't, inside the box around its non-zero pixels. `r` is the layer's content.
+fn decontaminate_masked(surf: &Surface, mask: &Surface, r: Rect, radius: f32, amount: f32) -> Result<Surface> {
+    // In 8-bit levels, as the values were measured, so a 16-bit mask takes the same box and revealed pixels.
+    const LEVELS: photocraft_color::PixelFormat = photocraft_color::PixelFormat::GRAY8;
+    // An 8-bit mask shares its tiles; a deeper one is looked at a tile at a time.
+    let outline = || mask.tiles().fold(Rect::EMPTY, |all, (tc, _)| all.union(&mask.convert_region(LEVELS, tc.rect()).content_bounds()));
+    // A mask that reveals what it never touched has no smaller box than the layer. Its value there counts in levels too.
+    let untouched = mask.convert_region(LEVELS, Rect::EMPTY);
+    let area = if untouched.default_pixel().iter().any(|v| *v > 0.0) { r } else { outline().intersect(&r) };
+    const PURPOSE: &str = "decontaminating a masked layer";
+    // The nearest revealed pixel of every pixel, and the mask's level at it.
+    crate::allocation::check_dense(area, std::mem::size_of::<[i32; 2]>() as u64 + 1, PURPOSE)?;
+    let mask = mask.convert_region(LEVELS, area);
+    let mut near = crate::allocation::filled(area.width() as usize * area.height() as usize, [0; 2], PURPOSE)?;
+    Ok(photocraft_algo::matting::spread_revealed_colors(surf, &mask, area, &mut near, radius, amount))
+}
+
 /// Layer › Matting › Color Decontaminate: fringe colours move toward nearby opaque colours
-/// (the Select and Mask decontamination, driven by the layer's own alpha).
+/// (the Select and Mask decontamination, driven by the layer's own alpha, or by its layer mask when
+/// the layer is opaque). A masked layer with transparent pixels of its own was not measured and
+/// keeps to its alpha.
 fn color_decontaminate(s: &mut Session, p: &Value) -> Result<Value> {
     let amount = num(p, "amount", 100.0).clamp(0.0, 100.0);
     let radius = num(p, "radius", 4.0).clamp(1.0, 100.0);
     let id = layer_param(s, &Value::Null)?;
     s.edit("Color Decontaminate", |doc, _| {
+        // A mask with a Feather or Density of its own was not measured: it counts as none here.
+        let plain = |m: &&photocraft_doc::LayerMask| m.enabled && m.feather <= 0.0 && m.density >= 1.0;
+        let mask = doc.layer(id).and_then(|l| l.mask.as_ref()).filter(plain).map(|m| m.surface.clone());
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
         let r = surf.content_bounds();
         if r.is_empty() || !surf.format().alpha {
+            return Ok(());
+        }
+        if let Some(mask) = mask.filter(|_| is_opaque(surf, r)) {
+            *surf = decontaminate_masked(surf, &mask, r, radius, amount)?;
             return Ok(());
         }
         let alpha = decontamination_alpha(surf, r);
@@ -478,7 +671,7 @@ fn reveal_in_finder(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The path is stored in the document: shown only when it would be followed.
     let file =
-        crate::doc_path::resolve_in(path, d.path.as_deref().map(std::path::Path::new)).map_err(|why| crate::doc_path::refusal("the linked file", path, why))?;
+        crate::doc_path::resolve_in(path, d.link_path().map(std::path::Path::new)).map_err(|why| crate::doc_path::refusal("the linked file", path, why))?;
     reveal(&file.to_string_lossy(), p.get("dryRun").and_then(Value::as_bool).unwrap_or(false))
 }
 
@@ -568,6 +761,7 @@ fn native(_: &Session) -> Enabled {
 
 fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
+    super::enabled::check_layer_style_target(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
     s.edit("Blending Options", |doc, _| apply_blending_options(doc, id, p))?;
     Ok(Value::Null)
 }
@@ -860,17 +1054,24 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
     if payload.items.is_empty() {
         return Err(bad(CMD, "the layer has no layer effects"));
     }
-    let label = if copy { "Copy Layer Effects" } else { "Move Layer Effects" };
+    // The reference names of a whole fx drag; one effect's drag was not measured and keeps its name.
+    let label = match (index.is_none(), copy) {
+        (true, true) => "Duplicate all layer effects",
+        (true, false) => "Move all layer effects",
+        (false, true) => "Copy Layer Effects",
+        (false, false) => "Move Layer Effects",
+    };
     s.edit(label, |doc, _| {
         let dst = doc.layer_mut(to).ok_or(EngineError::NoLayer(to))?;
         dst.effects.psd_raw = None;
+        // The legacy block kept beside the modern style no longer describes the layer, whatever moved.
+        dst.psd_blocks.retain(|(key, _)| key != b"lrFX");
         if index.is_some() {
             dst.effects.enabled = true;
             for e in payload.items {
-                // A new stroke stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
-                let is_stroke = |x: &Effect| matches!(x, Effect::Stroke(_));
-                if is_stroke(&e) && dst.effects.items.iter().filter(|x| is_stroke(x)).count() >= crate::layer_style::MAX_STROKES {
-                    return Err(bad(CMD, format!("a layer takes at most {} strokes", crate::layer_style::MAX_STROKES)));
+                // A new stroke or drop shadow stops at ten, as `layer.layerStyle.stroke` with `add` does (#15140).
+                if let Some(why) = crate::layer_style::instance_limit(&dst.effects.items, &e) {
+                    return Err(bad(CMD, why));
                 }
                 let same = if crate::layer_style::allows_several(&e) {
                     None
@@ -894,9 +1095,14 @@ fn transfer_effects(s: &mut Session, p: &Value) -> Result<Value> {
                 Some(i) if i < src.effects.items.len() => {
                     src.effects.items.remove(i);
                     src.effects.psd_raw = None;
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
                 }
                 Some(_) => {}
-                None => src.effects = Effects::default(),
+                None => {
+                    src.effects = Effects::default();
+                    // The legacy block kept beside the modern style would bring the moved style back on export.
+                    src.psd_blocks.retain(|(key, _)| key != b"lrFX");
+                }
             }
         }
         Ok(())
@@ -933,7 +1139,7 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
-    let made = s.edit("Create Layers", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let canvas = doc.bounds();
         let fmt = doc.pixel_format();
         let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
@@ -975,6 +1181,7 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
             tmp.global_light = light;
             tmp.patterns = doc.patterns.clone();
             tmp.layers = vec![alone].into();
+            tmp.mark_from_artboard(doc, [id]);
             let buf = photocraft_compose::render(&tmp, area);
             let mut surf = Surface::new(fmt);
             let data: Vec<f32> = buf.px.iter().flat_map(|q| photocraft_raster::from_rgba(&fmt, *q)).collect();
@@ -1013,8 +1220,8 @@ fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
         }
         *active = Some(id);
         Ok(n)
-    })?;
-    Ok(json!({"layers": made}))
+    };
+    crate::jobs::edit_job(s, "Create Layers", edit, |made| json!({"layers": made}))
 }
 
 /// Layer › Layer Content Options…: which editor the active layer opens (UIs show it).
@@ -1138,6 +1345,8 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
     }
     let mut tmp = doc.clone();
     tmp.layers = layers.into();
+    let stack: Vec<_> = tmp.layers.iter().map(|l| l.id).collect();
+    tmp.mark_from_artboard(doc, stack);
     tmp.selection = None;
     let mut buf = photocraft_compose::render(&tmp, area);
     let w = area.width() as usize;
@@ -1339,7 +1548,14 @@ fn export_as_params() -> &'static str {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         spec!("layer.layerMask.apply", "Apply", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster_with_mask, apply_mask),
-        spec!("layer.layerMask.fromTransparency", "From Transparency", ["Layer", "Layer Mask"], r##"{"layer":id?}"##, has_raster, mask_from_transparency),
+        spec!(
+            "layer.layerMask.fromTransparency",
+            "From Transparency",
+            ["Layer", "Layer Mask"],
+            r##"{"layer":id?}"##,
+            can_mask_from_transparency,
+            mask_from_transparency
+        ),
         spec!(
             "layer.layerMask.hideSelection",
             "Hide Selection",
@@ -1349,15 +1565,15 @@ pub fn specs() -> Vec<CommandSpec> {
             hide_selection
         ),
         spec!("layer.maskAllObjects", "Mask All Objects", ["Layer"], r##"{"layer":id?}"##, has_layer, mask_all_objects),
-        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, has_raster, matting_defringe),
-        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, false)),
-        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", has_raster, |s, _| remove_matte(s, true)),
+        spec!("layer.matting.defringe", "Defringe…", ["Layer", "Matting"], r##"{"width":1..200=1}"##, can_matte, matting_defringe),
+        spec!("layer.matting.removeBlackMatte", "Remove Black Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, false)),
+        spec!("layer.matting.removeWhiteMatte", "Remove White Matte", ["Layer", "Matting"], "{}", can_remove_matte, |s, _| remove_matte(s, true)),
         spec!(
             "layer.matting.colorDecontaminate",
             "Color Decontaminate…",
             ["Layer", "Matting"],
             r##"{"amount":0..100=100,"radius":1..100=4}"##,
-            has_raster,
+            has_raster_with_enabled_mask,
             color_decontaminate
         ),
         stack_spec!("entropy", "Entropy", Some(StackMode::Entropy)),
@@ -1385,7 +1601,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Blending Options…",
             ["Layer", "Layer Style"],
             r##"{"layer":id?,"blend":"normal|multiply|…"?,"opacity":0..100?,"fillOpacity":0..100?,"blendIf":{"channel":"gray|red|green|blue|cyan|…"|index="gray","thisLayer":[black,white]|[blackLo,blackHi,whiteLo,whiteHi]?,"underlying":[…]?}|[{…},…]|null?,"channels":[bool,…]?,"knockout":"none|shallow|deep"?,"blendInteriorEffectsAsGroup":bool?,"blendClippedLayersAsGroup":bool?,"transparencyShapesLayer":bool?,"layerMaskHidesEffects":bool?,"vectorMaskHidesEffects":bool?} (Blend If values 0..255; split points fade; null resets. Advanced Blending: channels = which colour channels blend (R G B / C M Y K / L a b); PhotoCraft's defaults are knockout none, interior effects off, clipped layers as group on, transparency shapes on, masks hide effects off)"##,
-            has_layer,
+            super::enabled::layer_style_allowed,
             blending_options
         ),
         spec!(
@@ -1455,12 +1671,31 @@ pub fn specs() -> Vec<CommandSpec> {
 pub mod blend_into_scene;
 
 #[cfg(test)]
+#[path = "color_decontaminate_enabled_tests.rs"]
+mod color_decontaminate_enabled_tests;
+#[cfg(test)]
+#[path = "color_decontaminate_mask_tests.rs"]
+mod color_decontaminate_mask_tests;
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_history_tests.rs"]
+mod layer_mask_from_transparency_history_tests;
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_pixels_tests.rs"]
+mod layer_mask_from_transparency_pixels_tests;
+
+#[cfg(test)]
 #[path = "layer_menu_cmds/export_clipping_tests.rs"]
 mod export_clipping_tests;
 #[cfg(test)]
 mod global_light_background_only_tests;
 #[cfg(test)]
 mod global_light_new_document_default_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_disabled_tests.rs"]
+mod layer_mask_apply_disabled_tests;
+#[cfg(test)]
+#[path = "layer_mask_apply_pixel_lock_tests.rs"]
+mod layer_mask_apply_pixel_lock_tests;
 #[cfg(test)]
 #[path = "scale_effects_multi_select_tests.rs"]
 mod scale_effects_multi_select_tests;
@@ -1477,3 +1712,19 @@ mod tests;
 #[cfg(test)]
 #[path = "scale_effects_rounding_tests.rs"]
 mod scale_effects_rounding_tests;
+
+#[cfg(test)]
+#[path = "matting_background_tests.rs"]
+mod matting_background_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_selected_layers_tests.rs"]
+mod remove_matte_selected_layers_tests;
+
+#[cfg(test)]
+#[path = "layer_mask_from_transparency_locks_tests.rs"]
+mod layer_mask_from_transparency_locks_tests;
+
+#[cfg(test)]
+#[path = "remove_matte_cmyk_tests.rs"]
+mod remove_matte_cmyk_tests;

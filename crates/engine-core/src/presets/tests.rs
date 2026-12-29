@@ -310,6 +310,7 @@ fn styles_apply_to_selected_layers_and_new_from_layer() {
     let lb = s.active().unwrap().doc.layer(b).unwrap().clone();
     assert_eq!((lb.effects.items.len(), lb.fill_opacity), (1, 0.0));
     s.execute("style.presets.apply", json!({"preset": "Default Style (None)", "layer": b.0})).unwrap();
+    assert_eq!(fx(&s, b), 0);
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().fill_opacity, 1.0);
     // One undo step per apply.
     s.execute("edit.undo", json!({})).unwrap();
@@ -358,6 +359,7 @@ fn styles_with_pattern_overlay_copy_the_pattern() {
         blend: None,
         fill_opacity: None,
         opacity: None,
+        builtin_reset: false,
     });
     s.execute("style.presets.apply", json!({"preset": "Bricky", "layer": id.0})).unwrap();
     assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.name == "Bricks"));
@@ -543,6 +545,69 @@ fn tool_presets_keep_finite_hdr_colors_and_leave_absent_colors_unchanged() {
     }
 }
 
+#[test]
+fn deferred_tool_preset_brush_base_is_not_recorded_in_actions() {
+    use crate::actions_cmds::ActionsExt;
+
+    let mut s = crate::session();
+    let preset = s.execute("tool.presets.new", json!({"name": "Recorded Brush", "tool": "brush", "options": {"brush": {"size": 73.0}}})).unwrap();
+    s.execute("actions.record", json!({"name": "Select Brush"})).unwrap();
+    let brush_base = serde_json::to_value(photocraft_paint::BrushSettings::default()).unwrap();
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true, "brushBase": brush_base})).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+
+    let step = &s.actions().list.actions()[0].steps[0];
+    assert_eq!(step.command, "tool.presets.select");
+    assert_eq!(step.params["deferBrush"], true);
+    assert!(step.params.get("brushBase").is_none(), "transient destination brush leaked into the action: {}", step.params);
+    assert!(s.journal.last().is_some_and(|(id, params)| id == "tool.presets.select" && params.get("brushBase").is_none()));
+}
+
+#[test]
+fn deferred_tool_preset_preflight_keeps_a_loaded_destination_tip_typed() {
+    use std::sync::Arc;
+
+    let mut s = crate::session();
+    let preset = s
+        .execute("tool.presets.new", json!({"name": "Partial Eraser", "tool": "eraser", "options": {"brush": {"size": 73.0}, "foreground": [0.2, 0.4, 0.6]}}))
+        .unwrap();
+    let tile = photocraft_paint::GrayTile::from_fn(2, 2, |x, y| if x == y { 1.0 } else { 0.0 });
+    let destination = photocraft_paint::BrushSettings {
+        tip: photocraft_paint::TipShape::Stored(photocraft_paint::StoredTile {
+            key: "removed-library-tip".into(),
+            width: 2,
+            height: 2,
+            preview: Arc::new(tile.preview(2)),
+            full: Some(Arc::new(tile)),
+        })
+        .into(),
+        ..Default::default()
+    };
+    let before = (*s.tools.brush).clone();
+    let color = s.tools.foreground;
+
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), destination.clone()));
+    s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap();
+
+    assert_eq!(*s.tools.brush, before, "deferred preflight does not install into the outgoing tool");
+    assert_eq!(s.tools.foreground, [0.2, 0.4, 0.6, 1.0]);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+
+    s.execute("tools.setColors", json!({"foreground": [0.8, 0.1, 0.3, 1.0]})).unwrap();
+    let mut missing = destination;
+    if let photocraft_paint::TipShape::Stored(tile) = &mut *missing.tip {
+        tile.full = None;
+        tile.key = "not-in-the-preset-store".into();
+    }
+    assert!(s.stage_tool_preset_brush_base(preset["name"].as_str().unwrap(), missing));
+    let rejected = s.execute("tool.presets.select", json!({"preset": preset["name"], "deferBrush": true})).unwrap_err();
+    assert!(rejected.to_string().contains("not-in-the-preset-store"));
+    assert_eq!(s.tools.foreground, [0.8, 0.1, 0.3, 1.0], "an unavailable required tip leaves the committed color unchanged");
+    assert_eq!(*s.tools.brush, before);
+    assert_ne!(s.tools.foreground, color);
+    assert!(s.staged_tool_preset_brush_base.is_none());
+}
+
 /// Crop presets are `crop` tool presets: saved, listed, persisted and deleted like the others.
 #[test]
 fn crop_presets_are_tool_presets_that_persist() {
@@ -627,8 +692,8 @@ fn damaged_tool_presets_skip_only_the_bad_entries() {
     let mut t = crate::session();
     t.load_prefs_json(&prefs.to_string()).unwrap();
     let names: Vec<&str> = t.presets().tool_presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Good", "Odd options"]);
-    assert!(t.presets().tool_presets[1].options.is_object());
+    assert_eq!(names, ["Good", "Good", "Odd options"]);
+    assert!(t.presets().tool_presets[2].options.is_object());
     assert!(t.presets().gradients.iter().any(|g| g.items.iter().any(|p| p.name == "Kept")), "other presets still load");
     // Not an array at all: no tool presets, still no crash.
     prefs["presets"]["tool_presets"] = json!({"a": 1});
@@ -668,8 +733,8 @@ fn clone_source_errors_and_overlay() {
     assert_eq!(o["opacity"], json!(40.0));
     assert!(s.execute("cloneSource.overlay", json!({"blend": "screen"})).is_err());
     let v: Value = s.execute("cloneSource.set", json!({"source": [1, 1], "width": 5000, "rotation": 270})).unwrap();
-    assert_eq!(v["width"], json!(1000.0));
-    assert_eq!(v["rotation"], json!(-90.0));
+    assert_eq!(v["width"], json!(400.0));
+    assert_eq!(v["rotation"], json!(270.0));
 }
 
 fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {

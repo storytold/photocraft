@@ -48,7 +48,7 @@ fn an_import_shows_the_notes_and_leaves_the_panel_alone() {
         assert!(app.ui.view.show.notes, "View › Show › Notes is on again");
         assert_eq!(app.ui.view.extras, extras, "the Extras switch is left alone");
         assert_eq!((is_shown(&app, NOTES), is_front(&app, NOTES)), panel, "panel open {panel_open}: it keeps its state");
-        assert_eq!(app.ui.analysis.note_selected, None, "no note is selected");
+        assert!(app.ui.analysis.note_selected.is_empty(), "no note is selected");
     }
 }
 

@@ -52,7 +52,7 @@ fn serve_exports_measurement_log_csv_without_writing_a_file() {
     let replies: Vec<Value> = std::str::from_utf8(&out).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(replies.len(), 6);
     assert!(replies.iter().all(|reply| reply["ok"] == true), "{replies:?}");
-    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area\n256.0\n"}));
+    assert_eq!(replies[4]["result"], json!({"rows": 1, "csv": "Area,Length,Angle\n256.0,,\n"}));
     assert_eq!(replies[5]["result"], json!({"rows": 0, "csv": "\n"}));
     let row = replies[3]["result"]["rows"][0]["id"].as_u64().unwrap();
     let filtered = json!({"method": "engine.execute", "params": {"command": "measurementLog.export", "params": {"rows": [row]}}});
@@ -1042,6 +1042,19 @@ fn tcp_serves_loopback() {
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(v["id"], "a");
     assert!(v["result"].as_array().unwrap().iter().any(|m| m == "batch"));
+}
+
+/// #22717: the loopback refusal must come before the socket exists. 192.0.2.54 (RFC 5737
+/// TEST-NET-1) is never assigned to an interface, so a bind-first order reports the bind
+/// failure; the refusal of the address has to win, with no listener ever opened.
+#[test]
+fn tcp_refuses_non_loopback_before_binding() {
+    let h = Arc::new(Mutex::new(Headless::new()));
+    let err = serve_tcp("192.0.2.54:1", h, "unused".into(), |_| {}).unwrap_err();
+    match err {
+        AutomationError::BadRequest(m) => assert!(m.contains("not a loopback"), "{m}"),
+        other => panic!("expected the loopback refusal before any bind, got: {other}"),
+    }
 }
 
 /// #4965: a connection that keeps sending without authenticating is closed at the deadline,

@@ -3,7 +3,7 @@
 //! every change runs as an undoable engine command (`view.newGuide` / `view.moveGuide` / `view.deleteGuide`).
 
 use craft::behavior::kurbo::{Point, Rect as DocRect, Vec2};
-use craft::behavior::{Axis, EditEvent, GesturePhase, RulerUnits, Ticks};
+use craft::behavior::{Axis, CanvasView, EditEvent, GesturePhase, RulerUnits, Ticks};
 use craft::theme::Rgba;
 use craft::ui::canvas::{Guide, GuideDrag, GuideKey, GuideLine, RulerText, Rulers};
 use craft::ui::canvas_controls::{CanvasGrid, GridLine, Guides, GuidesOutput};
@@ -12,7 +12,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::style::DataColor;
 use egui::Color32;
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, Unit};
+use photocraft_engine::prefs::{GuideLineStyle, GuidesGridAndSlices, LineStyle, UiDensity, Unit};
 use serde_json::json;
 
 use crate::PhotocraftApp;
@@ -132,14 +132,86 @@ impl Looks {
     }
 }
 
+/// A choice of the two kinds of guide: canvas guides, and artboard guides, which lie on an artboard (#26787).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GuideKinds {
+    pub(crate) canvas: bool,
+    pub(crate) artboard: bool,
+}
+
+impl GuideKinds {
+    const ALL: Self = Self { canvas: true, artboard: true };
+
+    /// The kinds a document shows: View › Show › Canvas Guides and Artboard Guides, each under Guides and Extras.
+    pub(crate) fn shown(app: &PhotocraftApp, doc: Option<photocraft_doc::DocId>) -> Self {
+        let show = app.document_show(doc);
+        let shown = |kind: bool| show.guides && app.ui.view.shows(kind);
+        Self { canvas: shown(show.canvas_guides), artboard: shown(show.artboard_guides) }
+    }
+
+    /// The kinds that `guides` have on the artboards of `doc`.
+    pub(crate) fn among(doc: &photocraft_doc::Document, guides: &photocraft_doc::Guides) -> Self {
+        let boards = boards_of(doc, None);
+        let any = |on_board: bool| positions(guides).any(|(vertical, position)| on_any(&boards, vertical, position) == on_board);
+        Self { canvas: any(false), artboard: any(true) }
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.canvas || self.artboard
+    }
+
+    fn includes(self, on_board: bool) -> bool {
+        if on_board { self.artboard } else { self.canvas }
+    }
+}
+
+/// Every guide as (vertical, position), the vertical ones first.
+fn positions(guides: &photocraft_doc::Guides) -> impl Iterator<Item = (bool, f64)> + '_ {
+    guides.vertical.iter().map(|&position| (true, position)).chain(guides.horizontal.iter().map(|&position| (false, position)))
+}
+
+/// Whether a guide at `position` belongs to the board `rect`: it falls strictly inside the board across the guide, as
+/// Clear Selected Artboard Guides decides.
+fn crosses(rect: &DocRect, vertical: bool, position: f64) -> bool {
+    if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 }
+}
+
+fn on_any(boards: &[(bool, DocRect)], vertical: bool, position: f64) -> bool {
+    boards.iter().any(|(_, rect)| crosses(rect, vertical, position))
+}
+
+/// Shows the kind of the active document's guide just placed at, or moved to, `position`.
+pub(crate) fn reveal_kind_at(app: &mut PhotocraftApp, vertical: bool, position: f64) {
+    let Some(st) = app.session.active() else { return };
+    let on_board = on_any(&boards_of(&st.doc, None), vertical, position);
+    app.reveal_guide_kinds(GuideKinds { canvas: !on_board, artboard: on_board });
+}
+
+/// Runs `command`, which adds guides, and shows the kinds it added unless every guide is hidden.
+pub(crate) fn run_adding_guides(app: &mut PhotocraftApp, command: &str, params: serde_json::Value) -> photocraft_engine::Result<serde_json::Value> {
+    let before = app.session.active().map(|st| st.doc.guides.clone()).unwrap_or_default();
+    let result = app.run_typed(command, params)?;
+    if let Some(st) = app.session.active().filter(|st| GuideKinds::shown(app, Some(st.doc.id)).any()) {
+        let mut added = st.doc.guides.clone();
+        // The command adds its guides after those already there.
+        added.vertical.drain(..before.vertical.len().min(added.vertical.len()));
+        added.horizontal.drain(..before.horizontal.len().min(added.horizontal.len()));
+        let kinds = GuideKinds::among(&st.doc, &added);
+        app.reveal_guide_kinds(kinds);
+    }
+    Ok(result)
+}
+
 /// How the guide at `position` across a vertical (`vertical`) or horizontal guide is drawn among `boards` (each board's
 /// rect, with whether it is the active one): its look and where it runs along its length, or `None` when it is not
-/// drawn (#8650). A guide belongs to a board when its position falls strictly inside the board across the guide, as
-/// Clear Selected Artboard Guides decides, and then runs only across that board; the active board wins over the
-/// others. A guide on no board is a canvas guide and runs across the whole view, as before, and so is every guide
-/// while no board is active.
-fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
-    let on = |rect: &DocRect| if vertical { rect.x0 < position && position < rect.x1 } else { rect.y0 < position && position < rect.y1 };
+/// drawn (#8650). A guide of a board ([`crosses`]) runs only across that board; the active board wins over the
+/// others. A guide on no board is a canvas guide and runs across the whole view, as before. While no board is active
+/// every guide looks like a canvas guide, but `kinds` still hides a board's guide by its own kind (#26787).
+fn place(boards: &[(bool, DocRect)], kinds: GuideKinds, looks: &Looks, vertical: bool, position: f64) -> Option<(Look, Option<(f64, f64)>)> {
+    if !kinds.includes(on_any(boards, vertical, position)) {
+        return None;
+    }
+    let on = |rect: &DocRect| crosses(rect, vertical, position);
     let span = |rect: &DocRect| if vertical { (rect.y0, rect.y1) } else { (rect.x0, rect.x1) };
     if !boards.iter().any(|(active, _)| *active) {
         return Some((looks.canvas, None));
@@ -155,13 +227,14 @@ fn place(boards: &[(bool, DocRect)], looks: &Looks, vertical: bool, position: f6
 
 /// The guides `rulers::show` hands to `Guides`: `list` (the document's, or a dialog's preview) keyed with
 /// [`guide_select::key`], placed among `boards` by [`place`] (none for a preview: every guide a canvas guide), each in
-/// its own colour or its look's. A guide that is not drawn is left out, so it takes no click and no drag.
-fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
+/// its own colour or its look's. A guide that is not drawn (`kinds` hides it too) is left out, so it takes no click and
+/// no drag.
+fn guides_of(list: &photocraft_doc::Guides, kinds: GuideKinds, looks: &Looks, boards: &[(bool, DocRect)], locked: bool) -> Vec<Guide> {
     let mut out = Vec::with_capacity(list.vertical.len() + list.horizontal.len());
     let stored_color = list.color_lookup();
     for (vertical, positions) in [(true, &list.vertical), (false, &list.horizontal)] {
         for (index, &position) in positions.iter().enumerate() {
-            let Some(((color, line), span)) = place(boards, looks, vertical, position) else { continue };
+            let Some(((color, line), span)) = place(boards, kinds, looks, vertical, position) else { continue };
             let [r, g, b] = stored_color(vertical, position).unwrap_or(color);
             let mut guide = Guide::new(guide_select::key(vertical, index), along(vertical), position);
             guide.span = span;
@@ -174,14 +247,58 @@ fn guides_of(list: &photocraft_doc::Guides, looks: &Looks, boards: &[(bool, DocR
     out
 }
 
-/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide on an
-/// inactive board is not drawn while Show Inactive Artboard Guides is off, and a guide that is not drawn cannot stay
+/// Whether the active document's guide of an orientation at `position` is drawn, as [`show`] places it: a guide of a
+/// hidden kind, or on an inactive board while Show Inactive Artboard Guides is off, is not drawn and cannot stay
 /// selected.
 pub(crate) fn is_drawn(app: &PhotocraftApp, vertical: bool, position: f64) -> bool {
     let Some(st) = app.session.active() else { return false };
-    let g = &app.session.prefs().guides_grid_and_slices;
-    let looks = Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)));
-    place(&boards_of(&st.doc, st.active_layer), &looks, vertical, position).is_some()
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
+    let kinds = GuideKinds::shown(app, Some(st.doc.id));
+    place(&boards_of(&st.doc, st.active_layer), kinds, &looks, vertical, position).is_some()
+}
+
+/// The looks of the document's own guides.
+fn document_looks(g: &GuidesGridAndSlices) -> Looks {
+    Looks::new(g, (pref_rgb(&g.guide_color, [74, 255, 255]), guide_style_line(g.guide_style)))
+}
+
+/// The colour [`show`] draws a guide of `doc` in when it has no colour of its own, as a function of (vertical, position):
+/// its look's, so the Artboard or Inactive Artboard preference for a guide on an artboard and the Guides preference
+/// otherwise. A guide that is not drawn (an inactive board's while Show Inactive Artboard Guides is off) has the Guides
+/// preference's. The preferences and the boards are read once, however many guides the function is asked about.
+pub(crate) fn unstored_guide_rgb(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> impl Fn(bool, f64) -> [u8; 3] {
+    let looks = document_looks(&app.session.prefs().guides_grid_and_slices);
+    let active_layer = app.session.documents().iter().find(|st| st.doc.id == doc.id).and_then(|st| st.active_layer);
+    let boards = boards_of(doc, active_layer);
+    move |vertical, position| match place(&boards, GuideKinds::ALL, &looks, vertical, position) {
+        Some(((rgb, _), _)) => rgb,
+        None => looks.canvas.0,
+    }
+}
+
+/// A guide of the document as [`show`] draws it.
+pub(crate) struct DrawnGuide {
+    /// The axis it runs along.
+    pub(crate) along: Axis,
+    pub(crate) position: f64,
+    /// The length it is drawn over; `None` across the whole view.
+    pub(crate) extent: Option<(f64, f64)>,
+}
+
+/// The guides of `doc` of the shown `kinds` drawn while `active_layer` is active, as [`show`] places them. Snapping
+/// pulls to these (#27081).
+pub(crate) fn drawn_guides(
+    doc: &photocraft_doc::Document,
+    active_layer: Option<photocraft_doc::LayerId>,
+    kinds: GuideKinds,
+    g: &GuidesGridAndSlices,
+) -> Vec<DrawnGuide> {
+    let (boards, looks) = (boards_of(doc, active_layer), document_looks(g));
+    let placed = |vertical: bool, position: f64| {
+        place(&boards, kinds, &looks, vertical, position).map(|(_, extent)| DrawnGuide { along: along(vertical), position, extent })
+    };
+    let vertical = doc.guides.vertical.iter().filter_map(|x| placed(true, *x));
+    vertical.chain(doc.guides.horizontal.iter().filter_map(|y| placed(false, *y))).collect()
 }
 
 /// The artboards of `doc` as (active, rect): the board of `active_layer` is the active one, as the canvas's page frames
@@ -210,23 +327,202 @@ pub(crate) fn moves_with_command(app: &PhotocraftApp, tool: Tool) -> bool {
 /// Percent against its width and height. The rulers count, label and snap in them; without them the canvas measures in
 /// pixels whatever the unit (#22160).
 pub(crate) fn texts(app: &PhotocraftApp, idx: usize) -> Option<(RulerText, RulerText)> {
+    texts_in(app, idx, None)
+}
+
+/// [`texts`] for the rulers of the canvas shown in `view`: the left one leaves its numbers in view room.
+pub(crate) fn texts_in(app: &PhotocraftApp, idx: usize, view: Option<&CanvasView>) -> Option<(RulerText, RulerText)> {
     let doc = &app.session.documents().get(idx)?.doc;
     let ur = &app.session.prefs().units_and_rulers;
     let (unit, dpi, ppi) = (ur.rulers, f64::from(doc.resolution_dpi), ur.point_size.per_inch());
-    let text = |extent: f64| RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit));
-    Some((text(f64::from(doc.size.width)), text(f64::from(doc.size.height))))
+    let per_px = |extent: f64| unit.from_px(1.0, dpi, extent, ppi);
+    let text = |per_px: f64, ticks: Ticks| RulerText::new(RulerUnits::new(per_px, ticks), unit_kind(unit));
+    let (across, down) = (per_px(f64::from(doc.size.width)), per_px(f64::from(doc.size.height)));
+    let digits = whole_digits(farthest_down(doc, view) * down);
+    Some((text(across, ticks::<ACROSS, false>(unit)), text(down, left_ticks(unit, digits, larger_text(app)))))
+}
+
+/// The least distance between two labelled ticks, in screen points: at 100 % a 300 ppi document is labelled every
+/// 50 px, 1 in, 1 cm, 5 mm, 12 pt and 1 pica (#26013).
+const LABEL_GAP: f64 = 40.0;
+/// How wide one unit must be on screen before its labels step in fractions of it: below this an inch, a centimetre
+/// or a pica is labelled whole, as at 100 %.
+const FRACTIONS_FROM: f64 = 8.0 * LABEL_GAP;
+/// The `DIGITS` of [`ticks`] for numbers written across.
+const ACROSS: u32 = 0;
+
+/// The farthest a point of `doc`, or of what `view` shows, lies above or below the zero point, in document pixels.
+fn farthest_down(doc: &photocraft_doc::Document, view: Option<&CanvasView>) -> f64 {
+    let [x, y] = doc.ruler_origin;
+    let shown = view.map(|view| view.level(Point::new(x, y))).map(|level| [level.rect.left_top(), level.rect.left_bottom()].map(|at| level.to_doc(at).y));
+    let ends = [0.0, f64::from(doc.size.height)].into_iter().chain(shown.into_iter().flatten());
+    ends.map(|end| (end - y).abs()).fold(0.0, f64::max)
+}
+
+/// The digits of the whole part of `value`.
+fn whole_digits(value: f64) -> u32 {
+    value.max(1.0).log10().floor() as u32 + 1
+}
+
+/// Whether the interface's text is larger than by default.
+fn larger_text(app: &PhotocraftApp) -> bool {
+    let interface = &app.session.prefs().interface;
+    interface.density == UiDensity::Comfortable || crate::theme::font_scale(interface.ui_font_size) > 1.0
+}
+
+/// The left ruler stacks the characters of a number, so its labels stand further apart the more `digits` they have
+/// (#26874).
+fn left_ticks(unit: Unit, digits: u32, larger_text: bool) -> Ticks {
+    if larger_text { stacked_ticks::<true>(unit, digits) } else { stacked_ticks::<false>(unit, digits) }
+}
+
+fn stacked_ticks<const LARGER_TEXT: bool>(unit: Unit, digits: u32) -> Ticks {
+    match digits {
+        1 => ticks::<1, LARGER_TEXT>(unit),
+        2 => ticks::<2, LARGER_TEXT>(unit),
+        3 => ticks::<3, LARGER_TEXT>(unit),
+        4 => ticks::<4, LARGER_TEXT>(unit),
+        5 => ticks::<5, LARGER_TEXT>(unit),
+        6 => ticks::<6, LARGER_TEXT>(unit),
+        _ => ticks::<7, LARGER_TEXT>(unit),
+    }
+}
+
+/// How the rulers step their labels in `unit` (#26013): pixels in whole 1, 2, 5 × 10ⁿ; points in multiples of 12
+/// (and 6, 3, 2, 1 when zoomed in); the other units in whole 1, 2, 5 × 10ⁿ, in fractions only once one unit is wider
+/// than [`FRACTIONS_FROM`]. Guides snap to the same ticks with Shift. `DIGITS` is the most a stacked number has
+/// before its decimals, or [`ACROSS`].
+fn ticks<const DIGITS: u32, const LARGER_TEXT: bool>(unit: Unit) -> Ticks {
+    match unit {
+        Unit::Pixels => Ticks::Custom(|scale| pixel_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        Unit::Points => Ticks::Custom(|scale| point_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        Unit::Picas => Ticks::Custom(|scale| pica_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+        _ => Ticks::Custom(|scale| unit_step(scale, label_gap::<DIGITS, LARGER_TEXT>)),
+    }
+}
+
+/// The least distance between two ticks labelled every `step` units, in screen points.
+fn label_gap<const DIGITS: u32, const LARGER_TEXT: bool>(step: f64) -> f64 {
+    if DIGITS == ACROSS {
+        return LABEL_GAP;
+    }
+    let decimals = *RulerUnits::new(1.0, Ticks::decimal(false)).label_decimals(step).end();
+    let point = usize::from(decimals > 0);
+    stack_height(DIGITS as usize + point + decimals, LARGER_TEXT).max(LABEL_GAP)
+}
+
+/// The room `characters` take one under the other, set as close as they stay clear of each other, in screen points.
+fn stack_height(characters: usize, larger_text: bool) -> f64 {
+    let (first, next) = if larger_text { (22.0, 11.5) } else { (15.3, 8.4) };
+    first + next * (characters - 1) as f64
+}
+
+/// 1, 2, 5 × 10ⁿ for n from 0 up.
+fn whole_steps() -> impl Iterator<Item = f64> {
+    (0..=12).flat_map(|e| [1.0, 2.0, 5.0].map(|m| m * 10f64.powi(e)))
+}
+
+/// 1, 2, 2.5, 5 × 10ⁿ for n below 0: the fractions the rulers labelled in before (`Ticks::decimal`).
+fn fraction_steps() -> impl Iterator<Item = f64> {
+    (-6..0).flat_map(|e| [1.0, 2.0, 2.5, 5.0].map(|m| m * 10f64.powi(e)))
+}
+
+/// The first of `steps` (units) at least its `gap` wide when a unit is `points_per_unit` points; `None` when
+/// none is, or the scale is no number.
+fn first_wide(points_per_unit: f64, gap: fn(f64) -> f64, steps: impl Iterator<Item = f64>) -> Option<f64> {
+    (points_per_unit.is_finite() && points_per_unit > 0.0).then_some(())?;
+    steps.into_iter().find(|step| *step * points_per_unit >= gap(*step))
+}
+
+/// A whole step, or a fraction of the unit once it is wider than [`FRACTIONS_FROM`].
+fn decimal_step(points_per_unit: f64, gap: fn(f64) -> f64) -> f64 {
+    let fraction = (points_per_unit > FRACTIONS_FROM).then(|| first_wide(points_per_unit, gap, fraction_steps())).flatten();
+    fraction.or_else(|| first_wide(points_per_unit, gap, whole_steps())).unwrap_or(1.0)
+}
+
+fn pixel_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    (first_wide(points_per_unit, gap, whole_steps()).unwrap_or(1.0), 10)
+}
+
+fn unit_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    (decimal_step(points_per_unit, gap), 10)
+}
+
+/// Points: 1, 2, 3, 6, 12, 24, 36, 72, then 144 × 1, 2, 5 × 10ⁿ; a step of 6 or more is cut in sixths.
+fn point_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    if points_per_unit > FRACTIONS_FROM {
+        return unit_step(points_per_unit, gap);
+    }
+    let ladder = [1.0, 2.0, 3.0, 6.0, 12.0, 24.0, 36.0, 72.0].into_iter().chain(whole_steps().map(|step| step * 144.0));
+    let step = first_wide(points_per_unit, gap, ladder).unwrap_or(1.0);
+    (step, if step >= 6.0 { 6 } else { 10 })
+}
+
+/// Picas: as the other units, with a whole pica cut in sixths (2 pt).
+fn pica_step(points_per_unit: f64, gap: fn(f64) -> f64) -> (f64, u32) {
+    let step = decimal_step(points_per_unit, gap);
+    (step, if step == 1.0 { 6 } else { 10 })
 }
 
 /// The rulers of document `host.idx`'s canvas, which the canvas shows along its top and left edges while View >
-/// Rulers is on: the view lies inside them. `zero` holds the zero point they edit; the document's own is set here.
-/// Only the active document's canvas takes the pointer. [`run_rulers`] runs what they reported.
+/// Rulers is on: the view lies inside them. Give the document's committed zero point to the ruler, which keeps the
+/// drag proposal between passes until [`run_rulers`] applies its completed edit. Only the active canvas takes the pointer.
 /// A right-click on the corner opens no menu (either ruler still opens the units menu), and the pointer over the
-/// rulers and the corner is the plain arrow, as in the reference application (#19590).
-pub(crate) fn strips<'a>(app: &PhotocraftApp, host: CanvasHost, zero: &'a mut Point) -> Option<Rulers<'a>> {
-    let doc = app.session.documents().get(host.idx)?.doc.clone();
-    *zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
+/// rulers and the corner is the plain arrow, as in the reference application (#19590). A double press on either ruler
+/// opens its Preferences page ([`run_rulers`]); while [`modal_edit`] holds the canvas it still places a guide.
+pub(crate) fn strips(app: &PhotocraftApp, host: CanvasHost) -> Option<Rulers<'static>> {
+    let doc = &app.session.documents().get(host.idx)?.doc;
+    let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let primary = app.session.active_index() == Some(host.idx);
-    app.ui.extras.rulers.then(|| Rulers::new("Rulers", Bind::bound(zero)).interactive(primary).units(&UNIT_KINDS[..]).corner_menu(false).arrow_pointer(true))
+    app.ui.extras.rulers.then(|| {
+        Rulers::new("Rulers", Bind::given(zero))
+            .interactive(primary)
+            .units(&UNIT_KINDS[..])
+            .corner_menu(false)
+            .arrow_pointer(true)
+            .double_press_guide(modal_edit(app))
+    })
+}
+
+/// Whether an edit that waits for its commit or cancel holds the canvas: text, a transform (Transform Symmetry's box
+/// too) or warp, a crop, or strokes of the Remove tool.
+fn modal_edit(app: &PhotocraftApp) -> bool {
+    let ui = &app.ui;
+    ui.text_edit.is_some()
+        || ui.transform.is_some()
+        // A large layer's box still being prepared.
+        || app.transform_preparing.is_some()
+        || ui.type_transform.is_some()
+        || ui.cam_transform.is_some()
+        || app.distort.active()
+        || crate::crop_ui::pending(app)
+        || crate::perspective_crop_ui::pending(app)
+        || crate::retouch_ui::bar::strokes_wait(app)
+}
+
+/// Whether the primary button went down this pass over the top or left ruler strip of the canvas shown over `canvas`,
+/// or is held from a press that began there. The rulers report their guide only from inside the canvas's pass, after
+/// the canvas's snap is built, and a double press on a strip that places a guide (see [`strips`]) commits it in that
+/// first pass with no drag before it, so the snap reads this to know a guide is placed. A press on the corner is the
+/// zero point's, not a guide's.
+pub(crate) fn strip_pressed(ui: &egui::Ui, canvas: egui::Rect) -> bool {
+    let (top, left, _corner) = Rulers::strips(ui, canvas);
+    let ctx = ui.ctx();
+    let to_viewport = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    let pressed = ctx.input(|i| {
+        let pointer = &i.pointer;
+        if pointer.primary_pressed() {
+            pointer.latest_pos()
+        } else if pointer.primary_down() {
+            pointer.press_origin()
+        } else {
+            None
+        }
+    });
+    pressed.is_some_and(|at| {
+        let at = to_viewport.inverse() * at;
+        top.contains(at) || left.contains(at)
+    })
 }
 
 /// The pointer while a guide is dragged out of a ruler: the double arrow across it, following the direction Alt turns
@@ -242,7 +538,7 @@ pub(crate) fn guide_pointer(ctx: &egui::Context, view: &craft::behavior::CanvasV
 
 /// The pointer while the zero point is dragged out of the corner: the crosshair, from the drag's start to the button's
 /// release. `canvas` is the rect the rulers were shown at, whose top left square (up to where the view lies) is the
-/// corner. The drag is read from the pointer, not from the zero point's edit, which does not span the drag.
+/// corner. Read the pointer so the cursor also follows passes with no new zero-point edit event.
 pub(crate) fn zero_pointer(ctx: &egui::Context, canvas: egui::Rect, rulers: &craft::ui::canvas::RulersOutput) {
     use craft::behavior::{CursorIcon, CursorPriority};
     let corner = egui::Rect::from_min_max(canvas.min, rulers.content_rect().min);
@@ -269,8 +565,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     let zero = Point::new(doc.ruler_origin[0], doc.ruler_origin[1]);
     let page = DocRect::new(0.0, 0.0, w, h);
 
-    let show = app.document_show(Some(doc.id));
-    if show.grid {
+    if app.grid_visible(Some(doc.id)) {
         let preview = crate::prefs_ui::overlay_preview(app);
         let grid = preview.as_ref().unwrap_or(g);
         let major = grid_major_px(grid, f64::from(doc.resolution_dpi.max(1.0)), [w, h], ppi);
@@ -304,17 +599,16 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
         (None, Some((list, c))) => (list, [c.r(), c.g(), c.b()]),
         (None, None) => (&doc.guides, preference),
     };
-    // Canvas guides follow View › Show › Canvas Guides (and Extras). Guides masters that flag (#18533), and the
-    // same gate decides whether guides take clicks and snap.
-    let visible = show.guides && app.ui.view.shows(show.canvas_guides);
-    // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows them.
-    if !visible && !previewing && ruler.is_none() {
+    // Each kind follows its own View › Show entry (#26787); the same kinds decide which guides take clicks and snap.
+    let kinds = if previewing { GuideKinds::ALL } else { GuideKinds::shown(app, Some(doc.id)) };
+    // A guide dragged out of a ruler is placed with the guides hidden, and placing it shows its kind.
+    if !kinds.any() && ruler.is_none() {
         return None;
     }
     // The document's guides on an artboard document draw on their boards (#8650); a preview's draw as canvas guides.
     let boards = if previewing { Vec::new() } else { boards_of(doc, st.active_layer) };
     let looks = Looks::new(g, (color, guide_style_line(g.guide_style)));
-    let shown = guides_of(list, &looks, &boards, app.ui.extras.lock_guides);
+    let shown = guides_of(list, kinds, &looks, &boards, app.ui.extras.lock_guides);
     // The selected guide, found by its position in the list shown; none while New Guide edits a guide.
     let selected = edit_preview.is_none().then(|| guide_select::selected(app)).flatten().and_then(|(vertical, index)| {
         let positions = if vertical { &doc.guides.vertical } else { &doc.guides.horizontal };
@@ -323,8 +617,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     });
     let takes = primary && !previewing && guide_select::interactive(app);
     let tool = app.ui.tool;
-    let mut bound = shown.clone();
-    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::bound(&mut bound))
+    // The engine applies the guide edit on commit. The widget keeps the live proposal across frames.
+    let mut guides = Guides::new("Guides", host.canvas_id(), Bind::given(shown.clone()))
         // Dashed Lines, as measured in the reference application: one screen pixel on, one off; the gaps show the
         // image on the canvas and are black on the pasteboard (#18989).
         .pixel_dash_gap((page, Color32::BLACK))
@@ -346,7 +640,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, host: CanvasHost,
     Some(output)
 }
 
-/// The rulers' zero point and unit pick, as engine commands.
+/// The rulers' zero point and unit pick, as engine commands, and the Units & Rulers page a double press on a ruler opens.
 pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::RulersOutput) {
     let result = match rulers.zero.events.ended() {
         // A double click on the corner and the menu's Reset Zero Point set the origin back.
@@ -361,6 +655,12 @@ pub(crate) fn run_rulers(app: &mut PhotocraftApp, rulers: &craft::ui::canvas::Ru
     }
     if let Some(unit) = rulers.unit_picked.and_then(|kind| UNITS.into_iter().find(|&u| unit_kind(u) == kind)) {
         let _ = app.run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": unit.name()}));
+    }
+    if rulers.double_pressed.is_some() {
+        let ctx = app.ctx().clone();
+        if let Err(e) = crate::menus::invoke(app, &ctx, "edit.preferences.unitsAndRulers", json!({})) {
+            app.ui.status = e;
+        }
     }
 }
 
@@ -392,7 +692,12 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
                     "position": round(guide.position),
                     "toOrientation": orientation(is_vertical(guide.along)),
                 });
-                status = status.and(app.run("view.moveGuide", params).map(drop));
+                let moved = app.run("view.moveGuide", params).map(drop);
+                if moved.is_ok() {
+                    // A guide moved onto or off a board stays shown.
+                    reveal_kind_at(app, is_vertical(guide.along), round(guide.position));
+                }
+                status = status.and(moved);
             }
         }
         let mut gone: Vec<(bool, usize)> = shown.iter().filter(|g| !after.iter().any(|a| a.key == g.key)).map(|g| guide_select::unkey(g.key)).collect();
@@ -403,9 +708,9 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         for guide in after.iter().filter(|guide| passed(guide.key).is_none()) {
             let params = json!({"orientation": orientation(is_vertical(guide.along)), "position": round(guide.position)});
             status = status.and(app.run("view.newGuide", params).map(drop));
-            // A guide placed out of a ruler shows the guides.
+            // A guide placed out of a ruler shows its kind.
             app.ui.view.extras = true;
-            app.set_show_canvas_guides(true);
+            reveal_kind_at(app, is_vertical(guide.along), round(guide.position));
         }
         if let Err(e) = status {
             app.ui.status = e;
@@ -421,12 +726,21 @@ fn run_guides(app: &mut PhotocraftApp, ctx: &egui::Context, shown: &[Guide], out
         None => {}
     }
     // ⌥-click turns the guide at its own number (a vertical guide at x 800 becomes a horizontal one at y 800, wherever
-    // along it the click lands), with the same History operation as a drag; the turned guide stays selected.
-    if let Some((key, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, _, _)| Some((key, passed(key)?.position))) {
+    // along it the click lands), with the same History operation as a drag; the turned guide stays selected. With ⌘ held
+    // too, as measured for the Move tool, no guide is selected afterwards (#29718).
+    if let Some((key, mods, position)) = output.clicked.filter(|(_, mods, _)| mods.alt).and_then(|(key, mods, _)| Some((key, mods, passed(key)?.position))) {
+        let deselect = mods.cmd && !mods.shift && app.ui.tool == Tool::Move;
         let (vertical, index) = guide_select::unkey(key);
         let params = json!({"orientation": orientation(vertical), "index": index, "toOrientation": orientation(!vertical), "position": position});
         match app.run("view.moveGuide", params) {
-            Ok(_) => select_position(app, !vertical, position),
+            Ok(_) => {
+                reveal_kind_at(app, !vertical, position);
+                if deselect {
+                    guide_select::clear(app);
+                } else {
+                    select_position(app, !vertical, position);
+                }
+            }
             Err(e) => app.ui.status = e,
         }
     }
@@ -464,3 +778,7 @@ mod guide_alt_click_flip_tests;
 #[cfg(test)]
 #[path = "artboard_guides_tests.rs"]
 mod artboard_guides_tests;
+
+#[cfg(test)]
+#[path = "rulers_double_click_prefs_tests.rs"]
+mod rulers_double_click_prefs_tests;

@@ -261,7 +261,11 @@ pub fn park_dialog(app: &mut PhotocraftApp, path: String, copy: bool, record: &'
     let mut options = JpegOptions::new(quality.min(MAX_QUALITY));
     options.format = ui_format(format);
     let dialog = HostedFormatOptions::new(app.ctx(), ExportOptionsKind::Jpeg).initial(FormatOptions::Jpeg(options));
-    format_prompts::park(app, ParkedSave { doc, path, copy, record, format: ParkedFormat::Jpeg(Parked::new(own_quality)) }, dialog)
+    format_prompts::park(
+        app,
+        ParkedSave { doc, path, copy, record, picked: record != "file.save", format: ParkedFormat::Jpeg(Parked::new(own_quality)) },
+        dialog,
+    )
 }
 
 /// Answers the hosted dialog's request for the size of its current settings, once the worker has
@@ -326,7 +330,8 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
         settings.jpeg_quality = own;
     }
     settings.jpeg_chroma_subsampling = Some(subsampled_at(quality));
-    let ParkedSave { doc, path, copy, record, .. } = save;
+    let copy = save.copy_now(app);
+    let ParkedSave { doc, path, record, .. } = save;
     app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
 }
 

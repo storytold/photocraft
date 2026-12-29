@@ -11,12 +11,14 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use clipboard_reads::{Answer, Request};
+use craft::platform::clipboard::{Clipboard, ClipboardError, ClipboardLimits, SVG, SystemClipboard};
 
 // Built everywhere so it is tested everywhere; only Linux and the BSDs read through its worker.
 #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
 mod clipboard_reads;
 #[cfg(test)]
 mod recovery_tests;
+mod type_clipboard;
 #[cfg(any(target_os = "windows", test))]
 mod windows_dib;
 
@@ -98,6 +100,12 @@ fn shader_compiler_identity() -> String {
 /// `photocraft_engine::preset_store`).
 pub fn presets_dir() -> Option<PathBuf> {
     config_dir().map(|d| d.join("Presets"))
+}
+
+/// The user's tool presets folder: the Tool Presets panel menu lists the set files in it. A subfolder of
+/// [`presets_dir`], whose store reads and removes only its own files at the top and in `tips`.
+pub fn tool_presets_dir() -> Option<PathBuf> {
+    presets_dir().map(|d| d.join("Tools"))
 }
 
 /// Crash-recovery autosaves: under the settings directory, except where that is synced with the
@@ -559,10 +567,10 @@ fn wayland_clipboard_image() -> Option<(u32, u32, Vec<u8>)> {
 }
 
 /// The first clipboard offer, in the source's order, that `fetch` returns as a decodable image,
-/// upright as RGBA8. Only `image/*` types are fetched, so text offers are never transferred.
+/// upright as RGBA8. SVG and text offers are left for their own readers.
 #[cfg(any(target_os = "linux", test))]
 fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Vec<u8>>) -> Option<(u32, u32, Vec<u8>)> {
-    offers.iter().filter(|mime| mime.starts_with("image/")).find_map(|mime| {
+    offers.iter().filter(|mime| mime.starts_with("image/") && !mime.eq_ignore_ascii_case(SVG)).find_map(|mime| {
         let bytes = fetch(mime)?;
         // TGA has no magic number (see `image_from_files`), so trust it only when the type says so.
         if photocraft_codecs::detect(&bytes)? == photocraft_codecs::Format::Tga && !mime.contains("tga") {
@@ -576,13 +584,12 @@ fn image_from_offers(offers: &[String], mut fetch: impl FnMut(&str) -> Option<Ve
 /// Largest SVG markup a paste reads from clipboard text (128 MiB, the size an `.svgz` may inflate
 /// to).
 const MAX_CLIPBOARD_SVG_BYTES: u64 = photocraft_io::svg::MAX_INFLATED_BYTES;
+const MAX_VECTOR_CLIPBOARD_SVG_BYTES: u64 = 16 << 20;
+const SVG_CLIPBOARD_TOO_LARGE: &str = "SVG clipboard data exceeds the 16 MiB limit";
 
-/// The pixels of a drawing copied as SVG markup (on macOS and Linux, VectorCraft's Copy leaves
-/// only the markup, as text): one pixel per SVG unit, scaled down to the SVG import's pixel limit,
-/// as RGBA8. `None` for text that isn't SVG, markup longer than [`MAX_CLIPBOARD_SVG_BYTES`], and
-/// markup that doesn't parse.
+/// Rasterize clipboard SVG within the SVG import's size and pixel limits.
 fn image_from_svg_text(text: &str) -> Option<(u32, u32, Vec<u8>)> {
-    if u64::try_from(text.len()).ok()? > MAX_CLIPBOARD_SVG_BYTES || !text.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
+    if text.len() as u64 > MAX_CLIPBOARD_SVG_BYTES || !text.trim_start_matches('\u{feff}').trim_start().starts_with('<') {
         return None;
     }
     crate::crash_guard::guard("Paste", || photocraft_io::svg::rasterize_rgba8(text.as_bytes()).map_err(|e| e.to_string())).ok()
@@ -598,7 +605,7 @@ fn clipboard_image<C>(
     clipboard: &mut C,
     files: impl FnOnce(&mut C) -> Result<Option<Vec<PathBuf>>, String>,
     image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
-    text: impl FnOnce(&mut C) -> Result<Option<String>, String>,
+    svg_image: impl FnOnce(&mut C) -> Result<Option<(u32, u32, Vec<u8>)>, String>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
     if let Some(paths) = files(clipboard)?
         && let Some(img) = image_from_files(&paths)?
@@ -608,7 +615,7 @@ fn clipboard_image<C>(
     if let Some(img) = image(clipboard)? {
         return Ok(Some(img));
     }
-    Ok(text(clipboard)?.and_then(|text| image_from_svg_text(&text)))
+    svg_image(clipboard)
 }
 
 /// arboard's X11 backend reports this when the clipboard owner answers a request for a format
@@ -674,14 +681,85 @@ fn clipboard_text(read: Result<String, arboard::Error>) -> Result<Option<String>
 
 /// Keep SVG source for Paste As without accepting an unbounded clipboard string as a new copy.
 fn svg_clipboard_source(text: Option<String>) -> Result<Option<Vec<u8>>, String> {
-    let Some(text) = text else { return Ok(None) };
-    if !photocraft_io::svg::is_svg(text.as_bytes()) {
+    text.map(String::into_bytes).map_or(Ok(None), checked_clipboard_svg)
+}
+
+fn checked_clipboard_svg(bytes: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+    if !photocraft_io::svg::is_svg(&bytes) {
         return Ok(None);
     }
-    if text.len() > 16 << 20 {
-        return Err("SVG clipboard data exceeds the 16 MiB limit".into());
+    bounded_clipboard_svg(bytes).map(Some)
+}
+
+fn bounded_clipboard_svg(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_VECTOR_CLIPBOARD_SVG_BYTES {
+        return Err(SVG_CLIPBOARD_TOO_LARGE.into());
     }
-    Ok(Some(text.into_bytes()))
+    Ok(bytes)
+}
+
+fn read_native_svg(clipboard: &mut Clipboard) -> Result<Option<Vec<u8>>, String> {
+    clipboard.read(&[SVG]).map(|flavor| flavor.map(|flavor| flavor.data)).map_err(|error| match error {
+        ClipboardError::TooLarge { .. } => SVG_CLIPBOARD_TOO_LARGE.into(),
+        error => error.to_string(),
+    })
+}
+
+fn with_svg_fallback<T>(native: Result<Option<T>, String>, fallback: impl FnOnce() -> Result<Option<T>, String>) -> Result<Option<T>, String> {
+    if matches!(native, Ok(Some(_))) {
+        return native;
+    }
+    match (native, fallback()) {
+        (_, found @ Ok(Some(_))) => found,
+        (error @ Err(_), _) => error,
+        (_, fallback) => fallback,
+    }
+}
+
+/// Prefer the system SVG flavor and try SVG text if it is unavailable or rejected.
+fn clipboard_svg(native: Result<Option<Vec<u8>>, String>, read_text: impl FnOnce() -> Result<Option<String>, String>) -> Result<Option<Vec<u8>>, String> {
+    let native = native.and_then(|bytes| {
+        let svg = bytes.map_or(Ok(None), checked_clipboard_svg)?;
+        if let Some(bytes) = svg.as_deref() {
+            photocraft_io::svg::check_svg_xml(bytes).map_err(|error| error.to_string())?;
+        }
+        Ok(svg)
+    });
+    with_svg_fallback(native, || svg_clipboard_source(read_text()?))
+}
+
+fn clipboard_svg_image(
+    native: Result<Option<Vec<u8>>, String>,
+    read_text: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let native = native.and_then(|bytes| {
+        let bytes = bytes.map(bounded_clipboard_svg).transpose()?;
+        bytes
+            .as_deref()
+            .map(|bytes| crate::crash_guard::guard("Paste", || photocraft_io::svg::rasterize_rgba8(bytes).map_err(|error| error.to_string())))
+            .transpose()
+    });
+    with_svg_fallback(native, || Ok(read_text()?.as_deref().and_then(image_from_svg_text)))
+}
+
+thread_local! {
+    static NATIVE_SVG_CLIPBOARD: RefCell<Option<Clipboard>> = const { RefCell::new(None) };
+}
+
+fn native_svg_answer(request: Request, open: impl FnOnce() -> SystemClipboard) -> Answer {
+    NATIVE_SVG_CLIPBOARD.with(|clipboard| {
+        let mut clipboard = clipboard.borrow_mut();
+        let clipboard = clipboard.get_or_insert_with(|| {
+            let mut limits = ClipboardLimits::DEFAULT;
+            limits.text_bytes = MAX_VECTOR_CLIPBOARD_SVG_BYTES;
+            Clipboard::new(open()).limits(limits)
+        });
+        match request {
+            Request::Svg => Answer::Svg(read_native_svg(clipboard)),
+            Request::HasSvg => Answer::HasSvg(Ok(clipboard.has(&[SVG]))),
+            _ => Answer::failed(request, "the clipboard answered another read".into()),
+        }
+    })
 }
 
 /// `request` read through `cb`, as a paste takes it ([`clipboard_read`], [`clipboard_text`]). A
@@ -702,7 +780,8 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
                     if matches!(error, arboard::Error::ConversionFailure)
                         && let Some(image) = packed_windows_bitmap()
                     {
-                        return Answer::Image(Ok(Some(image)));
+                        // An opaque packed image still yields to a CF_DIB / CF_DIBV5 that has transparency.
+                        return Answer::Image(with_windows_dib_fallback(Ok(Some(image))));
                     }
                     #[cfg(target_os = "linux")]
                     if let Some(image) = wayland_clipboard_image() {
@@ -713,11 +792,10 @@ fn clipboard_answer(cb: &mut arboard::Clipboard, request: Request) -> Answer {
             };
             // Windows apps that copy pixels with transparency often leave only CF_DIB / CF_DIBV5,
             // which arboard can't read or reads without the alpha (#2629).
-            #[cfg(target_os = "windows")]
-            let read = prefer_image_with_transparency(read, image_from_windows_cf_dib);
-            Answer::Image(read)
+            Answer::Image(with_windows_dib_fallback(read))
         }
         Request::Text => Answer::Text(clipboard_text(cb.get_text())),
+        Request::Svg | Request::HasSvg => Answer::failed(request, "the clipboard answered another read".into()),
     }
 }
 
@@ -763,12 +841,10 @@ fn clipboard_reader(unopened: Arc<std::sync::atomic::AtomicBool>, finish: clipbo
     }
 }
 
-/// The OS clipboard's arboard handles, opened on first use. On Linux and the BSDs paste reads run
-/// on a worker with a handle of its own ([`clipboard_reads`]): a text or file-list read waits 2 s
-/// at most for the app that copied, a bitmap read 10 s, and while one has no answer later reads
-/// fail at once, until a copy in PhotoCraft replaces the clipboard's contents (with at most
-/// [`clipboard_reads::MAX_RETIRED`] workers left unanswered). Elsewhere reads use
-/// the write handle.
+/// The clipboard handles, opened on first use. Linux and the BSDs read arboard on a worker.
+/// Text and file lists wait at most 2 s, and bitmaps wait at most 10 s.
+/// Windows, Linux, and the BSDs read native SVG on a separate worker with a 2 s deadline.
+/// A native SVG read that times out is retired within the worker limit.
 #[derive(Default)]
 struct OsClipboard {
     /// Dropped before `cb`, and waits for its worker's handle to go, on X11 up to 25 s after an
@@ -776,6 +852,15 @@ struct OsClipboard {
     /// clipboard manager.
     #[cfg(all(unix, not(target_os = "macos")))]
     reads: Option<clipboard_reads::Loads<Request, Answer>>,
+    /// A native SVG transfer leaves the text and bitmap reads available.
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    svg_reads: Option<clipboard_reads::Loads<Request, Answer>>,
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    svg_retired: Vec<clipboard_reads::Loads<Request, Answer>>,
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    forget_svg: bool,
+    #[cfg(target_os = "linux")]
+    window: Option<Arc<winit::window::Window>>,
     /// Workers taken out of use by a copy while their read was unanswered, kept until they end:
     /// also dropped before `cb`, with the same wait.
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -793,6 +878,45 @@ struct OsClipboard {
 }
 
 impl OsClipboard {
+    fn read_native_svg(&mut self, request: Request) -> Answer {
+        #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+        {
+            if self.forget_svg {
+                self.forget_unanswered_svg();
+            }
+            if self.svg_reads.is_none() {
+                #[cfg(target_os = "linux")]
+                let window = self.window.clone();
+                let load = move |request| {
+                    native_svg_answer(request, || {
+                        let clipboard = SystemClipboard::new();
+                        #[cfg(target_os = "linux")]
+                        let clipboard = clipboard.with_wayland_display(window.clone());
+                        clipboard
+                    })
+                };
+                self.svg_reads = clipboard_reads::Loads::spawn("clipboard-svg", std::time::Duration::ZERO, load);
+            }
+            let Some(reader) = self.svg_reads.as_mut() else { return Answer::failed(request, "the clipboard's reader didn't start".into()) };
+            let answer = clipboard_reads::read_on(reader, request, clipboard_reads::wait_for(request));
+            self.finish_svg_read(&answer);
+            answer
+        }
+        #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+        native_svg_answer(request, SystemClipboard::new)
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn finish_svg_read(&mut self, answer: &Answer) {
+        if let Answer::Svg(Err(why)) | Answer::HasSvg(Err(why)) = answer {
+            if why == clipboard_reads::GONE {
+                self.svg_reads = None;
+            } else if clipboard_reads::owner_has_not_answered(why) {
+                self.forget_unanswered_svg();
+            }
+        }
+    }
+
     /// The write handle, opened when it isn't yet.
     fn writer(&mut self) -> Result<&mut arboard::Clipboard, arboard::Error> {
         match &mut self.cb {
@@ -806,6 +930,11 @@ impl OsClipboard {
     #[cfg(all(unix, not(target_os = "macos")))]
     fn forget_unanswered(&mut self) {
         self.forget = !clipboard_reads::forget_unanswered(&mut self.reads, &mut self.retired);
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    fn forget_unanswered_svg(&mut self) {
+        self.forget_svg = !clipboard_reads::forget_unanswered(&mut self.svg_reads, &mut self.svg_retired);
     }
 
     /// Whether the reads' worker last failed to open its handle.
@@ -836,6 +965,9 @@ impl OsClipboard {
     /// `request` read as [`clipboard_answer`] reads it. On Linux and the BSDs this opens no
     /// handle on the calling thread.
     fn read(&mut self, request: Request) -> Answer {
+        if matches!(request, Request::Svg | Request::HasSvg) {
+            return self.read_native_svg(request);
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
             if self.forget {
@@ -858,6 +990,48 @@ impl OsClipboard {
             Err(error) => Answer::failed(request, error.to_string()),
         }
     }
+}
+
+fn native_clipboard_pixels(os: &mut OsClipboard, read_files: bool, unreadable: &Cell<bool>) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let mut tried_svg = false;
+    let pixels = clipboard_image(
+        os,
+        |os| if read_files { os.read(Request::Files).files() } else { Ok(None) },
+        |os| {
+            let bitmap = os.read(Request::Image).image();
+            if bitmap.is_err() {
+                tried_svg = true;
+                if os.read(Request::HasSvg).has_svg()
+                    && let Ok(Some(svg)) = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None))
+                {
+                    return Ok(Some(svg));
+                }
+            }
+            bitmap
+        },
+        |os| clipboard_svg_image(os.read(Request::Svg).svg(), || os.read(Request::Text).text()),
+    );
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let unopened = os.unopened();
+        if !tried_svg && pixels.as_ref().is_err_and(|error| unopened || clipboard_reads::owner_has_not_answered(error)) && os.read(Request::HasSvg).has_svg() {
+            let svg = clipboard_svg_image(os.read(Request::Svg).svg(), || Ok(None));
+            if svg.as_ref().is_ok_and(Option::is_some) || (unopened && svg.is_err()) {
+                unreadable.set(false);
+                return svg;
+            }
+        }
+        unreadable.set(unopened && !pixels.as_ref().is_ok_and(Option::is_some));
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = (tried_svg, unreadable);
+    pixels
+}
+
+fn native_clipboard_has_image(os: &mut OsClipboard, read_files: bool) -> bool {
+    os.read(Request::HasSvg).has_svg()
+        || (read_files && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty()))
+        || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes()))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1004,6 +1178,31 @@ fn image_from_cf_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((image.width(), image.height(), image.to_rgba8()))
 }
 
+/// Whether `dib` can carry transparency: a 32-bit V3 (56-byte, BI_BITFIELDS), V4 or V5 payload
+/// with an alpha mask, or a plain 32-bit BI_RGB one whose reserved byte holds alpha. Reads the
+/// header and, for the latter, the reserved bytes; nothing is decoded.
+#[cfg(any(target_os = "windows", test))]
+fn dib_can_carry_alpha(dib: &[u8]) -> bool {
+    let Some(layout) = dib_layout(dib) else { return false };
+    if layout.bit_count != 32 {
+        return false;
+    }
+    if matches!(layout.header_size, 108 | 124) || (layout.header_size == 56 && layout.compression == BI_BITFIELDS) {
+        return dib.get(52..56).is_some_and(|mask| mask != [0; 4]);
+    }
+    layout.compression == BI_RGB && layout.header_size == DIB_INFO_HEADER_SIZE && dib_reserved_byte_is_alpha(dib, &layout) == Some(true)
+}
+
+/// `image_from_cf_dib` of `dib`; with `alpha_only`, `None` for a payload that cannot carry
+/// transparency, so an opaque paste is not decoded again.
+#[cfg(any(target_os = "windows", test))]
+fn image_from_cf_dib_if(dib: &[u8], alpha_only: bool) -> Option<(u32, u32, Vec<u8>)> {
+    if alpha_only && !dib_can_carry_alpha(dib) {
+        return None;
+    }
+    image_from_cf_dib(dib)
+}
+
 /// The clipboard image of an image read that may have lost transparency: `dib` runs only when
 /// the primary read found no image or an opaque one, and its image wins when it has transparency
 /// the primary lacks, or when the primary found nothing. A primary read that failed and a DIB
@@ -1013,39 +1212,69 @@ fn prefer_image_with_transparency(
     primary: Result<Option<(u32, u32, Vec<u8>)>, String>,
     dib: impl FnOnce() -> Option<(u32, u32, Vec<u8>)>,
 ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
-    let has_alpha = |image: &(u32, u32, Vec<u8>)| image.2.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255);
     if let Ok(Some(image)) = &primary
-        && has_alpha(image)
+        && image_has_alpha(image)
     {
         return primary;
     }
     match (primary, dib()) {
-        (_, Some(fallback)) if has_alpha(&fallback) => Ok(Some(fallback)),
+        (_, Some(fallback)) if image_has_alpha(&fallback) => Ok(Some(fallback)),
         (Ok(Some(image)), _) => Ok(Some(image)),
         (primary, None) => primary,
         (_, Some(fallback)) => Ok(Some(fallback)),
     }
 }
 
+/// Whether any pixel of an RGBA8 image is not fully opaque.
+#[cfg(any(target_os = "windows", test))]
+fn image_has_alpha(image: &(u32, u32, Vec<u8>)) -> bool {
+    image.2.as_chunks::<4>().0.iter().any(|pixel| pixel[3] < 255)
+}
+
+/// The first image of `images` that has transparency, else the first one that decoded. The
+/// iterator is read lazily, so a later format is only read while no earlier one had transparency:
+/// CF_DIBV5 can hold an opaque copy of an image whose alpha only the 32-bit CF_DIB carries.
+#[cfg(any(target_os = "windows", test))]
+fn first_image_with_transparency(images: impl IntoIterator<Item = Option<(u32, u32, Vec<u8>)>>) -> Option<(u32, u32, Vec<u8>)> {
+    let mut opaque = None;
+    for image in images.into_iter().flatten() {
+        if image_has_alpha(&image) {
+            return Some(image);
+        }
+        opaque.get_or_insert(image);
+    }
+    opaque
+}
+
+/// Windows: the primary clipboard read, or a CF_DIB / CF_DIBV5 image when that has transparency.
 #[cfg(target_os = "windows")]
-fn image_from_windows_cf_dib() -> Option<(u32, u32, Vec<u8>)> {
+fn with_windows_dib_fallback(read: Result<Option<(u32, u32, Vec<u8>)>, String>) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    let have_image = matches!(read, Ok(Some(_)));
+    prefer_image_with_transparency(read, move || image_from_windows_cf_dib(have_image))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn with_windows_dib_fallback(read: Result<Option<(u32, u32, Vec<u8>)>, String>) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+    read
+}
+
+/// The clipboard's CF_DIBV5 or CF_DIB image. With `alpha_only` (the primary read already found an
+/// opaque image), only a format that can carry transparency is decoded.
+#[cfg(target_os = "windows")]
+fn image_from_windows_cf_dib(alpha_only: bool) -> Option<(u32, u32, Vec<u8>)> {
     let _clipboard = clipboard_win::Clipboard::new().ok()?;
-    for format in [clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB] {
+    first_image_with_transparency([clipboard_win::formats::CF_DIBV5, clipboard_win::formats::CF_DIB].into_iter().map(|format| {
         if !clipboard_win::raw::is_format_avail(format) {
-            continue;
+            return None;
         }
         // `get_vec` reserves and copies the whole allocation: refuse an oversized one before it is copied.
         if clipboard_win::raw::size(format).is_none_or(|size| size.get() > MAX_DIB_BYTES) {
-            continue;
+            return None;
         }
         let mut dib = Vec::new();
-        if clipboard_win::raw::get_vec(format, &mut dib).is_ok()
-            && let Some(image) = image_from_cf_dib(&dib)
-        {
-            return Some(image);
-        }
-    }
-    None
+        clipboard_win::raw::get_vec(format, &mut dib).ok()?;
+        image_from_cf_dib_if(&dib, alpha_only)
+    }))
 }
 
 /// The shell command that starts this install under XWayland, where winit delivers file drops
@@ -1093,6 +1322,11 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
     let locate = workspace.clone().map(|workspace| {
         Box::new(move |path: &str| workspace.location(path).map(|location| location.to_string_lossy().into_owned())) as photocraft_ui_egui::AutomationLocateFn
     });
+    let write_location = workspace.clone().map(|workspace| {
+        // Not lossy: a location that isn't UTF-8 would name another file, so the document records no file then.
+        Box::new(move |path: &str| workspace.write_location(path).and_then(|location| location.to_str().map(str::to_owned)))
+            as photocraft_ui_egui::AutomationLocateFn
+    });
     let replaces_file = workspace
         .clone()
         .map(|workspace| Box::new(move |path: &str, source: &str| workspace.replaces_file(path, Path::new(source))) as photocraft_ui_egui::SameFileFn);
@@ -1109,7 +1343,7 @@ pub fn automation(workspace: Option<photocraft_automation::AuthorizedWorkspace>)
         Box::new(|id: &str, params: &serde_json::Value| photocraft_automation::workspace::authorize_desktop_engine_step(id, params))
             as photocraft_ui_egui::AutomationCommandFn
     });
-    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, replaces_file, save, command, authorize }
+    photocraft_ui_egui::AutomationServices { read, write, open_pcraft, locate, write_location, replaces_file, save, command, authorize }
 }
 
 /// What agent requests may read, write and run with the agent settings' folders
@@ -1121,6 +1355,28 @@ pub fn agent_automation(settings: &craft::automation::agents::AgentSettings) -> 
     match crate::automation_workspace(&no_flags, settings) {
         Ok((workspace, warning)) => (automation(Some(workspace)), warning.map(|w| format!("Agents can connect, but without file access there: {w}"))),
         Err(e) => (automation(Some(photocraft_automation::AuthorizedWorkspace::default())), Some(format!("Agents can connect, but without file access: {e}"))),
+    }
+}
+
+/// The in-app agent's tools (Window › Agent, `Services::agent_tools`): PhotoCraft's MCP tool set on
+/// a thread of its own, through the agent link to this window, with the agent folders the link applies
+/// (the person's own, else this launch's default agent folder).
+pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
+    photocraft_ui_egui::AgentToolsService {
+        serve: Box::new(|bridge, settings| {
+            let Some(dir) = config_dir() else {
+                log::warn!("the agent's tools need PhotoCraft's settings folder, and there is none");
+                return;
+            };
+            let folders = settings.folders_with(crate::agent_default_folder().as_deref());
+            let (read, write): (Vec<_>, Vec<_>) = (folders.read.into_iter().collect(), folders.write.into_iter().collect());
+            let roots = craft::agent::Roots::new(&read, &write).unwrap_or_else(|e| {
+                log::warn!("the agent gets no file access: {e}");
+                craft::agent::Roots::default()
+            });
+            photocraft_automation::in_app::serve(bridge, roots, dir);
+        }),
+        instructions: photocraft_automation::in_app::INSTRUCTIONS,
     }
 }
 
@@ -1137,11 +1393,18 @@ pub fn native(
     automation: Option<photocraft_automation::AuthorizedWorkspace>,
     wake: craft::dialogs::Wake,
     settings: (craft::settings::SettingsStore<photocraft_engine::prefs::SavedPrefs>, craft::settings::LoadReport),
+    #[cfg(target_os = "linux")] window: Option<Arc<winit::window::Window>>,
 ) -> Services {
     let (files, file_panels) = craft::dialogs::service::FileService::new(wake);
-    let clip: Rc<RefCell<OsClipboard>> = Rc::default();
+    let clip = Rc::new(RefCell::new(OsClipboard {
+        #[cfg(target_os = "linux")]
+        window,
+        ..Default::default()
+    }));
     let clip_unreadable: Rc<Cell<bool>> = Rc::default();
     let automation = self::automation(automation);
+    // Off in the preferences, the launch leaves the haptic mouse alone.
+    let haptic_feedback = settings.0.get().prefs.enhanced_controls.haptic_feedback;
     Services {
         import: Some(Box::new(|name, bytes, opts| import_native(name, bytes, opts).map_err(|error| error.to_string()))),
         export: Some(Box::new(|doc: &Document, path: &str, settings: &photocraft_ui_egui::ExportSettings| {
@@ -1154,6 +1417,7 @@ pub fn native(
         settings: Some(settings),
         write: Some(Box::new(|path: &str, bytes: &[u8]| write_atomic(Path::new(path), bytes))),
         write_new: Some(Box::new(|path, bytes| photocraft_format::write_export_noreplace(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
+        write_entry: Some(Box::new(|path, bytes| photocraft_format::atomic_write_no_follow(Path::new(path), bytes).map_err(|e| format!("{path}: {e}")))),
         trash: Some(Box::new(|path: &str| craft::platform::trash::move_to_trash(Path::new(path)))),
         file_stamp: Some(Box::new(|path: &str| {
             // Follows a symlink, as Save writes through it to the file it points at.
@@ -1166,6 +1430,7 @@ pub fn native(
         automation_write: automation.write,
         automation_open_pcraft: automation.open_pcraft,
         automation_locate: automation.locate,
+        automation_write_location: automation.write_location,
         automation_replaces_file: automation.replaces_file,
         automation_save: automation.save,
         automation_command: automation.command,
@@ -1173,6 +1438,7 @@ pub fn native(
         inbox: None,
         open_url: Some(Box::new(|url: &str| open::that(url).map_err(|e| e.to_string()))),
         beep: Some(platform_beep),
+        haptics: Some(craft_haptics::Haptics::start_enabled(haptic_feedback)),
         clipboard_set_image: Some({
             let clip = clip.clone();
             guarded_clipboard_set(move |w: u32, h: u32, px: &[u8]| {
@@ -1182,6 +1448,8 @@ pub fn native(
                 // A read of what the clipboard held before has no bearing on this copy.
                 #[cfg(all(unix, not(target_os = "macos")))]
                 os.forget_unanswered();
+                #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+                os.forget_unanswered_svg();
                 Ok(())
             })
         }),
@@ -1204,25 +1472,17 @@ pub fn native(
                 let file_list = x11_clipboard_has_uri_list();
                 #[cfg(not(target_os = "linux"))]
                 let file_list = None;
-                let image = clipboard_image(
-                    &mut *os,
-                    |os| if should_read_file_list(file_list) { os.read(Request::Files).files() } else { Ok(None) },
-                    |os| os.read(Request::Image).image(),
-                    |os| os.read(Request::Text).text(),
-                );
-                // On Linux and the BSDs the reads' worker opens the handle, off this thread.
-                #[cfg(all(unix, not(target_os = "macos")))]
-                unreadable.set(os.unopened());
-                image
+                native_clipboard_pixels(&mut os, should_read_file_list(file_list), &unreadable)
             })
         }),
         clipboard_get_svg: Some({
             let clip = clip.clone();
             guarded_clipboard_svg(move || {
                 let mut os = clip.try_borrow_mut().map_err(|_| "clipboard is busy".to_string())?;
-                svg_clipboard_source(os.read(Request::Text).text()?)
+                clipboard_svg(os.read(Request::Svg).svg(), || os.read(Request::Text).text())
             })
         }),
+        type_clipboard: Some(Box::new(type_clipboard::Native::new())),
         clipboard_get_text: Some({
             let clip = clip.clone();
             Box::new(guarded_clipboard_text(move || {
@@ -1253,8 +1513,7 @@ pub fn native(
                     let file_list = x11_clipboard_has_uri_list();
                     #[cfg(not(target_os = "linux"))]
                     let file_list = None;
-                    let files = should_read_file_list(file_list) && os.read(Request::Files).files().ok().flatten().is_some_and(|paths| !paths.is_empty());
-                    Some(files || os.read(Request::Text).text().ok().flatten().is_some_and(|text| photocraft_io::svg::is_svg(text.as_bytes())))
+                    Some(native_clipboard_has_image(&mut os, should_read_file_list(file_list)))
                 })()
                 .unwrap_or(false)
             })

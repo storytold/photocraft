@@ -599,6 +599,24 @@ fn content_bounds_and_prune() {
 }
 
 #[test]
+fn has_content_sees_one_pixel_and_not_an_erased_one() {
+    for fmt in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+        // White default: a stored pixel counts by its difference from that, not by being non-zero.
+        for default in [0.0, 1.0] {
+            let px = |v: f32| vec![v; fmt.channels()];
+            let mut s = Surface::with_default(fmt, &px(default));
+            assert!(!s.has_content(), "{fmt:?}: nothing stored");
+            // The last pixel of a tile, beside a tile that holds only the default.
+            s.write_pixel(-5, -5, &px(default));
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(0.5));
+            assert!(s.has_content(), "{fmt:?}: one pixel");
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(default));
+            assert!(s.tile_count() > 0 && !s.has_content(), "{fmt:?}: stored tiles, all default again");
+        }
+    }
+}
+
+#[test]
 fn prune_in_batches_drops_what_prune_drops() {
     let mut whole = Surface::new(PixelFormat::RGBA8);
     whole.fill_rect(Rect::new(300, 10, 310, 20), &[1.0, 1.0, 1.0, 1.0]);
@@ -1021,6 +1039,57 @@ fn a_surface_bounds_tile_count_is_counted_not_walked() {
 }
 
 #[test]
+fn shifted_from_follows_moves_until_a_write() {
+    // A Move drag shows the layer moved from where the drag started, a new offset every frame
+    // (#22295): each frame names the drag start's pixels and its offset from them, so a cache
+    // built from one frame knows the next holds the same pixels, moved. A scratch read failure
+    // elsewhere in the process during a shift would (rightly) drop the record.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.fill_rect(Rect::new(10, 20, 300, 140), &[0.2, 0.4, 0.6, 1.0]);
+    let start = s.generation();
+    assert_eq!(s.shifted_from(), (start, 0, 0), "not moved");
+    let a = s.shifted(7, -3, Surface::content_bounds);
+    let b = s.shifted(12, 5, Surface::content_bounds);
+    let (ga, ax, ay) = a.shifted_from();
+    let (gb, bx, by) = b.shifted_from();
+    assert_eq!((ga, gb), (start, start), "both frames come from the drag start");
+    assert_eq!((bx - ax, by - ay), (5, 8), "frame b is frame a moved by the difference");
+    // Moving a moved copy (by whole tiles, too) still names the first pixels.
+    let c = a.shifted(TILE_SIZE, 0, Surface::content_bounds).shifted(-1, 2, |_| Rect::new(-1000, -1000, 1000, 1000));
+    let (gc, cx, cy) = c.shifted_from();
+    assert_eq!(gc, start);
+    assert_eq!(c.read_region(Rect::new(0, 0, 600, 300)), s.read_region(Rect::new(-cx, -cy, 600 - cx, 300 - cy)), "the offset is the move");
+    // A clone holds the same pixels; a write makes them its own.
+    let mut d = b.clone();
+    assert_eq!(d.shifted_from(), b.shifted_from());
+    d.write_pixel(50, 50, &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(d.shifted_from(), (d.generation(), 0, 0), "written since the move");
+    assert_ne!(d.shifted_from().0, start);
+    assert_eq!(b.shifted_from().0, start, "the original keeps its record");
+    // `translated` may crop to its `content`: it claims nothing.
+    let cropped = s.translated(3, 3, Rect::new(10, 20, 40, 40));
+    assert_eq!(cropped.shifted_from(), (cropped.generation(), 0, 0));
+}
+
+#[test]
+fn a_shift_that_clips_at_the_coordinate_range_claims_no_move() {
+    // A pixel at the end of the coordinate range moved past it is clipped away; moving the copy
+    // back does not bring it back, so the result is not the original pixels moved.
+    let _serial = crate::spill::tests::READ_FAILURES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut s = Surface::new(PixelFormat::RGBA8);
+    s.write_pixel(i32::MAX - 1, 0, &[1.0, 0.0, 0.0, 1.0]);
+    let start = s.generation();
+    let out = s.shifted(1, 0, Surface::content_bounds);
+    let back = out.shifted(-1, 0, Surface::content_bounds);
+    assert_ne!(back.shifted_from().0, start, "clipped pixels are not the original moved");
+    assert_eq!(out.shifted_from(), (out.generation(), 0, 0));
+    // In range, the same surface keeps its record.
+    let near = s.shifted(-1, 0, Surface::content_bounds);
+    assert_eq!(near.shifted_from(), (start, -1, 0));
+}
+
+#[test]
 fn translated_stores_no_tiles_of_only_the_default_pixel() {
     let only_default = |t: &Surface| {
         let dp = t.default_pixel();
@@ -1160,6 +1229,46 @@ fn covered_bounds_ignores_the_colour_of_clear_pixels() {
         assert_eq!(s.covered_bounds(), square, "{fmt:?}");
         assert_eq!(s.content_bounds(), filled, "{fmt:?}");
     }
+}
+
+#[test]
+fn same_pixels_ignores_stored_clear_tiles_and_the_colour_of_clear_pixels() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let mut dot = Surface::new(fmt);
+        dot.fill_rect(Rect::new(3, 4, 5, 6), &[0.0, 0.0, 1.0, 1.0]);
+        let mut with_clear_tile = dot.clone();
+        with_clear_tile.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 4, 4), &[1.0, 0.0, 0.0, 0.0]);
+        assert!(with_clear_tile.tile_count() > dot.tile_count(), "{fmt:?}");
+        assert!(with_clear_tile != dot, "the tiles differ");
+        assert!(with_clear_tile.same_pixels(&dot) && dot.same_pixels(&with_clear_tile), "{fmt:?}");
+        // The colour a cleared pixel keeps shows nothing.
+        let mut erased = dot.clone();
+        erased.fill_rect(Rect::new(3, 4, 5, 6), &[0.0, 1.0, 0.0, 0.0]);
+        assert!(erased.same_pixels(&Surface::new(fmt)), "{fmt:?}");
+        assert!(!erased.same_pixels(&dot) && !dot.same_pixels(&erased), "{fmt:?}");
+        // A visible pixel, in a tile only one side stores.
+        let mut seen = dot.clone();
+        seen.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 4, 4), &[1.0, 0.0, 0.0, 0.5]);
+        assert!(!seen.same_pixels(&dot) && !dot.same_pixels(&seen), "{fmt:?}");
+        // Clear default pixels of another colour show nothing either; an opaque one does.
+        let tinted = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 0.0]);
+        assert!(tinted.same_pixels(&Surface::new(fmt)) && Surface::new(fmt).same_pixels(&tinted), "{fmt:?}");
+        assert!(tinted.same_pixels(&erased) && erased.same_pixels(&tinted), "{fmt:?}");
+        assert!(!tinted.same_pixels(&dot) && !dot.same_pixels(&tinted), "{fmt:?}");
+        let opaque = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 1.0]);
+        assert!(!opaque.same_pixels(&tinted) && !tinted.same_pixels(&opaque), "{fmt:?}");
+    }
+}
+
+#[test]
+fn same_pixels_compares_bytes_without_a_clear_default() {
+    let mut a = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::U8, false));
+    let mut b = a.clone();
+    assert!(a.same_pixels(&b));
+    a.fill_rect(Rect::new(0, 0, 4, 4), &[0.5, 0.5, 0.5]);
+    assert!(!a.same_pixels(&b) && !b.same_pixels(&a));
+    b.fill_rect(Rect::new(0, 0, 4, 4), &[0.5, 0.5, 0.5]);
+    assert!(a.same_pixels(&b));
 }
 
 #[test]

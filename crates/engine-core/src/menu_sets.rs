@@ -521,8 +521,14 @@ pub struct SetFile {
 /// it was read at, with one message per file that could not be read and one per file that names a
 /// set an earlier file already named ([`first_per_set_name`]). A folder that is not there holds
 /// nothing and says nothing: the first Save makes it.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn read_sets(dir: &Path) -> (Vec<SetFile>, Vec<String>) {
+    read_sets_with_failures(dir, |_, _| {})
+}
+
+/// Also report each unreadable set by name, so a preferences copy cannot be mistaken for a
+/// set without a file. The diagnostic includes the path exactly as the folder listed it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_sets_with_failures(dir: &Path, mut failed: impl FnMut(String, String)) -> (Vec<SetFile>, Vec<String>) {
     let mut sets = Vec::new();
     let mut errors = Vec::new();
     let entries = match std::fs::read_dir(dir) {
@@ -548,7 +554,10 @@ pub fn read_sets(dir: &Path) -> (Vec<SetFile>, Vec<String>) {
             Ok(file) => {
                 sets.push(SetFile { name, path, set: file.set });
             }
-            Err(e) => errors.push(e),
+            Err(e) => {
+                failed(name, e.clone());
+                errors.push(e);
+            }
         }
     }
     (sets, errors)
@@ -577,7 +586,7 @@ pub(crate) fn first_per_set_name(files: Vec<(String, PathBuf)>, errors: &mut Vec
 
 /// The set files in the menu-sets folder `dir`; nothing, where there is no file system.
 #[cfg(target_arch = "wasm32")]
-pub fn read_sets(_: &Path) -> (Vec<SetFile>, Vec<String>) {
+pub fn read_sets_with_failures(_: &Path, _: impl FnMut(String, String)) -> (Vec<SetFile>, Vec<String>) {
     (Vec::new(), Vec::new())
 }
 

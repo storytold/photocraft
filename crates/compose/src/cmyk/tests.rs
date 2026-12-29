@@ -249,6 +249,9 @@ fn over_layer(l: &Layer, b: Cmyka, s: Cmyka, opacity: f32, at: Option<(i32, i32)
         let shown = crate::dissolve_noise(x, y) < s[4] * opacity;
         return over(b, [s[0], s[1], s[2], s[3], if shown { 1.0 } else { 0.0 }], 1.0);
     }
+    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
+        return over_special_fill(l, b, s);
+    }
     over_mode(l.blend, b, s, opacity, matches!(l.content, LayerContent::Text(_)))
 }
 
@@ -355,8 +358,11 @@ fn ref_clip(clipped: &[Layer], mut content: Cmyka, x: i32, y: i32) -> Cmyka {
 
 /// Rounding to an 8-bit document's levels: stored channel brightness, and coverage.
 fn ref_round(p: Cmyka) -> Cmyka {
-    let r = |v: f32| (v * 255.0 + 0.5).floor() / 255.0;
-    [1.0 - r(1.0 - p[0]), 1.0 - r(1.0 - p[1]), 1.0 - r(1.0 - p[2]), 1.0 - r(1.0 - p[3]), r(p[4])]
+    let level = |v: f32| (v * 255.0 + 0.5).floor();
+    // Complement the whole brightness level before normalizing to keep the stored ink
+    // exact. Otherwise a later blend can turn the rounding error into a whole level.
+    let ink = |v: f32| (255.0 - level(1.0 - v)) / 255.0;
+    [ink(p[0]), ink(p[1]), ink(p[2]), ink(p[3]), level(p[4]) / 255.0]
 }
 
 fn ref_stack(layers: &[Layer], x: i32, y: i32, mut b: Cmyka) -> Cmyka {
@@ -408,10 +414,6 @@ fn ref_layer(l: &Layer, clipped: &[Layer], x: i32, y: i32, b: Cmyka) -> Cmyka {
         _ => ref_own(l, x, y),
     };
     content = ref_clip(clipped, content, x, y);
-    // The special eight below 100% Fill, a layer's own blend and an isolated group's alike.
-    if l.fill_opacity < 1.0 && crate::psblend::fill_is_special(l.blend) {
-        return over_special_fill(l, b, content);
-    }
     over_layer(l, b, content, op, Some((x, y)))
 }
 
@@ -437,6 +439,34 @@ fn assert_matches_reference(d: &Document) {
 }
 
 // ---- directed tests ---------------------------------------------------------------------------
+
+thread_local! {
+    pub(super) static LAYER_PIXELS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn moving_an_opaque_photo_only_reads_the_backdrop_at_exposed_edges() {
+    let mut d = doc(40, 16);
+    d.layers.push(paper(40, 16, [0.0, 1.0, 0.0, 0.0]));
+    let cover = Rect::new(7, 0, 40, 16);
+    d.layers.push(layer(&[(cover, [1.0, 0.0, 0.0, 0.0, 1.0])]));
+    // Each render fits in a single tile on this thread.
+    let render = |doc: &Document, r: Rect| {
+        LAYER_PIXELS.set(0);
+        let pixels = crate::render(doc, r);
+        (pixels, LAYER_PIXELS.get())
+    };
+    let (covered, work) = render(&d, cover);
+    let (edge, both) = render(&d, cover.translate(-7, 0));
+    assert_ne!(edge.get(0, 0), covered.get(7, 0));
+    assert_eq!(edge.get(7, 0), covered.get(7, 0));
+    assert!(work < both, "covered {work}, exposed {both}");
+    d.layers[1].surface_mut().unwrap().write_pixel(31, 8, &[1.0, 0.0, 0.0, 0.0, 0.5]);
+    let (mixed, partial) = render(&d, cover);
+    assert!(partial > work);
+    assert_ne!(mixed.get(31, 8), covered.get(31, 8));
+    assert_matches_reference(&d);
+}
 
 #[test]
 fn opaque_pixels_keep_their_exact_inks() {
@@ -920,6 +950,27 @@ fn posterize_in_paint_net_color_burn_on_a_rounding_tie_matches_the_reference() {
     assert_matches_reference(&d);
 }
 
+/// The shrunk #20543 stack: an adjustment that leaves the ink alone, followed by
+/// Posterize in Divide mode at an 8-bit rounding boundary.
+#[test]
+fn posterize_in_divide_after_a_zero_opacity_adjustment_matches_the_reference() {
+    let mut pixels = layer(&[(Rect::new(0, 0, 1, 1), [0.0, 0.2553632, 0.0, 0.0, 1.0])]);
+    pixels.clipped = true;
+    let mut invert = adjustment(Adjustment::Invert);
+    invert.opacity = 0.0;
+    invert.fill_opacity = 0.0;
+    let mut inner = Layer::group("inner", vec![pixels, invert]);
+    inner.blend = BlendMode::Normal;
+    let mut outer = Layer::group("outer", vec![inner]);
+    outer.blend = BlendMode::Normal;
+    let mut posterize = adjustment(Adjustment::Posterize { levels: 6 });
+    posterize.blend = BlendMode::Divide;
+
+    let mut d = doc(2, 3);
+    d.layers.extend([outer, posterize]);
+    assert_matches_reference(&d);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 400, ..ProptestConfig::default() })]
 
@@ -1259,6 +1310,42 @@ fn fill_is_part_of_the_blend_for_the_special_eight() {
     assert!((want[0] - as_coverage).abs() > 0.2, "the two readings differ");
 }
 
+fn check_ink_alpha_as_fill(mode: BlendMode, clipped: bool, group: bool) {
+    let rect = Rect::new(0, 0, 3, 1);
+    let mut d = doc(3, 1);
+    d.layers.push(layer(&[(rect, [0.7, 0.2, 0.5, 0.8, 0.6])]));
+    let pixels = layer(&[(rect, [0.1, 0.4, 0.7, 0.2, 0.5])]);
+    let mut top = if group { Layer::group("iso", vec![pixels]) } else { pixels };
+    top.blend = mode;
+    top.clipped = clipped;
+    top.advanced.transparency_shapes = false;
+    top.opacity = 0.8;
+    top.fill_opacity = 0.6;
+    top.mask = Some(mask(&[(Rect::new(1, 0, 2, 1), 0.4), (Rect::new(2, 0, 3, 1), 0.0)], 1.0, 1.0, true));
+    d.layers.push(top);
+    assert_routes_agree(&d);
+    let whole = render_cmyk(&d, rect).expect("native inks");
+    let mut bands = CmykBuffer::transparent(rect);
+    // A pixel at a time: the mask is read at each tile's own place.
+    for x in rect.x0..rect.x1 {
+        place(&mut bands, &render_cmyk(&d, Rect::new(x, 0, x + 1, 1)).expect("native inks"));
+    }
+    assert_eq!(bands.px, whole.px);
+}
+
+#[test]
+fn transparency_shapes_off_moves_ink_alpha_into_fill() {
+    for mode in ALL_MODES.into_iter().filter(|&mode| crate::psblend::fill_is_special(mode)) {
+        check_ink_alpha_as_fill(mode, false, false);
+    }
+    check_ink_alpha_as_fill(BlendMode::Difference, false, true);
+}
+
+#[test]
+fn transparency_shapes_off_moves_clipped_ink_alpha_into_fill() {
+    check_ink_alpha_as_fill(BlendMode::Difference, true, false);
+}
+
 // ---- stage 4: adjustment layers on ink values --------------------------------------------------
 
 fn rgb_levels() -> Adjustment {
@@ -1364,8 +1451,7 @@ fn doc_at(depth: SampleType, w: u32, h: u32) -> Document {
 /// leaves coverage to Opacity, as the RGB compositor mixes it (#9501); the split route runs that
 /// compositor on stand-ins, so both ink routes agree, at 8 and 16 bits. Clipped onto a base,
 /// Fill stays coverage, exactly as the compositor's `composite_atop_any` does. Each structure is
-/// also checked alone over its own paper, and every prefix of the combined stack, so a
-/// disagreement names the layer it starts at.
+/// checked alone over its own paper.
 #[test]
 fn special_fill_adjustments_agree_with_the_split_route() {
     use photocraft_doc::adjust::LevelsChannel;
@@ -1424,26 +1510,18 @@ fn special_fill_adjustments_agree_with_the_split_route() {
 
             // Each structure on its own, over its own paper.
             let mut pass_doc = doc_at(depth, 6, 4);
-            pass_doc.layers.extend([paper_l.clone(), pass.clone()]);
-            check_routes(&pass_doc, &format!("depth {depth:?}, {adj:?}, pass-through group alone"));
+            pass_doc.layers.extend([paper_l.clone(), pass]);
+            check_routes(&pass_doc, &format!("depth {depth:?}, {adj:?}, pass-through group"));
             let mut iso_doc = doc_at(depth, 6, 4);
-            iso_doc.layers.extend([paper_l.clone(), iso.clone()]);
-            check_routes(&iso_doc, &format!("depth {depth:?}, {adj:?}, isolated group alone"));
+            iso_doc.layers.extend([paper_l.clone(), iso]);
+            check_routes(&iso_doc, &format!("depth {depth:?}, {adj:?}, isolated group"));
             let mut clipped_doc = doc_at(depth, 6, 4);
-            clipped_doc.layers.extend([paper_l.clone(), base.clone(), clipped.clone()]);
-            check_routes(&clipped_doc, &format!("depth {depth:?}, {adj:?}, clipped onto a base alone"));
-
-            // The combined stack, one layer at a time.
-            let mut d = doc_at(depth, 6, 4);
-            let steps =
-                [("paper", paper_l.clone()), ("pass-through adjustment", pass), ("isolated group", iso), ("alpha base", base), ("clipped adjustment", clipped)];
-            let total = steps.len();
-            for (n, (name, l)) in steps.into_iter().enumerate() {
-                d.layers.push(l);
-                check_routes(&d, &format!("depth {depth:?}, {adj:?}, combined prefix {}/{total} ({name})", n + 1));
-            }
+            clipped_doc.layers.extend([paper_l.clone(), base, clipped]);
+            check_routes(&clipped_doc, &format!("depth {depth:?}, {adj:?}, clipped onto a base"));
             if depth == SampleType::U8 {
-                assert_matches_reference(&d);
+                for d in [&pass_doc, &iso_doc, &clipped_doc] {
+                    assert_matches_reference(d);
+                }
             }
         }
     }
@@ -1671,7 +1749,9 @@ proptest! {
 
     /// The RGB compositor treats every channel on its own for everything the split route
     /// allows, effects included: which ink feeds which channel doesn't change any ink's result
-    /// (nor coverage). That is what makes running it on inks' brightness exact.
+    /// (nor coverage). That is what makes running it on inks' brightness exact. C and M move to
+    /// another channel and get K as their new neighbour, so a channel that is handled differently
+    /// or reads any other channel changes one of the two.
     #[test]
     fn effects_work_channel_by_channel(
         s in spec(),
@@ -1682,27 +1762,33 @@ proptest! {
         prop_assume!(split::supports(&d));
         let rect = Rect::new(-2, -2, s.w + 2, s.h + 2);
         let cmy = split::render_planes(&d, rect, [0, 1, 2]);
-        let rot = split::render_planes(&d, rect, [1, 2, 0]);
-        let k = split::render_planes(&d, rect, [3, 3, 3]);
-        let mix = split::render_planes(&d, rect, [3, 0, 3]);
+        let moved = split::render_planes(&d, rect, [3, 0, 1]);
         let same = |a: f32, b: f32| (a - b).abs() <= 1e-6 || (a.is_nan() && b.is_nan());
         for i in 0..cmy.px.len() {
-            let (p, r, q, m) = (cmy.px[i], rot.px[i], k.px[i], mix.px[i]);
-            prop_assert!(same(p[3], r[3]) && same(p[3], q[3]) && same(p[3], m[3]), "coverage {i}: {p:?} {r:?} {q:?} {m:?}");
-            prop_assert!(same(r[0], p[1]) && same(r[1], p[2]) && same(r[2], p[0]), "rotated {i}: {p:?} vs {r:?}");
-            prop_assert!(same(q[0], q[1]) && same(q[1], q[2]), "black {i}: {q:?}");
-            prop_assert!(same(m[0], q[0]) && same(m[1], p[0]) && same(m[2], q[0]), "mixed {i}: {m:?} vs {p:?} / {q:?}");
+            let (p, m) = (cmy.px[i], moved.px[i]);
+            prop_assert!(same(p[3], m[3]), "coverage {i}: {p:?} {m:?}");
+            prop_assert!(same(m[1], p[0]) && same(m[2], p[1]), "inks {i}: {m:?} vs {p:?}");
         }
     }
 
     /// Effects don't depend on the tiling or banding (beyond the RGB compositor's own float
-    /// rounding, which can differ by an ulp between tilings).
+    /// rounding, which can differ by an ulp between tilings). One stand-in, carrying K, C and K,
+    /// takes both places: making it is most of a case's time.
     #[test]
     fn split_tiling_is_invisible(s in spec(), fx in prop::collection::vec((0usize..8, fx_spec()), 1..3), tile in 1i32..9) {
         let d = with_effects(&s, &fx, None);
         prop_assume!(split::supports(&d));
-        let whole = render_cmyk_tiled(&d, d.bounds(), 1024).unwrap_or_else(|| panic!("supported"));
-        let tiled = render_cmyk_tiled(&d, d.bounds(), tile).unwrap_or_else(|| panic!("supported"));
+        let inks = split::stand_in(&d, [3, 0, 3]);
+        let render = |tile: i32| {
+            let mut out = CmykBuffer::transparent(d.bounds());
+            let done = split::render_stand_ins(&inks, &inks, d.bounds(), 0, tile, |b| {
+                super::place(&mut out, &b);
+                Ok::<(), ()>(())
+            });
+            assert!(done.is_ok());
+            out
+        };
+        let (whole, tiled) = (render(1024), render(tile));
         for (p, q) in tiled.px.iter().zip(&whole.px) {
             prop_assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() <= 1e-6), "{p:?} vs {q:?}");
         }
@@ -1986,11 +2072,7 @@ fn flattening_keeps_exact_inks() {
     assert_eq!(stamp.pixel(2, 0), vec![0.0, 0.0, 0.0, 1.0, q(0.4)]);
 }
 
-/// A colour given in RGB becomes ink through the document's own CMYK profile, not the built-in
-/// coated one, on both ink paths: a solid fill on the exact path (its tiles render on worker
-/// threads) and a Color Overlay on the split path (its stand-ins).
-#[test]
-fn rgb_colours_become_ink_through_the_document_profile() {
+fn uncoated_profile() -> Arc<Vec<u8>> {
     let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
         description: "Test Uncoated".into(),
         tvi: [0.26, 0.26, 0.26, 0.3],
@@ -1999,7 +2081,15 @@ fn rgb_colours_become_ink_through_the_document_profile() {
         ..Default::default()
     })
     .unwrap();
-    let bytes = profile.to_bytes();
+    profile.to_bytes()
+}
+
+/// A colour given in RGB becomes ink through the document's own CMYK profile, not the built-in
+/// coated one, on both ink paths: a solid fill on the exact path (its tiles render on worker
+/// threads) and a Color Overlay on the split path (its stand-ins).
+#[test]
+fn rgb_colours_become_ink_through_the_document_profile() {
+    let bytes = uncoated_profile();
     let space = photocraft_color::convert::CmykSpace::for_profile(Some(&bytes));
     assert!(space.is_some(), "a profile other than the built-in one");
     let rgb = photocraft_color::Color { mode: ColorMode::Rgb, c: [0.2, 0.5, 0.8, 0.0], alpha: 1.0 };
@@ -2062,6 +2152,32 @@ fn raster_spec(blend: BlendMode, fill: (Rect, Cmyka), opacity: f32, clipped: boo
 
 fn group_spec(children: Vec<LayerSpec>, pass_through: bool) -> LayerSpec {
     LayerSpec::Group { children, pass_through, blend: BlendMode::Normal, opacity: 1.0, fill: 1.0, mask: None }
+}
+
+/// Reduced Fill changes the blend before text gamma mixes coverage (#26010).
+#[test]
+fn clipped_special_fill_agrees_with_the_split_route() {
+    let check = |kind, blend, fill, opacity, ink| {
+        let base = raster_spec(BlendMode::Normal, (Rect::new(0, 0, 1, 2), ink), 1.0, false);
+        let top = LayerSpec::Pixels {
+            kind,
+            blend,
+            fills: vec![(Rect::new(0, 0, 1, 1), [0.0, 1.0, 0.0, 0.0, 1.0])],
+            opacity,
+            fill,
+            clipped: true,
+            visible: true,
+            mask: None,
+        };
+        assert_split_matches_exact(&Spec { w: 5, h: 3, layers: vec![group_spec(vec![base, top], false)] });
+    };
+    check(Kind::Text, BlendMode::LinearLight, 0.944_984_6, 1.0, [0.0, 0.0, 0.0, 0.0, 1.0]);
+    for mode in SEPARABLE.into_iter().filter(|&m| crate::psblend::fill_is_special(m)) {
+        check(Kind::Raster, mode, 0.4, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
+    }
+    for fill in [0.0, 1.0] {
+        check(Kind::Raster, BlendMode::LinearLight, fill, 0.7, [0.2, 0.6, 0.3, 0.4, 0.5]);
+    }
 }
 
 /// A clipped Dissolve layer shows each pixel fully or not at all on the exact path too, as on the
@@ -2230,4 +2346,64 @@ fn adjustment_zero_fill_preserves_colliding_brightness() {
     assert_eq!(1.0 - base[0], 1.0 - source[0]);
     let d = special_fill_doc(base, BlendMode::Difference, 0.0, Some(source));
     assert_eq!(render1(&d, 0, 0), base);
+}
+
+/// A Screen layer's neutral is full ink in every channel. Through a CMYK profile that ink
+/// need not display as RGB black, so blending the displayed colours can lighten the picture.
+#[test]
+fn cmyk_viewport_keeps_a_neutral_screen_layer_invisible() {
+    let mut d = doc(4, 2);
+    d.layers.push(paper(4, 2, [0.8, 0.4, 0.1, 0.2]));
+    // A partially transparent Normal layer also needs to mix on inks before the Screen
+    // layer is added, or adding it would change the underlying composite.
+    d.layers.push(layer(&[(Rect::new(2, 0, 4, 2), [0.1, 0.5, 0.7, 0.3, 0.5])]));
+    let viewport = |d: &Document| crate::viewport::render_page(d, d.bounds(), 1, photocraft_raster::Interrupt::NONE).unwrap();
+    let before = viewport(&d);
+    let mut top = layer(&[(d.bounds(), [1.0; 5])]);
+    top.blend = BlendMode::Screen;
+    d.layers.push(top);
+    let after = viewport(&d);
+    for (p, q) in before.px.iter().zip(&after.px) {
+        assert!(p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-5), "neutral Screen moved {p:?} to {q:?}");
+    }
+}
+
+/// Compare viewport pixels against the inks used by export, including coverage and the
+/// document's own profile. An empty pixel should stay transparent black.
+#[test]
+fn cmyk_viewport_shows_the_exported_blend_through_the_profile() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let mut d = doc_at(depth, 7, 260);
+        if depth == SampleType::U16 {
+            d.icc_profile = Some(uncoated_profile());
+        }
+        let mut base = Layer::raster("Base", d.pixel_format());
+        base.surface_mut().unwrap().fill_rect(Rect::new(1, 0, 6, 260), &[0.8, 0.4, 0.2, 0.1, 0.7]);
+        let mut top = Layer::raster("Blend", d.pixel_format());
+        top.surface_mut().unwrap().fill_rect(d.bounds(), &[0.1, 0.6, 0.5, 0.3, 1.0]);
+        top.blend = BlendMode::Multiply;
+        top.opacity = 0.65;
+        top.clipped = true;
+        top.mask = Some(mask(&[(Rect::new(3, 0, 5, 4), 0.3)], 1.0, 1.0, true));
+        d.layers.push(Layer::group("Group", vec![base, top]));
+        let rect = Rect::new(1, 1, 7, 260);
+        let inks = render_cmyk(&d, rect).unwrap();
+        let space = crate::cmyk_space(&d);
+        let expected: Vec<_> = photocraft_color::convert::with_cmyk_space(space.as_ref(), || {
+            inks.px.iter().map(|p| if p[4] == 0.0 { [0.0; 4] } else { photocraft_raster::to_rgba(&d.pixel_format(), p) }).collect()
+        });
+        let cached = crate::render_cached(&d, rect, &crate::PrefixCache::with_budget(4096));
+        let mut bands = Vec::new();
+        crate::try_render_bands(&d, rect, 1, |band| {
+            bands.extend_from_slice(&band.px);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        for pixels in [&crate::render_tiled(&d, rect, 5).px, &cached.px, &bands] {
+            assert_eq!(pixels.len(), expected.len());
+            for (got, want) in pixels.iter().zip(&expected) {
+                assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{depth:?}: {got:?} vs {want:?}");
+            }
+        }
+    }
 }

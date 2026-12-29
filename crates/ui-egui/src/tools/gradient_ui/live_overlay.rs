@@ -133,6 +133,19 @@ pub(crate) fn keep_selection(app: &PhotocraftApp, layer: LayerId, selection: Opt
     }
 }
 
+/// Selects the last colour stop of the fill layer a drag on the canvas just made, the one at 100 % in most gradients, as
+/// the reference application does (#27169). With Reverse on (not measured) it is the same stop, drawn towards the start of
+/// the line. With the opacity stops shown (not measured) nothing is selected.
+pub(super) fn select_end_stop(app: &PhotocraftApp, layer: LayerId) {
+    if app.ui.gradient_opacity_stops {
+        return;
+    }
+    let last = app.session.active().and_then(|state| state.doc.layer(layer)).and_then(fill_of).and_then(|fill| stops::of_fill(fill).color.len().checked_sub(1));
+    if let Some(last) = last {
+        keep_selection(app, layer, Some(StopRef::Color(last)));
+    }
+}
+
 /// Keeps `selection` as the stop shared for `document`/`layer` (or none), bound to the exact stop counts and revision
 /// that produced it.
 pub(crate) fn set_shared_selection(ctx: &egui::Context, document: DocId, layer: LayerId, selection: Option<StopRef>, stops: &GradientStops, revision: u64) {
@@ -418,14 +431,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
     }
     let (layer, frame, canvas) = active_gradient(app)?;
     let committed = fill_of(&layer)?.clone();
+    let document = app.session.active()?.doc.id;
     // A drag in Properties previews its fill (`app.gradient.panel`) and can reorder the stops: the overlay shows that
     // preview too, so the selection both share names the same stop in both. The committed fill once it ends.
     let fill = app
         .gradient
-        .panel
-        .clone()
+        .panel_in_document(document)
         .filter(|(id, _)| *id == layer.id)
-        .and_then(|(_, params)| edited_fill(app, &layer, canvas, cmds::SET, &params))
+        .and_then(|(_, params)| edited_fill(app, &layer, canvas, cmds::SET, params))
         .unwrap_or(committed);
     let (start, end) = photocraft_compose::gradient_fill::fill_handles(&fill, frame)?;
     let Fill::Gradient { style, reverse, aspect_ratio, .. } = &fill else { return None };
@@ -480,8 +493,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
         }
     }
     // Delete or Backspace with the stop at an end selected deletes the layer, as one Delete Layer state (#17499). The
-    // opacity line's ends were not measured: they keep today's behaviour.
-    if out.delete_requested && !opacity {
+    // opacity line's ends were not measured: they keep today's behaviour. Lock All keeps the layer, quietly (#30489).
+    let kept = || photocraft_engine::commands::delete_refusal(&app.session, &json!({"layer": layer.id.0})).is_err();
+    if out.delete_requested && !opacity && !kept() {
         if let Err(error) = app.run("layer.delete", json!({"layer": layer.id.0})) {
             app.ui.status = error;
             app.ui.status_error = true;
@@ -553,6 +567,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut Ui, at: Rect, host: CanvasH
         }
     }
 }
+
+#[cfg(test)]
+#[path = "canvas_testing.rs"]
+mod canvas_testing;
 
 #[cfg(test)]
 #[path = "canvas_shared_selection_tests.rs"]

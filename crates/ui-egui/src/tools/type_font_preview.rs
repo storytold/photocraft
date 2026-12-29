@@ -1,5 +1,6 @@
 //! Live canvas preview for hovered fonts in the Type tool's font picker (#2315), and for the face
-//! a Match Font row shows on the selected type layers (#17510).
+//! a Match Font row shows on the selected type layers (#17510). The Hyphenation (#29152) and Justification (#29164)
+//! dialogs preview their paragraph values the same way.
 //!
 //! Laying a long text out in another family and rasterizing it takes hundreds of milliseconds on a big document, and
 //! sweeping the pointer down the font list hovers a new family every frame or two (#13488). So where background jobs
@@ -24,6 +25,15 @@ use crate::PhotocraftApp;
 
 const TAG: u64 = 1 << 60;
 
+/// Which font control owns the live preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreviewOwner {
+    OptionsBar,
+    TaskBar,
+    CharacterPanel,
+    PropertiesPanel,
+}
+
 /// The live preview of a hovered family: the layers as they would look in that family.
 pub struct TypeFontPreview {
     document: DocId,
@@ -32,10 +42,16 @@ pub struct TypeFontPreview {
     layers: Vec<LayerId>,
     /// Characters of the one layer (the font picker's selection); `None`: the whole text.
     range: Option<[usize; 2]>,
+    /// The font control whose hover started the preview (`None`: one that is always showing, as Match Font).
+    owner: Option<PreviewOwner>,
     /// The family hovered now (`None`: the preview ended), and its key.
     family: Option<String>,
-    /// The character keys the preview applies: the family, and for Match Font also its style.
+    /// The keys the preview applies: the family, for Match Font also its style, or paragraph keys (`paragraphs`).
     props: Value,
+    /// `props` are paragraph keys for the paragraphs `range` touches (the Hyphenation and Justification dialogs, #29152,
+    /// #29164): no font to wait
+    /// for, and `family` is empty.
+    paragraphs: bool,
     key: u64,
     /// Counts the hovers of this target: a pointer that leaves a family and comes back is a new attempt.
     attempt: u64,
@@ -66,14 +82,73 @@ struct Running {
     done: Arc<AtomicBool>,
 }
 
+impl TypeFontPreview {
+    /// [`availability`] of what the preview draws, `None` once it ended. Paragraph keys need no new font.
+    fn ready(&self, wait: bool) -> Option<Option<bool>> {
+        self.family.as_deref().map(|family| if self.paragraphs { Some(true) } else { availability(family, wait) })
+    }
+}
+
+/// Whether the font control that owns the live preview can currently be showing.
+pub(crate) fn owner_shown(app: &PhotocraftApp) -> bool {
+    let Some(p) = app.type_font_preview.as_ref().filter(|p| p.family.is_some()) else {
+        return true;
+    };
+    let Some(owner) = p.owner else {
+        return true;
+    };
+    let chrome = craft::ui::shell::chrome_state(app.ctx(), egui::ViewportId::ROOT);
+    match owner {
+        PreviewOwner::OptionsBar => {
+            let hidden = chrome.hidden || chrome.chrome_hidden;
+            let revealed = chrome.revealed == Some(craft::ui::runtime::env::RevealEdge::Top);
+            app.ui.panels.options_bar
+                && (!hidden || revealed)
+                && app.ui.tool.is_type()
+                && crate::dialogs::canvas_input::drag_hint(app).is_none()
+                && app.ui.transform.is_none()
+                && !crate::symmetry_ui::is_open(app)
+                && crate::puppet_ui::bar_key(app).is_none()
+                && crate::perspective_ui::bar_key(app).is_none()
+        }
+        PreviewOwner::TaskBar => crate::type_tool::task_bar::eligible(app),
+        PreviewOwner::CharacterPanel => panel_shown(app, chrome, "character"),
+        PreviewOwner::PropertiesPanel => {
+            panel_shown(app, chrome, "properties")
+                && crate::type_tool::target(app).is_some_and(|(layer, _)| p.layers.iter().any(|l| l.0 == layer) && !mask_shown(app, layer))
+        }
+    }
+}
+
+/// The Properties panel shows the mask controls of type layer `layer` in place of its Character controls (#23896).
+fn mask_shown(app: &PhotocraftApp, layer: u64) -> bool {
+    let Some(l) = app.session.active().and_then(|st| st.doc.layer(LayerId(layer))) else { return false };
+    crate::mask_props_ui::targeted(app, l) || crate::mask_props_ui::vector_targeted(app, l)
+}
+
+/// Whether panel `id` shows: in front in the layout, and not hidden with the shell's panels unless an edge reveal
+/// shows them again.
+pub(crate) fn panel_shown(app: &PhotocraftApp, chrome: craft::ui::shell::ChromeState, id: &str) -> bool {
+    let hidden = chrome.hidden || chrome.chrome_hidden || chrome.panels_hidden;
+    let revealed = matches!(chrome.revealed, Some(craft::ui::runtime::env::RevealEdge::Start | craft::ui::runtime::env::RevealEdge::End));
+    (!hidden || revealed || crate::panel_docking::shows_over_hidden(app, id)) && crate::panel_docking::is_front(app, id)
+}
+
 /// Follows the family a font picker or the type bar reports: `preview` is the family under the
 /// pointer or keyboard lead (`None`: none, which ends the preview), `rested` the one the lead has
 /// rested on. An installed family previews at once. A served family is not on the box yet and
 /// previewing it asks the host for the whole family, so it previews only once `rested` names it;
 /// sweeping a menu would otherwise download every family the pointer passes.
+#[cfg(test)]
 pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Option<&str>) {
+    follow_from(app, None, preview, rested);
+}
+
+/// Follows a hovered family reported by `owner`. Ending reports clear only the preview owned by
+/// that control so another font control's preview stays intact (#5152).
+pub(crate) fn follow_from(app: &mut PhotocraftApp, owner: Option<PreviewOwner>, preview: Option<&str>, rested: Option<&str>) {
     let Some(family) = preview else {
-        if app.type_font_preview.is_some() {
+        if app.type_font_preview.as_ref().is_some_and(|p| p.family.is_some() && (owner.is_none() || p.owner == owner)) {
             clear(app);
         }
         return;
@@ -86,7 +161,7 @@ pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Opt
         None => !photocraft_text::served::families().iter().any(|f| f == family),
     };
     if installed || rested == Some(family) {
-        set(app, family.to_owned());
+        set_with_owner(app, owner, family.to_owned());
     }
 }
 
@@ -94,11 +169,11 @@ pub(crate) fn follow(app: &mut PhotocraftApp, preview: Option<&str>, rested: Opt
 /// rendered one's and whether a background render has finished. The hover is input to the font list, not to the
 /// canvas, and a background render lands with no input at all.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(u64, Option<u64>, bool, bool)> {
-    let p = app.type_font_preview.as_ref().filter(|p| p.family.is_some())?;
+    let p = app.type_font_preview.as_ref().filter(|p| p.family.is_some() && owner_shown(app))?;
     // A finished stale render frees the render slot, so the hovered family can start.
     let done = p.running.as_ref().is_some_and(|r| r.done.load(Ordering::Acquire)) || p.stale.as_ref().is_some_and(|d| d.load(Ordering::Acquire));
     // A family found once the shared text engine is free again: the canvas asks for it then.
-    let installed = p.family.as_deref().is_some_and(installed);
+    let installed = p.ready(false).flatten().unwrap_or(false);
     Some((p.key, p.shown.as_ref().map(|(key, _)| *key), done, installed))
 }
 
@@ -110,6 +185,10 @@ fn in_background(app: &PhotocraftApp) -> bool {
 /// The document to show for document `idx`: the session document with the newest rendered hovered family, or `None`
 /// (the document itself) while there is none.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
+    if !owner_shown(app) {
+        clear(app);
+        return None;
+    }
     let p = app.type_font_preview.as_ref()?;
     let st = app.session.documents().get(idx)?;
     if st.doc.id != p.document || st.revision != p.revision {
@@ -118,7 +197,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     // A served family not fetched yet shows the document until it arrives.
     // Without background jobs the preview renders here and waits for the engine anyway.
     let wait = !in_background(app);
-    match p.family.as_deref().map(|family| availability(family, wait)) {
+    match p.ready(wait) {
         Some(Some(true)) => {}
         // The engine is busy and its family list does not know the family yet: ask again shortly, never wait.
         Some(None) => {
@@ -140,11 +219,6 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     let (key, doc) = p.shown.as_ref()?;
     Some((doc.clone(), *key))
-}
-
-/// The hovered family is installed: it can be laid out now. A served family is fetched first.
-fn installed(family: &str) -> bool {
-    availability(family, false).unwrap_or(false)
 }
 
 /// How soon the canvas asks again for a family [`availability`] could not answer while the engine was busy.
@@ -196,9 +270,8 @@ type StyledLayers = Vec<(LayerId, TextLayer)>;
 /// is no text layer.
 fn styled(app: &PhotocraftApp, idx: usize) -> Option<(StyledLayers, f32, PixelFormat)> {
     let p = app.type_font_preview.as_ref()?;
-    let family = p.family.as_deref()?;
     // While the engine is busy the family counts: the layout waits for the engine anyway.
-    if availability(family, false) == Some(false) {
+    if p.ready(false)? == Some(false) {
         return None;
     }
     let st = app.session.documents().get(idx)?;
@@ -207,9 +280,15 @@ fn styled(app: &PhotocraftApp, idx: usize) -> Option<(StyledLayers, f32, PixelFo
         let LayerContent::Text(t) = &st.doc.layer(id)?.content else { return None };
         let mut t = t.clone();
         let (start, end) = p.range.map_or((0, t.text.len()), |[a, b]| (photocraft_text::byte_index(&t.text, a), photocraft_text::byte_index(&t.text, b)));
-        photocraft_engine::type_cmds::style_range(&mut t, start, end, &|style| {
-            photocraft_engine::type_cmds::apply_char_props(style, &p.props);
-        });
+        if p.paragraphs {
+            photocraft_engine::type_cmds::style_paragraphs(&mut t, start, end, &|style| {
+                photocraft_engine::type_cmds::apply_para_props(style, &p.props);
+            });
+        } else {
+            photocraft_engine::type_cmds::style_range(&mut t, start, end, &|style| {
+                photocraft_engine::type_cmds::apply_char_props(style, &p.props);
+            });
+        }
         layers.push((id, t));
     }
     Some((layers, st.doc.resolution_dpi, st.doc.pixel_format()))
@@ -333,7 +412,12 @@ fn spawn(key: u64, attempt: u64, layers: Vec<(LayerId, TextLayer)>, dpi: f32, fo
     Some(Running { key, attempt, layers, rx, done })
 }
 
+#[cfg(test)]
 pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
+    set_with_owner(app, None, family);
+}
+
+fn set_with_owner(app: &mut PhotocraftApp, owner: Option<PreviewOwner>, family: String) {
     // A caret's font formats subsequent typing, not the existing layer's pixels.
     if app.ui.text_edit.as_ref().is_some_and(|ed| ed.caret == ed.anchor) {
         clear(app);
@@ -354,7 +438,7 @@ pub(crate) fn set(app: &mut PhotocraftApp, family: String) {
     }
     photocraft_text::served::request(&family);
     let props = json!({"font": family});
-    show(app, vec![layer], range, family, props);
+    show(app, owner, vec![layer], range, family, props, false);
 }
 
 /// Previews the face a Match Font row stands for on `layers` (the selected type layers); `props`
@@ -368,17 +452,37 @@ pub(crate) fn set_face(app: &mut PhotocraftApp, layers: Vec<LayerId>, family: St
         clear(app);
         return;
     }
-    show(app, layers, None, family, props);
+    show(app, None, layers, None, family, props, false);
 }
 
-fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>, family: String, props: Value) {
+/// Previews paragraph keys (`type.setStyle`'s) on the paragraphs of `layer` that the characters `range` touch, a bare
+/// caret's own included. The document is not touched.
+pub(crate) fn set_paragraphs(app: &mut PhotocraftApp, layer: LayerId, range: [usize; 2], props: Value) {
+    let text = app.session.active().is_some_and(|st| matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Text(_))));
+    if text {
+        show(app, None, vec![layer], Some(range), String::new(), props, true);
+    } else {
+        clear_paragraphs(app);
+    }
+}
+
+/// Ends a preview [`set_paragraphs`] started; a font's stays.
+pub(crate) fn clear_paragraphs(app: &mut PhotocraftApp) {
+    if app.type_font_preview.as_ref().is_some_and(|p| p.paragraphs) {
+        clear(app);
+    }
+}
+
+fn show(app: &mut PhotocraftApp, owner: Option<PreviewOwner>, layers: Vec<LayerId>, range: Option<[usize; 2]>, family: String, props: Value, paragraphs: bool) {
     let Some(st) = app.session.active() else {
         clear(app);
         return;
     };
     let (doc_id, revision) = (st.doc.id, st.revision);
-    let same_target = |p: &TypeFontPreview| p.document == doc_id && p.revision == revision && p.layers == layers && p.range == range;
-    if app.type_font_preview.as_ref().is_some_and(|p| p.family.as_deref() == Some(family.as_str()) && p.props == props && same_target(p)) {
+    let same_target =
+        |p: &TypeFontPreview| p.paragraphs == paragraphs && p.document == doc_id && p.revision == revision && p.layers == layers && p.range == range;
+    if let Some(p) = app.type_font_preview.as_mut().filter(|p| p.family.as_deref() == Some(family.as_str()) && p.props == props && same_target(p)) {
+        p.owner = owner;
         return;
     }
     let original_area = layers.iter().filter_map(|id| st.doc.layer(*id).and_then(|l| l.surface())).fold(Rect::EMPTY, |all, s| all.union(&s.tile_bounds()));
@@ -386,6 +490,7 @@ fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>
     // Another family of the same text keeps what is rendered and rendering: the canvas shows it until the new
     // family's render lands. A failed family is tried again once the pointer comes back to it.
     if let Some(p) = app.type_font_preview.as_mut().filter(|p| same_target(p)) {
+        p.owner = owner;
         p.family = Some(family);
         p.props = props;
         p.key = key;
@@ -400,8 +505,10 @@ fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>
         revision,
         layers,
         range,
+        owner,
         family: Some(family),
         props,
+        paragraphs,
         key,
         attempt: 0,
         shown: None,
@@ -417,19 +524,23 @@ fn show(app: &mut PhotocraftApp, layers: Vec<LayerId>, range: Option<[usize; 2]>
 
 /// The family the preview shows now, if any.
 pub(crate) fn shown_family(app: &PhotocraftApp) -> Option<&str> {
-    app.type_font_preview.as_ref().and_then(|p| p.family.as_deref())
+    app.type_font_preview.as_ref().and_then(|p| p.family.as_deref()).filter(|family| !family.is_empty())
 }
 
 /// Ends the preview. A render still computing becomes stale: its result is dropped when it lands, and it keeps the
 /// render slot until then.
 pub(crate) fn clear(app: &mut PhotocraftApp) {
-    if let Some(p) = app.type_font_preview.as_mut() {
+    if let Some(p) = app.type_font_preview.as_mut()
+        && p.family.is_some()
+    {
         p.family = None;
+        p.owner = None;
         p.shown = None;
         if let Some(r) = p.running.take() {
             p.stale = Some(r.done);
         }
         p.failed = None;
+        app.ctx().request_repaint();
     }
 }
 

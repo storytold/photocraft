@@ -39,8 +39,32 @@ fn app_with(files: Arc<ScriptedFiles>) -> (Box<PhotocraftApp>, Arc<ScriptedFiles
     (app, files, written)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
+fn selected_native_file_paths_can_reach_a_bounded_reader_without_preloading() {
+    let (mut app, files, _) = app();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("small.abr");
+    std::fs::write(&path, b"small selected file").unwrap();
+    let received = Rc::new(RefCell::new(None::<String>));
+    let captured = received.clone();
+    app.pick_file_filtered_with_path(&["abr"], move |_, file| {
+        match file {
+            crate::file_dialog::PickedFile::Path(path) => *captured.borrow_mut() = Some(path),
+            crate::file_dialog::PickedFile::Contents(_, _) => panic!("a native selection keeps its path"),
+        }
+        Ok(json!(null))
+    })
+    .unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    // If the picker reads the file before calling us, this removal makes the regression fail.
+    std::fs::remove_file(&path).unwrap();
+    app.poll_file_dialog();
+    assert_eq!(received.borrow().as_deref(), Some(path.to_string_lossy().as_ref()));
+}
+
+#[test]
+fn the_save_pickers_identify_save_as_and_save_a_copy() {
     use craft::host::target::Os;
 
     for os in [Os::Mac, Os::Windows, Os::Linux] {
@@ -51,7 +75,8 @@ fn the_mac_save_pickers_identify_save_as_and_save_a_copy() {
             menus::invoke(&mut app, &ctx, command, json!({})).unwrap();
             let request = files.requests().pop().expect("a save picker request");
             assert_eq!(request.kind, PickKind::Save);
-            let expected = (os == Os::Mac && !label.is_empty()).then_some(label);
+            // Titled on every OS, not only macOS (#26070).
+            let expected = (!label.is_empty()).then_some(label);
             assert_eq!(request.title.as_deref(), expected, "{command} on {os:?}");
             cancel(&files);
             app.poll_file_dialog();
@@ -164,6 +189,28 @@ fn hidden_system_picker_can_keep_waiting_and_accept_a_native_answer() {
     assert!(!app.file_dialog_open());
     assert_eq!(files.requests().len(), 1, "an answer already received wins over switching pickers");
     assert_eq!(*written.borrow(), ["/pics/native.pcraft"]);
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_new_pick_falls_back_only_for_a_pending_native_save() {
+    use craft::host::Files;
+    for (pending_request, has_file_panels, should_fallback) in [
+        (PickRequest::save("pending-save"), true, true),
+        (PickRequest::save("no-panels"), false, false),
+        (PickRequest::open("forgotten-open"), true, false),
+        (PickRequest::folder("forgotten-folder"), true, false),
+        (PickRequest::save("in-app-fallback").fallback(true), true, false),
+    ] {
+        let (mut app, files, _) = app();
+        if has_file_panels {
+            app.services.file_panels.get_or_insert_with(|| craft::dialogs::service::FileService::new(craft::host::Wake::none()).1);
+        }
+        files.pick(pending_request);
+        assert!(files.pending_pick().is_some(), "the scripted provider reports its pending request");
+        app.ask_folder(|_, _| Ok(json!({}))).unwrap();
+        assert_eq!(last_request(&files).fallback, should_fallback);
+    }
 }
 
 #[test]
@@ -368,9 +415,16 @@ fn layered_save_respects_explicit_jpeg_choices() {
     confirm_options(&mut app);
     assert_eq!(*written.borrow(), ["/exports/chosen.jpeg"]);
     assert_eq!(app.session.active().unwrap().path.as_deref(), Some("/pics/My image.JPEG"));
-    // Explicit command paths carry the same choice and bypass the picker: without a JPEG answer
-    // JPEG Options still asks, and a `quality` answers it.
-    for command in ["file.save", "file.saveAs"] {
+    // Save As with an explicit path refuses the JPEG instead: it can't keep the layers, and the
+    // copy is Save a Copy's (#26060).
+    let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/exports/chosen.jpg", "quality": 8})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(files.requests().is_empty() && parked(&app).is_none() && written.borrow().is_empty());
+    // File › Save's explicit path carries the same choice and bypasses the picker: without a JPEG
+    // answer JPEG Options still asks, and a `quality` answers it.
+    {
+        let command = "file.save";
         let (mut app, files, written) = jpeg_app(Some("/pics/My image.JPEG"), true);
         menus::invoke(&mut app, &ctx, command, json!({"path": "/exports/chosen.jpg"})).unwrap();
         assert!(!app.file_dialog_open() && files.requests().is_empty());
@@ -407,6 +461,24 @@ fn plain_save_of_a_flat_jpeg_asks_jpeg_options_and_records_a_plain_save() {
     app.run("actions.stop", json!({})).unwrap();
     assert_eq!(*written.borrow(), ["/pics/photo.jpg"]);
     assert_eq!(app.session.actions().list.action(0).unwrap().steps, [ActionStep::new("file.save", json!({}))]);
+}
+
+/// #32920: a plain Save that waited in JPEG Options does not write the file it was parked for once that is no longer the
+/// document's file: the document lost its file, was given another one, or its file is in question.
+#[test]
+fn a_plain_save_waiting_for_its_options_does_not_write_a_file_it_lost() {
+    for (path, in_question) in [(None, false), (Some("/pics/other.jpg"), false), (Some("/pics/photo.jpg"), true)] {
+        let ctx = egui::Context::default();
+        let (mut app, _files, written) = jpeg_app(Some("/pics/photo.jpg"), false);
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert!(parked(&app).is_some());
+        let st = app.session.active_mut().unwrap();
+        st.path = path.map(str::to_owned);
+        st.file_in_question = in_question;
+        confirm_options(&mut app);
+        assert!(written.borrow().is_empty(), "{path:?}, in question: {in_question}: {:?}", written.borrow());
+        assert!(app.ui.status_error, "{path:?}, in question: {in_question}: {}", app.ui.status);
+    }
 }
 
 /// A plain Save confirmed in the dialog keeps a changed JPEG Options answer in its recorded step,
@@ -657,6 +729,35 @@ fn scripts_browse_extendscript_picks_report_the_error() {
     app.poll_file_dialog();
     assert!(app.ui.status_error);
     assert!(app.ui.status.contains("not Photoshop ExtendScript"), "{}", app.ui.status);
+}
+
+#[test]
+fn untitled_save_as_starts_in_the_last_open_or_save_folder_while_it_exists() {
+    let (mut first, _, _) = app();
+    let last = tempfile::tempdir().unwrap();
+    first.push_recent(&last.path().join("previous.psd").to_string_lossy());
+    let recent = first.session.prefs().file_handling.recent_files.clone();
+    let (mut app, files, _) = app();
+    app.session.prefs.edit(|p| p.file_handling.recent_files = recent);
+    app.sync_recent();
+    let ctx = app.ctx().clone();
+    let export = tempfile::tempdir().unwrap();
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    answer(&files, chose(&export.path().join("export.png").to_string_lossy()));
+    app.poll_file_dialog();
+
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(last.path()));
+    cancel(&files);
+    app.poll_file_dialog();
+    last.close().unwrap();
+    menus::invoke(&mut app, &ctx, "file.saveAs", json!({})).unwrap();
+    assert!(last_request(&files).directory.is_none());
+    cancel(&files);
+    app.poll_file_dialog();
+
+    app.pick_export("export.png", |_, _| Ok(Value::Null)).unwrap();
+    assert_eq!(last_request(&files).directory.as_deref(), Some(export.path()));
 }
 
 #[test]
@@ -930,6 +1031,55 @@ fn replace_contents_picks_a_file_for_every_instance() {
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
 }
 
+/// A file picked on the desktop arrives by its full path, but the contents and the layer names that follow the
+/// source file take only its file name.
+#[test]
+fn replace_contents_from_a_desktop_path_names_layers_by_the_file_name() {
+    let (mut app, files, _, ids) = smart_app();
+    let ctx = egui::Context::default();
+    let png = photocraft_io::export(&app.session.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("art.png".into(), png.clone())]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.session
+        .edit("name", |doc, _| {
+            for id in ids {
+                doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().name = "art copy".into();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.png");
+    std::fs::write(&path, &png).unwrap();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let doc = &app.session.active().unwrap().doc;
+    for id in ids {
+        assert!(matches!(smart_source(&app, id), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "fresh.png"));
+        assert_eq!(doc.layer(photocraft_doc::LayerId(id)).unwrap().name, "fresh copy");
+    }
+}
+
+#[test]
+fn replace_contents_opens_no_picker_for_several_selected_smart_objects() {
+    let (mut app, files, _, [a, b]) = smart_app();
+    let ctx = egui::Context::default();
+    app.run("layer.select", json!({"layer": b, "mode": "add"})).unwrap();
+    let before = ids_sources(&app, [a, b]);
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap_err();
+    assert!(err.to_string().contains("one smart object"), "{err}");
+    assert_eq!(files.open(), 0, "no picker is opened");
+    assert_eq!(ids_sources(&app, [a, b]), before);
+}
+
+fn ids_sources(app: &PhotocraftApp, ids: [u64; 2]) -> [photocraft_doc::SmartSource; 2] {
+    ids.map(|id| smart_source(app, id))
+}
+
 /// Layer › Smart Objects › Relink to File… (and the layer context menu item) asks for a file and
 /// links every instance to its path; it ran without a path before, so it always failed.
 #[test]
@@ -1035,8 +1185,49 @@ fn export_contents_suggests_the_contents_file_name() {
 }
 
 #[test]
+fn export_contents_of_a_linked_or_unknown_layer_opens_no_picker() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    let dir = tempfile::tempdir().unwrap();
+    let linked = dir.path().join("linked.pcraft");
+    // A call that names a layer and no path reaches the desktop handler, which refuses an unknown layer with the engine's
+    // reason before it opens a picker.
+    let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": 999_999})).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(files.open(), 0, "no picker for an unknown layer");
+    app.run("layer.smartObjects.convertToLinked", json!({"layer": a, "path": linked.to_str().unwrap()})).unwrap();
+    for params in [json!({}), json!({"layer": a})] {
+        let err = menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", params.clone()).unwrap_err();
+        assert!(err.contains("linked"), "{params}: {err}");
+        assert_eq!(files.open(), 0, "no picker for a linked smart object: {params}");
+    }
+    assert!(written.borrow().is_empty());
+}
+
+#[test]
+fn export_contents_naming_its_layer_asks_for_that_smart_object_or_writes_to_the_path() {
+    let (mut app, files, written, [a, _]) = smart_app();
+    let ctx = egui::Context::default();
+    // A pixel layer on top is the active one: only the named layer can be what is exported.
+    app.run("layer.new.layer", json!({})).unwrap();
+    assert!(menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({})).is_err(), "the active pixel layer is refused");
+    assert_eq!(files.open(), 0);
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a})).unwrap();
+    assert_eq!(asked_save(&files), "Layer 1.pcraft", "the picker is for the named smart object");
+    answer(&files, chose("/out/named.pcraft"));
+    app.poll_file_dialog();
+    assert_eq!(*written.borrow(), ["/out/named.pcraft"]);
+    // With a path the engine writes the file, and no picker opens.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("direct.pcraft");
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.exportContents", json!({"layer": a, "path": out.to_str().unwrap()})).unwrap();
+    assert_eq!(files.open(), 0, "no picker when the call gives its path");
+    assert!(std::fs::metadata(&out).is_ok_and(|m| m.len() > 0));
+}
+
+#[test]
 fn convert_to_linked_asks_where_to_write_the_contents() {
-    let (mut app, files, _, ids) = smart_app();
+    let (mut app, files, _, [id, copy]) = smart_app();
     let ctx = egui::Context::default();
     let dir = std::env::temp_dir().join(format!("pcraft-convert-linked-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1048,9 +1239,8 @@ fn convert_to_linked_asks_where_to_write_the_contents() {
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert!(std::fs::metadata(&path).is_ok_and(|m| m.len() > 0));
     std::fs::remove_dir_all(&dir).ok();
-    for id in ids {
-        assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path: path.clone() });
-    }
+    assert_eq!(smart_source(&app, id), photocraft_doc::SmartSource::Linked { path });
+    assert!(matches!(smart_source(&app, copy), photocraft_doc::SmartSource::Embedded { .. }), "the copy stays embedded (#26917)");
 }
 
 #[test]
@@ -1176,6 +1366,22 @@ fn saving_over_the_file_of_another_open_document_detaches_it() {
     assert_eq!(*written.borrow(), [a.clone(), a]);
 }
 
+/// A Save a Copy the user approved over the document's own file plays back: its step says so (#17197).
+#[test]
+fn a_recorded_copy_over_the_own_file_replays() {
+    let (mut app, files, written) = app();
+    let own = joined("/pics", "a.psd");
+    app.save_as(Some(own.clone())).unwrap();
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.saveACopy", json!({})).unwrap();
+    answer(&files, chose(&own));
+    app.poll_file_dialog();
+    let (command, step) = app.session.journal.last().cloned().unwrap();
+    assert_eq!(command, "file.saveACopy");
+    app.replay_save(&command, &step).unwrap();
+    assert_eq!(written.borrow().len(), 3, "Save As, the copy and its replay");
+}
+
 #[test]
 fn cancelling_multi_layer_quick_export_writes_nothing() {
     let (mut app, files, written) = app();
@@ -1239,24 +1445,62 @@ fn openraster_save_never_overwrites_what_it_cannot_hold() {
     assert!(!st.is_dirty());
 }
 
-/// Save As to OpenRaster of a document it can't hold writes a copy, as Photoshop does for formats
-/// that can't keep everything: the document keeps its file and its unsaved state. An automation
-/// save without a path won't overwrite such an .ora either.
+/// Save As to OpenRaster of a document it can't hold is refused and names Save a Copy (#26060):
+/// nothing is written, and the document keeps its file and its unsaved state. An automation save
+/// without a path won't overwrite such an .ora either.
 #[test]
-fn save_as_openraster_of_what_it_cannot_hold_is_a_copy() {
+fn save_as_openraster_of_what_it_cannot_hold_is_refused() {
     let (mut app, _files, written) = app();
     app.run("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     app.session.active_mut().unwrap().path = Some("/pics/art.psd".into());
     let ctx = egui::Context::default();
-    menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap();
-    assert_eq!(*written.borrow(), ["/pics/copy.ora"]);
+    let refused = menus::invoke(&mut app, &ctx, "file.saveAs", json!({"path": "/pics/copy.ora"})).unwrap_err();
+    assert!(refused.contains("Save a Copy"), "{refused}");
+    assert!(written.borrow().is_empty(), "no copy is written");
     let st = app.session.active().unwrap();
     assert_eq!(st.path.as_deref(), Some("/pics/art.psd"), "the document keeps its file");
     assert!(st.is_dirty());
     app.session.active_mut().unwrap().path = Some("/pics/art.ora".into());
     let err = app.save_automation(None).unwrap_err();
     assert!(err.contains("OpenRaster"), "{err}");
+    assert!(written.borrow().is_empty());
+}
+
+/// A PSD keeps one frame of a video layer, so File › Save on the document's own PSD doesn't
+/// overwrite it: a notice says what the file can't keep and Save As opens on a .pcraft file. A
+/// save to a PSD or PSB path, given with the command or by an automation save, writes a copy: the document
+/// keeps its file and its unsaved state. An automation save without a path is refused.
+#[test]
+fn a_psd_save_never_counts_as_saving_the_frames_of_video_layers() {
+    let (mut app, files, written) = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/clip.psd".into());
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd"], "without a video layer the PSD holds the document");
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let notices = app.ui.notices.len();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(written.borrow().len(), 1, "the PSD is not overwritten");
+    assert_eq!(asked_save(&files), "/pics/clip.pcraft", "Save As offers the format that keeps the frames");
+    assert_eq!(app.ui.notices.len(), notices + 1);
+    assert!(app.ui.notices.last().unwrap().lines.len() > 1, "the notice names what the PSD can't keep: {:?}", app.ui.notices.last().unwrap().lines);
+    cancel(&files);
+    app.poll_file_dialog();
+    assert!(app.save_automation(None).is_err(), "an automation save without a path is refused");
     assert_eq!(written.borrow().len(), 1);
+
+    let automation = written.clone();
+    app.services.automation_write = Some(Box::new(move |path: &str, _: &[u8]| {
+        automation.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    menus::invoke(&mut app, &ctx, "file.save", json!({"path": "/pics/copy.psd"})).unwrap();
+    app.save_automation(Some("/pics/automation.psb".into())).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd", "/pics/copy.psd", "/pics/automation.psb"]);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("/pics/clip.psd"), "the document keeps its file");
+    assert!(st.is_dirty(), "the frames are still unsaved");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1322,6 +1566,23 @@ fn changed_by_another_app(disk: &Disk, path: &str) {
 /// The changed-on-disk question of a Save, when one is open.
 fn disk_prompt(app: &PhotocraftApp) -> Option<DialogId> {
     crate::dialogs::alerts::prompt_tagged::<crate::disk_change_prompt::HeldSave>(app)
+}
+
+/// A replayed Save a Copy approved over the document's own file is this app's write: the next Save
+/// does not ask about it, and the document stays unsaved.
+#[test]
+fn an_approved_replayed_copy_over_the_own_file_is_no_outside_change() {
+    let (mut app, _files, written) = app();
+    let ctx = app.ctx().clone();
+    let disk = on_disk(&mut app);
+    changed_by_another_app(&disk, "/pics/a.psd");
+    app.opened_from("/pics/a.psd");
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.replay_save("file.saveACopy", &json!({"path": "/pics/a.psd", "overwrite": true})).unwrap();
+    assert!(app.has_unsaved_work(), "a copy leaves the document unsaved");
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert!(disk_prompt(&app).is_none());
+    assert_eq!(*written.borrow(), ["/pics/a.psd", "/pics/a.psd"]);
 }
 
 #[test]
@@ -1594,6 +1855,32 @@ fn a_scripted_quality_survives_the_changed_on_disk_prompt() {
     assert_eq!(app.session.journal.last(), Some(&("file.save".to_string(), json!({"quality": 5}))));
 }
 
+/// #28449: so does an answer about a PSD's merged image, which Replace writes instead of the file's own choice.
+#[test]
+fn a_scripted_merged_image_answer_survives_the_changed_on_disk_prompt() {
+    let path = "/pics/a.psd";
+    for own in [true, false] {
+        let (mut app, _files, written) = app();
+        let ctx = app.ctx().clone();
+        let asked: Rc<RefCell<Vec<bool>>> = Rc::default();
+        let seen = asked.clone();
+        app.services.export = Some(Box::new(move |_: &photocraft_doc::Document, _: &str, s: &crate::ExportSettings| {
+            seen.borrow_mut().push(s.psd_maximize_compatibility);
+            Ok((b"out".to_vec(), Vec::new()))
+        }));
+        let disk = on_disk(&mut app);
+        changed_by_another_app(&disk, path);
+        app.opened_from(path);
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.session.active_mut().unwrap().note_merged_image(path, own);
+        changed_by_another_app(&disk, path);
+        menus::invoke(&mut app, &ctx, "file.save", json!({"maximizeCompatibility": !own})).unwrap();
+        let id = disk_prompt(&app).expect("Save asks first");
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+        assert_eq!((written.borrow().as_slice(), asked.borrow().as_slice()), (&[path.to_string()][..], &[!own][..]));
+    }
+}
+
 /// File › Save a Copy suggests "<name> copy", and with Preferences › File Handling › Do not
 /// append "copy" to filename when saving a copy, the document's own name, as in Photoshop
 /// (#8080). The preference goes through `prefs.set` like the Preferences dialog's checkbox.
@@ -1625,21 +1912,45 @@ fn parameterized_import_without_a_path_keeps_the_scripted_csv_picker() {
 
 #[test]
 fn import_variable_data_sets_menu_alerts_on_a_bad_file() {
-    let (mut app, files, _) = app();
-    let ctx = egui::Context::default();
-    let layer = app.session.active().unwrap().doc.layers[0].id.0;
-    app.run("image.variables.define", json!({"defs": [{"name": "headline", "layer": layer, "type": "textReplacement"}]})).unwrap();
-    crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
-    answer(&files, Picked::Contents(vec![("sets.csv".into(), b"headline,extra\nHello,x\n".to_vec())]));
-    app.poll_file_dialog();
-    // Refused: nothing imported, and the user gets an alert that says why (#13923).
-    assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
-    let ids = crate::dialogs::alerts::alerts(&app);
-    assert_eq!(ids.len(), 1);
-    let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
-    let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.contains("more names than the document has variables"), "{message}");
-    assert_eq!(app.ui.status, message);
+    let cases: &[(&[u8], &str)] = &[
+        (
+            b"Title,Badge,Extra\nHello,true,x\n",
+            "Could not parse the file contents as a data set. There were too many variable names in the first line of the text file.",
+        ),
+        (b"Title\nHello\n", "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file."),
+        (
+            b"Title;Badge\nHello;true\n",
+            "Could not parse the file contents as a data set. There were not enough variable names in the first line of the text file.",
+        ),
+        (b"title,Badge\nHello,true\n", "Could not parse the file contents as a data set. The name 'title' is not a variable in the current document."),
+        (b"Title,Badge\nHello,true\nWorld\n", "Could not parse the file contents as a data set. Data set 2 was incomplete."),
+        (b"Title,Badge\nHello,\n", "Could not parse the file contents as a data set. Data set 1 was incomplete."),
+        (b"Title,Badge\nHello,true\nWorld,false,extra\n", "Could not parse the file contents as a data set. Too many values were listed for data set 2."),
+    ];
+    for &(bytes, want) in cases {
+        let (mut app, files, _) = app();
+        let ctx = egui::Context::default();
+        let layer = app.session.active().unwrap().doc.layers[0].id.0;
+        app.run(
+            "image.variables.define",
+            json!({"defs": [
+                {"name": "Title", "layer": layer, "type": "textReplacement"},
+                {"name": "Badge", "layer": layer, "type": "visibility"},
+            ]}),
+        )
+        .unwrap();
+        crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
+        answer(&files, Picked::Contents(vec![("sets.csv".into(), bytes.to_vec())]));
+        app.poll_file_dialog();
+        // Refused: nothing imported, and the user gets the measured alert wording (#13923, #21725).
+        assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
+        let ids = crate::dialogs::alerts::alerts(&app);
+        assert_eq!(ids.len(), 1);
+        let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
+        let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
+        assert_eq!(message, want);
+        assert_eq!(app.ui.status, message);
+    }
 }
 
 #[test]
@@ -1649,13 +1960,13 @@ fn import_variable_data_sets_menu_alerts_on_an_empty_file() {
     crate::menus::invoke(&mut app, &ctx, "file.import.variableDataSets", json!({"delimiter": ","})).unwrap();
     answer(&files, Picked::Contents(vec![("sets.csv".into(), b"\n  \n".to_vec())]));
     app.poll_file_dialog();
-    // An empty file is refused like any other that does not fit: an alert, and the prefixed message (#13923).
+    // An empty file keeps its own sentence after the measured prefix (#13923, #21725).
     assert!(app.session.active().unwrap().doc.variables.data_sets.is_empty());
     let ids = crate::dialogs::alerts::alerts(&app);
     assert_eq!(ids.len(), 1);
     let dialog = app.framework.dialogs.open_dialogs().into_iter().find(|d| d.id == ids[0]).expect("listed");
     let message = dialog.fields.expect("alert reports its fields")["message"].as_str().expect("message").to_string();
-    assert!(message.starts_with("This file can't be imported as data sets."), "{message}");
+    assert_eq!(message, "Could not parse the file contents as a data set. The file is empty: it has no first line of variable names.");
     assert_eq!(app.ui.status, message);
 }
 
@@ -1674,6 +1985,18 @@ fn export_start_dir_prefers_an_existing_remembered_folder() {
     assert_eq!(export_start_dir(Some(""), doc.clone(), all_exist), doc);
     assert_eq!(export_start_dir(None, None, all_exist), None);
     assert_eq!(export_start_dir(Some("/renders"), None, none_exist), None);
+}
+
+/// A start folder on a server that is off holds up its dialog only for the limit.
+#[test]
+fn a_folder_that_does_not_answer_counts_as_gone() {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let exists = answers_yes_within(std::time::Duration::from_millis(10), move || {
+        let _ = released.recv_timeout(std::time::Duration::from_secs(5));
+        true
+    });
+    assert!(!exists, "the check waited for the answer");
+    drop(release);
 }
 
 /// #10192: exports start in the last successfully exported folder, across documents; a failed or

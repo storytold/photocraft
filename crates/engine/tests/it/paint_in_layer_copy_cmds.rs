@@ -486,6 +486,8 @@ fn the_sources_patterns_come_along_once() {
         Ok(())
     })
     .unwrap();
+    // Only the patterns the copied layers use come along, so the copied layer needs one.
+    s.execute("layer.layerStyle.patternOverlay", json!({"pattern": pat.id})).unwrap();
     s.execute("layer.copyToDocument", json!({"document": 1})).unwrap();
     assert_eq!(doc(&s, 1).patterns.iter().filter(|p| p.id == pat.id).count(), 1);
     s.set_active(0);

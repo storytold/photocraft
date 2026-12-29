@@ -1,7 +1,6 @@
 //! #10882: the Layers panel filter's Selected type and Select › Isolate Layers, which is that type, against the
 //! measured cases: Selected lists the layers selected when it was picked without the groups that hold them, keeps that
-//! set while the selection changes, says "No layers match the filter." with nothing selected, and Isolate Layers
-//! switches the filter to it and back.
+//! set while the selection changes, and Isolate Layers switches the filter to it and back.
 
 use craft::layers::ui::filter::FilterBy;
 use egui::Modifiers;
@@ -11,10 +10,10 @@ use photocraft_doc::{Layer, LayerId, PixelFormat};
 use photocraft_engine::Session;
 use serde_json::{Value, json};
 
-use crate::layers_panel_nodes::{H, click, harness, layer_id, name_point, row_drawn};
+use crate::layers_panel_nodes::{H, click, layer_id, name_point, panel_harness, row_drawn};
 
 /// Background, "Outer" (a group holding "Deep"), "Loose" and "Other" on top; "Deep" and "Loose" selected, "Loose"
-/// active, in the real window.
+/// active, in the Layers panel.
 fn fixture() -> H {
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
@@ -25,7 +24,7 @@ fn fixture() -> H {
         Ok(())
     })
     .unwrap();
-    let mut h = harness(s);
+    let mut h = panel_harness(s);
     select(&mut h, &["Deep", "Loose"]);
     h
 }
@@ -59,7 +58,7 @@ fn control(h: &mut H, method: &str, params: Value) -> Value {
 
 /// Pick `label` in the panel's filter type select with the pointer.
 fn pick_type(h: &mut H, label: &str) {
-    let select = h.get_by_role_and_label(Role::ComboBox, "Filter type").rect().center();
+    let select = h.get_by_role_and_label(Role::ComboBox, "Kind filter type").rect().center();
     click(h, select, Modifiers::NONE);
     let entry = h
         .query_all_by_label(label)
@@ -118,21 +117,42 @@ fn selected_lists_the_snapshot_without_its_groups_and_keeps_it_after_a_click() {
     assert_eq!(inspected["result"]["layerFilter"]["by"], "selected");
 }
 
-/// With nothing selected, Selected lists no row and the list says so.
+/// #27799: under Selected, the copy Layer Via Copy makes is listed above the layer it was made from and selected, and Undo takes
+/// the row away.
 #[test]
-fn selected_with_nothing_selected_says_no_layers_match() {
+fn a_layer_made_under_selected_is_listed_and_selected() {
     let mut h = fixture();
-    h.state_mut().run("select.deselectLayers", json!({})).unwrap();
+    pick_type(&mut h, "Selected");
+    let at = name_point(&h, "Loose");
+    click(&mut h, at, Modifiers::NONE);
+    h.state_mut().run("layer.new.layerViaCopy", json!({})).unwrap();
+    let ctx = h.ctx.clone();
+    super::settle::settle(h.state_mut(), &ctx);
     h.run_steps(4);
-    assert!(selected(&h).is_empty());
-    assert!(h.query_by_label("No layers match the filter.").is_none(), "unfiltered, no message");
-    assert_eq!(control(&mut h, "ui.set", json!({"layerFilter": {"by": "selected"}}))["ok"], true);
-    assert!(rows(&h).is_empty(), "{:?}", rows(&h));
-    assert!(h.query_by_label("No layers match the filter.").is_some(), "the list says nothing matches");
+    let made = "Loose copy";
+    assert!(row_drawn(&h, made), "the copy has a row");
+    assert_eq!(rows(&h), ["Loose", "Deep"], "the rest of the list stays");
+    assert!(name_point(&h, made).y < name_point(&h, "Loose").y, "the copy is above its source");
+    assert_eq!(selected(&h), [made]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(!row_drawn(&h, made), "Undo takes the copy's row away");
+    assert_eq!(rows(&h), ["Loose", "Deep"]);
+
+    // #27800: undoing a delete brings the row and the selection back.
+    select(&mut h, &["Loose"]);
+    h.state_mut().run("layer.delete", json!({})).unwrap();
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Deep"]);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    super::settle::settle(h.state_mut(), &ctx);
+    h.run_steps(4);
+    assert_eq!(rows(&h), ["Loose", "Deep"], "the restored layer has its row again");
+    assert_eq!(selected(&h), ["Loose"]);
 }
 
 /// Select › Isolate Layers switches the filter type to Selected with the current selection and checks its menu item;
-/// run again, it turns the filter off: every row is listed and the set is dropped. Its reply keeps `isolated` and
+/// run again, it switches the filter off (#18186): every row is listed and the set is dropped. Its reply keeps `isolated` and
 /// `layers`.
 #[test]
 fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
@@ -146,7 +166,8 @@ fn isolate_layers_sets_the_type_to_selected_and_turns_it_off_again() {
     let off = h.state_mut().run("select.isolateLayers", json!({})).unwrap();
     h.run_steps(4);
     assert_eq!((off["isolated"].clone(), off["layers"].clone()), (json!(false), json!([])));
-    assert_ne!(h.state().ui.layer_filter.by, FilterBy::Selected);
+    assert!(h.state().ui.layer_filter_off, "the switch is off");
+    assert_eq!(h.state().ui.layer_filter.by, FilterBy::Selected, "the type stays Selected");
     assert_eq!(rows(&h).len(), 5, "every row again: {:?}", rows(&h));
     assert!(isolated(&h).is_empty());
     assert_eq!(checked(&h), Some(false));

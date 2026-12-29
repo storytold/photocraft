@@ -8,6 +8,7 @@ mod actions_panel_menu;
 mod apply_data_set_dialog;
 mod apply_data_set_preview;
 mod batch_export_options;
+mod brush_plain_tips;
 mod brush_reset_defaults;
 mod camera_raw_histogram;
 mod camera_raw_scope;
@@ -16,11 +17,11 @@ mod color_replacement_reset_tip;
 mod crop_ctrl_straighten;
 mod crop_defaults;
 mod crop_options_bar_chrome;
+mod crop_ratio_starts_crop;
 mod crop_task_bar;
 mod display_names;
 mod eraser_reset_defaults;
 mod flatpak_updates;
-mod free_transform_preview_canvas;
 mod gpu_device_loss;
 mod healing_reset_tip;
 // The interactive bench's `#[cfg(test)]` reporting tests: CI runs `--tests`, never examples.
@@ -53,6 +54,15 @@ pub(crate) fn lock(lock: &'static Mutex<()>) -> MutexGuard<'static, ()> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Gives the scratch folder the longer setup wait. Every test calls it before it builds an app,
+/// whether or not it reads the status: the first test of the process to configure the scratch disk
+/// fixes the settings, so one that paused spilling on a slow folder would leave the warning in the
+/// status of every test that follows (`spill::configure` doesn't run again for equal settings).
+pub(crate) fn longer_scratch_wait() {
+    #[cfg(not(target_arch = "wasm32"))]
+    photocraft_raster::spill::use_test_setup_wait(true);
+}
+
 // Tests that draw on a GPU device. nextest runs every test in a `gpu_tests` module in its `gpu`
 // test group (.config/nextest.toml); the rest run on the CPU canvas.
 mod gpu_tests {
@@ -63,7 +73,9 @@ mod gpu_tests {
     mod color_managed_canvas;
     mod display_shadows;
     mod drag_preview_canvas;
+    mod free_transform_preview_canvas;
     mod live_stroke_canvas;
     mod pattern_preview_canvas;
+    mod transform_lone_mask_live;
     mod ui_scale_canvas;
 }
