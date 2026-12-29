@@ -418,21 +418,28 @@ pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec
 /// Join consecutive points with cubic Hermite curves. At a shared point the tangent bisects
 /// the two chords. At either end reflect the other tangent in the chord, so three points on
 /// a circle at equal spacing give its tangents. Use document pixels for angles on a non-square image.
+/// What the rounding of fractions to pixels leaves over neither makes a point of its own nor turns a straight line.
 fn path_segments<'a>(p: &'a BlurPath, bounds: Rect, segs: &mut Vec<MotionSegment<'a>>) -> bool {
     let (bw, bh) = (bounds.width() as f32, bounds.height() as f32);
-    let mut pts: Vec<_> = p.points.iter().map(|q| (bounds.x0 as f32 + q[0] * bw, bounds.y0 as f32 + q[1] * bh)).collect();
-    pts.dedup();
+    // Measured from the corner of the bounds: far from the origin, adding it first would round the shape away.
+    let mut pts: Vec<_> = p.points.iter().map(|q| (q[0] * bw, q[1] * bh)).collect();
+    // How far rounding can move a point, given the largest coordinate that went into it.
+    let noise = |q: &[(f32, f32)]| 4.0 * f32::EPSILON * q.iter().fold(bw.max(bh), |m, q| m.max(q.0.abs()).max(q.1.abs()));
+    pts.dedup_by(|a, b| {
+        let near = noise(&[*a, *b]);
+        (a.0 - b.0).abs() <= near && (a.1 - b.1).abs() <= near
+    });
     let turn = |i: usize| {
         let (a, b, c) = (pts[i - 1], pts[i], pts[i + 1]);
         let (x, y) = (b.0 - a.0, b.1 - a.1);
         let (u, v) = (c.0 - b.0, c.1 - b.1);
         let cross = x * v - y * u;
-        // A path that turns straight back on itself must not make a loop.
-        if cross == 0.0 { 0.0 } else { 0.5 * cross.atan2(x * u + y * v) }
+        // A path that goes straight on, or back over itself, must not make a loop.
+        if cross.abs() <= noise(&[a, b, c]) * (x.abs() + y.abs() + u.abs() + v.abs()) { 0.0 } else { 0.5 * cross.atan2(x * u + y * v) }
     };
     let mut curved = false;
     for (i, pair) in pts.windows(2).enumerate() {
-        let (a, b) = (pair[0], pair[1]);
+        let [a, b] = [pair[0], pair[1]].map(|q| (bounds.x0 as f32 + q.0, bounds.y0 as f32 + q.1));
         let start = (i > 0).then(|| turn(i));
         let end = (i + 2 < pts.len()).then(|| turn(i + 1));
         let (left, right) = (-start.or(end).unwrap_or_default(), end.or(start).unwrap_or_default());
@@ -498,7 +505,10 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
             taper += w * p.taper.clamp(0.0, 100.0) / 100.0;
             ws += w;
         }
-        ((dx, dy), len / ws, taper / ws)
+        // Curves give the mean direction, of length 1 at most: cutting a chord into pieces and weighing each must not
+        // make the sum look cancelled far from the path. Straight paths keep the sum.
+        let scale = if curved { ws } else { 1.0 };
+        ((dx / scale, dy / scale), len / ws, taper / ws)
     };
     let mut acc = [0.0f32; MAXC];
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
