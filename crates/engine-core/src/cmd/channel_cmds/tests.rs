@@ -467,7 +467,8 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                         Ok(())
                     })
                     .unwrap();
-                    assert!(doc(&s).selection.as_ref().unwrap_or(&selected).pixel(500, 252)[0] > 0.0, "{command}");
+                    let made_from = if command == "channel.new" { doc(&s).selection.as_ref().unwrap() } else { &selected };
+                    assert!(made_from.pixel(500, 252)[0] > 0.0, "{command}");
                     assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
                     assert!(s.undo());
                 }
