@@ -652,6 +652,12 @@ pub enum FilterParams {
     Blur {
         transparency_locked: bool,
     },
+    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting as [`FilterParams::Blur`],
+    /// measured only on 8-bit layers of RGB documents that have alpha and unlocked transparency: `apply` runs every
+    /// other layer, and the fully opaque parts of a measured one, as the Custom convolution of the same kernel, as before.
+    BlurMore {
+        transparency_locked: bool,
+    },
     /// 5×5 kernel (row-major, centre = index 12), divided by `scale`, plus `offset` levels.
     Custom {
         kernel: Vec<f32>,
@@ -754,7 +760,7 @@ impl FilterParams {
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
-            FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
+            FilterParams::Blur { .. } | FilterParams::BlurMore { .. } | FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
             FilterParams::Average
             | FilterParams::RadialBlur { .. }
@@ -913,6 +919,7 @@ impl FilterParams {
             FilterParams::SpinBlur { .. } => "Spin Blur",
             FilterParams::PathBlur { .. } => "Path Blur",
             FilterParams::Blur { .. } => "Blur",
+            FilterParams::BlurMore { .. } => "Blur More",
             FilterParams::Custom { .. } => "Custom",
             FilterParams::HsbHsl { .. } => "HSB/HSL",
             FilterParams::ColorToAlpha { .. } => "Color to Alpha",
@@ -1212,6 +1219,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::SpinBlur { pins } => gallery::spin(src, out, ctx, pins),
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
+        FilterParams::BlurMore { transparency_locked } => other2::blur_more_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
         FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output, photocraft_color::SampleType::F32),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
@@ -1819,6 +1827,12 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    // Blur More's alpha weighting was measured on transparent pixels of 8-bit layers in RGB
+    // documents, with transparency unlocked. Everything else (a locked layer, one with no alpha,
+    // another document mode or depth, and opaque neighbourhoods, see `blur_more_kernel_u8`) keeps
+    // the Custom convolution it used to run.
+    let unmeasured_blur_more = other2::unmeasured_blur_more(params, fmt, rgb_document);
+    let params = unmeasured_blur_more.as_ref().unwrap_or(params);
     // Smart Sharpen's opacity is put back by the caller: the selection mixes the colours with the old opacity (see `with_alpha_kept`).
     let alpha_kept = alpha_kept_for(params, fmt.alpha);
     let dither_noise = rgb_document && fmt.mode == ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && !sharpen::one_channel();
@@ -1976,6 +1990,7 @@ fn apply_tiled_with_impl(
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
+                FilterParams::BlurMore { transparency_locked } => Some(other2::blur_more_kernel_u8(src, *t, &ctx, transparency_locked)),
                 FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
                 FilterParams::AddNoise { amount, distribution, monochromatic, seed } => {
                     Some(noise::add(src, *t, &ctx, amount, distribution, monochromatic, seed, dither_noise))
@@ -2223,10 +2238,13 @@ fn mix_selection(data: &mut [f32], t: Rect, sel: &Surface, orig: &Image, alpha: 
                 }
                 let original_weight = original_alpha * (1.0 - k);
                 let filtered_weight = filtered_alpha * k;
+                // A colour with no weight is left out, not multiplied by zero: a hidden NaN or
+                // infinite colour (a 32-bit layer's) must not come back into the result.
+                let part = |colour: f32, weight: f32| if weight == 0.0 { 0.0 } else { colour * weight };
                 for (c, v) in px[..a].iter_mut().enumerate() {
                     let original = orig.get(x, y, c);
                     let filtered = *v;
-                    *v = if mixed_alpha > 0.0 { (original * original_weight + filtered * filtered_weight) / mixed_alpha } else { 0.0 };
+                    *v = if mixed_alpha > 0.0 { (part(original, original_weight) + part(filtered, filtered_weight)) / mixed_alpha } else { 0.0 };
                     if !v.is_finite() && [original, filtered, original_alpha, filtered_alpha, k].into_iter().all(f32::is_finite) {
                         let ow = f64::from(original_alpha) * (1. - f64::from(k));
                         let fw = f64::from(filtered_alpha) * f64::from(k);
