@@ -114,6 +114,13 @@ fn new_text_starts_with_the_method_of_the_last_active_text_layer() {
     }
 }
 
+/// Chooses a type preset of the user's with the method None. A built-in one that names no method sets the default (#31884).
+fn choose_preset_with_no_anti_alias(app: &mut PhotocraftApp) {
+    let options = json!({"toolOptions": {"type_size": 12.0, "type_aa": "none"}});
+    run(app, "tool.presets.new", json!({"name": "No Anti-Alias 12 pt", "tool": "type", "options": options}));
+    assert!(crate::panels::preset_panels::tool_presets::select(app, "No Anti-Alias 12 pt"));
+}
+
 /// New text that leaves no layer makes the layer before it active again, which keeps a chosen preset (#31404): that
 /// return must not give the tool the layer's method.
 #[test]
@@ -122,8 +129,7 @@ fn cancelled_text_under_a_chosen_preset_keeps_the_tools_method() {
     run(&mut app, "file.new", json!({"width": 800, "height": 600}));
     run(&mut app, "type.create", json!({"text": "Abc", "size": 24, "x": 40, "y": 100}));
     app.ui.tool = Tool::Type;
-    app.ui.tool_options.type_aa = "none".into();
-    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    choose_preset_with_no_anti_alias(&mut app);
     frame(&mut app);
 
     assert_eq!(new_text(&mut app, 280.0), AntiAlias::None);
@@ -231,8 +237,7 @@ fn new_text_undone_by_key_keeps_the_chosen_preset() {
     run(&mut app, "file.new", json!({"width": 800, "height": 600}));
     run(&mut app, "type.create", json!({"text": "Big", "x": 40, "y": 100, "font": "Inter", "fontStyle": "Bold", "size": 50}));
     app.ui.tool = Tool::Type;
-    app.ui.tool_options.type_aa = "none".into();
-    assert!(crate::panels::preset_panels::tool_presets::select(&mut app, "Body Text 12 pt"));
+    choose_preset_with_no_anti_alias(&mut app);
     frame(&mut app);
     assert!(crate::type_tool::chosen_preset::in_force(&app));
 

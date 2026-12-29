@@ -162,7 +162,10 @@ fn panel_source<T: MemoProps + Send + 'static>(inputs: PanelInputs<T>, thumb: Th
 /// What a swatch's picture is drawn from.
 #[derive(Clone)]
 enum Art {
+    /// One tile of the pattern, in its shape ([`pattern_image`]).
     Pattern(Arc<photocraft_doc::Pattern>),
+    /// The pattern repeated over the whole square ([`repeated_pattern_image`]).
+    RepeatedPattern(Arc<photocraft_doc::Pattern>),
     Shape(Arc<ShapePreset>),
 }
 
@@ -188,6 +191,7 @@ impl Swatch {
     fn texture(&self, ctx: &egui::Context) -> TextureId {
         match &self.art {
             Art::Pattern(pattern) => TextureCache::texture(ctx, self.picture.clone(), || pattern_image(pattern)),
+            Art::RepeatedPattern(pattern) => TextureCache::texture(ctx, self.picture.clone(), || repeated_pattern_image(pattern)),
             Art::Shape(shape) => TextureCache::texture(ctx, self.picture.clone(), || shape_image(shape)),
         }
     }
@@ -432,21 +436,45 @@ fn c32(c: [f32; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(q(c[0]), q(c[1]), q(c[2]), q(c[3]))
 }
 
-/// A 64×64 swatch of `pattern`. Only the pixels the swatch shows are read: a pattern file can declare a padded source
-/// of any size, and reading it whole to pick 4096 of its pixels is gigabytes of floats. Tiles smaller than the swatch
-/// repeat; larger ones are shown shrunk.
+/// The side of a pattern's swatch in pixels.
+const PATTERN_SWATCH: u32 = 64;
+
+/// The colour of `pattern`'s pixel (`x`, `y`). Only this pixel is read: a pattern file can declare a padded source of
+/// any size, and reading it whole to pick the few thousand pixels of a swatch is gigabytes of floats.
+fn pattern_pixel(pattern: &photocraft_doc::Pattern, x: u32, y: u32) -> Color32 {
+    let px = pattern.surface.read_region(photocraft_geom::Rect::from_xywh(x as i32, y as i32, 1, 1));
+    c32(photocraft_raster::to_rgba(&pattern.surface.format(), &px))
+}
+
+/// A square swatch of one tile of `pattern`, scaled to fit with its aspect ratio kept and centred (#31105). What the
+/// tile does not cover stays clear, so the cell shows there.
 fn pattern_image(pattern: &photocraft_doc::Pattern) -> ColorImage {
-    const S: u32 = 64;
+    const S: u32 = PATTERN_SWATCH;
+    let (w, h) = (u64::from(pattern.width.max(1)), u64::from(pattern.height.max(1)));
+    let longer = w.max(h);
+    // A side of the tile on the swatch, at least a pixel, and the tile's pixel under the middle of the swatch's pixel `at`.
+    let fit = |side: u64| ((side * u64::from(S) + longer / 2) / longer).clamp(1, u64::from(S)) as u32;
+    let source = |at: u32, side: u64, shown: u32| ((2 * u64::from(at) + 1) * side / (2 * u64::from(shown))) as u32;
+    let (shown_w, shown_h) = (fit(w), fit(h));
+    let (left, top) = ((S - shown_w) / 2, (S - shown_h) / 2);
+    let mut image = ColorImage::new([S as usize, S as usize], vec![Color32::TRANSPARENT; (S * S) as usize]);
+    for y in 0..shown_h {
+        for x in 0..shown_w {
+            image.pixels[((top + y) * S + left + x) as usize] = pattern_pixel(pattern, source(x, w, shown_w), source(y, h, shown_h));
+        }
+    }
+    image
+}
+
+/// A square swatch filled with `pattern`: a tile smaller than the swatch repeats, a larger one is shown shrunk.
+fn repeated_pattern_image(pattern: &photocraft_doc::Pattern) -> ColorImage {
+    const S: u32 = PATTERN_SWATCH;
     let (w, h) = (pattern.width.max(1), pattern.height.max(1));
-    let format = pattern.surface.format();
     let step = (w.max(h) as f32 / S as f32).max(1.0);
     let mut image = ColorImage::new([S as usize, S as usize], vec![Color32::TRANSPARENT; (S * S) as usize]);
     for y in 0..S {
         for x in 0..S {
-            let sx = ((x as f32 * step) as u32) % w;
-            let sy = ((y as f32 * step) as u32) % h;
-            let px = pattern.surface.read_region(photocraft_geom::Rect::from_xywh(sx as i32, sy as i32, 1, 1));
-            image.pixels[(y * S + x) as usize] = c32(photocraft_raster::to_rgba(&format, &px));
+            image.pixels[(y * S + x) as usize] = pattern_pixel(pattern, ((x as f32 * step) as u32) % w, ((y as f32 * step) as u32) % h);
         }
     }
     image
@@ -472,6 +500,17 @@ fn pattern_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Swatch {
         picture: pattern_key(pattern),
         art: Art::Pattern(Arc::clone(pattern)),
     }
+}
+
+/// What the pattern picker's closed field shows of the picked `pattern` when that is not the picture of its row: a
+/// pattern that is not square fills the field repeated. How the reference draws that one was not measured (#31105).
+fn closed_swatch(pattern: &Arc<photocraft_doc::Pattern>) -> Option<Swatch> {
+    let (_, id, pixels) = pattern_key(pattern);
+    (pattern.width != pattern.height).then(|| Swatch {
+        picture: ("pattern-repeated", id, pixels),
+        art: Art::RepeatedPattern(Arc::clone(pattern)),
+        ..pattern_swatch(pattern)
+    })
 }
 
 /// Paints the whole of `texture` into `rect`.
@@ -765,6 +804,13 @@ pub(crate) fn style_image(session: &photocraft_engine::Session, preset: &photocr
     ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
 }
 
+/// [`style_image`] on the grey sample tile for any style, effects or not (the Layer Style dialog's preview).
+fn sample_image(session: &photocraft_engine::Session, preset: &photocraft_engine::presets::styles::StylePreset) -> ColorImage {
+    const S: u32 = 64;
+    let px = photocraft_engine::presets::styles::sample_thumbnail(session, preset, S);
+    ColorImage::from_rgba_unmultiplied([S as usize, S as usize], &px)
+}
+
 /// A copy of `patterns` whose stored large patterns resolve from their in-memory previews instead of
 /// needing a preset store, for 64×64 style thumbnails painted inside `'static` closures.
 pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
@@ -777,6 +823,20 @@ pub(crate) fn preview_patterns(patterns: &PatternLibrary) -> PatternLibrary {
 /// larger than 128 px draw from the preview the library already holds, scaled by the ratio of their
 /// full size to the preview size so the pattern tiles at the same visual scale.
 pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let (scratch, adjusted) = preview_scratch(patterns, preset);
+    style_image(&scratch, &adjusted)
+}
+
+/// [`preview_style_image`] for the Layer Style dialog's live preview: the draft on the grey sample tile, so a
+/// draft without effects still shows its blend mode and Fill instead of the saved style's "none" picture.
+pub(crate) fn preview_sample_image(patterns: &PatternLibrary, preset: &StylePreset) -> ColorImage {
+    let (scratch, adjusted) = preview_scratch(patterns, preset);
+    sample_image(&scratch, &adjusted)
+}
+
+/// The scratch session holding `patterns` and `preset` with its pattern scales adjusted, as
+/// [`preview_style_image`] describes.
+fn preview_scratch(patterns: &PatternLibrary, preset: &StylePreset) -> (photocraft_engine::Session, StylePreset) {
     let mut scratch = photocraft_engine::Session::new();
     scratch.patterns = preview_patterns(patterns);
     let mut adjusted = preset.clone();
@@ -800,7 +860,7 @@ pub(crate) fn preview_style_image(patterns: &PatternLibrary, preset: &StylePrese
             }
         }
     }
-    style_image(&scratch, &adjusted)
+    (scratch, adjusted)
 }
 
 /// What the style thumbnails draw from: every style with its picture's key, and the patterns their effects use, as the
@@ -865,17 +925,34 @@ fn style_thumb(inputs: &PanelInputs<Arc<Tracked<StyleLibrary>>>, cx: &ContentPai
 pub fn styles_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let folders = style_folders(app);
     let names = names_of(&folders);
+    let outside = styles_outside(app);
     let library = StyleLibrary::held(app);
-    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library), style_thumb);
+    let source = panel_source(PanelInputs::new(&app.ui.presets_ui, STYLES, folders, library).top(outside.clone()), style_thumb);
     let zone = canvas_zone(app);
     let look = Look { room_height: Some(STYLES_HEIGHT), ..Look::default() };
-    let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    let (mut events, keys) = show(&mut app.ui.presets_ui, zone, ui, STYLES, &source, look);
+    events.retain(|event| !drops_outside(event, &keys, &outside));
     apply(app, ui.ctx(), STYLES, &names, &keys, events);
+}
+
+/// The styles outside the groups, as (key, name), which stand after the last folder (#32118).
+fn styles_outside(app: &PhotocraftApp) -> Vec<(String, String)> {
+    let (_, outside) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
+    outside.into_iter().map(|style| (style.name.clone(), style.name.clone())).collect()
+}
+
+/// Whether `event` drops a preset below one of the presets `outside` the folders. [`act`] would put it into the last
+/// folder, where the drop does not point.
+fn drops_outside(event: &PresetEvent<PresetKey>, rows: &[PresetKey], outside: &[(String, String)]) -> bool {
+    let PresetEvent::Reorder(edit) = event else { return false };
+    let Some(mv) = edit.value().filter(|mv| matches!(mv.key, PresetKey::Item(_))) else { return false };
+    let above = rows.iter().filter(|key| !mv.keys.contains(key)).take(mv.to).last();
+    matches!(above, Some(PresetKey::Item(name)) if outside.iter().any(|(key, _)| key == name))
 }
 
 /// The Styles folders: each style group with its styles, keyed and named by the style's name.
 fn style_folders(app: &PhotocraftApp) -> Vec<Folder> {
-    let groups = &app.session.presets().styles;
+    let (groups, _) = photocraft_engine::presets::split_outside(&app.session.presets().styles);
     groups.iter().map(|group| Folder::new(group.name.clone(), group.items.iter().map(|style| (style.name.clone(), style.name.clone())).collect())).collect()
 }
 
@@ -1805,6 +1882,21 @@ fn visible_tool_preset(app: &PhotocraftApp) -> Option<String> {
 /// The Tool Presets panel menu's rows, in the reference application's order; the saved sets come last, by name, each
 /// under its file name.
 pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
+    let mut rows = tool_presets_fixed_rows();
+    let saved = tool_preset_sets::listed(app);
+    if !saved.is_empty() {
+        rows.push(PanelRow::Separator);
+    }
+    for (name, path) in saved.iter() {
+        let mut command = CommandRef::from(ToolPresetsCommand::SavedSet);
+        command.params = json!({"path": path});
+        rows.push(PanelRow::Labelled(name.clone().into(), command));
+    }
+    rows
+}
+
+/// The rows of [`tool_presets_rows`] that are there whatever sets the user saved.
+pub(crate) fn tool_presets_fixed_rows() -> Vec<PanelRow> {
     use ToolPresetsCommand as C;
     let groups: [&[ToolPresetsCommand]; 9] = [
         &[C::New],
@@ -1824,15 +1916,6 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
         }
         rows.extend(group.iter().map(|&command| PanelRow::Command(CommandRef::from(command))));
     }
-    let saved = photocraft_engine::presets::tools::saved_sets(&app.session);
-    if !saved.is_empty() {
-        rows.push(PanelRow::Separator);
-    }
-    for (name, path) in saved {
-        let mut command = CommandRef::from(C::SavedSet);
-        command.params = json!({"path": path});
-        rows.push(PanelRow::Labelled(name.into(), command));
-    }
     rows
 }
 
@@ -1841,12 +1924,8 @@ pub(crate) fn tool_presets_rows(app: &PhotocraftApp) -> Vec<PanelRow> {
 /// the saved sets, which a picker entry cannot name, are not among them.
 pub(crate) fn tool_presets_menu_entries(app: &PhotocraftApp) -> Vec<Entry<ToolPresetsCommand>> {
     let states = ToolPresetsMenuFacts::of(app).states();
-    let mut rows = tool_presets_rows(app);
-    rows.retain(|row| !matches!(row, PanelRow::Labelled(..)));
-    while matches!(rows.last(), Some(PanelRow::Separator)) {
-        rows.pop();
-    }
-    rows.into_iter()
+    tool_presets_fixed_rows()
+        .into_iter()
         .filter_map(|row| match row {
             PanelRow::Command(command) => {
                 let value = ToolPresetsCommand::from_ref(&command)?;
@@ -1875,8 +1954,6 @@ struct ToolPresetsMenuFacts {
     style: ToolPresetsListStyle,
     /// The interface language: the states carry translated titles.
     lang: String,
-    /// The saved sets' paths: each has its own row.
-    saved_sets: Vec<String>,
 }
 
 impl ToolPresetsMenuFacts {
@@ -1890,7 +1967,6 @@ impl ToolPresetsMenuFacts {
             current_tool_only: current_tool_only(app),
             style: tool_presets_list_style(app),
             lang: crate::i18n::current().code().to_owned(),
-            saved_sets: app.session.presets().tool_preset_sets.clone(),
         }
     }
 
@@ -1915,13 +1991,14 @@ impl ToolPresetsMenuFacts {
 
 /// The state of each command the Tool Presets menu offers, derived from [`ToolPresetsMenuFacts`].
 /// Every state carries its row's translated title, so the cache is keyed by the language too and a language switch
-/// refreshes the menu.
+/// refreshes the menu. A saved set's row needs no state (it is always enabled and carries its own label), so these states,
+/// which every frame asks for, never read the folder.
 pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<crate::app::framework::SourceStates> {
     let facts = ToolPresetsMenuFacts::of(app);
     crate::app::framework::derived_states(app, name, &facts, || {
         let mut states = facts.states();
-        for command in tool_presets_rows(app).into_iter().filter_map(|row| match row {
-            PanelRow::Command(command) | PanelRow::Labelled(_, command) => Some(command),
+        for command in tool_presets_fixed_rows().into_iter().filter_map(|row| match row {
+            PanelRow::Command(command) => Some(command),
             _ => None,
         }) {
             if !states.iter().any(|(listed, _)| *listed == command) {
@@ -1931,8 +2008,7 @@ pub(crate) fn tool_presets_source_states(app: &PhotocraftApp, name: &'static str
         states
             .into_iter()
             .map(|(command, state)| {
-                // A saved set's row is titled by its file name.
-                let title = ToolPresetsCommand::from_ref(&command).filter(|c| *c != ToolPresetsCommand::SavedSet).map(tool_presets_title);
+                let title = ToolPresetsCommand::from_ref(&command).map(tool_presets_title);
                 (
                     command,
                     match title {
@@ -2250,7 +2326,17 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
             run(with_qualifier(merged(json!({"action": "move", "to": to}), item_ref(panel, key, false)), None, parent))
         }
         PresetEvent::Footer(PresetFooterEvent::NewGroup) => run(json!({"action": "newGroup", "name": "Group"})),
-        PresetEvent::Footer(PresetFooterEvent::New) => Some(Act::Run(format!("{}.new", panel.prefix), (panel.new_params)())),
+        PresetEvent::Footer(PresetFooterEvent::New) => {
+            let mut params = (panel.new_params)();
+            // A new pattern goes right after the selected one, in its folder (#31578).
+            if panel.id == PATTERNS.id
+                && let Some(key) = selected
+                && let Some(map) = params.as_object_mut()
+            {
+                map.insert("after".into(), json!(key));
+            }
+            Some(Act::Run(format!("{}.new", panel.prefix), params))
+        }
         PresetEvent::Footer(PresetFooterEvent::Delete) => selected.and_then(delete),
         PresetEvent::Reorder(edit) if matches!(edit.phase(), Some(craft::behavior::GesturePhase::Commit) | None) => {
             let mv = edit.value()?;
@@ -2300,6 +2386,13 @@ pub(crate) fn act(panel: PresetPanel, event: &PresetEvent<PresetKey>, rows: &[Pr
     }
 }
 
+/// The document pixel under the drop at `at`, `None` outside the canvas, where a drop does nothing.
+fn canvas_pixel(app: &PhotocraftApp, at: Pos2) -> Option<[i32; 2]> {
+    let point = crate::canvas::document_display::doc_point_at(app, at)?;
+    let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
+    app.session.active()?.doc.bounds().contains(x, y).then_some([x, y])
+}
+
 /// `panel`'s own handling of the events that use a preset (and, for Tool Presets, of New): Patterns select and fill,
 /// Styles apply, Gradients select, rename on a double click and apply on a drop, Shapes pick and place, Tool Presets
 /// apply (a double click there renames, see `apply`).
@@ -2315,18 +2408,19 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
     let select = matches!(event, PresetEvent::Select { .. });
     Some(match panel.id {
         "patterns" if select => Act::Run("pattern.presets.select".into(), json!({"pattern": key})),
-        "patterns" => Act::Run("pattern.presets.apply".into(), json!({"pattern": key})),
+        // A double click's first click has selected the pattern; the second opens its rename, adding no fill layer.
+        "patterns" if at.is_none() => Act::Rename(key.clone()),
+        "patterns" => {
+            let mut params = json!({"pattern": key});
+            if let Some(at) = at {
+                params["at"] = json!(canvas_pixel(app, at)?);
+            }
+            Act::Run("pattern.presets.apply".into(), params)
+        }
         "gradients" if select => Act::Run("gradient.presets.select".into(), gradient_ref(json!({}), key)),
         // A double click's first click has selected the gradient; the second opens its rename (#17724).
         "gradients" if at.is_none() => Act::Rename(key.clone()),
-        "gradients" => {
-            let point = crate::canvas::document_display::doc_point_at(app, at?)?;
-            let (x, y) = (point.x.floor() as i32, point.y.floor() as i32);
-            if !app.session.active()?.doc.bounds().contains(x, y) {
-                return None;
-            }
-            Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": [x, y]}), key))
-        }
+        "gradients" => Act::Run("gradient.presets.apply".into(), gradient_ref(json!({"at": canvas_pixel(app, at?)?}), key)),
         "shapes" if select => Act::CustomShapeTool,
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
@@ -2472,6 +2566,15 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             && command == gradient_export::COMMAND
         {
             gradient_export::run_context(app, target);
+            continue;
+        }
+        // A style's context menu changes the Delete target without applying the style.
+        if panel.id == STYLES.id
+            && let PresetEvent::Selection(SelectionChange::Set(keys)) = &event
+            && let Some(PresetKey::Item(name)) = keys.last()
+            && secondary_click(ctx)
+        {
+            app.ui.presets_ui.selected.insert(panel.id.into(), name.clone());
             continue;
         }
         if panel.id == TOOL_PRESETS.id {
@@ -2757,8 +2860,12 @@ fn moved_key(item_key: &str, dest: &str) -> String {
 
 /// What a command's reply changes in the panel: the selection follows a rename (of the preset, its subgroup or its
 /// folder) and a move to the preset's new folder, a delete clears it, and a new group and a new preset open their
-/// rename.
+/// rename. A pattern's key is its id, which a rename keeps.
 fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event: &PresetEvent<PresetKey>, reply: &Value, rows: &[PresetKey]) {
+    // A pattern New placed after the selection (#31578) stands in that pattern's folder, which may be closed.
+    if panel.id == PATTERNS.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New)) && app.ui.presets_ui.selected.contains_key(panel.id) {
+        open_pattern_folder(app, reply, rows);
+    }
     // A new shape is the last of its group; its name may be shared (a defined custom shape's), so it has its own key.
     let new_shape = (panel.id == SHAPES.id && matches!(event, PresetEvent::Footer(PresetFooterEvent::New))).then(|| new_shape_key(app, reply)).flatten();
     if panel.id == TOOL_PRESETS.id
@@ -2810,7 +2917,8 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
         }
     }
     match event {
-        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if ui.selected.get(panel.id) == Some(key) => {
+        // A pattern row is keyed by id, not by name: its selection needs no change.
+        PresetEvent::Rename { key: PresetKey::Item(key), text, .. } if panel.id != PATTERNS.id && ui.selected.get(panel.id) == Some(key) => {
             // A subgroup preset keeps its qualified key, with the new name in the last segment.
             let text = if panel.id == GRADIENTS.id { gradient_component(text) } else { text.clone() };
             let renamed = match key.rfind(SUBGROUP_SEP) {
@@ -2889,6 +2997,24 @@ fn after(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, event
     }
 }
 
+/// Opens the Patterns panel's folder holding the pattern `reply` names. `rows` are the browser's rows, whose first
+/// folder is the one open by default.
+fn open_pattern_folder(app: &mut PhotocraftApp, reply: &Value, rows: &[PresetKey]) {
+    let Some(id) = reply["pattern"].as_str() else { return };
+    let Some(group) = app.session.presets().pattern_groups.iter().find(|group| group.items.iter().any(|item| item == id)) else { return };
+    let folder = PresetKey::Group(group.name.clone());
+    let mut folders: Vec<PresetRow<PresetKey>> =
+        rows.iter().filter(|key| matches!(key, PresetKey::Group(_))).map(|key| PresetRow::group(key.clone(), String::new(), 0)).collect();
+    // A folder the New made is not among the rows yet; it comes after them.
+    let at = folders.iter().position(|row| row.key == folder).unwrap_or_else(|| {
+        folders.push(PresetRow::group(folder, String::new(), 0));
+        folders.len() - 1
+    });
+    if let Some(state) = app.ui.presets_ui.browsers.get_mut(PATTERNS.id) {
+        state.set_open(&folders, at, DefaultOpen::First, true);
+    }
+}
+
 /// The panel key ([`shape_keys`]) of the shape `shape.presets.new` added, as its `reply` names it: the last shape of the
 /// first group of the reply's group name, which the command appends to. `None` when that is not a shape of the reply's
 /// name.
@@ -2937,10 +3063,14 @@ pub(crate) fn pattern_picker(app: &mut PhotocraftApp, ui: &mut egui::Ui, selecte
 pub(crate) fn pattern_picker_with_tip(app: &mut PhotocraftApp, ui: &mut egui::Ui, selected: &str, tip: Option<String>) -> Option<String> {
     const ID: &str = PATTERN_PICKER;
     let source = pattern_source(pattern_swatches(app));
+    let closed = held_patterns(app).iter().find(|pattern| pattern.id == selected).and_then(closed_swatch);
     let mut value = Some(selected.to_string()).filter(|id| app.session.patterns.items.iter().any(|pattern| &pattern.id == id));
     let before = value.clone();
     let mut state = picker_state(&app.ui.presets_ui, ID);
-    let picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    let mut picker = PresetPicker::new(tl!("Patterns"), Bind::bound(&mut value), &source, Bind::bound(&mut state));
+    if let Some(swatch) = closed {
+        picker = picker.face_thumb(swatch.face(0.0));
+    }
     let _ = match tip {
         Some(tip) => picker.tooltip(tip).show(ui),
         None => picker.show(ui),
@@ -3264,6 +3394,10 @@ pub(crate) fn gradient_picker_at(app: &mut PhotocraftApp, ui: &mut egui::Ui, at:
 }
 
 #[cfg(test)]
+#[path = "styles_panel_right_click_tests.rs"]
+mod styles_panel_right_click_tests;
+
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -3272,6 +3406,10 @@ mod custom_shape_duplicate_tests;
 #[cfg(test)]
 #[path = "shapes_drop_history_tests.rs"]
 mod shapes_drop_history_tests;
+
+#[cfg(test)]
+#[path = "preset_browser/pattern_new_after_selection_tests.rs"]
+mod pattern_new_after_selection_tests;
 
 #[cfg(test)]
 #[path = "shape_picker_groups_tests.rs"]
@@ -3340,3 +3478,15 @@ mod tool_presets_inline_rename_empty_tests;
 #[cfg(test)]
 #[path = "tool_presets_double_click_tests.rs"]
 mod tool_presets_double_click_tests;
+
+#[cfg(test)]
+#[path = "pattern_thumbnail_shape_tests.rs"]
+mod pattern_thumbnail_shape_tests;
+
+#[cfg(test)]
+#[path = "pattern_drop_tests.rs"]
+mod pattern_drop_tests;
+
+#[cfg(test)]
+#[path = "pattern_double_click_tests.rs"]
+mod pattern_double_click_tests;
