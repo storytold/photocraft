@@ -279,7 +279,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Apply Wet Edges. `measured` brushes ([`BrushContext::wet_hardness`]) follow a tone curve on the dry coverage
+/// Apply Wet Edges. `measured` brushes follow a tone curve on the dry coverage
 /// (#17439): one and a half times the paint up to half coverage, then easing down to 59 % where the tip covers
 /// fully. The dark rim is where the coverage passes one half, so size and hardness shape it through the dry
 /// stroke alone. The other brushes keep their gain by the nearest-dab radius `rn` (0 at the centre, 1 at the rim).
@@ -566,18 +566,23 @@ impl BrushContext {
         if self.uses_pixel_hotspot(m, d, dual) { sampled_pixel_hotspot(*w as f32, *h as f32) } else { (x, y) }
     }
 
-    /// The tip's hardness for a brush whose Wet Edges were measured: a plain round brush at full flow and opacity,
-    /// with no size dynamics, at 30 and 60 px (#17316, #17439). `None` for any other brush.
+    /// Individual retouch footprints keep the original measurements at full roundness, flow and
+    /// opacity (#17316, #17439). The additional measurements in #27547 are for the whole stroke.
     #[inline]
     fn wet_hardness(&self) -> Option<f32> {
         let b = &self.brush;
+        (b.roundness == 1.0 && b.opacity == 1.0 && b.flow == 1.0 && self.measured_wet_stroke()).then_some(b.hardness.clamp(0.0, 1.0))
+    }
+
+    /// Flow and roundness are already in the accumulated dry coverage. Opacity scales the
+    /// result after the Wet Edges curve, including at reduced settings (#27547).
+    #[inline]
+    fn measured_wet_stroke(&self) -> bool {
+        let b = &self.brush;
         // Like the stroke smoother, treat zero strength as off even when the toggle is on.
         let smoothing_active = b.smoothing.enabled && b.smoothing.amount > 0.0;
-        (matches!(&*b.tip, TipShape::Round)
+        matches!(&*b.tip, TipShape::Round)
             && !b.aliased
-            && b.roundness == 1.0
-            && b.opacity == 1.0
-            && b.flow == 1.0
             && b.mode == BlendMode::Normal
             && !b.erase
             && !b.behind
@@ -592,8 +597,7 @@ impl BrushContext {
             && !b.pose.enabled
             && !b.noise
             && !b.build_up
-            && !smoothing_active)
-            .then_some(b.hardness.clamp(0.0, 1.0))
+            && !smoothing_active
     }
 
     /// Texture value at a document pixel (bilinear, tiled).
@@ -955,7 +959,7 @@ impl BrushContext {
     pub fn stroke_mask_wet(&self, c: f32, depth: Option<f32>, dual: Option<f32>, x: i32, y: i32) -> f32 {
         let b = &self.brush;
         let mut m = match depth {
-            Some(dp) => wet_coverage(c, 1.0 - dp, self.wet_hardness().is_some()),
+            Some(dp) => wet_coverage(c, 1.0 - dp, self.measured_wet_stroke()),
             None => c,
         };
         if let Some(dv) = dual {
