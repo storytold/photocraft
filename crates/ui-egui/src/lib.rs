@@ -619,7 +619,7 @@ pub struct PhotocraftApp {
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths
     /// panel selection never carries over to a same-named path in another tab.
-    path_document: Option<(DocId, u64, std::sync::Weak<Document>)>,
+    path_document: Option<(DocId, u64, std::sync::Weak<Document>, Option<u64>)>,
     pub fps: f32,
     pub(crate) last_frame_time: f64,
     /// Content bounds cached per (key, revision): scanning a 36 MP layer every frame cost ~77 ms.
@@ -885,6 +885,9 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
+    /// Curvature Pen paths a switch to another document ended, which the next press there carries on
+    /// (`vector_ui::resume_interrupted`).
+    pub(crate) interrupted_pens: Vec<vector_ui::InterruptedPen>,
     /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
     /// generation), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
@@ -1184,6 +1187,8 @@ mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
+mod shape_blur_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
@@ -1454,7 +1459,11 @@ mod layers_panel_nodes;
 #[cfg(test)]
 mod live_retouch_tests;
 #[cfg(test)]
+mod lock_layers_shifted_slash_tests;
+#[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod paragraph_styles_delete_confirm_tests;
 #[cfg(test)]
 mod paragraph_styles_multi_select_tests;
 #[cfg(test)]

@@ -1032,19 +1032,9 @@ impl Guides {
     }
 }
 
-/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
-#[serde(rename_all = "camelCase")]
-pub enum ColorIndicates {
-    /// Colour shows over black (unselected) pixels: Photoshop's default.
-    #[default]
-    MaskedAreas,
-    /// Colour shows over white (selected) pixels.
-    SelectedAreas,
-}
-
 /// Which channel an [`AlphaChannel`] is, whatever becomes of its name, place, kind and pixels: a clone, such as the channel in
-/// a history state, is the same one, and a channel made or loaded is another. Not part of what a channel holds: channels
+/// a history state, is the same one, and a channel made or loaded is another (File › Revert is the exception: it gives the
+/// channels it loads the identities of the saved channels of the same names). Not part of what a channel holds: channels
 /// compare equal whatever it is, and no file keeps it.
 #[derive(Clone, Debug, Default, PartialEq, craft_ui_macros::PlainData)]
 pub struct ChannelId(Arc<()>);
@@ -1054,6 +1044,17 @@ impl ChannelId {
     pub fn is(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Which areas an alpha channel's overlay colour marks (Channel Options › Color Indicates).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(rename_all = "camelCase")]
+pub enum ColorIndicates {
+    /// Colour shows over black (unselected) pixels: Photoshop's default.
+    #[default]
+    MaskedAreas,
+    /// Colour shows over white (selected) pixels.
+    SelectedAreas,
 }
 
 /// The most channels a document can have: colour, alpha and spot channels and the Quick Mask
@@ -1310,6 +1311,11 @@ pub struct FileEncoding {
     /// where the count must still hold. A document's own Save or Save As clears it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_images: Option<u32>,
+    /// PSD: whether the document's file holds the real merged image (`Some(false)`: a white
+    /// placeholder), as opened or as last saved. File › Save keeps it that way, whatever the
+    /// preference says (#28449). `None` follows the preference, as a PSB does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub psd_merged_image: Option<bool>,
 }
 
 impl FileEncoding {

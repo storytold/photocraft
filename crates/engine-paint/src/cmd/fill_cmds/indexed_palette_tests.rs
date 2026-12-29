@@ -255,3 +255,31 @@ fn preserve_transparency_keeps_a_partly_transparent_pixel_alpha() {
         assert_eq!([0, 1, 2].map(|i| (c[i] * 255.0).round() as u8), RED, "({x}, 50) takes the table colour");
     }
 }
+
+/// The transparent entry's colour is not a paint colour (#29063): a fill of nearly that colour takes
+/// the nearest other entry, both for one colour and where pixels snap to the table one by one.
+#[test]
+fn an_opaque_fill_never_takes_the_transparent_entry() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
+    let table = photocraft_doc::ColorTable { colors: vec![BLACK, WHITE, [128; 3]], transparent: Some(2) };
+    s.edit("setup", |doc, _| {
+        doc.mode = ColorMode::Indexed;
+        doc.color_table = Some(table.clone());
+        Ok(())
+    })
+    .unwrap();
+    let st = s.active().unwrap();
+    let pre = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().clone();
+    let b = st.doc.bounds();
+
+    s.execute("edit.fill", json!({"contents": "color", "color": "#787878"})).unwrap();
+    assert!(pixels(&s).iter().all(|(_, c)| *c == BLACK));
+
+    let mut surf = pre.clone();
+    let fmt = surf.format();
+    let gray = 120.0 / 255.0;
+    surf.write_region(b, &photocraft_raster::from_rgba(&fmt, [gray, gray, gray, 1.0]).repeat(16));
+    keep_in_color_table(&table, &pre, &mut surf, b, false);
+    assert_eq!(surf.rgba(0, 0), [0.0, 0.0, 0.0, 1.0]);
+}
