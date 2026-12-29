@@ -626,6 +626,14 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
+/// Add Noise's refusal on an empty pixel layer, worded as Box Blur's (#27300).
+pub const ADD_NOISE_EMPTY: &str = "Could not complete the Add Noise command because the selected area is empty.";
+
+/// What the filter `id` of [`requires_pixels`] says on an empty pixel layer.
+pub(crate) fn empty_layer_message(id: &str) -> &'static str {
+    if id == "filter.noise.addNoise" { ADD_NOISE_EMPTY } else { SELECTED_AREA_EMPTY }
+}
+
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
 pub(crate) fn requires_pixels(id: &str) -> bool {
     matches!(
@@ -639,6 +647,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.distort.twirl"
             | "filter.distort.wave"
             | "filter.distort.zigZag"
+            | "filter.noise.addNoise"
             | "filter.noise.median"
             | "filter.noise.reduceNoise"
             | "filter.other.hsbHsl"
@@ -660,22 +669,22 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
     )
 }
 
-/// Check the resolved pixel target before editing (#27719, #30223, #31760). Masks, channels and
+/// Check the resolved pixel target of the filter `id` before editing (#27719, #30223, #31760). Masks, channels and
 /// an empty selected part of a painted layer still run.
-pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
+pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
-    let id = crate::commands::layer_param(s, p)?;
+    let target = crate::commands::layer_param(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let layer = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let layer = d.doc.layer(target).ok_or(EngineError::NoLayer(target))?;
     if let LayerContent::Raster(surface) = &layer.content
         // Without alpha every pixel is covered, also where nothing is stored.
         && surface.format().alpha
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
         && !paint_beside_canvas(surface, d.doc.bounds())?
     {
-        return Err(EngineError::Other(SELECTED_AREA_EMPTY.into()));
+        return Err(EngineError::Other(empty_layer_message(id).into()));
     }
     Ok(())
 }
@@ -829,7 +838,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     // A new smart filter holds the radius that runs, not one out of range (#30894).
     store_run_radius(id, &mut params);
     if requires_pixels(id) {
-        empty_layer_refusal(s, p)?;
+        empty_layer_refusal(s, id, p)?;
     }
     if let Some(name) = step_on_pixels(id)
         && colors.is_none()
