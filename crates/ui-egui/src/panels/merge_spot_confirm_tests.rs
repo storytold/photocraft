@@ -142,3 +142,56 @@ fn the_command_run_directly_never_asks() {
     assert_eq!(layers(&app), ["Background"]);
     assert_eq!(channels(&app), ["Alpha 1"]);
 }
+
+#[test]
+fn ok_after_the_document_was_reopened_with_its_id_merges_nothing() {
+    // The same ID and revision, but another opening of the document.
+    let mut app = app_with_spot(true);
+    let ctx = app.ctx().clone();
+    merge(&mut app, &ctx);
+    let id = question(&app).unwrap();
+    let (doc, revision) = app.session.active().map(|st| ((*st.doc).clone(), st.revision)).unwrap();
+    let index = app.session.active_index().unwrap();
+    app.session.close(index);
+    app.session.add_document(doc, None);
+    app.session.active_mut().unwrap().revision = revision;
+    let (before, n) = ((layers(&app), channels(&app)), steps(&app));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(((layers(&app), channels(&app)), steps(&app)), (before, n), "a reopened document is not the one asked about");
+}
+
+#[test]
+fn two_layers_that_share_an_id_still_ask() {
+    let mut app = app_with_spot(false);
+    app.session
+        .edit("fixture", |doc, _| {
+            let twin = doc.layers[0].clone();
+            doc.layers.push(twin);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(app.session.active().unwrap().doc.walk().len(), 2);
+    let ctx = app.ctx().clone();
+    merge(&mut app, &ctx);
+    assert!(question(&app).is_some(), "two layers to flatten");
+}
+
+#[test]
+fn a_refused_merge_does_not_ask() {
+    // Grayscale has no colours to print the ink in (#32128): the merge is refused, with or without layers.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "grayscale"})).unwrap();
+    app.run("layer.new.layer", json!({"name": "Top"})).unwrap();
+    app.run("edit.fill", json!({"contents": "black"})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 24})).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#0000ff", "solidity": 100})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("channel.target", json!({"channel": 0})).unwrap();
+    assert_eq!(layers(&app), ["Background", "Top"], "a layered Grayscale document");
+    assert!(app.session.disabled_reason_with("channel.mergeSpot", &json!({"channel": 0})).is_some());
+    let ctx = app.ctx().clone();
+    let (before, n) = ((layers(&app), channels(&app)), steps(&app));
+    merge(&mut app, &ctx);
+    assert!(question(&app).is_none(), "no question for a merge that is refused");
+    assert_eq!(((layers(&app), channels(&app)), steps(&app)), (before, n));
+}
