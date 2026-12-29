@@ -1563,6 +1563,7 @@ fn equalize_step_naming_a_shown_layer_opens_its_dialog_over_a_hidden_active_laye
     let result = play(&mut app, &json!({"action": "Equalize"})).unwrap();
     let id = result["paused"]["dialog"].as_u64().expect("the step waits at its dialog");
     assert!((gray(&app, 12, 1) - 0.4).abs() < 0.01, "nothing changes before OK");
+    assert_eq!(dialog_fields(&app, id)["selectedAreaOnly"], "entire", "the Equalize choices, on the recorded one");
     answer_ok(&mut app, id).unwrap();
     assert!(gray(&app, 12, 1) < 0.05, "OK equalized the named layer");
 }
