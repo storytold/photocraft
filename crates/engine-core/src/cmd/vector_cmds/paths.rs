@@ -839,7 +839,7 @@ fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
 }
 
 /// Where Make Selection's last Feather Radius and Anti-aliased are kept: the preferences' `dialogs` map.
-const MAKE_SELECTION: &str = "path.toSelection";
+pub const MAKE_SELECTION: &str = "path.toSelection";
 
 /// The Feather Radius and Anti-aliased Make Selection last ran with: 0 and on before the first time.
 pub fn make_selection_values(s: &Session) -> (f64, bool) {

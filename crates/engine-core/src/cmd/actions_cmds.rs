@@ -154,12 +154,17 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
-    if id == "path.toSelection"
-        && let Some(object) = p.as_object_mut()
-        && !object.contains_key("feather")
-    {
-        // Older saved steps could omit the feather. They meant 0, not the remembered one (#29272).
-        object.entry("remember").or_insert(Value::Bool(false));
+    if id == "path.toSelection" {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        if let Some(object) = p.as_object_mut()
+            && !object.contains_key("feather")
+        {
+            // Older saved steps could omit the feather. They meant 0, not the remembered one (#29272).
+            object.entry("remember").or_insert(Value::Bool(false));
+        }
     }
     if id == crate::filters::COLOR_HALFTONE {
         // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so

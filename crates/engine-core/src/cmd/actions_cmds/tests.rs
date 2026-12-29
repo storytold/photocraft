@@ -1959,3 +1959,32 @@ fn make_selection_steps_replay_with_the_feather_they_were_recorded_with() {
     s.execute("actions.play", json!({"action": "Soft"})).unwrap();
     assert_eq!(bounds(&s), soft);
 }
+
+/// `null` params mean none: a call and a saved step with them are read as `{}` is.
+#[test]
+fn make_selection_steps_with_null_params_are_read_as_empty() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64})).unwrap();
+    let knots = json!([[16, 16], [48, 16], [48, 48], [16, 48]]);
+    s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+    let bounds = |s: &Session| s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    let hard = bounds(&s);
+    s.execute("path.toSelection", json!({"feather": 6})).unwrap();
+    let soft = bounds(&s);
+    assert_ne!(hard, soft);
+
+    // A saved step with null params replays with 0 and leaves the remembered feather alone.
+    let params = playback_params(&s, "path.toSelection", &Value::Null).unwrap();
+    s.execute("path.toSelection", params).unwrap();
+    assert_eq!(bounds(&s), hard);
+    assert_eq!(crate::vector_cmds::make_selection_values(&s), (6.0, true));
+
+    // A call with null params uses the remembered feather, and its step names it.
+    s.execute("actions.record", json!({"name": "Null"})).unwrap();
+    s.execute("path.toSelection", Value::Null).unwrap();
+    s.execute("actions.stop", json!({})).unwrap();
+    s.execute("path.toSelection", json!({"feather": 0})).unwrap();
+    s.execute("actions.play", json!({"action": "Null"})).unwrap();
+    assert_eq!(bounds(&s), soft);
+}

@@ -464,11 +464,12 @@ pub(crate) fn tool_stroke(id: &str) -> bool {
 /// three as the document has them now, after the command (#27409).
 pub(crate) fn recorded_params(s: &Session, id: &str, mut p: Value) -> Value {
     // Playback reads a step without a feather as 0, so one that used the remembered feather names it (#29272).
-    if s.recording.target.is_some()
-        && id == "path.toSelection"
-        && p.get("remember") != Some(&Value::Bool(false))
-        && let Some(object) = p.as_object_mut()
-    {
+    if s.recording.target.is_some() && id == "path.toSelection" && p.get("remember") != Some(&Value::Bool(false)) {
+        // `null` params mean none, as `{}` does.
+        if p.is_null() {
+            p = json!({});
+        }
+        let Some(object) = p.as_object_mut() else { return p };
         object.entry("feather").or_insert_with(|| json!(crate::vector_cmds::make_selection_values(s).0));
     }
     if s.recording.target.is_some()

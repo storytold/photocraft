@@ -95,8 +95,14 @@ fn the_load_button_and_a_script_without_a_feather_use_the_last_one() {
 fn the_load_button_uses_the_last_anti_alias_too() {
     let mut app = app();
     app.run("path.toSelection", json!({"feather": 6, "antiAlias": false})).unwrap();
+    // Deselected, so that the load's own step is the only way a selection and a journal entry appear.
+    app.run("select.deselect", json!({})).unwrap();
+    let steps = app.session.journal.len();
     load_button(&mut app);
-    let params = app.session.journal.last().unwrap().1.clone();
+    assert_eq!(app.session.journal.len(), steps + 1, "the load ran one command");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "the load made the selection");
+    let (id, params) = app.session.journal.last().unwrap().clone();
+    assert_eq!(id, "path.toSelection");
     assert_eq!(params.get("feather").and_then(Value::as_f64), Some(6.0));
     assert_eq!(params.get("antiAlias"), Some(&json!(false)));
 }
