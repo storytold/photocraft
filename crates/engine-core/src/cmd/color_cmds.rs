@@ -37,6 +37,9 @@ mod convert_profile_same_tests;
 #[cfg(test)]
 #[path = "duotone_to_grayscale_tests.rs"]
 mod duotone_to_grayscale_tests;
+#[cfg(test)]
+#[path = "duotone_to_rgb_brightness_tests.rs"]
+mod duotone_to_rgb_brightness_tests;
 mod extract_channel;
 pub mod gradient_projection;
 #[cfg(test)]
@@ -1715,8 +1718,15 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     }
     let to = PixelFormat { mode: ColorMode::Rgb, ..sf };
     let (ss, ds) = (sf.channels(), to.channels());
+    // The print model is built once; an 8-bit surface has only 256 grays, so they are inked once.
+    let print = d.print();
+    let table: Option<Vec<[f32; 3]>> = (sf.sample == SampleType::U8).then(|| (0..=255u8).map(|v| print.color(f32::from(v) / 255.0)).collect());
     let ink = |src: &[f32], out: &mut [f32]| {
-        let [r, g, b] = d.render(src.first().copied().unwrap_or(0.0));
+        let gray = src.first().copied().unwrap_or(0.0);
+        let [r, g, b] = match &table {
+            Some(t) => t.get((gray.clamp(0.0, 1.0) * 255.0).round() as usize).copied().unwrap_or_else(|| print.color(gray)),
+            None => print.color(gray),
+        };
         for (o, v) in out.iter_mut().zip([r, g, b].into_iter().chain(src.get(1).copied())) {
             *o = v;
         }
