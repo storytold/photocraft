@@ -861,6 +861,9 @@ pub struct PhotocraftApp {
     pub(crate) type_layout: Option<TypeLayouts>,
     /// The current Type session and its history rows. Other commands can separate two Type steps.
     pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
+    /// The Type session key and the id of the History row that was current when the session's key was made, before
+    /// any of its commands. With non-linear History, later states can sit between that row and the edit's own rows.
+    pub(crate) type_edit_origin: Option<(String, u64)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
@@ -1108,6 +1111,8 @@ mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
 mod motion_blur_angle_fold_tests;
 #[cfg(test)]
+mod oil_paint_lighting_rows_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
@@ -1142,6 +1147,10 @@ mod radial_blur_spin_centre_tests;
 #[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_percent_sign_tests;
+#[cfg(test)]
+mod ripple_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
 mod shape_blur_reset_tests;
@@ -1154,11 +1163,15 @@ mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
+mod spherize_range_alert_tests;
+#[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
 #[cfg(test)]
 mod wave_script_values_tests;
+#[cfg(test)]
+mod wave_slider_scale_tests;
 #[cfg(test)]
 mod zigzag_last_values_tests;
 
@@ -1536,6 +1549,8 @@ mod content_credentials_save_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_selection_channel_order_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -1791,6 +1806,9 @@ mod clone_source_angle_range_tests;
 mod view_sync_tests;
 
 #[cfg(test)]
+mod wave_min_max_tests;
+
+#[cfg(test)]
 mod stamp_tests;
 
 #[cfg(test)]
@@ -1901,6 +1919,8 @@ mod artboards_include_name_dialog_tests;
 #[cfg(test)]
 mod doc_tab_menu_tests;
 #[cfg(test)]
+mod guides_menu_no_document_tests;
+#[cfg(test)]
 mod image_adjustments_menu_separator_tests;
 #[cfg(test)]
 mod preferences_submenu_tests;
@@ -1912,6 +1932,8 @@ mod selection_move_step_tests;
 mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
+#[cfg(test)]
+mod wave_slider_whole_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
@@ -2014,6 +2036,8 @@ mod shape_stroke_width_alert_title_tests;
 #[cfg(test)]
 mod adjustment_brush_mode_discard_tests;
 #[cfg(test)]
+mod extrude_scripted_values_tests;
+#[cfg(test)]
 mod view_menu_no_document_tests;
 
 #[cfg(test)]
@@ -2041,7 +2065,13 @@ mod clone_source_temporary_overlay_tests;
 mod view_compare_split_mode_tests;
 
 #[cfg(test)]
+mod view_compare_task_bar_tests;
+
+#[cfg(test)]
 mod view_compare_views_tests;
+
+#[cfg(test)]
+mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
@@ -2063,6 +2093,10 @@ mod view_pixel_aspect_check_tests;
 
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
+#[cfg(test)]
+mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
+mod tiles_scripted_values_tests;
 
 #[cfg(test)]
 mod warp_session_undo_tests;

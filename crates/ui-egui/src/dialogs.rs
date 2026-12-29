@@ -769,6 +769,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
 ];
 
@@ -862,6 +863,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Emboss's Angle typed past its range (#29756).
+    crate::filter_dialog::emboss_angle::show_alert(app, ctx);
     // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
     match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
@@ -1044,6 +1047,10 @@ const ENGINE_READ: &[&str] = &[
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
 const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
 
+/// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
+/// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.
+const DIALOG_DEFAULTS: &[&str] = &[auto_color_options::DEFAULTS];
+
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
@@ -1051,7 +1058,7 @@ const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
+    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || DIALOG_DEFAULTS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
@@ -1088,7 +1095,7 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 }
 
 /// Moves the dialogs' last-used values out of `Preferences.dialogs` into the remembered section of `host`, once, before
-/// the first frame. Entries the engine reads, the panels' own views and the don't-show-again entries stay; a second run finds nothing to move
+/// the first frame. Entries the engine reads, the panels' own views, the defaults a dialog reads back itself and the don't-show-again entries stay; a second run finds nothing to move
 /// because every moved entry left `Preferences.dialogs`. An entry that has no table form stays too, and a shared entry
 /// ([`ENGINE_READ_SHARED`]) never replaces what the framework already remembers; a profile without one gets it from
 /// what the framework remembers ([`carry_forward_shared`]).
@@ -1152,6 +1159,7 @@ mod assign_profile_layers_alert_tests;
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
 pub(crate) mod auto_blend_ui;
+pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
@@ -1456,5 +1464,9 @@ pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
 #[cfg(test)]
+mod mezzotint_last_type_tests;
+#[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+#[cfg(test)]
+mod wind_scripted_values_tests;

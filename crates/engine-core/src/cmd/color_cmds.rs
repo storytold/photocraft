@@ -1458,11 +1458,15 @@ fn widened_gray_colour_transform(
     }
     let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
     let from_record = widened_gray_record(doc).filter(|_| dst_colours.is_some() || !linear_dst).map(recorded_gray_profile);
-    // Copies of a widened RGB document: its colours stay encoded at every depth while its pixels
-    // are linear, so they land from the encoded variant of its tag, not from the tag.
+    // RGB model colours stay encoded at every depth. Only reconstruct an encoded profile
+    // for a linear tag. A 32-bit document can already carry the original curves (#34810).
     let from_record = from_record.map(|p| (*p).clone()).or_else(|| {
-        let encoded = dst_colours.is_some() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
-        encoded.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
+        let linear_rgb = dst_colours.is_some()
+            && doc.mode == ColorMode::Rgb
+            && doc.depth == SampleType::F32
+            && src.trc.as_ref().is_some_and(|curves| curves.iter().all(curve_is_linear))
+            && src.a2b.iter().chain(&src.b2a).all(Option::is_none);
+        linear_rgb.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
     });
     let transform = match (from_record, dst_colours) {
         (None, None) => None,

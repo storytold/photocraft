@@ -24,7 +24,7 @@ pub(crate) fn panel_alias(id: &str) -> Option<&'static str> {
         "layers" => "window.toggle.layers",
         "history" => "window.toggle.history",
         "properties" | "adjustments" => "window.toggle.properties",
-        "color" | "swatches" => "window.toggle.color",
+        "color" => "window.toggle.color",
         "navigator" => "window.toggle.navigator",
         "tools" => "window.toggle.toolbar",
         "options" => "window.toggle.options",
@@ -841,7 +841,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),
@@ -1026,6 +1027,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
             crate::smart_filter_dialog::open(app, layer, index).map(dialog_reply).map_err(EngineError::Other)
         }
         "layer.layerStyle.blendingOptions" if params.as_object().is_none_or(|o| o.is_empty()) => {
+            if let Some(reason) = app.session.disabled_reason(id) {
+                return Err(disabled(reason));
+            }
             crate::layer_style::open(app, Some(crate::layer_style::BLENDING)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
         // Only interactive creation opens the Color Picker; it creates the layer on OK,
@@ -1189,6 +1193,9 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         ls if params.as_object().is_none_or(|o| o.is_empty())
             && ls.strip_prefix("layer.layerStyle.").is_some_and(|k| crate::layer_style::KINDS.iter().any(|(kind, _)| *kind == k)) =>
         {
+            if let Some(reason) = app.session.disabled_reason(ls) {
+                return Err(disabled(reason));
+            }
             let kind = &ls["layer.layerStyle.".len()..];
             crate::layer_style::open(app, Some(kind)).map(dialog_reply).ok_or_else(|| disabled(crate::layer_style::refusal(app)))
         }
@@ -1566,7 +1573,7 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
 fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
     crate::canvas::active_view(app).or_else(|| {
         let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
-        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), view.flip_horizontal, app.ui.view.display_aspect()))
     })
 }
 
@@ -1899,6 +1906,9 @@ fn invoke_window_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str,
                 id.strip_prefix(DOCUMENT_ITEM).ok_or("no such document")?.parse::<usize>().ok().filter(|index| *index < count).ok_or("no such document")?;
             let before = crate::view_cmds::BeforeActivation::capture(app);
             app.session.set_active(next);
+            // A file opened next, with no frame in between, starts with this document's Snap To targets and Pattern
+            // Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             crate::view_cmds::limit_activated_tab(app, &before);
             // Switching back before the next frame must not bring the comparison back.
             crate::canvas::compare_split::settle(app);

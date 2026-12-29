@@ -76,8 +76,18 @@ pub struct DocM {
     /// Window › Layer Comps.
     #[serde(default)]
     pub layer_comps: Vec<LayerCompM>,
+    /// The comp with the apply marker. While `layout_comp` is set it is the comp the layers came
+    /// from instead, so that builds which do not know `layout_comp` compare the layers with it.
     #[serde(default)]
     pub last_applied_comp: Option<u32>,
+    /// The comp the layers were last laid out from, where that is not the marked comp (absent
+    /// in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_comp: Option<u32>,
+    /// The comp with the apply marker, written only with `layout_comp`; none there means no comp is
+    /// marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_comp: Option<u32>,
     #[serde(default)]
     pub last_document_state: Option<LayerCompM>,
     /// Image › Variables and Data Sets.
@@ -198,6 +208,9 @@ pub struct VideoDataM {
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,
+    /// Timeline frame the clip starts at (missing in older files = 0).
+    #[serde(default)]
+    pub start: usize,
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.

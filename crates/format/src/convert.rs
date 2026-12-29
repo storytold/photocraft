@@ -143,6 +143,7 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
         source: v.source.clone(),
         fps: v.fps,
         show_altered: v.show_altered,
+        start: v.start,
     }
 }
 
@@ -294,6 +295,19 @@ fn shown_gray_from_legacy(ch: &mut AlphaChannel) {
     }
 }
 
+/// The comp the manifest names as `last_applied_comp`. A duplicated comp takes the apply marker
+/// without being applied, and a build that does not know `layout_comp` would compare the layers with
+/// that copy. So while `layout_comp` is set, `last_applied_comp` names the comp the layers came from
+/// (none for the document's own state or a comp that no longer exists) and `marked_comp` carries the
+/// real marker. Such a build reads and saves a consistent file, which at worst loses the marker on
+/// the copy.
+fn written_last_applied(d: &Document) -> Option<u32> {
+    match d.layout_comp {
+        Some(source) => Some(source).filter(|id| *id != 0 && d.comp(*id).is_some()),
+        None => d.last_applied_comp,
+    }
+}
+
 /// Keep ancestry marks for current roots only, in their document order, so stale marks and
 /// reordering the roots do not make a native save/load/save change the manifest.
 fn artboard_roots(layers: &[Layer], ids: impl IntoIterator<Item = LayerId>) -> Vec<LayerId> {
@@ -369,7 +383,9 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         file_encoding: d.file_encoding,
         content_credentials: d.content_credentials,
         layer_comps: d.layer_comps.iter().map(|c| comp_m(c, sink)).collect(),
-        last_applied_comp: d.last_applied_comp,
+        last_applied_comp: written_last_applied(d),
+        layout_comp: d.layout_comp,
+        marked_comp: d.layout_comp.and(d.last_applied_comp),
         last_document_state: d.last_document_state.as_ref().map(|c| comp_m(c, sink)),
         measurement: d.measurement.clone(),
         notes: d.notes.clone(),
@@ -436,7 +452,7 @@ impl Loader<'_> {
             return Err(FormatError::corrupt("video original frame count differs from edited frame count"));
         }
         let original_frames = m.original_frames.as_ref().map(|source| source.iter().map(|f| self.surface(f)).collect::<Result<Vec<_>>>()).transpose()?;
-        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered })
+        Ok(photocraft_doc::VideoData { frames, original_frames, source: m.source.clone(), fps: m.fps, show_altered: m.show_altered, start: m.start })
     }
 
     fn generative(&mut self, m: &crate::manifest::GenerativeM) -> Result<Arc<photocraft_doc::Generative>> {
@@ -878,13 +894,17 @@ impl Loader<'_> {
             file_encoding: m.file_encoding,
             content_credentials: m.content_credentials,
             layer_comps,
-            last_applied_comp: m.last_applied_comp,
+            // With `layout_comp` the manifest's `last_applied_comp` names the layout source (see
+            // `written_last_applied`) and the marker is `marked_comp`.
+            last_applied_comp: if m.layout_comp.is_some() { m.marked_comp } else { m.last_applied_comp },
+            layout_comp: m.layout_comp,
             last_document_state,
             measurement: m.measurement.clone(),
             notes: m.notes.clone(),
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard,
+            effects_hidden: false,
             canvas_state: Default::default(),
         };
         // A type layer saved before paragraphs kept their hyphenation limits, or their word spacing, letter spacing

@@ -33,6 +33,11 @@ pub struct StylePreset {
     /// Layer opacity saved with the blending options (0..1).
     #[serde(default)]
     pub opacity: Option<f32>,
+    /// This is the built-in Default Style (None), whatever it is called now: applying it with `add` leaves the layer's blend
+    /// mode, opacity and fill as they are (it still switches the effects stack on). A style
+    /// the user saves with the same values is not it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub builtin_reset: bool,
 }
 
 impl Named for StylePreset {
@@ -51,7 +56,7 @@ impl StylePreset {
             .as_array()
             .map(|a| a.iter().filter_map(|e| effect_from_params(e.get(0)?.as_str()?, e.get(1).unwrap_or(&Value::Null))).collect())
             .unwrap_or_default();
-        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None }
+        StylePreset { name: name.into(), effects, blend: None, fill_opacity: fill, opacity: None, builtin_reset: false }
     }
 
     /// The Fill that replacing a layer's style with this preset writes: the one it carries, else
@@ -60,9 +65,9 @@ impl StylePreset {
         self.fill_opacity.or_else(|| self.is_clear_style().then_some(1.0))
     }
 
-    /// Default Style (None) with no effects, blend mode or Opacity: the built-in one, one an earlier
-    /// version saved, or a copy numbered to keep names unique ("… 2"). Any other preset that holds
-    /// nothing is the user's own. Renaming a clear style stores its 100% Fill in it.
+    /// Default Style (None) with no effects, blend mode or Opacity: one an earlier version saved, or
+    /// a copy numbered to keep names unique ("… 2"). Any other preset that holds nothing is the
+    /// user's own. Renaming a clear style stores its 100% Fill in it.
     fn is_clear_style(&self) -> bool {
         let named = self.name.strip_prefix(CLEAR_STYLE).is_some_and(|rest| rest.chars().all(|c| c == ' ' || c.is_ascii_digit()));
         named && self.effects.is_empty() && self.blend.is_none() && self.opacity.is_none()
@@ -82,6 +87,33 @@ impl StylePreset {
 /// The built-in style that clears a layer's style.
 const CLEAR_STYLE: &str = "Default Style (None)";
 
+/// Default Style (None): no effects and plain blending.
+fn none_style() -> StylePreset {
+    StylePreset { blend: Some(BlendMode::Normal), opacity: Some(1.0), builtin_reset: true, ..StylePreset::from_spec(CLEAR_STYLE, json!([]), Some(1.0)) }
+}
+
+/// The `styles_version` a library is saved with. A library saved without it (before Default Style (None) held its blending)
+/// is read by [`upgrade_saved`]; one saved with it is read as it stands.
+pub(crate) const SAVED_VERSION: u32 = 2;
+
+/// The groups of a saved library, saved with `version` (`styles_version`, `None` when the file has none). A library saved
+/// before Default Style (None) held its blending gets the entry of today (#32109). That entry is told by its name and its empty
+/// values alone, so a library of a later version, where such an entry is the user's own, is left as it is.
+pub(crate) fn upgrade_saved(mut groups: Vec<Group<StylePreset>>, version: Option<u64>) -> Vec<Group<StylePreset>> {
+    if version.is_some_and(|v| v >= u64::from(SAVED_VERSION)) {
+        return groups;
+    }
+    let none = none_style();
+    let old = StylePreset { blend: None, fill_opacity: None, opacity: None, builtin_reset: false, ..none.clone() };
+    // Subgroups too: a library file can hold them, and the version it is saved with afterwards ends the upgrade.
+    let mut pending: Vec<&mut Group<StylePreset>> = groups.iter_mut().collect();
+    while let Some(group) = pending.pop() {
+        pending.extend(group.subgroups.iter_mut());
+        group.items.iter_mut().filter(|style| **style == old).for_each(|style| *style = none.clone());
+    }
+    groups
+}
+
 /// Built-in style groups (our own designs).
 pub fn builtin() -> Vec<Group<StylePreset>> {
     let s = StylePreset::from_spec;
@@ -89,7 +121,7 @@ pub fn builtin() -> Vec<Group<StylePreset>> {
         Group::new(
             "Basics",
             vec![
-                s(CLEAR_STYLE, json!([]), None),
+                none_style(),
                 s("Drop Shadow", json!([["dropShadow", {"distance": 6, "size": 8, "opacity": 60}]]), None),
                 s("Soft Shadow", json!([["dropShadow", {"distance": 2, "size": 16, "opacity": 45}]]), None),
                 s("Black Stroke", json!([["stroke", {"size": 3, "color": "#000000", "position": "outside"}]]), None),
@@ -230,8 +262,10 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
     l.effects.psd_raw = None;
     l.effects.enabled = true;
     // Adding keeps the layer's blending unless the preset carries some: a blend mode, or
-    // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`).
-    if !add || style.blend.is_some() || style.opacity.is_some() {
+    // an Opacity saved on its own (`style.presets.new` with `includeBlending: false`). The built-in Default Style (None) adds
+    // no blending, opacity or fill (a style saved with the same values does); as with any added style, the sort, the reset of
+    // `psd_raw` and `effects.enabled = true` above still happen.
+    if !add || ((style.blend.is_some() || style.opacity.is_some()) && !style.builtin_reset) {
         if let Some(b) = style.blend {
             l.blend = b;
         }
@@ -243,6 +277,19 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
             l.opacity = o;
         }
     }
+}
+
+/// The Background alone takes no style (#32106), also when it is named more than once. Among several layers, or with `add`, it
+/// still becomes a normal one. Asked before a floating selection drops, so that a refused style changes nothing.
+pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    let ids = targets(s, p);
+    if !ids.is_empty() && s.active().is_some_and(|d| ids.iter().all(|id| d.doc.is_background(*id))) {
+        return Err(bad(id, "the Background can't have a style; nothing was applied"));
+    }
+    Ok(())
 }
 
 /// Refuses a style when every layer it would go to has Lock All of its own (#32107). Several layers of which only some
@@ -332,11 +379,16 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
                             // and save the snapshot as it was.
                             crate::commands::check_f32_values(CMD, params)?;
                             crate::layer_style::overlay_effect(&mut fx, params);
+                            // Colour midpoints are refused here as the layer commands refuse them, not stored for the
+                            // renderer to drop or fill in (#14911).
+                            crate::layer_style::check_midpoints(&fx, params, CMD)?;
                             Ok(fx)
                         }
                         None => {
                             crate::layer_style::check_glow_opacity_stops(kind, params, false, CMD)?;
-                            effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))
+                            let fx = effect_from_params(kind, params).ok_or_else(|| bad(CMD, format!("unknown effect {kind}")))?;
+                            crate::layer_style::check_midpoints(&fx, params, CMD)?;
+                            Ok(fx)
                         }
                     }
                 })
@@ -358,6 +410,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
         blend: p.get("blend").and_then(Value::as_str).and_then(crate::commands::parse_blend).or_else(|| with_blend.then_some(l.blend)),
         fill_opacity: p.get("fillOpacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.fill_opacity)),
         opacity: p.get("opacity").and_then(Value::as_f64).map(|v| (v / 100.0).clamp(0.0, 1.0) as f32).or_else(|| with_blend.then_some(l.opacity)),
+        builtin_reset: false,
     };
     // Without a group the style stands outside them, after the last one (#32118).
     let group = str_param(p, "group");
