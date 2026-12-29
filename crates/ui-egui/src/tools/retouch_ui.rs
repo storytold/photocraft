@@ -350,6 +350,30 @@ pub(crate) fn remove_stays_pending(o: &crate::state::ToolOptions, mods: Mods) ->
     !o.remove_after_each_stroke || o.remove_subtract || mods.alt
 }
 
+/// Parameters `paint.artHistoryBrush` reads from the Art History Brush's options bar and active brush
+/// (reused by both mouse strokes and Stroke Path, #29342).
+pub(crate) fn art_history_params(app: &PhotocraftApp) -> Value {
+    let o = &app.ui.tool_options;
+    let brush = &app.session.tools.brush;
+    json!({
+        "style": o.art_history_style,
+        "area": o.art_history_area,
+        "tolerance": o.art_history_tolerance,
+        // Every press paints its own random strokes; recorded, it repeats them (#31194).
+        "seed": photocraft_engine::filters_ext::fresh_seed(),
+        "opacity": brush.opacity * 100.0,
+        // The tip's Spacing sets the distance of the dabs (#31192): it goes with the
+        // stroke, so a recorded step replays with the spacing it was drawn with, however
+        // the brush changes afterwards.
+        "spacing": brush.spacing * 100.0,
+        // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
+        "mode": brush.mode.label(),
+        "pressureOpacity": brush.pressure_opacity,
+        // The bar's override, or the preset's Size control on Pen Pressure (#18333).
+        "pressureSize": brush.pressure_size || crate::bg_eraser_popup::size_control(brush) == crate::bg_eraser_popup::PEN_PRESSURE,
+    })
+}
+
 /// [`finish_stroke`], with a History Brush stroke's options as they were at the press, or params added to an Art History
 /// Brush stroke's.
 pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[[f64; 3]], mods: Mods, line: bool, history: Option<Value>) -> bool {
@@ -413,27 +437,7 @@ pub(crate) fn finish_stroke_with(app: &mut PhotocraftApp, tool: Tool, points: &[
             (if tool == Tool::Healing { "paint.healingBrush" } else { "paint.cloneStamp" }, p)
         }
         Tool::HistoryBrush => ("paint.historyBrush", history.unwrap_or_else(|| history_brush_params(app))),
-        Tool::ArtHistoryBrush => (
-            "paint.artHistoryBrush",
-            json!({
-                "style": o.art_history_style,
-                "area": o.art_history_area,
-                "tolerance": o.art_history_tolerance,
-                // Every press paints its own random strokes; recorded, it repeats them (#31194).
-                "seed": photocraft_engine::filters_ext::fresh_seed(),
-                "opacity": app.session.tools.brush.opacity * 100.0,
-                // The tip's Spacing sets the distance of the dabs (#31192): it goes with the
-                // stroke, so a recorded step replays with the spacing it was drawn with, however
-                // the brush changes afterwards.
-                "spacing": app.session.tools.brush.spacing * 100.0,
-                // The bar's Mode list (#18329): the engine paints it or refuses it with a message.
-                "mode": app.session.tools.brush.mode.label(),
-                "pressureOpacity": app.session.tools.brush.pressure_opacity,
-                // The bar's override, or the preset's Size control on Pen Pressure (#18333).
-                "pressureSize": app.session.tools.brush.pressure_size
-                    || crate::bg_eraser_popup::size_control(&app.session.tools.brush) == crate::bg_eraser_popup::PEN_PRESSURE,
-            }),
-        ),
+        Tool::ArtHistoryBrush => ("paint.artHistoryBrush", art_history_params(app)),
         Tool::Blur | Tool::Sharpen | Tool::Smudge | Tool::Dodge | Tool::Burn | Tool::Sponge => match dab_params(app, tool) {
             Some(cp) => cp,
             None => return false,

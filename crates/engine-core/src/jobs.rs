@@ -2125,6 +2125,9 @@ impl Session {
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
+        // Stroke Path with the Art History Brush too: that brush refuses the layer, depth or history source in its
+        // own command, which runs after the drop (#29342).
+        let art_history_stroke = id == "path.stroke" && params.get("tool").and_then(Value::as_str) == Some("artHistoryBrush");
         let requires_pixels = crate::filters::requires_pixels(id);
         // A cut piece can leave its layer empty only once placed (#30898, #31300).
         // Last Filter redirects to the concrete filter, whose dispatch takes this checkpoint.
@@ -2166,6 +2169,7 @@ impl Session {
             // too large to analyse.
             || id == "levels.presets.load"
             || id == "levels.auto"
+            || art_history_stroke
         {
             self.active.and_then(|index| {
                 self.docs
