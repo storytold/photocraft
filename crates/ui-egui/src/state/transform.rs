@@ -1,6 +1,5 @@
 use super::{Deserialize, Serialize};
 
-use craft::behavior::Anchor9;
 use craft::behavior::geometry::TransformMode;
 use craft::behavior::geometry::quad::{BoxDrag, BoxPart, BoxState};
 use craft::behavior::kurbo::{Point, Rect, Vec2};
@@ -59,10 +58,11 @@ pub struct SessionWarp {
     /// The box the warp was entered from, when it had been changed: Properties keeps showing its bounds in Warp
     /// mode (#17888), where a [`stored`](Self::stored) warp's session has put its own frame in the box's place.
     pub entered_from: Option<[Point; 4]>,
-    /// How far the arrow keys moved the whole warp (#27831), as shown and committed: whole pixels over type. Kept beside
-    /// the warp, since a preset style is defined over its box and has no place of its own.
+    /// How far the arrow keys (#27831) and drags inside a preset (#29968) moved the whole warp, as shown and committed:
+    /// whole pixels over type. Kept beside the warp, since a preset style is defined over its box and has no place of its
+    /// own.
     pub moved: Vec2,
-    /// The exact sum of the arrow keys' steps, which [`moved`](Self::moved) is made from: over type the sum is rounded,
+    /// The exact sum of those moves, which [`moved`](Self::moved) is made from: over type the sum is rounded,
     /// not each step, so in a turned view the warp keeps to the arrow's direction.
     pub nudged: Vec2,
     /// The grid with no edits, where the box (or a smart object's placement) holds it. It may have other patches than
@@ -123,9 +123,9 @@ impl SessionWarp {
         if by == Vec2::ZERO {
             return self.warp.clone();
         }
-        self.cylinder()
-            .and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds))
-            .unwrap_or_else(|| Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds))
+        self.cylinder().and_then(|v| Warp::cylinder(&v.to_array(), self.warp.bounds)).unwrap_or_else(|| {
+            Warp::custom(self.warp.to_mesh(1, 1).map_points(|p| [p[0] + by.x, p[1] + by.y]), self.warp.bounds).with_corners(&self.warp.corners)
+        })
     }
 
     /// The seven values of a cylinder where the canvas shows it; `None` for any other warp.
@@ -179,14 +179,13 @@ impl TransformWarp for SessionWarp {
 }
 
 /// The box a smart object opens on: its corners where its placement puts the source's own rect,
-/// with the reference point where the placement puts that rect's centre (where the box's diagonals
-/// cross, which under perspective is not the corners' average). The Free Transform
-/// session and the Move tool's controls both start from it.
+/// with the reference point at the mean of the four corners, as the reference application opens it (#25396; on a
+/// distorted box that is not where the diagonals cross). The Free Transform session and the Move tool's controls both
+/// start from it.
 pub fn placed_state(quad: [[f64; 2]; 4]) -> BoxState {
     let points = quad.map(|[x, y]| Point::new(x, y));
-    let mut state = BoxState::new(points, points[0]);
-    state.pivot = state.point_at(Anchor9::Centre);
-    state
+    let (x, y) = points.iter().fold((0.0, 0.0), |(x, y), p| (x + p.x, y + p.y));
+    BoxState::new(points, Point::new(x / 4.0, y / 4.0))
 }
 
 /// A smart object's box that keeps referencing the object's own bounds (its source rect, as the
@@ -355,6 +354,17 @@ impl FreeTransform {
         }
     }
 
+    /// Whether the box has been changed by what is applied so far: a running drag on the box counts once it ends.
+    /// In Warp mode the warp alone decides, against the one the box opened with; the session stores a warp drag as it
+    /// runs, so that one counts from its first move.
+    pub(crate) fn change_applied(&self) -> bool {
+        if self.session.warp().is_some() {
+            return if self.warp_opening.is_some() { self.warp_differs_from_opening() } else { !self.untouched() };
+        }
+        let opened = self.placed.as_ref().map_or_else(|| BoxState::from_rect(self.session.rect()).quad, |p| p.quad);
+        self.session.applied_state().quad != opened
+    }
+
     /// The corners of a changed box, also through a running drag; in Warp mode those of the box it was entered
     /// from. `None` while the box is as it opened.
     pub fn changed_quad(&self) -> Option<[Point; 4]> {
@@ -465,11 +475,31 @@ pub struct ContentAwareOptions {
     pub protect: Option<String>,
     #[serde(default)]
     pub protect_skin_tones: bool,
+    /// The W/H link of this session: on at every start, whatever Free Transform's own link is (#30922). It lives
+    /// with the session, so turning it off here leaves Free Transform's remembered link alone.
+    #[serde(default = "linked")]
+    pub aspect_linked: bool,
+}
+
+fn linked() -> bool {
+    true
+}
+
+impl ContentAwareOptions {
+    /// What a new session opens with: the options the last session left, the link on. The Protect channel is matched by
+    /// name in this document's `channels`; without such a channel the session shows None and runs without protection,
+    /// while the remembered name stays for a document that has it.
+    pub fn remembered(stored: &super::ToolOptions, channels: &[String]) -> Self {
+        let amount = stored.content_aware_amount;
+        let amount = if amount.is_finite() { amount.clamp(0.0, 100.0).round() } else { 100.0 };
+        let protect = stored.content_aware_protect.clone().filter(|name| channels.contains(name));
+        Self { amount, protect, protect_skin_tones: stored.content_aware_skin_tones, ..Self::default() }
+    }
 }
 
 impl Default for ContentAwareOptions {
     fn default() -> Self {
-        Self { amount: 100.0, protect: None, protect_skin_tones: false }
+        Self { amount: 100.0, protect: None, protect_skin_tones: false, aspect_linked: true }
     }
 }
 
@@ -489,6 +519,8 @@ pub enum MadeLayer {
 pub struct CamTransform {
     pub document: u64,
     pub revision: u64,
+    /// The box's own id: the contextual task bar tells one drop's box from the next by it.
+    pub id: u64,
     /// How far the selection was dragged; the session's frame is the selection's bounds there.
     pub offset: [i32; 2],
     /// The box over the dropped patch.
