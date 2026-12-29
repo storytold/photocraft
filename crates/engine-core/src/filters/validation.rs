@@ -34,6 +34,11 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     // Script Levels input points past the dialog's range clamp, or cross into a threshold (#25750).
     ("image.adjustments.levels", "inBlack"),
     ("image.adjustments.levels", "inWhite"),
+    // Script Shadows/Highlights Color and clips keep values past the dialog's ranges, Midtone clamps (#26563).
+    ("image.adjustments.shadowsHighlights", "color"),
+    ("image.adjustments.shadowsHighlights", "midtone"),
+    ("image.adjustments.shadowsHighlights", "blackClip"),
+    ("image.adjustments.shadowsHighlights", "whiteClip"),
     // A scripted Color Halftone radius clamps to the dialog's range; the reply says what it used (#27337). An exact
     // half, and any radius outside the range on a smart object, keep the range.
     ("filter.pixelate.colorHalftone", "maxRadius"),

@@ -320,14 +320,28 @@ fn interp(table: &[(f32, f32)], x: f32) -> f32 {
 }
 
 /// Color: the h of the colour-difference gain for positive values, exp(h · F^p). From 40 up, h and
-/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558).
-const COLOR_UP: [(f32, f32); 10] =
-    [(0.0, 0.0), (1.0, 0.1566), (2.0, 0.2271), (5.0, 0.3776), (10.0, 0.5653), (20.0, 0.8669), (40.0, 1.315), (60.0, 1.578), (75.0, 1.747), (100.0, 1.965)];
+/// p are fitted to the reference's results at Color 40, 60, 75 and 100 (#26558). The entry at 300 is for a scripted
+/// Color (#26563): the one measured +300 result is at the gamut's edge, which any h from about 2.8 up gives, so it
+/// goes on along the segment before it; nothing between 100 and 300 was measured.
+const COLOR_UP: [(f32, f32); 11] = [
+    (0.0, 0.0),
+    (1.0, 0.1566),
+    (2.0, 0.2271),
+    (5.0, 0.3776),
+    (10.0, 0.5653),
+    (20.0, 0.8669),
+    (40.0, 1.315),
+    (60.0, 1.578),
+    (75.0, 1.747),
+    (100.0, 1.965),
+    (300.0, 3.709),
+];
 /// The p of the positive gain: 1 up to Color 20, then falling, so small and large corrections
 /// saturate closer together as Color rises.
 const COLOR_UP_POWER: [(f32, f32); 5] = [(20.0, 1.0), (40.0, 0.99), (60.0, 0.94), (75.0, 0.905), (100.0, 0.87)];
-/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color.
-const COLOR_DOWN: [(f32, f32); 5] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212)];
+/// … and the h of the gain for negative values, 1 − h · F^[`COLOR_DOWN_POWER`], by −Color. The entry at 300 is fitted
+/// to the reference's one result at a scripted Color −300 (#26563); nothing between 100 and 300 was measured.
+const COLOR_DOWN: [(f32, f32); 6] = [(0.0, 0.0), (25.0, 0.494), (50.0, 0.813), (75.0, 1.027), (100.0, 1.212), (300.0, 1.70)];
 const COLOR_DOWN_POWER: f32 = 1.26;
 
 /// Midtone: (value, k, p) of k · (Y − ½) · (4Y(1 − Y))^p.
@@ -409,6 +423,8 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
     let color = if amounts { p.color } else { 0.0 };
     let positive_color = color >= 0.0;
     let color_gain = if positive_color { interp(&COLOR_UP, color) } else { interp(&COLOR_DOWN, -color) };
+    // The h at Color −100, where the dialog's range ends.
+    let dialog_down_gain = interp(&COLOR_DOWN, 100.0);
     let color_power = if positive_color { interp(&COLOR_UP_POWER, color) } else { COLOR_DOWN_POWER };
     par_rows(px, w, 1, |y, row| {
         for (x, q) in row.iter_mut().enumerate() {
@@ -418,8 +434,14 @@ pub fn shadows_highlights(px: &mut [[f32; 4]], w: usize, h: usize, p: &ShadowsHi
             let y1 = luma([q[0], q[1], q[2]]);
             let yn = y2[y * w + x];
             let f = (yn - y1).abs() / yn.max(y1).max(1e-6);
-            let change = color_gain * f.powf(color_power);
-            let g = if positive_color { change.exp() } else { (1.0 - change).max(0.0) };
+            let fp = f.powf(color_power);
+            // Down to Color −100 the gain stops at grey. A scripted Color past −100 takes the rest of its h below
+            // that, which turns the hue over as in the reference (#26563).
+            let g = if positive_color {
+                (color_gain * fp).exp()
+            } else {
+                (1.0 - color_gain.min(dialog_down_gain) * fp).max(0.0) - (color_gain - dialog_down_gain).max(0.0) * fp
+            };
             let d = [(q[0] - y1) * g, (q[1] - y1) * g, (q[2] - y1) * g];
             // Shorten the colour difference where it would leave 0..=1.
             let mut k = 1.0f32;
@@ -455,7 +477,8 @@ fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
         return;
     }
     let find = |pct: f32, rev: bool| -> f32 {
-        let target = (pct.clamp(0.0, 50.0) / 100.0 * n as f32) as u32;
+        // A scripted clip goes up to 100 % (#26563); the dialog's fields stop at 50.
+        let target = (pct.clamp(0.0, 100.0) / 100.0 * n as f32) as u32;
         let mut acc = 0;
         for k in 0..4096 {
             let i = if rev { 4095 - k } else { k };
@@ -467,6 +490,8 @@ fn clip_levels(y2: &mut [f32], px: &[[f32; 4]], black: f32, white: f32) {
         if rev { 0.0 } else { 1.0 }
     };
     let (lo, hi) = (if black > 0.0 { find(black, false) } else { 0.0 }, if white > 0.0 { find(white, true) } else { 1.0 });
+    // Levels that meet or cross, which a clip of 100 always gives, leave the picture unstretched: what the
+    // reference application gives there is not measured yet (#26554).
     if hi - lo < 1e-3 {
         return;
     }
