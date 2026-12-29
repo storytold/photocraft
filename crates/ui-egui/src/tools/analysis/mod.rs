@@ -65,6 +65,9 @@ mod scale_submenu_tests;
 mod log_delete_confirm_tests;
 
 #[cfg(test)]
+mod log_export_selection_tests;
+
+#[cfg(test)]
 #[path = "../count_readout_tests.rs"]
 mod count_readout_tests;
 
@@ -492,8 +495,12 @@ pub(crate) fn no_data_points_answer(app: &mut PhotocraftApp, _ctx: &egui::Contex
     true
 }
 
-/// Export the Measurement Log (or the given rows) as CSV through the save picker.
+/// Export the Measurement Log (or the given rows) as CSV through the save picker. Given rows of which the log has none, as
+/// with nothing selected in the panel, open no picker and write no file (#30810).
 pub(crate) fn export_log(app: &mut PhotocraftApp, rows: Option<Vec<u64>>) -> Result<Value, String> {
+    if rows.as_ref().is_some_and(|rows| !app.session.analysis.log.iter().any(|row| rows.contains(&row.id))) {
+        return Ok(json!({"rows": 0}));
+    }
     let p = rows.map_or(json!({}), |r| json!({"rows": r}));
     let csv = app.run("measurementLog.export", p)?;
     let text = csv["csv"].as_str().unwrap_or_default().to_string();
