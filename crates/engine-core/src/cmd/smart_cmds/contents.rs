@@ -118,13 +118,9 @@ fn set_shared_source(
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
         let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
-        // The old contents' resolution against the new one's: what one new source pixel is worth in
-        // old ones under [`Fit::Scale`]. Read once, before any instance changes: they share contents.
-        let ratio = match (fit, new_ppi) {
-            (Some(Fit::Scale), Some(new_ppi)) => contents_ppi(doc, smart(doc, id)?).map_or(1.0, |old| old / new_ppi),
-            _ => 1.0,
-        };
-        let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
+        // The resolution the shared old contents decode at, read once for [`Fit::Scale`] and before any
+        // instance changes; an instance shown through a stored vector preview counts in points instead.
+        let mut decoded_ppi: Option<Option<f64>> = None;
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
@@ -135,6 +131,19 @@ fn set_shared_source(
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
                 Some(format!("{stem}{suffix}"))
             });
+            // The old contents' resolution against the new one's: what one new source pixel is worth
+            // in old ones under [`Fit::Scale`].
+            let ratio = match (fit, new_ppi) {
+                (Some(Fit::Scale), Some(new_ppi)) => {
+                    let old = match preview_frame_box(doc, sm) {
+                        Some(_) => Some(72.0),
+                        None => *decoded_ppi.get_or_insert_with(|| contents_ppi(doc, sm)),
+                    };
+                    old.map_or(1.0, |old| old / new_ppi)
+                }
+                _ => 1.0,
+            };
+            let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
             // A warped or distorted layer was not measured keeping its scale: it fills its frame.
             let fit = match fit {
@@ -347,13 +356,11 @@ fn scale_map(old: [f64; 4], new: [f64; 4], ratio: f64) -> Option<Affine> {
     Some(Affine { m: [ratio, 0.0, 0.0, ratio, cx - ratio * cu, cy - ratio * cv] })
 }
 
-/// The resolution of `sm`'s contents, in source pixels per inch, as [`contents_frame`] measures them:
-/// a native vector's stored preview and a PSD placed record's size are in points (72 per inch), any
-/// other contents carry their own resolution. `None` when the contents can't be read.
+/// The resolution of `sm`'s contents, in source pixels per inch, as [`contents_frame`] measures them
+/// when they are drawn from their own file (an instance shown through a stored vector preview counts
+/// in points, 72 per inch, and is not asked here): what they decode at, else 72 for a PSD placed
+/// record's size, which is in points for a vector. `None` when the contents can't be read.
 fn contents_ppi(doc: &Document, sm: &SmartObject) -> Option<f64> {
-    if preview_frame_box(doc, sm).is_some() {
-        return Some(72.0);
-    }
     let read = source_bytes(&doc.metadata, &sm.source).and_then(|(name, bytes)| {
         // A `.pcraft` bundle names its resolution in its manifest, without drawing its layers.
         if photocraft_format::is_pcraft(&bytes) {

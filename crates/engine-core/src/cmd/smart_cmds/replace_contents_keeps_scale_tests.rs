@@ -250,3 +250,32 @@ fn a_warped_layer_still_fills_its_frame() {
     let got = corners(&s, id);
     assert!(close(size(&got), size(&before), 1e-6) && close(centre(&got), centre(&before), 1e-6), "{before:?} then {got:?}");
 }
+
+/// Copies share contents but each is measured in its own units: one shown through a stored preview
+/// counts in points, one drawn from the EPS itself at 300 ppi. Each keeps its own scale, whichever
+/// copy the command names.
+#[test]
+fn each_copy_keeps_its_scale_in_its_own_units() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="72" height="36"><rect width="72" height="36" fill="#336699"/></svg>"##;
+    for named in [0usize, 1] {
+        let mut s = doc_session(1000, 800);
+        let preview = placed_layer(&mut s, "Logo.eps", EPS, Affine::translate(100.0, 100.0), (72.0, 36.0), Some(svg));
+        let copy = LayerId(s.execute("layer.duplicate", json!({"layer": preview.0})).unwrap()["layer"].as_u64().unwrap());
+        s.edit("drawn from the file", |doc, _| {
+            let sm = smart_mut(doc, copy)?;
+            sm.vector_preview = None;
+            sm.psd_raw = None;
+            sm.transform = Affine::translate(500.0, 300.0);
+            Ok(())
+        })
+        .unwrap();
+        assert!(close(size(&corners(&s, copy)), [300.0, 150.0], 1.0), "the EPS draws at 300 ppi: {:?}", corners(&s, copy));
+        let centres = [centre(&corners(&s, preview)), centre(&corners(&s, copy))];
+        let target = [preview, copy][named];
+        replace_contents_bytes(&mut s, target, "new.png", png(100, 100, 72.0)).unwrap();
+        for (id, want, was) in [(preview, [100.0, 100.0], centres[0]), (copy, [416.67, 416.67], centres[1])] {
+            let got = corners(&s, id);
+            assert!(close(size(&got), want, 1.0) && close(centre(&got), was, 1e-6), "named {named}, layer {}: {got:?}", id.0);
+        }
+    }
+}
