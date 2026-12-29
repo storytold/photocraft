@@ -73,6 +73,54 @@ fn paste_of_vector_art_asks_and_each_choice_makes_its_kind() {
     assert_eq!(app.session.active().unwrap().doc.paths.len(), 1, "Path adds a path");
 }
 
+#[test]
+fn default_vector_paste_centres_on_selection_then_view() {
+    use photocraft_engine::actions_cmds::ActionsExt;
+
+    for with_selection in [true, false] {
+        let mut app = setup(true);
+        let ctx = app.ctx().clone();
+        let view_center = [15, 11];
+        let i = app.session.active_index().unwrap();
+        app.ui.views[i].center = view_center.map(|v| v as f32);
+        let expected = if with_selection {
+            app.run("select.rect", json!({"x": 2, "y": 3, "width": 8, "height": 6})).unwrap();
+            [6, 6]
+        } else {
+            view_center
+        };
+        app.run("actions.record", json!({"name": "Paste vector"})).unwrap();
+        crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+        let id = app.framework.dialogs.stack().top().unwrap();
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+        let state = app.session.active().unwrap();
+        let layer = state.doc.layer(state.active_layer.unwrap()).unwrap();
+        assert!(matches!(layer.content, LayerContent::Smart(_)));
+        let bounds = layer.surface().unwrap().content_bounds();
+        assert_eq!([bounds.x0 + bounds.x1, bounds.y0 + bounds.y1], expected.map(|v| v * 2), "bounds with selection={with_selection}");
+        app.run("actions.stop", json!({})).unwrap();
+        let action = app.session.actions().list.actions().iter().find(|action| action.name == "Paste vector").unwrap();
+        assert_eq!(action.steps[0].params, json!({KEY: SMART}));
+    }
+}
+
+#[test]
+fn pixels_falling_back_to_the_bitmap_centres_on_selection() {
+    let mut app = setup(true);
+    let ctx = app.ctx().clone();
+    app.run("select.rect", json!({"x": 2, "y": 3, "width": 8, "height": 6})).unwrap();
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    app.framework.dialogs.set_json_field(&ctx, id, KEY, json!("pixels")).unwrap();
+    app.services.clipboard_get_svg = Some(Box::new(|| Err("the clipboard SVG is busy".into())));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+
+    let LayerContent::Raster(surface) = active_content(&app) else { panic!("Pixels must paste the bitmap") };
+    let bounds = surface.content_bounds();
+    assert_eq!([bounds.x0 + bounds.x1, bounds.y0 + bounds.y1], [12, 12], "the bitmap is centred on the selection");
+}
+
 /// A choice the art refuses (Shape on art of two shapes) keeps the dialog open with the reason, so another
 /// choice can be made; nothing is pasted and nothing remembered.
 #[test]

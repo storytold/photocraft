@@ -6,10 +6,11 @@ use std::sync::Arc;
 use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, NamedPath, Path};
 use photocraft_geom::Affine;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
-use super::edit_cmds::Clip;
-use crate::{EngineError, Result, Session};
+use super::edit_cmds::{Clip, paste_default_center};
+use crate::{DocState, EngineError, Result, Session};
 
 const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CACHE_PIXELS: u64 = 24_000_000;
@@ -80,14 +81,7 @@ pub(super) fn from_svg(bytes: &[u8]) -> Result<Clip> {
     })
 }
 
-/// Explicit modes do not fall through to new-document, mask, channel or in-place operations.
-pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2]> {
-    if in_place || ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| p.get(key).is_some()) {
-        return Err(bad("explicit Paste modes do not support these placement or target options"));
-    }
-    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) {
-        return Err(bad("explicit Paste requires the layer composite target"));
-    }
+pub(super) fn validate_target(s: &Session) -> Result<&DocState> {
     let state = s.active().ok_or(EngineError::NoDocument)?;
     if s.tools.mask_targeted
         || state.doc.quick_mask.is_some()
@@ -100,8 +94,23 @@ pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2
     if s.job_on(state.doc.id).is_some() {
         return Err(bad("the destination has a running background job"));
     }
+    Ok(state)
+}
+
+/// Validate the explicit paste target and resolve its centre from the current document.
+pub(super) fn validate(s: &Session, p: &Value, in_place: bool) -> Result<[f64; 2]> {
+    if in_place || ["inPlace", "clampToCanvas", "document", "layer", "layers", "path"].iter().any(|key| p.get(key).is_some()) {
+        return Err(bad("explicit Paste modes do not support these placement or target options"));
+    }
+    if p.get("target").is_some_and(|v| v.as_str() != Some("pixels")) {
+        return Err(bad("explicit Paste requires the layer composite target"));
+    }
+    let state = validate_target(s)?;
     match p.get("center") {
-        None => Ok([f64::from(state.doc.size.width) / 2.0, f64::from(state.doc.size.height) / 2.0]),
+        None => {
+            let selection = state.doc.selection.as_ref().map(Surface::content_bounds).filter(|bounds| !bounds.is_empty());
+            Ok(paste_default_center(state.doc.bounds(), p, selection))
+        }
         Some(Value::Array(a)) if a.len() == 2 => {
             let x = a.first().and_then(Value::as_f64);
             let y = a.get(1).and_then(Value::as_f64);
@@ -198,8 +207,7 @@ pub(super) fn layer_target(s: &Session) -> Result<()> {
 }
 
 /// Prepare all fallible work before a single insertion, retaining the original clipboard source.
-pub(super) fn paste(s: &mut Session, p: &Value, mode: Mode) -> Result<Value> {
-    let center = validate(s, p, false)?;
+pub(super) fn paste(s: &mut Session, mode: Mode, center: [f64; 2]) -> Result<Value> {
     let bytes = s.clipboard.as_ref().and_then(|clip| clip.svg.clone()).ok_or_else(|| bad("this Paste mode requires original vector clipboard source"))?;
     let (mut copies, warnings) = prepare(&bytes, mode != Mode::Pixels)?;
     let state = s.active().ok_or(EngineError::NoDocument)?;

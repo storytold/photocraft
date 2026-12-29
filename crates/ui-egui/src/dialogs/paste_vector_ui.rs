@@ -1,10 +1,11 @@
 //! Edit › Paste of vector art copied in another app (the SVG a vector app such as VectorCraft puts
 //! on the clipboard, with or without a bitmap beside it): the Paste dialog asks what to make of it,
 //! as the reference application does for art copied in its vector companion app: Smart Object (the
-//! default), Pixels, Path or Shape Layer (#11158). OK runs `edit.paste` with `as`; the choice is
-//! remembered for the next paste once that paste succeeds (a background smart object paste once its
-//! job lands). A paste with params (actions, scripts, automation) never asks, and neither does a
-//! paste into a mask, the Quick Mask or a channel, which takes the bitmap as before.
+//! default), Pixels, Path or Shape Layer (#11158). OK runs `edit.paste` with `as` and the view centre
+//! as a fallback for placement. The choice is remembered for the next paste once this one succeeds
+//! (once the job lands for a background smart object paste). A paste with params (actions, scripts,
+//! automation) never asks, and neither does a paste into a mask, the Quick Mask or a channel, which
+//! takes the bitmap as before.
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
@@ -73,8 +74,8 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 
 /// The held OK's check: refuses when the clipboard's SVG is no longer the one the dialog asked about, then runs the
 /// paste, so a refusal that depends on the choice (a locked group, Shape on art of several shapes, Path on clipped
-/// art) is the reason the dialog shows and keeps it open, instead of an alert after it closed. The step is recorded as `edit.paste` with `as` alone, so an action
-/// keeps it exportable as an action file step.
+/// art) is the reason the dialog shows and keeps it open, instead of an alert after it closed. The active view
+/// supplies a fallback centre for this paste. A recorded step keeps just `as` and can be exported to an action file.
 ///
 /// The choice is remembered for the next opening only when the paste succeeded: a smart object paste that runs as a
 /// background job can still fail or be cancelled, so its choice waits for the job's end ([`on_job_event`]).
@@ -90,7 +91,11 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
         return Err(Label::from(tl!("The clipboard changed. Close this dialog and choose Paste again to paste what it holds now.")));
     }
     photocraft_engine::edit_cmds::explicit_paste_refusal(&app.session, &mode).map_err(|error| Label::from(error.to_string()))?;
-    let outcome = app.run(COMMAND, json!({ KEY: mode })).map_err(Label::from)?;
+    let mut paste = json!({ KEY: mode });
+    if let Some(view) = app.session.active_index().and_then(|i| app.ui.views.get(i)) {
+        paste["viewportCenter"] = json!(view.center);
+    }
+    let outcome = app.run(COMMAND, paste).map_err(Label::from)?;
     match crate::jobs_ui::pending_job(&outcome) {
         Some(job) => app.jobs.paste_choices.push((job, result.clone())),
         None => result.remember(&app.ctx().clone()),
