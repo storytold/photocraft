@@ -200,3 +200,79 @@ fn selection_mask_and_sample_all_layers_respect_smudge_symmetry() {
     assert!(top_left[3] > 0.5 && top_left[0] > 0.9 && top_left[1] < 0.7, "primary side pulls red from below: {top_left:?}");
     assert!(top_right[3] > 0.5 && top_right[0] > 0.9 && top_right[1] < 0.7, "mirrored side pulls red from below: {top_right:?}");
 }
+
+#[test]
+fn live_preview_matches_replay_after_multi_point_axis_prefix() {
+    let mut live_s = symmetric_bars_session();
+    let mut replay_s = symmetric_bars_session();
+    for s in [&mut live_s, &mut replay_s] {
+        // Paint a horizontal colour split across the vertical symmetry axis so dab order along
+        // the axis visibly affects the smudged pixels.
+        s.edit("axis edge", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(80, 0, 120, 38), &[0.2, 0.8, 0.1, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}}})).unwrap();
+        s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    }
+    // Multiple points along x = 100 (several dabs while mirror.distinct == false), then branching off-axis.
+    let pts = vec![[100.0, 20.0], [100.0, 35.0], [100.0, 50.0], [115.0, 50.0], [130.0, 50.0]];
+    let params = json!({"points": pts, "size": 16, "hardness": 100, "spacing": 25, "strength": 70, "fingerPainting": true});
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true);
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "multi-point axis prefix must match replay bit-for-bit");
+}
+
+#[test]
+fn live_preview_matches_replay_on_curved_symmetry_path() {
+    let mut live_s = symmetric_bars_session();
+    let mut replay_s = symmetric_bars_session();
+    // Curved cubic Bézier work path so reflected segments have uneven arc lengths and dab counts
+    // across incremental pushes, and overlap near the curve.
+    let curved_path = json!({
+        "name": "work",
+        "path": {
+            "subpaths": [{
+                "knots": [
+                    {"anchor": [100, 10], "out": [135, 35]},
+                    {"anchor": [95, 90], "in": [60, 65]}
+                ]
+            }]
+        }
+    });
+    for s in [&mut live_s, &mut replay_s] {
+        s.edit("gradient", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surf.fill_rect(Rect::new(70, 15, 130, 50), &[0.9, 0.2, 0.1, 1.0]);
+            surf.fill_rect(Rect::new(70, 50, 130, 85), &[0.1, 0.3, 0.9, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": false}}})).unwrap();
+        s.execute("path.set", curved_path.clone()).unwrap();
+        s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    }
+    let pts: Vec<[f64; 2]> = (0..=14).map(|i| [84.0 + i as f64 * 2.5, 22.0 + i as f64 * 4.2]).collect();
+    let params = json!({"points": pts, "size": 16, "hardness": 100, "spacing": 25, "strength": 75, "fingerPainting": true});
+    let mut start = params.clone();
+    start["points"] = json!([pts[0]]);
+    let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+    for p in &pts[1..] {
+        live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+    }
+    live_s.offer_live_dab(live).unwrap();
+    let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+    assert_eq!(res["fromLive"], true);
+    replay_s.execute("paint.smudge", params).unwrap();
+    assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "curved path incremental live preview must match replay bit-for-bit");
+}
