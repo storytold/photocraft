@@ -528,6 +528,20 @@ pub(crate) fn keep_after_command(app: &mut PhotocraftApp, mut selection: DirectS
     }
 }
 
+/// Runs `f`, a change to the active document that is no edit (the History Log's lines in its metadata, #25931). It
+/// leaves the document another allocation at the same revision, which is how a document opened again looks: the
+/// selected anchors and a running gesture that were about the document follow it there.
+pub(crate) fn keeping_selection(app: &mut PhotocraftApp, f: impl FnOnce(&mut PhotocraftApp)) {
+    let held = |owner: &Option<Owner>| owner.as_ref().is_some_and(|owner| owner.valid_path(app));
+    let (selected, editing) = (held(&app.ui.direct_selection.owner), held(&app.ui.direct_selection.editing));
+    f(app);
+    let Some((revision, source)) = app.session.active().map(|st| (st.revision, std::sync::Arc::downgrade(&st.doc))) else { return };
+    let ds = &mut app.ui.direct_selection;
+    for owner in [ds.owner.as_mut().filter(|_| selected), ds.editing.as_mut().filter(|_| editing)].into_iter().flatten() {
+        (owner.revision, owner.source) = (revision, source.clone());
+    }
+}
+
 /// Is an overlay gesture of the path tools running? Esc and the modal gates read it.
 pub(crate) fn editing(app: &PhotocraftApp) -> bool {
     app.ui.direct_selection.editing.is_some()
