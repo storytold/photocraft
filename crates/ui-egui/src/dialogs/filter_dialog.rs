@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use craft::behavior::{IconId, NumberCodec};
 use craft::host::{PickRequest, Picked};
-use craft::ui::contract::{Bind, Show as _};
+use craft::ui::contract::{Bind, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel};
 use craft::ui::dialog::{Alert, DialogId, HostedAlert, StackDialog, dialog_id};
+use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use craft::ui::runtime::env::{Env, Label, UnitKind};
 use craft::ui::runtime::memory::{MemoryStage, SaveKey};
@@ -869,6 +870,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return scale_effects_row(p);
             }
             p = range_unit(command, p);
+            p = offset_direction_row(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
             filter_slider_scale(command, &mut p);
@@ -1401,6 +1403,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     }
     if filter_of(command) == emboss_angle::COMMAND {
         emboss_angle::remember(ctx, command, &result.fields);
+    }
+    if filter_of(command) == "filter.other.offset" {
+        remember_offset_fields(ctx, command, &result.fields);
     }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
@@ -2208,6 +2213,7 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
+    restore_offset_fields(app.ctx(), command, &mut fields);
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
         super::match_color_amounts::restore(app.ctx(), &mut fields);
@@ -2414,6 +2420,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
     }
+    if filter_of(command) == "filter.other.offset" {
+        normalize_offset_fields(&mut opening);
+    }
     if command == rows::RADIAL_BLUR
         && let Some(center) = radial_center_percent(recorded)
     {
@@ -2482,6 +2491,108 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
 /// Crystallize's cell size is a whole number (#27711).
 fn crystallize_size_row(command: &str, p: Param) -> Param {
     if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+}
+
+/// Rounds Offset's Horizontal/Vertical shift to whole pixels, matching the engine's rounding (#31296).
+fn offset_whole(value: f64) -> i64 {
+    if !value.is_finite() {
+        return 0;
+    }
+    value.round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i64
+}
+
+fn normalize_offset_fields(fields: &mut DialogFields) {
+    for key in ["horizontal", "vertical"] {
+        if let Some(value) = fields.number(key) {
+            fields.set(key, FieldValue::Int(offset_whole(value)));
+        }
+    }
+}
+
+fn remember_offset_fields(ctx: &egui::Context, command: &str, fields: &DialogFields) {
+    use craft::ui::runtime::memory::{saved_value, set_saved_value};
+    let key = SaveKey::named(super::params::memory_scope(command));
+    let mut saved = saved_value::<Option<DialogFields>>(ctx, &key).unwrap_or_default();
+    let mut changed = false;
+    for axis in ["horizontal", "vertical"] {
+        if let Some(value) = fields.number(axis) {
+            saved.set(axis, FieldValue::Int(offset_whole(value)));
+            changed = true;
+        }
+    }
+    if changed {
+        set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
+    }
+}
+
+fn restore_offset_fields(ctx: &egui::Context, command: &str, fields: &mut DialogFields) {
+    if filter_of(command) != "filter.other.offset" {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(saved) = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key) {
+        for axis in ["horizontal", "vertical"] {
+            if let Some(value) = saved.number(axis) {
+                fields.set(axis, FieldValue::Int(offset_whole(value)));
+            }
+        }
+    }
+}
+
+fn apply_whole_offset_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == "filter.other.offset" {
+        for axis in ["horizontal", "vertical"] {
+            if let Some(value) = fields.number(axis) {
+                params.insert(axis.into(), json!(offset_whole(value)));
+            }
+        }
+    }
+}
+
+/// Filter > Other > Offset's Horizontal and Vertical rows: direction units, explicit plus on
+/// positive values, pixel unit parsing, accessible names with direction, and whole-pixel storage (#31296).
+fn offset_direction_row(command: &str, p: Param) -> Param {
+    if command != "filter.other.offset" || !matches!(p.key.as_str(), "horizontal" | "vertical") {
+        return p;
+    }
+    let key = p.key;
+    let caption = p.label;
+    let (unit, accessible) = if key == "horizontal" {
+        (Label::from(tl!("pixels right")), Label::from(tl!("Horizontal, pixels right")))
+    } else {
+        (Label::from(tl!("pixels down")), Label::from(tl!("Vertical, pixels down")))
+    };
+    Param::custom(key.clone(), Label::Empty, move |ui, fields, cx| {
+        let value = fields.number(&key).filter(|v| v.is_finite()).map_or(0.0, |v| offset_whole(v) as f64);
+        let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Pixels)), 0).explicit_plus();
+        let field_out = Field::new(accessible.clone()).side(SideLabel::new().kind(LabelKind::Short(caption.clone()))).id_salt(&key).show(ui, |ui, _| {
+            NumberField::new(accessible.clone(), Bind::given(Some(value)).reset(Some(0.0)))
+                .codec(codec.clone())
+                .step(1.0)
+                .commit_decimals(0)
+                .unit(unit.clone())
+                .id_salt("field")
+                .show(ui)
+        });
+        let Some(shown) = field_out.inner else {
+            return field_out.output;
+        };
+        cx.gesture(&shown.edit.events);
+        cx.unparsed(shown.edit.unparsed);
+        if let Some(v) = shown.edit.value().copied().flatten().filter(|v| v.is_finite()) {
+            fields.set(&key, FieldValue::Int(offset_whole(v)));
+        }
+        shown.edit.response
+    })
+    .full_width()
+    .opens_with(FieldValue::Int(0))
+    .on_set(|fields, key, value| {
+        let Some(v) = value.as_f64().filter(|v| v.is_finite()) else {
+            return Err(format!("{key} takes a number"));
+        };
+        fields.set(key, FieldValue::Int(offset_whole(v)));
+        Ok(())
+    })
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
@@ -2628,6 +2739,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
+    apply_whole_offset_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
