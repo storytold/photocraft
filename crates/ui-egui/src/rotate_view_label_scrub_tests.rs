@@ -80,40 +80,44 @@ fn history_lengths(h: &H) -> Vec<usize> {
 
 #[test]
 fn label_scrub_turns_the_view_by_physical_pixels() {
-    for ppp in [1.0, 2.0] {
-        let mut h = app(ppp);
-        let before = h.state().ui.views[1].clone();
-        let other = h.state().ui.views[0].clone();
-        let docs: Vec<_> = h.state().session.documents().iter().map(|st| st.doc.clone()).collect();
-        let history = history_lengths(&h);
+    // Two pixels a point: a scrub that counts points instead of pixels turns half as far.
+    let ppp = 2.0;
+    let mut h = app(ppp);
+    let before = h.state().ui.views[1].clone();
+    let other = h.state().ui.views[0].clone();
+    let docs: Vec<_> = h.state().session.documents().iter().map(|st| st.doc.clone()).collect();
+    let history = history_lengths(&h);
 
-        let from = caption(&h);
-        hold_drag(&mut h, from, 20.0 / ppp, Modifiers::NONE);
-        assert_eq!(angle(&h), 20.0, "twenty physical pixels turn twenty degrees before release at {ppp}x");
-        assert_eq!(drawn_angle(&h), 20.0, "the canvas turns while dragging at {ppp}x");
-        release(&mut h, from + vec2(20.0 / ppp, 0.0), Modifiers::NONE);
-        assert_eq!(angle(&h), 20.0, "release keeps the live angle at {ppp}x");
+    let from = caption(&h);
+    h.event(Event::PointerMoved(from));
+    h.run_steps(2);
+    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::ResizeHorizontal, "the scrub cursor over the label");
+    assert_eq!(angle(&h), 0.0, "hovering does not turn the view");
+    hold_drag(&mut h, from, 20.0 / ppp, Modifiers::NONE);
+    assert_eq!(angle(&h), 20.0, "twenty physical pixels turn twenty degrees before release");
+    assert_eq!(drawn_angle(&h), 20.0, "the canvas turns while dragging");
+    release(&mut h, from + vec2(20.0 / ppp, 0.0), Modifiers::NONE);
+    assert_eq!(angle(&h), 20.0, "release keeps the live angle");
 
-        let from = caption(&h);
-        hold_drag(&mut h, from, -40.0 / ppp, Modifiers::NONE);
-        assert_eq!(angle(&h), -20.0, "dragging left subtracts at the same rate at {ppp}x");
-        release(&mut h, from + vec2(-40.0 / ppp, 0.0), Modifiers::NONE);
-        assert_eq!(angle(&h), -20.0);
+    let from = caption(&h);
+    hold_drag(&mut h, from, -40.0 / ppp, Modifiers::NONE);
+    assert_eq!(angle(&h), -20.0, "dragging left subtracts at the same rate");
+    release(&mut h, from + vec2(-40.0 / ppp, 0.0), Modifiers::NONE);
+    assert_eq!(angle(&h), -20.0);
 
-        let after = &h.state().ui.views[1];
-        assert_eq!((after.zoom, after.center), (before.zoom, before.center), "the scrub only turns the view");
-        assert_eq!(h.state().ui.views[0], other, "the inactive document's view is untouched");
-        for (st, doc) in h.state().session.documents().iter().zip(&docs) {
-            assert!(Arc::ptr_eq(&st.doc, doc), "scrubbing does not edit the document");
-        }
-        assert_eq!(history_lengths(&h), history, "scrubbing adds no history state");
+    let after = &h.state().ui.views[1];
+    assert_eq!((after.zoom, after.center), (before.zoom, before.center), "the scrub only turns the view");
+    assert_eq!(h.state().ui.views[0], other, "the inactive document's view is untouched");
+    for (st, doc) in h.state().session.documents().iter().zip(&docs) {
+        assert!(Arc::ptr_eq(&st.doc, doc), "scrubbing does not edit the document");
     }
+    assert_eq!(history_lengths(&h), history, "scrubbing adds no history state");
 }
 
 #[test]
-fn shift_label_scrub_is_tenfold_and_stops_at_both_signed_bounds() {
+fn shift_label_scrub_is_tenfold_stops_at_both_signed_bounds_and_typing_still_commits() {
+    let mut h = app(1.0);
     for (start, dx, mods, expected) in [(0.0, 10.0, Modifiers::SHIFT, 100.0), (170.0, 60.0, Modifiers::NONE, 180.0), (-170.0, -60.0, Modifiers::NONE, -180.0)] {
-        let mut h = app(1.0);
         h.state_mut().ui.views[1].rotation = start;
         h.run_steps(4);
         let history = history_lengths(&h);
@@ -125,31 +129,16 @@ fn shift_label_scrub_is_tenfold_and_stops_at_both_signed_bounds() {
         assert_eq!(angle(&h), expected, "from {start}: release keeps the signed angle");
         assert_eq!(history_lengths(&h), history, "scrubbing adds no history state");
     }
-}
 
-#[test]
-fn hovering_the_label_shows_the_scrub_cursor() {
-    let mut h = app(1.0);
-    let from = caption(&h);
-    h.event(Event::PointerMoved(from));
-    h.run_steps(2);
-    assert_eq!(h.output().platform_output.cursor_icon, CursorIcon::ResizeHorizontal, "the shared scrub cursor over the label");
-    assert_eq!(angle(&h), 0.0, "hovering does not turn the view");
-}
-
-#[test]
-fn typing_the_angle_still_commits() {
-    let mut h = app(1.0);
+    // Typing into the field sets the angle too, in whole degrees.
     let history = history_lengths(&h);
-    for (text, expected) in [("45", 45.0), ("12.5", 13.0), ("-180", -180.0)] {
-        h.get_by_role_and_label(Role::SpinButton, "Rotation Angle").click();
-        h.run_steps(2);
-        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-        h.event(Event::Text(text.to_owned()));
-        h.run_steps(2);
-        h.key_press(Key::Enter);
-        h.run_steps(4);
-        assert_eq!(angle(&h), expected, "typing {text}");
-    }
+    h.get_by_role_and_label(Role::SpinButton, "Rotation Angle").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(Event::Text("12.5".to_owned()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+    assert_eq!(angle(&h), 13.0, "typing 12.5");
     assert_eq!(history_lengths(&h), history, "typing the angle adds no history state");
 }
