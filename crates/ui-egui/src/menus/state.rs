@@ -525,7 +525,9 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         // does not. Text-only OS content greys these; unmeasured image kinds keep today's enablement (#18253).
         "edit.paste" | "edit.pasteSpecial.pasteInPlace" => app.session.is_enabled(id) || (os_clipboard_has_image(app) && app.session.active().is_some()),
         "file.newFromClipboard" => app.session.is_enabled(id) || os_clipboard_has_image(app),
-        "select.selectAndMask" => app.session.is_enabled("select.refineEdge"),
+        // With nothing selected and no layer mask the workspace opens empty and its tools make the selection (#31860), so a
+        // document is all it needs; the engine command `select.refineEdge` keeps its own rule for a call with no edits.
+        "select.selectAndMask" => app.session.active().is_some(),
         "type.editText" => app
             .session
             .active()
