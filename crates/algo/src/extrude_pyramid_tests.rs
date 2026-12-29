@@ -1,0 +1,148 @@
+//! #29799: Extrude Pyramids shades each face by its height factor and moves the tip away from the image centre.
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{ExtrudeType, FilterParams, apply_in};
+
+fn rgb8(canvas: Rect, fill: [f32; 3], cell: Option<(Rect, [f32; 3])>) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    s.fill_rect(canvas, &fill);
+    if let Some((r, c)) = cell {
+        s.fill_rect(r, &c);
+    }
+    s
+}
+
+fn pyramids(size: f32, depth: f32, level_based: bool) -> FilterParams {
+    FilterParams::Extrude { kind: ExtrudeType::Pyramids, size, depth, level_based, solid_front: false, mask_incomplete: false, seed: 1 }
+}
+
+fn level(s: &Surface, x: i32, y: i32) -> i32 {
+    (s.pixel(x, y)[0] * 255.0).round() as i32
+}
+
+/// Measure a cell's pyramid tip `(tx, ty)` from the extents of its four faces (`Top > Left > Right > Bottom`).
+fn measured_tip(out: &Surface, cell: Rect) -> (f32, f32) {
+    let mut vals: Vec<i32> = (cell.y0..cell.y1).flat_map(|y| (cell.x0..cell.x1).map(move |x| level(out, x, y))).collect();
+    vals.sort_unstable();
+    vals.dedup();
+    assert_eq!(vals.len(), 4, "expected 4 distinct face levels in {cell:?}, got {vals:?}");
+    let (bottom, right, left, top) = (vals[0], vals[1], vals[2], vals[3]);
+    let mut left_x = cell.x0;
+    let mut right_x = cell.x1 - 1;
+    let mut top_y = cell.y0;
+    let mut bottom_y = cell.y1 - 1;
+    for y in cell.y0..cell.y1 {
+        for x in cell.x0..cell.x1 {
+            let v = level(out, x, y);
+            if v == left {
+                left_x = left_x.max(x);
+            } else if v == right {
+                right_x = right_x.min(x);
+            } else if v == top {
+                top_y = top_y.max(y);
+            } else if v == bottom {
+                bottom_y = bottom_y.min(y);
+            }
+        }
+    }
+    ((left_x + right_x + 1) as f32 / 2.0, (top_y + bottom_y + 1) as f32 / 2.0)
+}
+
+#[test]
+fn flat_grey_faces_match_measured_shades_independent_of_size() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    let grey = 128.0 / 255.0;
+    let s = rgb8(canvas, [grey; 3], None);
+    for size in [16.0, 32.0] {
+        let out = &apply_in(&s, &pyramids(size, 30.0, true), canvas, canvas, None, canvas);
+        let cs = size as i32;
+        let cell = Rect::new(0, 0, cs, cs);
+        let mut levels: Vec<i32> = (cell.y0..cell.y1).flat_map(|y| (cell.x0..cell.x1).map(move |x| level(out, x, y))).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        // Bottom, right, left, top: 95, 102, 111, 149 (within 2 levels).
+        let expected = [95, 102, 111, 149];
+        assert_eq!(levels.len(), 4, "size {size}: {levels:?}");
+        for (got, want) in levels.iter().zip(expected) {
+            assert!((got - want).abs() <= 2, "size {size}: got {levels:?}, expected {expected:?}");
+        }
+        // Check face orientation: top is brightest, bottom darkest, left brighter than right.
+        let mid = cs / 2;
+        assert!((level(out, mid, 1) - 149).abs() <= 2, "top face");
+        assert!((level(out, 1, mid) - 111).abs() <= 2, "left face");
+        assert!((level(out, cs - 2, mid) - 102).abs() <= 2, "right face");
+        assert!((level(out, mid, cs - 2) - 95).abs() <= 2, "bottom face");
+    }
+}
+
+#[test]
+fn pyramid_tips_lean_away_from_image_centre_proportional_to_depth() {
+    let canvas = Rect::new(0, 0, 256, 256);
+    let br_cell = Rect::new(192, 192, 224, 224);
+    let s = rgb8(canvas, [0.0; 3], Some((br_cell, [1.0; 3])));
+
+    let out10 = apply_in(&s, &pyramids(32.0, 10.0, true), canvas, canvas, None, canvas);
+    let tip10 = measured_tip(&out10, br_cell);
+    let shift10 = (tip10.0 - 208.0, tip10.1 - 208.0);
+    assert!((shift10.0 - 5.0).abs() <= 2.0 && (shift10.1 - 5.0).abs() <= 2.0, "depth 10 shift {shift10:?}");
+
+    let out20 = apply_in(&s, &pyramids(32.0, 20.0, true), canvas, canvas, None, canvas);
+    let tip20 = measured_tip(&out20, br_cell);
+    let shift20 = (tip20.0 - 208.0, tip20.1 - 208.0);
+    assert!((shift20.0 - 10.0).abs() <= 2.0 && (shift20.1 - 10.0).abs() <= 2.0, "depth 20 shift {shift20:?}");
+    assert!(shift20.0 > shift10.0 && shift20.1 > shift10.1, "larger depth moves tip further");
+
+    // Cells left of and above the centre lean left and up.
+    let tl_cell = Rect::new(0, 0, 32, 32);
+    let s_tl = rgb8(canvas, [0.0; 3], Some((tl_cell, [1.0; 3])));
+    let out_tl = apply_in(&s_tl, &pyramids(32.0, 20.0, true), canvas, canvas, None, canvas);
+    let tip_tl = measured_tip(&out_tl, tl_cell);
+    assert!(tip_tl.0 < 16.0 && tip_tl.1 < 16.0, "top-left tip {tip_tl:?} should lean left and up");
+}
+
+#[test]
+fn higher_cells_have_stronger_face_contrast_and_depth_255_stays_in_bounds() {
+    let canvas = Rect::new(0, 0, 64, 32);
+    let dark = Rect::new(0, 0, 32, 32);
+    let bright = Rect::new(32, 0, 64, 32);
+    let s = rgb8(canvas, [0.25; 3], Some((bright, [0.75; 3])));
+    let out = apply_in(&s, &pyramids(32.0, 30.0, true), canvas, canvas, None, canvas);
+
+    let ratio = |cell: Rect, y: i32, base: f32| out.pixel(cell.x0 + 16, y)[0] / base;
+    // Higher cell has lighter top face and darker bottom face relative to its average colour.
+    assert!(ratio(bright, 1, 0.75) > ratio(dark, 1, 0.25), "bright top ratio > dark top ratio");
+    assert!(ratio(bright, 30, 0.75) < ratio(dark, 30, 0.25), "bright bottom ratio < dark bottom ratio");
+
+    // Depth 255 keeps all channels in [0, 1] and never overflows into neighbouring cells.
+    let max_canvas = Rect::new(0, 0, 256, 256);
+    let corner = Rect::new(224, 224, 256, 256);
+    let s255_black = rgb8(max_canvas, [0.0; 3], Some((corner, [1.0; 3])));
+    let out255_black = apply_in(&s255_black, &pyramids(32.0, 255.0, true), max_canvas, max_canvas, None, max_canvas);
+    for y in max_canvas.y0..max_canvas.y1 {
+        for x in max_canvas.x0..max_canvas.x1 {
+            let p = out255_black.pixel(x, y);
+            assert!(p.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)), "out of bounds at ({x},{y}): {p:?}");
+            if !corner.contains(x, y) {
+                assert_eq!(p[..3], [0.0, 0.0, 0.0], "corner cell leaked into ({x},{y}): {p:?}");
+            }
+        }
+    }
+    let s255_grey = rgb8(max_canvas, [0.5; 3], None);
+    let out255_grey = apply_in(&s255_grey, &pyramids(32.0, 255.0, true), max_canvas, max_canvas, None, max_canvas);
+    assert!(out255_grey.read_region(max_canvas).iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)));
+}
+
+#[test]
+fn tiled_output_matches_whole_image_and_blocks_stay_unchanged() {
+    let canvas = Rect::new(0, 0, 64, 64);
+    let s = rgb8(canvas, [128.0 / 255.0; 3], Some((Rect::new(32, 32, 64, 64), [200.0 / 255.0; 3])));
+    let p = pyramids(16.0, 30.0, true);
+    let whole = apply_in(&s, &p, canvas, canvas, None, canvas);
+    for tile in [Rect::new(0, 0, 32, 32), Rect::new(32, 0, 64, 32), Rect::new(0, 32, 32, 64), Rect::new(32, 32, 64, 64), Rect::new(11, 7, 45, 53)] {
+        let part = apply_in(&s, &p, tile, canvas, None, canvas);
+        assert_eq!(part.read_region(tile), whole.read_region(tile), "tile {tile:?}");
+    }
+}

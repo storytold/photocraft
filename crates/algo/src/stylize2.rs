@@ -113,6 +113,37 @@ pub(crate) struct ExtrudeSpec {
     pub seed: u32,
 }
 
+/// Face factor of a pyramid cell `r` with tip `(tx, ty)` (#29799). Only front-facing triangles
+/// can cover `r`, so a tip that leaves `r` stays clipped to the cell without painting neighbours.
+fn pyramid_face_factor(r: Rect, (tx, ty): (f32, f32), (fx, fy): (f32, f32), height: f32) -> f32 {
+    let (x0, y0, x1, y1) = (r.x0 as f32, r.y0 as f32, r.x1 as f32, r.y1 as f32);
+    let tl = (x0 - tx, y0 - ty);
+    let tr = (x1 - tx, y0 - ty);
+    let br = (x1 - tx, y1 - ty);
+    let bl = (x0 - tx, y1 - ty);
+    let p = (fx - tx, fy - ty);
+    let cross = |a: (f32, f32), b: (f32, f32)| a.0 * b.1 - a.1 * b.0;
+    let faces = [
+        (tl, tr, 1.0 + 0.0108 * height),
+        (bl, tl, (1.0 - 0.0086 * height).max(0.0)),
+        (tr, br, (1.0 - 0.0134 * height).max(0.0)),
+        (br, bl, (1.0 - 0.0169 * height).max(0.0)),
+    ];
+    let mut best = (f32::NEG_INFINITY, 1.0);
+    for (a, b, factor) in faces {
+        if cross(a, b) > 0.0 {
+            let margin = cross(a, p).min(cross(p, b));
+            if margin >= 0.0 {
+                return factor;
+            }
+            if margin > best.0 {
+                best = (margin, factor);
+            }
+        }
+    }
+    best.1
+}
+
 /// Max on-screen displacement of an extruded block's front face, px.
 pub(crate) fn extrude_reach(depth: f32) -> f32 {
     depth.clamp(0.0, 255.0) * 0.25
@@ -229,15 +260,12 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
                     continue;
                 }
                 let (col, h) = info(gx, gy);
-                let (u, v) = (fx - (r.x0 as f32 + cs as f32 / 2.0), fy - (r.y0 as f32 + cs as f32 / 2.0));
-                // Face normals of a pyramid of height H over a cell of half-size s; light from the top-left.
-                let hgt = h * spec.depth.clamp(1.0, 255.0) / 255.0 * cs as f32;
-                let s = cs as f32 / 2.0;
-                let (nx, ny) = if u.abs() >= v.abs() { (u.signum() * hgt, 0.0) } else { (0.0, v.signum() * hgt) };
-                let norm = (nx * nx + ny * ny + s * s).sqrt();
-                let (lx, ly, lz) = (-0.5f32, -0.5f32, std::f32::consts::FRAC_1_SQRT_2);
-                let lambert = ((nx * lx + ny * ly + s * lz) / norm).max(0.0);
-                shade(px, &col, 0.35 + 0.9 * lambert);
+                let depth = if spec.depth.is_finite() { spec.depth.clamp(0.0, 255.0) } else { 0.0 };
+                let height = h * depth;
+                let (mx, my) = (r.x0 as f32 + cs as f32 / 2.0, r.y0 as f32 + cs as f32 / 2.0);
+                let tip = (mx + (mx - bcx) * height / 160.0, my + (my - bcy) * height / 160.0);
+                let factor = pyramid_face_factor(r, tip, (fx, fy), height);
+                shade(px, &col, factor);
             }
             ExtrudeType::Blocks => {
                 // Candidate blocks: own cell and the neighbours whose front faces can reach here.
