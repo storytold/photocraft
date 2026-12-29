@@ -113,3 +113,18 @@ fn masks_and_channels_keep_todays_behaviour_in_refused_documents() {
         }
     }
 }
+
+#[test]
+fn a_targeted_ink_does_not_enable_desaturate_in_multichannel() {
+    for depth in [8, 16] {
+        let mut s = document("cmyk", depth, Some(("image.mode.multichannel", json!({}))));
+        assert!(!s.active().unwrap().doc.channels.is_empty(), "premise: the inks are spot channels");
+        s.execute("channel.target", json!({"channel": 0})).unwrap();
+        assert!(!s.is_enabled(DESATURATE), "{depth}-bit: one ink targeted in the Channels panel");
+        assert!(!s.is_enabled_with(DESATURATE, &json!({"target": {"channel": 0}})), "{depth}-bit: one ink named in the call");
+        let steps = s.active().unwrap().history.past_len();
+        assert!(s.execute(DESATURATE, json!({})).is_err(), "{depth}-bit");
+        assert!(s.execute(DESATURATE, json!({"target": {"channel": 0}})).is_err(), "{depth}-bit");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{depth}-bit");
+    }
+}

@@ -1223,6 +1223,13 @@ pub(crate) fn invert_desaturate_equalize_enabled_with(s: &Session, id: &str, p: 
     };
     match crate::channel_cmds::target_of(p) {
         Target::Mask | Target::FilterMask => None,
+        // A Multichannel ink is one of the image's own channels: the mode rule applies to it.
+        Target::Alpha(_)
+            if s.active().is_some_and(|d| crate::channel_cmds::is_multichannel_ink(&d.doc, p))
+                && let Some(why) = invert_desaturate_equalize_mode_refusal(s, id, label) =>
+        {
+            Some(Err(why))
+        }
         Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
         Target::Pixels if let Some(why) = invert_desaturate_equalize_mode_refusal(s, id, label) => Some(Err(why)),
         // Otherwise Invert keeps its own checks on the pixels, as before.
