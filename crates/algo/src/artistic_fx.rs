@@ -462,7 +462,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
         F::SmudgeStick => (g("strokeLength") * 1.5) as i32 + 2,
         F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
-        F::Underpainting => gs(0.5 + g("brushSize") * 0.4),
+        F::Underpainting => gs(underpainting_spread(e)),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
         F::AccentedEdges => gs(0.4 + g("smoothness") * 0.3) + gs(g("edgeWidth") * 0.5) + 2,
         F::AngledStrokes => gs(0.8) + (g("strokeLength").max(3.0) / 2.0) as i32 + gs(1.0) + 3,
@@ -624,6 +624,10 @@ fn halftone_offsets(gain: f32) -> Vec<f32> {
         })
         .collect()
 }
+fn underpainting_spread(e: &GalleryEffect) -> f32 {
+    1.65 + 0.21 * e.get("textureCoverage")
+}
+
 fn daubs_radius(e: &GalleryEffect) -> usize {
     let wide = matches!(e.choice("brushType"), "wideSharp" | "wideBlurry");
     let r = e.get("brushSize") / 2.0 * if wide { 1.5 } else { 1.0 };
@@ -1034,13 +1038,39 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Underpainting => {
-            let orig = win.c.clone();
-            blur3(&mut win.c, w, h, 0.5 + g("brushSize") * 0.4);
-            for (p, o) in win.c.iter_mut().zip(&orig) {
-                *p = saturate(mix(*o, *p, 0.8), 1.15);
+            // Coverage widens the soft border. Keep a narrower stroke at its centre
+            // so that a large brush can carry light colours across dark detail.
+            let spread = underpainting_spread(e);
+            let size = g("brushSize") / 40.0;
+            let mut stroke = win.c.clone();
+            let mut wide = win.c.clone();
+            blur3(&mut stroke, w, h, (2.15 - 1.5 * size).min(spread));
+            blur3(&mut wide, w, h, spread);
+
+            let kind = e.choice("texture");
+            let stretch = if kind == "canvas" { 0.3 } else { 1.0 };
+            let scale = g("scaling") / 100.0;
+            let (lx, ly) = light_dir(e.choice("light"));
+            let relief = g("relief") * (g("textureCoverage") / 16.0).min(1.0) * if e.flag("invert") { -1.0 } else { 1.0 };
+            for i in 0..win.c.len() {
+                let colour = win.c[i];
+                let edge = (0..3).map(|k| (colour[k] - wide[i][k]).abs()).fold(0.0, f32::max);
+                let mut paint = mix(stroke[i], wide[i], 0.4 - 0.16 * size * size);
+                if size > 0.0 {
+                    for (channel, &source) in paint.iter_mut().zip(&colour) {
+                        *channel += size * size * 0.42 * (source - *channel).abs();
+                    }
+                }
+                // Sample along the light direction in document coordinates. On Canvas,
+                // stretch the weave horizontally to give the streaks their length.
+                if relief != 0.0 && edge > 0.0 {
+                    let (x, y) = win.xy(i);
+                    let at = |t: f32| texture(kind, (x as f32 + t * lx) * stretch, y as f32 + t * ly, scale);
+                    let shade = (at(-1.0) - at(1.0)) * relief * edge * 0.11;
+                    paint = map(paint, |v| clamp01(v + shade));
+                }
+                win.c[i] = paint;
             }
-            let cov = g("textureCoverage") / 40.0;
-            texturize(win, e.choice("texture"), g("scaling"), g("relief") * (0.5 + cov * 1.5), e.choice("light"), e.flag("invert"));
         }
         F::Watercolor => {
             kuwahara(win, watercolor_radius(e));
