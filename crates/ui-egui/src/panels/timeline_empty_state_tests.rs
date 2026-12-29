@@ -10,7 +10,7 @@ fn transport_stays_put_when_creating_a_timeline() {
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(1000., 500.)).build_ui_state(|ui, app| body(app, ui), app);
     h.run_steps(4);
     let words = TransportWords::default();
-    let labels = [words.play_stop.as_str(), "Stop", "Delete Timeline", "Playhead"];
+    let labels = [words.play_stop.as_str(), "Stop", words.step_back.as_str(), words.step_forward.as_str(), "Delete Timeline", "Playhead"];
     let positions = labels.map(|name| {
         let node = h.get_by_label(name);
         assert!(node.accesskit_node().is_disabled(), "{name}");
