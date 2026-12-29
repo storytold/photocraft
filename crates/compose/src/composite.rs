@@ -762,7 +762,7 @@ fn split_parts_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx: &Ctx, alloc: 
         let (fill, stroke) = cx.projected_shapes.split_with(layer.id, sh, rect, mask.as_deref(), cx, alloc)?;
         return Ok(Some((fill, stroke, mask)));
     }
-    let Some((fs, ss)) = shape_split::split_for_render(sh, cx.canvas, rect, cx.depth, cx.patterns.source(), cx.patterns.space()) else {
+    let Some((fs, ss)) = shape_split::split_for_render(sh, cx.canvas, rect, cx.depth, cx.patterns) else {
         return Ok(None);
     };
     Ok(Some((surface_to_buffer_with(&fs, rect, alloc)?, surface_to_buffer_with(&ss, rect, alloc)?, mask_vals(layer, rect, cx))))
