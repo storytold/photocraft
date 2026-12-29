@@ -73,12 +73,17 @@ fn maximum_slider_places_match_measured_tables_for_squareness_and_roundness() {
         ParamKind::Range { scale, .. } => scale,
         ref kind => panic!("minimum radius is no slider: {kind:?}"),
     };
-    assert_ne!(min_scale, radius_scale("squareness"));
-    assert_ne!(min_scale, radius_scale("roundness"));
+    assert_eq!(min_scale, SliderScale::Log);
 }
 
 #[test]
 fn maximum_dialog_switches_slider_scale_when_preserve_changes_and_accepts_typed_radii() {
+    for command in [MAXIMUM, "layer.newFilterLayer.other.maximum"] {
+        check_maximum_dialog(command);
+    }
+}
+
+fn check_maximum_dialog(command: &str) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.use_en_us_number_region_in_raw_ui();
     app.run("file.new", json!({"width": 40, "height": 40, "background": "#808080"})).unwrap();
@@ -88,12 +93,12 @@ fn maximum_dialog_switches_slider_scale_when_preserve_changes_and_accepts_typed_
         .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
     PhotocraftApp::setup_context(&h.ctx, Default::default());
     h.run_steps(2);
-    let id = crate::filter_dialog::open(h.state_mut(), MAXIMUM).expect("the dialog opens");
+    let id = crate::filter_dialog::open(h.state_mut(), command).expect("the dialog opens");
     h.run_steps(4);
 
     let radius = |h: &Harness<'static, Box<PhotocraftApp>>| {
         let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("the dialog is open");
-        crate::filter_dialog::command_params(MAXIMUM, dialog.fields())["radius"].as_f64().unwrap()
+        crate::filter_dialog::command_params(command, dialog.fields())["radius"].as_f64().unwrap()
     };
     let click_track = |h: &mut Harness<'static, Box<PhotocraftApp>>, place: f32| {
         let track = h.get_by_role(Role::Slider).rect();
@@ -109,7 +114,7 @@ fn maximum_dialog_switches_slider_scale_when_preserve_changes_and_accepts_typed_
     // With Squareness (default), 54 % of the track gives ~100 px (not ~13 px from log scale).
     click_track(&mut h, 0.54);
     let sq_val = radius(&h);
-    assert!((sq_val - 100.0).abs() <= 5.0, "squareness at 54% gave {sq_val}");
+    assert!((sq_val - 100.0).abs() <= 5.0, "{command}: squareness at 54% gave {sq_val}");
 
     // Switch Preserve to Roundness: clicking 30 % of the track now gives ~10 px (vs ~56 px on Squareness).
     h.get_by_role(Role::ComboBox).click();
@@ -118,7 +123,7 @@ fn maximum_dialog_switches_slider_scale_when_preserve_changes_and_accepts_typed_
     h.run_steps(3);
     click_track(&mut h, 0.30);
     let rn_val = radius(&h);
-    assert!((rn_val - 10.0).abs() <= 2.0, "roundness at 30% gave {rn_val}");
+    assert!((rn_val - 10.0).abs() <= 2.0, "{command}: roundness at 30% gave {rn_val}");
 
     // Typing still accepts allowed values.
     let is_radius = |label: Option<String>| label.is_some_and(|label| label.trim_end_matches(':') == "Radius");
@@ -129,5 +134,5 @@ fn maximum_dialog_switches_slider_scale_when_preserve_changes_and_accepts_typed_
     h.run_steps(1);
     h.key_press(egui::Key::Tab);
     h.run_steps(3);
-    assert_eq!(radius(&h), 25.0);
+    assert_eq!(radius(&h), 25.0, "{command}");
 }

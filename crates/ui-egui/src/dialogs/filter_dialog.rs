@@ -1737,7 +1737,8 @@ fn builder(
             }
             listed.1.clone()
         };
-        let mut params = match key.as_str() {
+        // The filter's id, so that New Filter Layer's dialog follows it too.
+        let mut params = match filter_of(&key).as_ref() {
             "edit.colorSettings" => color_settings_greying(&params, fields),
             warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
             warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
