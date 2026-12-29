@@ -29,6 +29,13 @@ fn scratch_reuse_preserves_pixels() {
     }
 }
 
+/// `layer`'s cached fill pixels, while they stand for its fill `f` as `alloc` renders it: a
+/// gradient `alloc` prepared says so itself.
+pub(crate) fn valid_fill_cache<'a, A: BufferAlloc + ?Sized>(layer: &'a Layer, f: &Fill, alloc: &A) -> Option<&'a photocraft_doc::FillCache> {
+    let gradient = if matches!(f, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
+    layer.fill_cache.as_ref().filter(|c| gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches))
+}
+
 /// Render a layer's own content (no blending into the backdrop yet) into an isolated buffer.
 /// Returns None for layers that operate on the backdrop (adjustments, pass-through groups).
 #[cfg(test)]
@@ -54,11 +61,10 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
             let projected = alloc.fill(original);
             let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
-            let mut fill_buf = match &layer.fill_cache {
+            let cache = valid_fill_cache(layer, f, alloc);
+            let mut fill_buf = match cache {
                 // Photoshop's own rendering, valid while the fill is unchanged.
-                Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
-                    surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
-                }
+                Some(c) => surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?,
                 _ if gradient.is_some() => {
                     let mut buffer = alloc.filled(rect, [0.0; 4])?;
                     if let Some((fill, ramp, _)) = gradient {
@@ -77,7 +83,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                 }
                 _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
             };
-            if let Some(end) = alloc.fills_end_at().filter(|end| !end.contains_rect(&rect)) {
+            // A valid cache keeps the shape its pixels give it, past the canvas too.
+            if let Some(end) = alloc.fills_end_at().filter(|end| cache.is_none() && !end.contains_rect(&rect)) {
                 let w = rect.width().max(1) as usize;
                 for (i, p) in fill_buf.px.iter_mut().enumerate() {
                     let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
@@ -328,6 +335,21 @@ pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &
 pub fn fill_content_renderer<'a>(f: &'a Fill, frame: Rect, patterns: &'a [Pattern], space: pattern::PatternSpace) -> impl Fn(Rect) -> Buffer + 'a {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
     move |rect| render_fill(f, rect, frame, &prepared, None)
+}
+
+/// [`render_fill_content_in`] over `rect` alone, the fill still laid out as it is over `canvas`:
+/// part of the canvas without rendering all of it. Fails rather than aborts when the pixels cannot
+/// be allocated.
+pub fn try_render_fill_content_over(
+    layer: &Layer,
+    f: &Fill,
+    rect: Rect,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+) -> Result<Buffer, photocraft_raster::AllocationError> {
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    render_fill_with(f, rect, fill_frame(layer, canvas), &prepared, None, &crate::FallibleBufferAlloc)
 }
 
 /// The native inks of the solid or gradient fill `f` over `canvas`, written into `out` block by block. They come in a

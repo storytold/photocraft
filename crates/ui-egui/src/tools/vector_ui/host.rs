@@ -85,9 +85,10 @@ impl VectorTools {
     }
 }
 
-/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
-/// and centres (#16864), the canvas edges (#19816) or the selection (#32891), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Selection);
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
+/// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
+/// application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -310,7 +311,7 @@ pub(super) fn put_targeted_path_away(app: &mut PhotocraftApp) -> bool {
 /// #17301: the Pen's bare ↩ with nothing being drawn and the Work Path selected (after Esc ended the path) deselects
 /// it, as ↩ while drawing does (#12892): still listed in the Paths panel, but not drawn, the Make buttons greyed, no
 /// History step, and the next path replaces it. A saved path, a shape layer's path, a vector mask and the Curvature
-/// Pen (which keeps its Work Path selected on ↩ while drawing) are left alone: not measured.
+/// Pen (whose ↩ is measured only while drawing, #33412) are left alone: not measured.
 fn deselect_idle_work_path(app: &mut PhotocraftApp) -> bool {
     let idle = app.ui.pen.as_ref().is_none_or(|p| p.draft.knots.is_empty());
     let has_work_path = app.session.active().is_some_and(|st| st.doc.work_path.is_some());
@@ -351,7 +352,13 @@ impl CanvasTool for PenPass<'_> {
         if self.pen.key(key, cx) {
             return true;
         }
-        !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
+        if self.pressed || cx.mods != Mods::NONE {
+            return false;
+        }
+        if matches!(key, ToolKey::Submit | ToolKey::Cancel) && self.scope.with_app(super::pen_resume::end_interrupted) {
+            return true;
+        }
+        matches!(key, ToolKey::Submit) && self.scope.with_app(deselect_idle_work_path)
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.pen.paint(draw, cx);
@@ -653,6 +660,9 @@ fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>) {
 /// The app's draft, created at the first edit with the destination captured then.
 fn ensure_draft(app: &mut PhotocraftApp) -> Option<&mut PenPath> {
     if app.ui.pen.is_none() {
+        if app.ui.tool == Tool::CurvaturePen {
+            super::pen_resume::join_interrupted(app);
+        }
         let owner = capture_pen_owner(app)?;
         app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
         app.ui.pen = Some(PenPath { owner: Some(owner), curvature: app.ui.tool == Tool::CurvaturePen, ..Default::default() });
@@ -810,14 +820,12 @@ fn end_for_other_tool(app: &mut PhotocraftApp) {
 
 /// ↩ with a Pen path in progress: finish it as an open path. Photoshop then deselects the Work Path it went into: still
 /// listed in the Paths panel, but not drawn, and the next path replaces it instead of joining it (#12892). Esc
-/// ([`end_keeping`]) keeps it selected. The Curvature Pen, which shares the draft, keeps its Work Path selected.
+/// ([`end_keeping`]) keeps it selected. The Curvature Pen, which shares the draft, does the same (#33412).
 fn submit(app: &mut PhotocraftApp) {
-    let work_path = |app: &PhotocraftApp| app.session.active().and_then(|st| st.doc.work_path.clone());
-    let curvature = app.ui.pen.as_ref().is_some_and(|p| p.curvature);
-    // A live Work Path (#12890) already holds the finished path: ↩ adds no step, so the change to compare with is none.
+    // A live Work Path (#12890) already holds the finished path, down to a single anchor the commit does not write.
     let live = app.ui.pen.as_ref().is_some_and(|p| p.live_path || p.saved);
-    let before = work_path(app);
-    if pen::pen_commit(app, false) && !curvature && (live || work_path(app) != before) {
+    // `None`: a stale draft was dropped or went to another document, so this one's Work Path stays selected.
+    if pen::try_pen_commit(app, false).is_ok_and(|finished| finished.is_some_and(|into_work_path| live || into_work_path)) {
         pen::deselect_finished_work_path(app);
     }
 }

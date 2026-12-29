@@ -29,6 +29,8 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // The options bar's grip floats it and the band under the menu bar docks it; no menu row does either.
     ("window.optionsBar.float", "Float Options Bar", &[], None),
     ("window.optionsBar.dock", "Dock Options Bar", &[], None),
+    // The button of Preferences › Workspace; no menu row does it.
+    ("workspace.restoreDefaults", "Restore Default Workspaces", &[], None),
     ("ui.dock", "Arrange Panels", &[], None),
     ("file.open", "Open…", &["File"], Some("Cmd+O")),
     ("file.save", "Save", &["File"], Some("Cmd+S")),
@@ -90,6 +92,7 @@ pub const SHELL_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("window.nextDocument", "Next Document", &[], Some("Ctrl+Tab")),
     ("window.previousDocument", "Previous Document", &[], Some("Ctrl+Shift+Tab")),
     ("edit.search", "Search…", &["Edit"], Some("Cmd+F")),
+    ("plugin.manage", "Manage Plugins…", &["Plugins"], None),
     ("help.discord", "Join the ArtCraft Discord…", &["Help"], None),
     ("help.website", "PhotoCraft Website", &["Help"], None),
     ("help.artcraftWebsite", "ArtCraft Website", &["Help"], None),

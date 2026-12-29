@@ -18,6 +18,7 @@ use egui::{Rect, pos2, vec2};
 use std::sync::Arc;
 
 use super::PhotocraftApp;
+use super::plugins_panel::PANEL as PLUGINS;
 use crate::app::framework::{SourceStates, StatesOf, derived_states, no_states};
 use crate::tools::analysis::NOTES;
 
@@ -177,6 +178,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     PanelEntry {
         rows: crate::type_tool::paragraph_menu_ui::panel_rows,
         states: crate::type_tool::paragraph_menu_ui::source_states,
+        run: crate::type_tool::hyphenation_dialog::run_fired,
         closing_rows_only: true,
         ..panel(
             "paragraph",
@@ -213,12 +215,18 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::actions::menu::run_fired,
         ..panel("actions", || tl!("Actions").to_string(), "play", LEAST, super::actions::panel)
     },
+    // The reference's menu has only Tab Group, its manage entry and the closing rows (#30805).
+    PanelEntry {
+        rows: super::plugins_panel::panel_rows,
+        closing_rows_only: true,
+        ..panel(PLUGINS, || tl!("Plugins").to_string(), super::plugins_panel::ICON, LEAST, |app, ui| scrolled(app, ui, super::plugins_panel::body))
+    },
     PanelEntry {
         rows: super::comps_ui::panel_rows,
         run: super::comps_ui::run_fired,
         ..panel("layerComps", || tl!("Layer Comps").to_string(), "copy", LEAST, super::comps_ui::panel)
     },
-    panel(NOTES, || tl!("Notes").to_string(), "square_plus", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
+    panel(NOTES, || tl!("Notes").to_string(), "note", LEAST, |app, ui| scrolled(app, ui, crate::tools::analysis::notes_panel::body)),
     PanelEntry {
         heights: Some(LAYERS_HEIGHTS),
         rows: super::layers_panel_ui::panel_rows,
@@ -284,7 +292,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         )
     },
     // Glyphs and Measurement Log hold collections that scroll themselves.
-    floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body),
+    PanelEntry {
+        rows: super::type_panels_ui::glyphs::panel_rows,
+        states: super::type_panels_ui::glyphs::source_states,
+        run: super::type_panels_ui::glyphs::run_fired,
+        closing_rows_only: true,
+        ..floating("glyphs", || tl!("Glyphs").to_string(), "text_cursor", [360.0, 320.0], super::type_panels_ui::glyphs::body)
+    },
     // The Timeline docks below the canvas; it lays out its own tracks.
     panel("timeline", || tl!("Timeline").to_string(), "split_horizontal", LEAST, super::timeline_ui::body),
     floating("modifierKeys", || tl!("Modifier Keys").to_string(), "keyboard", [240.0, 140.0], |app, ui| scrolled(app, ui, crate::modifier_keys::panel)),
@@ -392,7 +406,10 @@ pub(crate) fn permissions(panel: &str) -> Permissions {
     match panel {
         CANVAS => Permissions::PROTECTED.accepts_splits(true),
         TOOLBAR => Permissions::ALL.collapses(false).shares_column(false).docks_outside_columns(false),
-        _ => Permissions::ALL,
+        // Dropped at the left or right edge of the documents, a panel gets a dock column with a collapse bar, unless a
+        // split stands between the documents and the dock (one saved by an earlier version, or made by a `left` or
+        // `right` zone beside the documents).
+        _ => Permissions::ALL.side_edge_columns(true),
     }
 }
 
@@ -455,15 +472,23 @@ const EXPANDED_GROUPS: [&str; 4] = ["color", "properties", "character", "layers"
 /// The width of the Start dock's split: the toolbar's dock takes its column's own width.
 const TOOLBAR_DOCK_WIDTH: f32 = 60.0;
 
-/// A built-in workspace group. Notes shares the Layer Comps group without joining the legacy visibility settings.
+/// The panels of the History group that start closed, in every built-in workspace, and are not among [`LEGACY_GROUPS`].
+pub(super) const STARTS_CLOSED: [&str; 2] = [PLUGINS, NOTES];
+
+/// A built-in workspace group. Plugins (the third tab) and Notes (the last) share the History group without joining the
+/// legacy visibility settings.
 fn workspace_group(key: &str) -> Group<String> {
     let panels: &[&str] = match key {
         // Brush Settings is the first tab (#27467); `LEGACY_GROUPS` keeps the order the `dockTabs` indices count in.
         "brushes" => &["brushSettings", "brushes"],
         _ => LEGACY_GROUPS.iter().find(|(group, _)| *group == key).map_or(&[], |(_, panels)| *panels),
     };
-    let notes = (key == "history").then_some(NOTES);
-    Group::new(panels.iter().copied().chain(notes).map(str::to_owned).collect(), 0)
+    let mut panels: Vec<String> = panels.iter().copied().map(str::to_owned).collect();
+    if key == "history" {
+        panels.insert(panels.len().min(2), PLUGINS.to_owned());
+        panels.push(NOTES.to_owned());
+    }
+    Group::new(panels, 0)
 }
 
 /// The style panels, one group below the [`LEGACY_GROUPS`] of the column of icons (#27594). They floated in the layouts
@@ -546,13 +571,14 @@ fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
     // Glyphs joins the column of icons in the default workspace; in the others it floats at first (#30298).
     let glyphs_icon = name == DEFAULT_PRESET;
-    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| *id != NOTES && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
+    let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
     let mut workspace = Workspace::new(full_layout(glyphs_icon));
-    // Close Notes separately so restoring a preset's History group leaves Notes closed until requested.
-    let notes = workspace.apply(Action::close(NOTES.to_owned()), false, |panel: &String| permissions(panel));
+    // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
+    let separate =
+        STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
-    if notes.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
+    if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
         workspace = Workspace::new(full_layout(glyphs_icon));
     }
     keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);

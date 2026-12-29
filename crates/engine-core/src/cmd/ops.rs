@@ -8,7 +8,7 @@ const ALREADY_THERE: &str = "the layer is already at the front or back";
 
 const CANNOT_MOVE: &str = "layer can't move further";
 
-/// Is layer `id` already as far as Arrange can take it in direction `dir` (up when positive)? True
+/// Is layer `id` already as far as it can go among its siblings in direction `dir` (up when positive)? True
 /// at the top or bottom of its stack, or just above the Background, which stays at the bottom. The
 /// Background itself is not: arranging it is refused outright.
 pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
@@ -28,6 +28,129 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     }
     let floor = usize::from(bg.is_some());
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
+}
+
+/// Is layer `id` already as far as Bring Forward (`dir` positive) or Send Backward can take it? Not
+/// asked of the Background, which is refused outright.
+pub(crate) fn one_row_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
+    doc.path_of(id).is_some() && !doc.is_background(id) && !matches!(one_row_slot(doc, &[id], dir), OneRow::To(..))
+}
+
+/// What Bring Forward or Send Backward does with the layer that leads: see [`one_row_slot`].
+enum OneRow {
+    /// It lands in the group at this path (empty for the document), at this index, both once it is taken out.
+    To(photocraft_doc::LayerPath, usize),
+    /// It is at an end already: of the document, right above the Background or of a frame.
+    AtEnd,
+    /// Send Backward can't take it further: a filter layer would land in a clip group whose base is the Background,
+    /// and there is no place below that.
+    Refused,
+}
+
+/// The layer that leads when `block` (bottom to top) moves up (`dir` positive) or down: the topmost or the lowest.
+fn lead(block: &[LayerId], dir: i32) -> Option<LayerId> {
+    if dir > 0 { block.last() } else { block.first() }.copied()
+}
+
+/// Where Bring Forward or Send Backward puts the leading layer of `block` (bottom to top; one layer alone, or the
+/// selected ones that move together), one visible row of the Layers panel on. It enters an open group or artboard at
+/// the near end and leaves its own from the last row. A closed group is one row, and so is one that can't take the
+/// layers: a frame, which holds only its image, any group for an artboard, or one the deepest subtree of the block
+/// would nest too deep in. [`OneRow::AtEnd`] at the ends of the document, above the Background and at the ends of a
+/// frame.
+///
+/// Send Backward with a filter layer: when the layer right above the landing place is clipped, the filter would land
+/// in that clip group, and [`crate::clip_group::settle`] would lift it above the group again (#11408). It lands below
+/// the clip group's base instead, so it passes the whole clip group as Bring Forward does, and is [`OneRow::Refused`]
+/// when that base is the Background. This is so on leaving a clipped group with a filter layer in the block, and on
+/// passing a clipped layer with a filter layer in the block: one that leads it when the block is already together
+/// (with layers still to gather, the others come to it where it is), or one above the leading layer, which the
+/// block's gathering puts above it.
+fn one_row_slot(doc: &Document, block: &[LayerId], dir: i32) -> OneRow {
+    lead(block, dir).and_then(|id| lead_slot(doc, block, id, dir > 0)).unwrap_or(OneRow::AtEnd)
+}
+
+/// [`one_row_slot`] for its leading layer `id`, moving up when `up`; `None` at an end.
+fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option<OneRow> {
+    let path = doc.path_of(id)?;
+    let layer = doc.layer_at(&path)?;
+    let (&idx, parent) = path.split_last()?;
+    let next = if up { idx.checked_add(1)? } else { idx.wrapping_sub(1) };
+    let mut beside = parent.to_vec();
+    beside.push(next);
+    let is_filter = |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
+    let Some(row) = doc.layer_at(&beside) else {
+        let (&group, out) = parent.split_last()?;
+        let in_frame = (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|g| g.frame.is_some());
+        if in_frame {
+            return None;
+        }
+        if !up
+            && block.iter().any(is_filter)
+            && let Some(below) = below_clip_group(doc, out, group)
+        {
+            return Some(below);
+        }
+        return Some(OneRow::To(out.to_vec(), group.saturating_add(usize::from(up))));
+    };
+    if doc.is_background(row.id) {
+        return None;
+    }
+    let deepest = block.iter().filter_map(|&id| doc.layer(id)).map(crate::layer_place::subtree_depth).max().unwrap_or(0);
+    let fits = beside.len().saturating_add(deepest) <= photocraft_doc::MAX_GROUP_DEPTH;
+    Some(match &row.content {
+        LayerContent::Group(g) if g.expanded && row.frame.is_none() && layer.artboard().is_none() && fits => {
+            // Taking the layer out moves the group above it down by one.
+            beside.pop();
+            beside.push(if up { idx } else { next });
+            OneRow::To(beside, if up { 0 } else { g.children.len() })
+        }
+        // The filter layers of the block come above its leading layer, so one that doesn't lead passes the clip group
+        // whether or not the block is together; one that leads does only when it is, or it stays above it as before.
+        _ => (!up && block.iter().any(is_filter) && (!is_filter(&id) || is_together(doc, block)))
+            .then(|| below_clip_group(doc, parent, next))
+            .flatten()
+            .unwrap_or_else(|| OneRow::To(parent.to_vec(), next)),
+    })
+}
+
+/// Whether the layers of `block` (bottom to top) sit directly on each other, so there is nothing to gather. A filter
+/// layer also sits on the layer below it when only clipped layers are between them: it can't get any closer.
+fn is_together(doc: &Document, block: &[LayerId]) -> bool {
+    let above = |id: LayerId| crate::clip_group::place(doc, id, 1).and_then(|(_, above)| above);
+    block.windows(2).all(|pair| {
+        let is_filter = doc.layer(pair[1]).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
+        let mut next = above(pair[0]);
+        while let Some(id) = next.filter(|&id| is_filter && id != pair[1] && doc.layer(id).is_some_and(|l| l.clipped)) {
+            next = above(id);
+        }
+        next == Some(pair[1])
+    })
+}
+
+/// Send Backward of a filter layer to right below the layer at index `above` of the list at path `list`: below the base
+/// of the clip group that layer is clipped in, or refused when that base is the Background or there is none. `None` when
+/// that layer isn't clipped, so the filter lands right below it.
+fn below_clip_group(doc: &Document, list: &[usize], above: usize) -> Option<OneRow> {
+    let mut path = list.to_vec();
+    path.push(above);
+    let row = doc.layer_at(&path).filter(|l| l.clipped)?;
+    let base = crate::clip_group::base_of(doc, row.id).filter(|&base| !doc.is_background(base));
+    // The layer is taken from above the base (in this list or a group above it): the base keeps its index.
+    let at = base.and_then(|base| doc.path_of(base)).and_then(|path| path.last().copied());
+    Some(at.map_or(OneRow::Refused, |at| OneRow::To(list.to_vec(), at)))
+}
+
+/// Bring Forward (`dir` positive) or Send Backward of the leading layer of `block`: see [`one_row_slot`].
+fn move_one_row(doc: &mut Document, block: &[LayerId], dir: i32) -> Result<()> {
+    let (OneRow::To(group, idx), Some(id)) = (one_row_slot(doc, block, dir), lead(block, dir)) else {
+        return Err(EngineError::Other(CANNOT_MOVE.into()));
+    };
+    let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let list = if group.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&group).and_then(Layer::children_mut) };
+    let list = list.ok_or(EngineError::NoLayer(id))?;
+    list.insert(idx.min(list.len()), layer);
+    Ok(())
 }
 
 /// Is layer `id` already as far as Bring to Front (`dir` positive) or Send to Back can take it?
@@ -71,9 +194,11 @@ pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool 
     let (Some(d), Ok(block)) = (s.active(), arranged_layers(s, p)) else { return false };
     match (block.as_slice(), delta) {
         (&[id], i32::MAX | i32::MIN) => front_or_back_at_end(&d.doc, id, delta.signum()),
-        (&[id], _) => arrange_at_end(&d.doc, id, delta.signum()),
+        (&[id], _) => one_row_at_end(&d.doc, id, delta),
         (_, i32::MIN) => holds_lowest_layer(&d.doc, &block),
-        (&[.., top], 1) => is_top_layer(&d.doc, top),
+        (_, 1) => !matches!(one_row_slot(&d.doc, &block, 1), OneRow::To(..)),
+        // Where the leading layer can't move down it stays, and the others still come to it.
+        (_, -1) => matches!(one_row_slot(&d.doc, &block, -1), OneRow::Refused) && is_together(&d.doc, &block),
         _ => false,
     }
 }
@@ -142,24 +267,11 @@ fn arrange_one(doc: &mut Document, id: LayerId, delta: i32) -> Result<()> {
     if matches!(delta, i32::MAX | i32::MIN) {
         return move_to_front_or_back(doc, id, delta.signum());
     }
-    if step(doc, id, delta.signum()) { Ok(()) } else { Err(EngineError::Other(CANNOT_MOVE.into())) }
-}
-
-/// Moves `id` one place up or down among its siblings. False when it is at the end or right above the Background.
-fn step(doc: &mut Document, id: LayerId, dir: i32) -> bool {
-    let bg = crate::background_cmds::background_id(doc);
-    if !doc.shift(id, dir) {
-        return false;
-    }
-    if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
-        doc.shift(id, -dir);
-        return false;
-    }
-    true
+    move_one_row(doc, &[id], delta)
 }
 
 /// Moves several layers (bottom to top) and leaves them directly above each other: forward the topmost one leads, backward
-/// the lowest.
+/// the lowest. The leading one steps as it does alone, into an open group and out of its own (see [`one_row_slot`]).
 fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()> {
     let &[bottom, .., top] = block else { return Ok(()) };
     match delta {
@@ -167,19 +279,20 @@ fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()
         i32::MIN if holds_lowest_layer(doc, block) => return Err(EngineError::Other(ALREADY_THERE.into())),
         i32::MIN => put_at_end(doc, block, false)?,
         1.. => {
-            if is_top_layer(doc, top) {
-                return Err(EngineError::Other(CANNOT_MOVE.into()));
-            }
-            // At the top of its group it stays, and the others still come to it.
-            step(doc, top, 1);
+            // At the top of the document it can't move, and neither does the block.
+            move_one_row(doc, block, 1)?;
             for &id in block.iter().filter(|&&id| id != top) {
                 let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
                 doc.insert_below(Some(top), layer);
             }
         }
         _ => {
-            // At the bottom already it stays, and the others still come to it.
-            step(doc, bottom, -1);
+            match one_row_slot(doc, block, -1) {
+                OneRow::To(..) => move_one_row(doc, block, -1)?,
+                OneRow::Refused if is_together(doc, block) => return Err(EngineError::Other(CANNOT_MOVE.into())),
+                // It can't move down, so it stays, and the others still come to it.
+                OneRow::AtEnd | OneRow::Refused => {}
+            }
             for &id in block.iter().rev().filter(|&&id| id != bottom) {
                 let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
                 doc.insert_above(Some(bottom), layer);
@@ -187,11 +300,6 @@ fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()
         }
     }
     crate::layer_multi_cmds::check_group_depth(doc, "Arrange")
-}
-
-/// Whether `id` is the topmost layer of the whole document.
-fn is_top_layer(doc: &Document, id: LayerId) -> bool {
-    doc.layers.last().is_some_and(|layer| layer.id == id)
 }
 
 /// Moves `block` to the top or bottom of the innermost group that holds all of it, or of the document.

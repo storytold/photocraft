@@ -136,6 +136,27 @@ impl Default for PsdExportOptions {
     }
 }
 
+/// The PSD ids of the layers a save writes, and which of those layers are not in the document.
+#[derive(Default)]
+struct LayerIds {
+    ids: std::collections::HashMap<photocraft_doc::LayerId, u32>,
+    /// Layers [`Ex::emit`] adds that are not in the document (the parts of a frame).
+    export_only: std::collections::HashSet<photocraft_doc::LayerId>,
+}
+
+impl std::ops::Deref for LayerIds {
+    type Target = std::collections::HashMap<photocraft_doc::LayerId, u32>;
+    fn deref(&self) -> &Self::Target {
+        &self.ids
+    }
+}
+
+impl std::ops::DerefMut for LayerIds {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.ids
+    }
+}
+
 struct Ex<'c> {
     /// The save's interrupt: a layer saved in bands checks it between bands and channels, so a
     /// cancelled save stops within a band (#5333).
@@ -157,7 +178,7 @@ struct Ex<'c> {
     /// Reserved imported layer and generated divider IDs.
     used_ids: std::collections::HashSet<u32>,
     /// PSD ids assigned to document layers (kept from `psd_id` when unique).
-    layer_ids: std::collections::HashMap<photocraft_doc::LayerId, u32>,
+    layer_ids: LayerIds,
     /// The generated `Txt2` object number of each type layer (a preserved `TySh` keeps its own
     /// `TextIndex`, others get the next free number; see `photocraft_text::psd::build_txt2`),
     /// written into the `TySh` data this export re-serializes.
@@ -917,7 +938,8 @@ impl Ex<'_> {
         if let Some((comps, last)) = &self.comps {
             // Ids are assigned to every layer before emitting.
             let id = self.layer_ids.get(&l.id).copied().unwrap_or(0);
-            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id));
+            let in_document = !self.layer_ids.export_only.contains(&l.id);
+            crate::comps_map::set_cmls(&mut raw, crate::comps_map::write_cmls(comps, last.as_ref(), l, id, in_document));
         }
         if self.timeline_deleted {
             crate::timeline_map::strip_layer_timeline(&mut raw);
@@ -1252,7 +1274,7 @@ impl Ex<'_> {
                     };
                     crate::linked::find_linked_file(&meta, uuid)
                 });
-                file.and_then(|f| crate::import(&f.file_name, &f.bytes).ok()).map(|r| r.document)
+                file.and_then(|f| crate::import_contents(&f.file_name, &f.bytes, &photocraft_raster::Interrupt::NONE).ok()).map(|r| r.document)
             }
         };
         let c = doc.map(|d| {
@@ -1413,6 +1435,7 @@ impl Ex<'_> {
                 clip.psd_blocks.push((*b"pcFc", std::sync::Arc::new(vec![1])));
                 let cid = self.fresh_id();
                 self.layer_ids.insert(clip.id, cid);
+                self.layer_ids.export_only.insert(clip.id);
                 let mut outer = l.clone();
                 outer.mask = None;
                 outer.vector_mask = None;
@@ -1424,6 +1447,7 @@ impl Ex<'_> {
                     border.psd_blocks.push((*b"pcFs", std::sync::Arc::new(vec![1])));
                     let bid = self.fresh_id();
                     self.layer_ids.insert(border.id, bid);
+                    self.layer_ids.export_only.insert(border.id);
                     parts.push(border);
                 }
                 if let Some(target) = outer.children_mut() {
