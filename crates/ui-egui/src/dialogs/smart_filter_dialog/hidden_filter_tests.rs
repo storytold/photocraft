@@ -71,11 +71,26 @@ fn a_hidden_imported_filter_keeps_its_blending_edit_without_becoming_visible() {
 fn editing_a_disabled_stack_preserves_the_individual_filter_switch() {
     let (mut app, layer) = app(8, "rgb");
     app.run("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
-    app.run("layer.smartFilter.disableSmartFilters", json!({})).unwrap();
+    app.run("layer.smartFilter.disableSmartFilters", json!({"enabled": false})).unwrap();
     let id = open(&mut app, layer, 0).unwrap();
     set(&mut app, id, "opacity", json!(25));
+    pass(&mut app);
+    let ctx = app.ctx().clone();
+    let idx = app.session.active_index().unwrap();
+    assert!(crate::canvas::ensure_filter_preview(&mut app, idx, &ctx).is_some());
+    let preview = app.filter_preview.as_ref().unwrap().result.as_ref().unwrap();
+    let LayerContent::Smart(shown) = &preview.layer(layer).unwrap().content else { panic!("expected a Smart Object") };
+    assert!(!shown.filters_enabled && !shown.smart_filters[0].visible);
+    assert!((shown.smart_filters[0].opacity - 0.25).abs() < f32::EPSILON);
+
     confirm(&mut app, id);
     let stack = smart(&app, layer);
     assert!(!stack.filters_enabled && !stack.smart_filters[0].visible);
     assert!((stack.smart_filters[0].opacity - 0.25).abs() < f32::EPSILON);
+
+    app.run("layer.smartFilter.disableSmartFilters", json!({"enabled": true})).unwrap();
+    let enabled = smart(&app, layer);
+    assert!(enabled.filters_enabled);
+    assert!(!enabled.smart_filters[0].visible);
+    assert!((enabled.smart_filters[0].opacity - 0.25).abs() < f32::EPSILON);
 }

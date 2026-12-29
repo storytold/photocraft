@@ -244,3 +244,25 @@ fn reset_refuses_a_layer_under_lock_all() {
     assert_eq!(*st.doc, *before, "the mask keeps its pixels");
     assert_eq!(st.history.entries().len(), count, "no step");
 }
+
+/// Lock All, on the layer or on a group around it, refuses a Density or Feather change, as it refuses Reset and the
+/// other mask commands.
+#[test]
+fn edit_refuses_a_layer_under_lock_all() {
+    for lock_group in [false, true] {
+        let (mut s, id, _) = session(SampleType::U8, false);
+        s.select_layer(id).unwrap();
+        if lock_group {
+            s.execute("layer.groupLayers", json!({})).unwrap();
+        }
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let count = s.active().unwrap().history.entries().len();
+        for params in [json!({"layer": id.0, "density": 40}), json!({"layer": id.0, "feather": 3})] {
+            assert!(s.execute(EDIT, params.clone()).is_err(), "group locked {lock_group}: {params} is refused");
+            let st = s.active().unwrap();
+            assert_eq!(*st.doc, *before, "group locked {lock_group}: {params} leaves the mask as it was");
+            assert_eq!(st.history.entries().len(), count, "group locked {lock_group}: {params} adds no step");
+        }
+    }
+}
