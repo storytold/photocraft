@@ -970,6 +970,11 @@ fn jobs_that_only_keep_the_window_drawing_finish_without_beeping() {
     // is new noise.
     finish("edit.copy");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for a copy");
+    // Auto Tone and Auto Contrast on a mask or channel run as jobs too.
+    for command in ["image.autoTone", "image.autoContrast", "image.autoColor"] {
+        finish(command);
+        assert_eq!(BEEPS.load(Ordering::Relaxed), 0, "no beep for {command}");
+    }
     finish("filter.blur.gaussianBlur");
     assert_eq!(BEEPS.load(Ordering::Relaxed), 1, "other jobs still beep");
 }

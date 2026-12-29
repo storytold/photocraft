@@ -1055,10 +1055,11 @@ fn pressed(ctx: &egui::Context) -> bool {
     })
 }
 
-/// The same for the commands on every pixel of a layer or the picture: Image › Adjustments, Flatten Image, Merge
-/// Visible and Stamp Visible.
+/// The same for the commands on every pixel of a layer or the picture: Image › Adjustments, Auto Tone, Auto Contrast,
+/// Auto Color, Flatten Image, Merge Visible and Stamp Visible.
 fn quiet_layer_or_adjustment(command: &str) -> bool {
-    command.starts_with("image.adjustments.") || matches!(command, "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
+    command.starts_with("image.adjustments.")
+        || matches!(command, "image.autoTone" | "image.autoContrast" | "image.autoColor" | "layer.flattenImage" | "layer.mergeVisible" | "layer.stampVisible")
 }
 
 /// Whether `e` is a job that reports what it finished when stopped (Batch, RAW Develop's Save Images) ending with that
