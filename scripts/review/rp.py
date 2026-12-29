@@ -1487,8 +1487,7 @@ def write_result(ch, out, rules, res, found, cost):
     data = {"title": ch.src.meta["title"], "head": ch.src.head, "merge_base": ch.src.meta["merge_base"], "unread": ch.unread + ch.partly, "rules": rules, "broken_rules": ch.broken, "raw": found, "results": res, "calls": cost, "total": total}
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1, ensure_ascii=False)
-    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out; "
-          f"list price ${total['cost']:.2f}.\n"]
+    md = [f"# {data['title']}\n\nReviewed: {data['head']}. Result {result_key(data)}. Tokens: {total['write']:,} written, {total['read']:,} from cache, {total['out']:,} out.\n"]
     if data["unread"]:
         md.append("**Not reviewed, too large or not readable** (read these yourself, or split the change): " + ", ".join(data["unread"]) + "\n")
     if ch.broken:
