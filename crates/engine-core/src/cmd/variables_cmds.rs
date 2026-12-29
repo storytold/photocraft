@@ -201,6 +201,27 @@ fn drop_values_of(vars: &mut Variables, mut gone: HashSet<String>) {
     }
 }
 
+/// Stores a value whose variable name matches no variable in `defs` under that name as Define keeps it, cut to
+/// [`MAX_NAME_CHARS`] characters, when a variable has the cut name: a client that sends one long name to Define and to
+/// the data sets gets values that match (#26717). A value for a name no variable has, or whose cut name the data set
+/// already holds a value for, stays as sent.
+fn stored_value_names(defs: &[VariableDef], sets: &mut [DataSet]) {
+    let defined = |name: &str| defs.iter().any(|d| d.name == name);
+    for set in sets {
+        let mut held: HashSet<String> = set.values.iter().map(|v| v.variable.clone()).collect();
+        for value in &mut set.values {
+            if defined(&value.variable) {
+                continue;
+            }
+            let Ok(cut) = checked_name(&value.variable) else { continue };
+            if cut != value.variable && defined(&cut) && !held.contains(&cut) {
+                held.insert(cut.clone());
+                value.variable = cut;
+            }
+        }
+    }
+}
+
 // --------------------------------------------------------------------------- commands
 
 fn define(s: &mut Session, p: &Value) -> Result<Value> {
@@ -232,7 +253,10 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
     // them up (#26707).
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
-    let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    let mut sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    if let Some(sets) = &mut sets {
+        stored_value_names(&defs, sets);
+    }
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
@@ -264,9 +288,10 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
 }
 
 fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let sets = parse_data_sets(p, "image.variables.dataSets")?;
+    let mut sets = parse_data_sets(p, "image.variables.dataSets")?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
     edit_vars(s, |v| {
+        stored_value_names(&v.defs, &mut sets);
         if append {
             v.data_sets.extend(sets);
         } else {

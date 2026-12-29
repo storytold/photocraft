@@ -70,6 +70,44 @@ fn a_long_name_is_cut_to_255_characters() {
 }
 
 #[test]
+fn data_set_values_under_a_long_name_are_stored_under_the_cut_name() {
+    let (mut s, a, _) = session();
+    let long: String = std::iter::repeat_n('Ä', 300).collect();
+    let cut: String = long.chars().take(MAX_NAME_CHARS).collect();
+    let unknown: String = std::iter::repeat_n('Ö', 300).collect();
+    let variables = |s: &Session| s.active().unwrap().doc.variables.clone();
+    let stored = |s: &Session| -> Vec<String> { variables(s).data_sets[0].values.iter().map(|v| v.variable.clone()).collect() };
+
+    // Both pages in one Define.
+    s.execute(
+        "image.variables.define",
+        json!({
+            "defs": [{"name": long, "layer": a.0, "type": "visibility"}],
+            "dataSets": [{"name": "Set 1", "values": [
+                {"variable": long, "kind": "visibility", "value": false},
+                {"variable": unknown, "kind": "visibility", "value": true},
+            ]}],
+        }),
+    )
+    .unwrap();
+    assert_eq!(names(&s), std::slice::from_ref(&cut));
+    assert_eq!(stored(&s), [cut.clone(), unknown.clone()], "the variable's value matches it; an unknown name stays as sent");
+    assert_eq!(variables(&s).data_sets[0].get(&cut), Some(&VarValue::Visibility(false)));
+
+    // The data sets on their own, after the Define.
+    s.execute(
+        "image.variables.dataSets",
+        json!({"dataSets": [{"name": "Set 2", "values": [
+            {"variable": long, "kind": "visibility", "value": true},
+            {"variable": unknown, "kind": "visibility", "value": false},
+        ]}]}),
+    )
+    .unwrap();
+    assert_eq!(stored(&s), [cut.clone(), unknown]);
+    assert_eq!(variables(&s).data_sets[0].get(&cut), Some(&VarValue::Visibility(true)));
+}
+
+#[test]
 fn a_name_used_by_another_type_is_refused() {
     let (mut s, a, b) = session();
     let err = define(
