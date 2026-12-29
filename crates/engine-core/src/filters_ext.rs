@@ -81,6 +81,10 @@ pub fn fresh_seed() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static DRAWS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    if let Some(seed) = crate::tests::controlled_draws::next() {
+        return seed;
+    }
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(DRAWS.fetch_add(1, Ordering::Relaxed));
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);

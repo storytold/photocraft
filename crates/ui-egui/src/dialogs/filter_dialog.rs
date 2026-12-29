@@ -2092,6 +2092,14 @@ pub fn open_previewing(app: &mut PhotocraftApp, command: &str) -> Result<DialogI
     open_as(app, command, true, None, None)
 }
 
+/// Crystallize and Pointillize draw new patterns on every run: the preview and OK share a seed drawn here,
+/// and the Seed field keeps its 0 (#27685, #31653).
+fn seed_drawn_pattern(command: &str, fields: &mut DialogFields) {
+    if matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.pointillize") {
+        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
+    }
+}
+
 /// `recorded` are the params of a recorded Warp Text step, whose targets replace the ones a menu entry would change.
 fn open_as(
     app: &mut PhotocraftApp,
@@ -2111,11 +2119,7 @@ fn open_as(
     if let Some(layer) = levels_layer {
         fields.set("layer", FieldValue::Json(json!(layer.0)));
     }
-    // Crystallize and Pointillize draw new patterns on every run: the preview and OK share a seed drawn here,
-    // and the Seed field keeps its 0 (#27685, #31653).
-    if matches!(command, "filter.pixelate.crystallize" | "filter.pixelate.pointillize") {
-        fields.set(photocraft_engine::filters_ext::DRAWN_SEED, FieldValue::Json(json!(photocraft_engine::filters_ext::fresh_seed())));
-    }
+    seed_drawn_pattern(command, &mut fields);
     if let Some(recorded) = recorded {
         // A recorded step, played or recorded again, does not join the history state of an open text edit.
         fields.remove("coalesce");

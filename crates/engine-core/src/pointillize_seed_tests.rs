@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use crate::filters_ext::fresh_seed;
+use crate::tests::controlled_draws;
 
 const POINTILLIZE: &str = "filter.pixelate.pointillize";
 const CANVAS: Rect = Rect { x0: 0, y0: 0, x1: 48, y1: 32 };
@@ -49,7 +51,13 @@ fn smart_seed(s: &Session) -> Option<u64> {
 }
 
 #[test]
+fn the_generator_never_draws_seed_0() {
+    assert_ne!(fresh_seed(), 0);
+}
+
+#[test]
 fn runs_without_a_seed_or_with_seed_0_draw_new_dots() {
+    let _draws = controlled_draws::start(1);
     let mut s = session();
     for params in [json!({"cellSize": 10}), json!({"cellSize": 10, "seed": 0})] {
         let first = drawn(&mut s, POINTILLIZE, params.clone());
@@ -60,6 +68,7 @@ fn runs_without_a_seed_or_with_seed_0_draw_new_dots() {
 
 #[test]
 fn a_recorded_step_draws_new_dots_each_time_it_plays_and_saves_to_atn() {
+    let _draws = controlled_draws::start(1);
     let mut s = session();
     s.execute("actions.record", json!({"name": "Dots"})).unwrap();
     s.execute(POINTILLIZE, json!({"cellSize": 10, "seed": 0, "_drawnSeed": 77})).unwrap();
@@ -82,6 +91,7 @@ fn a_nonzero_seed_repeats_its_dots() {
 /// The dialog sends the seed it drew for its preview beside the Seed field's 0.
 #[test]
 fn a_seed_drawn_by_the_dialog_is_used_once_and_not_kept() {
+    let _draws = controlled_draws::start(1);
     let mut s = session();
     let previewed = drawn(&mut s, POINTILLIZE, json!({"cellSize": 10, "seed": 77}));
     assert_eq!(drawn(&mut s, POINTILLIZE, json!({"cellSize": 10, "seed": 0, "_drawnSeed": 77})), previewed, "OK applies the previewed dots");
@@ -107,6 +117,23 @@ fn a_new_smart_filter_keeps_the_dots_it_was_drawn_with() {
     s.execute(POINTILLIZE, json!({"cellSize": 10})).unwrap();
     let dots = pixels(&s);
     assert!(smart_seed(&s).is_some_and(|seed| seed != 0), "the smart filter records its seed");
+    for visible in [false, true] {
+        s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": visible})).unwrap();
+    }
+    assert_eq!(pixels(&s), dots);
+}
+
+/// PSD has no seed for Pointillize: ours is saved beside the filter, so a reopened file renders the same dots.
+#[test]
+fn a_smart_filter_saved_to_psd_keeps_its_dots() {
+    let _draws = controlled_draws::start(1);
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(POINTILLIZE, json!({"cellSize": 10})).unwrap();
+    let dots = pixels(&s);
+    let file = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("x.psd", &file.bytes).unwrap().document;
+    s.add_document(back, None);
     for visible in [false, true] {
         s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": visible})).unwrap();
     }
