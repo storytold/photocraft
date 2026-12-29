@@ -779,8 +779,9 @@ fn combined_outlines_keep_the_smooth_flag_of_untouched_knots() {
 fn combined_outlines_keep_the_flag_of_an_untouched_knot_with_handles_off_line() {
     use crate::shapes::ellipse;
     let mut a = ellipse(0.0, 0.0, 100.0, 60.0);
-    // The left knot: its in handle is moved off the line through the anchor and the out handle.
-    a.subpaths[0].knots[3].in_ctrl.y += 0.01;
+    // The left knot's handles are vertical: moving the in handle sideways takes it off the line through
+    // the anchor and the out handle.
+    a.subpaths[0].knots[3].in_ctrl.x += 0.01;
     assert!(a.subpaths[0].knots[3].smooth);
     a.subpaths.extend(ellipse(50.0, 20.0, 100.0, 60.0).subpaths.into_iter().map(|s| s.with_op(PathOp::Combine)));
     let merged = combine::combined_outlines(&a).expect("combinable");
@@ -809,6 +810,21 @@ fn combined_outlines_keep_the_flag_of_a_knot_next_to_a_crossing() {
     let merged = combine::combined_outlines(&a).expect("combinable");
     let top = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 50.0 && k.anchor.y == 0.0).expect("top anchor survives");
     assert!(!top.smooth, "the corner stays a corner");
+}
+
+/// A knot flagged smooth with slightly off-line handles, one of which a crossing cuts short, was not met
+/// by the other curve: it keeps its flag.
+#[test]
+fn combined_outlines_keep_the_flag_of_an_off_line_knot_next_to_a_crossing() {
+    use crate::shapes::ellipse;
+    let mut a = ellipse(0.0, 0.0, 100.0, 60.0);
+    // The top knot's handles are horizontal: moving the in handle up takes it off the line.
+    a.subpaths[0].knots[0].in_ctrl.y += 0.01;
+    assert!(a.subpaths[0].knots[0].smooth);
+    a.subpaths.extend(ellipse(50.0, 20.0, 100.0, 60.0).subpaths.into_iter().map(|s| s.with_op(PathOp::Combine)));
+    let merged = combine::combined_outlines(&a).expect("combinable");
+    let top = merged.subpaths[0].knots.iter().find(|k| k.anchor.x == 50.0 && k.anchor.y == 0.0).expect("top anchor survives");
+    assert!(top.smooth, "the smooth knot stays smooth");
 }
 
 /// A hole winds the other way, which swaps the handles of its knots: the flags still follow the anchors.

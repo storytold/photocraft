@@ -77,8 +77,9 @@ pub fn combined_outlines(path: &Path) -> Option<Path> {
             let mut out = from_geom(sp, if i == 0 { PathOp::Combine } else { PathOp::Exclude });
             for (k, a) in out.knots.iter_mut().zip(&sp.anchors) {
                 let Some(input) = nearest_input(&index, k.anchor) else { continue };
-                // A knot with the anchor and both handles it had (in either order: a hole winds the other
-                // way) was not touched, however its handles line up: it keeps its flag.
+                // A knot whose handles are the ones it had, or those cut shorter by a crossing along its
+                // curves (in either order: a hole winds the other way), was not met by another curve,
+                // however its handles line up: it keeps its flag.
                 if input.keeps(a) {
                     k.smooth = input.smooth;
                     continue;
@@ -105,11 +106,23 @@ struct Input {
 }
 
 impl Input {
-    /// Whether `a` is this knot unchanged: the same two handle points, in the same or the swapped order.
+    /// Whether `a` is this knot with its own curves: each of its two handles is the input's, or the input's
+    /// cut short by a crossing further along (same direction, not longer), in the same or the swapped order.
     fn keeps(&self, a: &Anchor) -> bool {
+        let at = GeomPoint::new(self.at.x, self.at.y);
         let near = |p: GeomPoint, q: GeomPoint| (p.x - q.x).abs() <= SAME_ANCHOR && (p.y - q.y).abs() <= SAME_ANCHOR;
+        // `out` is the handle point of the output knot, `inp` the one it came from.
+        let same = |out: GeomPoint, inp: GeomPoint| {
+            if near(out, inp) {
+                return true;
+            }
+            let (vo, vi) = (out - at, inp - at);
+            let (lo, li) = (vo.hypot(), vi.hypot());
+            // A cut handle is a piece of the input's: it points the same way and is shorter.
+            lo > SAME_ANCHOR && li > SAME_ANCHOR && lo <= li && vo.dot(vi) > 0.0 && vo.cross(vi).abs() <= SAME_ANCHOR * lo * li
+        };
         let (i, o) = self.ctrls;
-        (near(a.h_in, i) && near(a.h_out, o)) || (near(a.h_in, o) && near(a.h_out, i))
+        (same(a.h_in, i) && same(a.h_out, o)) || (same(a.h_in, o) && same(a.h_out, i))
     }
 }
 
