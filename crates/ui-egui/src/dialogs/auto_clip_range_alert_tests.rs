@@ -83,3 +83,55 @@ fn a_clip_in_range_rounds_to_two_decimals_without_an_alert() {
     let field = h.get_by_role_and_label(Role::SpinButton, SHADOWS).accesskit_node().value().unwrap_or_default().to_string();
     assert!(field.contains("5.68"), "the field shows 5.68: {field}");
 }
+
+/// Sends `method` through the control channel and runs the passes the window host injects its input in.
+fn control(h: &mut H, method: &str, params: serde_json::Value) {
+    let ctx = h.ctx.clone();
+    let (req, _rx) = crate::control::ControlRequest::new(method, params);
+    let _ = crate::control::handle(h.state_mut(), &ctx, &req);
+    h.run_steps(12);
+}
+
+/// Synthetic keys arrive one pass at a time, as an automation client or a real keyboard sends them: the Enter that
+/// commits a value past the range still answers the alert, not OK.
+#[test]
+fn a_clip_past_the_range_typed_through_the_control_channel_keeps_the_dialog_open() {
+    let mut h = options_dialog();
+    control(&mut h, "ui.click", json!({"label": SHADOWS}));
+    control(&mut h, "ui.key", json!({"key": "A", "command": true}));
+    control(&mut h, "ui.type", json!({"text": "20"}));
+    control(&mut h, "ui.key", json!({"key": "Enter"}));
+    assert_eq!(alerts(&h), vec![ALERT.to_string()], "one alert");
+    assert!(options_open(&h), "the options dialog stays open under the alert");
+    assert_eq!(clips(&h).0, 9.99);
+}
+
+/// The whole app, driven only through the control channel as an automation client drives it: Levels from the menu,
+/// Options…, a Clip value past the range typed and committed with Enter. The app's own Enter handling must not take
+/// the key as OK of the options dialog either.
+#[test]
+fn in_the_whole_app_the_alert_shows_over_the_options_dialog() {
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 40, "height": 30})).unwrap();
+    let mut app = PhotocraftApp::new(session, Default::default());
+    app.use_en_us_number_region_in_raw_ui();
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    control(&mut h, "ui.menu.invoke", json!({"id": "image.adjustments.levels"}));
+    control(&mut h, "ui.click", json!({"label": "Options…"}));
+    control(&mut h, "ui.click", json!({"label": "Enhance Monochromatic Contrast"}));
+    assert!(options_open(&h), "Options… opened the dialog");
+    control(&mut h, "ui.click", json!({"label": SHADOWS}));
+    control(&mut h, "ui.key", json!({"key": "A", "command": true}));
+    control(&mut h, "ui.type", json!({"text": "20"}));
+    control(&mut h, "ui.key", json!({"key": "Enter"}));
+    h.run_steps(48);
+    assert_eq!(alerts(&h), vec![ALERT.to_string()], "one alert");
+    assert!(options_open(&h), "the options dialog stays open under the alert");
+    assert_eq!(clips(&h).0, 9.99);
+    assert!(h.query_by_label("Save as defaults").is_some(), "the options dialog is still shown under the alert");
+    // The alert's OK, focused, answers it; the options dialog is back.
+    control(&mut h, "ui.key", json!({"key": "Space"}));
+    h.run_steps(24);
+    assert!(alerts(&h).is_empty(), "the alert closed: {:?}", alerts(&h));
+    assert!(options_open(&h), "the options dialog is still open after the alert");
+}

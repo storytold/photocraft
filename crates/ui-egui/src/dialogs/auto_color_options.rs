@@ -251,12 +251,12 @@ impl StackDialog for AutoOptionsDialog {
         let mut past_range = None;
         let shown = form.show(ui, |ui, _, options| {
             past_range = body(ui, options, available, empty);
-            true
+            // OK and Enter wait in the pass a typed Clip value past the range was held to it: the Enter that left the
+            // field shows the range alert over the open dialog rather than also answering OK.
+            past_range.is_none()
         });
         if let Some(alert) = past_range {
-            // The Enter that committed the value answers the alert, not OK.
             self.range_alert = Some(PastRange { typed: alert.typed, kept: alert.kept, range: alert.range });
-            return None;
         }
         match (shown.accepted, shown.closed) {
             (Some(options), _) => Some(DialogResult::Ok((self.parent, options.normalized()))),
@@ -386,16 +386,19 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: DialogId, setup: &EditorSetu
     app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None }, parent)
 }
 
-/// Shows the alert of a Clip value typed past its range, over the options dialog (#28045).
+/// Shows the alert of a Clip value typed past its range, as a child of the options dialog (#28045).
 /// The reference words the range as plain numbers with two decimals ("A number between 0.00 and 9.99"), without the
 /// percent sign the field shows.
 pub(crate) fn take_range_alert(app: &mut PhotocraftApp) {
-    let Some(past) = app.framework.dialogs.get_mut::<AutoOptionsDialog>().and_then(|dialog| dialog.range_alert.take()) else { return };
+    let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() else { return };
+    let Some(past) = dialog.range_alert.take() else { return };
+    let parent = dialog.id();
     let mut alert = RangeAlert::new(past.typed, past.kept, past.range);
     alert.decimals = 2..=2;
     let ctx = app.ctx().clone();
     let alert = Alert::range(ALERT_TITLE, &alert, &Env::of_root(&ctx));
-    let _ = super::alerts::show(app, alert);
+    // Over the options dialog, which stays open under it.
+    let _ = super::alerts::show_under(app, alert, Some(parent));
 }
 
 /// The options an OK of the dialog `parent` opened answered with, once; Save as defaults is stored on the way.
