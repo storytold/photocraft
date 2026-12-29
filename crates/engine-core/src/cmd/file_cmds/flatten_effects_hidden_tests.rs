@@ -29,6 +29,14 @@ fn painted(hide_list: bool) -> (Session, LayerId) {
 fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them() {
     for hide_list in [true, false] {
         let (mut s, id) = painted(hide_list);
+        s.edit("psd blocks", |doc, _| {
+            let l = doc.layer_mut(id).unwrap();
+            for key in [*b"lmfx", *b"lrFX", *b"abcd"] {
+                l.psd_blocks.push((key, std::sync::Arc::new(vec![1, 2, 3])));
+            }
+            Ok(())
+        })
+        .unwrap();
         let before = s.active().unwrap().doc.clone();
         let shown = photocraft_compose::render(&before, before.bounds());
         let steps = s.active().unwrap().history.past_len();
@@ -37,12 +45,21 @@ fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them
         let st = s.active().unwrap();
         let layer = st.doc.layer(id).unwrap();
         assert!(layer.effects.items.is_empty(), "whole list hidden: {hide_list}");
+        assert!(layer.effects.enabled, "the switch stays on: {hide_list}");
+        assert!(!layer.psd_blocks.iter().any(|(k, _)| matches!(k, b"lmfx" | b"lrFX")));
+        assert!(layer.psd_blocks.iter().any(|(k, _)| k == b"abcd"));
         assert_eq!(reply["flattened"], 1);
         assert!(layer.content == before.layer(id).unwrap().content);
         assert!(photocraft_compose::render(&st.doc, st.doc.bounds()).px == shown.px);
         assert_eq!(st.history.past_len(), steps + 1);
+        s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#00ff00"})).unwrap();
+        let st = s.active().unwrap();
+        assert!(photocraft_compose::render(&st.doc, st.doc.bounds()).px != shown.px, "a new effect shows: {hide_list}");
         assert!(s.undo());
-        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().effects, before.layer(id).unwrap().effects);
+        assert!(s.undo());
+        let back = s.active().unwrap().doc.layer(id).unwrap().clone();
+        assert_eq!(back.effects, before.layer(id).unwrap().effects);
+        assert_eq!(back.psd_blocks, before.layer(id).unwrap().psd_blocks);
     }
 }
 
