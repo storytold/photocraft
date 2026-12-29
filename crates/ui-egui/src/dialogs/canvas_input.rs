@@ -175,7 +175,8 @@ pub(crate) enum DropperTool {
 /// dropper is armed the Eyedropper is the active tool (the toolbar and the options bar show it), and the tool it
 /// replaced is remembered for [`disarm_dropper`] to put back (#16746). A gesture of the tool that runs when the picker
 /// opens (a Move drag) keeps its tool to its release, so the switch waits for it: the picker's taker calls this once
-/// per pass. Never while type is being edited, since another tool would commit the edit. The switch happens at most
+/// per pass. Never while type is being edited, since another tool would commit the edit, nor while a Pen path or a
+/// lasso or Outline Fill outline is open between clicks, which another tool would finish or drop. The switch happens at most
 /// once per arm, and a tool the user chooses meanwhile stands ([`tool_chosen`]).
 pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
     let Some(dialog) = app.dialog_dropper.as_ref().map(|(dialog, _)| *dialog) else { return };
@@ -192,7 +193,10 @@ pub(crate) fn dropper_tool(app: &mut PhotocraftApp) {
         }
         None => {}
     }
-    if app.ui.text_edit.is_some() || crate::canvas::tools::in_gesture(app) {
+    // A Pen path or a lasso outline open between clicks ends with its tool, so it keeps the tool as a type edit does.
+    let pen_draft = app.ui.pen.as_ref().is_some_and(|p| !p.draft.knots.is_empty());
+    let outline_open = app.canvas_tools.selection.outline_open() || app.canvas_tools.outline_fill.outline_open();
+    if app.ui.text_edit.is_some() || pen_draft || outline_open || crate::canvas::tools::in_gesture(app) {
         return;
     }
     if !samples_with_the_eyedropper(crate::color_picker_ui::target(app, dialog)) {

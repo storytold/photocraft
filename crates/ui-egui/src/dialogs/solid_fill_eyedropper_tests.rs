@@ -95,3 +95,49 @@ fn a_shape_fill_picker_from_the_options_bar_keeps_the_tool_and_samples_every_lay
     assert_eq!(rgb_hex(testing::current(&app, id).expect("the picker is open").color), "#00ff00", "the composite");
     cancel(&mut app);
 }
+
+fn pen_knots(app: &PhotocraftApp) -> usize {
+    app.ui.pen.as_ref().map_or(0, |p| p.draft.knots.len())
+}
+
+/// Review of #34738: opening the picker between Pen clicks keeps the Pen, so the path being drawn stays open (switching
+/// to the Eyedropper would finish it with a History step that Cancel can't undo).
+#[test]
+fn the_picker_opened_between_pen_clicks_keeps_the_pen_draft_open() {
+    let mut app = app();
+    // A pixel layer, so the Pen draws a new Work Path rather than editing the selected shape's.
+    app.run("layer.new.layer", json!({})).unwrap();
+    crate::tool_memory::select(&mut app, Tool::Pen);
+    app.ui.tool_options.vector_mode = craft::draw::ui::VectorMode::Path;
+    crate::canvas::testing::click(&mut app, [5.0, 5.0], egui::Modifiers::NONE);
+    crate::canvas::testing::click(&mut app, [30.0, 15.0], egui::Modifiers::NONE);
+    assert_eq!(pen_knots(&app), 2, "two anchors placed");
+    let history = steps(&app);
+    crate::solid_fill_ui::open_new(&mut app).expect("the picker opens");
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert_eq!(app.ui.tool, Tool::Pen, "the Pen stays while its path is open");
+    cancel(&mut app);
+    assert_eq!(app.ui.tool, Tool::Pen);
+    assert_eq!(pen_knots(&app), 2, "the path is still being drawn");
+    assert_eq!(steps(&app), history, "no history step");
+}
+
+/// Review of #34738: likewise an open Polygonal Lasso outline keeps its tool, so the outline survives the picker.
+#[test]
+fn the_picker_opened_during_a_polygonal_lasso_outline_keeps_the_outline() {
+    let mut app = app();
+    crate::tool_memory::select(&mut app, Tool::PolygonLasso);
+    crate::canvas::testing::click(&mut app, [5.0, 5.0], egui::Modifiers::NONE);
+    crate::canvas::testing::click(&mut app, [30.0, 5.0], egui::Modifiers::NONE);
+    assert!(app.canvas_tools.selection.outline_open(), "the outline is open");
+    crate::solid_fill_ui::open_new(&mut app).expect("the picker opens");
+    for _ in 0..3 {
+        crate::canvas::testing::frame(&mut app);
+    }
+    assert_eq!(app.ui.tool, Tool::PolygonLasso, "the lasso stays while its outline is open");
+    cancel(&mut app);
+    assert_eq!(app.ui.tool, Tool::PolygonLasso);
+    assert!(app.canvas_tools.selection.outline_open(), "the outline is still open");
+}
