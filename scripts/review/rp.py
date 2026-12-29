@@ -42,7 +42,7 @@ import review as rv  # noqa: E402
 
 os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing blobs one by one
 CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
-       "pr": 9_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
+       "pr": 40_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
 # variables that point git at another repository than the one `-C` names
 GIT_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
@@ -696,6 +696,29 @@ def r_early(ch):
                     wrote = k
 
 
+@rule("untranslated")
+def r_untranslated(ch):
+    """A sentence of the shell that goes to the user as it stands, without `tl!`."""
+    for p in ch.rs:
+        if is_test(p) or not p.startswith("crates/ui-egui/"):
+            continue
+        for n, t in ch.added(p):
+            if "tl!" not in t and re.search(r'(Err\(|report_error\(|set_status\(|\.status\s*=|Button::new\(|\.on_hover_text\()[^"]*"[A-Za-z][^"]* [^"]*"', t):
+                yield p, n, f"text for the user without `tl!`? `{t.strip()[:110]}`"
+
+
+@rule("generated-counts")
+def r_counts(ch):
+    """The parity checklist counts another number of live entries, and what is derived from it did not move with it."""
+    p, base = "docs/parity-checklist.md", ch.src.meta["merge_base"]
+    live = [re.search(r"\d+ of \d+ menu items live", ch.src.text(p, r)) for r in (base, None)]
+    if not all(live) or live[0].group() == live[1].group():
+        return
+    for f, what in (("docs/scorecard.md", "run `cargo xtask scorecard`"), ("crates/ui-egui/src/menus/parity.rs", "does its `FLOOR` have to rise with it?")):
+        if ch.src.text(f) == ch.src.text(f, base):  # generated files are not in `ch.files`
+            yield p, 0, f"the live count went from {live[0].group()} to {live[1].group()}, {f} did not change: {what}"
+
+
 def check(ch):
     """The hits of the fixed rules. `ch.broken` says which rule stopped or found more than is shown: that is not a clean result."""
     out, ch.broken = [], []
@@ -814,7 +837,7 @@ def pack(ch, rules, only=None):
           [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m.get("main") or m["merge_base"])]
            if t.strip() and not re.fullmatch(r"@\S*AGENTS\.md", t.strip())])
     b.add("pr", "The change in the author's words (claims to check)",
-          [f"Title: {m['title']}\n\n{m['body'][:5000]}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{i['body'][:3500]}\n"
+          [f"Title: {m['title']}\n\n{m['body'][:12_000]}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{i['body'][:12_000]}\n"
                                                              for i in m["issues"][:2]])
     prod = [p for p in ch.rs if not is_test(p)]
     tests = [p for p in ch.rs if is_test(p)]
@@ -990,7 +1013,9 @@ PASSES = {
    the depth it is stated for, and would the old wrong result fall outside it? Does a comparison leave out a part (only alpha, one
    channel, the centre, the count, the end but not the step before)? Does the fixture reach the branch? Does it depend on
    language, fonts, GPU, keys, temp folders? Which claim of the PR has no test and is wrong or doubtful in the code?
-2. Each claim of the title, body and issue ("Done when"), word by word, against the code: which one does the code not keep?
+2. Each claim of the title, body and issue ("Done when"), word by word, against the code: which one does the code not keep? Then each
+   thing the issue or body calls not measured, unchanged or out of scope (a depth, a mode, a layer kind, a tool, a case): follow it into the
+   changed condition, list or helper. When it now behaves differently from before, that is a defect: name the line that lets it in.
 3. Each doc comment, params doc and docs/*.md statement near the change or about the changed behaviour: still true?
 4. Platforms: Windows (AltGr reads as Ctrl+Alt, NumLock), macOS, X11, Wayland, XWayland, web, automation without keyboard.
 5. Keyboard and accessibility: new control, icon or drawn surface with role, name and state; activation through an
@@ -1103,6 +1128,30 @@ this change alters, and then code from elsewhere that was searched for them. Do 
 1. For each altered guarantee go through the code found for it, place by place: does it still do the right thing in the new
    situation? Follow it to what the user sees or what is stored. A place that still tests the old condition is a defect.
 2. For each reported defect ask what else the same cause breaks: a second consequence, another path, mode or platform.
+
+"""
+
+JOINS = """Do not report defects now. List what this change **plugs into**: up to 16 things it adds or uses whose real effect is decided by code
+elsewhere, above all code **not** in the evidence. Go through every added line for these:
+- an entry added to a list, table, match or registry: who reads that list, and what do they do with each entry in every mode, depth and kind?
+- a flag, builder call, trait method or default of a shared type (dialog, prompt, job, tool, command spec): who tests it, what else does it
+  switch on, and what do the parts nobody set do (Escape, the close button, cancel, automation, Preview off)?
+- a new field, option or checkbox: where are its neighbours saved, restored, reset, copied and shown, and who else reads or writes the same field?
+- an error, message or status it produces: who receives it, is it translated and shown, and can the user do what it asks for?
+- a condition on the current tool, key, dialog, selection or document: which existing feature changes that for a moment (a held key, an open
+  picker, a lent tool, the same event pass)?
+- work, a result or a copy started before, which arrives after the new state is set.
+- an operation its neighbours do behind a guard (a size limit, a lock, a check for cancel, a boundary rule for a caret or range).
+Fill one finding each: `title`: what is plugged into what, `trigger`: when it takes effect, `why`: what the change takes for granted about it.
+`need`: one to four searches that find the deciding code: `readers <fixed text>` (lines that hold the text, with their surroundings: the list, flag,
+field, or a **neighbour** of it that has the treatment the new one may lack), `fn <name>` or `show <path> <from>-<to>`. confidence: how likely
+something is missing there."""
+JOINED = """Other passes have already reported the defects listed below. Do not repeat or judge them. After them stands a list of the places this
+change plugs into, and then the code that was searched for them. Go through that code place by place.
+1. What does it do with the new entry, flag, field, message or condition, step by step, up to what the user sees or what is stored? A side
+   effect nobody asked for, a default that contradicts the title, body or a comment, and a mode, depth or kind the issue wants unchanged are defects.
+2. Compare the new one with its neighbours there: what do they get (saved, restored, reset, guarded, translated, cancelled, listed) that
+   the new one does not? When the neighbours lack it too, it is a defect only if the title, body, a comment or the issue promises it.
 
 """
 
@@ -1267,8 +1316,11 @@ def fetch(ch, needs, cap=70_000, seen=None):
 
 
 def needs_answer(x):
-    """Every confirmed finding that is not trivial, and an open one that would be major. Of ten that stayed open, a check by hand found one true (26 December 2026)."""
-    return x["verdict"] == "confirmed" and x.get("severity") != "trivial" or x["verdict"] == "open" and x.get("severity") == "major"
+    """Every confirmed finding that is not trivial, and an open one that would be major or change behaviour: about two more for each review. Of 22 later
+    findings of other reviewers that a result had named, 8 had stood among the open ones that asked for no answer (29 December 2026)."""
+    if x.get("severity") == "trivial":
+        return False
+    return x["verdict"] == "confirmed" or x["verdict"] == "open" and (x.get("severity") == "major" or x.get("severity") == "minor" and x.get("kind") == "behaviour")
 
 
 def result_key(res):
@@ -1410,30 +1462,37 @@ def review(out, effort, model, settle=True):
 
 def one_part(ch, out, effort, model, settle):
     """All calls on one pack: (results, raw findings, cost per call)."""
-    cost, found, altered = {}, [], []
+    cost, found, far_from = {}, [], {}
     after = ch.src.meta.get("after")
     texts = {"Fixes": FIXES, **{k: PASSES[k] for k in ("paths", "lines", "reach")}} if after else dict(PASSES)
     if sum(len(re.findall(r"#\[test\]", "\n".join(x for _, x in v["del"]))) for v in ch.h.values()) + len(ch.gone) > 2:
         texts["trim"] = TRIM
     if not after:
         texts["Altered"] = ALTERED
+    texts["Joins"] = JOINS
     names = list(texts)
     first, cost[names[0]] = ask(out, texts[names[0]] + ASK_TAIL, "findings", effort, model)  # writes the cache
     with cf.ThreadPoolExecutor(9) as ex:
-        rest = list(ex.map(lambda k: ask(out, texts[k] + (ASK_TAIL if k != "Altered" else ""), "findings", effort, model), names[1:]))
+        rest = list(ex.map(lambda k: ask(out, texts[k] + (ASK_TAIL if k not in ("Altered", "Joins") else ""), "findings", effort, model), names[1:]))
     for k, (r, c) in zip(names, [(first, cost[names[0]])] + rest):
         cost[k] = c
-        if k == "Altered":
-            altered = r
+        if k in ("Altered", "Joins"):
+            far_from[k] = r
             continue
         found += [{**f, "pass": k} for f in r]
-    seen, code = set(), ""
-    if settle and altered:
-        far = fetch(ch, [q for f in altered for q in f["need"][:4]], 95_000, seen)
-        r, cost["More"] = ask(out, MORE + "\n\n# Reported already\n" + "\n".join(f"- {f['path']}:{f['line']} {f['title']}" for f in found)
-                              + "\n\n# Altered guarantees\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in altered)
-                              + "\n\n# Code found for them\n" + far + ASK_TAIL, "findings", effort, model)
-        found += [{**f, "pass": "More"} for f in r]
+    # code from elsewhere, searched for what the change alters and for what it plugs into, each judged by a call of its own
+    seen, asks = set(), []
+    known = "\n\n# Reported already\n" + "\n".join(f"- {f['path']}:{f['line']} {f['title']}" for f in found)
+    for src, name, head, title in (("Altered", "More", MORE, "Altered guarantees"), ("Joins", "Joined", JOINED, "What the change plugs into")):
+        rows = far_from.get(src)
+        if settle and rows:
+            far = fetch(ch, [q for f in rows for q in f["need"][:4]], 95_000, seen)
+            asks.append((name, head + known + f"\n\n# {title}\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in rows)
+                         + "\n\n# Code found for them\n" + far + ASK_TAIL))
+    with cf.ThreadPoolExecutor(2) as ex:
+        for (name, _), (r, c) in zip(asks, list(ex.map(lambda x: ask(out, x[1], "findings", effort, model), asks))):
+            cost[name] = c
+            found += [{**f, "pass": name} for f in r]
     return *decide(ch, out, effort, model, found, cost, settle), cost
 
 
@@ -1504,7 +1563,7 @@ def write_result(ch, out, rules, res, found, cost):
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
+              ("Not proven, and small or only about a test (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")

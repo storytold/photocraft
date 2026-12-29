@@ -79,6 +79,8 @@ res = [{"id": 1, "verdict": "confirmed", "kind": "behaviour", "path": A, "line":
        {"id": 2, "verdict": "open", "kind": "test", "path": A, "line": 2, "title": "weak test", "trigger": "t"},
        {"id": 4, "verdict": "confirmed", "severity": "trivial", "kind": "words", "path": A, "line": 3, "title": "tiny", "trigger": "t"},
        {"id": 3, "verdict": "confirmed", "severity": "minor", "kind": "behaviour", "path": A, "line": 3, "title": "maybe", "trigger": "t"}]
+open_ones = [{"verdict": "open", "severity": s, "kind": k} for s, k in (("minor", "behaviour"), ("major", "test"), ("minor", "test"), ("trivial", "behaviour"))]
+check("an open finding needs an answer when it is major or changes behaviour", [rp.needs_answer(x) for x in open_ones] == [True, True, False, False])
 rv.write(o1, "result.json", json.dumps({"results": res}))
 git("add", "crates")
 git("commit", "-qm", "round one")
@@ -137,6 +139,20 @@ check("a fixed rule that stops is named", any("weak-assert" in x for x in ch.bro
 rp.RULES["weak-assert"] = rule
 rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
+git("checkout", "-qf", "-b", "texts", "main")
+put("docs/scorecard.md", "**5 of 9**\n")
+put("docs/parity-checklist.md", "**5 of 9 menu items live (55.6%).**\n")
+git("add", "-A")
+git("commit", "-qm", "counts")
+git("update-ref", "refs/remotes/origin/main", "HEAD")
+put("docs/parity-checklist.md", "**6 of 9 menu items live (66.7%).**\n")
+put("crates/ui-egui/src/x.rs", 'fn a() -> Result<(), String> {\n    Err("the text is in another document".into())\n}\nfn b() -> Result<(), String> {\n    Err(tl!("The text is translated").into())\n}\n')
+ch, pack = prep(os.path.join(d, "o8"))
+hits = [(x["rule"], x["line"]) for x in rp.check(ch) if x["rule"] in ("untranslated", "generated-counts")]
+check("a text without tl! and counts left behind are named", hits == [("untranslated", 2), ("generated-counts", 0), ("generated-counts", 0)])
+git("add", "-A")
+git("commit", "-qm", "texts")
+git("update-ref", "refs/remotes/origin/main", "main")
 git("checkout", "-qf", "-b", "onlydel", "main")
 os.unlink(A)
 os.unlink("AGENTS.md")

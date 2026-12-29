@@ -91,6 +91,15 @@ frame; mask unlinked or disabled, vector mask; empty layer; several selected.
 - **Hand-offs**: one part of the change writes a value, another reads it. Same unit, space, rounding, default and "nothing" value on both sides?
   The bots name these as "architecture"; each half looks right alone.
 
+- **What the change plugs into.** Late findings often stood in code the author never opened, because the new line looked complete:
+  - An entry added to a shared list or match: read who uses the list. Which depths, modes and kinds does it now let in, also those the issue calls
+    not measured (34979: filters added to a list ran in 16 and 32 bit as well)?
+  - A flag or default of a shared dialog, prompt or job: what else does it switch on (33593: a dialog's Preview flag also started a filter job)?
+    What do Escape, the close button and automation's cancel do in a box that has only OK (33776)?
+  - A new option: is it saved, restored and reset where its neighbours are, and does it survive a restart (33943)?
+  - A condition on the current tool or dialog: who changes it for a moment (an open colour picker, a held key; 33421)?
+  - A new error: can the user do what it asks for (34915: the dialog could not change the value the message named)?
+
 ## 11. Cost
 - Work per frame, per pointer event or per layer: a clone, a whole-document render, hashing or file access on the UI
   thread, a full-canvas pass for an empty layer.
@@ -114,7 +123,8 @@ frame; mask unlinked or disabled, vector mask; empty layer; several selected.
   About 80 confirmed findings were about text that did not match the code. Re-read it after the last fix, not before.
 - State what the PR leaves out and which behaviour of main it changes on purpose.
 - Every number or case the issue states ("measured", "not measured") against the code. Not measured keeps today's
-  behaviour.
+  behaviour, unless the issue says otherwise for it (32178: "They follow the same rule here"): name the line that keeps each of those cases out.
+- A sentence the user sees goes through `tl!`, also the text of an `Err` that ends in the status bar.
 - Accessibility (AGENTS.md 21): role, translated name, state, keyboard focus, contrast in every theme, announcement of
   a change away from focus.
 
