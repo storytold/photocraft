@@ -517,6 +517,35 @@ fn a_locked_linked_layer_refuses_the_edit_transform_presets_before_a_floating_se
     }
 }
 
+/// A linked layer that would land past the warp's reach refuses the flips and rotations of its partner only in the
+/// transform itself, after the moved floating piece has dropped: the drop is undone, so the piece stays floating and
+/// History gains no step (#34698).
+#[test]
+fn a_linked_layer_past_the_budget_leaves_a_floating_selection_floating() {
+    for id in PRESETS {
+        let (mut s, _, b, _) = linked_layers();
+        // Flipped or turned about A's frame (10..30 on both axes), B's far-left or far-top pixels would land past
+        // +2²⁰ px.
+        s.edit("far", |doc, _| {
+            let surface = doc.layer_mut(b).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(-1_048_576, 10, -1_048_556, 30), &[1.0, 0.0, 0.0, 1.0]);
+            surface.fill_rect(Rect::new(60, -1_048_576, 80, -1_048_556), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+        s.execute("select.float", json!({"dx": 2})).unwrap();
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece floats");
+        let (before, steps) = (st.doc.clone(), st.history.past_len());
+        let err = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(err.contains("too large to transform"), "{id}: {err}");
+        let st = s.active().unwrap();
+        assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
+        assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
+    }
+}
+
 /// `withLinks` takes the layers linked to the listed ones along, as the named layer does, while the list itself stays
 /// the caller's: Edit › Transform's presets send the selected layers with it, so a link group past the limit on a
 /// `layers` list turns whole too (#34698).
@@ -530,6 +559,8 @@ fn with_links_takes_the_linked_layers_of_the_listed_layers_along() {
     let r = s.execute("edit.transform", json!({"layers": [a.0], "withLinks": false, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap();
     assert_eq!(moved_layers(&r), [a.0], "off, the list is taken as given");
     assert!(s.execute("edit.transform", json!({"layers": [a.0], "withLinks": "yes", "matrix": [1, 0, 0, 1, 5, 0]})).is_err());
-    let too_many: Vec<u64> = (0..10_001).collect();
-    assert!(s.execute("edit.transform", json!({"layers": too_many, "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).is_err(), "a given list stays limited");
+    // A's own id, 10001 times: the list is refused for its length, not for a layer it lacks.
+    let too_many = vec![a.0; 10_001];
+    let err = s.execute("edit.transform", json!({"layers": too_many, "withLinks": true, "matrix": [1, 0, 0, 1, 5, 0]})).unwrap_err().to_string();
+    assert!(err.contains("at most 10000 layer ids"), "a given list stays limited: {err}");
 }
