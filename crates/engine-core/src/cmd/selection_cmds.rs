@@ -757,7 +757,18 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // Keep both mask conversion and tiled replacement within the affected region. The
     // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
     // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    // Expand with "Apply effect at canvas bounds" on keeps the part it grows past the canvas
+    // (#26980): its window follows the selection's own extent instead of clipping at the canvas.
+    let area = if op == "expand" && at_bounds {
+        modify_window::expand_area(doc, r).unwrap_or_else(|| modify_window::area(doc, reach as f32))
+    } else {
+        modify_window::area(doc, reach as f32)
+    };
+    // The size limit is checked against the larger area before the mask is read, so a
+    // selection that reaches far past the canvas is refused before any dense allocation.
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
@@ -1196,6 +1207,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod expand_off_canvas_tests;
 #[cfg(test)]
 mod smooth_history_name_tests;
 #[cfg(test)]
