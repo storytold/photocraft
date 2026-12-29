@@ -213,7 +213,11 @@ impl Plan {
 
     #[inline]
     fn position<const SPIN: bool>(&self, dx: f32, dy: f32, (s, c): (f32, f32)) -> (f32, f32) {
-        if SPIN { (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c) } else { (self.center.0 + dx * c, self.center.1 + dy * c) }
+        if SPIN {
+            (self.center.0 + dx * c - dy * s, self.center.1 + dx * s + dy * c)
+        } else {
+            (super::zoom_coord(self.center.0, dx, c), super::zoom_coord(self.center.1, dy, c))
+        }
     }
 }
 
