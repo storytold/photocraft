@@ -397,10 +397,10 @@ fn rollback_keeps_unrecorded_visibility() {
     s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false, "allowNonLinearHistory": true})).unwrap();
     s.execute("edit.fill", json!({"color": "#ff0000"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
-    s.execute("image.adjustments.invert", json!({})).unwrap();
+    s.execute("edit.fill", json!({"color": "#0000ff"})).unwrap();
     s.execute("layer.setProps", json!({"layer": id, "visible": false})).unwrap();
     assert!(s.rollback());
-    assert!(!red(&s, id) && !visible(&s, id), "back before the invert, still hidden");
+    assert!(!red(&s, id) && !visible(&s, id), "back before the blue fill, still hidden");
     assert!(s.active().unwrap().history.can_redo(), "the fill is redoable again");
 
     // On (the default) the eye records a state of its own, which a rollback takes back.

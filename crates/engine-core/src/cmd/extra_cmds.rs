@@ -357,6 +357,7 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::adjust_cmds::adjust_as_smart_filter(s, "equalize", "Equalize", p)? {
         return Ok(Value::Null);
     }
+    crate::adjust_cmds::nothing_to_adjust_refusal(s, "image.adjustments.equalize", p)?;
     let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
     map_pixels_in(s, "Equalize", p, whole, |_, px, cover| equalize_pixels(px, cover, depth))
 }

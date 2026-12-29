@@ -25,6 +25,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if crate::adjust_cmds::adjust_as_smart_filter(s, "desaturate", "Desaturate", p)? {
                 return Ok(Value::Null);
             }
+            crate::adjust_cmds::nothing_to_adjust_refusal(s, "image.adjustments.desaturate", p)?;
             crate::adjust_cmds::desaturate(s, p)
         }
     )]

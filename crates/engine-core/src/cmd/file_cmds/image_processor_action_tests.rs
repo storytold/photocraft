@@ -10,10 +10,12 @@ const COMMAND: &str = "file.scripts.imageProcessor";
 
 type Fallible<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// A red document with one empty layer above the background; the empty layer is the active one.
+/// A red document with one layer above the background, which has a small green square away from the pixel
+/// [`red`] reads; that layer is the active one.
 fn layered_red(s: &mut Session, name: &str) -> Fallible {
     s.execute("file.new", json!({"name": name, "width": 40, "height": 20, "depth": 8, "background": "#ff0000"}))?;
     s.execute("layer.new.layer", json!({"name": "Artwork"}))?;
+    crate::tests::fill_active(s, Some(Rect::new(30, 10, 34, 14)), "#00ff00");
     Ok(())
 }
 
