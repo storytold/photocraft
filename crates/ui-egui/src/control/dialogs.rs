@@ -34,6 +34,10 @@ pub(crate) const KINDS: &[(&str, Opener)] = &[
         crate::dialogs::open_command_dialog(app, cmd, label)
     }),
     ("hyphenation", |app, _, _| crate::type_tool::hyphenation_dialog::open(app)),
+    ("svgSmartObject", |app, _, p| {
+        let path = p.get("path").and_then(Value::as_str).ok_or("svgSmartObject needs `path`")?;
+        crate::dialogs::svg_smart_object_ui::open_path(app, path)
+    }),
     ("newSnapshot", |app, _, _| crate::snapshot_dialog::open(app).ok_or_else(|| "no document is open".to_string())),
     ("newBrushPreset", |app, _, _| Ok(crate::brush_preset_dialog::open(app, None))),
     ("newToolPreset", |app, _, _| {

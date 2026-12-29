@@ -84,3 +84,16 @@ fn only_a_physical_page_has_a_unit_size_of_its_own() {
     assert_eq!(physical_page_unit_size(drawing("192", "115").as_bytes()).unwrap(), None);
     assert!(physical_page_unit_size(b"<svg").is_err());
 }
+
+/// #28429: `page_points` gives the page at 72 pixels to the inch without rounding: one unit to a pixel for a page
+/// without a physical size, the physical size for one with.
+#[test]
+fn page_points_are_the_page_at_72_pixels_to_the_inch() {
+    for (width, height, want) in
+        [("100", "60", (100.0, 60.0)), ("100.5", "60.25", (100.5, 60.25)), ("2in", "1.2in", (144.0, 86.4)), ("100pt", "60pt", (100.0, 60.0))]
+    {
+        let (w, h) = page_points(drawing(width, height).as_bytes()).unwrap();
+        assert!((w - want.0).abs() < 1e-3 && (h - want.1).abs() < 1e-3, "{width} x {height}: {w} x {h}, not {want:?}");
+    }
+    assert!(page_points(b"not an svg").is_err());
+}
