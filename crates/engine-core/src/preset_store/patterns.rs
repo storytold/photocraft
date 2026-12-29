@@ -388,8 +388,9 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
                 // The index still goes out, so the deleted built-ins are kept: a pattern that was
                 // indexed keeps its entry (its file is the old one), a new one is left out, and a
                 // deleted built-in whose id it took stays deleted.
+                // Its name is the library's: the index holds names, the files only pixels.
                 if let Some(old) = files.index.iter().find(|old| old.id == e.id) {
-                    written.push(old.clone());
+                    written.push(Entry { name: e.name.clone(), ..old.clone() });
                 } else if files.hidden_builtins.contains(&e.id) {
                     still_hidden.insert(e.id.clone());
                 }

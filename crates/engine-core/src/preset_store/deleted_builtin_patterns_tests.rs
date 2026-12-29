@@ -640,3 +640,26 @@ fn a_reclaimed_file_survives_a_library_over_the_limit() {
     let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
     assert_eq!((back.width, back.height), (12, 10));
 }
+
+/// A pattern whose new pixels couldn't be written, then renamed: the saved entry keeps the old
+/// pixels' size but takes the new name, which a restart shows.
+#[test]
+fn a_rename_after_a_failed_write_is_saved() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    store.refuse_pat(true);
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+    s.patterns.items.iter_mut().find(|p| p.id == grit.id).unwrap().name = "Coarse Grit".into();
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    let entry = &saved["patterns"][0];
+    assert_eq!(entry["name"].as_str(), Some("Coarse Grit"), "{saved}");
+    assert_eq!((entry["width"].as_u64(), entry["height"].as_u64()), (Some(8), Some(6)), "{saved}");
+
+    store.refuse_pat(false);
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(library_names(&t).iter().any(|n| n == "Coarse Grit"), "{:?}", library_names(&t));
+}
