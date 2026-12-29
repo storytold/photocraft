@@ -68,7 +68,7 @@ use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
-pub(crate) use trash_after_open::Marked;
+pub(crate) use trash_after_open::{Marked, opened_again};
 
 /// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
 /// for any other job.
@@ -897,7 +897,8 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
 
 /// Show Image Processor's sole temporary first raw through the ordinary import workspace.
 pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
-    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    opened_again(app, path, None);
+    queue_open_dialog(app, document, name, Some(path), (None, None), warnings)?;
     filmstrip::open_held(app, &app.ctx().clone(), 0)
 }
 
@@ -913,6 +914,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
 
 /// [`take`], with the reply of a finish that landed in this call: the command's result, an error, or `{"cancelled": true}`.
 pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<Result<Value, String>> {
+    trash_after_open::take_back(app);
     // A raw queued by an open (`queue_open_dialog`) shows its dialog on the next pass; the shelf keeps it as the
     // filmstrip's tile while it is shown. The workspace can't add a tile once it is open, so it waits for raws
     // still opening in the background: raws opened together share one filmstrip (#23540).
@@ -1001,6 +1003,7 @@ pub(crate) fn dismiss(app: &mut PhotocraftApp, ctx: &egui::Context) {
 fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, String> {
     if app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw) {
         filmstrip::sync_marks(app);
+        trash_after_open::keep_unseen(app);
     }
     let session = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?;
     // A file that finished opening behind the workspace can be the active document now. The open-time dialog
@@ -1033,11 +1036,14 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
             } else {
                 let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
                 let marked = trash_after_open::marked(app, &raw, settings, &original);
-                let selected: Vec<_> = result.selected.iter().filter_map(|at| app.raw_shelf.get(*at)).map(|held| held.raw.document).collect();
-                let mut reply = filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?;
-                // A raw leaves the filmstrip once it has opened or its background develop has started.
-                let failed = app.raw_shelf.iter().any(|held| selected.contains(&held.raw.document));
-                let not_trashed = trash_after_open::queue(app, marked, failed);
+                let waiting = app.raw_trash.len();
+                let not_trashed = trash_after_open::queue(app, marked);
+                let opened = filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles));
+                // None opened: the workspace stays, with every mark.
+                if opened.is_err() {
+                    app.raw_trash.truncate(waiting);
+                }
+                let mut reply = opened?;
                 if !not_trashed.is_empty() {
                     reply["notTrashed"] = json!(not_trashed);
                 }

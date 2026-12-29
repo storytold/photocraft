@@ -721,7 +721,7 @@ fn the_demosaic_method_is_chosen_at_open() {
     take_queued(&mut app);
     app.run("prefs.set", json!({"path": "rawDefaults.demosaic", "value": "ahd"})).unwrap();
     let document = app.session.active().unwrap().doc.id;
-    queue_open_dialog(&mut app, document, "IMG_0004.dng", None, Some(&std::sync::Arc::new(dng.clone())), &warnings).unwrap();
+    queue_open_dialog(&mut app, document, "IMG_0004.dng", None, (Some(&std::sync::Arc::new(dng.clone())), None), &warnings).unwrap();
     let raw = take_queued(&mut app).unwrap();
     use photocraft_io::raw::Demosaic;
     assert_eq!((raw.developed_with, raw.demosaic), (Demosaic::Bilinear, Demosaic::Bilinear));
@@ -1064,6 +1064,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        file: None,
         trash: false,
         original_from_sidecar: false,
     };
@@ -1115,6 +1116,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 initial_auto: None,
                 marks: Default::default(),
                 read_marks: Default::default(),
+                file: None,
                 trash: false,
                 original_from_sidecar: false,
             }
@@ -1322,6 +1324,7 @@ fn open_dialog_at(app: &mut PhotocraftApp, ctx: &egui::Context, dng: &[u8], raw_
     app.open_bytes("IMG_0100.cr2", dng).unwrap();
     let mut raw = take_queued(app).unwrap();
     raw.path = Some(raw_path.to_string());
+    raw.file = photocraft_io::FileIdentity::of_path(raw_path.as_ref()).ok();
     open_raw(app, ctx, raw).unwrap();
 }
 

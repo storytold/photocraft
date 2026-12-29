@@ -1558,7 +1558,7 @@ impl Session {
         enum WorkResult {
             // The import, whether it is damaged, the native RAW source kept for the opening
             // preset, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation),
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<crate::doc_state::OpeningRaw>, crate::document_fonts::Activation),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1620,7 +1620,10 @@ impl Session {
                             import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
                         });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts),
+                            Ok(imported) => {
+                                let raw = raw_source.map(|bytes| crate::doc_state::OpeningRaw { bytes: Arc::new(bytes), file: opened });
+                                WorkResult::Decoded(Box::new(imported), raw, fonts)
+                            }
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1700,7 +1703,7 @@ impl Session {
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
-                        st.opening_raw_source = raw_source.map(Arc::new);
+                        st.opening_raw_source = raw_source;
                     }
                     Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
                 }

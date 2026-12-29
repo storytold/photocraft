@@ -10,9 +10,12 @@ fn marks_of(bytes: &[u8]) -> photocraft_io::camera_raw_xmp::Marks {
     photocraft_io::camera_raw_xmp::load(&mut settings, bytes).expect("a sidecar PhotoCraft reads").marks
 }
 
+/// The paths a recording trash was asked to move.
+type Moved = Arc<std::sync::Mutex<Vec<String>>>;
+
 /// The trash calls the app made, and the app with a trash that records them.
-fn recording_trash(app: &mut PhotocraftApp) -> Arc<std::sync::Mutex<Vec<String>>> {
-    let moved: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+fn recording_trash(app: &mut PhotocraftApp) -> Moved {
+    let moved: Moved = Default::default();
     let sink = moved.clone();
     app.services.trash = Some(Box::new(move |path: &str| {
         sink.lock().unwrap().push(path.to_string());
@@ -56,6 +59,28 @@ fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it
     assert!(written.lock().unwrap().is_empty(), "no sidecar for a file that goes to the trash");
     assert!(app.raw.is_none() && app.session.documents().len() < docs, "Done closes it");
     assert!(app.ui.status.contains("trash"), "the status says where it went: {}", app.ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another photo put at the marked one's path, here one of the same size and date, is not the file the person marked.
+#[test]
+fn a_file_put_in_place_of_the_marked_one_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("replaced", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let (other, bytes) = (dir.join("other.tmp"), vec![7; dng.len()]);
+    std::fs::write(&other, &bytes).unwrap();
+    let date = std::fs::metadata(&raw_path).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(date).unwrap();
+    std::fs::rename(&other, &raw_path).unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!((r["trashed"].clone(), r["notTrashed"].clone()), (json!([]), json!(["IMG_0100.cr2"])), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&raw_path).unwrap(), bytes);
+    assert!(app.ui.notices.iter().any(|n| n.title.contains("not the file that was opened")), "a notice says why it was kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -152,7 +177,7 @@ fn open_without_changes_keeps_a_sidecar_saved_before_a_queued_raw_is_shown() {
     app.open_bytes("IMG_0100.cr2", &dng).unwrap();
     let raw = take_queued(&mut app).unwrap();
     // Queued with the sidecar's rating 2: its filmstrip tile shows that.
-    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), raw.bytes.as_ref(), &[]).unwrap();
+    super::super::open::queue_open_dialog(&mut app, raw.document, &raw.name, Some(&raw_path), (raw.bytes.as_ref(), None), &[]).unwrap();
     // Another PhotoCraft saves rating 4 before the raw is shown.
     std::fs::write(sidecar_path(&raw_path), own_sidecar(10.0, 4, None)).unwrap();
     super::super::filmstrip::open_held(&mut app, &ctx, 0).unwrap();
@@ -234,4 +259,265 @@ fn a_failed_open_moves_nothing_and_keeps_the_mark_or_the_settings() {
         assert!(app.ui.notices.iter().any(|n| n.title.contains("Kept IMG_0100.cr2")), "{background}: and the person is told");
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+#[test]
+fn a_raw_that_joined_later_and_fails_keeps_the_marked_files() {
+    let (mut app, ctx, dir, [first, second], written) = open_two_marked("open-trash-late", false);
+    let moved = recording_trash(&mut app);
+    // It has no tile in the dialog, so it is not one of the selected ones: Open opens it all the same.
+    let (late, bytes) = (dir.join("IMG_0102.cr2").to_string_lossy().into_owned(), app.raw_shelf[0].raw.bytes.clone().unwrap());
+    std::fs::write(&late, bytes.as_slice()).unwrap();
+    app.open_file(&late, &bytes).unwrap();
+    app.raw_shelf[2].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+    app.raw_shelf[2].kept = Some((cr!(exposure: 1.0), CameraRaw::default()));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(app.raw_shelf.iter().map(|held| held.raw.path.clone()).collect::<Vec<_>>(), [Some(late)], "the late one failed");
+    assert!(moved.lock().unwrap().is_empty(), "nothing moves: {:?}", moved.lock().unwrap());
+    let written: Vec<String> = written.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
+    assert!([&first, &second].iter().all(|path| written.contains(&sidecar_path(path))), "the settings of the files that stay are kept: {written:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_marked_raw_opened_again_before_it_moved_comes_back_with_its_settings_and_mark() {
+    let (mut app, ctx, dir, [first, second], written) = open_two_marked("open-trash-again", false);
+    let moved = recording_trash(&mut app);
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(!app.raw_redevelop.is_empty(), "still developing");
+    app.background_jobs = false;
+    let bytes = std::fs::read(&first).unwrap();
+    app.open_file(&first, &bytes).unwrap();
+    app.background_jobs = true;
+    finish_opens(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), [second], "the file in the dialog again stays");
+    assert_eq!(shown(&app).exposure, 1.0, "with the settings of the first dialog");
+    assert_eq!(describe(&app)["photos"][0]["markedForDeletion"], json!(true), "and its mark");
+    let written: Vec<String> = written.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(written, [sidecar_path(&first)], "which Cancel does not lose either");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_does_not_move_a_file_put_in_place_of_a_marked_one() {
+    let (mut app, ctx, dir, [first, second], _) = open_two_marked("open-trash-replaced", false);
+    let moved = recording_trash(&mut app);
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let other = dir.join("other.tmp");
+    std::fs::write(&other, b"another photo").unwrap();
+    std::fs::rename(&other, &first).unwrap();
+    finish_opens(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), [second]);
+    assert_eq!(std::fs::read(&first).unwrap(), b"another photo");
+    assert!(app.ui.notices.iter().any(|n| n.title.contains("Kept IMG_0100.cr2")), "a notice says it was kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs the frames and jobs until no file is being opened and at most `left` raws develop.
+fn wait_for_opens(app: &mut PhotocraftApp, ctx: &egui::Context, left: usize) {
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(app, ctx);
+        if app.raw_redevelop.len() <= left && !app.session.has_jobs() && app.jobs.opens.is_empty() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the jobs end");
+}
+
+fn close_document(app: &mut PhotocraftApp, path: &str) {
+    let at = app.session.documents().iter().position(|st| st.path.as_deref() == Some(path)).expect("it is open");
+    app.session.close(at);
+    app.sync_views();
+}
+
+/// The exposure and rating in the sidecar beside `path`.
+fn on_disk(path: &str) -> Option<(f32, u8)> {
+    let mut settings = CameraRaw::default();
+    let marks = photocraft_io::camera_raw_xmp::load(&mut settings, &std::fs::read(sidecar_path(path)).ok()?).unwrap().marks;
+    Some((settings.exposure, marks.rating))
+}
+
+/// Two marked raws, rated and opened, one with a develop that goes on (`raw_redevelop` keeps it); the first is closed
+/// again, and every sidecar is written to disk.
+fn one_closed_while_another_develops(tag: &str) -> (Box<PhotocraftApp>, egui::Context, std::path::PathBuf, [String; 2], Moved) {
+    let (mut app, ctx, dir, paths, _) = open_two_marked(tag, false);
+    app.services.write = Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+    let moved = recording_trash(&mut app);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let mut slow = app.raw_redevelop[0].clone();
+    slow.job = photocraft_engine::jobs::JobId(u64::MAX);
+    app.raw_redevelop.push(slow);
+    wait_for_opens(&mut app, &ctx, 1);
+    close_document(&mut app, &paths[0]);
+    (app, ctx, dir, paths, moved)
+}
+
+/// The last develop ends, and a frame runs.
+fn end_develop(app: &mut PhotocraftApp) {
+    app.raw_redevelop.clear();
+    app.background_jobs = false;
+    frame(app);
+}
+
+#[test]
+fn an_edit_taken_back_in_the_dialog_of_a_reopened_raw_is_taken_back_on_disk() {
+    let (mut app, ctx, dir, [first, _], moved) = one_closed_while_another_develops("again-undone");
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 1);
+    take(&mut app, &ctx);
+    end_develop(&mut app);
+    assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["rating"].clone(), on_disk(&first)), (1.0, json!(3), Some((1.0, 3))));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 0.0, "rating": 0, "markedForDeletion": false}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert_eq!(on_disk(&first), Some((0.0, 0)));
+    assert!(!moved.lock().unwrap().contains(&first), "its mark was taken off");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw that joined behind the dialog of another one has no tile there, so nobody sees its mark: Open and Done leave the
+/// file, whether it was opened again or came back from an open that failed.
+#[test]
+fn a_dialog_does_not_move_a_marked_raw_it_has_no_tile_for() {
+    for (finish, failed) in [("open", false), ("done", false), ("open", true), ("done", true)] {
+        let (mut app, ctx, dir, [first, _], moved) = one_closed_while_another_develops(&format!("again-behind-{finish}-{failed}"));
+        let third = dir.join("IMG_0103.cr2").to_string_lossy().into_owned();
+        std::fs::copy(&first, &third).unwrap();
+        app.open_path(&third).unwrap();
+        wait_for_opens(&mut app, &ctx, 1);
+        take(&mut app, &ctx);
+        assert!(app.raw.is_some(), "the third one's dialog");
+        app.open_path(&first).unwrap();
+        wait_for_opens(&mut app, &ctx, 1);
+        take(&mut app, &ctx);
+        if failed {
+            app.raw_shelf[1].raw.trash = true;
+        }
+        end_develop(&mut app);
+        assert_eq!(describe(&app)["photos"].as_array().map(Vec::len), Some(1), "no tile for the reopened one");
+        if finish == "open" {
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        } else {
+            done(&mut app, &ctx).unwrap();
+        }
+        frame(&mut app);
+        assert!(!moved.lock().unwrap().contains(&first), "{finish} {failed}");
+        assert_eq!(on_disk(&first), Some((1.0, 3)), "{finish} {failed}: its settings are kept");
+        assert!(app.ui.notices.iter().any(|n| n.title.contains("Kept IMG_0100.cr2")), "{finish} {failed}: the person is told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_marked_raw_opened_again_without_the_dialog_is_not_moved() {
+    let (mut app, ctx, dir, [first, second], moved) = one_closed_while_another_develops("again-no-dialog");
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 1);
+    end_develop(&mut app);
+    assert_eq!(*moved.lock().unwrap(), [second]);
+    assert_eq!(on_disk(&first), Some((1.0, 3)), "the settings are kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_marked_raw_is_not_moved_while_it_is_read_again() {
+    let (mut app, ctx, dir, [first, second], moved) = one_closed_while_another_develops("again-reading");
+    app.open_path(&first).unwrap();
+    assert!(!app.jobs.opens.is_empty(), "still being read");
+    // The last develop ends first.
+    app.raw_redevelop.clear();
+    take(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), std::slice::from_ref(&second));
+    wait_for_opens(&mut app, &ctx, 0);
+    end_develop(&mut app);
+    assert_eq!(*moved.lock().unwrap(), [second]);
+    assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["markedForDeletion"].clone()), (1.0, json!(true)), "it comes back as it was");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_reopened_raw_whose_sidecar_can_not_be_written_keeps_its_edit() {
+    let (mut app, ctx, dir, [first, _], _) = one_closed_while_another_develops("again-unwritable");
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".to_string())));
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 1);
+    take(&mut app, &ctx);
+    end_develop(&mut app);
+    assert_eq!(shown(&app).exposure, 1.0);
+    app.services.write = Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string())));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": false}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(on_disk(&first), Some((1.0, 3)), "Open writes what was not on disk yet");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One file open twice in the dialog: the one that fails comes back as it was, without the other's settings and mark.
+#[test]
+fn a_failed_raw_does_not_take_the_mark_of_the_same_file() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("same-file-twice", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_file(&first, &dng).unwrap();
+    app.open_file(&first, &dng).unwrap();
+    app.raw_shelf[1].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 2.0}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0, "markedForDeletion": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}}})).unwrap().unwrap();
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    finish_opens(&mut app, &ctx);
+    assert!(moved.lock().unwrap().is_empty());
+    assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["markedForDeletion"].clone()), (2.0, json!(false)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file is another one before its raw joins the dialog: with the bytes given, and read by the open's own job.
+#[test]
+fn a_file_replaced_since_it_was_read_is_not_moved() {
+    use photocraft_engine::jobs::{OpenSource, Started};
+    for job in [false, true] {
+        let (mut app, dng, dir, first, _) = raw_with_sidecar(&format!("replaced-while-read-{job}"), None);
+        let ctx = app.ctx().clone();
+        let moved = recording_trash(&mut app);
+        if job {
+            let Started::Job(id) = app.session.start_open_for_user("IMG_0100.cr2", OpenSource::Path(first.clone())).unwrap() else { panic!("a job") };
+            let opened = app.session.wait_job(id).unwrap();
+            std::fs::write(&first, b"another photo").unwrap();
+            let warnings: Vec<String> = serde_json::from_value(opened["warnings"].clone()).unwrap();
+            let document = app.session.active().unwrap().doc.id;
+            crate::jobs_ui::after_open(&mut app, document, "IMG_0100.cr2", Some(&first), &warnings, None).unwrap();
+        } else {
+            std::fs::write(&first, b"another photo").unwrap();
+            app.open_file(&first, &dng).unwrap();
+        }
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        assert_eq!((r["trashed"].clone(), moved.lock().unwrap().len()), (json!([]), 0), "{job}: {r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn done_moves_a_marked_raw_that_a_job_read() {
+    let (mut app, _, dir, first, _) = raw_with_sidecar("read-by-job", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.background_jobs = true;
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 0);
+    take(&mut app, &ctx);
+    app.background_jobs = false;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert_eq!(*moved.lock().unwrap(), [first]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

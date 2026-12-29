@@ -1240,6 +1240,11 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+/// Whether the paths `a` and `b` name one file.
+pub(crate) fn names_same_file(a: &str, b: &str) -> bool {
+    same_file(a, b, canonical(b).as_deref())
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod auto_update_tests;
