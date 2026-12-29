@@ -7,9 +7,11 @@
 //! inks (`Document::duotone`), which display and flat export render through. Like Photoshop the
 //! conversions flatten (Indexed, Bitmap) and require a grayscale source (Bitmap, Duotone).
 
+use std::sync::Arc;
+
 use crate::before_image_cmds::CanvasStep;
 use crate::color_cmds::ColorExt;
-use craft_cms::{ColorSpace, TransformOptions};
+use craft_cms::{ColorSpace, Profile, Transform, TransformOptions};
 use photocraft_algo::quantize::{self, BitmapMethod, Dither, Forced, HalftoneShape, PaletteKind};
 use photocraft_algo::resample::Resample;
 use photocraft_algo::transform::{Homography, Interp};
@@ -430,12 +432,7 @@ fn with_released_movement_locks<R>(l: &mut Layer, f: impl FnOnce(&mut Layer) -> 
 /// canvas past the compositor's limit (whose flatten would be empty, not the canvas's size) or
 /// whose four floats a pixel are past the working-memory budget.
 fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
-    crate::file_cmds::check_flattenable(doc, cmd)?;
-    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
-    // as floats, up to four, reserved at once) while it is still held, and the palette index of
-    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
-    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
-    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")?;
+    check_composite(doc, cmd)?;
     let mut px = crate::image_cmds::flatten_whole(doc, cmd)?.into_px();
     // In place: a second copy beside the flatten would double the budget charged.
     // No blending: from half alpha up a pixel keeps its full colour, below it is white (#29061).
@@ -448,6 +445,70 @@ fn composite(doc: &Document, opaque: bool, cmd: &str) -> Result<Vec<[f32; 4]>> {
         }
     }
     Ok(px)
+}
+
+const CMD_INDEXED: &str = "image.mode.indexedColor";
+
+/// Whether [`composite`] can flatten `doc` within the compositor's limit and the working-memory budget.
+fn check_composite(doc: &Document, cmd: &str) -> Result<()> {
+    crate::file_cmds::check_flattenable(doc, cmd)?;
+    // The flattened image (four floats a pixel), the layer's pixels made from it (its channels
+    // as floats, up to four, reserved at once) while it is still held, and the palette index of
+    // each pixel; beside them the 8-bit surface they are written to, charged by its whole tiles.
+    let surface = photocraft_raster::tile_storage_bytes(doc.bounds(), &storage_format(ColorMode::Indexed));
+    crate::allocation::check_dense_with(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64 + 1, surface, "Indexed Color")
+}
+
+/// How Indexed Color reads a Grayscale `doc` in Color Settings' default working gray: the RGB working profile, and the
+/// transform to it from the stored gray sample that a composite repeats. `None` where the composite is used as it is.
+fn gray_to_working_rgb(doc: &Document, default_gray: bool, options: TransformOptions) -> Result<Option<(Arc<Profile>, Arc<Transform>)>> {
+    if doc.mode != ColorMode::Grayscale || !default_gray {
+        return Ok(None);
+    }
+    let source = crate::color_cmds::document_profile(doc);
+    if !source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
+        return Ok(None);
+    }
+    let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
+    let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD_INDEXED, e.to_string()))?;
+    Ok(Some((destination, transform)))
+}
+
+/// Replaces the gray sample at the start of each of `colors` with its colour through `transform`.
+fn convert_gray<'a>(transform: &Transform, colors: impl IntoIterator<Item = &'a mut [f32]>) -> Result<()> {
+    let mut rgb = [0.0; 16];
+    for color in colors {
+        transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD_INDEXED, e.to_string()))?;
+        color[..3].copy_from_slice(&rgb[..3]);
+    }
+    Ok(())
+}
+
+/// Color Settings' working gray, where it is the default one, and the options of its conversions.
+fn indexed_gray_settings(s: &Session) -> (bool, TransformOptions) {
+    let settings = &s.color().settings;
+    let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
+    (settings.working_gray == craft_cms::Builtin::DotGain20Compat.id(), options)
+}
+
+/// The colours Indexed Color would count in the active image, read only until there are too many for Exact (#29024).
+/// `None` for an image with transparency, where Transparency and Matte decide, and for one too large to convert.
+pub fn image_colors(s: &Session) -> Option<quantize::ImageColors> {
+    let doc = &s.active()?.doc;
+    check_composite(doc, CMD_INDEXED).ok()?;
+    let (default_gray, options) = indexed_gray_settings(s);
+    let gray = gray_to_working_rgb(doc, default_gray, options).ok()?;
+    let mut colors = quantize::ImageColors::default();
+    let read = photocraft_compose::render_bands(doc, doc.bounds(), 0, |mut band| {
+        if band.px.iter().any(|p| p[3] < 1.0) {
+            return Err(None);
+        }
+        if let Some((_, transform)) = &gray {
+            convert_gray(transform, band.px.iter_mut().map(|p| p.as_mut_slice())).map_err(|_| None)?;
+        }
+        if colors.add(&band.px) { Ok(()) } else { Err(Some(())) }
+    });
+    (read != Err(None)).then_some(colors)
 }
 
 /// Replace the document's layers by one 8-bit layer holding `px` in `mode`'s storage format.
@@ -553,7 +614,6 @@ pub fn indexed_matte_from_working_rgb(s: &Session, doc: &Document, color: [f32; 
 }
 
 fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
-    const CMD: &str = "image.mode.indexedColor";
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let matte = match p.get("matte") {
         None | Some(Value::Null) => return Ok(None),
@@ -575,14 +635,14 @@ fn indexed_matte(s: &Session, p: &Value) -> Result<Option<[f32; 3]>> {
             value if value.len() == 7 && value.starts_with('#') => p
                 .get("matte")
                 .and_then(parse_color)
-                .ok_or_else(|| bad(CMD, "matte must be none, foreground, background, white, black, gray, netscapeGray or #rrggbb"))?
+                .ok_or_else(|| bad(CMD_INDEXED, "matte must be none, foreground, background, white, black, gray, netscapeGray or #rrggbb"))?
                 .map(|v| f32::from(v) / 255.0),
-            _ => return Err(bad(CMD, "matte must be none, foreground, background, white, black, gray, netscapeGray or #rrggbb")),
+            _ => return Err(bad(CMD_INDEXED, "matte must be none, foreground, background, white, black, gray, netscapeGray or #rrggbb")),
         },
-        _ => return Err(bad(CMD, "matte must be a colour string")),
+        _ => return Err(bad(CMD_INDEXED, "matte must be a colour string")),
     };
     if matte.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v)) {
-        return Err(bad(CMD, "matte channels must be finite and in 0..=1"));
+        return Err(bad(CMD_INDEXED, "matte channels must be finite and in 0..=1"));
     }
     Ok(Some(matte))
 }
@@ -603,17 +663,16 @@ fn white_first(colors: &mut [[u8; 3]], indices: &mut [u8]) {
 }
 
 fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "image.mode.indexedColor";
     let kind = PaletteKind::from_id(str_or(p, "palette", "selective"))
-        .ok_or_else(|| bad(CMD, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
-    let forced = parse_forced(str_or(p, "forced", "blackWhite")).ok_or_else(|| bad(CMD, "forced: none|blackWhite|primaries|web"))?;
-    let dither = parse_dither(str_or(p, "dither", "diffusion")).ok_or_else(|| bad(CMD, "dither: none|diffusion|pattern|noise"))?;
+        .ok_or_else(|| bad(CMD_INDEXED, "palette: exact|systemMac|systemWindows|web|uniform|perceptual|selective|adaptive"))?;
+    let forced = parse_forced(str_or(p, "forced", "blackWhite")).ok_or_else(|| bad(CMD_INDEXED, "forced: none|blackWhite|primaries|web"))?;
+    let dither = parse_dither(str_or(p, "dither", "diffusion")).ok_or_else(|| bad(CMD_INDEXED, "dither: none|diffusion|pattern|noise"))?;
     let colors = match p.get("colors") {
         None => 256,
         Some(value) => {
-            let value = value.as_f64().ok_or_else(|| bad(CMD, "colors must be an integer from 2 to 256"))?;
+            let value = value.as_f64().ok_or_else(|| bad(CMD_INDEXED, "colors must be an integer from 2 to 256"))?;
             if !value.is_finite() || value.fract() != 0.0 || !(2.0..=256.0).contains(&value) {
-                return Err(bad(CMD, "colors must be an integer from 2 to 256"));
+                return Err(bad(CMD_INDEXED, "colors must be an integer from 2 to 256"));
             }
             value as usize
         }
@@ -622,34 +681,22 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
     let transparency = p.get("transparency").and_then(Value::as_bool).unwrap_or(true);
     let matte = indexed_matte(s, p)?;
     let tool_matte = matches!(p.get("matte").and_then(Value::as_str), Some("foreground" | "background"));
-    let settings = &s.color().settings;
-    let default_gray = settings.working_gray == craft_cms::Builtin::DotGain20Compat.id();
-    let options = TransformOptions { intent: settings.intent(), bpc: settings.bpc, ..Default::default() };
+    let (default_gray, options) = indexed_gray_settings(s);
     let view_before = crate::channel_cmds::view_before_step(s);
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         crate::channel_cmds::admit_mode(doc, ColorMode::Indexed)?;
         let mut matte = matte;
-        let mut px = composite(doc, !transparency && matte.is_none(), CMD)?;
+        let mut px = composite(doc, !transparency && matte.is_none(), CMD_INDEXED)?;
         // The composite repeats the stored gray sample. Convert it to the RGB space
         // used by Indexed Color before building the palette or blending a matte.
-        if doc.mode == ColorMode::Grayscale && default_gray {
-            let source = crate::color_cmds::document_profile(doc);
-            if source.same_colors(craft_cms::Builtin::DotGain20Compat.profile()) {
-                let destination = crate::color_cmds::working_profile(ColorMode::Rgb);
-                let transform = craft_cms::cached(&source, &destination, options).map_err(|e| bad(CMD, e.to_string()))?;
-                let mut rgb = [0.0; 16];
-                // Tool swatches were resolved in the document's gray profile.
-                if tool_matte && let Some(color) = matte.as_mut() {
-                    transform.eval(&color[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    color.copy_from_slice(&rgb[..3]);
-                }
-                for pixel in &mut px {
-                    transform.eval(&pixel[..1], &mut rgb).map_err(|e| bad(CMD, e.to_string()))?;
-                    pixel[..3].copy_from_slice(&rgb[..3]);
-                }
-                if doc.icc_profile.is_some() {
-                    doc.icc_profile = Some(destination.to_bytes());
-                }
+        if let Some((destination, transform)) = gray_to_working_rgb(doc, default_gray, options)? {
+            // Tool swatches were resolved in the document's gray profile.
+            if tool_matte && let Some(color) = matte.as_mut() {
+                convert_gray(&transform, [color.as_mut_slice()])?;
+            }
+            convert_gray(&transform, px.iter_mut().map(|p| p.as_mut_slice()))?;
+            if doc.icc_profile.is_some() {
+                doc.icc_profile = Some(destination.to_bytes());
             }
         }
         if let Some(matte) = matte {
@@ -675,10 +722,11 @@ fn indexed_color(s: &mut Session, p: &Value) -> Result<Value> {
                 pixel[3] = 1.0;
             }
         }
-        let mut pal = quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD, e))?;
+        let mut pal =
+            quantize::build_palette(&px, kind, if has_clear { colors.saturating_sub(1).max(2) } else { colors }, forced).map_err(|e| bad(CMD_INDEXED, e))?;
         // Exact must reserve one palette slot for clear pixels.
         if kind == PaletteKind::Exact && has_clear && pal.len() >= 256 {
-            return Err(bad(CMD, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
+            return Err(bad(CMD_INDEXED, "Exact with transparency needs 255 or fewer opaque palette colours plus one transparent entry"));
         }
         let transparent = (has_clear && pal.len() < 256).then_some(pal.len());
         let w = doc.size.width as usize;

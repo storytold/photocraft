@@ -65,3 +65,37 @@ fn matching_tool_matte_keeps_a_partial_edge_the_same_gray() {
     let pixels = s.active().unwrap().doc.layers[0].surface().unwrap();
     assert!((pixels.rgba(0, 0)[0] - pixels.rgba(1, 0)[0]).abs() <= 1.0 / 255.0);
 }
+
+/// The dialog's Exact shows the size of the table the command makes, also where the conversion to RGB merges grays (#29024).
+#[test]
+fn the_counted_colours_are_those_of_the_exact_table() {
+    for mode in ["gray", "rgb"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 256, "height": 1, "mode": mode, "depth": 8})).unwrap();
+        s.edit("gradient", |doc, _| {
+            let gray = doc.mode == ColorMode::Grayscale;
+            let surface = doc.layers[0].surface_mut().unwrap();
+            for x in 0..256 {
+                let v = x as f32 / 255.0;
+                let px: &[f32] = if gray { &[v, 1.0] } else { &[v, v, v, 1.0] };
+                surface.write_pixel(x, 0, px);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let counted = image_colors(&s).unwrap().count();
+        s.execute("image.mode.indexedColor", json!({"palette": "exact", "dither": "none", "forced": "none"})).unwrap();
+        let surface = s.active().unwrap().doc.layers[0].surface().unwrap();
+        let made: std::collections::HashSet<_> = (0..256).map(|x| surface.rgba(x, 0).map(f32::to_bits)).collect();
+        assert_eq!(counted, made.len(), "{mode}");
+    }
+}
+
+/// An image the command refuses for its size is not read either.
+#[test]
+fn the_colours_of_an_image_too_large_to_convert_are_not_counted() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 30_000, "height": 30_000})).unwrap();
+    assert!(image_colors(&s).is_none());
+    assert!(s.execute("image.mode.indexedColor", json!({"palette": "exact"})).is_err());
+}
