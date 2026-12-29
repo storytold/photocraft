@@ -442,13 +442,19 @@ fn highlights(p: Px, before: f32, area: f32, intensity: f32) -> Px {
     with_brightness(p, own.max(clamp01(own + lift)))
 }
 
+// The default pencil reaches two pixels. Broad tips cover much more of the picture.
+fn pencil_radius(e: &GalleryEffect) -> usize {
+    (e.get("pencilWidth").powi(2) / 8.0).round().max(1.0) as usize
+}
+
 /// Pixels an effect reads around an output pixel.
 pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
     // Stored values come from a project file unclamped; keep the arithmetic below inside i32.
     let e = &e.clamped();
     let g = |k: &str| e.get(k);
     match e.filter {
-        F::ColoredPencil => 2,
+        F::ColoredPencil if g("strokePressure") == 0.0 => 0,
+        F::ColoredPencil => pencil_radius(e) as i32,
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
@@ -881,19 +887,33 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
     let (fg, bg) = (rgb(e.foreground), rgb(e.background));
     match e.filter {
         F::ColoredPencil => {
-            let pw = g("pencilWidth");
-            let pressure = g("strokePressure") / 15.0;
-            let paper = map(bg, |v| v * (0.7 + 0.3 * g("paperBrightness") / 50.0));
-            let l = win.lum();
-            let e2 = grad_mag(&l, w, h);
-            for i in 0..win.c.len() {
+            let width = g("pencilWidth");
+            let pressure = 1.0 - (1.0 - g("strokePressure") / 15.0).powi(4);
+            let paper = map(bg, |v| v * g("paperBrightness") / 50.0);
+            if pressure == 0.0 {
+                win.c.fill(paper);
+                return true;
+            }
+            // Compare each colour with the area under the pencil. A straight
+            // gradient averages to its centre and equal-luma colours can still differ.
+            let mut average = win.c.clone();
+            box_blur_n(average.as_flattened_mut(), w, h, 3, pencil_radius(e));
+            let ink = pressure * (width / 4.0).min(1.0).powi(3);
+            let length = 5.0 + width.sqrt() * 6.0;
+            let weight = 0.5 + width.sqrt() * 0.5;
+            for (i, near) in average.into_iter().enumerate() {
+                let colour = win.c[i];
+                let delta = (0..3).map(|k| (colour[k] - near[k]).abs()).fold(0.0, f32::max);
+                let edge = smoothstep(0.008, 0.12, delta);
+                if edge == 0.0 {
+                    win.c[i] = paper;
+                    continue;
+                }
                 let (x, y) = win.xy(i);
-                let d = 1.0 - l[i];
-                let h1 = strokes(x, y, (1, 1), 5.0 + pw * 3.0, 0.5 + pw * 0.45, 11);
-                let h2 = strokes(x, y, (1, -1), 5.0 + pw * 3.0, 0.5 + pw * 0.45, 12);
-                let hatch = h1.max(h2 * smoothstep(0.3, 0.8, d));
-                let cov = clamp01(d * (0.55 + pressure) + e2[i] * 3.0 - (1.0 - hatch) * 0.8 + 0.25);
-                win.c[i] = mix(paper, map(win.c[i], |v| v * 0.88), cov);
+                let down = strokes(x, y, (1, 1), length, weight, 11);
+                let up = strokes(x, y, (1, -1), length, weight, 12);
+                let hatch = smoothstep(0.29, 0.68, down.max(up));
+                win.c[i] = mix(paper, colour, ink * edge * hatch);
             }
         }
         F::Cutout => win.c = cutout::trace(&win.c, cutout_rect(win.r), &cutout_settings(e)).render(cutout_rect(win.r)),
