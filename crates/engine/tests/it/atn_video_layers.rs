@@ -238,7 +238,7 @@ fn footage_and_reload_steps_play() {
     }
     load(&mut s, item("reloadFrame", Some(Descriptor::default())));
     play(&mut s);
-    assert_eq!(pixels(&s, id, false), [vec![1.0, 1.0, 0.0, 1.0], vec![1.0, 1.0, 1.0, 1.0]], "the edited frames stay");
+    assert_eq!(pixels(&s, id, false), [vec![1.0, 1.0, 0.0, 1.0], vec![0.0, 1.0, 1.0, 1.0]], "the edit stays, the unedited frame is new");
     assert_eq!(pixels(&s, id, true), [vec![1.0, 0.0, 1.0, 1.0], vec![0.0, 1.0, 1.0, 1.0]], "the originals come from the file");
     assert_eq!(display(&s, id), [1.0, 1.0, 0.0, 1.0]);
 }

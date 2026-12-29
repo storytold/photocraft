@@ -322,8 +322,9 @@ Insert Blank Frame, Duplicate Frame, Delete Frame and Restore Frame use the acti
 video layer and the frame at the current playhead. Restore All Frames restores every
 altered frame of the active video layer. Reload Frame plays the same command as the
 menu item: it re-reads the active video layer's footage from its file and refreshes the
-original frames, and keeps the edited frames when the file still has as many frames
-as the layer (otherwise it replaces both with the file's frames). They
+original frames. When the file still has as many frames as the layer, frames you
+edited stay and the unedited ones show the file's new frames (otherwise both stacks are
+replaced with the file's frames). They
 take no settings. Extra keys or unrecognized descriptor metadata stay as kept steps.
 Save retains whether the recorded item had an empty descriptor or no descriptor.
 

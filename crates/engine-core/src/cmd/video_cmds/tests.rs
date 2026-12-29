@@ -669,10 +669,11 @@ fn reload_frame_keeps_the_edited_frames_when_the_frame_count_matches() {
         let frames = if original { v.original_frames.unwrap() } else { v.frames };
         frames.iter().map(|f| f.pixel(0, 0)[0].round()).collect::<Vec<_>>()
     };
-    // The same count: the originals come from the file again, the painted frame stays.
+    // The same count: the originals come from the file again, the painted frame stays and the
+    // unpainted one shows the file's new frame.
     write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5)]);
     s.execute("layer.videoLayers.reloadFrame", json!({})).unwrap();
-    assert_eq!(red_of(&s, false), [0.0, 0.0], "the fill (blue) and the second frame (green) have no red");
+    assert_eq!(red_of(&s, false), [0.0, 1.0], "the painted frame (blue, no red) stays; the unpainted one is the file's new white");
     assert_eq!(red_of(&s, true), [1.0, 1.0], "the originals are the file's new frames");
     // Another count: the edits no longer line up, so both stacks are the file's.
     write_gif(&path, 8, 8, &[([255, 255, 255], 5), ([255, 255, 255], 5), ([255, 255, 255], 5)]);

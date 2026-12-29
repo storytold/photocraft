@@ -600,9 +600,18 @@ fn reload_frame(s: &mut Session, _p: &Value) -> Result<Value> {
     let Footage { frames, warnings, .. } = load_frames(&file.to_string_lossy(), fmt, &footage_import_options(s))?;
     let mut out = edit_video(s, "Reload Frame", move |v, _| {
         // The edited frames are kept apart from the footage: when the file still has the same
-        // number of frames only the originals are refreshed. A different count no longer lines
+        // number of frames, a frame still sharing its pixels with the old original is unedited
+        // and shows the file's new frame, and an edited one stays. A layer with no originals has
+        // nothing to tell them apart, so its frames all stay. A different count no longer lines
         // the edits up with the file's frames, so then both stacks come from the file.
         if frames.len() == v.frames.len() {
+            if let Some(old) = &v.original_frames {
+                for ((frame, original), new) in v.frames.iter_mut().zip(old).zip(&frames) {
+                    if crate::damage::surfaces_equal(frame, original) {
+                        *frame = new.clone();
+                    }
+                }
+            }
             v.original_frames = Some(frames);
         } else {
             v.original_frames = Some(frames.clone());
