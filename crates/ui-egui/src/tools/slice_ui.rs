@@ -34,8 +34,10 @@ use crate::state::Tool;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SliceUi {
-    /// The selected slice's display number (Slice Select tool).
+    /// The selected slice's display number (Slice Select tool); with several selected, the first picked.
     pub selected: Option<usize>,
+    /// The other selected slices' display numbers, in the order they were added.
+    pub also_selected: Vec<usize>,
     /// Slice Select options bar › Hide Auto Slices.
     pub hide_auto: bool,
     /// The slice a Move or Resize gesture is dragging, with its proposed rectangle: the overlay paints
@@ -273,7 +275,7 @@ fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64) -> bool {
         return true;
     }
     let before = to_doc_rect(piece.rect);
-    commit_slice(app, number, Some(before), before + craft::behavior::kurbo::Vec2::new(dx, dy));
+    commit_slice(app, number, Some(before), before + craft::behavior::kurbo::Vec2::new(dx, dy), true);
     true
 }
 
@@ -551,10 +553,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: SliceEvent) {
         SliceEvent::Draw(EditEvent::Commit { after, .. } | EditEvent::Set { after, .. }) => draw(app, after),
         SliceEvent::Draw(_) => {}
         SliceEvent::Move { number, event, .. } | SliceEvent::Resize { number, event, .. } => edit_slice(app, number, event),
-        SliceEvent::Select { number, .. } => app.ui.slices.selected = number,
+        SliceEvent::Select { number, .. } => {
+            app.ui.slices.selected = number;
+            app.ui.slices.also_selected.clear();
+        }
         SliceEvent::Command(command) => run_command(app, command),
         SliceEvent::Refused(_) => {
             app.ui.slices.selected = None;
+            app.ui.slices.also_selected.clear();
             app.ui.status = tl!("Slices are locked (View › Lock Slices)").to_string();
             app.ui.status_error = true;
         }
@@ -567,29 +573,62 @@ fn draw(app: &mut PhotocraftApp, rect: DocRect) {
     let (x, y) = (rect.x0.round(), rect.y0.round());
     let (w, h) = ((rect.x1 - rect.x0).round(), (rect.y1 - rect.y0).round());
     match app.run("slice.new", json!({"rect": [x, y, w, h]})) {
-        Ok(v) => app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize),
+        Ok(v) => {
+            app.ui.slices.selected = v.get("number").and_then(Value::as_u64).map(|n| n as usize);
+            app.ui.slices.also_selected.clear();
+        }
         Err(e) => report(app, e),
     }
 }
 
 /// One step of a Move or Resize of the slice `number`. The gesture's value is shown as the preview;
-/// its end moves each edge of the stored slice by what the piece's edge moved.
+/// its end moves each edge of the stored slice by what the piece's edge moved. An arrow key (a value set in one
+/// step) moves every selected slice; the end of a pointer drag moves only `number` (not measured for several).
 fn edit_slice(app: &mut PhotocraftApp, number: usize, event: EditEvent<DocRect>) {
     match event {
         EditEvent::Begin { .. } => {}
         EditEvent::Update { value, .. } => app.ui.slices.preview = Some((number, value)),
         EditEvent::Cancel { .. } => app.ui.slices.preview = None,
-        EditEvent::Commit { before, after, .. } | EditEvent::Set { before, after, .. } => {
+        EditEvent::Commit { before, after, .. } => {
             app.ui.slices.preview = None;
-            commit_slice(app, number, before.same().copied(), after);
+            commit_slice(app, number, before.same().copied(), after, false);
+        }
+        EditEvent::Set { before, after, .. } => {
+            app.ui.slices.preview = None;
+            commit_slice(app, number, before.same().copied(), after, true);
         }
         _ => {}
     }
 }
 
+/// The selected slices' display numbers, the first picked first.
+pub(crate) fn selected_numbers(app: &PhotocraftApp) -> Vec<usize> {
+    app.ui.slices.selected.into_iter().chain(app.ui.slices.also_selected.iter().copied()).collect()
+}
+
+/// The stored slices an arrow key on piece `number` moves together, each once, in the order they were selected. Empty
+/// unless `number` is one of several selected slices and every one of them is a user slice: with an auto or a
+/// layer-based slice among them (not measured) only `number` moves, as it does alone.
+fn moved_together(doc: &photocraft_doc::Document, selected: &[usize], number: usize) -> Vec<u32> {
+    if !selected.contains(&number) {
+        return Vec::new();
+    }
+    let resolved = slices::resolve(doc);
+    let mut ids = Vec::new();
+    for n in selected {
+        match resolved.iter().find(|r| r.number == *n) {
+            Some(ResolvedSlice { id: Some(id), origin: SliceOrigin::User, .. }) if !ids.contains(id) => ids.push(*id),
+            Some(ResolvedSlice { id: Some(_), origin: SliceOrigin::User, .. }) => {}
+            _ => return Vec::new(),
+        }
+    }
+    if ids.len() > 1 { ids } else { Vec::new() }
+}
+
 /// Moves the stored slice that owns piece `number` by the change from `before` to `after`; a gesture
-/// that moved no edge changes nothing.
-fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>, after: DocRect) {
+/// that moved no edge changes nothing. With `with_selected` (an arrow key), a move that keeps the size takes every
+/// selected user slice along by the same pixels, as one `slice.set` and so one history step, "Drag Slices" (#26902).
+fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>, after: DocRect, with_selected: bool) {
     let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
     let Some(piece) = slices::resolve(&doc).into_iter().find(|r| r.number == number) else { return };
     let Some(stored) = piece.id.and_then(|id| doc.slices.get(id)) else { return };
@@ -603,6 +642,24 @@ fn commit_slice(app: &mut PhotocraftApp, number: usize, before: Option<DocRect>,
         r.y1.saturating_add(delta(after.y1, before.y1)),
     );
     if moved == r {
+        return;
+    }
+    let (dx, dy) = (delta(after.x0, before.x0), delta(after.y0, before.y0));
+    let together = if with_selected && (dx, dy) == (delta(after.x1, before.x1), delta(after.y1, before.y1)) {
+        moved_together(&doc, &selected_numbers(app), number)
+    } else {
+        Vec::new()
+    };
+    if !together.is_empty() {
+        match app.run("slice.set", json!({"slices": together, "offset": [dx, dy]})) {
+            Ok(_) => {
+                // The numbers follow the canvas, so a move can renumber the slices: select the same slices again.
+                let numbers: Vec<usize> = together.iter().filter_map(|&id| number_of(app, id)).collect();
+                app.ui.slices.selected = numbers.first().copied();
+                app.ui.slices.also_selected = numbers.into_iter().skip(1).collect();
+            }
+            Err(e) => report(app, e),
+        }
         return;
     }
     let id = stored.id;
@@ -1004,3 +1061,6 @@ mod select_locked_alert_tests;
 
 #[cfg(test)]
 mod nudge_tests;
+
+#[cfg(test)]
+mod select_nudge_tests;
