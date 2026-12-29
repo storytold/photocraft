@@ -296,7 +296,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tree…",
             menu: &["Filter", "Render"],
             shortcut: None,
-            params: r##"{"baseTreeType":1..34=1,"lightDirection":1..5=3,"leavesAmount":0..100=50,"leavesSize":0..200=100,"branchesHeight":50..300=100,"branchesThickness":50..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
+            params: r##"{"baseTreeType":1..34=1,"lightDirection":0..180=0,"leavesAmount":0..100=70,"leavesSize":0..200=100,"branchesHeight":70..300=100,"branchesThickness":0..200=100,"defaultLeaves":bool=true,"leavesColor":color,"customBranchColor":bool,"branchesColor":color,"flatShading":bool,"seed":u32=0,"x":0..1=0.5,"y":0..1=0.95,"size":0.05..2=0.8,"newLayer":bool} → {layer,newLayer,bounds,primitives,treeType}"##,
             enabled: has_doc,
             run: run_tree,
             journal: true,
@@ -400,10 +400,10 @@ mod tests {
     /// #2501: the Tree and Picture Frame dialogs send every number as a JSON float, and their
     /// `u32` fields (`baseTreeType`, `lightDirection`, `frame`, `lines`, `seed`) refused `1.0`
     /// ("invalid type: floating point `1.0`, expected u32"). Whole floats now draw exactly what
-    /// the integers draw, fractional ones (a dragged 1–5 slider) round, and hostile values fail.
+    /// the integers draw, fractional ones (a dragged slider) round, and hostile values fail.
     #[test]
     fn integer_params_accept_whole_floats_and_round_fractions() {
-        let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 50.0, "leavesSize": 100.0, "branchesHeight": 100.0,
+        let tree = json!({"baseTreeType": 1.0, "lightDirection": 3.0, "leavesAmount": 70.0, "leavesSize": 100.0, "branchesHeight": 100.0,
             "branchesThickness": 100.0, "defaultLeaves": true, "customBranchColor": false, "flatShading": false, "seed": 0, "x": 0.5, "y": 0.95, "size": 0.8});
         let frame =
             json!({"frame": "vineWithFlowers", "margin": 4.0, "size": 50.0, "arrangement": 50.0, "lines": 1.0, "thickness": 30.0, "fade": 0.0, "seed": 0});

@@ -973,15 +973,15 @@ pub fn tree_type_names() -> Vec<&'static str> {
 pub struct TreeSpec {
     /// 1–34.
     pub base_tree_type: u32,
-    /// 1 (light from the left) … 3 (above) … 5 (right).
+    /// Where the light comes from, 0–180°: 0 from the right, 90 from above, 180 from the left.
     pub light_direction: u32,
     /// 0–100.
     pub leaves_amount: f32,
     /// 0–200 %.
     pub leaves_size: f32,
-    /// 50–300 %: how high the branching starts.
+    /// 70–300 %: how high the branching starts.
     pub branches_height: f32,
-    /// 50–200 %.
+    /// 0–200 %. At 0 only the leaves are drawn.
     pub branches_thickness: f32,
     /// Use the type's leaf colour; otherwise `leaves_color`.
     pub default_leaves: bool,
@@ -1003,8 +1003,8 @@ impl Default for TreeSpec {
     fn default() -> Self {
         TreeSpec {
             base_tree_type: 1,
-            light_direction: 3,
-            leaves_amount: 50.0,
+            light_direction: 0,
+            leaves_amount: 70.0,
             leaves_size: 100.0,
             branches_height: 100.0,
             branches_thickness: 100.0,
@@ -1158,18 +1158,11 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     let kind = &TREES[(spec.base_tree_type.clamp(1, TREES.len() as u32) - 1) as usize];
     let h = area.width().min(area.height()) as f32 * spec.size.clamp(0.05, 2.0);
     let base = (area.x0 as f32 + area.width() as f32 * spec.x, area.y0 as f32 + area.height() as f32 * spec.y);
-    let la = match spec.light_direction.clamp(1, 5) {
-        1 => 180.0f32,
-        2 => 225.0,
-        3 => 270.0,
-        4 => 315.0,
-        _ => 0.0,
-    }
-    .to_radians();
+    let la = -(spec.light_direction.min(180) as f32).to_radians();
     let leaf = if spec.default_leaves { kind.leaf_col } else { [spec.leaves_color[0], spec.leaves_color[1], spec.leaves_color[2]] };
     let bark = if spec.custom_branch_color { [spec.branches_color[0], spec.branches_color[1], spec.branches_color[2]] } else { kind.bark };
-    let thick = spec.branches_thickness.clamp(50.0, 200.0) / 100.0;
-    let bh = spec.branches_height.clamp(50.0, 300.0) / 100.0;
+    let thick = spec.branches_thickness.clamp(0.0, 200.0) / 100.0;
+    let bh = spec.branches_height.clamp(70.0, 300.0) / 100.0;
     let mut t = TreeCtx {
         kind,
         spec,
@@ -1299,8 +1292,11 @@ pub fn tree(spec: &TreeSpec, area: Rect) -> Vec<Prim> {
     }
     // Back leaves first: darker ones underneath, lit ones on top.
     t.leaves.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-    let mut out = t.branches;
-    out.extend(t.leaves.into_iter().map(|(_, p)| p));
+    // A thickness or leaf size of 0 leaves nothing to see; the thinnest limb or leaf above it stays visible.
+    let mut out = if thick > 0.0 { t.branches } else { Vec::new() };
+    if spec.leaves_size > 0.0 {
+        out.extend(t.leaves.into_iter().map(|(_, p)| p));
+    }
     stand(&mut out, base, h / 0.9);
     out
 }

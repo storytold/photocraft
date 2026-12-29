@@ -16,6 +16,8 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.blur.boxBlur", "radius"),
     ("filter.render.lensFlare", "centerX"),
     ("filter.render.lensFlare", "centerY"),
+    // A recorded Tree with branches lower than the dialog allows runs at the closest height (#32277).
+    ("filter.render.tree", "branchesHeight"),
     ("filter.noise.addNoise", "amount"),
     // A scripted Extrude past the dialog's range runs with the closest allowed value (#29820).
     ("filter.stylize.extrude", "size"),
