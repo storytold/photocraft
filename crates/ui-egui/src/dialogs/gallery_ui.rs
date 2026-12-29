@@ -579,6 +579,9 @@ fn open_on(
 #[path = "filter_gallery_entry_order_tests.rs"]
 mod filter_gallery_entry_order_tests;
 #[cfg(test)]
+#[path = "filter_gallery_filter_list_tests.rs"]
+mod filter_gallery_filter_list_tests;
+#[cfg(test)]
 #[path = "filter_gallery_labels_tests.rs"]
 mod filter_gallery_labels_tests;
 #[cfg(test)]
