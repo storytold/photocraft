@@ -342,7 +342,15 @@ fn same_pixels_ignores_the_selection_but_not_layers() {
     }
     deep.layers.push(left);
     other.layers.push(right);
-    assert!(!photocraft_engine::layer_multi_cmds::same_pixels(&deep, &other));
+    let equal = photocraft_engine::layer_multi_cmds::same_pixels(&deep, &other);
+    // Tear down the artificial chains iteratively, even if the assertion fails.
+    for doc in [&mut deep, &mut other] {
+        let mut group = doc.layers.pop();
+        while let Some(mut layer) = group {
+            group = layer.children_mut().and_then(Vec::pop);
+        }
+    }
+    assert!(!equal);
 }
 
 /// ⌥-dragging a Layers panel row: `copy` leaves the layer where it is and drops a duplicate at the
