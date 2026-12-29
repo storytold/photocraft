@@ -107,11 +107,13 @@ fn a_refused_run_leaves_the_target() {
     assert!(s.execute(CMD, json!({})).is_err());
     assert_eq!(target(&s), ChannelTarget::Color(1));
 
-    // A locked layer.
-    let (mut s, _) = photo();
+    // A layer kind the command doesn't take: a group.
+    let (mut s, id) = photo();
+    s.execute("layer.new.group", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
     s.execute("channel.target", json!({"channel": "green"})).unwrap();
-    s.execute("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
-    assert!(s.execute(CMD, json!({})).is_err());
+    assert!(s.execute(CMD, json!({"layer": group.0})).is_err());
     assert_eq!(target(&s), ChannelTarget::Color(1));
 
     // Bad params: a layer that isn't there, or not a layer id at all.

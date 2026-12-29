@@ -18,7 +18,7 @@ use super::{
 use crate::PhotocraftApp;
 use crate::color_picker_ui::PickWindow;
 use crate::theme::Tokens;
-use crate::tone::{self, HistSource};
+use crate::tone;
 
 /// What the Properties editor keeps for the layer it shows; built anew when another layer shows.
 pub(crate) struct PropertiesAdjust {
@@ -81,9 +81,16 @@ fn value_cx(mode: ColorMode, committed: &Value) -> ValueCx {
 
 /// The Properties panel's Reset for an adjustment layer: the `layer.setAdjustment` params.
 /// Color Balance resets all three tones and selects Midtones, keeping Preserve Luminosity.
+/// Vibrance first returns to the settings the panel found, within the edit's history step (#28971).
 /// Other kinds go to the defaults for the document's mode.
 pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Value {
     let kind = photocraft_engine::commands::adjustment_kind(adj);
+    if let Some(found) = crate::adjustment_bottom_row::vibrance_found(app, id, adj) {
+        let mut params = adjust_params::to_params(found);
+        params["layer"] = json!(id.0);
+        params["coalesce"] = json!(layer_key(app, id, kind));
+        return params;
+    }
     let mode = app.session.active().map_or(ColorMode::Rgb, |s| s.doc.mode);
     let mut params = if kind == "gradientMap"
         && mode == ColorMode::Rgb
@@ -96,6 +103,9 @@ pub fn layer_reset(app: &mut PhotocraftApp, id: LayerId, adj: &Adjustment) -> Va
         // A new layer's state, as the reference application's reset: no LUT, Dither on, tetrahedral (#18364). The
         // kind's params hold no LUT, so its defaults alone would keep the one loaded.
         json!({"lut": "none", "interpolation": "tetrahedral", "dither": true})
+    } else if matches!(adj, Adjustment::Grain { .. }) {
+        // Let the command reset only the editable settings, keeping the stored seed.
+        json!({})
     } else {
         adjust_params::default_for(kind, mode).map_or_else(|_| json!({}), |defaults| adjust_params::to_params(&defaults))
     };
@@ -244,7 +254,11 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     let setup = EditorSetup {
         channels: values::tone_channels(space, gray, None),
         histograms: if has_histogram(kind) {
-            values::panel_histograms(&tone::histograms(app, HistSource::BelowLayer(id), space), space, gray, None)
+            match tone::input_histograms(app, ui.ctx(), id, space) {
+                // Levels' Auto measures the histogram: it has none, and is off, until the count lands.
+                (_, false) if kind == "levels" => Vec::new(),
+                (counted, _) => values::panel_histograms(&counted, space, gray, None),
+            }
         } else {
             Vec::new()
         },
@@ -254,6 +268,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
         white_balance: (kind == "vibrance" && app.session.active().is_some_and(|st| adjust_params::white_balance_applies(&st.doc)))
             .then(|| crate::layer_picker::white_balance_armed(app) == Some(id)),
         curve_field_levels: curve_field_levels(depth),
+        depth,
         ..Default::default()
     };
     let armed = crate::layer_picker::armed(app).filter(|(layer, _)| *layer == id).map(|(_, picker)| picker);
@@ -275,7 +290,7 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
             EditEvent::Update { value: proposed, .. } => {
                 let params = values::to_params(proposed, &vcx, true);
                 record.proposed = Some((params.clone(), proposed.clone()));
-                app.live_adjust = Some((id, params));
+                show_live(app, id, params);
             }
             EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => {
                 // A named preset or Auto can start a separate History action. Black & White and
@@ -325,6 +340,12 @@ pub fn layer_editor(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, adj
     app.adjust_session = Some(record);
 }
 
+/// Shows `params` on the layer while they are chosen. The comparison with the original holds the edit back, so it shows
+/// none either.
+pub(crate) fn show_live(app: &mut PhotocraftApp, id: LayerId, params: Value) {
+    app.live_adjust = (!crate::canvas::compare_split::blocks(app, "layer.setAdjustment")).then_some((id, params));
+}
+
 /// Runs one `layer.setAdjustment` for `value` unless it is the layer's committed value, and ends
 /// the preview. `coalesce` joins the edit to the step before it.
 fn commit(app: &mut PhotocraftApp, id: LayerId, committed: &AdjustValue, value: &AdjustValue, vcx: &ValueCx, coalesce: Option<String>) {
@@ -353,7 +374,7 @@ fn follow_color_pick(app: &mut PhotocraftApp, ui: &egui::Ui, id: LayerId, kind: 
             if let Some(picked) = current {
                 let mut preview = pick.before.clone();
                 if answer_color(&mut preview, &pick.key, picked.color) {
-                    app.live_adjust = Some((id, values::to_params(&preview, vcx, true)));
+                    show_live(app, id, values::to_params(&preview, vcx, true));
                 }
             }
             record.pick = Some(pick);

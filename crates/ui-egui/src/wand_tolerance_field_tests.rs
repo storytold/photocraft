@@ -48,7 +48,7 @@ fn type_tolerance(h: &mut Harness<'_, Box<PhotocraftApp>>, text: &str) -> f32 {
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(2);
-    h.state().ui.tool_options.tolerance
+    h.state().ui.tool_options.magic_wand_tolerance
 }
 
 /// A typed decimal rounds to the nearest whole number: the wand's option is never a fraction for it to floor
