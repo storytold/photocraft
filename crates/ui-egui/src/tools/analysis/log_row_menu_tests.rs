@@ -181,7 +181,7 @@ fn a_failed_export_from_the_row_menu_shows_an_error() {
 #[test]
 fn a_failed_export_from_the_panel_button_shows_an_error() {
     let mut h = panel(app_with_a_file_dialog_open());
-    h.get_by_label("Export selected measurements (CSV)").click();
+    h.get_by_label("Export selected measurements").click();
     h.run_steps(4);
     let ui = &h.state().ui;
     assert_eq!(ui.status, "a file dialog is already open");
