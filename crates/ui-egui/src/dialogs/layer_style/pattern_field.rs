@@ -342,13 +342,14 @@ fn write_exported(app: &mut PhotocraftApp, exported: &Value, path: &str) -> Resu
 }
 
 /// The step `pattern.export` journaled at `at` is the file's export: an action recorded with it must write `path` again
-/// when it plays, not return the bytes to nobody. An export that wrote nothing is no step of the recording.
+/// when it plays, not return the bytes to nobody. An export that wrote nothing is no step of the recording, and neither
+/// is one on the web: its download name is no path the engine can write, so the step would fail when the action plays.
 fn record_destination(app: &mut PhotocraftApp, at: usize, path: &str, written: bool) {
     let journal = &mut app.session.journal;
     if !journal.get(at).is_some_and(|(id, _)| id == "pattern.export") {
         return;
     }
-    if !written {
+    if !written || cfg!(target_arch = "wasm32") {
         journal.remove(at);
     } else if let Some(params) = journal[at].1.as_object_mut() {
         params.insert("path".into(), json!(path));
