@@ -142,7 +142,8 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
-    // status bar names what it could not apply.
+    // status bar and the dialog name what it could not apply.
+    let mut left_out = None;
     let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         raw.crop = report.crop;
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
@@ -161,11 +162,16 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             )
         };
         app.ui.status_error = false;
+        left_out = (!report.ignored.is_empty()).then(|| app.ui.status.clone());
         (loaded, false)
     } else {
         default_adjustments(app, raw.document, &raw.name)
     };
-    open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
+    open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })?;
+    if let Some(left_out) = left_out {
+        super::window_message::tell(app, left_out, false);
+    }
+    Ok(())
 }
 
 /// Gives `raw` its preview curve and, when the open's decode is still kept, that decode for Open's re-develop. This

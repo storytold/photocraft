@@ -275,5 +275,6 @@ fn end(app: &mut PhotocraftApp, message: Label) {
     app.ui.status_error = false;
     if let Some(hosted) = hosted_mut(app) {
         hosted.workspace_mut().save_ended(&ctx, message);
+        super::window_message::expire(&ctx);
     }
 }

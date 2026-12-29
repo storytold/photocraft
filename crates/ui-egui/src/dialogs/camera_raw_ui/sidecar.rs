@@ -1,4 +1,5 @@
 use super::open::RawOpen;
+use super::window_message::tell;
 use super::{CameraRaw, PhotocraftApp, Value, hosted_mut, json, settings};
 
 /// The sidecar beside a raw file: `IMG_0001.xmp` for `IMG_0001.CR2`, as Camera Raw names it.
@@ -160,8 +161,13 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     let current = settings(app).ok_or(tl!("RAW Develop isn't open"))?;
     let bytes = photocraft_io::camera_raw_xmp::save(current).into_bytes();
     app.pick_save("RAW Develop Settings.xmp", move |app, path| {
-        let write = app.services.write.as_mut().ok_or("no writer configured")?;
-        write(&path, &bytes)?;
+        let written = app.services.write.as_mut().ok_or("no writer configured".to_string()).and_then(|write| write(&path, &bytes));
+        if let Err(error) = &written {
+            tell(app, error.clone(), true);
+        }
+        written?;
+        let saved = crate::i18n::fmt(tl!("Saved RAW Develop settings to {file}"), &[("file", &crate::file_open::display_name(&path))]);
+        tell(app, saved, false);
         Ok(json!({"path": path}))
     })
 }
@@ -170,37 +176,45 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
 /// dialog's; the status bar names how many were not supported.
 pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     settings(app).ok_or(tl!("RAW Develop isn't open"))?;
-    app.pick_file_bytes_filtered(&["xmp"], |app, name, bytes| {
-        let file = crate::file_open::display_name(&name);
-        let original = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?.original.clone();
-        let ctx = app.ctx().clone();
-        let workspace = hosted_mut(app).ok_or(tl!("RAW Develop isn't open"))?.workspace_mut();
-        let mut next = workspace.session().clone();
-        let mut report = photocraft_io::camera_raw_xmp::load(&mut next, &bytes).map_err(|e| format!("{file}: {e}"))?;
-        // A crop only applies as a raw file opens; the filter has none, so it is not supported.
-        if report.crop.take().is_some() {
-            report.applied = report.applied.saturating_sub(1);
-            report.ignored.extend(photocraft_io::camera_raw_xmp::CROP_KEYS.iter().take(4).map(|k| k.to_string()));
+    app.pick_file_bytes_limited(&["xmp"], photocraft_io::camera_raw_xmp::MAX_XMP_BYTES as u64, |app, file| {
+        let loaded = file.and_then(|(name, bytes)| load_file(app, &name, &bytes));
+        if let Err(error) = &loaded {
+            tell(app, error.clone(), true);
         }
-        next.validate_changes(&original).map_err(|e| format!("{file}: {e}"))?;
-        // One history step; nothing changes when the file holds the settings already.
-        workspace.load(&ctx, next);
-        app.ui.status_error = false;
-        app.ui.status = if report.ignored.is_empty() {
-            crate::i18n::fmt(tl!("Loaded RAW Develop settings from {file}"), &[("file", &file)])
-        } else {
-            let template = "Loaded RAW Develop settings from {file} ({n} not supported)";
-            crate::i18n::fmt(tl!(template), &[("file", &file), ("n", &report.ignored.len().to_string())])
-        };
-        Ok(json!({"applied": report.applied, "ignored": report.ignored}))
+        loaded
     })
+}
+
+/// Applies the settings file `name` with contents `bytes` to the dialog, and says what it held.
+fn load_file(app: &mut PhotocraftApp, name: &str, bytes: &[u8]) -> Result<Value, String> {
+    let file = crate::file_open::display_name(name);
+    let original = app.raw.as_ref().ok_or(tl!("RAW Develop isn't open"))?.original.clone();
+    let ctx = app.ctx().clone();
+    let workspace = hosted_mut(app).ok_or(tl!("RAW Develop isn't open"))?.workspace_mut();
+    let mut next = workspace.session().clone();
+    let mut report = photocraft_io::camera_raw_xmp::load(&mut next, bytes).map_err(|e| format!("{file}: {e}"))?;
+    // A crop only applies as a raw file opens; the filter has none, so it is not supported.
+    if report.crop.take().is_some() {
+        report.applied = report.applied.saturating_sub(1);
+        report.ignored.extend(photocraft_io::camera_raw_xmp::CROP_KEYS.iter().take(4).map(|k| k.to_string()));
+    }
+    next.validate_changes(&original).map_err(|e| format!("{file}: {e}"))?;
+    // One history step; nothing changes when the file holds the settings already.
+    workspace.load(&ctx, next);
+    let said = if report.ignored.is_empty() {
+        crate::i18n::fmt(tl!("Loaded RAW Develop settings from {file}"), &[("file", &file)])
+    } else {
+        let template = "Loaded RAW Develop settings from {file} ({n} not supported)";
+        crate::i18n::fmt(tl!(template), &[("file", &file), ("n", &report.ignored.len().to_string())])
+    };
+    tell(app, said, false);
+    Ok(json!({"applied": report.applied, "ignored": report.ignored}))
 }
 
 pub(super) fn report_file_error(app: &mut PhotocraftApp, r: Result<Value, String>) {
     if let Err(e) = r
         && e != crate::file_dialog::CANCELLED
     {
-        app.ui.status_error = true;
-        app.ui.status = e;
+        tell(app, e, true);
     }
 }

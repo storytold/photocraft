@@ -589,7 +589,7 @@ pub(super) fn hold_raw_open_turn() {
     });
 }
 
-fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
+pub(super) fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<PhotocraftApp>, Vec<u8>) {
     use photocraft_raw::testgen::{DngSpec, mosaic, scene};
     hold_raw_open_turn();
     let services = crate::Services {
