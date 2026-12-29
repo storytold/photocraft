@@ -43,15 +43,21 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let selected = target(s, p)?;
     let mut params = p.get("params").filter(|p| p.is_object()).cloned().ok_or_else(|| bad(COMMAND, "supply the step's new settings in `params`"))?;
     forget_attached_indices(&selected.command, &mut params);
+    // The step holds the remembered values it runs with, also when the call leaves them out (#27720, #32465, #29822,
+    // #31661, #32176, #30880), so playing it later runs the same.
+    crate::filters_ext::supply_last_values(s, &selected.command, &mut params);
     let original =
         s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)).cloned().ok_or_else(|| bad(COMMAND, "step is out of range"))?;
     let revision = s.actions().list.revision();
     // Resolve portable recorded targets for execution; keep their portable form in the step.
     let resolved = crate::actions_cmds::playback_params(s, &selected.command, &params)?;
     let result = s.execute(&selected.command, resolved)?;
+    // The step stays random: the seed its dialog drew was for this run (#27685).
+    crate::filters_ext::journal_drawn_seed(s, &selected.command, &mut params);
     if s.actions().list.revision() != revision || s.actions().list.action(selected.action).and_then(|a| a.steps.get(selected.step)) != Some(&original) {
         return Err(bad(COMMAND, "the action changed during execution; its step was not overwritten"));
     }
+    crate::mode_cmds::forget_bitmap_dialog_seed(&selected.command, &mut params);
     s.actions_mut().list.replace_step(selected.action, selected.step, ActionStep::new(selected.command.clone(), params)).map_err(|e| list_error(COMMAND, e))?;
     let name = s.actions().list.actions()[selected.action].name.clone();
     Ok(json!({"action": name, "step": selected.step, "id": selected.command, "result": result}))

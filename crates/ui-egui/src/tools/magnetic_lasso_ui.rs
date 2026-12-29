@@ -101,7 +101,8 @@ pub(crate) fn commit(app: &mut PhotocraftApp, points: &[Point], mode: &str) {
     }
     let path: Vec<[f64; 2]> = points.iter().map(|p| [p.x, p.y]).collect();
     let o = &app.ui.tool_options;
-    let params = json!({"points": path, "trace": false, "mode": mode, "antiAlias": o.anti_alias, "feather": o.feather});
+    let tool = crate::state::Tool::MagneticLasso;
+    let params = json!({"points": path, "trace": false, "mode": mode, "antiAlias": o.selection_anti_alias(tool), "feather": o.feather(tool)});
     if let Err(e) = app.run("select.magneticLasso", params) {
         app.ui.status = e;
         app.ui.status_error = true;

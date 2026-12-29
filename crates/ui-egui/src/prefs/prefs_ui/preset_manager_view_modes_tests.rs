@@ -3,10 +3,10 @@
 //! and the dialog's `view` field set it, and the rows carry the thumbnails the views draw: a tool preset's tool icon, a
 //! contour's curve.
 
-use craft::ui::dialog::{DialogId, StackDialog as _};
+use craft::ui::dialog::DialogId;
 use craft::ui::patterns::presets::PresetManagerView as V;
 use egui_kittest::Harness;
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::*;
