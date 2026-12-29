@@ -109,6 +109,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            (Some(p), "angle") if id == crate::filters_ext::OIL_PAINT => {
+                (p.accepts(value) && value.as_f64().is_some_and(|n| n.fract() == 0.0), "a whole number in -360..360".into())
+            }
             (Some(p), _) => (p.accepts(value), p.expected()),
             // The same selectors `commands::explicit_layer` already reads: an id, a name, or a
             // recorded Action object (`{"name":"Layer 1"}`, `{"background":true}`, index/ordinal).

@@ -149,6 +149,7 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         }
     }
     forget_attached_indices(id, &mut p);
+    round_legacy_oil_paint_angle(id, &mut p);
     if id == "image.adjustments.gradientMap" {
         // Older saved steps could omit the gradient. They meant the plain black-to-white ramp;
         // new steps already store the source used at dispatch.
@@ -296,7 +297,7 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         // A limit, not a bad parameter: an enclosing batch must fail the input instead of saving it.
         return Err(EngineError::BatchLimit(format!("invalid parameters for `actions.play`: action playback exceeded the {MAX_PLAYBACK_STEPS}-step limit")));
     }
-    let action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
+    let mut action = list.action(idx).cloned().ok_or_else(|| bad("actions.play", "no such action"))?;
     // The recording's index is into the user's list, which a Batch's called actions stand in for.
     let records_it = s.actions().called.is_none() && s.recording.target.is_some_and(|(_, i)| i == idx);
     let frame = crate::actions_record::PlaybackFrame::of(idx, &action);
@@ -307,7 +308,22 @@ pub fn playback_plan(s: &Session, p: &Value) -> Result<(usize, Action, usize)> {
         return Err(bad("actions.play", "action nesting exceeds 16 levels"));
     }
     let from = from_step(p, action.steps.len())?;
+    // Batch and Image Processor also use this plan and can execute its steps directly.
+    for (id, params) in step_calls(&mut action.steps) {
+        round_legacy_oil_paint_angle(id, params);
+    }
     Ok((idx, action, from))
+}
+
+/// Native Oil Paint steps saved before the whole-degree contract can have fractional angles
+/// within the former half-turn range. Play them at the nearest whole degree.
+pub(crate) fn round_legacy_oil_paint_angle(id: &str, p: &mut Value) {
+    if id == crate::filters_ext::OIL_PAINT
+        && let Some(angle) = p.get_mut("angle")
+        && let Some(n) = angle.as_f64().filter(|n| (-180.0..=180.0).contains(n) && n.fract() != 0.0)
+    {
+        *angle = json!(n.round());
+    }
 }
 
 /// The (command, params) of each step of an action, as [`visit_calls`] takes them.

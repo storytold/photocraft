@@ -312,6 +312,8 @@ fn extrude(p: &Value) -> FilterParams {
     }
 }
 
+pub(crate) const OIL_PAINT: &str = "filter.stylize.oilPaint";
+
 /// Oil Paint's Angle runs over a turn either way (#31306): one beyond half a turn is the light direction one full turn away,
 /// turned back here so that it gives the very same pixels.
 fn within_half_a_turn(angle: f32) -> f32 {
@@ -1112,7 +1114,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.stylize.oilPaint",
             "Oil Paint…",
             ["Filter", "Stylize"],
-            r##"{"stylization":0.1..10=4,"cleanliness":0..10=5,"scale":0.1..10=1,"bristleDetail":0..10=5,"lighting":bool=true,"angle":-360..360=-60,"shine":0..10=1}"##
+            r##"{"stylization":0.1..10=4,"cleanliness":0..10=5,"scale":0.1..10=1,"bristleDetail":0..10=5,"lighting":bool=true,"angle":-360..360=-60,"shine":0..10=1} (angle takes whole degrees)"##
         ),
         cmd!(
             "filter.stylize.tiles",

@@ -52,14 +52,14 @@ pub(super) fn param(command: &str, label: Label, min: f64, max: f64, default: f6
                 cx.unparsed(true);
             }
             if let Some(v) = dial.value().copied().or(field.edit.value().copied().flatten()) {
-                fields.set(KEY, v);
+                fields.set(KEY, if emboss { v } else { v.round() });
                 ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<TextSession>(session_id()).left = Some(fields.clone()));
             }
         });
         row.output
     })
     .opens_with(default)
-    .on_set(set)
+    .on_set(if emboss { |fields, key, value| set(fields, key, value, true) } else { |fields, key, value| set(fields, key, value, false) })
 }
 
 /// The dialog's values as the row last left them, and how often they changed outside it.
@@ -99,9 +99,12 @@ fn one_turn(angle: f64, whole_turn: f64) -> f64 {
     }
 }
 
-/// A value set from outside the row, by a script, is refused past the range, as the framework's angle row does.
-fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result<(), String> {
-    let angle = value.as_f64().filter(|v| (-360.0..=360.0).contains(v)).ok_or_else(|| format!("{key} takes a number from -360 to 360"))?;
+/// Scripted field edits follow the filter's Angle contract.
+fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value, emboss: bool) -> Result<(), String> {
+    let angle = value.as_f64().filter(|v| (-360.0..=360.0).contains(v) && (emboss || v.fract() == 0.0)).ok_or_else(|| {
+        let kind = if emboss { "a number" } else { "a whole number" };
+        format!("{key} takes {kind} from -360 to 360")
+    })?;
     fields.set(key, FieldValue::Number(angle));
     Ok(())
 }
@@ -109,7 +112,8 @@ fn set(fields: &mut DialogFields, key: &str, value: serde_json::Value) -> Result
 /// The Angle of the last confirmed dialog `command` (Emboss, Oil Paint or a New Filter Layer of one), which that dialog opens with.
 pub(super) fn remembered(ctx: &egui::Context, command: &str) -> Option<f64> {
     let key = SaveKey::named(crate::dialogs::params::memory_scope(command));
-    MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)?.number(KEY).filter(|v| (-360.0..=360.0).contains(v))
+    let angle = MemoryStage::peek_saved::<Option<DialogFields>>(ctx, &key)?.number(KEY).filter(|v| (-360.0..=360.0).contains(v))?;
+    Some(if super::filter_of(command) == OIL_PAINT { angle.round() } else { angle })
 }
 
 /// Keeps the Angle of a confirmed dialog `command` beside the dialog's other saved values: the framework's memory leaves out the

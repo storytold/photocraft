@@ -81,7 +81,7 @@ pub fn parse_action(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
         }
         _ => return Err(bad(cmd, "an action must be an array of steps or an object")),
     };
-    parse_steps(steps, cmd)
+    if v.get("photocraftDroplet").is_some() || v.get("name").is_some_and(Value::is_string) { parse_stored_steps(steps, cmd) } else { parse_steps(steps, cmd) }
 }
 
 /// Read a droplet's optional action dependencies in their stored order. An empty array is an
@@ -109,6 +109,15 @@ fn parse_steps(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
             _ => Err(bad(cmd, "each step is [id, params], {\"command\", \"params\"} or an id")),
         })
         .collect()
+}
+
+/// Read saved action steps using the current filter parameter contract.
+fn parse_stored_steps(v: &Value, cmd: &str) -> Result<Vec<(String, Value)>> {
+    let mut steps = parse_steps(v, cmd)?;
+    for (id, params) in crate::actions_cmds::pair_calls(&mut steps) {
+        crate::actions_cmds::round_legacy_oil_paint_angle(id, params);
+    }
+    Ok(steps)
 }
 
 fn check_known(steps: &[(String, Value)], cmd: &str) -> Result<()> {
@@ -945,6 +954,8 @@ fn run_droplet(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(result);
     }
+    // Prepare the saved steps for playback. Batch still reports malformed steps itself.
+    let steps = parse_stored_steps(&steps, cmd).map(|steps| json!(steps)).unwrap_or(steps);
     let mut bp = json!({"steps": steps, "input": inputs, "format": opts.get("format").cloned().unwrap_or(json!("same"))});
     let output = if destination == "saveAndClose" {
         // Batch's Save and Close (#13659) uses each source's own format and path. A stored output
@@ -1046,7 +1057,7 @@ fn run_droplet_open(s: &mut Session, cmd: &str, path: &str, steps: &Value, input
     // recorded saves are skipped - they mark a destination None has none of, write nothing, and
     // leave the document changed, as Batch with no destination does.
     let steps: Vec<(String, Value)> =
-        parse_steps(steps, cmd)?.into_iter().filter(|(id, _)| crate::file_cmds::batch_keeps_step(id) && id != "file.export.quickExport").collect();
+        parse_stored_steps(steps, cmd)?.into_iter().filter(|(id, _)| crate::file_cmds::batch_keeps_step(id) && id != "file.export.quickExport").collect();
     // The droplet plays from the actions it captured (#2794's rule): install them for this run, as
     // the folder path forwards `calledActions` to Batch, so a Play Action step cannot fall back to
     // - or play a wrong same-named action of - the app's live list.

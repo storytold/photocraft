@@ -2587,6 +2587,9 @@ No parameters: the step carries an empty descriptor.
 | `LghD` | lightDirection | integer |  | -60 |  |
 | `` | specularity | double |  | 1.29999995231628 |  |
 
+PhotoCraft keeps and exports whole-degree angles from -360 through 360. Earlier PhotoCraft readers
+with a -180 through 180 limit clamp angles outside that interval on import.
+
 #### Filter > Sharpen > Smart Sharpen
 
 - Event: `` / `smartSharpen`

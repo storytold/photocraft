@@ -10,6 +10,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::PhotocraftApp;
+use crate::control::{ControlRequest, Reply, handle};
 
 const CMD: &str = "filter.stylize.oilPaint";
 
@@ -102,5 +103,18 @@ fn the_dial_shows_the_light_and_a_click_stays_within_half_a_turn() {
             h.run_steps(2);
         }
         assert!((angle(&h, id) + 135.0).abs() <= 2.0, "{typed}: {}", angle(&h, id));
+    }
+}
+
+#[test]
+fn a_script_must_set_a_whole_angle() {
+    let (mut h, id) = open();
+    let ctx = h.ctx.clone();
+    let before = angle(&h, id);
+    for (value, ok) in [(300.5, false), (300.0, true)] {
+        let (request, _reply) = ControlRequest::new("ui.dialog.set", json!({"dialog": id, "field": "angle", "value": value}));
+        let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("ui.dialog.set answers at once") };
+        assert_eq!(reply["ok"], ok, "{reply}");
+        assert_eq!(angle(&h, id), if ok { value } else { before });
     }
 }
