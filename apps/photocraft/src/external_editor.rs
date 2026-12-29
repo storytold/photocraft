@@ -280,6 +280,12 @@ fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
 /// temp directory, one user's persistent lock file cannot block another user from running the
 /// same tool. The path is built by joining native `OsStr` components: `temp_dir()` may carry
 /// non-UTF-8 bytes from `$TMPDIR`, and routing them through `display()` would corrupt them.
+///
+/// Unix-only: the lock path embeds the numeric uid via `rustix`, which is a
+/// `[target.'cfg(unix)'.dependencies]` crate. The non-Unix `acquire_work_folder_lock`
+/// returns `Ok(None)` without calling this helper, and every test that calls it is
+/// `#[cfg(unix)]`, so gating the helper here keeps the Windows build compiling.
+#[cfg(unix)]
 fn fixed_dir_lock_path(tool: &str) -> PathBuf {
     let uid = rustix::process::geteuid().as_raw();
     std::env::temp_dir()
