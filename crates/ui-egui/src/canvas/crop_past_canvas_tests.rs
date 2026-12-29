@@ -179,6 +179,48 @@ fn a_frame_that_adds_no_fill_shows_the_layers_over_transparency() {
     assert!(red[3] == 1.0 && hidden[3] == 0.0 && empty[3] == 0.0, "as the crop leaves them");
 }
 
+/// #35248: with the frame inside the canvas, the layers past it show round the frame, under the shield, with Delete
+/// Cropped Pixels on as well; hidden and masked ones do not widen the area, and an edit of the frame composites nothing.
+#[test]
+fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
+    let _gpu = photocraft_testkit::gpu_lock();
+    // Right of every pixel the document shows: only the masked patch would reach here if it were moved out.
+    const FAR: [i32; 2] = [171, 11];
+    for delete in [true, false] {
+        let Some(mut h) = harness(false, delete) else { return };
+        for layer in &mut Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().doc).layers {
+            if layer.name == "Masked" || layer.name == "Hidden" {
+                layer.surface_mut().unwrap().fill_rect(DRect::new(165, 0, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
+            }
+            if let Some(mask) = layer.mask.as_mut() {
+                mask.surface.fill_rect(DRect::new(100, 0, 200, 100), &[0.0]);
+            }
+        }
+        h.run_steps(2);
+        let idle = on_screen(&mut h, [RED])[0];
+        assert!(idle[0].abs_diff(idle[1]) < 40, "nothing before the crop starts: {idle:?}");
+        h.state_mut().ui.tool_options.crop.shield.auto_center_preview = false;
+        let ctx = h.ctx.clone();
+        let [x, y] = CANVAS;
+        let events = json!([{"kind": "down", "x": x, "y": y}, {"kind": "move", "x": x - 20, "y": y - 20}, {"kind": "up", "x": x - 20, "y": y - 20}]);
+        let (request, _) = crate::control::ControlRequest::new("ui.pointer", json!({"tool": "crop", "events": events}));
+        let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+        h.run_steps(8);
+        let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
+        assert!(frame.x1 < f64::from(x) && frame.y1 < f64::from(y), "the frame is inside the canvas: {frame:?}");
+        let [red, below, far] = on_screen(&mut h, [RED, BELOW, FAR]);
+        for shaded in [red, below] {
+            assert!(shaded[0] > shaded[1] + 40 && shaded[0] < 200, "delete {delete}: shaded red: {shaded:?}");
+        }
+        assert!(far.iter().all(|v| v.abs_diff(far[0]) < 12), "delete {delete}: the pasteboard past the shown pixels: {far:?}");
+        let around = |h: &Harness| h.ctx.data(|d| d.get_temp::<AllSurroundings>(surroundings_id())).unwrap()[&CanvasHost::main(0)].clone();
+        let before = around(&h);
+        assert!(before.extent.x1 < FAR[0], "{:?}", before.extent);
+        grow(&mut h);
+        assert_eq!(around(&h).bands[0].texture.id(), before.bands[0].texture.id(), "the frame moved, the pictures stay");
+    }
+}
+
 #[test]
 fn classic_mode_and_other_tools_show_nothing_past_the_canvas() {
     let _gpu = photocraft_testkit::gpu_lock();

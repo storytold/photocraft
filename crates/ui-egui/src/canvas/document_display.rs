@@ -881,7 +881,14 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             super::display::display_image(display.as_deref(), &one).pixels.first().copied()
         });
         // The layers' pixels in that region: the picture itself ends at the canvas.
-        let past_canvas = super::crop_past_canvas::shapes(app, ctx, host, output, &space.view, region.filter(|_| !pattern));
+        let mut past_canvas = super::crop_past_canvas::shapes(app, ctx, host, output, &space.view, region.filter(|_| !pattern));
+        // Round the frame the visible layers show to their end (#35248), unless Show Cropped Area is off.
+        let mut region = region;
+        if let Some(frame) = region.filter(|_| !pattern && !crate::crop_ui::hides_canvas_edge(app)) {
+            let (around, extent) = super::crop_past_canvas::surroundings(app, ctx, host, output, &space.view, frame);
+            past_canvas.extend(around);
+            region = Some(extent.map_or(frame, |extent| frame.union(&extent)));
+        }
         let app: &PhotocraftApp = app;
         let (gpu, composite) = match prepared {
             Some(Prepared::Gpu(picture)) => (Some(picture), None),

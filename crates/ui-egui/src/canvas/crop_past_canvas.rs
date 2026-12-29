@@ -1,6 +1,7 @@
 //! What the Crop tool's default mode shows past the canvas (#27079): the layers' pixels inside a frame that reaches
 //! out of it, as the commit leaves them. The document's own picture, on the GPU and on the CPU, stops at the canvas, so
-//! the ring between the canvas and the frame is composited here and drawn beside it.
+//! the ring between the canvas and the frame is composited here and drawn beside it. Round the frame every visible layer
+//! shows to its end (#35248), whatever Delete Cropped Pixels says; the crop shield dims it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
@@ -40,6 +41,8 @@ const SETTLE_S: f64 = 0.25;
 
 /// The kept pictures of every canvas.
 type Kept = HashMap<CanvasHost, PastCanvas>;
+/// The kept surroundings of every canvas.
+type AllSurroundings = HashMap<CanvasHost, Surroundings>;
 
 /// The ring's pictures, kept per canvas while the frame reaches past the document.
 #[derive(Clone)]
@@ -73,6 +76,19 @@ struct Look {
     draft: bool,
 }
 
+/// The visible layers' pixels past the canvas, all of them, kept per canvas while a crop is edited. They do not depend on
+/// the frame, so a drag never composites them again.
+#[derive(Clone)]
+struct Surroundings {
+    snapshot: Weak<Document>,
+    look: Look,
+    /// Where the layers can show at most: what `bands` were composited on.
+    reach: DRect,
+    /// The canvas with every pixel the layers show.
+    extent: DRect,
+    bands: Vec<Band>,
+}
+
 /// One side of the ring: the document area `rect` it shows, from a texture whose first texel starts at `origin`.
 #[derive(Clone)]
 struct Band {
@@ -83,6 +99,10 @@ struct Band {
 
 fn kept_id() -> egui::Id {
     egui::Id::unique("crop-past-canvas")
+}
+
+fn surroundings_id() -> egui::Id {
+    egui::Id::unique("crop-past-canvas-surroundings")
 }
 
 /// Drops the pictures no canvas draws any more: the Crop preview shows the active document as it is now, in the views
@@ -102,7 +122,98 @@ pub(crate) fn drop_stale(app: &PhotocraftApp) {
     app.ctx().data_mut(|d| {
         let kept = d.get_temp_mut_or_default::<Kept>(kept_id());
         kept.retain(|host, past| shown.as_ref().is_some_and(|(_, doc)| past.snapshot.ptr_eq(doc)) && drawn.contains(host));
+        let around = d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id());
+        around.retain(|host, kept| shown.as_ref().is_some_and(|(_, doc)| kept.snapshot.ptr_eq(doc)) && drawn.contains(host));
     });
+}
+
+/// Everything the visible layers of document `host.idx` show past its canvas, outside `region`, the Crop frame's area
+/// ([`shapes`] draws that one), and the canvas grown to it. Called after [`shapes`], which drops what is stale.
+pub(super) fn surroundings(
+    app: &mut PhotocraftApp,
+    ctx: &egui::Context,
+    host: CanvasHost,
+    output: Option<u32>,
+    view: &CanvasView,
+    region: PixelRect,
+) -> (Vec<Shape>, Option<PixelRect>) {
+    let Some(committed) = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc)) else { return (Vec::new(), None) };
+    let canvas = committed.bounds();
+    let (doc, preview_key) = display_doc(app, host.idx);
+    let (display, display_key) = canvas_display(app, &doc, output);
+    let overlay_key = Overlay::of(app, host.idx, &doc, output).map_or(0, |overlay| overlay.key.rotate_left(23));
+    let key = crate::scratch_reads::with(preview_key ^ display_key ^ overlay_key);
+    let snapshot = Arc::downgrade(&committed);
+    let cached = ctx
+        .data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).get(&host).cloned())
+        .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look.key == key);
+    let reach = cached.as_ref().map_or_else(|| layers_reach(&doc, canvas), |kept| kept.reach);
+    if canvas.contains_rect(&reach) {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).remove(&host));
+        return (Vec::new(), None);
+    }
+    let look = Look {
+        key,
+        fill: crate::crop_ui::grown_fill(app, &committed),
+        delete: crate::crop_ui::preview_deletes(app, &committed),
+        factor: factor(reach, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side)),
+        sampled: app.ui.view.pixel_art_preview,
+        draft: false,
+    };
+    let kept = cached.filter(|kept| kept.look == look).unwrap_or_else(|| {
+        let started = crate::gpu_canvas::now_ms();
+        let ring = ring(reach, canvas);
+        // Where the layers show is read from them alone: a fill or a channel view covers the whole ring.
+        let bare = Look { fill: None, delete: false, ..look };
+        let extent = Scratch::new(&doc, reach, canvas, bare).map_or(canvas, |scratch| {
+            scratch.images(&ring, bare, |buf| display_image(None, buf), None).iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))
+        });
+        let scratch = if extent == canvas { None } else { Scratch::new(&doc, reach, canvas, look) };
+        let bands = scratch.map_or_else(Vec::new, |scratch| {
+            let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
+            load(ctx, scratch.images(&ring, look, |buf| display_image(display.as_deref(), buf), overlay.as_ref()), look)
+        });
+        app.perf.span("crop-surroundings", crate::gpu_canvas::now_ms() - started);
+        Surroundings { snapshot, look, reach, extent, bands }
+    });
+    let frame = DRect::new(region.x0, region.y0, region.x1, region.y1);
+    let shapes = kept.bands.iter().flat_map(|band| ring_shapes(band, view, kept.extent, frame, look.factor)).collect();
+    let e = kept.extent;
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).insert(host, kept));
+    (shapes, Some(PixelRect::new(e.x0, e.y0, e.x1, e.y1)))
+}
+
+/// `band` inside `extent` and outside `frame`: a translucent pixel is drawn once.
+fn ring_shapes(band: &Band, view: &CanvasView, extent: DRect, frame: DRect, factor: u32) -> Vec<Shape> {
+    ring(band.rect.intersect(&extent), frame).into_iter().filter_map(|part| band.shape(view, part, factor)).collect()
+}
+
+/// The canvas with everything the visible layers of `doc` may show past it, no larger than a crop can make a canvas.
+fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
+    let room = i32::try_from(MAX_DIMENSION.saturating_sub(canvas.width().max(canvas.height())) / 2).unwrap_or(0);
+    let bounds = |layer: &Layer| photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light);
+    doc.layers.iter().filter(|layer| layer.visible).filter_map(bounds).fold(canvas, |all, b| all.union(&b)).intersect(&canvas.inflate(room))
+}
+
+/// The document area of the texels in a band's picture that show anything.
+fn shown((rect, origin, image): &(DRect, [i32; 2], ColorImage), factor: u32) -> DRect {
+    let k = i32::try_from(factor).unwrap_or(i32::MAX);
+    let mut all = DRect::EMPTY;
+    for (y, row) in (0i32..).zip(image.pixels.chunks_exact(image.width().max(1))) {
+        let Some(first) = row.iter().position(|px| px.a() > 0) else { continue };
+        let last = row.iter().rposition(|px| px.a() > 0).unwrap_or(first);
+        let at = |texel: usize| i32::try_from(texel).unwrap_or(i32::MAX).saturating_mul(k).saturating_add(origin[0]);
+        let top = y.saturating_mul(k).saturating_add(origin[1]);
+        all = all.union(&DRect::new(at(first), top, at(last + 1), top.saturating_add(k)));
+    }
+    all.intersect(rect)
+}
+
+/// The textures of a ring's pictures.
+fn load(ctx: &egui::Context, images: Vec<(DRect, [i32; 2], ColorImage)>, look: Look) -> Vec<Band> {
+    let magnification = TextureFilter::Nearest;
+    let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
+    images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
 }
 
 /// The layers' pixels of document `host.idx` between its canvas and `region`, the Crop frame's area, as shapes for the
@@ -170,9 +281,7 @@ pub(super) fn shapes(
         let bands = scratch.map_or_else(Vec::new, |(area, scratch)| {
             let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
             let images = scratch.images(&ring(area, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref());
-            let magnification = TextureFilter::Nearest;
-            let options = if look.sampled { TextureOptions::NEAREST } else { TextureOptions { magnification, ..TextureOptions::LINEAR } };
-            images.into_iter().map(|(rect, origin, image)| Band { rect, origin, texture: ctx.load_texture("crop-past-canvas", image, options) }).collect()
+            load(ctx, images, look)
         });
         let took = crate::gpu_canvas::now_ms() - started;
         app.perf.span("crop-past-canvas", took);
