@@ -619,9 +619,11 @@ impl LiveRetouch {
                 if timed {
                     point.time = q.time;
                 }
-                // A timed Erase to History commit parses the points' pressure-presence marker
-                // (`parse_brush`), so the live points keep it too and the commit takes these pixels.
-                if self.timed_history_eraser {
+                // The History Brush's command parses the points' pressure-presence marker
+                // (`parse_brush`), so the live points keep it too: Brush Pose pressure then
+                // sizes the preview's dabs as it sizes the committed ones, and a timed Erase to
+                // History commit takes these pixels.
+                if self.timed_history_eraser || self.cmd == "paint.historyBrush" {
                     point.pressure_present = q.pressure_present;
                 }
                 point

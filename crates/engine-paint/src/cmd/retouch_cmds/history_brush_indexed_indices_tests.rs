@@ -157,7 +157,7 @@ fn offset_selection_records_same_colour_source_index_inside_damage() {
     source_indices.write_interleaved(bounds, &vec![1; (bounds.width() * bounds.height()) as usize]);
     let coverage = Some((photocraft_geom::Rect::new(40, 25, 60, 55), vec![1.0; 20 * 30], 1.0, f32::MIN_POSITIVE));
 
-    super::record_painted_indices(&pre, &mut after, layer, &source, &source_indices, coverage, photocraft_geom::Rect::new(40, 25, 60, 55));
+    super::record_painted_indices(&pre, &mut after, layer, &source, Some(&source_indices), coverage, photocraft_geom::Rect::new(40, 25, 60, 55));
 
     let recorded = after.color_indices.as_ref().unwrap().indices.to_interleaved(bounds);
     assert_eq!(recorded[40 * 80 + 50], 1, "offset selection paints the source's duplicate-colour index");
@@ -203,7 +203,7 @@ fn a_small_stroke_reuses_the_untouched_index_tile() {
     let mut source_indices = Surface::new(PixelFormat::GRAY8);
     source_indices.write_interleaved(damage, &[1; 4]);
     let mut after = pre.clone();
-    super::record_painted_indices(&pre, &mut after, id, source, &source_indices, Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
+    super::record_painted_indices(&pre, &mut after, id, source, Some(&source_indices), Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
 
     let before_map = &pre.color_indices.as_ref().unwrap().indices;
     let after_map = &after.color_indices.as_ref().unwrap().indices;
@@ -226,7 +226,7 @@ fn the_first_recording_keeps_nearest_indices_outside_the_stroke() {
     let mut source_indices = Surface::new(PixelFormat::GRAY8);
     source_indices.write_interleaved(damage, &[2; 4]);
     let mut after = pre.clone();
-    super::record_painted_indices(&pre, &mut after, id, source, &source_indices, Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
+    super::record_painted_indices(&pre, &mut after, id, source, Some(&source_indices), Some((damage, vec![1.0; 4], 1.0, 0.5)), damage);
 
     let map = &after.color_indices.as_ref().unwrap().indices;
     assert_eq!(map.to_interleaved(damage), vec![2; 4]);

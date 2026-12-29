@@ -315,7 +315,8 @@ struct HistorySource {
     surface: Surface,
     /// An Indexed source was repainted with an index past the end of the current colour table (#17840).
     past_end: bool,
-    /// The palette index of each pixel of such a repainted source (#22247).
+    /// The palette index of each pixel of the source (#22247): of a repainted source, and of a source
+    /// state a History Eraser stroke restores in an Indexed document whose table it shares.
     indices: Option<Surface>,
 }
 
@@ -330,13 +331,14 @@ impl HistorySource {
 /// other keeps its index while that was known, else takes the current table's nearest entry, as
 /// Color Table itself would. `coverage`: the stroke's coverage, its opacity and the least
 /// coverage times opacity that paints a pixel, which says a pixel was painted even when its colour
-/// did not change.
+/// did not change. Without `source_indices` (the source's own are not known) a painted pixel keeps
+/// its index where its colour did not change, else takes the nearest entry.
 fn record_painted_indices(
     pre: &Document,
     doc: &mut Document,
     id: LayerId,
     source: &Surface,
-    source_indices: &Surface,
+    source_indices: Option<&Surface>,
     coverage: Option<(Rect, Vec<f32>, f32, f32)>,
     damage: Rect,
 ) {
@@ -379,7 +381,7 @@ fn record_painted_indices(
         } else {
             before.read_region_into(changed, &mut old_pixels);
             source.read_region_into(changed, &mut source_pixels);
-            source_indices.to_interleaved(changed)
+            source_indices.map(|indices| indices.to_interleaved(changed)).unwrap_or_default()
         };
         selected.resize(changed_width, 1.0);
         recorded.clear();
@@ -406,8 +408,9 @@ fn record_painted_indices(
                                 .get((y - bounds.y0) as usize * bounds.width() as usize + (x - bounds.x0) as usize)
                                 .is_some_and(|c| c * opacity * selected[col] >= *least)
                     });
-                    if (covered || old != new) && color == rgb8(from) {
-                        Some(painted_indices[j])
+                    let source_index = if (covered || old != new) && color == rgb8(from) { painted_indices.get(j).copied() } else { None };
+                    if source_index.is_some() {
+                        source_index
                     } else if old == new {
                         existing
                     } else {
@@ -487,7 +490,18 @@ fn history_source_indexed(s: &Session, id: Option<LayerId>, p: &Value, cmd: &str
         )
     };
     match crate::history_source::read_source_target(&st.doc, source_doc.as_ref(), id, p) {
-        Ok(surf) => Ok(HistorySource::plain(surf.clone())),
+        Ok(surf) => {
+            // A History Eraser stroke in an Indexed document restores the source's own indices
+            // where they are known and the source's table is the current one: an index means the
+            // same entry then, which colours of one value can't tell apart.
+            let indices = id
+                .filter(|_| {
+                    erase && target == Target::Pixels && st.doc.mode == photocraft_color::ColorMode::Indexed && source_doc.color_table == st.doc.color_table
+                })
+                .and_then(|id| source_doc.color_indices.as_ref().filter(|c| c.holds(id, surf)))
+                .map(|c| c.indices.clone());
+            Ok(HistorySource { surface: surf.clone(), past_end: false, indices })
+        }
         // Image › Mode › Indexed Color again replaces the layers with a new Background: the
         // Background is the same layer for the source, and its pixels keep their palette indices
         // in the current table (#17840). A Color Table edit keeps the layer, so it isn't here.
@@ -710,7 +724,9 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let label = if erase { "History Eraser" } else { "History Brush" };
     // What the painted pixels' indices are read from.
-    let repainted = source_indices.map(|indices| (src_surface.clone(), indices));
+    // An Indexed Threshold History Eraser stroke records even without them: it keeps the index of
+    // every pixel it leaves as it was, below half opacity too.
+    let repainted = (source_indices.is_some() || (erase && threshold)).then(|| (src_surface.clone(), source_indices));
     let paint_stroke = |pre: &Document, surf: &mut Surface, sel: Option<&Surface>, lock: bool| {
         if let Some(l) = live {
             *surf = l.surface;
@@ -749,7 +765,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
             let least = if threshold { 0.5 } else { f32::MIN_POSITIVE };
             let coverage = photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
                 .map(|(bounds, cov)| (bounds, cov, painted.brush.opacity, least));
-            record_painted_indices(pre, doc, id, source, indices, coverage, damage);
+            record_painted_indices(pre, doc, id, source, indices.as_ref(), coverage, damage);
         }
     })?;
     let mut r = json!({ "damage": damage_json(dmg) });
