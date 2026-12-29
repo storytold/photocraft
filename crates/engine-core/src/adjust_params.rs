@@ -409,7 +409,7 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
             }
         }
         "hueSaturation" => hue_saturation(&r, base)?,
-        "levels" => levels(&r, base, mode)?,
+        "levels" => levels(&r, base, mode, read_levels_channel)?,
         "curves" => curves(&r, base, mode)?,
         "colorBalance" => {
             let (mut tones, preserve) = match base {
@@ -527,24 +527,33 @@ pub fn from_params(kind: &str, p: &Value, base: Option<&Adjustment>, mode: Color
     })
 }
 
+/// Serialize the channel records in the Levels parameter shape, scaling their endpoints to levels.
+pub(crate) fn levels_records(
+    master: &LevelsChannel,
+    per_channel: &[LevelsChannel; 3],
+    space: ToneSpace,
+    black: &LevelsChannel,
+    level: impl Fn(f32) -> Value,
+) -> Value {
+    let record = |c: &LevelsChannel| {
+        json!({
+            "inBlack": level(c.in_black), "gamma": c.gamma, "inWhite": level(c.in_white),
+            "outBlack": level(c.out_black), "outWhite": level(c.out_white)
+        })
+    };
+    let mut params = record(if space == ToneSpace::Lab { &per_channel[0] } else { master });
+    for (key, channel) in channel_keys(space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
+        params[*key] = record(channel);
+    }
+    params
+}
+
 /// Serialize editable tone records without the persistence serializer's display rounding.
 /// Opening a recorded Action must not quantize accepted Levels values or point coordinates
 /// before the user edits them. Pencil maps are already quantized by the checked parser.
 pub fn to_dialog_params(adj: &Adjustment) -> Value {
     match adj {
-        Adjustment::Levels { master, per_channel, space, black } => {
-            let record = |c: &LevelsChannel| {
-                json!({
-                    "inBlack": c.in_black * 255.0, "gamma": c.gamma, "inWhite": c.in_white * 255.0,
-                    "outBlack": c.out_black * 255.0, "outWhite": c.out_white * 255.0
-                })
-            };
-            let mut params = record(if *space == ToneSpace::Lab { &per_channel[0] } else { master });
-            for (key, channel) in channel_keys(*space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
-                params[*key] = record(channel);
-            }
-            params
-        }
+        Adjustment::Levels { master, per_channel, space, black } => levels_records(master, per_channel, *space, black, |v| json!(v * 255.0)),
         Adjustment::Curves { master, per_channel, space, black, pencil: false } => {
             let record = |c: &[CurvePoint]| json!(c.iter().map(|p| [p.input * 255.0, p.output * 255.0]).collect::<Vec<_>>());
             let mut params = json!({"points":record(if *space == ToneSpace::Lab { &per_channel[0] } else { master })});
@@ -1011,7 +1020,60 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
 /// 0..1, so the point is not pulled onto the range; this only bounds it.
 const LEVELS_THRESHOLD_REACH: f32 = 255.0;
 
-fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<Adjustment> {
+/// Presets restore stored records. The same channel layout and partial-record defaults apply.
+pub(crate) fn levels_from_preset(p: &Value, target: ToneSpace, mode: ColorMode) -> Result<Adjustment> {
+    let neutral = Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: target, black: LevelsChannel::default() };
+    levels(&Reader { cmd: "levels preset file", p }, Some(&neutral), mode, read_stored_levels_channel)
+}
+
+fn read_stored_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    let read = |key, default, scale, range: std::ops::RangeInclusive<f32>| {
+        let Some(value) = o.get(key) else { return Ok(default) };
+        let value = value.as_f64().ok_or_else(|| bad(o.cmd, format!("`{key}` must be a number")))?;
+        let stored = (value / scale) as f32;
+        if !range.contains(&stored) {
+            return Err(bad(o.cmd, format!("`{key}` is outside the stored Levels range")));
+        }
+        Ok(stored)
+    };
+    // PSD records store unsigned 16-bit values. Scripted thresholds can also have negative inputs.
+    let endpoint_max = f32::from(u16::MAX) / 255.0;
+    let input_min = -LEVELS_THRESHOLD_REACH / 255.0;
+    Ok(LevelsChannel {
+        in_black: read("inBlack", c.in_black, 255.0, input_min..=endpoint_max)?,
+        in_white: read("inWhite", c.in_white, 255.0, input_min..=endpoint_max)?,
+        gamma: read("gamma", c.gamma, 1.0, 0.0..=f32::from(u16::MAX) / 100.0)?,
+        out_black: read("outBlack", c.out_black, 255.0, 0.0..=endpoint_max)?,
+        out_white: read("outWhite", c.out_white, 255.0, 0.0..=endpoint_max)?,
+    })
+}
+
+fn read_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {
+    // Input black at or above input white, which only scripts and actions can pass (the
+    // dialog keeps white two levels above black), is Photoshop's threshold at the input white
+    // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
+    // it, white above), and kept as one by a partial edit that names neither point. A stored
+    // crossing record that is not named keeps the dialog's rule below.
+    let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
+    let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
+    let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
+    let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
+        let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
+        (at, at)
+    } else {
+        let in_black = raw_black.clamp(0.0, 253.0);
+        (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
+    };
+    Ok(LevelsChannel {
+        in_black: in_black / 255.0,
+        in_white: in_white / 255.0,
+        gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
+        out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
+        out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
+    })
+}
+
+fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode, read: fn(&Reader<'_>, &LevelsChannel) -> Result<LevelsChannel>) -> Result<Adjustment> {
     let (mut master, mut chans, base_space) = match base {
         Some(Adjustment::Levels { master, per_channel, space, black }) => {
             (master.clone(), [per_channel[0].clone(), per_channel[1].clone(), per_channel[2].clone(), black.clone()], Some(*space))
@@ -1022,30 +1084,6 @@ fn levels(r: &Reader<'_>, base: Option<&Adjustment>, mode: ColorMode) -> Result<
     if base_space.is_some_and(|b| b != space) {
         chans = Default::default();
     }
-    let read = |o: &Reader<'_>, c: &LevelsChannel| -> Result<LevelsChannel> {
-        // Input black at or above input white, which only scripts and actions can pass (the
-        // dialog keeps white two levels above black), is Photoshop's threshold at the input white
-        // point (#25750): stored as an equal pair there, which `levels_q` steps at (0 at and below
-        // it, white above), and kept as one by a partial edit that names neither point. A stored
-        // crossing record that is not named keeps the dialog's rule below.
-        let raw_black = o.num("inBlack", c.in_black * 255.0, f32::MIN, f32::MAX)?;
-        let raw_white = o.num("inWhite", c.in_white * 255.0, f32::MIN, f32::MAX)?;
-        let named = o.get("inBlack").is_some() || o.get("inWhite").is_some();
-        let (in_black, in_white) = if raw_black >= raw_white && (named || c.in_black == c.in_white) {
-            let at = raw_white.clamp(-LEVELS_THRESHOLD_REACH, 255.0 + LEVELS_THRESHOLD_REACH);
-            (at, at)
-        } else {
-            let in_black = raw_black.clamp(0.0, 253.0);
-            (in_black, raw_white.clamp(2.0, 255.0).max(in_black + 2.0))
-        };
-        Ok(LevelsChannel {
-            in_black: in_black / 255.0,
-            in_white: in_white / 255.0,
-            gamma: o.num("gamma", c.gamma, 0.01, 9.99)?,
-            out_black: o.num("outBlack", c.out_black * 255.0, 0.0, 255.0)? / 255.0,
-            out_white: o.num("outWhite", c.out_white * 255.0, 0.0, 255.0)? / 255.0,
-        })
-    };
     if space == ToneSpace::Lab {
         // Top-level keys (and "gray") address lightness: Lab has no composite.
         chans[0] = read(r, &chans[0])?;

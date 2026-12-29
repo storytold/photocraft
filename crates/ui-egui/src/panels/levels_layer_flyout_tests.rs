@@ -189,6 +189,35 @@ fn reset_levels_returns_every_channel_to_the_defaults_as_one_undoable_state() {
 }
 
 #[test]
+fn reset_levels_restores_lab_defaults_after_editing_rgb_channels() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "lab"})).unwrap();
+    app.run("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+    let levels = app.session.active().unwrap().active_layer.unwrap();
+    let adjustment = |app: &PhotocraftApp| app.session.active().unwrap().doc.layer(levels).unwrap().content.clone();
+    let defaults = adjustment(&app);
+    app.run("layer.setAdjustment", json!({"layer": levels.0, "gamma": 2, "red": {"gamma": 1.5}})).unwrap();
+    let edited = adjustment(&app);
+    assert!(
+        matches!(&edited, LayerContent::Adjustment(Adjustment::Levels { master, space: photocraft_doc::adjust::ToneSpace::Rgb, .. }) if master.gamma == 2.0)
+    );
+    assert!(state(&app, LEVELS_RESET).is_enabled());
+
+    let before = history(&app);
+    fire(&mut app, LEVELS_RESET);
+    assert_eq!(adjustment(&app), defaults);
+    assert!(!state(&app, LEVELS_RESET).is_enabled());
+    let after = history(&app);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(after.last().map(String::as_str), Some("Reset Levels"));
+    fire(&mut app, LEVELS_RESET);
+    assert_eq!(history(&app), after, "resetting again adds no history state");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(adjustment(&app), edited);
+    assert!(state(&app, LEVELS_RESET).is_enabled());
+}
+
+#[test]
 fn auto_options_opens_the_dialog_and_ok_applies_the_chosen_algorithm() {
     let (mut app, levels) = app();
     fire(&mut app, LEVELS_AUTO_OPTIONS);

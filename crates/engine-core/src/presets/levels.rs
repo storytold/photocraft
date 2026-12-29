@@ -5,8 +5,8 @@
 //! A preset is a name plus the Levels settings in the form [`image.adjustments.levels`] already
 //! takes (`inBlack`, `gamma`, `inWhite`, `outBlack`, `outWhite` and the channel keys), so the file
 //! holds no second Levels model that could drift from the adjustment itself. The file ([`EXT`],
-//! `Levels.plvl`) is UTF-8 JSON, read through the engine's own parser
-//! ([`crate::adjust_params::from_params`]), which is what rejects a damaged or nonsensical file:
+//! `Levels.plvl`) is UTF-8 JSON. Loading validates the tone space and restores stored channel
+//! values, including input pairs closer together than the editing command allows:
 //!
 //! ```text
 //! { "photoCraftLevelsPreset": 1, "name": "My Levels", "space": "rgb", "levels": { "inBlack": 12, "gamma": 1.2, … } }
@@ -110,8 +110,8 @@ fn auto_enabled(s: &Session) -> std::result::Result<(), String> {
 
 /// The preset file of `adj`'s settings under `name`, unrounded, so loading it gives back the same settings.
 pub fn to_bytes(name: &str, adj: &Adjustment) -> Result<Vec<u8>> {
-    let Adjustment::Levels { space, .. } = adj else { return Err(bad("levels preset", "not a Levels adjustment")) };
-    let levels = adjust_params::to_dialog_params(adj);
+    let Adjustment::Levels { master, per_channel, space, black } = adj else { return Err(bad("levels preset", "not a Levels adjustment")) };
+    let levels = adjust_params::levels_records(master, per_channel, *space, black, |v| json!(f64::from(v) * 255.0));
     let file = File { version: VERSION, name: Some(name.to_owned()), space: space_name(*space).to_owned(), levels };
     serde_json::to_vec_pretty(&file).map_err(|e| EngineError::Other(format!("cannot write the Levels preset: {e}")))
 }
@@ -121,8 +121,8 @@ const SETTINGS: [&str; 5] = ["inBlack", "gamma", "inWhite", "outBlack", "outWhit
 
 /// The name and the Levels adjustment a preset file holds, for a Levels layer of tone space `target` in a
 /// document of `mode`. A file that is empty, is not a preset, is of another version, was saved from a layer of
-/// another colour mode, names no Levels setting or holds settings the Levels command refuses is an error;
-/// nothing is read partly.
+/// another tone space, names non-null channels from another space, names no Levels setting or contains
+/// invalid channel values is refused before the layer changes.
 pub fn from_bytes(bytes: &[u8], mode: ColorMode, target: ToneSpace) -> Result<(String, Adjustment)> {
     let cmd = "levels preset file";
     if bytes.is_empty() {
@@ -136,22 +136,18 @@ pub fn from_bytes(bytes: &[u8], mode: ColorMode, target: ToneSpace) -> Result<(S
         return Err(bad(cmd, "`levels` must be an object"));
     }
     let here = space_name(target);
-    let foreign = |space: &str| bad(cmd, format!("the preset was saved in a {space} document and this one is {here}"));
     if file.space != here {
-        return Err(foreign(&file.space));
+        return Err(bad(cmd, format!("the preset declares {} Levels, but the target layer uses {here} Levels", file.space)));
     }
-    // Neutral settings of the layer's own space: keys that name no channel keep that space, and nothing of the
-    // layer's current settings is left in the result.
-    let neutral = Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: target, black: LevelsChannel::default() };
-    let adj = adjust_params::from_params("levels", &file.levels, Some(&neutral), mode)?;
-    // The parser takes the space from the channel keys it finds, whatever `space` says.
-    match &adj {
-        Adjustment::Levels { space, .. } if *space == target => {}
-        Adjustment::Levels { space, .. } => return Err(foreign(space_name(*space))),
-        _ => return Err(bad(cmd, "not a Levels preset file")),
+    let named = |key: &&str| file.levels.get(*key).is_some_and(|value| !value.is_null());
+    for space in [ToneSpace::Rgb, ToneSpace::Cmyk, ToneSpace::Lab] {
+        if space != target
+            && let Some(key) = adjust_params::channel_keys(space).iter().find(|key| named(key))
+        {
+            return Err(bad(cmd, format!("`levels.{key}` belongs to {} Levels, but the preset targets {here} Levels", space_name(space))));
+        }
     }
     // A file whose keys are all unknown (misspelled, or none) would otherwise load as the neutral Levels.
-    let named = |key: &&str| file.levels.get(*key).is_some_and(|value| !value.is_null());
     if !SETTINGS.iter().chain(&["gray"]).chain(adjust_params::channel_keys(target)).any(named) {
         return Err(bad(cmd, "`levels` names no Levels setting"));
     }
@@ -168,19 +164,24 @@ pub fn from_bytes(bytes: &[u8], mode: ColorMode, target: ToneSpace) -> Result<(S
             return Err(bad(cmd, format!("`levels.{key}` names no Levels setting")));
         }
     }
+    let adj = adjust_params::levels_from_preset(&file.levels, target, mode)?;
     let name: String = file.name.unwrap_or_default().trim().chars().take(MAX_NAME).collect();
     Ok((name, adj))
 }
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
+    save_with(s, p, crate::file_cmds::write_file)
+}
+
+fn save_with(s: &Session, p: &Value, write: impl FnOnce(&str, &[u8]) -> Result<()>) -> Result<Value> {
     let (_, adj) = levels_layer(s, p, SAVE)?;
     let path = match p.get("path") {
         None | Some(Value::Null) => None,
-        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.trim().to_owned()),
+        Some(Value::String(path)) if !path.trim().is_empty() => Some(path.as_str()),
         Some(_) => return Err(bad(SAVE, "`path` must be a non-empty file name")),
     };
     let name = match p.get("name") {
-        None | Some(Value::Null) => path.as_deref().and_then(|path| std::path::Path::new(path).file_stem()).map(|stem| stem.to_string_lossy().into_owned()),
+        None | Some(Value::Null) => path.and_then(|path| std::path::Path::new(path).file_stem()).map(|stem| stem.to_string_lossy().into_owned()),
         Some(Value::String(name)) if !name.trim().is_empty() => Some(name.trim().to_owned()),
         Some(_) => return Err(bad(SAVE, "`name` must be a non-empty string")),
     };
@@ -189,7 +190,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let mut out = json!({"name": name});
     match path {
         Some(path) => {
-            crate::file_cmds::write_file(&path, &bytes)?;
+            write(path, &bytes)?;
             out["path"] = json!(path);
         }
         None => out["data"] = json!(photocraft_paint::tile::b64_encode(&bytes)),
@@ -305,7 +306,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Levels Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id? (a Levels adjustment layer; default: the active layer),"path":".plvl file"?,"data":base64 bytes?} → {layer, name, levels: params for image.adjustments.levels} (Properties panel menu › Load Levels Preset…; one history state; a damaged file or one saved from a Levels layer of another colour mode is refused and the layer keeps its settings)"##,
+            params: r##"{"layer":id? (a Levels adjustment layer; default: the active layer),"path":".plvl file"?,"data":base64 bytes?} → {layer, name, levels: params for image.adjustments.levels} (Properties panel menu › Load Levels Preset…; one history state; damaged files and foreign tone spaces or channel keys are refused before the layer changes; stored channel values are restored as saved)"##,
             enabled: on_levels_layer,
             run: load,
             journal: true,
@@ -326,9 +327,93 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 mod tests {
     use photocraft_doc::adjust::{LevelsChannel, ToneSpace};
-    use photocraft_doc::{Adjustment, ColorMode};
+    use photocraft_doc::{Adjustment, ColorMode, LayerContent, LayerId};
+    use serde_json::json;
 
-    use super::{clipped_inputs, from_bytes, to_bytes};
+    use super::{LOAD, SAVE, clipped_inputs, from_bytes, save_with, to_bytes};
+    use crate::Session;
+
+    fn levels_session(mode: &str) -> (Session, LayerId) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": mode})).unwrap();
+        s.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+        let layer = s.active().unwrap().active_layer.unwrap();
+        (s, layer)
+    }
+
+    fn adjustment(s: &Session, layer: LayerId) -> &Adjustment {
+        let LayerContent::Adjustment(adj) = &s.active().unwrap().doc.layer(layer).unwrap().content else { panic!("not an adjustment") };
+        adj
+    }
+
+    #[test]
+    fn save_preserves_whitespace_in_the_destination_path() {
+        let (s, layer) = levels_session("rgb");
+        // Check the path at the write boundary, before any file system can normalize it.
+        for path in [" Punchy.plvl", "Punchy.plvl "] {
+            let mut written = None;
+            let reply = save_with(&s, &json!({"path": path}), |destination, bytes| {
+                written = Some(destination.to_owned());
+                let (_, saved) = from_bytes(bytes, ColorMode::Rgb, ToneSpace::Rgb).unwrap();
+                assert_eq!(&saved, adjustment(&s, layer));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(written.as_deref(), Some(path));
+            assert_eq!(reply["path"], json!(path));
+        }
+        assert!(save_with(&s, &json!({"path": "  "}), |_, _| panic!("a blank path reached the writer")).is_err());
+    }
+
+    #[test]
+    fn mixed_space_presets_leave_the_layer_and_history_unchanged() {
+        for (space, valid, foreign) in [("cmyk", "cyan", "red"), ("rgb", "red", "lightness"), ("lab", "lightness", "cyan")] {
+            let (mut s, layer) = levels_session(space);
+            let before = adjustment(&s, layer).clone();
+            let history = s.active().unwrap().history.entries();
+            let mut file = json!({"photoCraftLevelsPreset": 1, "space": space, "levels": {(valid): {"gamma": 2}, (foreign): {"gamma": 3}}});
+            let encode = |file: &serde_json::Value| photocraft_paint::tile::b64_encode(&serde_json::to_vec(file).unwrap());
+            let err = s.execute(LOAD, json!({"data": encode(&file)})).unwrap_err().to_string();
+            assert!(err.contains(foreign), "{err}");
+            assert_eq!(adjustment(&s, layer), &before);
+            assert_eq!(s.active().unwrap().history.entries(), history);
+
+            file["levels"][foreign] = serde_json::Value::Null;
+            s.execute(LOAD, json!({"data": encode(&file)})).unwrap();
+            assert_ne!(adjustment(&s, layer), &before, "a null channel is omitted");
+        }
+    }
+
+    #[test]
+    fn presets_keep_adjacent_points_from_an_imported_psd() {
+        let (mut s, layer) = levels_session("rgb");
+        // Synthesize the stored record before export. The ordinary Levels command would widen this pair.
+        s.edit("Levels fixture", |doc, _| {
+            let LayerContent::Adjustment(Adjustment::Levels { master, per_channel, .. }) = &mut doc.layer_mut(layer).unwrap().content else {
+                panic!("not Levels")
+            };
+            master.in_black = 100.0 / 255.0;
+            master.in_white = 101.0 / 255.0;
+            per_channel[0].in_black = 254.0 / 255.0;
+            per_channel[0].in_white = 1.0;
+            Ok(())
+        })
+        .unwrap();
+        let bytes = photocraft_io::export(&s.active().unwrap().doc, "levels.psd", &Default::default()).unwrap().bytes;
+        let doc = photocraft_io::import("levels.psd", &bytes).unwrap().document;
+        let layer = doc.layers.iter().find(|layer| matches!(&layer.content, LayerContent::Adjustment(Adjustment::Levels { .. }))).unwrap().id;
+        s.add_document(doc, None);
+        s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+        let imported = adjustment(&s, layer).clone();
+        let Adjustment::Levels { master, .. } = &imported else { panic!("not Levels") };
+        assert_eq!((master.in_black, master.in_white), (100.0 / 255.0, 101.0 / 255.0));
+
+        let preset = s.execute(SAVE, json!({"layer": layer.0})).unwrap();
+        s.execute("layer.setAdjustment", json!({"layer": layer.0})).unwrap();
+        assert_ne!(adjustment(&s, layer), &imported);
+        s.execute(LOAD, json!({"layer": layer.0, "data": preset["data"]})).unwrap();
+        assert_eq!(adjustment(&s, layer), &imported);
+    }
 
     /// A preset holds the settings it was saved from, not the rounded figures the dialog shows: a layer set by a
     /// script to values between those figures loads back unchanged.
@@ -347,6 +432,18 @@ mod tests {
             (master.out_white, channel.out_white),
         ] {
             assert!((got - want).abs() < 1e-6, "loaded {got}, saved {want}");
+        }
+    }
+
+    #[test]
+    fn presets_preserve_stored_limits_and_refuse_values_beyond_them() {
+        let file = |levels| serde_json::to_vec(&json!({"photoCraftLevelsPreset": 1, "space": "rgb", "levels": levels})).unwrap();
+        let levels = file(json!({"inBlack": -255, "inWhite": 65535, "gamma": 655.35, "outWhite": 65535}));
+        let (_, loaded) = from_bytes(&levels, ColorMode::Rgb, ToneSpace::Rgb).unwrap();
+        let Adjustment::Levels { master, .. } = loaded else { panic!("not Levels") };
+        assert_eq!((master.in_black, master.in_white, master.gamma, master.out_white), (-1.0, 257.0, 655.35, 257.0));
+        for invalid in [json!({"inBlack": -256}), json!({"inWhite": 65536}), json!({"gamma": 655.36}), json!({"outWhite": 65536})] {
+            assert!(from_bytes(&file(invalid), ColorMode::Rgb, ToneSpace::Rgb).is_err());
         }
     }
 

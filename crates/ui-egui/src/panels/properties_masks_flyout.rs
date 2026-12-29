@@ -96,19 +96,8 @@ fn run_levels(app: &mut PhotocraftApp, id: &str) {
         LEVELS_LOAD_PRESET => crate::preset_files_ui::load_levels_preset(app, facts.layer).map(drop),
         LEVELS_AUTO_OPTIONS if facts.auto => crate::filter_dialog::open_for_layer(app, levels_cmds::AUTO, Some(facts.layer)).map(drop),
         LEVELS_RESET if !facts.at_defaults => {
-            let adjustment = app.session.active().and_then(|state| match &state.doc.layer(facts.layer)?.content {
-                LayerContent::Adjustment(adjustment) => Some(adjustment.clone()),
-                _ => None,
-            });
-            let Some(adjustment) = adjustment else { return };
-            // The panel's Reset button's params, as a state of its own: the button joins the layer's pending edit
-            // step, the menu entry is one "Reset Levels" state that one Undo takes back.
-            let mut params = crate::adjust_editors::layer_reset(app, facts.layer, &adjustment);
-            if let Some(object) = params.as_object_mut() {
-                object.remove("coalesce");
-            }
-            params["historyName"] = json!("Reset");
-            let reset = app.run("layer.setAdjustment", params).map(drop);
+            // With no adjustment keys, the command replaces the whole adjustment with the document-mode defaults.
+            let reset = app.run("layer.setAdjustment", json!({"layer": facts.layer.0, "historyName": "Reset"})).map(drop);
             app.live_adjust = None;
             reset
         }
