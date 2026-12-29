@@ -7,7 +7,8 @@
 //! without a history state; its OK converts the document as it was before the question, so the conversion (which
 //! flattens) is one history state named after the entry and one Undo brings the layers back. A document without a
 //! visible Background is not flattened before its dialog opens, since Flatten Image would fill its transparent pixels
-//! with white, which the conversion keeps or mattes as the dialog says.
+//! with white, which the conversion keeps or mattes as the dialog says. Nor is a document with an undone edit to redo:
+//! the flatten would end that redo for good.
 //!
 //! The menu and the Properties panel's Mode dropdown ask; the commands run with params (scripts, actions, agents, the
 //! control channel's `engine.execute`) never do.
@@ -113,7 +114,9 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
 fn open_flattened(app: &mut PhotocraftApp, command: &str) -> Result<DialogId, String> {
     // A held Type box applies its box first, as before any conversion.
     crate::type_box_preview::end_drag(app);
-    let flatten = app.session.active().is_some_and(|state| shows_flattened(&state.doc));
+    // An undone edit to redo would be lost: the flatten is a new history state, and taking it back is no Undo that
+    // could bring the redo states back. The dialog then opens on the layers.
+    let flatten = app.session.active().is_some_and(|state| shows_flattened(&state.doc) && !state.history.can_redo());
     let before = app.session.active().map(|state| state.revision);
     if flatten {
         app.run(FLATTEN, json!({}))?;

@@ -196,3 +196,27 @@ fn a_document_without_a_background_opens_the_dialog_on_its_layers() {
     crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
     assert_eq!(layers(&app), count);
 }
+
+/// With an undone edit to redo, the flatten to show the dialog would end that redo for good, since Cancel takes the
+/// flatten back without an Undo. The dialog then opens on the layers, and Cancel leaves the edit to redo.
+#[test]
+fn with_an_edit_to_redo_cancel_in_the_dialog_keeps_it() {
+    for command in [INDEXED, BITMAP] {
+        let mut app = app(command, true);
+        app.run("layer.new.layer", json!({})).unwrap();
+        assert!(app.session.undo());
+        let (before, count, from) = (steps(&app), layers(&app), mode(&app));
+        assert!(can_redo(&app));
+        menu(&mut app, command, json!({}));
+        let id = question(&app).unwrap();
+        answer(&mut app, id, "proceed");
+        let dialog = mode_dialog(&app).unwrap_or_else(|| panic!("{command}: its dialog follows OK"));
+        assert_eq!(layers(&app), count, "{command}: nothing flattens to be shown");
+        let ctx = app.ctx().clone();
+        crate::dialogs::cancel(&mut app, &ctx, dialog).unwrap();
+        assert_eq!((layers(&app), mode(&app), steps(&app)), (count, from, before), "{command}");
+        assert!(can_redo(&app), "{command}: the undone edit can still be redone");
+        assert!(app.session.redo());
+        assert_eq!(layers(&app), count + 1, "{command}: Redo brings the undone layer back");
+    }
+}
