@@ -1065,12 +1065,13 @@ fn perspective_mode_key(app: &mut PhotocraftApp, ctx: &egui::Context, f: &Fired)
         return false;
     }
     let id = bridge_of(&f.command).map_or(f.command.id.as_str(), |(id, _)| id);
-    let letter = crate::tool_shortcuts::pick_letter(id).or_else(|| {
-        let tool = crate::tool_shortcuts::tool(id)
-            .or_else(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of))?;
-        crate::tool_shortcuts::fired_letter(app, tool)
-    });
-    let Some(letter @ ('L' | 'W')) = letter else { return false };
+    let tool =
+        crate::tool_shortcuts::tool(id).or_else(|| crate::panels::tool_commands::ToolCommand::from_ref(&f.command).map(crate::panels::tool_commands::tool_of));
+    let Some(letter @ ('L' | 'W')) = tool.and_then(|tool| crate::tool_shortcuts::fired_letter(app, tool)) else { return false };
+    // A user binding can share a default tool command. Let the entire group handle that letter.
+    if crate::tool_shortcuts::tools_for_letter(app, letter).into_iter().any(|t| t.key() != letter || !crate::tool_shortcuts::uses_default(app, t)) {
+        return false;
+    }
     match f.phase {
         FirePhase::Press if !menu_open(ctx) => crate::perspective_ui::mode_key(app, letter),
         FirePhase::Release => crate::spring_tools::command_released(app, id, letter, f.time),

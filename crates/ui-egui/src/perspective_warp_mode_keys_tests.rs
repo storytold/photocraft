@@ -87,3 +87,32 @@ fn entering_warp_during_a_tool_hold_still_releases_the_tool() {
     assert_eq!(h.state().ui.tool, original);
     assert_eq!(bar_key(h.state()), Some((PlaneMode::Layout, 0)));
 }
+
+#[test]
+fn user_tool_bindings_on_w_keep_working_in_layout() {
+    use crate::state::Tool;
+
+    for further in [false, true] {
+        let mut app = document();
+        app.session.edit_prefs(|prefs| {
+            for tool in Tool::ALL.into_iter().filter(|tool| tool.key() == 'W') {
+                prefs.shortcuts.insert(crate::tool_shortcuts::id(tool), String::new());
+            }
+            for tool in [Tool::Brush, Tool::Pencil] {
+                let id = crate::tool_shortcuts::id(tool);
+                if further {
+                    prefs.alternate_shortcuts.insert(id, vec!["W".into()]);
+                } else {
+                    prefs.shortcuts.insert(id, "W".into());
+                }
+            }
+        });
+        app.ui.tool = Tool::Move;
+        enter(&mut app);
+        add_plane(&mut app);
+        let mut h = app_harness(app);
+        tap(&mut h, Key::W, Modifiers::NONE);
+        assert_eq!(bar_key(h.state()), Some((PlaneMode::Layout, 1)));
+        assert!(matches!(h.state().ui.tool, Tool::Brush | Tool::Pencil));
+    }
+}
