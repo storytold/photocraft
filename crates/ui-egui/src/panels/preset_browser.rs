@@ -1467,6 +1467,15 @@ fn shape_fill(app: &PhotocraftApp) -> Value {
 /// the drop at `at`.
 fn shape_place(app: &PhotocraftApp, key: &str, at: Option<Pos2>) -> Value {
     let mut params = merged(shape_ref(key, true), json!({"fill": shape_fill(app), "useAlignedRendering": app.ui.tool_options.align_edges}));
+    if at.is_some() && app.ui.tool_options.shape_mode == craft::draw::ui::shape::VectorMode::Shape {
+        // The shape tools' stroke, whichever tool is active: the live stroke fields are the Pen tools' when one is.
+        let mut options = (*app.ui.tool_options).clone();
+        options.sync_shape_stroke(Tool::CustomShape);
+        let stroke = crate::tools::vector_ui::shapes::stroke_param_of(app, &options);
+        if !stroke.is_null() {
+            params["stroke"] = stroke;
+        }
+    }
     if let Some(pos) = at
         && let (Some(c), Some(d)) = (crate::canvas::document_display::doc_point_at(app, pos), app.session.active())
     {
@@ -3709,6 +3718,10 @@ mod styles_panel_right_click_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "shapes_drop_stroke_tests.rs"]
+mod shapes_drop_stroke_tests;
 
 #[cfg(test)]
 #[path = "preset_browser/custom_shape_duplicate_tests.rs"]
