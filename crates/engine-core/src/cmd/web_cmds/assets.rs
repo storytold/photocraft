@@ -443,22 +443,45 @@ pub fn assets_dir(doc_path: &str) -> String {
 /// File › Generate › Image Assets: toggles generation for the active document (or sets it with
 /// `on`) and, when it is on and the output folder is known, writes the assets now.
 pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
+    image_assets_with(s, p, || {
+        #[cfg(not(any(test, target_arch = "wasm32")))]
+        {
+            dirs::desktop_dir()
+        }
+        // Never consult the real Desktop from an engine test.
+        #[cfg(any(test, target_arch = "wasm32"))]
+        {
+            None
+        }
+    })
+}
+
+fn image_assets_with(s: &mut Session, p: &Value, desktop: impl FnOnce() -> Option<std::path::PathBuf>) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let id: DocId = d.doc.id;
     let was = s.file_menu.image_assets.contains(&id);
-    let on = p.get("on").and_then(Value::as_bool).unwrap_or(!was);
-    if on {
-        if !was {
-            s.file_menu.image_assets.push(id);
-        }
-    } else {
+    if !p.get("on").and_then(Value::as_bool).unwrap_or(!was) {
         s.file_menu.image_assets.retain(|x| *x != id);
-    }
-    let d = s.active().ok_or(EngineError::NoDocument)?;
-    let dir = p.get("dir").and_then(Value::as_str).map(str::to_string).or_else(|| d.path.as_deref().map(assets_dir));
-    if !on {
         return Ok(json!({"enabled": false}));
     }
+    let dir = if let Some(dir) = p.get("dir").and_then(Value::as_str) {
+        Some(dir.to_string())
+    } else if let Some(path) = d.path.as_deref() {
+        Some(assets_dir(path))
+    } else if let Some(root) = desktop().filter(|dir| dir.is_absolute() && dir.is_dir()) {
+        let target = root.join(format!("{}-assets", crate::file_cmds::sanitize(&d.doc.name)));
+        // A generated name, unlike an explicit output directory, must not redirect the export.
+        if target.is_symlink() {
+            return Err(other(format!("asset output directory {target:?} is a symbolic link")));
+        }
+        target.into_os_string().into_string().ok()
+    } else {
+        None
+    };
+    if !was {
+        s.file_menu.image_assets.push(id);
+    }
+    let d = s.active().ok_or(EngineError::NoDocument)?;
     match dir {
         Some(dir) if !cfg!(target_arch = "wasm32") => {
             let (files, errors) = generate_assets(&d.doc, &dir);
@@ -467,3 +490,7 @@ pub(super) fn image_assets(s: &mut Session, p: &Value) -> Result<Value> {
         _ => Ok(json!({"enabled": true, "dir": null, "files": [], "note": "assets are written when the document is saved"})),
     }
 }
+
+#[cfg(test)]
+#[path = "../../image_assets_unsaved_tests.rs"]
+mod image_assets_unsaved_tests;
