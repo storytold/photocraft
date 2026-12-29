@@ -879,6 +879,15 @@ fn export_document(doc: &Document, f: &Map<String, Value>, max_side: Option<u32>
         crate::app::ensure_memory_to_save(&current.doc, "export.png", &settings(f))?;
         // Indexed Color is greyed in RGB 16 bit, CMYK and Lab (#30414); the copy goes through 8-bit RGB first.
         if !session.is_enabled("image.mode.indexedColor") {
+            // The visible layers are composited in the document's own mode first, with their transparency, as Indexed
+            // Color would composite them: converting them one by one would blend a CMYK or Lab document in RGB.
+            let merge = session.active().is_some_and(|d| {
+                let visible: Vec<_> = d.doc.layers.iter().filter(|l| l.visible).collect();
+                visible.len() > 1 || visible.iter().any(|l| l.is_group())
+            });
+            if merge {
+                session.execute("layer.mergeVisible", json!({})).map_err(|e| e.to_string())?;
+            }
             session.execute("image.mode.rgb", json!({})).map_err(|e| e.to_string())?;
             session.execute("image.mode.bits8", json!({})).map_err(|e| e.to_string())?;
         }

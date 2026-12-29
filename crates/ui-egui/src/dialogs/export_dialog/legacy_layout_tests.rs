@@ -712,6 +712,34 @@ fn smaller_file_exports_a_16_bit_rgb_cmyk_or_lab_document_as_an_indexed_png() {
     }
 }
 
+/// A CMYK or Lab document with a white layer at 50 % over black: Smaller File with Transparency on shows the layers as
+/// they blend in the document's own mode, the same grey as with Transparency off (which flattens first), not as they
+/// would blend after converting each layer to RGB.
+#[test]
+fn smaller_file_blends_a_cmyk_or_lab_document_in_its_own_mode() {
+    for mode in ["cmyk", "lab"] {
+        let mut session = photocraft_engine::Session::new();
+        session.execute("file.new", json!({"width": 4, "height": 4, "mode": mode, "depth": 8, "background": "black"})).unwrap();
+        session.execute("layer.new.layer", json!({})).unwrap();
+        session.execute("edit.fill", json!({"contents": "color", "color": "#ffffff"})).unwrap();
+        let mut source = (*session.active().unwrap().doc).clone();
+        let top = source.layers.len() - 1;
+        source.layers[top].opacity = 0.5;
+        let profile = photocraft_engine::color_cmds::document_profile(&source);
+        let grey = |transparency: bool| {
+            let f =
+                json!({"format": "png", "profile": "document", "smallerFile": true, "embedProfile": false, "metadata": "none", "transparency": transparency});
+            let f = settings_of(f.as_object().unwrap());
+            let out = export_for_encoding(&source, &f, None, &profile).unwrap_or_else(|e| panic!("{mode}: {e}"));
+            assert_eq!(out.mode, ColorMode::Indexed, "{mode}");
+            let png = photocraft_io::export(&out, "out.png", &Default::default()).unwrap().bytes;
+            photocraft_codecs::decode(&png).unwrap().data()[0]
+        };
+        let (layered, flat) = (grey(true), grey(false));
+        assert!(layered.abs_diff(flat) <= 1, "{mode}: {layered} with Transparency on, {flat} flattened");
+    }
+}
+
 fn out_source_mode(mode: &str) -> ColorMode {
     match mode {
         "cmyk" => ColorMode::Cmyk,
