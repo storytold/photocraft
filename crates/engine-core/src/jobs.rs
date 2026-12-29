@@ -2161,7 +2161,8 @@ impl Session {
                 Err(EngineError::Other(format!("`{id}` failed with an internal error (logged)")))
             });
         if let Err(error) = &result
-            && (!requires_pixels || matches!(error, EngineError::Other(why) if why == crate::filters::SELECTED_AREA_EMPTY))
+            && (!requires_pixels
+                || matches!(error, EngineError::Other(why) if [crate::filters::SELECTED_AREA_EMPTY, crate::filters::SHAPE_BLUR_EMPTY].contains(&why.as_str())))
             && let Some((index, state, action_history)) = checkpoint
             && self.docs.get(index).is_some_and(|current| current.doc.id == state.doc.id)
         {
