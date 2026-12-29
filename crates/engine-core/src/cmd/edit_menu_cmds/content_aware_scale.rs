@@ -49,7 +49,8 @@ fn solid_selection(mask: &Surface) -> Result<bool> {
 }
 
 fn check_relative_target(s: &Session, p: &Value, doc: &Document, id: LayerId) -> Result<()> {
-    if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels
+    if p.get("target").and_then(Value::as_str).is_some_and(|name| name != "pixels")
+        || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels
         || (p.get("target").is_none() && !crate::distort_cmds::names_layer(p) && crate::channel_cmds::targeted_channel(s).is_some())
     {
         return Err(EngineError::Other("Relative Content-Aware Scale requires a pixel layer target.".into()));

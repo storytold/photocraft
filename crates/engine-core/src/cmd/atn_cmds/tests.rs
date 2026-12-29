@@ -5457,6 +5457,33 @@ fn content_aware_transform_preserves_the_requested_target_or_refuses_before_edit
 }
 
 #[test]
+fn content_aware_transform_refusal_keeps_the_moved_piece_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    for _ in 0..2 {
+        s.execute("layer.new.layer", json!({})).unwrap();
+    }
+    s.edit("link", |doc, active| {
+        for layer in doc.layers.iter_mut().rev().take(2) {
+            layer.link_group = Some(3);
+        }
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(1, 1, 8, 6), &[0.3, 0.7, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx":2, "dy":1})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let error = s.execute("edit.contentAwareScale", json!({"layer":layer.0,"scaleX":50,"reference":"center"})).unwrap_err();
+    assert!(error.to_string().contains("linked"), "{error}");
+    assert!(matches!(s.start("edit.contentAwareScale",json!({"layer":layer.0,"scaleX":50,"reference":"center"})), Err(e) if e.to_string().contains("linked")));
+    let st = s.active().unwrap();
+    assert_eq!(st.history.past_len(), history);
+    assert_eq!(crate::float_cmds::floating(st).unwrap().offset, (2, 1));
+}
+
+#[test]
 fn content_aware_transform_rounds_moves_up_and_names_invalid_params() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
@@ -5468,6 +5495,9 @@ fn content_aware_transform_rounds_moves_up_and_names_invalid_params() {
     })
     .unwrap();
     let cmd = "edit.contentAwareScale";
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute(cmd, json!({"target":"vectorMask","dx":1})).is_err());
+    assert_eq!(s.active().unwrap().revision, revision);
     for key in ["reference", "dx", "dy"] {
         let mut p = json!({"scaleX": 100});
         p[key] = json!("invalid");
