@@ -139,9 +139,9 @@ fn rects(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
 }
 
 /// The key `rects` stores hosted dialog `id` under: the id `dialogs` lists it by, so the unsaved-changes prompt is
-/// [`crate::discard_ui::CONTROL_ID`] there too (#15544), any other dialog its host id.
+/// [`crate::discard_ui::CONTROL_ID`] there too (#15544), any other dialog its opening id.
 pub(super) fn dialog_key(app: &PhotocraftApp, id: egui::Id) -> String {
-    if crate::discard_ui::host_id(app) == Some(id) { crate::discard_ui::CONTROL_ID.to_string() } else { id.value().to_string() }
+    if crate::discard_ui::host_id(app) == Some(id) { crate::discard_ui::CONTROL_ID.to_string() } else { super::dialogs::opening_id(app, id).to_string() }
 }
 
 /// The notices posted since the last pass and the toast cards on screen in every window.
@@ -183,6 +183,20 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     crate::layer_style::describe_params(app, &mut dialogs);
     describe_prompt(app, &mut dialogs);
     crate::discard_ui::describe(app, &mut dialogs);
+    // The app's descriptions above match raw host ids. Translate just the stack links, before
+    // inserting the windows outside the host, leaving effect ids and other field data alone.
+    if let Some(rows) = dialogs.as_array_mut() {
+        let ids = craft::automation::dialogs::open_ids(&app.framework.dialogs);
+        for row in rows {
+            for link in ["id", "parent"] {
+                if let Some(raw) = super::dialogs::decimal(&row[link])
+                    && let Some(&id) = ids.iter().find(|id| id.value() == raw)
+                {
+                    row[link] = Value::String(dialog_key(app, id));
+                }
+            }
+        }
+    }
     if let (Some(find), Some(dialogs)) = (crate::dialogs::find_replace_ui::inspect(app), dialogs.as_array_mut()) {
         dialogs.insert(0, find);
     }

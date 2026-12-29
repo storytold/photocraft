@@ -224,18 +224,20 @@ fn a_second_confirmation_while_a_question_is_open_is_refused_and_the_first_runs_
     assert_eq!(app.session.active().unwrap().doc.icc_profile, reference.session.active().unwrap().doc.icc_profile);
 }
 
-/// `ui.dialog.confirm` of dialog `id` over the control channel, with the reply it gives; `extra` adds request fields.
-fn control_confirm(app: &mut PhotocraftApp, id: DialogId, extra: Value) -> Value {
+fn control(app: &mut PhotocraftApp, method: &str, params: Value) -> Value {
     let ctx = app.ctx().clone();
-    let mut params = json!({"dialog": id.value().to_string()});
-    for (key, value) in extra.as_object().into_iter().flatten() {
-        params[key] = value.clone();
-    }
-    let (req, _rx) = crate::ControlRequest::new("ui.dialog.confirm", params);
+    let (req, _rx) = crate::ControlRequest::new(method, params);
     match crate::control::handle(app, &ctx, &req) {
         craft::automation::Reply::Done(reply) => reply,
         _ => panic!("expected an immediate reply"),
     }
+}
+
+/// The id a client sees for the topmost dialog.
+fn inspected_dialog(app: &mut PhotocraftApp) -> Value {
+    let inspect = control(app, "ui.inspect", json!({}));
+    let open = inspect["result"]["dialogs"].as_array().and_then(|dialogs| dialogs.last()).expect("an inspected dialog");
+    open["id"].clone()
 }
 
 /// OK of the dialog over the control channel does not look like a finished conversion: the reply says the question is
@@ -246,11 +248,11 @@ fn a_control_confirm_that_opens_the_question_says_so() {
     let before = steps(&app);
     let id = dialog(&mut app);
     set(&mut app, id, "profile", json!("adobe-rgb-compat"));
-    let reply = control_confirm(&mut app, id, json!({}));
-    let q = question(&app).expect("the question is open");
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(question(&app).is_some(), "the question is open");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["result"]["asked"], "rasterizeSmartObjects", "{reply}");
-    assert_eq!(reply["result"]["dialog"], q.value().to_string(), "{reply}");
+    assert_eq!(reply["result"]["dialog"], inspected_dialog(&mut app), "{reply}");
     assert_eq!(reply["result"]["choices"], json!(["rasterize", "dontRasterize", "cancel"]), "{reply}");
     assert_eq!(steps(&app), before);
 }
@@ -263,9 +265,9 @@ fn a_control_answer_replies_with_the_conversion() {
     let before = steps(&app);
     let id = dialog(&mut app);
     set(&mut app, id, "profile", json!("adobe-rgb-compat"));
-    control_confirm(&mut app, id, json!({}));
-    let q = question(&app).unwrap();
-    let reply = control_confirm(&mut app, q, json!({"choice": "rasterize"}));
+    let asked = control(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert_eq!(asked["ok"], true, "{asked}");
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": asked["result"]["dialog"], "choice": "rasterize"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(!reply["result"].is_null(), "the conversion's result: {reply}");
     assert!(!placed_is_smart(&app));
@@ -277,21 +279,35 @@ fn a_control_answer_replies_with_the_conversion() {
 #[test]
 fn a_control_answer_reports_cancel_and_a_changed_document() {
     let mut app = app();
-    let id = dialog(&mut app);
-    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
-    control_confirm(&mut app, id, json!({}));
-    let q = question(&app).unwrap();
-    let reply = control_confirm(&mut app, q, json!({"choice": "cancel"}));
+    let form = dialog(&mut app);
+    set(&mut app, form, "profile", json!("adobe-rgb-compat"));
+    let current_form = inspected_dialog(&mut app);
+    let asked = control(&mut app, "ui.dialog.confirm", json!({"dialog": current_form}));
+    assert_eq!(asked["ok"], true, "{asked}");
+    let raw_question = question(&app).unwrap();
+    let old = asked["result"]["dialog"].clone();
+    assert_eq!(old, inspected_dialog(&mut app), "{asked}");
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": old, "choice": "cancel"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["result"].is_null(), "{reply}");
 
-    let id = dialog(&mut app);
-    set(&mut app, id, "profile", json!("adobe-rgb-compat"));
-    control_confirm(&mut app, id, json!({}));
-    let q = question(&app).unwrap();
+    let reopened = dialog(&mut app);
+    assert_eq!(reopened, form, "the host reuses the form id");
+    set(&mut app, reopened, "profile", json!("adobe-rgb-compat"));
+    let current_form = inspected_dialog(&mut app);
+    let asked = control(&mut app, "ui.dialog.confirm", json!({"dialog": current_form}));
+    assert_eq!(asked["ok"], true, "{asked}");
+    assert_eq!(question(&app), Some(raw_question), "the host reuses the prompt id");
+    let fresh = asked["result"]["dialog"].clone();
+    assert_eq!(fresh, inspected_dialog(&mut app), "{asked}");
+    assert_ne!(fresh, old, "the reopened prompt has its own control id");
+    let stale = control(&mut app, "ui.dialog.confirm", json!({"dialog": old, "choice": "cancel"}));
+    assert_eq!(stale["ok"], false, "{stale}");
+    assert_eq!(question(&app), Some(raw_question), "the stale id leaves the current prompt open");
+
     let before = steps(&app);
     app.run("layer.new.layer", json!({})).unwrap();
-    let reply = control_confirm(&mut app, q, json!({"choice": "rasterize"}));
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": fresh, "choice": "rasterize"}));
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("document changed"), "{reply}");
     assert_eq!(steps(&app), before + 1, "only the layer was added");
@@ -303,11 +319,11 @@ fn a_control_confirm_refused_by_an_open_question_is_an_error() {
     let mut app = app();
     let first = dialog(&mut app);
     set(&mut app, first, "profile", json!("adobe-rgb-compat"));
-    control_confirm(&mut app, first, json!({}));
+    control(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}));
     let q = question(&app).unwrap();
     let second = dialog(&mut app);
     set(&mut app, second, "profile", json!("display-p3"));
-    let reply = control_confirm(&mut app, second, json!({}));
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(reply["error"].as_str().unwrap().contains("Another question is open"), "{reply}");
     assert_eq!(question(&app), Some(q));
@@ -321,7 +337,7 @@ fn a_control_confirm_without_a_question_replies_as_before() {
     app.run("layer.new.layer", json!({})).unwrap();
     let id = dialog(&mut app);
     set(&mut app, id, "profile", json!("adobe-rgb-compat"));
-    let reply = control_confirm(&mut app, id, json!({}));
+    let reply = control(&mut app, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["result"].get("asked").is_none(), "{reply}");
 }

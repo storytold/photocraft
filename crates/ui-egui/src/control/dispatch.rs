@@ -152,9 +152,9 @@ fn menu_list(app: &PhotocraftApp, rows: &[craft::menu::Row]) -> Value {
     )
 }
 
-/// The id of the top hosted dialog as `ui.inspect` lists it (a decimal string).
+/// The id of the top reachable dialog as `ui.inspect` lists it.
 fn top_dialog(app: &PhotocraftApp) -> Option<String> {
-    app.framework.dialogs.stack().top().map(|id| id.value().to_string())
+    craft::automation::dialogs::open_ids(&app.framework.dialogs).last().map(|&id| super::inspect::dialog_key(app, id))
 }
 
 fn context_choose(app: &mut PhotocraftApp, ctx: &egui::Context, p: &Value) -> Reply {
@@ -325,7 +325,7 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
             if let Some(revealed) = revealed {
                 crate::layer_reveal::file(app, revealed);
             }
-            result
+            result.map(|reply| command_dialog_ids(app, reply, false))
         });
     }
     // A control-channel menu click is an automation client, not the person at the desktop:
@@ -335,8 +335,26 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         let previous = std::mem::replace(&mut app.control_invoked, true);
         let result = crate::menus::invoke_typed(app, ctx, id, params);
         app.control_invoked = previous;
-        result
+        result.map(|reply| command_dialog_ids(app, reply, true))
     })
+}
+
+// Translate only the command's dialog and the paused Actions step. Other command data
+// may contain user-provided fields named "dialog". Menu results use strings.
+fn command_dialog_ids(app: &PhotocraftApp, mut reply: Value, menu: bool) -> Value {
+    for field in ["/dialog", "/paused/dialog"] {
+        if let Some(value) = reply.pointer_mut(field)
+            && let Some(raw) = super::dialogs::decimal(value)
+            && let Some(id) = craft::automation::dialogs::open_ids(&app.framework.dialogs).into_iter().find(|id| id.value() == raw)
+        {
+            *value = if value.is_u64() && (!menu || field == "/paused/dialog") && crate::discard_ui::host_id(app) != Some(id) {
+                json!(super::dialogs::opening_id(app, id))
+            } else {
+                Value::String(super::inspect::dialog_key(app, id))
+            };
+        }
+    }
+    reply
 }
 
 fn jobs_cancel(app: &mut PhotocraftApp, p: &Value) -> Reply {

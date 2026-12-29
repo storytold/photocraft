@@ -165,6 +165,18 @@ fn control_playback_opens_menu_settings_only_for_menu_invocation() {
     let cancelled = control(app, &ctx, "ui.dialog.cancel", json!({"dialog": dialog}));
     assert_eq!(cancelled["ok"], true, "{cancelled}");
     assert!(!app.dialog_open());
+
+    // Replaying the same step reuses the host id. Only the second reply can cancel it.
+    let again = control(app, &ctx, "ui.menu.invoke", json!({"id":"actions.play","params":{"action":"A","from":1}}));
+    let current = again["result"]["paused"]["dialog"].as_u64().expect("second playback pauses");
+    assert_ne!(current, dialog.value());
+    let stale = control(app, &ctx, "ui.dialog.cancel", json!({"dialog": dialog}));
+    assert_eq!(stale["ok"], false, "{stale}");
+    let stack = control(app, &ctx, "ui.inspect", json!({}));
+    assert_eq!(stack["result"]["dialogs"][0]["id"], current.to_string());
+    let cancelled = control(app, &ctx, "ui.dialog.cancel", json!({"dialog": current}));
+    assert_eq!(cancelled["ok"], true, "{cancelled}");
+    assert!(!app.dialog_open());
     assert!(app.session.active().unwrap().doc.selection.is_some(), "cancel must not run the following step");
 }
 
