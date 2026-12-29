@@ -92,15 +92,12 @@ fn start_with_manifest(m: &'static ManifestTool, tool: &'static str, bytes: Vec<
         fs::write(&path, context.to_string()).map_err(|e| e.to_string())?;
         command.arg(path);
     }
-    let child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&dir);
-            return Err(format!("Could not start {editor} using {launcher}: {error}"));
-        }
-    };
-
     let (result_tx, result_rx) = mpsc::channel();
+    // The monitor thread is started *before* the editor and waits on this channel for the
+    // `Child`. If the thread cannot start, no editor has been spawned yet, so nothing is
+    // orphaned and the work folder is left untouched for a retry.
+    let (child_tx, child_rx) = mpsc::channel::<Child>();
+
     if policy == ReturnPolicy::WatchedOutput {
         let monitor_dir = dir.clone();
         let monitor_input = input.clone();
@@ -110,24 +107,55 @@ fn start_with_manifest(m: &'static ManifestTool, tool: &'static str, bytes: Vec<
                 // Holding the lock file keeps the cross-process flock until monitoring and
                 // cleanup finish; it is released when this thread ends.
                 let _work_lock = work_lock;
+                let child = match child_rx.recv() {
+                    Ok(child) => child,
+                    // The editor never started (its spawn failed); nothing to monitor.
+                    Err(_) => return,
+                };
                 let result = wait_for_watched_output(child, monitor_dir, monitor_input);
                 let _ = result_tx.send(result);
             })
-            .map_err(|error| format!("{editor} started, but its return monitor could not start: {error}"))?;
+            .map_err(|error| format!("Could not start the {editor} return monitor: {error}"))?;
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&dir);
+                drop(child_tx);
+                return Err(format!("Could not start {editor} using {launcher}: {error}"));
+            }
+        };
+        let _ = child_tx.send(child);
         return Ok(Box::new(EditorSession { editor, policy, result_rx }));
     }
+
     let monitor_require_success = m.input_context;
     let monitor_editor = editor;
     let monitor_dir = dir.clone();
     let monitor_input = input.clone();
-    let monitor = thread::Builder::new().name("photocraft-external-editor-monitor".into()).spawn(move || {
-        let result = wait_for_editor_result(child, monitor_editor, monitor_dir, monitor_input, monitor_require_success);
-        let _ = result_tx.send(result);
-    });
-    if let Err(error) = monitor {
-        let _ = fs::remove_dir_all(&dir);
-        return Err(format!("Could not start the {editor} return monitor: {error}"));
-    }
+    thread::Builder::new()
+        .name("photocraft-external-editor-monitor".into())
+        .spawn(move || {
+            let child = match child_rx.recv() {
+                Ok(child) => child,
+                // The editor never started (its spawn failed); nothing to monitor.
+                Err(_) => return,
+            };
+            let result = wait_for_editor_result(child, monitor_editor, monitor_dir, monitor_input, monitor_require_success);
+            let _ = result_tx.send(result);
+        })
+        .map_err(|error| {
+            let _ = fs::remove_dir_all(&dir);
+            format!("Could not start the {editor} return monitor: {error}")
+        })?;
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&dir);
+            drop(child_tx);
+            return Err(format!("Could not start {editor} using {launcher}: {error}"));
+        }
+    };
+    let _ = child_tx.send(child);
 
     Ok(Box::new(EditorSession { editor, policy, result_rx }))
 }
@@ -242,11 +270,20 @@ fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Path of the cross-process lock file for a tool's fixed work folder. It is a *sibling* of the
-/// folder (`{folder}.lock`), never inside it, so clearing the folder's contents cannot delete
-/// the lock. Tool ids are `[A-Za-z0-9._-]`, so the path is plain ASCII.
+/// Path of the cross-process lock file for a tool's fixed work folder.
+///
+/// The lock lives in a **separate namespace** from the work folders so it can never collide with
+/// one: work folders are `photocraft-external-editor-{id}` (one path component under the temp
+/// directory), while a lock is `photocraft-editor-lock-{id}-{uid}` — a different prefix that no
+/// work-folder id can reproduce, so valid ids such as `foo` and `foo.lock` each get their own
+/// work folder and lock without colliding. The name carries the numeric uid so that, on a shared
+/// temp directory, one user's persistent lock file cannot block another user from running the
+/// same tool. The path is built by joining native `OsStr` components: `temp_dir()` may carry
+/// non-UTF-8 bytes from `$TMPDIR`, and routing them through `display()` would corrupt them.
 fn fixed_dir_lock_path(tool: &str) -> PathBuf {
-    PathBuf::from(format!("{}.lock", fixed_dir(tool).display()))
+    let uid = rustix::process::geteuid().as_raw();
+    std::env::temp_dir()
+        .join(format!("photocraft-editor-lock-{tool}-{uid}"))
 }
 
 /// Acquire an exclusive, non-blocking cross-process lock on a tool's fixed work folder.
@@ -258,16 +295,28 @@ fn fixed_dir_lock_path(tool: &str) -> PathBuf {
 /// never block the UI.
 #[cfg(unix)]
 fn acquire_work_folder_lock(tool: &str) -> Result<Option<File>, String> {
-    use rustix::fs::{flock, FlockOperation};
+    use rustix::fs::{flock, fstat, open, FileType, FlockOperation, Mode, OFlags};
     let path = fixed_dir_lock_path(tool);
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .open(&path)
-        .map_err(|error| format!("Could not open the work-folder lock {}: {error}", path.display()))?;
-    // Same planting defenses as the folder itself (CWE-59): reject a symlink, a non-regular
-    // file, or a file owned by another user before locking it.
-    validate_lock_file(&path)?;
+    // Open without following symlinks and without blocking: on a shared temp directory another
+    // local user could plant a symlink (which `O_CREAT` would otherwise create the target of)
+    // or a FIFO (which a plain write-only open would block on until a reader appears, freezing
+    // the UI). `O_NOFOLLOW` rejects a symlink at open time; `O_NONBLOCK` lets a FIFO open
+    // return immediately so the descriptor check below can reject it. `O_CLOEXEC` keeps the
+    // descriptor out of the editor process, exactly as `std::fs::File` would.
+    let oflags = OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = File::from(
+        open(&path, oflags, Mode::from_raw_mode(0o600))
+            .map_err(|error| format!("Could not open the work-folder lock {}: {error}", path.display()))?,
+    );
+    // Validate the *opened descriptor*, not the pathname: between open and a pathname check an
+    // attacker could swap the file, so inspect what we actually hold (CWE-59).
+    let stat = fstat(&file).map_err(|error| format!("Could not inspect the work-folder lock: {error}"))?;
+    if !FileType::from_raw_mode(stat.st_mode).is_file() {
+        return Err("The work-folder lock is not a regular file; refusing to use it".into());
+    }
+    if stat.st_uid != rustix::process::geteuid().as_raw() {
+        return Err("The work-folder lock is owned by another user; refusing to use it".into());
+    }
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => Ok(Some(file)),
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Err(format!(
@@ -276,25 +325,6 @@ fn acquire_work_folder_lock(tool: &str) -> Result<Option<File>, String> {
         )),
         Err(error) => Err(format!("Could not lock the work folder: {error}")),
     }
-}
-
-/// Reject a planted lock file: symlink, non-regular file, or owned by another user (CWE-59),
-/// mirroring `validate_fixed_dir`.
-#[cfg(unix)]
-fn validate_lock_file(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = fs::symlink_metadata(path).map_err(|error| format!("Could not inspect the work-folder lock: {error}"))?;
-    let file_type = meta.file_type();
-    if file_type.is_symlink() {
-        return Err("The work-folder lock is a symlink; refusing to use it".into());
-    }
-    if !file_type.is_file() {
-        return Err("The work-folder lock is not a regular file; refusing to use it".into());
-    }
-    if meta.uid() != rustix::process::geteuid().as_raw() {
-        return Err("The work-folder lock is owned by another user; refusing to use it".into());
-    }
-    Ok(())
 }
 
 /// Windows: the fixed folder lives in the per-user temp directory, so only same-user
@@ -718,5 +748,46 @@ mod tests {
         assert_eq!(bytes, b"watched result");
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_file(fixed_dir_lock_path(tool));
+    }
+
+    /// A symlink planted at the lock path (by another local user on a shared temp directory) must
+    /// be rejected at open time by `O_NOFOLLOW`, and must not cause the link's target to be
+    /// created (which a plain `O_CREAT` open would do before the old pathname check ran).
+    #[cfg(unix)]
+    #[test]
+    fn planted_symlink_at_lock_path_is_rejected_without_creating_target() {
+        let tool = format!("lock-symlink-{}", std::process::id());
+        let lock_path = fixed_dir_lock_path(&tool);
+        let _ = fs::remove_file(&lock_path);
+        let root = std::env::temp_dir().join(format!("photocraft-lock-symlink-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test folder");
+        let target = root.join("should-not-exist");
+        std::os::unix::fs::symlink(&target, &lock_path).expect("plant symlink at lock path");
+        let result = acquire_work_folder_lock(&tool);
+        assert!(result.is_err(), "a symlink at the lock path must be rejected");
+        assert!(!target.exists(), "O_NOFOLLOW must prevent creating the symlink target");
+        let _ = fs::remove_file(&lock_path);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A FIFO planted at the lock path must not wedge the UI: `O_NONBLOCK` lets the write-only
+    /// open return immediately (instead of blocking until a reader appears), and the descriptor
+    /// check then rejects it as a non-regular file. The acquire must return promptly, not hang.
+    #[cfg(unix)]
+    #[test]
+    fn planted_fifo_at_lock_path_returns_error_promptly() {
+        let tool = format!("lock-fifo-{}", std::process::id());
+        let lock_path = fixed_dir_lock_path(&tool);
+        let _ = fs::remove_file(&lock_path);
+        let status = std::process::Command::new("mkfifo").arg(&lock_path).status().expect("mkfifo runs");
+        assert!(status.success(), "mkfifo must succeed");
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(acquire_work_folder_lock(&tool));
+        });
+        let result = rx.recv_timeout(Duration::from_secs(5)).expect("acquire must not block on a planted FIFO");
+        assert!(result.is_err(), "a FIFO at the lock path must be rejected");
+        let _ = fs::remove_file(&lock_path);
     }
 }
