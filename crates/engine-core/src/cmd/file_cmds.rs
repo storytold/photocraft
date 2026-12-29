@@ -8,6 +8,7 @@
 //! pickers) and are unavailable on the web, where there is no file system; their byte-level
 //! cores ([`place_bytes`], [`open_bytes_as`]) work everywhere.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use photocraft_algo::resample::{Resample, resize_surface, translate_surface};
@@ -45,8 +46,8 @@ pub(crate) use batch_run::{PausedOpenedBatch, check_batch_depth};
 #[cfg(not(target_arch = "wasm32"))]
 pub use batch_run::{list_images_tree_filtered, validate_flat_outputs};
 pub(crate) use export::bare_format;
+use export::{GuideIndex, color_lookup_tables, layers_to_files};
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
-use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
 pub use info::{
     CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
@@ -170,6 +171,14 @@ pub fn color_lookup_check(doc: &Document) -> std::result::Result<(), String> {
     Ok(())
 }
 
+/// The children of a group that is neither an artboard nor a frame, which are groups too.
+fn plain_group_children(layer: &Layer) -> Option<&[Layer]> {
+    match &layer.content {
+        LayerContent::Group(g) if g.artboard.is_none() && layer.frame.is_none() => Some(&g.children),
+        _ => None,
+    }
+}
+
 /// A selected group contributes its direct shape children. For a directly selected shape,
 /// only its own eye matters, even when its parent is hidden (#30853).
 fn guide_paths<'a>(d: &'a crate::DocState, named: &'a Option<LayerId>) -> impl Iterator<Item = (LayerId, &'a photocraft_doc::Path)> {
@@ -177,10 +186,7 @@ fn guide_paths<'a>(d: &'a crate::DocState, named: &'a Option<LayerId>) -> impl I
     ids.iter()
         .filter_map(|&id| d.doc.layer(id))
         .filter(|layer| layer.visible)
-        .flat_map(|layer| match &layer.content {
-            LayerContent::Group(g) if g.artboard.is_none() && layer.frame.is_none() => g.children.as_slice(),
-            _ => std::slice::from_ref(layer),
-        })
+        .flat_map(|layer| plain_group_children(layer).unwrap_or(std::slice::from_ref(layer)))
         .filter_map(|layer| match &layer.content {
             LayerContent::Shape(shape) if layer.visible && !shape.path.is_empty() => Some((layer.id, &shape.path)),
             _ => None,
@@ -197,8 +203,8 @@ pub(crate) fn has_shape(s: &Session, named: Option<LayerId>) -> std::result::Res
         None if named.is_some() => Err("no such layer".into()),
         Some(l) if matches!(l.content, LayerContent::Shape(_)) && !l.visible => Err(format!("{layer} is hidden")),
         Some(l) if matches!(l.content, LayerContent::Shape(_)) => Err("the shape has no path".into()),
-        Some(l) if l.is_group() && !l.visible => Err("the group is hidden".into()),
-        Some(l) if l.is_group() => Err("the group has no visible shapes".into()),
+        Some(l) if plain_group_children(l).is_some() && !l.visible => Err("the group is hidden".into()),
+        Some(l) if plain_group_children(l).is_some() => Err("the group has no visible shapes".into()),
         _ => Err(format!("{layer} is not a shape layer")),
     }
 }
@@ -317,7 +323,9 @@ fn new_guide_layout(s: &mut Session, p: &Value) -> Result<Value> {
 fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let named = explicit_layer(s, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let bounds: Vec<_> = guide_paths(d, &named).filter_map(|(id, path)| Some((id, path.curve_bounds()?))).collect();
+    // A shape selected together with its group counts once.
+    let mut taken = HashSet::new();
+    let bounds: Vec<_> = guide_paths(d, &named).filter(|(id, _)| taken.insert(*id)).filter_map(|(id, path)| Some((id, path.curve_bounds()?))).collect();
     // Keep the command's bounds reply for the active shape, or the first shape of a group.
     let (_, primary) = bounds
         .iter()
@@ -328,12 +336,14 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
+        let mut vertical = GuideIndex::new(&guides.vertical);
+        let mut horizontal = GuideIndex::new(&guides.horizontal);
         for &(_, (x0, y0, x1, y1)) in &bounds {
             for x in [x0, x1] {
-                push_unique(&mut guides.vertical, x);
+                vertical.push_unique(&mut guides.vertical, x);
             }
             for y in [y0, y1] {
-                push_unique(&mut guides.horizontal, y);
+                horizontal.push_unique(&mut guides.horizontal, y);
             }
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);

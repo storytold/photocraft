@@ -61,3 +61,34 @@ fn a_hidden_shape_contributes_no_edges_and_cannot_be_targeted_alone() {
     assert_eq!(guides.vertical, [400.0, 700.0]);
     assert_eq!(guides.horizontal, [300.0, 500.0]);
 }
+
+#[test]
+fn a_shape_selected_with_its_group_adds_each_edge_once_and_keeps_near_guides() {
+    let (mut s, first, second) = pair();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.select", json!({"layers": [group.0, first.0, second.0]})).unwrap();
+    // Within 0.01 px of an edge on either side counts as that edge; further away does not.
+    for position in [99.995, 300.005, 400.02] {
+        s.execute("view.newGuide", json!({"orientation": "vertical", "position": position})).unwrap();
+    }
+    s.execute(GUIDES, json!({})).unwrap();
+    assert_eq!(s.active().unwrap().doc.guides.vertical, [99.995, 300.005, 400.02, 400.0, 700.0]);
+    assert_eq!(s.active().unwrap().doc.guides.horizontal, [100.0, 260.0, 300.0, 500.0]);
+}
+
+#[test]
+fn a_missing_named_layer_is_greyed_and_refused_with_the_layers_there_are() {
+    let (mut s, _, _) = pair();
+    let missing = json!({"layer": u64::MAX});
+    assert!(!s.is_enabled_with(GUIDES, &missing));
+    assert!(matches!(s.execute(GUIDES, missing), Err(crate::EngineError::UnknownLayer { .. })));
+}
+
+#[test]
+fn an_artboard_of_shapes_is_refused_for_its_kind() {
+    let (mut s, _, _) = pair();
+    s.execute("layer.new.artboardFromLayers", json!({})).unwrap();
+    let reason = s.disabled_reason(GUIDES).expect("artboards are not expanded");
+    assert!(reason.contains("not a shape layer"), "{reason}");
+}
