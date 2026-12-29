@@ -55,6 +55,7 @@ mod open;
 pub(crate) mod proxy;
 mod save_images;
 mod sidecar;
+mod window_message;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
@@ -924,10 +925,14 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         app.ui.status = e;
         app.ui.status_error = true;
     }
+    window_message::clear(app, ctx, true);
     let events = hosted_mut(app).map(Hosted::take_events).unwrap_or_default();
     for event in events {
         let outcome = match event {
-            RawDevelopEvent::Show(index) => filmstrip::show_raw(app, ctx, index).map(|()| Value::Null),
+            RawDevelopEvent::Show(index) => {
+                window_message::clear(app, ctx, false);
+                filmstrip::show_raw(app, ctx, index).map(|()| Value::Null)
+            }
             RawDevelopEvent::Item { index, settings, demosaic, .. } => {
                 filmstrip::take_item(app, index, *settings, demosaic, true);
                 continue;
@@ -961,6 +966,10 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         let outcome = crate::dialogs::image_processor_ui::first_raw::finish(app, &result).unwrap_or_else(|| finish(app, &result));
         if let Some(hosted) = hosted_mut(app) {
             hosted.answer_ok(outcome.as_ref().map(|_| ()).map_err(|e| Label::from(e.clone())));
+        }
+        // The window stays open: it says why.
+        if let Err(reason) = &outcome {
+            window_message::tell(app, reason.clone(), true);
         }
         reply = Some(outcome);
     }
@@ -1095,3 +1104,6 @@ mod save_images_tests;
 
 #[cfg(test)]
 mod global_default_tests;
+
+#[cfg(test)]
+mod window_message_tests;
