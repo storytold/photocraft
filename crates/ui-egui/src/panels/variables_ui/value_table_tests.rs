@@ -246,6 +246,33 @@ fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
 }
 
 #[test]
+fn setting_the_current_data_set_does_not_commit_a_focused_value() {
+    let mut h = page();
+    click_header(&mut h, "Value");
+    edit_title(&mut h);
+
+    let ctx = h.ctx.clone();
+    h.state_mut().set_json_field(&ctx, "cur", json!(0)).unwrap();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::TextInput, "Title").is_focused());
+    assert!(has_cell(&h, "Alpha") && !has_cell(&h, "Zulu"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Title", "Photo", "Badge"]);
+
+    h.get_by_role_and_label(Role::TextInput, "Name").click();
+    h.run_steps(3);
+    assert!(has_cell(&h, "Zulu") && !has_cell(&h, "Alpha"));
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Badge", "Title"]);
+    h.get_by_role_and_label(Role::TextInput, "Title").click();
+    h.run_steps(2);
+    assert_eq!(h.state().table.editing.as_deref(), Some("Zulu"));
+    h.state_mut().set_json_field(&ctx, "cur", json!(1)).unwrap();
+    assert!(h.state().table.editing.is_none(), "a real switch discards the previous set's snapshot");
+    h.run_steps(3);
+    sorted(&h, "Value", SortDirection::Ascending, ["Photo", "Title", "Badge"]);
+    assert!(has_cell(&h, "Beta") && !has_cell(&h, "Zulu"));
+}
+
+#[test]
 fn leaving_the_editor_refreshes_the_summary_without_changing_the_selected_row() {
     let mut h = page();
     edit_title(&mut h);

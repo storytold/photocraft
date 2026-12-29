@@ -730,6 +730,7 @@ impl StackDialog for VariablesDialog {
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
+        let previous_cur = self.state.cur;
         match field {
             "defs" => {
                 self.state.defs = serde_json::from_value(value).map_err(bad)?;
@@ -752,7 +753,10 @@ impl StackDialog for VariablesDialog {
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
-        self.table.editing = None;
+        // Setting the already displayed Data Set does not blur its value editor.
+        if field != "cur" || self.state.cur != previous_cur {
+            self.table.editing = None;
+        }
         Ok(())
     }
 }
