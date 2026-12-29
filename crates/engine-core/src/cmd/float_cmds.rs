@@ -84,8 +84,23 @@ impl CutParts {
         let mut piece = Surface::new(with_alpha);
         let mut outline: Option<Surface> = None;
         let fill = !copy && (mask || doc.is_background(layer));
-        // A mask's untouched pixels (its default, e.g. white) move too, so take the whole canvas.
-        let b = sel.content_bounds().intersect(&if mask { doc.bounds() } else { base.content_bounds() });
+        let selected = sel.content_bounds();
+        let b = if mask {
+            selected.intersect(&doc.bounds())
+        } else if photocraft_color::read_sample(base.default_bytes(), with_alpha.sample, with_alpha.mode.color_channels()) <= 0.0 {
+            // Check alpha numerically: negative zero is transparent too.
+            selected.intersect(&base.content_bounds())
+        } else {
+            // Content bounds omit pixels equal to the default. Include those on the canvas
+            // as well as any stored pixels beyond it (#29466).
+            let area = selected.intersect(&doc.bounds().union(&base.content_bounds()));
+            // Even a selection sharing one solid tile can expand into a piece, the cut-out
+            // layer, its outline and both the shifted and composited pixels during a drag.
+            let pixels = photocraft_raster::tile_storage_bytes(area, &with_alpha);
+            let outline = photocraft_raster::tile_storage_bytes(area, &sel.format());
+            crate::allocation::check_dense_with(area, 0, pixels.saturating_mul(4).saturating_add(outline), "floating selection")?;
+            area
+        };
         if !b.is_empty() {
             piece = cut_piece(&base, sel, b, with_alpha)?;
             // The moved pixels' selection is what they took with them: the alpha the piece
@@ -106,14 +121,9 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        // Judged by the cut pixels, not the outline, which rounds a faint alpha to the selection's depth. Where the layer
-        // stores no tile an opaque default is a pixel too, and it lies outside the cut `b`. A mask has a value everywhere,
-        // and a Multichannel document's pixels are its inks.
-        let empty = !mask
-            && outline.is_none()
-            && !has_visible_pixel(&piece)
-            && (base.default_is_clear() || b == sel.content_bounds())
-            && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        // Judge the cut pixels too: the outline rounds faint alpha to the selection's depth.
+        // A mask has a value everywhere, and a Multichannel document's pixels are its inks.
+        let empty = !mask && outline.is_none() && !has_visible_pixel(&piece) && !crate::layer_multi_cmds::moves_inks(doc, layer);
         Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 

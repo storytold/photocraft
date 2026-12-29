@@ -744,3 +744,79 @@ fn float_with_the_mask_target_works_on_adjustment_layer() {
     .unwrap();
     assert!(!s.is_enabled_with("select.float", &json!({"target": "mask"})));
 }
+
+#[test]
+fn moving_an_opaque_default_cuts_a_hole_even_without_any_stored_tiles() {
+    for background in [false, true] {
+        let mut s = crate::session();
+        let kind = if background { "white" } else { "transparent" };
+        s.execute("file.new", json!({"width": 40, "height": 40, "background": kind})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.tools.background = [0.0, 0.0, 1.0, 1.0];
+        let red = [1.0, 0.0, 0.0, 1.0];
+        s.edit("opaque default", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            *surface = Surface::with_default(surface.format(), &red);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+        s.execute("select.float", json!({"dx": 15})).unwrap();
+        let hole = if background { s.tools.background } else { [0.0; 4] };
+        let preview = displayed(s.active().unwrap(), (0, 0)).unwrap();
+        assert_eq!(preview.layer(id).unwrap().surface().unwrap().rgba(8, 8), hole);
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(8, 8), hole);
+        assert_eq!(surface.rgba(23, 8), red);
+        s.undo();
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().rgba(8, 8), red);
+    }
+}
+
+#[test]
+fn moving_an_opaque_default_alongside_stored_pixels_keeps_both_colours() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 600, "height": 40, "background": "transparent"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let green = [0.0, 1.0, 0.0, 1.0];
+    s.edit("stored pixels and a default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &red);
+        surface.write_pixel(258, 8, &green);
+        surface.fill_rect(Rect::new(530, 5, 540, 15), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 250, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 280})).unwrap();
+    s.execute("select.drop", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    let surface = doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(surface.rgba(253, 8)[3], 0.0);
+    assert_eq!(surface.rgba(258, 8)[3], 0.0);
+    assert_eq!(surface.rgba(533, 8), red);
+    assert_eq!(surface.rgba(538, 8), green);
+    assert_eq!(doc.selection.as_ref().unwrap().content_bounds(), Rect::new(530, 5, 540, 15));
+}
+
+#[test]
+fn moving_an_opaque_default_refuses_an_oversized_select_all_before_cutting() {
+    let (mut s, id) = session();
+    s.edit("large solid layer", |doc, _| {
+        doc.size = photocraft_geom::Size::new(49152, 49152);
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &[1.0; 4]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.all", json!({})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    let err = s.execute("select.float", json!({"dx": 1})).unwrap_err();
+    assert!(err.to_string().contains("working memory"), "{err}");
+    let st = s.active().unwrap();
+    assert!(floating(st).is_none());
+    assert_eq!(st.history.past_len(), steps);
+    assert_eq!(st.doc.layer(id).unwrap().surface().unwrap().tile_count(), 0);
+}
