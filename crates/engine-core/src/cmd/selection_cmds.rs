@@ -762,6 +762,15 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if area.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
+    // A window past the canvas can be many canvases. In the browser a failed mask allocation
+    // aborts the module, so ask the memory gate first, before the mask is read: the mask, its
+    // padded copy and the result, each with the largest margin the padding adds (#10024).
+    if area.intersect(&canvas) != area {
+        let margin = (reach as u64).saturating_add(2).saturating_mul(2);
+        let side = |n: u32| u64::from(n).saturating_add(margin);
+        let masks = side(area.width()).saturating_mul(side(area.height())).saturating_mul(3 * size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), masks)?;
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
