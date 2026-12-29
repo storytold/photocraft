@@ -271,6 +271,38 @@ fn the_blur_row_sets_the_selected_pins_amount() {
     assert_eq!(sent["pins"][0]["blur"].as_f64(), Some(start + 60.0), "the preview and OK take the row's amount");
 }
 
+/// #26870: a new pin list replaces the selected pin's row values before they can overwrite it.
+#[test]
+fn automation_replaces_the_selected_pin_in_the_overlay_and_command() {
+    use crate::control::{ControlRequest, Reply, handle};
+
+    for (command, amount, pin) in [
+        (COMMAND, "blur", json!({"x":0.2,"y":0.3,"blur":40.0})),
+        (IRIS, "blur", json!({"x":0.4,"y":0.6,"blur":33.0,"radiusX":0.2,"radiusY":0.1,"angle":30.0,"roundness":0.3,"feather":0.7})),
+        (SPIN, "blurAngle", json!({"x":0.7,"y":0.25,"blurAngle":24.0,"radiusX":0.1,"radiusY":0.2,"angle":-45.0})),
+    ] {
+        let (mut h, id) = open_gallery(command, DialogFields::new());
+        let ctx = h.ctx.clone();
+        let pins = json!([pin, {"x":0.1,"y":0.9}]);
+        let mut set = |value| {
+            let (request, _answer) = ControlRequest::new("ui.dialog.set", json!({"dialog":"top","field":"pins","value":value}));
+            let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("dialog.set must answer immediately") };
+            reply
+        };
+        let reply = set(pins.clone());
+        assert_eq!(reply["ok"], true, "{command}: {reply}");
+        let refused = set(json!([{"x":0.8}, false]));
+        assert_eq!(refused["ok"], false, "{command}: {refused}");
+        h.run_steps(2);
+        let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields();
+        let sent = crate::filter_dialog::command_params(command, fields);
+        assert_eq!(sent["pins"], pins, "{command}: preview and OK");
+        let overlay = pins_of(fields, kind_of(command).unwrap(), [0.0, 0.0, 400.0, 300.0]);
+        let selected = &overlay.pins[overlay.selected.unwrap()];
+        assert_eq!(json!([selected.x, selected.y, selected.amount]), json!([pin["x"], pin["y"], pin[amount]]), "{command}: overlay");
+    }
+}
+
 /// A new dialog's pin starts in the middle with the start amount: the Center fields the last opening remembered are
 /// not moved onto it.
 #[test]
