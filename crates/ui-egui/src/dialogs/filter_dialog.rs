@@ -1734,7 +1734,7 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
-    if filter_of(command) == emboss_angle::COMMAND {
+    if emboss_angle::draws(&filter_of(command)) {
         emboss_angle::remember(ctx, command, &result.fields);
     }
     if is_zigzag(command) {
@@ -2688,8 +2688,8 @@ fn open_as(
     {
         fields.set("opacity", opacity);
     }
-    // Emboss opens with the last confirmed Angle. Reset restores that opening value.
-    if filter_of(command) == emboss_angle::COMMAND
+    // Emboss and Oil Paint open with the last confirmed Angle. Reset restores that opening value.
+    if emboss_angle::draws(&filter_of(command))
         && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
         fields.set("angle", angle);
@@ -2932,6 +2932,7 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
         opening.set("quality", FieldValue::Text("high".into()));
     }
     overlay(&params, recorded, &mut opening);
+    emboss_angle::open_whole(command, &mut opening);
     if command == COLOR_HALFTONE {
         // Preserve recorded screen angles that fit the command's wider range when confirming untouched (#27322).
         for (key, field) in color_halftone_raw_angles(recorded.iter().filter(|(k, _)| !opening.contains(k)).map(|(k, v)| (k.as_str(), v))) {
@@ -3922,15 +3923,8 @@ fn proof_leading_name(app: &PhotocraftApp, id: &str, doc: Option<&Document>, ins
 /// Light and blur directions and the Lens Correction rotation use the shared angle dial.
 /// Other rotations (Twirl, Rotate Arbitrary, Crop, the Blur Gallery shapes) and angles with
 /// another zero (Flame's points up) keep the slider.
-/// Emboss draws its own dial and field ([`emboss_angle`]).
-const ANGLE_DIAL: &[&str] = &[
-    MOTION_BLUR,
-    "filter.stylize.oilPaint",
-    "filter.render.lightingEffects",
-    "filter.render.relight",
-    "layer.layerStyle.globalLight",
-    "filter.lensCorrection",
-];
+/// Emboss and Oil Paint draw their own dial and field ([`emboss_angle`]).
+const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight", "filter.lensCorrection"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
@@ -3939,8 +3933,8 @@ fn uses_angle_dial(command: &str, key: &str) -> bool {
 /// Give the angle row its dial when the command has one.
 fn angle_row(command: &str, mut p: Param) -> Param {
     let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
-    if command == emboss_angle::COMMAND && p.key == "angle" {
-        return emboss_angle::param(p.label, min, max, default);
+    if emboss_angle::draws(command) && p.key == "angle" {
+        return emboss_angle::param(command, p.label, min, max, default);
     }
     if !uses_angle_dial(command, &p.key) {
         return p;
@@ -4934,6 +4928,8 @@ mod global_light_preview_tests;
 mod hdr_toning_methods_tests;
 #[cfg(test)]
 mod hdr_toning_range_tests;
+#[cfg(test)]
+mod oil_paint_angle_range_tests;
 #[cfg(test)]
 mod replace_color_field_input_tests;
 #[cfg(test)]

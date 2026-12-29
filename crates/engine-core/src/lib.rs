@@ -695,6 +695,8 @@ mod solarize_lab_tests;
 mod vanishing_point_modes_tests;
 
 #[cfg(test)]
+mod oil_paint_angle_tests;
+#[cfg(test)]
 mod place_bitmap_refused_tests;
 #[cfg(test)]
 mod place_menu_mode_tests;
