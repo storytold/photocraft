@@ -26,7 +26,7 @@ mod options;
 #[cfg(test)]
 pub(crate) use options::persist_options;
 pub use options::{InfoPanelOptions, restore_options};
-pub(crate) use options::{open_options, take as take_options};
+pub(crate) use options::{OPTIONS_PREF, open_options, take as take_options};
 
 mod samplers;
 #[cfg(test)]

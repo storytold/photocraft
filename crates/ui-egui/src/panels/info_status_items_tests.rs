@@ -1,18 +1,27 @@
 //! #35239: Info panel Status Information items (Document Profile, Document Dimensions, Layer Count)
 //! and the Info › Panel Options dialog.
 
-use craft::ui::dialog::DialogResult;
+use craft::automation::{ControlRequest, Reply};
+use craft::ui::dialog::{DialogResult, StackDialog};
 use craft::ui::menu::PanelRow;
 use craft::ui::runtime::commands::{CommandRef, CommandState};
 use egui::accesskit::{Role, Toggled};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::options::InfoPanelOptionsDialog;
-use super::{InfoPanelOptions, info_panel, persist_options, restore_options};
+use super::{InfoPanelOptions, OPTIONS_PREF, info_panel, persist_options, restore_options};
 use crate::PhotocraftApp;
 use crate::panels::{region_versions, registry};
+
+fn call(app: &mut PhotocraftApp, ctx: &egui::Context, method: &str, params: Value) -> Value {
+    let (req, _rx) = ControlRequest::new(method, params);
+    match crate::control::handle(app, ctx, &req) {
+        Reply::Done(v) => v,
+        _ => panic!("{method}: expected an immediate reply"),
+    }
+}
 
 fn panel_options_command(app: &PhotocraftApp) -> CommandRef {
     let info = registry::entry("info").expect("info panel registered");
@@ -155,6 +164,12 @@ fn info_panel_options_dialog_toggles_and_persists_status_items() {
     assert_eq!(h.state().ui.info_options, expected, "OK applies selected Status Information items");
     assert_ne!(region_versions::panel(h.state(), "info"), version_before, "Info panel version invalidates when options change");
 
+    // Mutating only ui.info_options (with no preference write / settings_rev bump) still invalidates the Info panel version.
+    let version_after_ok = region_versions::panel(h.state(), "info");
+    h.state_mut().ui.info_options.document_dimensions = true;
+    assert_ne!(region_versions::panel(h.state(), "info"), version_after_ok, "Info panel version hashes ui.info_options directly");
+    h.state_mut().ui.info_options = expected;
+
     // Restoring from saved preferences recovers the saved options.
     h.state_mut().ui.info_options = InfoPanelOptions::default();
     restore_options(h.state_mut());
@@ -169,6 +184,54 @@ fn info_panel_options_dialog_toggles_and_persists_status_items() {
 
     // Direct confirm() path returns current dialog state.
     let mut dialog = InfoPanelOptionsDialog::new(expected);
-    assert_eq!(craft::ui::dialog::StackDialog::confirm(&mut dialog, &h.ctx), Some(expected));
+    assert_eq!(StackDialog::confirm(&mut dialog, &h.ctx), Some(expected));
     let _ = DialogResult::Ok(expected);
+}
+
+#[test]
+fn info_panel_options_survive_startup_migration_across_relaunches() {
+    let saved = InfoPanelOptions { document_profile: true, document_dimensions: true, layer_count: false };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.ui.info_options = saved;
+    persist_options(&mut app);
+    let persisted_prefs = app.session.prefs().clone();
+
+    // First relaunch runs restore_options then move_memories, matching PhotocraftApp::new.
+    let mut first_relaunch = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    first_relaunch.session.edit_prefs(|p| *p = persisted_prefs);
+    restore_options(&mut first_relaunch);
+    first_relaunch.framework.move_memories(&mut first_relaunch.session);
+    assert_eq!(first_relaunch.ui.info_options, saved);
+    assert!(first_relaunch.session.prefs().dialogs.contains_key(OPTIONS_PREF), "move_memories keeps ui.infoPanelOptions in Preferences.dialogs");
+
+    // Second relaunch restores from the post-migration preferences and still recovers the saved flags.
+    let post_migration_prefs = first_relaunch.session.prefs().clone();
+    let mut second_relaunch = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    second_relaunch.session.edit_prefs(|p| *p = post_migration_prefs);
+    restore_options(&mut second_relaunch);
+    assert_eq!(second_relaunch.ui.info_options, saved, "saved options survive startup migration");
+}
+
+#[test]
+fn info_panel_options_dialog_is_driven_through_automation_without_gui() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    let ctx = app.ctx().clone();
+    let cmd = panel_options_command(&app);
+    assert!(registry::run_fired(&mut app, &ctx, &cmd));
+
+    let id = app.framework.dialogs.get::<InfoPanelOptionsDialog>().expect("dialog open").id().value().to_string();
+    let dialogs = call(&mut app, &ctx, "ui.inspect", json!({}))["result"]["dialogs"].as_array().cloned().unwrap_or_default();
+    let entry = dialogs.iter().find(|d| d["id"].as_str() == Some(id.as_str())).expect("dialog listed in ui.inspect");
+    assert_eq!(entry["fields"], json!({"documentProfile": false, "documentDimensions": false, "layerCount": false}));
+
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "documentProfile", "value": true}))["ok"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "documentDimensions", "value": true}))["ok"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "layerCount", "value": true}))["ok"], true);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "unknownField", "value": true}))["ok"], false);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.set", json!({"dialog": id, "field": "layerCount", "value": "yes"}))["ok"], false);
+
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": id}))["ok"], true);
+    let expected = InfoPanelOptions { document_profile: true, document_dimensions: true, layer_count: true };
+    assert_eq!(app.ui.info_options, expected, "confirming via automation updates app.ui.info_options");
+    assert_eq!(app.session.prefs().dialogs.get(OPTIONS_PREF), Some(&json!({"documentProfile": true, "documentDimensions": true, "layerCount": true})));
 }

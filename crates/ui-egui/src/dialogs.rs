@@ -1074,8 +1074,9 @@ const ENGINE_READ: &[&str] = &[
     crate::view_cmds::dialogs::DATA_SETS,
 ];
 
-/// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
-const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
+/// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603) and the Info panel's
+/// Status Information options (#35239).
+const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF, crate::panels::info::OPTIONS_PREF];
 
 /// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
 /// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.

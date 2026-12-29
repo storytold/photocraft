@@ -3,16 +3,17 @@
 use craft::ui::bars::BarWords;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id, serde_fields, set_serde_field};
 use craft::ui::layout_components::Stack;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::sections::GroupBox;
 use egui::Ui;
+use serde_json::Value;
 
 use crate::PhotocraftApp;
 
-const OPTIONS_PREF: &str = "ui.infoPanelOptions";
+pub(crate) const OPTIONS_PREF: &str = "ui.infoPanelOptions";
 
 /// Status Information items toggled in Info › Panel Options.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -83,6 +84,14 @@ impl StackDialog for InfoPanelOptionsDialog {
 
     fn confirm(&mut self, _ctx: &egui::Context) -> Option<InfoPanelOptions> {
         Some(self.options)
+    }
+
+    fn json_fields(&self) -> Option<Value> {
+        serde_fields(&self.options)
+    }
+
+    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        set_serde_field(&mut self.options, field, value)
     }
 }
 
