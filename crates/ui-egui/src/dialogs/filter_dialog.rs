@@ -581,11 +581,16 @@ fn document_derived(command: &str, key: &str) -> bool {
         || command == "view.proofSetup"
 }
 
+const PATTERN_FILL_CREATE: &str = photocraft_engine::pattern_fill_cmds::CREATE;
+
+/// The layer properties `layer.newFillLayer.pattern` takes besides the pattern's placement.
+const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
+
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
-/// step hides the recorded descriptor it is saved back from.
+/// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -597,6 +602,7 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
+        PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
@@ -782,6 +788,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 return false;
             }
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
+                return false;
+            }
+            // The new layer's properties come from the menu's own New Layer form. This editor has no row that holds
+            // a name, a label colour or a blend mode, and would send a number for each.
+            if command == PATTERN_FILL_CREATE && PATTERN_LAYER_PROPERTIES.contains(&p.key.as_str()) {
                 return false;
             }
             // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).

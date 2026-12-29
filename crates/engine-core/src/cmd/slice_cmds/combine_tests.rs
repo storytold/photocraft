@@ -94,8 +94,10 @@ fn a_list_of_other_than_two_different_slices_is_refused_even_when_it_names_two()
 fn a_refused_call_leaves_a_floating_piece_floating() {
     let (mut s, [a, b, _]) = three_slices();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     let steps = s.active().unwrap().history.past_len();
     for p in [Value::Null, json!({}), json!({"slices": [a]}), json!({"slices": [a, b, b]})] {
         assert!(s.execute("slice.combine", p.clone()).is_err(), "{p}");
