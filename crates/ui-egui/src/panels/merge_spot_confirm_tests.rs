@@ -195,3 +195,19 @@ fn a_refused_merge_does_not_ask() {
     assert!(question(&app).is_none(), "no question for a merge that is refused");
     assert_eq!(((layers(&app), channels(&app)), steps(&app)), (before, n));
 }
+
+#[test]
+fn ok_after_a_switch_away_and_back_merges_nothing() {
+    // Another document was active while the question was open, even if nothing was edited.
+    let mut app = app_with_spot(true);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    merge(&mut app, &ctx);
+    let id = question(&app).unwrap();
+    app.run("document.activate", json!({"document": 1})).unwrap();
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    let (before, n) = ((layers(&app), channels(&app)), steps(&app));
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(((layers(&app), channels(&app)), steps(&app)), (before, n), "a switch away and back: nothing merges");
+}
