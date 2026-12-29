@@ -651,7 +651,7 @@ impl ActionRunner for ShellRunner<'_> {
                 || crate::sizing::is_sizing(id)
                 || crate::filter_dialog::has_dialog(id)
                 || crate::adjust_dialog::has_dialog(id)
-                || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks(self.app)))
+                || (id == crate::equalize_ui::COMMAND && crate::equalize_ui::asks_with(self.app, &p)))
         {
             return match pause_for_dialog(self.app, action, i, id, &p) {
                 Ok(dialog) => self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),

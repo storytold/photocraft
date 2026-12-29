@@ -120,3 +120,21 @@ fn an_alpha_channel_or_the_quick_mask_keeps_todays_behaviour() {
         }
     }
 }
+
+/// A call naming a layer id the document does not have is judged on the active layer, as before,
+/// and fails with the missing layer, not "no active layer" (autocraft-bot on #34709).
+#[test]
+fn a_missing_layer_id_is_not_reported_as_no_active_layer() {
+    let (mut s, _, _) = session();
+    let p = json!({"layer": 999});
+    for id in IDS {
+        if let Some(why) = s.disabled_reason_with(id, &p) {
+            assert!(!why.contains("no active layer"), "{id}: {why}");
+        }
+        let steps = s.active().unwrap().history.past_len();
+        let err = s.execute(id, p.clone()).expect_err("no layer 999").to_string();
+        assert!(!err.contains("no active layer"), "{id}: {err}");
+        assert!(err.contains("999"), "{id}: the error names the missing layer: {err}");
+        assert_eq!(s.active().unwrap().history.past_len(), steps, "{id}");
+    }
+}

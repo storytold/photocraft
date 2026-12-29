@@ -66,7 +66,13 @@ pub fn owns(key: &str) -> bool {
 
 /// Whether Equalize asks first: the active document has a selection and Equalize can run.
 pub fn asks(app: &PhotocraftApp) -> bool {
-    app.session.active().is_some_and(|st| st.doc.selection.is_some()) && app.session.is_enabled(COMMAND)
+    asks_with(app, &Value::Null)
+}
+
+/// [`asks`] for a call with `params`, as an Action step plays it: a layer the step names is the one that must be able
+/// to take Equalize, not the active one (a hidden active layer greys the menu entry, not a step naming a shown layer).
+pub fn asks_with(app: &PhotocraftApp, params: &Value) -> bool {
+    app.session.active().is_some_and(|st| st.doc.selection.is_some()) && app.session.is_enabled_with(COMMAND, params)
 }
 
 fn build() -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 'static {
