@@ -200,8 +200,8 @@ fn a_render_of_an_older_document_cannot_fill_the_cache_for_a_newer_one() {
     newer.layers[2].opacity = 0.1;
     let cache = PrefixCache::default();
     let t = Rect::new(0, 0, 256, 256);
-    let Some(old) = cache.prepare(&older) else { panic!("a checkpoint") };
-    let Some(new) = cache.prepare(&newer) else { panic!("a checkpoint") };
+    let Some(old) = cache.prepare(&older, false) else { panic!("a checkpoint") };
+    let Some(new) = cache.prepare(&newer, false) else { panic!("a checkpoint") };
     // The older render stores its tile after the newer one prepared: nothing is kept.
     cache.store(t, old, &render(&older, t));
     assert!(cache.lookup(t, new).is_none() && cache.lookup(t, old).is_none());
@@ -218,7 +218,7 @@ fn a_render_prepared_before_its_document_was_forgotten_keeps_nothing() {
     let d = stack(SampleType::U8);
     let t = Rect::new(0, 0, 256, 256);
     let cache = PrefixCache::default();
-    let Some(p) = cache.prepare(&d) else { panic!("a checkpoint") };
+    let Some(p) = cache.prepare(&d, false) else { panic!("a checkpoint") };
     cache.forget(d.id);
     cache.store(t, p, &render(&d, t));
     assert_eq!(cache.bytes(), 0);
@@ -308,4 +308,164 @@ fn a_stopped_render_gives_nothing_and_the_next_one_matches() {
         let picture = render_until(&d, d.bounds(), Some(&cache), &stop).expect("not stopped");
         same_bits(&picture, &render(&d, d.bounds()), &d.name);
     }
+}
+
+fn cmyk_solid(d: &Document, name: &str, rect: Rect, cmyka: [f32; 5]) -> Layer {
+    let mut l = Layer::raster(name, d.pixel_format());
+    if let Some(s) = l.surface_mut() {
+        s.fill_rect(rect, &cmyka);
+    }
+    l
+}
+
+/// 700 x 600 CMYK stack (3 x 3 tile grid) covering Normal, Multiply, Screen, mask, clipping, and
+/// an isolated group — all supported by the native CMYK ink compositor.
+fn cmyk_stack(depth: SampleType) -> Document {
+    let mut d = Document::with_background("cmyk-prefix", Size::new(700, 600), ColorMode::Cmyk, depth, Color::WHITE);
+    let all = d.bounds();
+    let base = cmyk_solid(&d, "base", all, [0.1, 0.2, 0.6, 0.05, 0.8]);
+    let mut mid = cmyk_solid(&d, "mid", Rect::new(40, 30, 650, 560), [0.7, 0.1, 0.2, 0.1, 1.0]);
+    mid.blend = BlendMode::Multiply;
+    mid.opacity = 0.75;
+    let mut m = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, depth, false));
+    m.fill_rect(Rect::new(0, 0, 500, 600), &[1.0]);
+    m.fill_rect(Rect::new(500, 0, 700, 600), &[0.4]);
+    mid.mask = Some(LayerMask { surface: m, enabled: true, linked: true, density: 1.0, feather: 0.0 });
+    let mut clipped = cmyk_solid(&d, "clipped", Rect::new(0, 200, 700, 420), [0.2, 0.8, 0.1, 0.0, 1.0]);
+    clipped.blend = BlendMode::Screen;
+    clipped.clipped = true;
+    let group = Layer::group(
+        "g",
+        vec![
+            cmyk_solid(&d, "g1", Rect::new(300, 0, 400, 600), [0.6, 0.3, 0.0, 0.2, 0.5]),
+            cmyk_solid(&d, "g2", Rect::new(0, 250, 700, 350), [0.0, 0.5, 0.7, 0.1, 0.6]),
+        ],
+    );
+    let top = cmyk_solid(&d, "top", Rect::new(20, 20, 680, 580), [0.3, 0.6, 0.2, 0.4, 0.6]);
+    d.layers.extend([base, mid, clipped, group, top]);
+    d
+}
+
+#[test]
+fn cmyk_ink_prefix_cache_resumes_top_layer_edits_and_matches_plain_render() {
+    let mut d = cmyk_stack(SampleType::U8);
+    assert!(crate::cmyk::blends_on_inks(&d));
+    let bounds = d.bounds();
+    let cache = PrefixCache::default();
+    let first = render_cached(&d, bounds, &cache);
+    same_bits(&first, &render(&d, bounds), "cmyk first");
+    assert_eq!(cache.hits(), 0, "nothing cached yet");
+    // 9 tiles holding f32 CMYKA (20 bytes per pixel).
+    assert_eq!(cache.bytes(), u64::from(bounds.width()) * u64::from(bounds.height()) * 20);
+
+    let top = d.layers.len() - 1;
+    // Top-layer opacity change resumes every tile from the cached ink composite.
+    d.layers[top].opacity = 0.4;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk top opacity");
+    assert_eq!(cache.hits(), 9);
+
+    // A brush dab on the top layer resumes every tile from the cached ink composite.
+    if let Some(s) = d.layers[top].surface_mut() {
+        s.fill_rect(Rect::new(100, 100, 180, 180), &[0.0, 0.9, 0.8, 0.2, 0.85]);
+    }
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk top brush dab");
+    assert_eq!(cache.hits(), 18);
+
+    // Off-grid damage rect does not add entries to the cache.
+    let before_bytes = cache.bytes();
+    let damage = Rect::new(90, 90, 190, 190);
+    same_bits(&render_cached(&d, damage, &cache), &render(&d, damage), "cmyk off-grid damage");
+    assert_eq!(cache.bytes(), before_bytes);
+
+    // Hiding the top layer resumes every tile from the cache.
+    d.layers[top].visible = false;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk top hidden");
+    assert_eq!(cache.hits(), 27);
+
+    // Editing a lower layer invalidates the prefix above it and recomposites accurately.
+    d.layers[1].opacity = 0.35;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk lower edit");
+    assert_eq!(cache.hits(), 27, "lower edit missed");
+    // A second edit to that same lower layer hits the newly captured prefix below it.
+    d.layers[1].opacity = 0.6;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk lower edit again");
+    assert_eq!(cache.hits(), 36);
+
+    // Restoring top visibility moves the checkpoint back up; then popping the top layer
+    // reuses the cached prefix at `from == doc.layers.len()`.
+    d.layers[top].visible = true;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk top restored");
+    d.layers[top].opacity = 0.8;
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk top recaptured");
+    d.layers.pop();
+    check(&d, &cache, "cmyk top popped");
+}
+
+#[test]
+fn cmyk_ink_prefix_cache_invalidates_on_profile_and_compositor_mode_switch() {
+    let mut d = cmyk_stack(SampleType::U16);
+    assert!(crate::cmyk::blends_on_inks(&d));
+    let bounds = d.bounds();
+    let cache = PrefixCache::default();
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk initial");
+    assert!(cache.bytes() > 0);
+
+    // Changing the document's ICC profile invalidates the cache.
+    let profile = craft_cms::synth::cmyk_profile(&craft_cms::synth::CmykParams {
+        description: "Test Uncoated".into(),
+        tvi: [0.26, 0.26, 0.26, 0.3],
+        grid_a2b: 5,
+        grid_b2a: 9,
+        ..Default::default()
+    })
+    .unwrap();
+    let hits_before = cache.hits();
+    d.icc_profile = Some(profile.to_bytes());
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk profile changed");
+    assert_eq!(cache.hits(), hits_before, "profile change must invalidate cached tiles");
+
+    // Switching from ink blending to RGB compositing (non-separable Hue mode) and back
+    // must clear the cache cleanly and stay bit-for-bit exact.
+    let top = d.layers.len() - 1;
+    d.layers[top].blend = BlendMode::Hue;
+    assert!(!crate::cmyk::blends_on_inks(&d));
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "cmyk to rgb");
+    assert_eq!(cache.bytes(), u64::from(bounds.width()) * u64::from(bounds.height()) * 16);
+
+    d.layers[top].blend = BlendMode::Multiply;
+    assert!(crate::cmyk::blends_on_inks(&d));
+    same_bits(&render_cached(&d, bounds, &cache), &render(&d, bounds), "rgb back to cmyk");
+    assert_eq!(cache.bytes(), u64::from(bounds.width()) * u64::from(bounds.height()) * 20);
+}
+
+#[test]
+fn cmyk_opaque_normal_layer_skips_ink_blending_and_matches_ink_display() {
+    let opaque_fmt = photocraft_color::PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut d = Document::new("cmyk-opaque", Size::new(16, 16), ColorMode::Cmyk, SampleType::U8);
+    let mut bg = Layer::raster("bg", opaque_fmt);
+    bg.surface_mut().unwrap().fill_rect(d.bounds(), &[0.8, 0.2, 0.1, 0.3]);
+    let mut top = Layer::raster("top", opaque_fmt);
+    top.surface_mut().unwrap().fill_rect(d.bounds(), &[0.1, 0.7, 0.5, 0.2]);
+    d.layers.extend([bg, top]);
+
+    assert!(!crate::cmyk::blends_on_inks(&d));
+    let rgb_path = render(&d, d.bounds());
+    let ink_path = crate::cmyk::render_display(&d, d.bounds()).unwrap();
+    same_bits(&rgb_path, &ink_path, "opaque normal matches ink display");
+
+    // Any mixing (opacity < 1, mask, or visible clipped layer) re-enables ink blending.
+    d.layers[1].opacity = 0.5;
+    assert!(crate::cmyk::blends_on_inks(&d));
+    d.layers[1].opacity = 1.0;
+
+    let mut mask_surf = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    mask_surf.fill_rect(d.bounds(), &[0.5]);
+    d.layers[1].mask = Some(LayerMask { surface: mask_surf, enabled: true, linked: true, density: 1.0, feather: 0.0 });
+    assert!(crate::cmyk::blends_on_inks(&d));
+    d.layers[1].mask = None;
+
+    let mut clipped = cmyk_solid(&d, "clipped", d.bounds(), [0.2, 0.3, 0.4, 0.5, 1.0]);
+    clipped.clipped = true;
+    d.layers.push(clipped);
+    assert!(crate::cmyk::blends_on_inks(&d));
 }

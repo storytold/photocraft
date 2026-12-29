@@ -925,3 +925,21 @@ fn cmyk_viewport_uses_cpu_for_ink_blends() {
     doc.layers[1].blend = BlendMode::Hue;
     assert!(plan(&doc).is_ok());
 }
+
+#[test]
+fn cmyk_opaque_normal_layer_keeps_gpu_path_until_it_mixes() {
+    let opaque_fmt = photocraft_color::PixelFormat::new(ColorMode::Cmyk, SampleType::U8, false);
+    let mut doc = Document::new("CMYK", Size::new(4, 4), ColorMode::Cmyk, SampleType::U8);
+    doc.layers.push(Layer::raster("bg", opaque_fmt));
+    doc.layers.push(Layer::raster("opaque_top", opaque_fmt));
+    // An opaque Normal layer without an alpha channel replaces the backdrop without mixing inks.
+    assert!(plan(&doc).is_ok());
+    // Lowering opacity mixes inks, so the GPU planner defers to the CPU ink compositor.
+    doc.layers[1].opacity = 0.5;
+    assert!(plan(&doc).is_err());
+    doc.layers[1].opacity = 1.0;
+    assert!(plan(&doc).is_ok());
+    // A Normal layer with an alpha channel may hold semi-transparent pixels and mixes on inks.
+    doc.layers[1] = Layer::raster("alpha_top", doc.pixel_format());
+    assert!(plan(&doc).is_err());
+}
