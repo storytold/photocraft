@@ -50,6 +50,8 @@ pub mod exif;
 pub mod faces;
 pub mod features;
 #[cfg(test)]
+mod filter_gallery_charcoal_tests;
+#[cfg(test)]
 mod filter_gallery_diffuse_glow_tests;
 #[cfg(test)]
 mod filter_gallery_glass_tests;

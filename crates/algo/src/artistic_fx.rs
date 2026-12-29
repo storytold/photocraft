@@ -478,7 +478,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
             (amplitude + drift).ceil() as i32 + 2
         }
         F::BasRelief => gs(basrelief_sigma(e)) + 2,
-        F::Charcoal => gs(1.0) + 2,
+        F::Charcoal => charcoal_radius(e).max(CHARCOAL_DETAIL) as i32,
         F::Chrome => gs(1.0 + g("smoothness") * 0.4) + 2,
         F::ConteCrayon => 0,
         F::GraphicPen => (g("strokeLength") / 2.0) as i32 + 2,
@@ -1374,6 +1374,14 @@ fn photocopy_tone(p: &Px) -> f32 {
     (p[0] + p[1] + p[2]) / 3.0
 }
 
+/// The thin stick picks up detail up to an eight-pixel check. At maximum
+/// thickness the dark side of a step carries an outline about 11 pixels wide (#28781).
+const CHARCOAL_DETAIL: usize = 8;
+
+fn charcoal_radius(e: &GalleryEffect) -> usize {
+    (e.get("charcoalThickness") * 1.5).round() as usize
+}
+
 /// Sketch filters (foreground is ink, background is paper).
 fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
     let g = |k: &str| e.get(k);
@@ -1406,15 +1414,47 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             }
         }
         F::Charcoal => {
-            let (th, det, bal) = (g("charcoalThickness"), g("detail") / 5.0, g("lightDarkBalance") / 100.0);
-            let mut l = win.lum();
-            blur1(&mut l, w, h, 1.0);
-            let edge = grad_mag(&l, w, h);
+            let radius = charcoal_radius(e);
+            let thick = (g("charcoalThickness") - 1.0) / 6.0;
+            // Fit the share of the checker covered by strokes at Detail 0 and 5,
+            // keeping peak ink strength roughly constant as the marks grow.
+            let amount = g("detail") / 5.0;
+            let threshold = 0.77 - 0.08 * amount;
+            let strength = (1.0 - thick) * 0.84 / (1.0 - threshold);
+            let pressure = 0.5 + g("lightDarkBalance") / 100.0;
+            let tone: Vec<_> = win.c.iter().map(photocopy_tone).collect();
             for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let sn = strokes(x, y, (1, 1), 8.0 + th * 3.0, 0.6 + th * 0.5, 131) - 0.5;
-                let cov = smoothstep(1.0 - bal - 0.2, 1.0 - bal + 0.2, 1.0 - l[i] + sn * 0.6) + clamp01(edge[i] * det * 6.0);
-                win.c[i] = mix(bg, fg, clamp01(cov));
+                let (x, y) = (i % w, i / w);
+                let pairs = |r: usize| {
+                    [
+                        (tone[y * w + x.saturating_sub(r)], tone[y * w + (x + r).min(w - 1)]),
+                        (tone[y.saturating_sub(r) * w + x], tone[(y + r).min(h - 1) * w + x]),
+                    ]
+                };
+                // A light or dark feature has contrasting neighbours on both sides.
+                // A flat, a ramp and an isolated step have none, so the paper stays bare.
+                let mut detail = 0.0_f32;
+                for r in [1, 2, 4, CHARCOAL_DETAIL] {
+                    for (a, b) in pairs(r) {
+                        detail = detail.max(a.min(b) - tone[i]).max(tone[i] - a.max(b));
+                    }
+                }
+                let fine = smoothstep(0.01, 0.2, detail);
+                let mut ink = 0.0;
+                if fine > 0.0 && strength > 0.0 {
+                    let (x, y) = win.xy(i);
+                    let grain = strokes(x, y, (1, -1), 8.0, 1.0 + thick, 131);
+                    ink = fine * (grain - threshold).max(0.0) * strength;
+                }
+                // The broad stick also catches single edges on the darker side.
+                if thick > 0.0 {
+                    let mut light = tone[i];
+                    for (a, b) in pairs(radius) {
+                        light = light.max(a).max(b);
+                    }
+                    ink += thick * (light - tone[i] + fine * 0.05 * amount);
+                }
+                win.c[i] = mix(bg, fg, clamp01(pressure * ink));
             }
         }
         F::Chrome => {
