@@ -1,7 +1,8 @@
 use std::cell::Cell;
 
 use super::batch_run::{
-    BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies, process_tree,
+    BatchInput, ImageProcessorOutput, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies,
+    process_image_processor_outputs, validate_image_processor_outputs,
 };
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
@@ -21,6 +22,9 @@ mod image_processor_empty_source_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_formats_tests.rs"]
 mod image_processor_formats_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "image_processor_location_tests.rs"]
+mod image_processor_location_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_tests.rs"]
 mod image_processor_tests;
@@ -127,10 +131,10 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(source)) if matches!(source.as_str(), "folder" | "current" | "open") => source.as_str(),
         _ => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "source must be folder, current or open".into() }),
     };
-    let output = str_param(p, "output", cmd)?.to_string();
+    let output = image_processor_output(p, source)?;
     let action = processor_action(s, p)?;
     if p.get("format").is_none() && ["jpeg", "psd", "tiff"].iter().any(|key| p.get(key).is_some()) {
-        let result = image_processor_formats(s, p, source, &output, action.as_ref());
+        let result = image_processor_formats(s, p, source, output, action.as_ref());
         if let Some(action) = &action {
             action.hand_back(s);
         }
@@ -161,7 +165,7 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let to_srgb = p.get("convertToSrgb").and_then(Value::as_bool).unwrap_or(false);
     let save = SaveOpts::from_params(s, p, cmd)?.or_quality(8.0);
-    let folder_inputs = if source == "folder" { Some(image_processor_folder_inputs(p, &output)?) } else { None };
+    let folder_inputs = if source == "folder" { Some(image_processor_folder_inputs(p, output)?) } else { None };
     let flat_format = flattens_for(format);
     let process = |scratch: &mut Session, out: &str| {
         // TIFF results are `.tif` now, so a `.tif` source in the output folder is a name collision: refuse it,
@@ -184,10 +188,11 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let r = if let Some(inputs) = &folder_inputs {
         let opened = Cell::new(false);
-        let result = process_image_processor_folder(s, inputs, &output, format, save, &opened, &process);
+        let result = process_image_processor_folder(s, inputs, output, format, save, &opened, &process);
         if let Some(action) = &action {
             action.hand_back(s);
         }
+        let result = result?;
         require_opened_source(&opened)?;
         result
     } else {
@@ -195,7 +200,7 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         if documents.is_empty() {
             return Err(EngineError::NoDocument);
         }
-        process_document_copies(s, &documents, &output, format, save, &process)
+        process_document_copies(s, &documents, output.directory(), format, save, &process)
     };
     if let Some(action) = &action {
         action.hand_back(s);
@@ -207,7 +212,33 @@ const IMAGE_PROCESSOR: &str = "file.scripts.imageProcessor";
 const IMAGE_PROCESSOR_NO_FORMAT: &str = "You must save to at least one file type.";
 const IMAGE_PROCESSOR_NO_SOURCE: &str = "There were no source files that could be opened by PhotoCraft.";
 
-fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInput>> {
+fn image_processor_output<'a>(p: &'a Value, source: &str) -> Result<ImageProcessorOutput<'a>> {
+    let flag = |key: &str| p.get(key).filter(|value| !value.is_null());
+    if source != "folder" || (flag("saveInSameLocation").is_none() && flag("keepFolderStructure").is_none()) {
+        return Ok(ImageProcessorOutput::Legacy(str_param(p, "output", IMAGE_PROCESSOR)?));
+    }
+    let enabled = |key: &str| if flag(key).is_some() { processor_bool(p, key, false) } else { Ok(false) };
+    let keep_structure = enabled("keepFolderStructure")?;
+    if enabled("saveInSameLocation")? {
+        let source_root = p.get("input").or_else(|| p.get("files")).and_then(Value::as_str);
+        Ok(ImageProcessorOutput::SameLocation { source_root })
+    } else {
+        // Leave an unselected path for the destination check, after file types and before source discovery.
+        let path = match p.get("output") {
+            None => "",
+            Some(value) => value.as_str().ok_or_else(|| image_processor_param("output must be a string"))?,
+        };
+        Ok(ImageProcessorOutput::Folder { path, keep_structure })
+    }
+}
+
+fn image_processor_folder_inputs(p: &Value, output: ImageProcessorOutput<'_>) -> Result<Vec<BatchInput>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let ImageProcessorOutput::Folder { path, .. } = output
+        && !std::path::Path::new(path).is_dir()
+    {
+        return Err(image_processor_param("Please specify a destination folder."));
+    }
     if p.get("input").or_else(|| p.get("files")).and_then(Value::as_str) == Some("") {
         // Treat the empty dialog field as an empty file list while retaining normal validation.
         let mut params = p.clone();
@@ -222,13 +253,13 @@ fn image_processor_folder_inputs(p: &Value, output: &str) -> Result<Vec<BatchInp
 fn process_image_processor_folder(
     s: &Session,
     inputs: &[BatchInput],
-    output: &str,
+    output: ImageProcessorOutput<'_>,
     format: &str,
     save: SaveOpts,
     opened: &Cell<bool>,
     process: &dyn Fn(&mut Session, &str) -> Result<bool>,
-) -> Value {
-    process_tree(s, inputs, output, format, save, TreeNaming::Unique, &|scratch, out| {
+) -> Result<Value> {
+    process_image_processor_outputs(s, inputs, output, format, save, &|scratch, out| {
         opened.set(true);
         process(scratch, out)
     })
@@ -455,7 +486,7 @@ enum ProcessorInputs<'a> {
     Documents(Vec<&'a crate::DocState>),
 }
 
-fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, action: Option<&ProcessorAction>) -> Result<Value> {
+fn image_processor_formats(s: &Session, p: &Value, source: &str, output: ImageProcessorOutput<'_>, action: Option<&ProcessorAction>) -> Result<Value> {
     // Resolve all settings and collect inputs before a format can write any files.
     let mut formats = Vec::new();
     for (key, extension) in [("jpeg", "jpg"), ("psd", "psd"), ("tiff", "tif")] {
@@ -479,14 +510,36 @@ fn image_processor_formats(s: &Session, p: &Value, source: &str, output: &str, a
 
 #[cfg(test)]
 fn run_processor_formats(s: &Session, inputs: &ProcessorInputs<'_>, output: &str, formats: impl IntoIterator<Item = ProcessorFormat>) -> Result<Value> {
-    run_processor_formats_with(s, inputs, output, formats, None)
+    run_processor_formats_with(s, inputs, ImageProcessorOutput::Legacy(output), formats, None)
 }
 
 fn run_processor_formats_with(
     s: &Session,
     inputs: &ProcessorInputs<'_>,
-    output: &str,
+    output: ImageProcessorOutput<'_>,
     formats: impl IntoIterator<Item = ProcessorFormat>,
+    action: Option<&ProcessorAction>,
+) -> Result<Value> {
+    let mut formats = formats.into_iter();
+    let mut preflighted = Vec::new();
+    if let ProcessorInputs::Folder(inputs) = inputs
+        && !matches!(output, ImageProcessorOutput::Legacy(_))
+    {
+        // Check every selected route before the first write. The runner repeats the
+        // checks when using each route in case a directory has changed in the meantime.
+        for format in formats.by_ref() {
+            validate_image_processor_outputs(inputs, output, format.extension)?;
+            preflighted.push(format);
+        }
+    }
+    run_preflighted_formats(s, inputs, output, preflighted.into_iter().chain(formats), action)
+}
+
+fn run_preflighted_formats(
+    s: &Session,
+    inputs: &ProcessorInputs<'_>,
+    output: ImageProcessorOutput<'_>,
+    formats: impl Iterator<Item = ProcessorFormat>,
     action: Option<&ProcessorAction>,
 ) -> Result<Value> {
     let mut files = Vec::new();
@@ -515,8 +568,16 @@ fn run_processor_formats_with(
             Ok(false)
         };
         let mut result = match inputs {
-            ProcessorInputs::Folder(inputs) => process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process),
-            ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output, format.extension, format.save, &process),
+            ProcessorInputs::Folder(inputs) => match process_image_processor_folder(s, inputs, output, format.extension, format.save, &opened, &process) {
+                Ok(report) => report,
+                // A directory can change after preflight. Keep the report of copies already on disk.
+                Err(error) if !files.is_empty() => {
+                    errors.push(json!({"format": format.extension, "error": format!("{}: {error}", format.extension)}));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            },
+            ProcessorInputs::Documents(documents) => process_document_copies(s, documents, output.directory(), format.extension, format.save, &process),
         };
         if let Some(Value::Array(written)) = result.get_mut("files").map(Value::take) {
             files.extend(written);
