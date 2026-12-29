@@ -85,8 +85,8 @@ fn same_picture(before: &[[f32; 4]], after: &[[f32; 4]], what: &str) {
     }
 }
 
-#[test]
-fn a_styled_video_layer_looks_the_same_on_every_frame_after_flattening_and_undo_restores_it() {
+/// A document with a 30% opaque, stroked video layer of two painted frames, showing frame 1.
+fn styled_video_session() -> Session {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 24, "height": 24, "background": "white"})).unwrap();
     s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
@@ -101,6 +101,12 @@ fn a_styled_video_layer_looks_the_same_on_every_frame_after_flattening_and_undo_
         Ok(())
     })
     .unwrap();
+    s
+}
+
+#[test]
+fn a_styled_video_layer_looks_the_same_on_every_frame_after_flattening_and_undo_restores_it() {
+    let mut s = styled_video_session();
     let old = active(&s).clone();
     let frames = [0, 1, 0, 1];
     let before: Vec<_> = frames
@@ -126,6 +132,48 @@ fn a_styled_video_layer_looks_the_same_on_every_frame_after_flattening_and_undo_
     for (&f, shown) in frames.iter().zip(&before) {
         s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
         same_picture(shown, &composite(&s), &format!("undone, frame {f}"));
+    }
+}
+
+#[test]
+fn a_styled_video_layer_showing_its_original_footage_looks_the_same_after_flattening_and_undo() {
+    let mut s = styled_video_session();
+    // The layer's footage: a copy of the painted frames, shown instead of the altered ones.
+    s.edit("Original footage", |doc, id| {
+        crate::video_cmds::store(doc);
+        let v = doc.layer_mut(id.unwrap()).unwrap().video.as_mut().unwrap();
+        v.original_frames = Some(v.frames.clone());
+        v.show_altered = false;
+        crate::video_cmds::sync(doc);
+        Ok(())
+    })
+    .unwrap();
+    let old = active(&s).clone();
+    let frames = [0, 1, 0, 1];
+    let before: Vec<_> = frames
+        .iter()
+        .map(|&f| {
+            s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+            composite(&s)
+        })
+        .collect();
+    assert_ne!(before[0], before[1]);
+
+    s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    let layer = active(&s);
+    assert_eq!((layer.opacity, layer.blend), (1.0, BlendMode::Normal));
+    assert!(!layer.video.as_ref().unwrap().show_altered);
+    // The original footage holds the opacity too: it is what shows with the altered video hidden.
+    for (&f, shown) in frames.iter().zip(&before) {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        same_picture(shown, &composite(&s), &format!("original footage, frame {f}"));
+    }
+
+    assert!(s.undo());
+    assert_eq!(active(&s), &old);
+    for (&f, shown) in frames.iter().zip(&before) {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        same_picture(shown, &composite(&s), &format!("undone, original footage, frame {f}"));
     }
 }
 
