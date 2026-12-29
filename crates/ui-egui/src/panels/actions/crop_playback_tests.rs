@@ -510,3 +510,95 @@ fn consecutive_paused_crop_steps_put_back_the_first_users_options() {
     assert!(crop_ui::apply(&mut app));
     assert_eq!(app.ui.tool_options.crop, own);
 }
+
+/// A document whose only artboard covers the whole canvas, as the Artboard tool leaves a new one.
+fn give_canvas_artboard(app: &mut PhotocraftApp) {
+    use photocraft_doc::{Artboard, Group, Layer, LayerContent};
+
+    let bounds = app.session.active().unwrap().doc.bounds();
+    let mut board = Artboard::new(bounds);
+    board.preset = "original preset".into();
+    let page = Layer::new("Page", LayerContent::Group(Group { children: vec![], expanded: true, artboard: Some(board), frame_stroke: None }));
+    app.session
+        .edit("board", |doc, _| {
+            doc.layers.push(page);
+            Ok(())
+        })
+        .unwrap();
+}
+
+fn canvas_board(app: &PhotocraftApp) -> (photocraft_doc::Rect, String) {
+    let doc = &app.session.active().unwrap().doc;
+    let board = &doc.artboards()[0].2;
+    (board.rect, board.preset.clone())
+}
+
+#[test]
+fn a_rectangle_less_crop_step_left_on_the_selection_leaves_the_artboard_alone_as_without_the_dialog() {
+    for dialog in [false, true] {
+        let mut app = new_doc_app(200, 100);
+        give_canvas_artboard(&mut app);
+        app.run("select.rect", json!({"x": 20, "y": 15, "width": 80, "height": 50})).unwrap();
+        add_action(&mut app, "SelCrop", vec![("image.crop", json!({}))], if dialog { &[0] } else { &[] });
+        play(&mut app, &json!({"action": "SelCrop"})).unwrap();
+        if dialog {
+            crate::canvas::testing::frame(&mut app);
+            assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+        }
+        assert_eq!(doc_size(&app), (80, 50), "dialog {dialog}");
+        let (rect, preset) = canvas_board(&app);
+        assert_eq!(rect, photocraft_doc::Rect::new(-20, -15, 180, 85), "dialog {dialog}: the board keeps its size");
+        assert_eq!(preset, "original preset", "dialog {dialog}");
+    }
+}
+
+#[test]
+fn a_rectangle_less_crop_step_the_user_changed_crops_to_the_frame_they_chose() {
+    let mut app = new_doc_app(200, 100);
+    give_canvas_artboard(&mut app);
+    app.run("select.rect", json!({"x": 20, "y": 15, "width": 80, "height": 50})).unwrap();
+    add_action(&mut app, "SelCrop", vec![("image.crop", json!({}))], &[0]);
+    play(&mut app, &json!({"action": "SelCrop"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
+    crop_ui::refit(&mut app, false);
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    let (w, h) = doc_size(&app);
+    assert_eq!(w, h, "the square frame is cropped to, not the selection");
+    assert_eq!(canvas_board(&app).0, photocraft_doc::Rect::new(0, 0, w as i32, h as i32), "a chosen frame fits the board to it");
+}
+
+#[test]
+fn a_recorded_target_size_without_a_method_keeps_the_engines_default_whatever_the_preference() {
+    let mut app = new_doc_app(200, 100);
+    app.session.edit_prefs(|p| p.general.image_interpolation = photocraft_engine::prefs::Interpolation::Nearest);
+    add_action(&mut app, "Sized", vec![("image.crop", json!({"x": 0, "y": 0, "width": 200, "height": 100, "targetWidth": 50, "targetHeight": 25}))], &[0]);
+    play(&mut app, &json!({"action": "Sized"})).unwrap();
+    assert_eq!(app.paused_playbacks.crop.and_then(|c| c.resample), Some("bicubic"));
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert_eq!(doc_size(&app), (50, 25));
+}
+
+#[test]
+fn switching_to_an_open_document_while_paused_resets_the_users_fill_that_comes_back() {
+    use craft::draw::ui::crop::CropFill;
+
+    let mut app = new_doc_app(200, 100);
+    app.run("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    assert!(app.session.set_active(0));
+    app.sync_views();
+    app.ui.tool_options.crop.fill = CropFill::ContentAware;
+    add_action(&mut app, "Fill", vec![("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 60}))], &[0]);
+    play(&mut app, &json!({"action": "Fill"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+
+    // Another document that was already open becomes active: Fill goes back to its default entry, as it does without
+    // a paused action, and stays there once the step ends.
+    assert!(app.session.set_active(1));
+    app.sync_views();
+    crop_ui::each_pass(&mut app);
+    assert!(app.paused_playbacks.crop.is_none());
+    assert_eq!(app.ui.tool_options.crop.fill, CropFill::Background);
+}

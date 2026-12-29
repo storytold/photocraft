@@ -518,12 +518,13 @@ impl ActionRunner for ShellRunner<'_> {
         // frame and options so the user can adjust aspect ratio, crop size or angle before committing.
         if show_dialog && interactive && id == "image.crop" {
             return match crate::crop_ui::open_for_action(self.app, &p) {
-                Ok((doc, frame, resample)) => {
+                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, selection_frame }) => {
                     let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
                     if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
                         entry.doc = Some(doc);
                     }
-                    self.app.paused_playbacks.crop = Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample });
+                    self.app.paused_playbacks.crop =
+                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, selection_frame });
                     self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
                 }
                 Err(error) => StepOutcome::Failed(error),
@@ -981,7 +982,7 @@ pub(crate) struct PausedPlaybacks {
     pub(super) timer: Option<playback::Timer>,
     /// The interactive Crop step waiting for the user to commit or cancel.
     pub(crate) crop: Option<crate::crop_ui::PausedActionCrop>,
-    /// A committed Crop step's playback token queued until `canvas::tools::run` restores `canvas_tools`.
+    /// A committed Crop step's playback token queued until the next pass, after the canvas that committed it has finished.
     pub(crate) pending_crop_resume: Option<u64>,
     /// The user's own Crop options while an action's Crop step shows its recorded ones; put back once the pause ends.
     pub(crate) crop_options: Option<Box<craft::draw::ui::crop::CropSettings>>,

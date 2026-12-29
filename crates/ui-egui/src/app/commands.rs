@@ -462,6 +462,10 @@ impl PhotocraftApp {
             && self.view_docs.contains(id)
         {
             self.ui.tool_options.crop.fill = craft::draw::ui::crop::CropFill::Background;
+            // The user's own options, kept while a paused action's Crop step shows its recorded ones, reset with them.
+            if let Some(saved) = self.paused_playbacks.crop_options.as_deref_mut() {
+                saved.fill = craft::draw::ui::crop::CropFill::Background;
+            }
         }
         // So does Content-Aware Fill once a layer that can't use it is active (a smart object, a type layer, the
         // Background among other layers); it stays on the default after a pixel layer is active again (#17687).

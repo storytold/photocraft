@@ -33,8 +33,20 @@ pub(crate) struct PausedActionCrop {
     /// Recorded frame waiting for the tool's first pass to bind its document key.
     pub(crate) initial_frame: Option<CropBox>,
     /// The step's recorded `resample` (the name `image.crop` reads), which a commit with a target size keeps in place of
-    /// the Preferences interpolation; `None` when the step records none.
+    /// the Preferences interpolation; a step with a target size and no method records the engine's default, bicubic.
+    /// `None` when the step records neither, so a target size the user adds takes the preference.
     pub(crate) resample: Option<&'static str>,
+    /// The selection's bounds when the step recorded no rectangle and the document has a selection: `image.crop` crops to
+    /// the selection then, which leaves an artboard alone, where an explicit rectangle fits the canvas artboard to it.
+    pub(crate) selection_frame: Option<Rect>,
+}
+
+/// What opening an action's Crop step gives the runner to bind to its paused playback.
+pub(crate) struct OpenedActionCrop {
+    pub(crate) doc: photocraft_doc::DocId,
+    pub(crate) frame: CropBox,
+    pub(crate) resample: Option<&'static str>,
+    pub(crate) selection_frame: Option<Rect>,
 }
 
 /// The crop host kept at `app.canvas_tools.crop`: the framework tool and nothing else.
@@ -137,9 +149,9 @@ struct ApplyOutcome {
 }
 
 /// Validates and opens the interactive Crop tool with a recorded `image.crop` step's box and options so a dialog-toggled
-/// action pauses for user adjustment. Returns the target document, the recorded box and the recorded `resample` so the
-/// caller can bind the paused token.
-pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result<(photocraft_doc::DocId, CropBox, Option<&'static str>), String> {
+/// action pauses for user adjustment. Returns the target document, the recorded box, the recorded `resample` and the
+/// selection frame of a step without a rectangle, so the caller can bind the paused token.
+pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result<OpenedActionCrop, String> {
     if app.paused_playbacks.crop.is_some() {
         return Err("Crop is already open for another action".into());
     }
@@ -162,7 +174,7 @@ pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result
         Some(Value::Bool(v)) => *v,
         Some(v) => return Err(format!("`contentAware` must be true or false, not {v}")),
     };
-    let rect = action_crop_rect(params, &doc_crop)?;
+    let (rect, selection_frame) = action_crop_rect(params, &doc_crop)?;
     let angle = action_crop_angle(params, doc_crop.upright)?;
     let (ratio, size, resample) = action_crop_target(params)?;
 
@@ -181,15 +193,17 @@ pub(crate) fn open_for_action(app: &mut PhotocraftApp, params: &Value) -> Result
     crate::tool_memory::select(app, Tool::Crop);
     app.canvas_tools.crop.tool = CropTool::new();
     app.ctx().request_repaint();
-    Ok((doc_id, CropBox::new(rect, angle), resample))
+    // A turned frame needs an explicit rectangle, whatever the step recorded.
+    Ok(OpenedActionCrop { doc: doc_id, frame: CropBox::new(rect, angle), resample, selection_frame: selection_frame.filter(|_| angle == 0.0) })
 }
 
-fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<Rect, String> {
+/// The frame a step opens on, and the selection's bounds when the step recorded no rectangle and a selection gives it.
+fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<(Rect, Option<Rect>), String> {
     const MAX_SIDE: f64 = 300_000.0;
     let given = ["x", "y", "width", "height"].into_iter().any(|k| params.get(k).is_some_and(|v| !v.is_null()));
     let num = |k: &str| params.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
     if !given {
-        return Ok(doc.selection.unwrap_or_else(|| doc.canvas()));
+        return Ok((doc.selection.unwrap_or_else(|| doc.canvas()), doc.selection));
     }
     let (Some(x), Some(y), Some(w), Some(h)) = (num("x"), num("y"), num("width"), num("height")) else {
         return Err("`x`, `y`, `width` and `height` go together: pass all four as numbers of pixels, with `width` and `height` rounding to at least 1".into());
@@ -197,7 +211,7 @@ fn action_crop_rect(params: &Value, doc: &CropDocument) -> Result<Rect, String> 
     if w.round() < 1.0 || h.round() < 1.0 || w > MAX_SIDE || h > MAX_SIDE {
         return Err("`width` and `height` must be positive pixel lengths within the canvas limit".into());
     }
-    Ok(Rect::new(x, y, x + w, y + h))
+    Ok((Rect::new(x, y, x + w, y + h), None))
 }
 
 fn action_crop_angle(params: &Value, is_upright: bool) -> Result<f64, String> {
@@ -273,7 +287,9 @@ fn action_crop_target(params: &Value) -> Result<(CropRatio, CropSizeFields, Opti
             fields.resolution = format_resolution(r);
             fields.resolution_unit = ResolutionUnit::PixelsPerInch;
         }
-        Ok((CropRatio::Size, fields, resample))
+        // A recorded target size with no method resamples with `image.crop`'s own default (bicubic), whatever the user's
+        // Preferences interpolation says: confirming the step unchanged gives what it gives without its dialog.
+        Ok((CropRatio::Size, fields, resample.or(Some("bicubic"))))
     } else if let Some(r) = resolution {
         let mut fields = CropSizeFields::default();
         fields.resolution = format_resolution(r);
@@ -331,12 +347,21 @@ pub(crate) fn restore_options(app: &mut PhotocraftApp) {
     }
 }
 
-/// Resumes a paused action whose interactive Crop step committed inside `canvas::tools::run`, once `canvas_tools` is back.
+/// Resumes a paused action whose interactive Crop step committed inside `canvas::tools::run`. The next pass does it,
+/// before any canvas shows: a later step that closes or switches the document then cannot change what the pass that
+/// committed was still drawing for that document.
 pub(crate) fn drain_action_resume(app: &mut PhotocraftApp) {
     if let Some(token) = app.paused_playbacks.pending_crop_resume.take() {
-        let _ = crate::actions::resume(app, token);
+        resume_action(app, token);
     }
     restore_options(app);
+}
+
+/// Resumes the paused action after its Crop step. The steps after it can open, close or switch documents, so the views
+/// follow them before anything else draws in this pass.
+fn resume_action(app: &mut PhotocraftApp, token: u64) {
+    let _ = crate::actions::resume(app, token);
+    app.sync_views();
 }
 
 /// Maps what a canvas pass reported and acknowledges the crop on the tool that emitted it.
@@ -351,6 +376,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
             tool.applied(outcome.accepted);
             if let Some(token) = outcome.resume {
                 app.paused_playbacks.pending_crop_resume = Some(token);
+                app.ctx().request_repaint();
             }
         } else {
             handle_event(app, event);
@@ -361,6 +387,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, tool: &mut CropTool, output: CropO
 /// Runs once per pass: while another tool is current, a drawn frame is cropped as leaving the tool does, and the view
 /// is upright after it.
 pub(crate) fn each_pass(app: &mut PhotocraftApp) {
+    drain_action_resume(app);
     pass_of_tool(app);
     restore_options(app);
 }
@@ -477,7 +504,7 @@ pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<Crop
             let outcome = apply_commit(app, &commit);
             app.canvas_tools.crop.tool.applied(outcome.accepted);
             if let Some(token) = outcome.resume {
-                let _ = crate::actions::resume(app, token);
+                resume_action(app, token);
             }
             outcome.accepted
         }
@@ -510,17 +537,25 @@ pub(super) fn handle_event(app: &mut PhotocraftApp, event: impl Into<Option<Crop
 fn apply_commit(app: &mut PhotocraftApp, commit: &CropCommit) -> ApplyOutcome {
     let rect = commit.frame.rect;
     let px = |v: f64| v.round().max(1.0) as u64;
-    let mut params = json!({
-        "x": rect.x0.round(), "y": rect.y0.round(), "width": px(rect.width()), "height": px(rect.height()),
-        "deleteCroppedPixels": commit.delete_pixels,
-    });
+    let paused = app.paused_playbacks.crop;
+    // A step without a rectangle that the user left on the selection's bounds stays one: `image.crop` then crops to the
+    // selection, as it does without the dialog, and leaves an artboard alone. Any other frame is explicit.
+    let current_selection = document(app).and_then(|d| d.selection);
+    let keeps_selection =
+        commit.frame.angle == 0.0 && paused.and_then(|p| p.selection_frame).is_some_and(|frame| frame == rect && current_selection == Some(rect));
+    let mut params = json!({ "deleteCroppedPixels": commit.delete_pixels });
+    if !keeps_selection {
+        params["x"] = json!(rect.x0.round());
+        params["y"] = json!(rect.y0.round());
+        params["width"] = json!(px(rect.width()));
+        params["height"] = json!(px(rect.height()));
+    }
     if commit.fill == CropFill::ContentAware {
         params["contentAware"] = json!(true);
     }
     if commit.frame.angle != 0.0 {
         params["angle"] = json!(commit.frame.angle);
     }
-    let paused = app.paused_playbacks.crop;
     if let Some(target) = &commit.target {
         params["targetWidth"] = json!(px(target.width));
         params["targetHeight"] = json!(px(target.height));
