@@ -747,6 +747,16 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
+        match (command, p.key.as_str()) {
+            ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
+            ("filter.noise.reduceNoise", "removeJpegArtifact") => {
+                p.tooltip(tl!("Reduce the block edges left by JPEG compression and the halos along them. Halos around edges inside a block stay unchanged."))
+            }
+            _ => p,
+        }
+    }
+
     fn distort_access_key(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.distort.ripple", "amount") | ("filter.distort.twirl", "angle") => p.access_key('A'),
@@ -942,6 +952,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 };
             }
             p = defringe_width_tooltip(command, p);
+            p = reduce_noise_tooltip(command, p);
             p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
