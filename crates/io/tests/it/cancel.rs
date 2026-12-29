@@ -1,9 +1,10 @@
 //! Background opens (#210): `import_with` stops when cancelled and reports progress.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use photocraft_color::{ColorMode, SampleType};
-use photocraft_doc::{Document, Layer, LayerContent, Size};
+use photocraft_doc::text::{CharStyle, TextRun};
+use photocraft_doc::{Document, Layer, LayerContent, Size, TextLayer};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
@@ -23,6 +24,30 @@ fn cancelled_import_fails_with_cancelled() {
     let yes = || true;
     let r = photocraft_io::import_with("t.psd", &bytes, &Interrupt::cancel_only(&yes));
     assert!(matches!(r, Err(photocraft_io::IoError::Cancelled)), "{:?}", r.map(|_| ()));
+}
+
+#[test]
+fn cancel_is_checked_while_type_layers_are_prepared() {
+    // After the layers are converted, type layers are prepared (and those without pixels drawn)
+    // under the shared text engine (#8602). That work must stop on Cancel too.
+    let mut d = Document::new("t", Size::new(64, 32), ColorMode::Rgb, SampleType::U8);
+    let mut t = TextLayer { text: "Cancel".into(), font_family: "sans-serif".into(), size_pt: 12.0, ..TextLayer::default() };
+    t.runs = vec![TextRun { len: t.text.len(), style: CharStyle { size_pt: 12.0, ..CharStyle::default() } }];
+    photocraft_text::shared().lock().unwrap().render_layer(&mut t, d.resolution_dpi, d.pixel_format());
+    d.layers.push(Layer::new("type", LayerContent::Text(t)));
+    let bytes = photocraft_io::export(&d, "t.psd", &Default::default()).unwrap().bytes;
+    let converted = AtomicBool::new(false);
+    let asked_with_engine_held = AtomicBool::new(false);
+    let cancel = || {
+        if converted.load(Ordering::Relaxed) && photocraft_text::shared().try_lock().is_err() {
+            asked_with_engine_held.store(true, Ordering::Relaxed);
+        }
+        converted.load(Ordering::Relaxed)
+    };
+    let progress = |f: f32| converted.store(converted.load(Ordering::Relaxed) || f >= 1.0, Ordering::Relaxed);
+    let r = photocraft_io::import_with("t.psd", &bytes, &Interrupt::new(&cancel, &progress));
+    assert!(matches!(r, Err(photocraft_io::IoError::Cancelled)), "{:?}", r.map(|_| ()));
+    assert!(asked_with_engine_held.load(Ordering::Relaxed), "Cancel is not checked while type layers are prepared");
 }
 
 #[test]
@@ -47,7 +72,7 @@ fn import_reports_monotonic_progress_per_layer() {
 
 #[test]
 fn cancelled_brush_import_fails() {
-    use photocraft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
+    use craft_psd::abr::{LegacyBrush, LegacyTip, write_v12};
     let brush = |name: &str| LegacyBrush {
         name: name.into(),
         spacing: 10,

@@ -2,7 +2,7 @@ use super::export::{CELL_SIZE, blend_options, is_meta, pi, rgbc, whole};
 use super::placed::enumv;
 use super::{
     BlendMode, Descriptor, Id, J, Map, ReferenceItem, SmartFilter, UNSUPPORTED_FILTER, UnicodeString, Value, bool_or, camera_raw, displace, enum_of, get_desc,
-    hue_sat, json, num, perspective_warp, text_of,
+    hue_sat, json, num, perspective_warp, puppet, text_of,
 };
 
 // ---------- the filters we model ----------
@@ -13,7 +13,7 @@ pub(super) struct Known {
     pub(super) filter_id: i32,
     /// `Nm  ` as Photoshop writes it (the menu item, with its ellipsis and mnemonic).
     pub(super) name: &'static str,
-    command: &'static str,
+    pub(super) command: &'static str,
 }
 
 /// A four-character PSD code as the big-endian integer Photoshop stores it as.
@@ -21,7 +21,7 @@ pub(crate) const fn code(c: &[u8; 4]) -> i32 {
     i32::from_be_bytes(*c)
 }
 
-const KNOWN: [Known; 53] = [
+const KNOWN: [Known; 56] = [
     Known { class: "GsnB", filter_id: code(b"GsnB"), name: "Gaussian Blur...", command: "filter.blur.gaussianBlur" },
     Known { class: "boxblur", filter_id: 840, name: "Box Blur...", command: "filter.blur.boxBlur" },
     Known { class: "MtnB", filter_id: code(b"MtnB"), name: "Motion Blur...", command: "filter.blur.motionBlur" },
@@ -50,6 +50,9 @@ const KNOWN: [Known; 53] = [
     Known { class: "Extr", filter_id: code(b"Extr"), name: "Extrude...", command: "filter.stylize.extrude" },
     Known { class: "Tls ", filter_id: code(b"Tls "), name: "Tiles...", command: "filter.stylize.tiles" },
     Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.adjustments.levels" },
+    // Levels saved with Auto: the same filter, holding a flag instead of values (#28028).
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoTone" },
+    Known { class: "Lvls", filter_id: code(b"Lvls"), name: "Levels...", command: "image.autoContrast" },
     Known { class: "Crvs", filter_id: code(b"Crvs"), name: "Curves...", command: "image.adjustments.curves" },
     // Shadows/Highlights at its defaults stores no `Fltr` (`hasoptions` false).
     Known { class: "adaptCorrect", filter_id: 781, name: "Shado&ws/Highlights...", command: "image.adjustments.shadowsHighlights" },
@@ -66,6 +69,7 @@ const KNOWN: [Known; 53] = [
     Known { class: "ShrM", filter_id: code(b"ShrM"), name: "Sharpen More", command: "filter.sharpen.sharpenMore" },
     Known { class: "ShrE", filter_id: code(b"ShrE"), name: "Sharpen Edges", command: "filter.sharpen.sharpenEdges" },
     Known { class: "Slrz", filter_id: code(b"Slrz"), name: "Solarize", command: "filter.stylize.solarize" },
+    Known { class: "NTSC", filter_id: code(b"NTSC"), name: "NTSC Colors", command: "filter.video.ntscColors" },
     // Smart Sharpen has a numeric filterID and a stringID class, like Box Blur.
     Known { class: SMART_SHARPEN, filter_id: 1131, name: "Smart Sharpen...", command: "filter.sharpen.smartSharpen" },
     Known { class: "DstS", filter_id: code(b"DstS"), name: "Dust & Scratches...", command: "filter.noise.dustAndScratches" },
@@ -92,7 +96,7 @@ const KNOWN: [Known; 53] = [
 pub(super) const LENSES: [(&[u8; 4], &str); 4] = [(b"Zm  ", "zoom"), (b"Nkn ", "prime35"), (b"Nkn1", "prime105"), (b"PnVs", "moviePrime")];
 
 /// Classes of the filters that have no options: Photoshop stores them without a `Fltr`.
-pub(super) const NO_OPTIONS: [&str; 11] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz"];
+pub(super) const NO_OPTIONS: [&str; 12] = ["Blr ", "BlrM", "Avrg", "Dspc", "FndE", "Fct ", "Frgm", "Shrp", "ShrM", "ShrE", "Slrz", "NTSC"];
 
 // ---------- Smart Sharpen and Dust & Scratches ----------
 //
@@ -216,9 +220,8 @@ fn int_in(f: &Descriptor, key: &str, lo: i32, hi: i32) -> Option<i32> {
     int(f, key).filter(|v| (lo..=hi).contains(v))
 }
 
-/// True when `f` holds only the given keys, each at most once. A filter with a setting we don't
-/// know about (Radial Blur's off-centre centre, for one) or a repeated one is kept verbatim rather
-/// than losing that setting.
+/// True when `f` holds only the given keys, each at most once. A filter with an unknown or
+/// repeated setting is kept verbatim rather than losing that setting.
 fn only_keys(f: &Descriptor, keys: &[&str]) -> bool {
     f.items.iter().all(|(k, _)| keys.iter().any(|x| k.is(x))) && keys.iter().all(|key| f.items.iter().filter(|(k, _)| k.is(key)).count() <= 1)
 }
@@ -299,6 +302,36 @@ pub(super) fn adjustment_list(d: &Descriptor) -> Option<Vec<&Descriptor>> {
             _ => None,
         })
         .collect()
+}
+
+/// The flags a Levels entry carries in place of values when it was saved with Auto (#28028).
+const AUTO_FLAGS: [&str; 6] = ["auto", "autoContrast", "autoNeutrals", "autoBlackWhite", "autoMachineLearning", "autoFaces"];
+
+/// The flags that alone stand for an algorithm PhotoCraft has, and the command that runs it.
+pub(super) const AUTO_COMMANDS: [(&str, &str); 2] = [("auto", "image.autoTone"), ("autoContrast", "image.autoContrast")];
+
+/// The Auto flags that are on in a Levels entry holding no values of its own; values beside a flag are its result.
+fn auto_flags(entry: &Descriptor) -> Vec<&'static str> {
+    if ["Inpt", "Gmm ", "Otpt"].iter().any(|k| entry.get(k).is_some()) {
+        return Vec::new();
+    }
+    AUTO_FLAGS.into_iter().filter(|k| matches!(entry.get(k), Some(Value::Boolean(true)))).collect()
+}
+
+/// A Levels filter's command and parameters. `None`, which keeps the filter as the file has it, for Auto settings
+/// PhotoCraft can't compute: read as values they would be a Levels that changes nothing. So does a key beside the flags
+/// that PhotoCraft doesn't know, which the Auto command has no place for.
+fn levels_filter(f: &Descriptor) -> Option<(&'static str, J)> {
+    let entries = adjustment_list(f)?;
+    if entries.iter().all(|entry| auto_flags(entry).is_empty()) {
+        return Some(("image.adjustments.levels", levels_params(f)?));
+    }
+    let [entry] = entries[..] else { return None };
+    let [flag] = auto_flags(entry)[..] else { return None };
+    if !channel_key(entry)?.is_empty() || entry.items.iter().any(|(k, _)| !k.is("Chnl") && !AUTO_FLAGS.iter().any(|flag| k.is(flag))) {
+        return None;
+    }
+    AUTO_COMMANDS.iter().find(|(name, _)| *name == flag).map(|(_, command)| (*command, json!({})))
 }
 
 fn levels_params(f: &Descriptor) -> Option<J> {
@@ -468,6 +501,13 @@ const WAVE_KEYS: [&str; 10] = ["Wvtp", "NmbG", "WLMn", "WLMx", "AmMn", "AmMx", "
 pub(super) fn known_params(class: &str, f: Option<&Descriptor>, item: &Descriptor) -> Option<(&'static str, J)> {
     let k = KNOWN.iter().find(|k| k.class == class)?;
     let params = match f {
+        // Rebuilding an editable NTSC entry drops fields outside the settings-free form.
+        None if class == "NTSC"
+            && (!matches!(item.get("hasoptions"), None | Some(Value::Boolean(false)))
+                || !only_keys(item, &["Nm  ", "blendOptions", "enab", "hasoptions", "FrgC", "BckC", "filterID"])) =>
+        {
+            return None;
+        }
         None if class == "adaptCorrect" || class == "Invr" || NO_OPTIONS.contains(&class) => json!({}),
         None => return None,
         Some(f) => distort_filter_params(class, f)
@@ -541,11 +581,23 @@ fn blur_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             "quality": enum_name(f, "SmBQ", "SmBQ", &SMART_BLUR_QUALITY)?,
             "mode": enum_name(f, "SmBM", "SmBM", &SMART_BLUR_MODE)?,
         }),
-        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ"]) => json!({
-            "amount": int_in(f, "Amnt", 1, 100)?,
-            "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
-            "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
-        }),
+        ("RdlB", Some(f)) if only_keys(f, &["Amnt", "BlrM", "BlrQ", "Cntr"]) => {
+            let mut params = json!({
+                "amount": int_in(f, "Amnt", 1, 100)?,
+                "method": enum_name(f, "BlrM", "BlrM", &RADIAL_METHOD)?,
+                "quality": enum_name(f, "BlrQ", "BlrQ", &RADIAL_QUALITY)?,
+            });
+            if let Some(value) = f.get("Cntr") {
+                let Value::Descriptor(centre) = value else { return None };
+                if !centre.class_id.is("Pnt ") || !centre.name.to_string_lossy().is_empty() || !exact_keys(centre, &["Hrzn", "Vrtc"]) {
+                    return None;
+                }
+                // A centre beyond the edge blurs from the nearest point inside.
+                params["centerX"] = json!(double(centre, "Hrzn")?.clamp(0.0, 1.0));
+                params["centerY"] = json!(double(centre, "Vrtc")?.clamp(0.0, 1.0));
+            }
+            params
+        }
         _ => return None,
     })
 }
@@ -610,7 +662,6 @@ fn other_filter_params(class: &str, f: &Descriptor) -> Option<J> {
             let lens = enum_name(f, "Lns ", "Lns ", &LENSES)?;
             json!({"brightness": int(f, "Brgh")?, "centerX": double(centre, "Hrzn")?, "centerY": double(centre, "Vrtc")?, "lens": lens})
         }
-        ("Lvls", Some(f)) => levels_params(f)?,
         ("Crvs", Some(f)) => curves_params(f)?,
         _ => return None,
     })
@@ -684,8 +735,11 @@ fn coloured_params(class: &str, item: &Descriptor, f: &Descriptor) -> Option<(&'
     Some((k.command, p))
 }
 
+/// The seed a render filter draws with (engine `filters_ext::seed`) as its 32-bit pattern: a whole
+/// number's low 32 bits, so a negative seed is kept, a fraction rounded, anything else 0.
 pub(super) fn seed_param(p: &J) -> Value {
-    Value::Integer(p.get("seed").and_then(J::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or(0) as i32)
+    let seed = p.get("seed").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|n| n.round() as i64)));
+    Value::Integer(seed.unwrap_or(0) as i32)
 }
 
 /// `filter.filterGallery` params for a `GEfc` filter item; `None` when an effect or setting is
@@ -781,10 +835,10 @@ pub(super) fn gallery_item(f: &SmartFilter) -> Result<Descriptor, String> {
         let params = e.get("params").filter(|v| v.is_object()).unwrap_or(e);
         if let Some(k) = params.as_object().and_then(|o| {
             o.keys().find(|k| {
-                !is_meta(k)
-                    && !["filter", "params", "visible"].contains(&k.as_str())
-                    && !g.settings.iter().any(|(_, ours)| ours == k)
-                    && !(key == "halftonePattern" && *k == "patternType")
+                !(is_meta(k)
+                    || ["filter", "params", "visible"].contains(&k.as_str())
+                    || g.settings.iter().any(|(_, ours)| ours == k)
+                    || key == "halftonePattern" && *k == "patternType")
             })
         }) {
             return Err(format!("gallery setting `{key}.{k}` has no PSD equivalent"));
@@ -867,8 +921,10 @@ pub fn filter_from_item(item: &Descriptor) -> SmartFilter {
         Some(displace::CLASS) => displace::import_params(item).map(|p| (displace::COMMAND, p)),
         Some(hue_sat::CLASS) => fltr.and_then(hue_sat::import_params).map(|p| (hue_sat::COMMAND, p)),
         Some(perspective_warp::CLASS) => perspective_warp::import_params(item).map(|p| (perspective_warp::COMMAND, p)),
+        Some(puppet::CLASS) => puppet::import_params(item).map(|p| (puppet::COMMAND, p)),
         Some(GALLERY_CLASS) => fltr.and_then(|f| gallery_params(item, f)).map(|p| (GALLERY_COMMAND, p)),
         Some(c @ ("Fbrs" | "Clds" | "DfrC")) => fltr.and_then(|f| coloured_params(c, item, f)),
+        Some("Lvls") => fltr.and_then(levels_filter),
         // A `Fltr` that is there but not a descriptor is settings we can't read: kept verbatim
         // rather than taken for a filter stored without options (which would drop it on save).
         _ if fltr.is_none() && item.get("Fltr").is_some() => None,

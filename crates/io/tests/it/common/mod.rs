@@ -153,7 +153,14 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
             Adjustment::Threshold { level: g(100) },
             Adjustment::Posterize { levels: 5 },
             Adjustment::BrightnessContrast { brightness: 20.0, contrast: -10.0, legacy: false },
-            Adjustment::HueSaturation { hue: 30.0, saturation: -20.0, lightness: 5.0, colorize: false, ranges: photocraft_doc::adjust::HueRange::defaults() },
+            Adjustment::HueSaturation {
+                hue: 30.0,
+                saturation: -20.0,
+                lightness: 5.0,
+                colorize: false,
+                ranges: photocraft_doc::adjust::HueRange::defaults(),
+                inactive: None,
+            },
             Adjustment::Exposure { exposure: 0.5, offset: 0.0, gamma: 1.0 },
             Adjustment::Levels {
                 master: LevelsChannel { in_black: g(10), in_white: g(240), gamma: 1.2, out_black: 0.0, out_white: 1.0 },
@@ -177,13 +184,22 @@ pub fn gen_doc(mode: ColorMode, depth: SampleType, f: Features) -> Document {
         // Colour adjustments (Photoshop offers them for colour documents only: they would tint
         // a grayscale composite).
         let colour = vec![
-            Adjustment::Vibrance { vibrance: 40.0, saturation: -10.0 },
+            Adjustment::Vibrance { vibrance: 40.0, saturation: -10.0, temperature: 0.0, tint: 0.0, use_legacy: true },
             Adjustment::ColorBalance { shadows: [10.0, 0.0, -5.0], midtones: [0.0, 20.0, 0.0], highlights: [-30.0, 0.0, 15.0], preserve_luminosity: true },
             Adjustment::BlackWhite { weights: [50.0, 60.0, 40.0, 60.0, 20.0, 70.0], tint: Some([1.0, 0.8, 0.6]) },
             Adjustment::PhotoFilter { color: [1.0, f32::from(32768u16) / 65535.0, 0.0], density: 0.25, preserve_luminosity: false },
-            Adjustment::ChannelMixer { matrix: [[0.8, 0.2, 0.0, 0.0], [0.0, 1.0, 0.0, 0.1], [0.1, 0.0, 0.9, 0.0]], monochrome: false },
+            Adjustment::ChannelMixer { matrix: [[0.8, 0.2, 0.0, 0.0], [0.0, 1.0, 0.0, 0.1], [0.1, 0.0, 0.9, 0.0]], monochrome: false, cmyk: None },
         ];
-        let adjs = adjs.into_iter().chain(colour.into_iter().filter(|_| mode != ColorMode::Grayscale));
+        // A CMYK document's Channel Mixer has ink outputs (#8047).
+        let colour = colour.into_iter().map(|a| match a {
+            Adjustment::ChannelMixer { monochrome, .. } if mode == ColorMode::Cmyk => Adjustment::ChannelMixer {
+                matrix: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
+                monochrome,
+                cmyk: Some([[0.8, 0.2, 0.0, 0.1, 0.0], [0.0, 1.0, 0.0, 0.0, 0.1], [0.1, 0.0, 0.9, 0.0, 0.0], [0.2, 0.2, 0.2, 0.8, -0.05]]),
+            },
+            other => other,
+        });
+        let adjs = adjs.into_iter().chain(colour.filter(|_| mode != ColorMode::Grayscale));
         for (i, a) in adjs.enumerate() {
             let mut l = Layer::new(format!("adj {i}"), LayerContent::Adjustment(a));
             l.opacity = g(if i % 2 == 0 { 255 } else { 128 });
@@ -310,7 +326,10 @@ pub fn assert_docs_eq(a: &Document, b: &Document) {
     assert_eq!(a.depth, b.depth);
     assert!((a.resolution_dpi - b.resolution_dpi).abs() < 1e-3, "dpi");
     assert_eq!(a.icc_profile, b.icc_profile, "icc");
-    assert_eq!(a.metadata, b.metadata, "metadata");
+    // A document opened from a layered PSD also holds the file's merged image for its next save
+    // (#4089), which a document made here has no file for.
+    let unkept = |d: &Document| Metadata { psd_merged: None, ..d.metadata.clone() };
+    assert_eq!(unkept(a), unkept(b), "metadata");
     assert_eq!(a.guides, b.guides, "guides");
     assert_eq!(a.channels.len(), b.channels.len(), "alpha channels");
     for (x, y) in a.channels.iter().zip(&b.channels) {
@@ -360,7 +379,7 @@ fn tone_space(mode: ColorMode) -> photocraft_doc::adjust::ToneSpace {
 /// - blocks with inner lengths (`PlLd`, `SoLd`, `SoLE`, `lnk2`/`lnk3`/`lnkD`, `lfx2`)
 ///   re-parse exactly (`TaggedBlock::check_structure`).
 pub fn strict_block_errors(bytes: &[u8]) -> Vec<String> {
-    let file = match photocraft_psd::PsdFile::from_bytes(bytes) {
+    let file = match craft_psd::PsdFile::from_bytes(bytes) {
         Ok(f) => f,
         Err(e) => return vec![format!("parse: {e}")],
     };
@@ -374,8 +393,8 @@ pub fn strict_block_errors(bytes: &[u8]) -> Vec<String> {
         let pad = li.padding.as_ref().map_or(body % 2, |p| p.len() as u64);
         // In a global `Lr16`/`Lr32` block the padding to 4 follows the block, outside its length.
         let after = match &file.layer_info_placement {
-            photocraft_psd::LayerInfoPlacement::GlobalBlock { padding, .. } => padding.as_ref().map_or((4 - (body + pad) % 4) % 4, |p| p.len() as u64),
-            photocraft_psd::LayerInfoPlacement::Section => 0,
+            craft_psd::LayerInfoPlacement::GlobalBlock { padding, .. } => padding.as_ref().map_or((4 - (body + pad) % 4) % 4, |p| p.len() as u64),
+            craft_psd::LayerInfoPlacement::Section => 0,
         };
         if (body + pad + after) % 4 != 0 {
             errs.push(format!("layer info: {body} bytes + {pad} padding is not a multiple of 4"));

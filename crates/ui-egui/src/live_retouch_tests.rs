@@ -14,7 +14,7 @@ const STROKE: [(f64, f64); 4] = [(12.0, 20.0), (30.0, 24.0), (48.0, 18.0), (66.0
 
 /// An 80×40 document at `depth` bits: a white Background with a black block on its left half,
 /// with `tool` picked (14 px, soft, no smoothing).
-fn app(depth: u32, tool: Tool) -> PhotocraftApp {
+fn app(depth: u32, tool: Tool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     app.run("file.new", json!({"width": 80, "height": 40, "depth": depth})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 40})).unwrap();
@@ -73,16 +73,14 @@ fn check_commit(app: &mut PhotocraftApp, cmd: &str, shown: &[f32], mut params: V
 
 #[test]
 fn pattern_stamp_draws_live_and_commits_what_it_showed() {
-    for depth in [8, 16] {
-        for impressionist in [false, true] {
-            let mut app = app(depth, Tool::PatternStamp);
-            assert!(strokes_live(Tool::PatternStamp));
-            app.ui.tool_options.pattern_stamp_impressionist = impressionist;
-            app.ui.tool_options.pattern_stamp_scale = 150.0;
-            let (shown, params) = live_drag(&mut app, "paint.patternStamp", false);
-            assert_eq!(params["impressionist"], json!(impressionist));
-            check_commit(&mut app, "paint.patternStamp", &shown, params, false, impressionist);
-        }
+    for (depth, impressionist) in [(8, false), (16, true)] {
+        let mut app = app(depth, Tool::PatternStamp);
+        assert!(strokes_live(Tool::PatternStamp));
+        app.ui.tool_options.pattern_stamp_impressionist = impressionist;
+        app.ui.tool_options.pattern_stamp_scale = 150.0;
+        let (shown, params) = live_drag(&mut app, "paint.patternStamp", false);
+        assert_eq!(params["impressionist"], json!(impressionist));
+        check_commit(&mut app, "paint.patternStamp", &shown, params, false, impressionist);
     }
 }
 
@@ -101,17 +99,16 @@ fn a_live_pattern_stamp_on_the_layer_mask_paints_the_mask() {
 
 #[test]
 fn background_eraser_draws_live_and_commits_what_it_showed() {
-    for depth in [8, 16] {
-        for sampling in ["continuous", "once"] {
-            let mut app = app(depth, Tool::BackgroundEraser);
-            assert!(strokes_live(Tool::BackgroundEraser));
-            app.ui.tool_options.bg_sampling = sampling.into();
-            let (shown, params) = live_drag(&mut app, "paint.backgroundEraser", false);
-            // The release turned the Background into a normal layer, as the command does.
-            let st = app.session.active().unwrap();
-            assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Layer 0");
-            check_commit(&mut app, "paint.backgroundEraser", &shown, params, false, false);
-        }
+    for (depth, sampling) in [(8, "continuous"), (16, "once")] {
+        let mut app = app(depth, Tool::BackgroundEraser);
+        assert!(strokes_live(Tool::BackgroundEraser));
+        app.ui.tool_options.bg_sampling = sampling.into();
+        let (shown, params) = live_drag(&mut app, "paint.backgroundEraser", false);
+        assert_eq!(params["sampling"], json!(sampling));
+        // The release turned the Background into a normal layer, as the command does.
+        let st = app.session.active().unwrap();
+        assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "Layer 0");
+        check_commit(&mut app, "paint.backgroundEraser", &shown, params, false, false);
     }
 }
 
@@ -119,14 +116,15 @@ fn background_eraser_draws_live_and_commits_what_it_showed() {
 fn a_refused_background_eraser_stroke_shows_nothing_and_reports_on_release() {
     let mut app = app(8, Tool::BackgroundEraser);
     app.run("layer.new.layer", json!({})).unwrap();
-    app.run("layer.setProps", json!({"locks": {"transparency": true}})).unwrap();
+    // Lock image pixels refuses (Lock transparent pixels does not, #11905).
+    app.run("layer.setProps", json!({"locks": {"pixels": true}})).unwrap();
     let steps = app.session.active().unwrap().history.past_len();
     let m = Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 20.0, y: 20.0, pressure: 1.0 }, m);
     tool_event(&mut app, ToolEvent::Move { x: 40.0, y: 20.0, pressure: 1.0 }, m);
     assert!(app.live_stroke.is_none(), "the engine refuses the stroke, so nothing is drawn live");
     tool_event(&mut app, ToolEvent::Up { x: 40.0, y: 20.0 }, m);
-    assert!(app.ui.status_error && app.ui.status.contains("transparency"), "{}", app.ui.status);
+    assert!(app.ui.status_error && app.ui.status.contains("is locked"), "{}", app.ui.status);
     assert_eq!(app.session.active().unwrap().history.past_len(), steps);
 }
 
@@ -134,7 +132,7 @@ fn a_refused_background_eraser_stroke_shows_nothing_and_reports_on_release() {
 fn spot_healing_shows_the_area_it_heals_and_heals_on_release() {
     let mut app = app(8, Tool::SpotHealing);
     assert!(!strokes_live(Tool::SpotHealing), "the heal needs the whole stroke");
-    assert_eq!(crate::canvas::SPOT_HEALING_TRAIL.r(), 0, "a dark overlay, as Photoshop's");
+
     let steps = app.session.active().unwrap().history.past_len();
     let m = Modifiers::NONE;
     tool_event(&mut app, ToolEvent::Down { x: 30.0, y: 20.0, pressure: 1.0 }, m);

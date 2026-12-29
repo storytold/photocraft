@@ -66,17 +66,36 @@ fn params() -> Vec<Value> {
 fn precheck_agrees_with_execute() {
     let mut disagreements = Vec::new();
     for id in PRECHECKED {
-        for p in params() {
-            for name in STATES {
-                // A fresh session for each call: execute changes it.
-                let mut s = state(name);
+        for name in STATES {
+            // A call that ran changed the session, so the next one gets a fresh one; a refused call
+            // leaves it as it was.
+            let mut s = state(name);
+            for p in params() {
                 let pre = s.precheck(id, &p).is_ok();
                 let ran = s.execute(id, p.clone()).is_ok();
                 if pre != ran {
                     disagreements.push(format!("{id} {p} on {name}: precheck {pre}, execute {ran}"));
                 }
+                if ran {
+                    s = state(name);
+                }
             }
         }
     }
     assert!(disagreements.is_empty(), "{disagreements:#?}");
+}
+
+#[test]
+fn precheck_reports_file_new_value_errors_like_execute() {
+    for p in
+        [json!({"width": 0}), json!({"width": 300_001}), json!({"height": "x"}), json!({"mode": "Bogus"}), json!({"width": 0, "name": 5}), json!({"name": 5})]
+    {
+        let pre = Session::new().precheck("file.new", &p).unwrap_err().to_string();
+        let ran = Session::new().execute("file.new", p.clone()).unwrap_err().to_string();
+        assert_eq!(pre, ran, "{p}");
+    }
+    // Where both checks fail, the value check's message (not the parameter check's) wins, as in dispatch.
+    let both = Session::new().precheck("file.new", &json!({"width": 0, "name": 5})).unwrap_err().to_string();
+    assert_eq!(both, "invalid parameters for `file.new`: `name` must be a string");
+    Session::new().precheck("file.new", &json!({"width": 64, "height": 32})).unwrap();
 }

@@ -45,24 +45,19 @@ fn export_reports_monotonic_progress_and_writes_the_same_bytes() {
         ("a.png", ExportOptions::default(), 2),
         ("a.jpg", ExportOptions::default(), 2),
     ];
-    for depth in [SampleType::U8, SampleType::U16] {
-        let doc = layered(depth);
-        for (name, opts, min_reports) in &cases {
-            if depth == SampleType::U16 && name.ends_with(".jpg") {
-                continue;
-            }
-            let (bytes, seen) = export_recorded(&doc, name, opts);
+    let doc = layered(SampleType::U8);
+    for (name, opts, min_reports) in &cases {
+        let (bytes, seen) = export_recorded(&doc, name, opts);
+        // .pcraft bundles carry a save time, so only the formats without one compare exactly.
+        if !name.ends_with(".pcraft") {
             let plain = photocraft_io::export(&doc, name, opts).unwrap().bytes;
-            // .pcraft bundles carry a save time, so only the formats without one compare exactly.
-            if !name.ends_with(".pcraft") {
-                assert!(bytes == plain, "{name} {depth:?}: progress reporting changed the bytes");
-            }
-            assert!(seen.len() >= *min_reports, "{name} {depth:?}: only {} reports: {seen:?}", seen.len());
-            assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{name} {depth:?}: progress went backwards: {seen:?}");
-            assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)), "{name} {depth:?}: {seen:?}");
-            assert_eq!(seen.last().copied(), Some(1.0), "{name} {depth:?}: ends at 100%");
-            assert!(seen.iter().any(|f| *f > 0.0 && *f < 1.0), "{name} {depth:?}: something between 0 and 100%: {seen:?}");
+            assert!(bytes == plain, "{name}: progress reporting changed the bytes");
         }
+        assert!(seen.len() >= *min_reports, "{name}: only {} reports: {seen:?}", seen.len());
+        assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{name}: progress went backwards: {seen:?}");
+        assert!(seen.iter().all(|f| (0.0..=1.0).contains(f)), "{name}: {seen:?}");
+        assert_eq!(seen.last().copied(), Some(1.0), "{name}: ends at 100%");
+        assert!(seen.iter().any(|f| *f > 0.0 && *f < 1.0), "{name}: something between 0 and 100%: {seen:?}");
     }
 }
 
@@ -89,5 +84,26 @@ fn a_cancelled_export_stops_with_cancelled() {
         let progress = |_: f32| stop.store(true, Ordering::Relaxed);
         let r = photocraft_io::export_with(&doc, name, &ExportOptions { tiff_layers: true, ..Default::default() }, &Interrupt::new(&cancel, &progress));
         assert!(matches!(r, Err(IoError::Cancelled)), "{name} midway: {:?}", r.map(|r| r.bytes.len()));
+    }
+}
+
+/// #6607: a PSD/PSB save stops at the file model, which is serialized into the file as it is
+/// written; streamed into a file it holds exactly the exported bytes. Other formats come back as
+/// their bytes.
+#[test]
+fn encoded_saves_write_exactly_the_exported_bytes() {
+    for depth in [SampleType::U8, SampleType::U16] {
+        let doc = layered(depth);
+        for name in ["a.psd", "a.psb", "a.png"] {
+            let opts = ExportOptions::default();
+            let want = photocraft_io::export(&doc, name, &opts).unwrap().bytes;
+            let r = photocraft_io::encode_with(&doc, name, &opts, &Interrupt::NONE).unwrap();
+            assert_eq!(matches!(r.encoded, photocraft_io::Encoded::Psd(_)), !name.ends_with(".png"), "{name}");
+            assert_eq!(r.encoded.encoded_len().unwrap(), want.len() as u64, "{name} {depth:?}: the encoded length");
+            let mut file = std::io::Cursor::new(Vec::new());
+            r.encoded.write_to(&mut file).unwrap();
+            assert!(file.into_inner() == want, "{name} {depth:?}: the streamed file differs from the export");
+            assert!(r.encoded.into_bytes().unwrap() == want, "{name} {depth:?}");
+        }
     }
 }

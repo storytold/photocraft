@@ -1,7 +1,7 @@
 //! Lasso shapes built straight into tiles (#8783): only the tiles an edge crosses are rasterised,
 //! and every tile wholly inside the polygon shares one solid tile, so a thin lasso across a huge
 //! canvas costs the tiles along its edges, not its bounding box. The bytes are those
-//! [`super::polygon`] gives over the canvas.
+//! [`super::lasso_window`] gives over the canvas.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -18,6 +18,44 @@ const TS: usize = TILE_SIZE as usize;
 /// worth, 256 MB as GRAY8. A thin shape touches a whole tile wherever it passes, so this, not
 /// its area, bounds what painting it allocates.
 pub const MAX_PAINTED_TILES: usize = (1 << 28) / (TS * TS);
+/// Most edge crossings a polygon may need: every edge is visited on each sub-row it spans, so
+/// many tall, overlapping edges multiply work the tile count never shows.
+pub const MAX_EDGE_SAMPLES: u64 = 1 << 28;
+
+/// Which points a self-crossing outline holds, from how often it winds round them.
+#[derive(Clone, Copy)]
+pub(super) enum FillRule {
+    /// An odd number of times.
+    EvenOdd,
+    /// Any number of times but zero.
+    NonZero,
+}
+
+/// Which way the edge `a`–`b` crosses a row: 1 downwards, -1 upwards.
+pub(super) fn direction(a: (f32, f32), b: (f32, f32)) -> i32 {
+    if a.1 < b.1 { 1 } else { -1 }
+}
+
+/// The filled spans of a row from its edge `crossings` (x and [`direction`], sorted by x).
+pub(super) fn filled_spans(crossings: &[(f32, i32)], rule: FillRule) -> impl Iterator<Item = (f32, f32)> + '_ {
+    let inside = move |winding: i32| match rule {
+        FillRule::EvenOdd => winding % 2 != 0,
+        FillRule::NonZero => winding != 0,
+    };
+    let (mut winding, mut start) = (0, 0.0);
+    crossings.iter().filter_map(move |&(x, d)| {
+        let was = inside(winding);
+        winding += d;
+        match (was, inside(winding)) {
+            (false, true) => {
+                start = x;
+                None
+            }
+            (true, false) => Some((start, x)),
+            _ => None,
+        }
+    })
+}
 
 /// The part of the segment `a`–`b` inside `r` (Liang–Barsky), or `None` when it misses it.
 pub(crate) fn clip_segment(a: (f32, f32), b: (f32, f32), r: Rect) -> Option<((f32, f32), (f32, f32))> {
@@ -85,7 +123,7 @@ pub fn polygon_edge_tiles(points: &[(f32, f32)], clip: Rect, limit: usize) -> Op
     Some(set)
 }
 
-/// One polygon edge, as [`super::polygon`] keeps it.
+/// One polygon edge, as [`super::lasso_window`] keeps it.
 struct Edge {
     top: f32,
     bottom: f32,
@@ -93,8 +131,20 @@ struct Edge {
     b: (f32, f32),
 }
 
-/// The anti-aliased (even-odd) polygon through `points`, cut to `clip`, as a GRAY8 selection: the
-/// bytes of [`super::polygon`] over `clip`, quantised. Edge tiles are rasterised, tiles wholly
+/// Edge samples rasterizing `points` over the rows of `clip` costs at `sub` sub-rows per row: every
+/// edge is visited on every sub-row it spans, so this is the work, to compare with [`MAX_EDGE_SAMPLES`].
+pub fn polygon_edge_samples(points: &[(f32, f32)], clip: Rect, sub: u64) -> u64 {
+    let (y0, y1) = (clip.y0 as f32, clip.y1 as f32);
+    points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .filter(|(a, b)| a.1 < b.1 || b.1 < a.1)
+        .map(|(a, b)| ((a.1.max(b.1).min(y1) - a.1.min(b.1).max(y0)).max(0.0) as u64 + 1).saturating_mul(sub))
+        .fold(0u64, u64::saturating_add)
+}
+
+/// The anti-aliased lasso outline through `points`, cut to `clip`, as a GRAY8 selection: the
+/// bytes of [`super::lasso_window`] over `clip`, quantised. Edge tiles are rasterised, tiles wholly
 /// inside share one solid tile. `None` when the edges cross more than [`MAX_PAINTED_TILES`] tiles.
 pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
     let mut s = Surface::new(PixelFormat::GRAY8);
@@ -102,9 +152,13 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
     if area.is_empty() {
         return Some(s);
     }
-    let edge_tiles = polygon_edge_tiles(points, clip, MAX_PAINTED_TILES)?;
     const SUB: usize = 4;
-    // Sample rows as `polygon` over `clip` takes them, so the bytes match.
+    // The cheap sum of edge samples first: an outline past it is refused before any tile discovery.
+    if polygon_edge_samples(points, clip, SUB as u64) > MAX_EDGE_SAMPLES {
+        return None;
+    }
+    let edge_tiles = polygon_edge_tiles(points, clip, MAX_PAINTED_TILES)?;
+    // Sample rows as `lasso_window` over `clip` takes them, so the bytes match.
     let sample_y = |y: i32, k: usize| clip.y0 as f32 + (y - clip.y0) as f32 + (k as f32 + 0.5) / SUB as f32;
     let mut edges: Vec<Edge> = points
         .iter()
@@ -120,10 +174,10 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
         })
         .collect();
     edges.sort_by(|p, q| p.top.total_cmp(&q.top));
-    let crossings = |e: &[&Edge], y: f32, xs: &mut Vec<f32>| {
+    let crossings = |e: &[&Edge], y: f32, xs: &mut Vec<(f32, i32)>| {
         xs.clear();
-        xs.extend(e.iter().map(|&&Edge { a, b, .. }| a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0)));
-        xs.sort_by(f32::total_cmp);
+        xs.extend(e.iter().map(|&&Edge { a, b, .. }| (a.0 + (y - a.1) / (b.1 - a.1) * (b.0 - a.0), direction(a, b))));
+        xs.sort_by(|p, q| p.0.total_cmp(&q.0));
     };
     let full = s.solid_tile(&[1.0]);
     let blank = s.solid_tile(&[0.0]);
@@ -137,18 +191,23 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
         let (first, last) = (sample_y(rows.y0, 0), sample_y(rows.y1 - 1, SUB - 1));
         let reach = edges.partition_point(|e| e.top <= last);
         let band_edges = edges.get(..reach).unwrap_or_default();
-        let mut xs: Vec<f32> = Vec::new();
+        let mut xs: Vec<(f32, i32)> = Vec::new();
         // Tiles no edge crosses are wholly in or out: one sample row decides them all.
         let y_mid = sample_y(rows.y0 + rows.height() as i32 / 2, 0);
         let mid: Vec<&Edge> = band_edges.iter().filter(|e| e.top <= y_mid && e.bottom > y_mid).collect();
         crossings(&mid, y_mid, &mut xs);
+        // The tiles of a band come left to right, so the winding is carried along.
+        let (mut passed, mut winding) = (xs.iter().peekable(), 0);
         for tc in rows.tiles() {
             if cols.binary_search(&tc).is_ok() {
                 continue;
             }
             let tr = tc.rect().intersect(&rows);
             let cx = (tr.x0 + tr.x1) as f32 / 2.0;
-            if xs.partition_point(|x| *x <= cx) % 2 == 0 {
+            while let Some((_, d)) = passed.next_if(|(x, _)| *x <= cx) {
+                winding += d;
+            }
+            if winding == 0 {
                 continue;
             }
             if tr == tc.rect() {
@@ -162,7 +221,7 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
         if cols.is_empty() {
             return out;
         }
-        // The edge tiles: `polygon`'s scanline, accumulated only over their columns.
+        // The edge tiles: `lasso_window`'s scanline, accumulated only over their columns.
         let x_of = |tc: &TileCoord| tc.rect().intersect(&rows);
         let spans: Vec<Rect> = cols.iter().map(x_of).collect();
         let mut acc = vec![0.0f32; cols.len() * TS];
@@ -182,8 +241,8 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
                     continue;
                 }
                 crossings(&active, sy, &mut xs);
-                for pair in xs.as_chunks::<2>().0 {
-                    let (x0, x1) = ((pair[0] - origin).max(0.0), (pair[1] - origin).min(clip.width() as f32));
+                for span in filled_spans(&xs, FillRule::NonZero) {
+                    let (x0, x1) = ((span.0 - origin).max(0.0), (span.1 - origin).min(clip.width() as f32));
                     if x1 <= x0 {
                         continue;
                     }
@@ -202,7 +261,8 @@ pub fn polygon_surface(points: &[(f32, f32)], clip: Rect) -> Option<Surface> {
             }
             for ((r, tile), row) in spans.iter().zip(&mut tiles).zip(acc.as_chunks::<TS>().0) {
                 let base = y.rem_euclid(TILE_SIZE) as usize * TS + r.x0.rem_euclid(TILE_SIZE) as usize;
-                let Some(dst) = tile.bytes_mut().get_mut(base..base + r.width() as usize) else { continue };
+                let mut data = tile.bytes_mut();
+                let Some(dst) = data.get_mut(base..base + r.width() as usize) else { continue };
                 for (d, v) in dst.iter_mut().zip(row) {
                     *d = (v.min(1.0).clamp(0.0, 1.0) * 255.0).round() as u8;
                 }
@@ -237,7 +297,7 @@ mod tests {
 
     /// The dense rasteriser over `clip`, quantised as the Lasso stores it.
     fn dense(points: &[(f32, f32)], clip: Rect) -> Surface {
-        let m: Vec<u8> = super::super::polygon(points, clip, true).iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+        let m: Vec<u8> = super::super::lasso_window(points, clip, clip, true).iter().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
         let mut s = Surface::from_interleaved(PixelFormat::GRAY8, clip, &m);
         s.prune();
         s
@@ -246,11 +306,24 @@ mod tests {
     #[test]
     fn matches_the_dense_polygon() {
         let clip = Rect::new(-40, 10, 1300, 900);
-        let shapes: [&[(f32, f32)]; 6] = [
+        let shapes: [&[(f32, f32)]; 7] = [
             &[(10.5, 20.25), (1200.0, 40.0), (600.0, 880.7)],
             // Whole tiles inside, edges exactly on tile boundaries.
             &[(0.0, 256.0), (768.0, 256.0), (768.0, 768.0), (0.0, 768.0)],
-            // Self-intersecting (even-odd), past the clip.
+            // Twice round the same way (#33243): whole tiles wound round twice.
+            &[
+                (10.0, 20.0),
+                (1200.0, 20.0),
+                (1200.0, 890.0),
+                (10.0, 890.0),
+                (10.0, 20.0),
+                (200.0, 200.0),
+                (1000.0, 200.0),
+                (1000.0, 800.0),
+                (200.0, 800.0),
+                (200.0, 200.0),
+            ],
+            // Self-intersecting, past the clip.
             &[(-300.0, -50.0), (1500.0, 950.0), (1500.0, -50.0), (-300.0, 950.0)],
             &[(100.0, 100.0), (101.0, 100.0), (100.5, 700.0)],
             &[(5.0, 15.0), (5.0, 15.0), (5.0, 15.0)],
@@ -266,6 +339,16 @@ mod tests {
 
     /// A thin sliver across a 100,000 px canvas: only the tiles along it are built (the dense
     /// rasteriser allocated its 10-billion-pixel bounding box; the #8783 review).
+    #[test]
+    fn many_tall_overlapping_edges_are_refused_before_rasterising() {
+        // Coincident edges cover few tiles but are each visited on every sub-row they span.
+        let clip = Rect::new(0, 0, 4, 1 << 15);
+        let points: Vec<(f32, f32)> = (0..20_000).map(|i| if i % 2 == 0 { (1.0, 0.0) } else { (2.0, (1 << 15) as f32) }).collect();
+        assert!(polygon_edge_tiles(&points, clip, MAX_PAINTED_TILES).is_some(), "the tile check alone admits it");
+        assert!(polygon_surface(&points, clip).is_none());
+        assert!(polygon_surface(&points[..20], clip).is_some(), "a few such edges are fine");
+    }
+
     #[test]
     fn a_thin_sliver_across_a_huge_canvas_costs_its_edge_tiles() {
         let clip = Rect::new(0, 0, 100_000, 100_000);

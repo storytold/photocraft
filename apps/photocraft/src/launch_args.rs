@@ -31,6 +31,10 @@ pub(crate) struct LaunchArgs {
     /// Start with the CPU renderer for this launch (after a graphics driver crash)
     #[arg(long)]
     pub(crate) safe_gpu: bool,
+    /// Ask whether to reset the preferences to their defaults, then start. Holding Ctrl+Alt+Shift
+    /// (Cmd+Option+Shift on macOS) while PhotoCraft starts asks the same
+    #[arg(long, conflicts_with = "control")]
+    pub(crate) reset_preferences: bool,
     /// macOS: keep the menus inside the window instead of the menu bar (the variable: 0, false, no
     /// or off is off; empty is unset)
     #[arg(long, env = "PHOTOCRAFT_IN_WINDOW_MENUS", value_parser = FalseyValueParser::new())]
@@ -152,6 +156,13 @@ pub(crate) fn command() -> Command {
         .mut_args(blank_env_is_unset)
 }
 
+/// Nightly has no control server. Its unused inherited port must not prevent a window from
+/// opening; Stable retains its existing environment/usage-error behavior.
+pub(crate) fn command_for_profile(nightly: bool) -> Command {
+    let command = command();
+    if nightly { command.mut_arg("control", |arg| arg.env(None::<&str>)) } else { command }
+}
+
 /// Parse the launch arguments (without the binary name) with `cmd`, from [`command`]. Old macOS
 /// passes a process serial number (`-psn_…`) when launched from Finder: it is dropped first, unless
 /// it comes after `--`. A bad value from a variable is a usage error naming the variable.
@@ -217,6 +228,37 @@ mod tests {
     }
 
     #[test]
+    fn nightly_ignores_only_the_unused_control_port_environment() {
+        const CHILD: &str = "PHOTOCRAFT_TEST_CONTROL_PORT_CHILD";
+        if let Ok(profile) = std::env::var(CHILD) {
+            let nightly = profile == "nightly";
+            let result = parse(command_for_profile(nightly), Vec::<OsString>::new());
+            if nightly {
+                assert!(result.is_ok(), "unused invalid control-port environment must not block Nightly");
+                assert!(result.unwrap().control.is_none());
+                assert!(parse(command_for_profile(true), ["--control", "70000"].map(OsString::from)).is_err(), "explicit invalid values remain invalid");
+            } else {
+                assert_eq!(result.err().unwrap().exit_code(), 2, "Stable preserves its invalid-environment error");
+            }
+            return;
+        }
+        for profile in ["stable", "nightly"] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "launch_args::tests::nightly_ignores_only_the_unused_control_port_environment", "--nocapture"])
+                .env(CHILD, profile)
+                .env("PHOTOCRAFT_CONTROL_PORT", "not-a-port")
+                .env_remove("PHOTOCRAFT_CONTROL_TOKEN")
+                .env_remove("PHOTOCRAFT_CONTROL_TOKEN_FILE")
+                .env_remove("PHOTOCRAFT_AUTOMATION_READ_ROOT")
+                .env_remove("PHOTOCRAFT_AUTOMATION_WRITE_ROOT")
+                .env_remove("PHOTOCRAFT_IN_WINDOW_MENUS")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{profile}: {}", String::from_utf8_lossy(&output.stdout));
+        }
+    }
+
+    #[test]
     fn control_port_rejects_unparseable_values_naming_them() {
         // Out of range, negative and empty values fail, naming the value (#701); a following
         // flag is never taken as the value.
@@ -252,6 +294,8 @@ mod tests {
             let err = usage_error(&["--frame-latency", latency]);
             assert!(err.contains(&format!("invalid value '{latency}' for '--frame-latency <1-3>'")), "{err}");
         }
+        // Automation has nobody to answer the question.
+        assert!(usage_error(&["--reset-preferences", "--control", "1"]).contains("cannot be used with"));
         assert!(usage_error(&["--safe-gpu", "--safe-gpu"]).contains("cannot be used multiple times"));
         assert!(usage_error(&["--control", "1", "--control", "2"]).contains("cannot be used multiple times"));
         // A token and a token file are either/or for the control server, and ignored without it.
@@ -286,7 +330,7 @@ mod tests {
         assert_eq!(parsed.control, Some(50494));
         assert_eq!(parsed.auth.control_token.as_deref(), Some("abcd"));
         assert_eq!(parsed.auth.control_token_file, None);
-        assert_eq!(parsed.automation.automation_read_root.as_deref(), Some(std::path::Path::new("/r")));
+        assert_eq!(parsed.automation.automation_read_root, vec![std::path::PathBuf::from("/r")]);
         assert_eq!(parsed.automation.automation_write_root.as_deref(), Some(std::path::Path::new("/w")));
         assert!(parsed.safe_gpu && parsed.in_window_menus && parsed.new_instance);
         assert_eq!(parsed.present_mode, Some(PresentMode::AutoNoVsync));

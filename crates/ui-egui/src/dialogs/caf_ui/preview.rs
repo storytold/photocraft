@@ -1,4 +1,11 @@
-use super::{CMD, CafWorkspace, Color32, LayerId, MAX_CAF_POINTS, MAX_OUTLINE_EDGES, PhotocraftApp, Rect, TextureHandle, Value, json, stroke_json};
+use craft::imaging::ui::fill::{FillCommand, SamplingMode};
+use craft::imaging::ui::select_mask::EditMode;
+use egui::Color32;
+use photocraft_doc::{Document, LayerId};
+use photocraft_geom::Rect;
+use serde_json::{Value, json};
+
+use super::CMD;
 
 /// What the plan (without the brush strokes) says: the window, the fill area and the sampling
 /// option's area, over `rect`.
@@ -7,6 +14,8 @@ pub(super) struct Base {
     pub(super) rect: Rect,
     pub(super) hole: Vec<bool>,
     pub(super) base: Vec<bool>,
+    /// Whether each overlay proxy pixel has coverage in the sampled image; `pw * ph` long.
+    pub(super) eligible_px: Vec<bool>,
 }
 
 impl Base {
@@ -17,184 +26,115 @@ impl Base {
     }
 }
 
-/// A computed preview: the filled rectangle as an image, or why it failed.
-#[cfg(not(target_arch = "wasm32"))]
-type PreviewResult = Result<(Rect, egui::ColorImage), String>;
-
-/// The preview being computed or shown.
-#[derive(Default)]
-pub(super) struct Preview {
-    /// Bumped whenever the state changes; a result for an older generation is dropped.
-    pub(super) want: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    running: Option<(u64, std::sync::mpsc::Receiver<PreviewResult>, photocraft_engine::jobs::JobCtx)>,
-    pub(super) shown: u64,
-    /// A finished preview waiting to be uploaded (on the UI thread, which has the context).
-    pub(super) pending_image: Option<(Rect, egui::ColorImage)>,
-    pub(super) tex: Option<(TextureHandle, Rect)>,
-    /// Screen px per document px (0 = frame the window on the next frame) and the view centre.
-    pub(super) zoom: f32,
-    pub(super) center: [f64; 2],
-    pub(super) error: Option<String>,
+/// The proxy the overlay planes live in: `pw * ph` pixels, each `k` document px wide, over `canvas`.
+pub(super) struct Proxy {
+    pub(super) pw: usize,
+    pub(super) ph: usize,
+    pub(super) k: usize,
+    pub(super) canvas: Rect,
 }
 
-impl Preview {
-    /// Takes the result of the preview of state `generation`: an image to upload, or the error,
-    /// which stands for that state until it changes (the same preview is not started again).
-    fn finish(&mut self, generation: u64, r: Result<(Rect, egui::ColorImage), String>) {
-        self.shown = generation;
-        self.tex = None;
-        match r {
-            Ok(img) => {
-                self.pending_image = Some(img);
-                self.error = None;
-            }
-            Err(e) => {
-                self.pending_image = None;
-                self.error = Some(e);
-            }
-        }
-    }
-}
-
-/// The preview's error when the sampling area has no pixels outside the fill area (the engine's
+/// The preview's error when the sampling area has no usable pixels outside the fill area (the engine's
 /// fill refuses that case with the same words).
-const NOTHING_TO_SAMPLE: &str = "nothing to sample from: the sampling area has no pixels outside the fill area";
+pub(super) const NOTHING_TO_SAMPLE: &str = "nothing to sample from: the sampling area has no usable pixels outside the fill area";
 
-/// The plan of the current state (without strokes when `strokes` is false).
-pub(super) fn plan_params(w: &CafWorkspace, strokes: bool) -> Value {
-    let o = &w.opts;
-    let mut p = json!({
-        "sampling": o.sampling,
-        "sampleAllLayers": o.sample_all,
-        "colorAdaptation": o.color_adaptation,
-        "rotationAdaptation": o.rotation,
-        "scale": o.scale,
-        "mirror": o.mirror,
-        "output": o.output,
-        "layer": w.layer.0,
-        "fillEdits": w.fill_edits,
-    });
-    if strokes && !w.strokes.is_empty() {
-        p["samplingStrokes"] = Value::Array(w.strokes.iter().map(stroke_json).collect());
+/// Custom sampling and no Sampling Brush stroke that adds: nothing painted yet, or only erasing strokes, which
+/// leave Custom's empty area empty. The fill refuses it (it needs an area to sample), so it isn't planned.
+pub(super) fn custom_without_added_strokes(command: &FillCommand) -> bool {
+    command.sampling == SamplingMode::Custom && !command.strokes.iter().any(|s| s.mode == EditMode::Add)
+}
+
+/// Custom sampling that would sample nothing (#10621): no added stroke, or every pixel the strokes leave painted is
+/// inside the fill area or off the canvas. Decided by the fill's own plan, at full resolution, so it agrees with what
+/// Apply and OK would sample, not with the proxy the workspace tints.
+pub(super) fn custom_has_nothing_to_sample(doc: &Document, layer: LayerId, command: &FillCommand) -> bool {
+    if command.sampling != SamplingMode::Custom {
+        return false;
     }
+    if custom_without_added_strokes(command) {
+        return true;
+    }
+    photocraft_engine::edit_menu_cmds::content_aware_plan(doc, layer, &plan_params(command, layer), CMD).is_ok_and(|plan| !plan.source.iter().any(|s| *s))
+}
+
+/// `edit.contentAwareFill`'s parameters for `command` on `layer`: the command's own serialisation plus the layer.
+pub(super) fn plan_params(command: &FillCommand, layer: LayerId) -> Value {
+    let mut p = serde_json::to_value(command).unwrap_or_else(|_| json!({}));
+    p["layer"] = json!(layer.0);
     p
 }
 
-pub(super) fn points_limit() -> String {
-    format!("at most {MAX_CAF_POINTS} points in all sampling strokes and lasso edits: undo some, or reset")
-}
-
 /// The plan without strokes: the window, fill area and the option's area. Custom starts empty
-/// (the window and fill area are those of Rectangular).
-pub(super) fn compute_base(app: &PhotocraftApp, w: &CafWorkspace) -> Result<Base, String> {
-    let st = app.session.active().ok_or("no document")?;
-    let mut p = plan_params(w, false);
-    let custom = w.opts.sampling == "custom";
+/// (the window and fill area are those of Rectangular). `eligible_px` marks, at proxy resolution,
+/// which pixels the image actually covers, so `describe()`'s sampled-pixel count leaves transparent
+/// samples out the same way the engine leaves them out of the fill. The sampling overlay itself is
+/// engine-driven (via `source()`), so `eligible_px` does not feed it.
+pub(super) fn compute_base(doc: &Document, layer: LayerId, command: &FillCommand, proxy: &Proxy, sample_all: bool) -> Result<Base, String> {
+    let mut p = plan_params(command, layer);
+    if let Some(map) = p.as_object_mut() {
+        map.remove("samplingStrokes");
+    }
+    let custom = command.sampling == SamplingMode::Custom;
     if custom {
         p["sampling"] = json!("rectangular");
     }
-    let plan = photocraft_engine::edit_menu_cmds::content_aware_plan(&st.doc, w.layer, &p, CMD).map_err(|e| e.to_string())?;
+    let plan = photocraft_engine::edit_menu_cmds::content_aware_plan(doc, layer, &p, CMD).map_err(|e| e.to_string())?;
+    let eligible_px = sampling_coverage(doc, layer, &plan, proxy, sample_all)?;
     let base = if custom { vec![false; plan.base.len()] } else { plan.base };
-    Ok(Base { window: plan.window, rect: plan.rect, hole: plan.hole, base })
+    Ok(Base { window: plan.window, rect: plan.rect, hole: plan.hole, base, eligible_px })
 }
 
-/// Unit edges between the fill area and the rest, in document px.
-pub(super) fn outline(b: &Base) -> Option<Vec<[[f32; 2]; 2]>> {
-    let (w, h) = (b.rect.width() as usize, b.rect.height() as usize);
-    let (ox, oy) = (b.rect.x0 as f32, b.rect.y0 as f32);
-    let at = |x: i64, y: i64| x >= 0 && y >= 0 && (x as usize) < w && (y as usize) < h && b.hole.get(y as usize * w + x as usize).copied().unwrap_or(false);
-    let mut out = Vec::new();
-    for y in 0..h as i64 {
-        for x in 0..w as i64 {
-            if !at(x, y) {
-                continue;
-            }
-            let (fx, fy) = (ox + x as f32, oy + y as f32);
-            if !at(x - 1, y) {
-                out.push([[fx, fy], [fx, fy + 1.0]]);
-            }
-            if !at(x + 1, y) {
-                out.push([[fx + 1.0, fy], [fx + 1.0, fy + 1.0]]);
-            }
-            if !at(x, y - 1) {
-                out.push([[fx, fy], [fx + 1.0, fy]]);
-            }
-            if !at(x, y + 1) {
-                out.push([[fx, fy + 1.0], [fx + 1.0, fy + 1.0]]);
-            }
-            if out.len() > MAX_OUTLINE_EDGES {
-                return None;
-            }
+/// Coverage at proxy resolution: whether each proxy pixel's document point has an opaque sample.
+/// Brush strokes can reach beyond the plan's window, so pixels outside `rect` are read from the
+/// composite (Sample All Layers) or the layer itself.
+fn sampling_coverage(
+    doc: &Document,
+    layer: LayerId,
+    plan: &photocraft_engine::edit_menu_cmds::CafPlan,
+    proxy: &Proxy,
+    sample_all: bool,
+) -> Result<Vec<bool>, String> {
+    let Some(alpha) = plan.opts.alpha_channel else { return Ok(vec![true; proxy.pw * proxy.ph]) };
+    let surface = doc.layer(layer).and_then(|l| l.surface()).ok_or("no pixel layer")?;
+    let composite = (sample_all && plan.rect != proxy.canvas).then(|| photocraft_compose::render_reduced(doc, proxy.pw as u32, proxy.ph as u32));
+    let n = plan.fmt.channels();
+    let stride = plan.rect.width() as usize;
+    let k = proxy.k as f64;
+    let mut coverage = vec![false; proxy.pw * proxy.ph];
+    for (i, eligible) in coverage.iter_mut().enumerate() {
+        let (px, py) = (i % proxy.pw, i / proxy.pw);
+        let (x, y) = (f64::from(proxy.canvas.x0) + (px as f64 + 0.5) * k, f64::from(proxy.canvas.y0) + (py as f64 + 0.5) * k);
+        let (x, y) = (x.floor() as i32, y.floor() as i32);
+        if !proxy.canvas.contains(x, y) {
+            continue;
         }
+        let value = if plan.rect.contains(x, y) {
+            let sample = (y - plan.rect.y0) as usize * stride + (x - plan.rect.x0) as usize;
+            plan.img[sample * n + alpha]
+        } else if let Some(composite) = &composite {
+            composite.get(px as i32, py as i32)[3]
+        } else {
+            let mut pixel = [0.0f32; 8];
+            surface.read_pixel(x, y, &mut pixel);
+            pixel[alpha]
+        };
+        *eligible = value > 0.0 && value.is_finite();
     }
-    Some(out)
-}
-
-/// Recompute the base after a change of the fill area, the sampling option or the document.
-pub(super) fn rebase(app: &mut PhotocraftApp) {
-    let Some(w) = app.distort.caf.as_ref() else { return };
-    let r = compute_base(app, w);
-    let Some(w) = app.distort.caf.as_mut() else { return };
-    match r {
-        Ok(b) => {
-            w.set_base(b);
-            w.error = None;
-        }
-        Err(e) => {
-            w.error = Some(e);
-            w.restate_all();
-        }
-    }
-    w.stale();
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn cancel_preview(w: CafWorkspace) {
-    if let Some((_, _, job)) = w.preview.running {
-        job.cancel();
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn cancel_preview(_: CafWorkspace) {}
-
-/// The document changed under the workspace (an Apply): new textures, a new base.
-pub(super) fn refresh(app: &mut PhotocraftApp) {
-    let rev = app.session.active().map(|s| s.revision);
-    if let Some(w) = app.distort.caf.as_mut() {
-        w.image_tex = None;
-        w.revision = rev.unwrap_or(w.revision);
-    }
-    rebase(app);
-}
-
-/// Computes the preview now, on this thread (tests and the control channel).
-pub(super) fn wait_preview(app: &mut PhotocraftApp) -> Result<(), String> {
-    let (doc, layer, p, want, limit) = {
-        let w = app.distort.caf.as_ref().ok_or("Content-Aware Fill is not open")?;
-        let st = app.session.active().ok_or("no document")?;
-        (st.doc.clone(), w.layer, plan_params(w, true), w.preview.want, w.texture_limit)
-    };
-    let r = compute_preview(&doc, layer, &p, &photocraft_raster::Interrupt::NONE, limit);
-    let w = app.distort.caf.as_mut().ok_or("Content-Aware Fill is not open")?;
-    let err = r.as_ref().err().cloned();
-    w.preview.finish(want, r);
-    err.map_or(Ok(()), Err)
+    Ok(coverage)
 }
 
 /// The filled rectangle as an image (what Apply would write there), as a texture no wider than
 /// `max_side`: past the device's limit it is box-averaged to fit (the rectangle it is drawn over
-/// stays the plan's).
-fn compute_preview(
-    doc: &photocraft_doc::Document,
+/// stays the plan's). The number is the document pixels each texel covers.
+pub(super) fn compute_preview(
+    doc: &Document,
     layer: LayerId,
     p: &Value,
     ctl: &photocraft_raster::Interrupt,
     max_side: usize,
-) -> Result<(Rect, egui::ColorImage), String> {
+) -> Result<(Rect, egui::ColorImage, u32), String> {
     let plan = photocraft_engine::edit_menu_cmds::content_aware_plan_with(doc, layer, p, CMD, ctl).map_err(|e| match e {
-        photocraft_engine::EngineError::Cancelled => "cancelled".to_string(),
+        photocraft_engine::EngineError::Cancelled => super::CANCELLED.to_string(),
         e => e.to_string(),
     })?;
     // Patches come only from the sampling area outside the fill area. With none (the Sampling
@@ -206,7 +146,7 @@ fn compute_preview(
     let (w, h) = (plan.rect.width() as usize, plan.rect.height() as usize);
     let n = plan.fmt.channels();
     let filled =
-        photocraft_algo::content_aware::fill_with(w, h, n, &plan.img, &plan.hole, &plan.source, &plan.opts, ctl).map_err(|_| "cancelled".to_string())?;
+        photocraft_algo::content_aware::fill_with(w, h, n, &plan.img, &plan.hole, &plan.source, &plan.opts, ctl).map_err(|_| super::CANCELLED.to_string())?;
     let own = plan.layer_pixels();
     // Pixel `i`: the fill over the fill area (a partly selected pixel by its coverage), the
     // layer's own pixels elsewhere.
@@ -227,7 +167,7 @@ fn compute_preview(
     let f = crate::filter_preview_ui::texture_factor(w as u32, h as u32, max_side) as usize;
     if f == 1 {
         let px = (0..w * h).map(|i| color(pixel(i))).collect();
-        return Ok((plan.rect, egui::ColorImage::new([w, h], px)));
+        return Ok((plan.rect, egui::ColorImage::new([w, h], px), 1));
     }
     let (tw, th) = (w.div_ceil(f), h.div_ceil(f));
     let mut px = Vec::with_capacity(tw * th);
@@ -249,67 +189,5 @@ fn compute_preview(
             px.push(color(c));
         }
     }
-    Ok((plan.rect, egui::ColorImage::new([tw, th], px)))
-}
-
-/// Starts a background preview when the shown one is out of date (and the pointer is up), and
-/// collects a finished one.
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn drive_preview(app: &mut PhotocraftApp, ctx: &egui::Context, dragging: bool) {
-    let doc = app.session.active().map(|s| s.doc.clone());
-    let Some(w) = app.distort.caf.as_mut() else { return };
-    let pv = &mut w.preview;
-    if let Some((generation, rx, _)) = &pv.running {
-        match rx.try_recv() {
-            Ok(r) => {
-                let generation = *generation;
-                pv.running = None;
-                if generation == pv.want {
-                    match r {
-                        Err(e) if e == "cancelled" => {}
-                        r => pv.finish(generation, r),
-                    }
-                }
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                // Superseded: stop it, a new one starts when it has gone.
-                if *generation != pv.want
-                    && let Some((_, _, job)) = &pv.running
-                {
-                    job.cancel();
-                }
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-                return;
-            }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => pv.running = None,
-        }
-    }
-    if pv.running.is_some() || pv.shown == pv.want || dragging {
-        return;
-    }
-    let Some(doc) = doc else { return };
-    let (layer, p, generation, limit) = (w.layer, plan_params(w, true), w.preview.want, w.texture_limit);
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let job = photocraft_engine::jobs::JobCtx::new();
-    let work = job.clone();
-    let repaint = ctx.clone();
-    let spawned = std::thread::Builder::new().name("caf-preview".into()).spawn(move || {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work.stage(0.0, 1.0, "", |ctl| compute_preview(&doc, layer, &p, ctl, limit))))
-            .unwrap_or_else(|_| Err("the preview failed".into()));
-        let _ = tx.send(r);
-        repaint.request_repaint();
-    });
-    match spawned {
-        Ok(_) => w.preview.running = Some((generation, rx, job)),
-        Err(e) => w.preview.error = Some(format!("could not start the preview: {e}")),
-    }
-}
-
-/// The web build has no threads: the preview is computed when the pointer comes up.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn drive_preview(app: &mut PhotocraftApp, _ctx: &egui::Context, dragging: bool) {
-    let stale = app.distort.caf.as_ref().is_some_and(|w| w.preview.shown != w.preview.want);
-    if stale && !dragging {
-        let _ = wait_preview(app);
-    }
+    Ok((plan.rect, egui::ColorImage::new([tw, th], px), f as u32))
 }

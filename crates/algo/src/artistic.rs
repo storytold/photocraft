@@ -47,10 +47,10 @@ gallery! {
     PaletteKnife = "paletteKnife", "Palette Knife", "Artistic", r#"{"strokeSize":1..50=25,"strokeDetail":1..3=3,"softness":0..10=0}"#;
     PlasticWrap = "plasticWrap", "Plastic Wrap", "Artistic", r#"{"highlightStrength":0..20=15,"detail":1..15=9,"smoothness":1..15=7}"#;
     PosterEdges = "posterEdges", "Poster Edges", "Artistic", r#"{"edgeThickness":0..10=2,"edgeIntensity":0..10=1,"posterization":0..6=2}"#;
-    RoughPastels = "roughPastels", "Rough Pastels", "Artistic", r#"{"strokeLength":0..40=6,"strokeDetail":1..20=4,"texture":"canvas|brick|burlap|sandstone","scaling":50..200=100,"relief":0..50=20,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","invert":bool}"#;
+    RoughPastels = "roughPastels", "Rough Pastels", "Artistic", r#"{"strokeLength":0..40=6,"strokeDetail":1..20=4,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=20,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","invert":bool}"#;
     SmudgeStick = "smudgeStick", "Smudge Stick", "Artistic", r#"{"strokeLength":0..10=2,"highlightArea":0..20=0,"intensity":0..10=10}"#;
     Sponge = "sponge", "Sponge", "Artistic", r#"{"brushSize":0..10=2,"definition":0..25=12,"smoothness":1..15=5}"#;
-    Underpainting = "underpainting", "Underpainting", "Artistic", r#"{"brushSize":0..40=6,"textureCoverage":0..40=16,"texture":"canvas|brick|burlap|sandstone","scaling":50..200=100,"relief":0..50=4,"light":"top|topRight|right|bottomRight|bottom|bottomLeft|left|topLeft","invert":bool}"#;
+    Underpainting = "underpainting", "Underpainting", "Artistic", r#"{"brushSize":0..40=6,"textureCoverage":0..40=16,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool}"#;
     Watercolor = "watercolor", "Watercolor", "Artistic", r#"{"brushDetail":1..14=9,"shadowIntensity":0..10=1,"texture":1..3=1}"#;
     // ---- Brush Strokes ----
     AccentedEdges = "accentedEdges", "Accented Edges", "Brush Strokes", r#"{"edgeWidth":1..14=2,"edgeBrightness":0..50=38,"smoothness":1..15=5}"#;
@@ -63,19 +63,19 @@ gallery! {
     SumiE = "sumiE", "Sumi-e", "Brush Strokes", r#"{"strokeWidth":3..15=10,"strokePressure":0..15=2,"contrast":0..40=16}"#;
     // ---- Distort ----
     DiffuseGlow = "diffuseGlow", "Diffuse Glow", "Distort", r#"{"graininess":0..10=6,"glowAmount":0..20=10,"clearAmount":0..20=15,"background":json}"#;
-    Glass = "glass", "Glass", "Distort", r#"{"distortion":0..20=5,"smoothness":1..15=3,"texture":"frosted|blocks|canvas|tinyLens","scaling":50..200=100,"invert":bool}"#;
+    Glass = "glass", "Glass", "Distort", r#"{"distortion":0..20=5,"smoothness":1..15=3,"texture":"blocks|canvas|frosted|tinyLens"="frosted","scaling":50..200=100,"invert":bool}"#;
     OceanRipple = "oceanRipple", "Ocean Ripple", "Distort", r#"{"rippleSize":1..15=9,"rippleMagnitude":0..20=9}"#;
     // ---- Sketch (foreground = ink, background = paper) ----
     BasRelief = "basRelief", "Bas Relief", "Sketch", r#"{"detail":1..15=13,"smoothness":1..15=3,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight","foreground":json,"background":json}"#;
     ChalkCharcoal = "chalkCharcoal", "Chalk & Charcoal", "Sketch", r#"{"charcoalArea":0..20=6,"chalkArea":0..20=6,"strokePressure":0..5=1,"foreground":json,"background":json}"#;
     Charcoal = "charcoal", "Charcoal", "Sketch", r#"{"charcoalThickness":1..7=1,"detail":0..5=5,"lightDarkBalance":0..100=50,"foreground":json,"background":json}"#;
     Chrome = "chrome", "Chrome", "Sketch", r#"{"detail":0..10=4,"smoothness":0..10=7}"#;
-    ConteCrayon = "conteCrayon", "Conté Crayon", "Sketch", r#"{"foregroundLevel":1..15=11,"backgroundLevel":1..15=7,"texture":"canvas|brick|burlap|sandstone","scaling":50..200=100,"relief":0..50=4,"light":"top|topRight|right|bottomRight|bottom|bottomLeft|left|topLeft","invert":bool,"foreground":json,"background":json}"#;
+    ConteCrayon = "conteCrayon", "Conté Crayon", "Sketch", r#"{"foregroundLevel":1..15=11,"backgroundLevel":1..15=7,"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool,"foreground":json,"background":json}"#;
     GraphicPen = "graphicPen", "Graphic Pen", "Sketch", r#"{"strokeLength":1..15=15,"lightDarkBalance":0..100=50,"strokeDirection":"rightDiagonal|horizontal|leftDiagonal|vertical","foreground":json,"background":json}"#;
-    HalftonePattern = "halftonePattern", "Halftone Pattern", "Sketch", r#"{"size":1..12=1,"contrast":0..50=5,"patternType":"dot|circle|line","foreground":json,"background":json}"#;
+    HalftonePattern = "halftonePattern", "Halftone Pattern", "Sketch", r#"{"size":1..12=1,"contrast":0..50=5,"patternType":"circle|dot|line"="dot","foreground":json,"background":json}"#;
     NotePaper = "notePaper", "Note Paper", "Sketch", r#"{"imageBalance":0..50=25,"graininess":0..20=10,"relief":0..25=11,"foreground":json,"background":json}"#;
     Photocopy = "photocopy", "Photocopy", "Sketch", r#"{"detail":1..24=7,"darkness":1..50=8,"foreground":json,"background":json}"#;
-    Plaster = "plaster", "Plaster", "Sketch", r#"{"imageBalance":0..50=20,"smoothness":1..15=2,"light":"top|topRight|right|bottomRight|bottom|bottomLeft|left|topLeft","foreground":json,"background":json}"#;
+    Plaster = "plaster", "Plaster", "Sketch", r#"{"imageBalance":0..50=20,"smoothness":1..15=2,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","foreground":json,"background":json}"#;
     Reticulation = "reticulation", "Reticulation", "Sketch", r#"{"density":0..50=12,"foregroundLevel":0..50=40,"backgroundLevel":0..50=5,"foreground":json,"background":json}"#;
     Stamp = "stamp", "Stamp", "Sketch", r#"{"lightDarkBalance":0..50=25,"smoothness":1..50=5,"foreground":json,"background":json}"#;
     TornEdges = "tornEdges", "Torn Edges", "Sketch", r#"{"imageBalance":0..50=25,"smoothness":1..15=11,"contrast":1..25=17,"foreground":json,"background":json}"#;
@@ -88,7 +88,7 @@ gallery! {
     MosaicTiles = "mosaicTiles", "Mosaic Tiles", "Texture", r#"{"tileSize":2..100=12,"groutWidth":1..15=3,"lightenGrout":0..10=9}"#;
     Patchwork = "patchwork", "Patchwork", "Texture", r#"{"squareSize":0..10=4,"relief":0..25=8}"#;
     StainedGlass = "stainedGlass", "Stained Glass", "Texture", r#"{"cellSize":2..50=10,"borderThickness":1..20=4,"lightIntensity":0..10=3,"foreground":json}"#;
-    Texturizer = "texturizer", "Texturizer", "Texture", r#"{"texture":"canvas|brick|burlap|sandstone","scaling":50..200=100,"relief":0..50=4,"light":"top|topRight|right|bottomRight|bottom|bottomLeft|left|topLeft","invert":bool}"#;
+    Texturizer = "texturizer", "Texturizer", "Texture", r#"{"texture":"brick|burlap|canvas|sandstone"="canvas","scaling":50..200=100,"relief":0..50=4,"light":"bottom|bottomLeft|left|topLeft|top|topRight|right|bottomRight"="top","invert":bool}"#;
 }
 
 /// The gallery's folders, in order.
@@ -102,7 +102,7 @@ pub enum GalleryParamKind {
         max: f32,
         default: f32,
     },
-    /// Choices; the first is the default. Stored as the index.
+    /// Choices, stored as the index. The default is [`GalleryParam::default_choice`].
     Choice(Vec<&'static str>),
     Bool(bool),
 }
@@ -112,6 +112,19 @@ pub enum GalleryParamKind {
 pub struct GalleryParam {
     pub key: &'static str,
     pub kind: GalleryParamKind,
+    /// The index of a choice's default: the entry named after the list (`"circle|dot|line"="dot"`), else the first.
+    pub default_choice: usize,
+}
+
+impl GalleryParam {
+    /// The value the parameter has while none is set, as [`GalleryEffect`] stores it.
+    fn default_value(&self) -> f32 {
+        match self.kind {
+            GalleryParamKind::Range { default, .. } => default,
+            GalleryParamKind::Choice(_) => self.default_choice as f32,
+            GalleryParamKind::Bool(b) => b as u8 as f32,
+        }
+    }
 }
 
 impl GalleryFilter {
@@ -131,8 +144,12 @@ impl GalleryFilter {
             let Some((k, v)) = part.split_once(':') else { continue };
             let key = k.trim().trim_matches('"');
             let v = v.trim();
-            let kind = if let Some(body) = v.strip_prefix('"') {
-                GalleryParamKind::Choice(body.trim_end_matches('"').split('|').collect())
+            let mut default_choice = 0;
+            let kind = if let Some((names, default)) = v.strip_prefix('"').and_then(|body| body.split_once('"')) {
+                let names: Vec<&'static str> = names.split('|').collect();
+                let default = default.trim_start_matches('=').trim_matches('"');
+                default_choice = names.iter().position(|name| *name == default).unwrap_or(0);
+                GalleryParamKind::Choice(names)
             } else if v == "bool" {
                 GalleryParamKind::Bool(false)
             } else if let Some((range, def)) = v.split_once('=') {
@@ -142,7 +159,7 @@ impl GalleryFilter {
             } else {
                 continue; // json (colours)
             };
-            out.push(GalleryParam { key, kind });
+            out.push(GalleryParam { key, kind, default_choice });
         }
         out
     }
@@ -190,12 +207,7 @@ impl GalleryEffect {
     pub fn new(filter: GalleryFilter) -> Self {
         let mut values = BTreeMap::new();
         for p in filter.params() {
-            let v = match p.kind {
-                GalleryParamKind::Range { default, .. } => default,
-                GalleryParamKind::Choice(_) => 0.0,
-                GalleryParamKind::Bool(b) => b as u8 as f32,
-            };
-            values.insert(p.key.to_string(), v);
+            values.insert(p.key.to_string(), p.default_value());
         }
         GalleryEffect { filter, values, foreground: black(), background: white(), color: neon() }
     }
@@ -229,11 +241,20 @@ impl GalleryEffect {
         if let Some(v) = self.values.get(key) {
             return *v;
         }
-        match self.filter.params().into_iter().find(|p| p.key == key).map(|p| p.kind) {
-            Some(GalleryParamKind::Range { default, .. }) => default,
-            Some(GalleryParamKind::Bool(b)) => b as u8 as f32,
-            _ => 0.0,
+        self.filter.params().into_iter().find(|p| p.key == key).map_or(0.0, |p| p.default_value())
+    }
+
+    /// A copy whose stored numeric values are held to their declared ranges (a non-finite value
+    /// becomes the default). A project file stores `values` as plain numbers, so unlike
+    /// [`Self::set`] nothing has clamped them; geometry sized from them (reach) needs it.
+    pub(crate) fn clamped(&self) -> GalleryEffect {
+        let mut out = self.clone();
+        for p in self.filter.params() {
+            if let (GalleryParamKind::Range { min, max, default }, Some(v)) = (&p.kind, out.values.get_mut(p.key)) {
+                *v = if v.is_finite() { v.clamp(*min, *max) } else { *default };
+            }
         }
+        out
     }
 
     /// A bool value.
@@ -243,8 +264,10 @@ impl GalleryEffect {
 
     /// The chosen name of a choice parameter.
     pub fn choice(&self, key: &str) -> &'static str {
-        match self.filter.params().into_iter().find(|p| p.key == key).map(|p| p.kind) {
-            Some(GalleryParamKind::Choice(c)) => c.get(self.get(key).max(0.0) as usize).copied().unwrap_or(c[0]),
+        match self.filter.params().into_iter().find(|p| p.key == key) {
+            Some(GalleryParam { kind: GalleryParamKind::Choice(c), default_choice, .. }) => {
+                c.get(self.get(key).max(0.0) as usize).copied().unwrap_or(c[default_choice])
+            }
             _ => "",
         }
     }

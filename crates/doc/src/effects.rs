@@ -10,8 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::adjust::CurvePoint;
 
+/// The range of a style's pattern scale as a fraction (1 = 100 %): Pattern Overlay, a pattern
+/// Stroke and the Bevel & Emboss Texture all take 1..1000 % in the Layer Style dialog.
+pub const PATTERN_SCALE_RANGE: (f32, f32) = (0.01, 10.0);
+
 /// Gradient geometry (fill layers, gradient overlays, gradient strokes).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GradientStyle {
     #[default]
     Linear,
@@ -19,10 +23,13 @@ pub enum GradientStyle {
     Angle,
     Reflected,
     Diamond,
+    /// Follows the distance to a gradient stroke's outer border over the stroke's width (Stroke
+    /// only: every other gradient treats it as Linear).
+    ShapeBurst,
 }
 
 /// A gradient: colour stops plus transparency stops (both at `0..=1`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Gradient {
     pub stops: Vec<(f32, Color)>,
     /// Opacity stops; empty means fully opaque.
@@ -37,14 +44,38 @@ pub struct Gradient {
     pub offset: (f32, f32),
 }
 
-/// Editable colour stops behind a Gradient Overlay's baked render stops.
+/// A gradient as Photoshop's Gradient Editor holds it, behind the dense stops baked from it for
+/// the compositors: a Gradient Overlay's or a Gradient Fill layer's (#13557) editable stops,
+/// midpoints, Smoothness and interpolation method.
 /// Older documents have no interpolation record and keep their existing appearance.
-/// Writers must rebake `gradient.stops` from this record, or clear it when replacing the curve.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Writers must rebake the render stops from this record, or clear it when replacing the curve.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GradientInterpolation {
+    /// `classic`, `perceptual`, `linear` or `smooth`.
     pub method: String,
+    /// Photoshop's Smoothness, `0..=100`.
     pub smoothness: f32,
+    /// Colour stops (location `0..=1`), in location order.
     pub stops: Vec<(f32, Color)>,
+    /// Where each colour segment's halfway colour sits (`0.05..=0.95` of it), one per segment
+    /// between consecutive stops; missing entries (an empty list) are halfway (#13557).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midpoints: Vec<f32>,
+    /// Opacity stops `(location, opacity)` (both `0..=1`) as Photoshop holds them, when baking
+    /// changed them; empty = the render opacity stops are Photoshop's own (#13557).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_stops: Vec<(f32, f32)>,
+    /// Midpoints of the opacity segments, as `midpoints` (empty = halfway).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opacity_midpoints: Vec<f32>,
+}
+
+impl GradientInterpolation {
+    /// A record with `method`, `smoothness` (`0..=100`) and colour stops, midpoints halfway and
+    /// no opacity record.
+    pub fn new(method: impl Into<String>, smoothness: f32, stops: Vec<(f32, Color)>) -> GradientInterpolation {
+        GradientInterpolation { method: method.into(), smoothness, stops, midpoints: Vec::new(), opacity_stops: Vec::new(), opacity_midpoints: Vec::new() }
+    }
 }
 
 impl Default for Gradient {
@@ -63,7 +94,7 @@ impl Default for Gradient {
 }
 
 /// Effect contour (transfer curve applied to the effect's coverage).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Contour {
     #[default]
     Linear,
@@ -89,7 +120,7 @@ impl Contour {
 }
 
 /// Paint used by strokes and glows.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum FxPaint {
     Color(Color),
     Gradient(Gradient),
@@ -102,7 +133,7 @@ pub enum FxPaint {
 }
 
 /// Blend mode + opacity + enabled, shared by every effect.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct FxCommon {
     pub enabled: bool,
     pub blend: BlendMode,
@@ -115,7 +146,7 @@ impl FxCommon {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Shadow {
     pub common: FxCommon,
     pub color: Color,
@@ -132,21 +163,21 @@ pub struct Shadow {
     pub knocks_out: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GlowTechnique {
     #[default]
     Softer,
     Precise,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum GlowSource {
     Center,
     #[default]
     Edge,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Glow {
     pub common: FxCommon,
     pub paint: FxPaint,
@@ -163,14 +194,14 @@ pub struct Glow {
     pub source: GlowSource,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum StrokePosition {
     Outside,
     Inside,
     Center,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct StrokeFx {
     pub common: FxCommon,
     pub size: f32,
@@ -179,9 +210,45 @@ pub struct StrokeFx {
     /// Overprint (PSD `overprint`).
     #[serde(default)]
     pub overprint: bool,
+    /// Dither and Method of a gradient fill, Link with Layer and phase of a pattern fill (#16766).
+    #[serde(default, skip_serializing_if = "StrokeFill::is_default")]
+    pub fill: StrokeFill,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A stroke's fill settings beyond its paint (Layer Style › Stroke, #16766): Dither and the
+/// recorded Method of a gradient fill, Link with Layer and the phase of a pattern fill. They stay
+/// whatever the Fill Type, as the dialog keeps a page's values while the type changes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+#[serde(default)]
+pub struct StrokeFill {
+    /// Gradient › Dither (PSD `Dthr`): the gradient's noise, as Gradient Overlay's Dither.
+    pub dither: bool,
+    /// Gradient › Method: the gradient as the Gradient Editor holds it behind the baked render
+    /// stops, as a Gradient Overlay keeps it ([`GradientInterpolation`]). `None`: no recorded
+    /// method, the stops render as they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interpolation: Option<GradientInterpolation>,
+    /// Pattern › Link with Layer (PSD `Lnkd`): the pattern tiles from the layer, else from the
+    /// canvas origin.
+    pub link: bool,
+    /// Pattern phase (origin offset) in pixels.
+    pub phase: (f32, f32),
+}
+
+impl Default for StrokeFill {
+    fn default() -> Self {
+        StrokeFill { dither: false, interpolation: None, link: true, phase: (0.0, 0.0) }
+    }
+}
+
+impl StrokeFill {
+    /// Whether every setting is the default (the field is then left out of a saved effect).
+    pub fn is_default(&self) -> bool {
+        *self == StrokeFill::default()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Satin {
     pub common: FxCommon,
     pub color: Color,
@@ -193,7 +260,7 @@ pub struct Satin {
     pub invert: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum BevelStyle {
     OuterBevel,
     #[default]
@@ -203,7 +270,7 @@ pub enum BevelStyle {
     StrokeEmboss,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum BevelTechnique {
     #[default]
     Smooth,
@@ -211,7 +278,7 @@ pub enum BevelTechnique {
     ChiselSoft,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct Bevel {
     pub enabled: bool,
     pub style: BevelStyle,
@@ -242,7 +309,7 @@ pub struct Bevel {
 }
 
 /// The Contour element of Bevel & Emboss.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct BevelContour {
     pub contour: Contour,
     /// Range `0..=1` (Photoshop's default 50 %): the part of the bevel the contour spans.
@@ -257,7 +324,7 @@ impl Default for BevelContour {
 }
 
 /// The Texture element of Bevel & Emboss.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct BevelTexture {
     pub name: String,
     pub id: String,
@@ -273,7 +340,7 @@ pub struct BevelTexture {
 
 /// One layer effect. Several instances of the same kind are allowed
 /// (Photoshop's multiple strokes/shadows/overlays).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub enum Effect {
     DropShadow(Shadow),
     InnerShadow(Shadow),
@@ -323,7 +390,12 @@ impl Effect {
         match &mut self {
             Effect::DropShadow(s) | Effect::InnerShadow(s) => cc(&mut s.color),
             Effect::OuterGlow(g) | Effect::InnerGlow(g) => paint(&mut g.paint),
-            Effect::Stroke(s) => paint(&mut s.paint),
+            Effect::Stroke(s) => {
+                paint(&mut s.paint);
+                if let Some(source) = &mut s.fill.interpolation {
+                    source.stops.iter_mut().for_each(|s| cc(&mut s.1));
+                }
+            }
             Effect::ColorOverlay { color, .. } => cc(color),
             Effect::GradientOverlay { gradient, interpolation, .. } => {
                 gradient.stops.iter_mut().for_each(|s| cc(&mut s.1));
@@ -381,6 +453,24 @@ impl Effect {
         }
     }
 
+    /// The kind's position in Photoshop's canonical Layer Style list order, topmost first
+    /// ([`CANONICAL_KINDS`]). A layer's effects are stored in this order whatever order they were
+    /// added in; the order within one kind is kept (a layer holds several strokes, shadows, …).
+    pub fn canonical_rank(&self) -> usize {
+        match self {
+            Effect::BevelEmboss(_) => 0,
+            Effect::Stroke(_) => 1,
+            Effect::InnerShadow(_) => 2,
+            Effect::InnerGlow(_) => 3,
+            Effect::Satin(_) => 4,
+            Effect::ColorOverlay { .. } => 5,
+            Effect::GradientOverlay { .. } => 6,
+            Effect::PatternOverlay { .. } => 7,
+            Effect::OuterGlow(_) => 8,
+            Effect::DropShadow(_) => 9,
+        }
+    }
+
     /// Photoshop's defaults for a drop shadow.
     pub fn default_drop_shadow() -> Self {
         Effect::DropShadow(Shadow {
@@ -399,13 +489,29 @@ impl Effect {
     }
 }
 
+/// Effect kinds in Photoshop's canonical Layer Style list order, topmost first — the dialog's
+/// effect list order. A layer stores its effects in this order whatever order they were added in
+/// (PSD and `.pcraft` files too: import and every edit put the stack back in order), the order
+/// within one kind kept. The index into this list is [`Effect::canonical_rank`].
+pub const CANONICAL_KINDS: [&str; 10] =
+    ["bevelEmboss", "stroke", "innerShadow", "innerGlow", "satin", "colorOverlay", "gradientOverlay", "patternOverlay", "outerGlow", "dropShadow"];
+
+/// Puts a layer's effects into Photoshop's canonical kind order ([`CANONICAL_KINDS`],
+/// [`Effect::canonical_rank`]), stable within a kind: reordering across kinds changes nothing in
+/// the render (each kind paints at its own pipeline stage), while the order of several instances
+/// of one kind — strokes sharing coverage above all — is preserved.
+pub fn sort_effects_canonical(items: &mut [Effect]) {
+    // `sort_by_key` is stable, so same-kind instances keep their relative order.
+    items.sort_by_key(|e| e.canonical_rank());
+}
+
 /// Serde default for flags that start on.
 pub fn yes() -> bool {
     true
 }
 
 /// Document-wide light used by effects with `use_global_light`.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, craft_ui_macros::PlainData)]
 pub struct GlobalLight {
     pub angle: f32,
     pub altitude: f32,
@@ -414,5 +520,26 @@ pub struct GlobalLight {
 impl Default for GlobalLight {
     fn default() -> Self {
         GlobalLight { angle: 120.0, altitude: 30.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn overlay(n: u8) -> Effect {
+        Effect::ColorOverlay { common: FxCommon::new(BlendMode::Normal, f32::from(n) / 10.0), color: Color::rgb(0.0, 0.0, 0.0) }
+    }
+
+    /// Sorting puts the kinds in Photoshop's list order and keeps same-kind instances in their
+    /// given order (strokes sharing coverage depend on it).
+    #[test]
+    fn sorting_is_canonical_and_stable_within_a_kind() {
+        let mut items = vec![Effect::default_drop_shadow(), overlay(1), overlay(2)];
+        sort_effects_canonical(&mut items);
+        assert!(matches!(&items[0], Effect::ColorOverlay { common, .. } if common.opacity == 0.1), "{items:?}");
+        assert!(matches!(&items[1], Effect::ColorOverlay { common, .. } if common.opacity == 0.2), "{items:?}");
+        assert!(matches!(items[2], Effect::DropShadow(_)), "{items:?}");
+        assert!(Effect::default_drop_shadow().canonical_rank() > overlay(0).canonical_rank(), "a drop shadow sits below an overlay");
     }
 }

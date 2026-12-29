@@ -2,15 +2,16 @@ use std::io::Write;
 use std::path::Path;
 
 use photocraft_automation::{Headless, files};
+use photocraft_codecs::{FidelityWarning, Format, from_extension};
 use serde_json::{Value, json};
 
-use photocraft_engine::type_extra_cmds::missing_font_warnings;
+use photocraft_engine::{photo_cmds, type_extra_cmds::missing_font_warnings};
 use photocraft_io::ExportOptions;
 
 use crate::{
     CliError, Result,
-    args::{ConvertArgs, InfoArgs, RunArgs, Step},
-    output::{JsonStyle, print_json, warn_all},
+    args::{ConvertArgs, InfoArgs, RunArgs, Step, is_photo_merge},
+    output::{JsonStyle, print_json, warn_all, warn_dedup},
 };
 
 /// An output that is the input file itself, however it is spelt (relative, with `./`, through a
@@ -26,25 +27,59 @@ fn refuse_overwriting_input(in_place: bool, input: &Path, output: &Path) -> Resu
     Ok(())
 }
 
+/// `N` or `N-M`, 1-based and inclusive, into a normalized `(first, last)`.
+fn parse_pdf_pages(s: &str) -> Result<(u32, u32)> {
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
+    let bad = || CliError::Other(format!("invalid --pdf-pages {s:?}; use N or N-M"));
+    let a = a.trim().parse::<u32>().map_err(|_| bad())?;
+    let b = b.trim().parse::<u32>().map_err(|_| bad())?;
+    if a == 0 || b == 0 {
+        return Err(CliError::Other(format!("--pdf-pages is 1-based; {s:?} starts at 0")));
+    }
+    Ok((a.min(b), a.max(b)))
+}
+
 pub(crate) fn convert(a: &ConvertArgs, _out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let (input, output) = (&a.input, &a.output);
     let opts = ExportOptions::from(&a.export);
     refuse_overwriting_input(a.in_place, input, output)?;
-    let mut o = files::open(input)?;
+    let import_opts = photocraft_io::ImportOptions {
+        psd_high_memory_approved: a.approve_high_memory,
+        pdf_dpi: a.pdf_dpi.unwrap_or(300.0),
+        pdf_pages: a.pdf_pages.as_deref().map(parse_pdf_pages).transpose()?,
+        pdf_editable: a.pdf_editable,
+        ..Default::default()
+    };
+    let mut o = files::open_with_options(input, &import_opts)?;
     // Preferences › Raw Defaults › Resolution at its default, as `run` and `info` open a raw.
     photocraft_engine::file_cmds::raw_defaults(&photocraft_engine::Session::new(), &o.warnings, &mut o.document);
-    warn_all(err, &o.warnings);
-    warn_all(err, &missing_font_warnings(&o.document));
-    let ws = files::save(&o.document, output, a.export.format.as_deref(), &opts, None)?;
-    warn_all(err, &ws);
+    let mut seen_warnings = std::collections::HashSet::<String>::new();
+    warn_dedup(err, &o.warnings, &mut seen_warnings);
+    warn_dedup(err, &missing_font_warnings(&o.document), &mut seen_warnings);
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
+    let mut renderer = policy.create_renderer();
+    let ws = match renderer.as_mut() {
+        Some(renderer) => files::save_with_renderer(&o.document, output, a.export.format.as_deref(), &opts, None, Some(&mut **renderer)),
+        None => files::save(&o.document, output, a.export.format.as_deref(), &opts, None),
+    };
+    // A failed GPU export can leave fallback reasons queued: report them before the error
+    // propagates, or the user would never learn why the GPU was not used.
+    if let Some(renderer) = renderer.as_mut() {
+        warn_dedup(err, &renderer.drain_diagnostics(), &mut seen_warnings);
+    }
+    let ws = ws?;
+    warn_dedup(err, &ws, &mut seen_warnings);
     Ok(())
 }
 
 pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     let file = &a.file;
     let mut h = Headless::trusted_local();
-    let opened = h.open(file)?;
-    let mut doc = h.inspect(None)?;
+    let opened = h.open_with_approval(file, a.approve_high_memory)?;
+    let mut doc = match (a.detail, h.session.active()) {
+        (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
+        _ => h.inspect(None)?,
+    };
     let mut warnings = opened["warnings"].as_array().cloned().unwrap_or_default();
     if let Some(st) = h.session.active() {
         warnings.extend(missing_font_warnings(&st.doc).into_iter().map(Value::String));
@@ -53,7 +88,7 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     doc["file"] = json!(file.to_string_lossy());
     // Drop per-session noise.
     if let Value::Object(m) = &mut doc {
-        for k in ["history", "canUndo", "canRedo", "revision"] {
+        for k in ["history", "historySelection", "canUndo", "canRedo", "revision"] {
             m.remove(k);
         }
     }
@@ -65,20 +100,66 @@ fn command_list(a: &RunArgs) -> Result<Vec<(String, Value)>> {
     let mut cmds: Vec<(String, Value)> = Vec::new();
     for step in &a.steps {
         match step {
-            Step::Cmd(id) => cmds.push((id.clone(), json!({}))),
+            Step::Cmd(id) => match inline_params(id) {
+                Some(hint) => return Err(hint),
+                None => cmds.push((id.clone(), json!({}))),
+            },
             Step::Params(p) => cmds.last_mut().ok_or(CliError::ParamsBeforeCmd)?.1 = p.clone(),
         }
     }
     Ok(cmds)
 }
 
+/// The longest id or parameter text [`inline_params`] echoes, in characters.
+const HINT_ECHO_CHARS: usize = 80;
+
+/// A `--cmd` value that carries its parameters (`file.placeEmbedded {"path":…}`, #8673) gets a
+/// pointer to `--params`, rather than an "unknown command" for the whole string. The object need
+/// not be valid JSON yet: once it sits in `--params`, that flag reports the parse error. The value
+/// is echoed once and cut short past [`HINT_ECHO_CHARS`]; apostrophes are quoted, so a short
+/// suggestion pastes into a POSIX shell as it is.
+fn inline_params(cmd: &str) -> Option<CliError> {
+    let cmd = cmd.trim();
+    let split = cmd.find(|c: char| c == '{' || c.is_whitespace())?;
+    let (id, params) = (cmd[..split].trim(), cmd[split..].trim());
+    if id.is_empty() || !params.starts_with('{') {
+        return None;
+    }
+    Some(CliError::InlineParams { id: shorten(id), params: shorten(params).replace('\'', r"'\''") })
+}
+
+fn shorten(s: &str) -> String {
+    match s.char_indices().nth(HINT_ECHO_CHARS) {
+        Some((end, _)) => format!("{}…", &s[..end]),
+        None => s.to_string(),
+    }
+}
+
+/// Reported once by `run --gpu` when a step is `file.export.quickExport`.
+const QUICK_EXPORT_CPU_NOTE: &str = "file.export.quickExport runs on the CPU compositor; --gpu applies to --out and the export commands that take a renderer";
+
+fn check_photo_merge_files(id: &str, params: &mut Value, output: &Path) -> Result {
+    let from_folder = !photo_cmds::uses_open_documents(params) && params.get("paths").or_else(|| params.get("input")).is_some_and(Value::is_string);
+    let inputs = photo_cmds::input_files(params).map_err(|source| CliError::Command { id: id.to_owned(), source: source.into() })?;
+    for input in &inputs {
+        refuse_overwriting_input(false, Path::new(input), output)?;
+    }
+    if from_folder {
+        // Keep the ordered list we checked if the folder gains files before the merge runs.
+        params["paths"] = json!(inputs);
+    }
+    Ok(())
+}
+
 pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result {
     let opts = ExportOptions::from(&a.export);
     let mut h = Headless::trusted_local();
+    let policy = crate::gpu::GpuPolicy::from_args(&a.gpu)?;
+    policy.apply_to_headless(&mut h);
     // Opening, running commands and exporting can all notice the same missing font:
     // one `run` invocation reports each warning line at most once.
     let mut reported_fonts = std::collections::HashSet::<String>::new();
-    // clap's `source` group gives exactly one of the two, and its `work` group a --cmd or --out.
+    // The parser permits neither source only when the first command loads its own images.
     if let Some(new) = &a.new {
         h.command_run("file.new", new.clone()).map_err(CliError::New)?;
     } else if let Some(file) = &a.file {
@@ -86,25 +167,60 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         if let Some(out) = &a.out {
             refuse_overwriting_input(a.in_place, file, out)?;
         }
-        let o = h.open(file)?;
+        let o = h.open_with_approval(file, a.approve_high_memory)?;
         let ws: Vec<String> = serde_json::from_value(o["warnings"].clone()).unwrap_or_default();
         warn_all(err, &ws);
         reported_fonts.extend(ws);
     }
     let cmds = command_list(a)?;
-    for (id, params) in cmds {
+    for (id, mut params) in cmds {
+        if let Some(output) = a.out.as_deref()
+            && !a.in_place
+            && is_photo_merge(&id)
+        {
+            if photo_cmds::uses_open_documents(&params) {
+                for input in h.session.documents().iter().filter_map(|doc| doc.path.as_deref()) {
+                    refuse_overwriting_input(false, Path::new(input), output)?;
+                }
+            }
+            check_photo_merge_files(&id, &mut params, output)?;
+        }
         // A step that is a silent no-op in action playback (Deselect with nothing selected, an Arrange that cannot move the layer) is one in a script too (#8802).
         if photocraft_engine::actions_cmds::noop_step(&h.session, &id, &params) {
             print_json(out, &json!({"command": id, "result": null}), JsonStyle::Compact)?;
             continue;
         }
         let r = h.command_run(&id, params).map_err(|source| CliError::Command { id: id.clone(), source })?;
-        if let Some(message) = photocraft_engine::actions_cmds::nested_failure(&id, &r) {
+        // A direct Batch reports per-file errors and continues, as in Scripts, unless it was
+        // cancelled, ran out of script steps or couldn't write its error log; failed action or
+        // script calls still stop the command list before export.
+        let failure = if id == "file.automate.batch" {
+            photocraft_engine::actions_cmds::batch_stop(&r)
+        } else {
+            photocraft_engine::actions_cmds::nested_failure(&id, &r)
+        };
+        if let Some(message) = failure {
             return Err(CliError::NestedFailure { id, message });
         }
-        let new_warnings: Vec<String> =
-            h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
+        if id == "file.automate.photomerge"
+            && let Some(failed) = r.get("failed").and_then(Value::as_array)
+        {
+            for source in failed.iter().filter_map(Value::as_str) {
+                let _ = writeln!(err, "warning: Photomerge could not align {source:?}");
+            }
+        }
+        let mut found = h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default();
+        // A type command names the layers whose box cuts their text in its result (#28290).
+        if id.starts_with("type.") {
+            found.extend(r["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+        }
+        let new_warnings: Vec<String> = found.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
         warn_all(err, &new_warnings);
+        // Quick Export composites and encodes inside the engine, which has no renderer: say so
+        // once, so `--gpu` never looks as if it applied to it (docs/development.md, GPU).
+        if policy.enabled && id == "file.export.quickExport" {
+            warn_dedup(err, &[QUICK_EXPORT_CPU_NOTE.to_string()], &mut reported_fonts);
+        }
         let mut result = json!({"command": id, "result": r});
         if !new_warnings.is_empty() {
             result["warnings"] = json!(new_warnings);
@@ -116,12 +232,62 @@ pub(crate) fn run_cmds(a: &RunArgs, out: &mut dyn Write, err: &mut dyn Write) ->
         h.session.active().map(|st| missing_font_warnings(&st.doc)).unwrap_or_default().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
     warn_all(err, &remaining);
     if let Some(o) = a.out.as_deref() {
-        let r = h.save(None, Some(o), a.export.format.as_deref(), &opts)?;
-        let ws: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap_or_default();
-        let ws: Vec<String> = ws.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
-        warn_all(err, &ws);
+        let format = a.export.format.as_deref();
+        let saved = h.save(None, Some(o), format, &opts);
+        // Report GPU diagnostics even when the export fails: the fallback reason is queued
+        // during the failed export and would otherwise be lost on the error path.
+        let failed_diags: Vec<String> = h.drain_diagnostics().into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
+        warn_all(err, &failed_diags);
+        let r = saved?;
+        let mut ws: Vec<String> = serde_json::from_value(r["warnings"].clone()).unwrap_or_default();
+        // Choosing JPEG already implies lossy compression. Keep specific export losses.
+        let selected = format.or_else(|| o.extension().and_then(|ext| ext.to_str())).and_then(from_extension);
+        if selected == Some(Format::Jpeg) {
+            let notice = FidelityWarning::LossyCompression.to_string();
+            ws.retain(|w| w != &notice);
+        }
+        warn_dedup(err, &ws, &mut reported_fonts);
     }
+    let diags = h.drain_diagnostics();
+    let diags: Vec<String> = diags.into_iter().filter(|w| reported_fonts.insert(w.clone())).collect();
+    warn_all(err, &diags);
     Ok(())
+}
+
+#[cfg(test)]
+mod photo_merge_input_tests {
+    use super::*;
+
+    #[test]
+    fn folder_merge_uses_the_inputs_checked_for_overwrite() {
+        let folder = tempfile::tempdir().unwrap();
+        let selected = folder.path().join("selected.png");
+        let output = folder.path().join("arrived.png");
+        std::fs::write(&selected, b"existing image").unwrap();
+        let folder_input = json!({"input": folder.path().to_str().unwrap()});
+        let mut checked = folder_input.clone();
+        check_photo_merge_files("file.automate.photomerge", &mut checked, &output).unwrap();
+
+        // A file can appear in the time between validation and running the command.
+        std::fs::write(&output, b"new image").unwrap();
+        let rescanned = photo_cmds::input_files(&folder_input).unwrap();
+        assert!(rescanned.iter().any(|file| Path::new(file) == output.as_path()));
+        let actual = photo_cmds::input_files(&checked).unwrap();
+        assert_eq!(actual.len(), 1);
+        assert_eq!(Path::new(&actual[0]), selected.as_path());
+
+        let mut existing_output = folder_input.clone();
+        assert!(matches!(check_photo_merge_files("file.automate.photomerge", &mut existing_output, &output), Err(CliError::OutIsInput(_))));
+        let mut open = json!({"useOpenDocuments": true, "paths": folder.path().to_str().unwrap()});
+        let original = open.clone();
+        check_photo_merge_files("file.automate.photomerge", &mut open, &output).unwrap();
+        assert_eq!(open, original);
+
+        let mut list = json!({"paths": [selected.to_str().unwrap()], "input": folder.path().to_str().unwrap()});
+        let original = list.clone();
+        check_photo_merge_files("file.automate.mergeToHdrPro", &mut list, &output).unwrap();
+        assert_eq!(list, original);
+    }
 }
 
 #[cfg(test)]
@@ -227,5 +393,74 @@ mod missing_font_warning_tests {
         assert_eq!(code, 0, "{stderr}");
         assert!(!stderr.contains("font '"), "{stderr}");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod cut_text_warning_tests {
+    use super::*;
+    use crate::test_support::{Invoke, invoke};
+
+    const RED: &str = r##"{"color":"#ff0000"}"##;
+
+    fn create_and_restyle(size: u32, style: &str) -> Invoke {
+        let params = json!({"text": "Enormous headline that cannot fit", "name": "Head", "box": [20, 20, 200, 80], "size": size}).to_string();
+        let new = r#"{"width":640,"height":240}"#;
+        invoke(&["run", "--new", new, "--cmd", "type.create", "--params", &params, "--cmd", "type.setStyle", "--params", style])
+    }
+
+    #[test]
+    fn run_warns_about_a_cut_layer_again_only_when_the_numbers_change() {
+        let Invoke { code, stdout, stderr } = create_and_restyle(70, RED);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stderr.matches("warning: type layer \"Head\"").count(), 1, "{stderr}");
+        let created: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+        assert!(created["warnings"][0].as_str().unwrap().contains("Head"), "{created}");
+
+        // A new size needs another height: the step that set it says so.
+        let Invoke { code, stderr, .. } = create_and_restyle(70, r#"{"size":60}"#);
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stderr.matches("warning: type layer \"Head\"").count(), 2, "{stderr}");
+
+        let Invoke { code, stderr, .. } = create_and_restyle(12, RED);
+        assert_eq!(code, 0, "{stderr}");
+        assert!(!stderr.contains("Head"), "{stderr}");
+    }
+}
+
+#[cfg(test)]
+mod inline_params_tests {
+    use super::inline_params;
+    use crate::error::CliError;
+
+    fn hint(cmd: &str) -> String {
+        inline_params(cmd).map(|e| e.to_string()).unwrap_or_default()
+    }
+
+    #[test]
+    fn only_an_id_followed_by_an_object_gets_the_hint() {
+        let h = hint(r#" file.placeEmbedded  {"path":"a.png"} "#);
+        assert!(h.contains(r#"--cmd file.placeEmbedded --params '{"path":"a.png"}'"#), "{h}");
+        assert!(matches!(inline_params(r#"file.placeEmbedded{"path":"a.png"}"#), Some(CliError::InlineParams { .. })));
+        // Malformed JSON still belongs in --params, which then names the parse error.
+        assert!(hint("layer.new.layer {oops").contains("--params '{oops'"));
+        let h = hint(r#"file.placeEmbedded {"path":"O'Brien.png"}"#);
+        assert!(h.ends_with(r#"--params '{"path":"O'\''Brien.png"}'"#), "{h}");
+        for plain in ["file.placeEmbedded", "file.placeEmbedded extra", r#"{"path":"a.png"}"#, "  ", ""] {
+            assert!(inline_params(plain).is_none(), "{plain:?}");
+        }
+    }
+
+    #[test]
+    fn the_hint_names_the_value_once_and_bounds_it() {
+        let params = format!(r#"{{"text":"{}"}}"#, "é".repeat(4000));
+        let h = hint(&format!("type.create {params}"));
+        assert_eq!(h.matches("--params").count(), 2, "{h}");
+        assert!(!h.contains(&params));
+        assert!(h.chars().count() < 300, "{} chars", h.chars().count());
+        assert!(h.ends_with("…'"), "{h}");
+        let id = "x".repeat(4000);
+        let h = hint(&format!("{id} {{}}"));
+        assert!(h.chars().count() < 300, "{} chars", h.chars().count());
     }
 }

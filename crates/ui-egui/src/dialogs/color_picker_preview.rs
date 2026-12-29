@@ -11,12 +11,14 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use craft::color_ui::ui::{ColorPickerDialog, PickedColor};
 use photocraft_doc::{DocId, Document, LayerId};
+use photocraft_engine::color_cmds::{ColorExt as _, ColorSettings};
 use photocraft_geom::Rect;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::PhotocraftApp;
-use crate::color_picker_ui::{hex, parse_hex};
+use crate::color_picker_ui::PickTarget;
 
 /// The commands previewed: the text colour (`type_tool::open_color_picker`) and a gradient fill
 /// layer's colour stop (`gradient_ui::edit_stop_color`). Only commands that edit the active
@@ -36,37 +38,35 @@ pub(crate) struct Preview {
     shown: Option<Arc<Document>>,
     /// The command params `shown` was built with (OK commits the same edit for the same params).
     params: String,
+    /// The stamp of the Color Settings `shown` was built with.
+    settings: u64,
     /// The key of a preview the command refused at this revision, so it isn't tried every frame.
     refused: Option<u64>,
     original_area: Rect,
     areas: VecDeque<(u64, Rect)>,
 }
 
-/// The previewed command whose Color Picker these `fields` belong to, if any.
-fn command_of(fields: &Map<String, Value>) -> Option<&'static str> {
-    if fields.get("__colorPicker").and_then(Value::as_str) != Some("command") {
-        return None;
-    }
-    let command = fields.get("__command").and_then(Value::as_str)?;
-    COMMANDS.into_iter().find(|c| *c == command)
+/// The previewed command a Color Picker opened for `target` runs, if any.
+fn command_of(target: &PickTarget) -> Option<&'static str> {
+    let PickTarget::Command { command, .. } = target else { return None };
+    COMMANDS.into_iter().find(|c| *c == command.as_str())
 }
 
-/// Whether `fields` belong to a Color Picker this module previews.
-pub(crate) fn owns(fields: &Map<String, Value>) -> bool {
-    command_of(fields).is_some()
+/// Whether a picker opened for `target` is one this module previews.
+pub(crate) fn owns(target: &PickTarget) -> bool {
+    command_of(target).is_some()
 }
 
-/// The command and params OK would run for these picker fields, or `None` when the picker
-/// still shows its opening colour (nothing to preview), its colour is not valid or its params
-/// name no target layer.
-fn preview_params(fields: &Map<String, Value>) -> Option<(&'static str, Value)> {
-    let command = command_of(fields)?;
-    let color = fields.get("color").and_then(Value::as_str).and_then(parse_hex).map(hex)?;
-    let orig = fields.get("__orig").and_then(Value::as_str).and_then(parse_hex).map(hex);
-    if orig.as_deref() == Some(color.as_str()) {
+/// The command and params OK would run for a picker of `target` showing `picked`, or `None` when the
+/// picker still shows its `opening` colour (nothing to preview) or its params name no target layer.
+fn preview_params(target: &PickTarget, picked: &PickedColor, opening: Option<&PickedColor>) -> Option<(&'static str, Value)> {
+    let command = command_of(target)?;
+    let PickTarget::Command { params, domain, .. } = target else { return None };
+    let color = domain.color_value(picked.color);
+    if opening.is_some_and(|o| domain.color_value(o.color) == color) {
         return None;
     }
-    let mut params = fields.get("__params")?.as_object()?.clone();
+    let mut params = params.as_object()?.clone();
     // Without named layers the command falls back to the session's selected layers, which the
     // throwaway preview session doesn't share: it would show another layer than OK recolours.
     if target_layers(&Value::Object(params.clone())).is_empty() {
@@ -74,18 +74,29 @@ fn preview_params(fields: &Map<String, Value>) -> Option<(&'static str, Value)> 
     }
     // The preview is a throwaway session: it has no typing session to merge into.
     params.remove("coalesce");
-    params.insert("color".into(), Value::String(color));
+    params.insert("color".into(), color);
     Some((command, Value::Object(params)))
 }
 
 /// `doc` with `params` applied through the real command, so the preview is exactly what OK
-/// commits. `Err` when the command refuses (the canvas then keeps showing the document).
-pub(crate) fn preview_document(doc: &Document, command: &str, params: Value) -> Result<Document, String> {
+/// commits. The throwaway session runs with the app's Color Settings (`settings`), as the real
+/// session does, since the command's colour conversion depends on them. `Err` when the command
+/// refuses (the canvas then keeps showing the document).
+pub(crate) fn preview_document(doc: &Document, settings: &ColorSettings, command: &str, params: Value) -> Result<Document, String> {
     let mut s = photocraft_engine::Session::new();
+    s.color_mut().settings = settings.clone();
     s.add_document(doc.clone(), None);
     s.execute(command, params).map_err(|e| e.to_string())?;
     let shown = s.active().ok_or("the preview has no document")?.doc.as_ref().clone();
     Ok(photocraft_engine::mode_cmds::display_document(&shown).unwrap_or(shown))
+}
+
+/// A stamp of the Color Settings a preview is built with: equal settings give equal stamps.
+fn settings_stamp(settings: &ColorSettings) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(settings).unwrap_or_default().hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The layers `params` recolour: the one being edited or the fill layer (`layer`), else every
@@ -101,13 +112,22 @@ fn layer_area(doc: &Document, layers: &[LayerId]) -> Rect {
     layers.iter().filter_map(|id| doc.layer(*id)?.surface()).fold(Rect::EMPTY, |r, s| r.union(&s.tile_bounds()))
 }
 
+/// What the canvas shows of the preview, for its version (`region_versions::canvas`): the colour of the previewed
+/// picker on top.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<crate::color_picker_ui::ShownKey> {
+    let dialog = crate::color_picker_ui::top(app).filter(|id| crate::color_picker_ui::target(app, *id).is_some_and(owns))?;
+    crate::color_picker_ui::shown_key(app, dialog)
+}
+
 /// The document to draw while a previewed Color Picker is the top dialog: a copy with the picked
 /// colour applied. `None` (draw the document itself) without such a picker, while it shows its
 /// opening colour, for another document, or when the command refuses the preview.
 pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Document>, u64)> {
     // Under Free Transform the canvas shows the transform's preview, with the layer drawn where
     // the box puts it: a copy of the document would show it at its old place as well.
-    let Some(d) = app.ui.dialogs.last().filter(|d| owns(&d.fields) && app.ui.transform.is_none()) else {
+    let picker = crate::color_picker_ui::top(app).filter(|_| app.ui.transform.is_none());
+    let found = picker.and_then(|id| Some((id, crate::color_picker_ui::target(app, id)?.clone()))).filter(|(_, t)| owns(t));
+    let Some((dialog, target)) = found else {
         forget_shown(app);
         return None;
     };
@@ -115,29 +135,39 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     if app.session.active_index() != Some(idx) {
         return None;
     }
-    let Some((command, params)) = preview_params(&d.fields) else {
+    let shown = app.framework.dialogs.get_by_id::<ColorPickerDialog>(dialog).and_then(|d| Some((d.current()?, d.opening())));
+    let Some((current, opening)) = shown else {
         forget_shown(app);
         return None;
     };
-    let dialog = d.id;
-    let opened_on = d.fields.get("__document").and_then(Value::as_u64);
+    let Some((command, params)) = preview_params(&target, &current, opening.as_ref()) else {
+        forget_shown(app);
+        return None;
+    };
+    let opened_on = match &target {
+        PickTarget::Command { document, .. } => *document,
+        _ => None,
+    };
     let st = app.session.documents().get(idx)?;
     // Another document became active while the picker was open: its layer ids mean nothing here.
-    if opened_on.is_some_and(|id| id != st.doc.id.0) {
+    if opened_on.is_some_and(|id| id != st.doc.id) {
         forget_shown(app);
         return None;
     }
     let (document, revision) = (st.doc.id, st.revision);
     let layers = target_layers(&params);
     let params_text = params.to_string();
-    let key = (egui::Id::unique((document.0, revision, dialog, &params_text)).value() & (TAG - 1)) | TAG;
+    // Changing the Color Settings (Working Gray, say) doesn't revise the document, yet the command's colour conversion
+    // depends on them: a preview built with other settings is not the one OK would commit.
+    let settings = settings_stamp(&app.session.color().settings);
+    let key = (egui::Id::unique((document.0, revision, dialog, &params_text, settings)).value() & (TAG - 1)) | TAG;
 
     // A new document revision starts a new set of areas; the same one keeps them.
     let same = app.color_picker_preview.as_ref().is_some_and(|p| p.document == document && p.revision == revision);
     if !same {
         let original_area = layer_area(&st.doc, &layers);
         app.color_picker_preview =
-            Some(Preview { document, revision, key: 0, shown: None, params: String::new(), refused: None, original_area, areas: VecDeque::new() });
+            Some(Preview { document, revision, key: 0, shown: None, params: String::new(), settings: 0, refused: None, original_area, areas: VecDeque::new() });
     }
     if let Some(p) = app.color_picker_preview.as_ref() {
         if let Some(shown) = p.shown.as_ref().filter(|_| p.key == key) {
@@ -152,7 +182,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     let doc = st.doc.clone();
     #[cfg(test)]
     tests::BUILDS.with(|b| b.set(b.get() + 1));
-    let shown = match preview_document(&doc, command, params) {
+    let shown = match preview_document(&doc, &app.session.color().settings, command, params) {
         Ok(shown) => Arc::new(shown),
         Err(_) => {
             // OK reports the refusal; the preview quietly shows the document as it is.
@@ -174,17 +204,22 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     p.key = key;
     p.shown = Some(shown.clone());
     p.params = params_text;
+    p.settings = settings;
     Some((shown, key))
 }
 
 /// The active document and the preview key on screen when that preview is exactly what OK
 /// commits for these picker `fields`. OK then counts the canvas as showing the document, so the
 /// commit refreshes only the target layers instead of the whole canvas.
-pub(crate) fn shown_for(app: &PhotocraftApp, fields: &Map<String, Value>) -> Option<(DocId, u64)> {
-    let (_, params) = preview_params(fields)?;
+pub(crate) fn shown_for(app: &PhotocraftApp, target: &PickTarget, picked: &PickedColor) -> Option<(DocId, u64)> {
+    let (_, params) = preview_params(target, picked, None)?;
     let st = app.session.active()?;
     let (p, params) = (app.color_picker_preview.as_ref()?, params.to_string());
-    let same = p.document == st.doc.id && p.revision == st.revision && p.shown.is_some() && p.params == params;
+    let same = p.document == st.doc.id
+        && p.revision == st.revision
+        && p.shown.is_some()
+        && p.params == params
+        && p.settings == settings_stamp(&app.session.color().settings);
     same.then_some((p.document, p.key))
 }
 

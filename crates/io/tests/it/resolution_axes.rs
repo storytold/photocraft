@@ -4,12 +4,12 @@
 use crate::common;
 
 use common::*;
+use craft_psd::resources::ids;
+use craft_psd::testgen;
+use craft_psd::{Compression, ImageResource, ResolutionInfo, Version};
 use photocraft_codecs::{ChannelLayout, EncodeOptions, Format, Image, Metadata, SampleType as CSample};
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_io::*;
-use photocraft_psd::resources::ids;
-use photocraft_psd::testgen;
-use photocraft_psd::{Compression, ImageResource, ResolutionInfo, Version};
 
 fn resolution_notes(r: &ImportResult) -> Vec<&String> {
     r.warnings.iter().filter(|w| w.contains("vertical resolution")).collect()
@@ -75,7 +75,7 @@ fn resolution_info_cm_display_unit_is_pixels_per_inch() {
     assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
 
     let out = export(&r.document, "out.psd", &ExportOptions::default()).unwrap();
-    let file = photocraft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
+    let file = craft_psd::PsdFile::from_bytes(&out.bytes).unwrap();
     let written = file.resolution().unwrap();
     assert!((written.h_res() - 300.0).abs() < 1e-3, "{}", written.h_res());
     assert!((written.v_res() - 300.0).abs() < 1e-3, "{}", written.v_res());
@@ -103,4 +103,38 @@ fn layered_tiff_with_unequal_axes_reports_the_dropped_vertical_resolution() {
     // Equal axes: no note.
     let r = import("x.tif", &layered_tiff((300.0, 300.0))).unwrap();
     assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
+}
+
+/// Some converters write the raw integer 1 into the 16.16 field: 1/65536 ppi. Type sized in
+/// points then laid out under a pixel, so typing showed nothing (#21255). The file opens at the
+/// default resolution instead, and says why.
+#[test]
+fn psd_resolution_below_one_ppi_opens_at_the_default() {
+    let default = photocraft_doc::Document::new("x", photocraft_geom::Size::new(1, 1), ColorMode::Rgb, SampleType::U8).resolution_dpi;
+    let tiny = ResolutionInfo { h_res_fixed: 1, v_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    let r = import("x.psd", &psd(tiny)).unwrap();
+    assert_eq!(r.document.resolution_dpi, default);
+    assert!(r.warnings.iter().any(|w| w.contains("below 1 ppi")), "{:?}", r.warnings);
+    assert!(resolution_notes(&r).is_empty(), "{:?}", r.warnings);
+}
+
+/// With only the horizontal axis unusable, the warning still names the vertical value it drops.
+#[test]
+fn psd_resolution_below_one_ppi_names_the_dropped_vertical_value() {
+    let tiny = ResolutionInfo { h_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    let r = import("x.psd", &psd(tiny)).unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("below 1 ppi") && w.contains("300")), "{:?}", r.warnings);
+}
+
+/// A usable resolution resource after an unusable one sets the document, so no fallback is reported.
+#[test]
+fn psd_usable_resolution_after_an_unusable_one_opens_without_the_fallback_warning() {
+    let mut f = testgen::small(Version::Psd, Compression::Raw);
+    f.resources.retain(|r| r.id != ids::RESOLUTION_INFO);
+    let tiny = ResolutionInfo { h_res_fixed: 1, v_res_fixed: 1, ..ResolutionInfo::from_dpi(300.0) };
+    f.resources.push(ImageResource::new(ids::RESOLUTION_INFO, tiny.to_bytes()));
+    f.resources.push(ImageResource::new(ids::RESOLUTION_INFO, ResolutionInfo::from_dpi(300.0).to_bytes()));
+    let r = import("x.psd", &f.to_bytes().unwrap()).unwrap();
+    assert!((r.document.resolution_dpi - 300.0).abs() < 1e-3, "{}", r.document.resolution_dpi);
+    assert!(!r.warnings.iter().any(|w| w.contains("below 1 ppi")), "{:?}", r.warnings);
 }

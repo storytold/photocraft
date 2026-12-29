@@ -1,6 +1,6 @@
 //! Layer style libraries (`.asl`) ⇄ PhotoCraft styles.
 //!
-//! The container is parsed by [`photocraft_psd::asl`]. Each style's `Lefx` is the same effects
+//! The container is parsed by [`craft_psd::asl`]. Each style's `Lefx` is the same effects
 //! tree as a layer's `lfx2` block ([`crate::effects_map`]); `blendOptions` ("Include Layer
 //! Blending Options") carries the blend mode, opacity and fill opacity; the file's patterns feed
 //! the styles' Pattern Overlays, pattern strokes and bevel textures.
@@ -11,14 +11,14 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use craft_psd::asl::{self, AslFile};
+use craft_psd::descriptor::{Descriptor, Id, Value};
 use photocraft_color::BlendMode;
 use photocraft_doc::{Effect, FxPaint, Pattern};
-use photocraft_psd::asl::{self, AslFile};
-use photocraft_psd::descriptor::{Descriptor, Id, Value};
 
 use crate::blocks::{enum_of, get_desc, num};
 use crate::effects_map::{blend_from_id, blend_value, effects_descriptor, effects_from_descriptor, is_known_effects_key};
-use crate::pattern_map::{from_psd, to_psd};
+use crate::pattern_map::{from_psd, to_psd_patterns};
 
 /// One style as PhotoCraft keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -48,8 +48,13 @@ pub struct AslImport {
 /// Patterns an effect list refers to: `(name, id)` in first-use order, without repeats.
 pub fn referenced_patterns(effects: &[Effect]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
+    // Seen ids and the names of every reference kept (a reference without an id is a repeat of any
+    // kept one with its name): a style of many pattern strokes must not rescan the list per reference.
+    let (mut ids, mut names): (HashSet<String>, HashSet<String>) = (HashSet::new(), HashSet::new());
     let mut push = |name: &str, id: &str| {
-        if !out.iter().any(|(n, i)| if id.is_empty() { n == name } else { i == id }) {
+        let new = if id.is_empty() { names.insert(name.to_string()) } else { ids.insert(id.to_string()) };
+        if new {
+            names.insert(name.to_string());
             out.push((name.to_string(), id.to_string()));
         }
     };
@@ -176,7 +181,7 @@ fn style_id(index: usize, name: &str) -> String {
 pub fn write_asl(styles: &[AslStyle], patterns: &[Pattern]) -> Result<Vec<u8>, String> {
     let pct = |v: f32| Value::UnitFloat { unit: *b"#Prc", value: f64::from(v.clamp(0.0, 1.0)) * 100.0 };
     let file = AslFile {
-        patterns: patterns.iter().map(to_psd).collect(),
+        patterns: to_psd_patterns(patterns)?,
         pattern_error: None,
         styles: styles
             .iter()
@@ -208,9 +213,9 @@ pub fn write_asl(styles: &[AslStyle], patterns: &[Pattern]) -> Result<Vec<u8>, S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use craft_psd::descriptor::UnicodeString;
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::{BevelTexture, FxCommon, StrokePosition};
-    use photocraft_psd::descriptor::UnicodeString;
     use photocraft_raster::Surface;
 
     fn pattern(id: &str, s: SampleType) -> Pattern {
@@ -279,6 +284,22 @@ mod tests {
                 fill_opacity: None,
             },
         ]
+    }
+
+    /// A name-only reference after a reference with that name and an id is a repeat of it.
+    #[test]
+    fn name_only_reference_repeats_a_named_one() {
+        let overlay = |id: &str| Effect::PatternOverlay {
+            common: FxCommon { enabled: true, blend: BlendMode::Normal, opacity: 1.0 },
+            name: "N".into(),
+            id: id.into(),
+            scale: 1.0,
+            angle: 0.0,
+            link: true,
+            phase: (0.0, 0.0),
+        };
+        assert_eq!(referenced_patterns(&[overlay("X"), overlay("")]), vec![("N".to_string(), "X".to_string())]);
+        assert_eq!(referenced_patterns(&[overlay(""), overlay("X")]), vec![("N".to_string(), String::new()), ("N".to_string(), "X".to_string())]);
     }
 
     #[test]
@@ -370,13 +391,14 @@ mod tests {
         for cut in 0..bytes.len() {
             assert!(read_asl(&bytes[..cut]).is_err(), "cut {cut}");
         }
-        for i in 0..bytes.len() {
-            let mut c = bytes.clone();
-            c[i] ^= 0xa5;
-            let _ = read_asl(&c);
+        let mut changed = bytes.clone();
+        for (index, &original) in bytes.iter().enumerate() {
+            changed[index] = original ^ 0xa5;
+            let _ = read_asl(&changed);
+            changed[index] = original;
         }
         assert!(read_asl(b"").is_err());
-        assert!(read_asl(&photocraft_psd::grd::write(&[])).is_err());
+        assert!(read_asl(&craft_psd::grd::write(&[])).is_err());
     }
 
     #[test]
