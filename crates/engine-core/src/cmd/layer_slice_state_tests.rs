@@ -202,7 +202,7 @@ fn a_named_missing_layer_reports_the_missing_id() {
     let mut s = session();
     raster(&mut s, "a", Rect::new(1, 2, 6, 8));
     let call = json!({"layer": 999_999});
-    let e = s.start(SLICE, call.clone()).err().expect("the layer is missing");
+    let Err(e) = s.start(SLICE, call.clone()) else { panic!("the layer is missing") };
     assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "start: {e:?}");
     let e = s.execute(SLICE, call).unwrap_err();
     assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "execute: {e:?}");
