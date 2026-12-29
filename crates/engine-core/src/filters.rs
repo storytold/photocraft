@@ -432,8 +432,11 @@ fn lens_blur_not_on_smart_object(s: &Session) -> std::result::Result<(), String>
     }
     let d = s.active().ok_or("no document open")?;
     let on_smart_object = d.active_layer.and_then(|id| d.doc.layer(id)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)));
-    if on_smart_object { Err("Lens Blur is not available for smart objects (Layer › Rasterize › Smart Object first)".into()) } else { Ok(()) }
+    if on_smart_object { Err(LENS_BLUR_SMART_REFUSAL.into()) } else { Ok(()) }
 }
+
+/// Why Lens Blur is refused on a smart object's pixels (#30688).
+const LENS_BLUR_SMART_REFUSAL: &str = "Lens Blur is not available for smart objects (Layer › Rasterize › Smart Object first)";
 
 /// [`has_filterable_layer`] for a filter on the active layer's pixels, whatever the Channels panel
 /// targets: a call that names the layer's pixels while the panel targets a channel is judged on
@@ -749,6 +752,15 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)))
     {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
+    }
+    // Lens Blur is no smart filter (#30688): refused on the smart object the call addresses, also one the call names
+    // while another layer is active, or whose pixels it names while the Channels panel targets a channel. The menu
+    // state judges the active layer and the panel's target (`lens_blur_enabled`).
+    if id == "filter.blur.lensBlur"
+        && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Pixels
+        && s.active().and_then(|d| d.doc.layer(layer)).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+    {
+        return Err(EngineError::Other(LENS_BLUR_SMART_REFUSAL.into()));
     }
     let colors = crate::color_channels::target(s, p)?;
     if id == BOX_BLUR_ID {

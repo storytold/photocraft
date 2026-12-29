@@ -86,3 +86,29 @@ fn last_filter_repeats_lens_blur_on_a_smart_objects_targeted_layer_mask() {
     s.execute(LAST, json!({})).unwrap();
     assert_eq!((smart_filter_count(&s), s.active().unwrap().history.past_len()), (0, past + 1), "the mask was filtered, no smart filter added");
 }
+
+/// A call that names a smart object while a pixel layer is active, or names the smart object's pixels while the
+/// Channels panel targets an alpha channel, is refused too: no smart filter, no history state.
+#[test]
+fn a_call_addressing_a_smart_object_is_refused_whatever_is_active_or_targeted() {
+    let mut s = smart_session();
+    let smart = s.active().unwrap().active_layer.unwrap();
+    let count = |s: &crate::Session| match &s.active().unwrap().doc.layer(smart).unwrap().content {
+        LayerContent::Smart(sm) => sm.smart_filters.len(),
+        other => panic!("not smart: {}", other.kind_name()),
+    };
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let past = s.active().unwrap().history.past_len();
+    let e = s.execute(LENS, json!({"radius": 4, "layer": smart.0})).unwrap_err().to_string();
+    assert!(e.contains("not available for smart objects"), "named smart object: {e}");
+    assert_eq!((count(&s), s.active().unwrap().history.past_len()), (0, past), "named smart object: nothing was added");
+
+    s.execute("layer.select", json!({"layer": smart.0})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+    s.execute("channel.target", json!({"channel": 0})).unwrap();
+    assert!(s.is_enabled(LENS), "the targeted alpha channel takes Lens Blur");
+    let past = s.active().unwrap().history.past_len();
+    let e = s.execute(LENS, json!({"radius": 4, "target": "pixels"})).unwrap_err().to_string();
+    assert!(e.contains("not available for smart objects"), "its pixels named: {e}");
+    assert_eq!((count(&s), s.active().unwrap().history.past_len()), (0, past), "its pixels named: nothing was added");
+}
