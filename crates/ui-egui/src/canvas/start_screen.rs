@@ -37,6 +37,8 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             // The list is a table of Name, Type, Recent and Size; a card shows its extension as a badge (#19553).
             .recent_rows(RecentRows::Columns)
             .recent_type_badges()
+            // Home keeps its own grey (`surface.page`) where the pasteboard's differs, so its links keep their contrast (#25943).
+            .on_start_page()
             .now(chrono::Utc::now().timestamp())
             .drop_hint(Label::from(tl!("Drop an image or PSD anywhere to open it.")))
             .show(ui)
@@ -45,7 +47,7 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.ui.chrome.home_recent_view = view;
     app.ui.chrome.home_recent_sort = sort;
     for action in actions {
-        // The recent list's own actions and Open; New is the New Document dialog's, Show in Folder the platform's.
+        // The recent list's own actions and Open; New is File › New's, Show in Folder the platform's.
         if let StartAction::RevealRecent(path) = &action {
             reveal(app, path);
             continue;
@@ -54,7 +56,7 @@ pub(super) fn start_screen(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             continue;
         }
         if action == StartAction::New {
-            crate::new_doc_ui::open(app);
+            crate::dialogs::legacy_new_dialog::open_new(app);
         }
     }
     if !app.session.documents().is_empty()

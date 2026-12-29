@@ -1,5 +1,5 @@
 //! The Free Transform bar's members and place as the reference application has them (#16756): the flips are icon
-//! buttons after the two rotate icons, there is no More menu, and the bar hangs from the box's start edge.
+//! buttons after the two rotate icons, there is no More menu, and the bar hangs under the box.
 
 use egui::accesskit::Role;
 use egui::{Rect, pos2};
@@ -84,7 +84,7 @@ fn the_free_transform_bar_shows_icon_flips_and_no_more_menu() {
 }
 
 #[test]
-fn the_free_transform_bar_hangs_from_the_box_start_edge_inside_the_canvas() {
+fn the_free_transform_bar_hangs_under_the_box_inside_the_canvas() {
     let mut h = open_box();
     for rotated in [false, true] {
         if rotated {
@@ -93,8 +93,7 @@ fn the_free_transform_bar_hangs_from_the_box_start_edge_inside_the_canvas() {
         }
         let (bar, anchor) = (bar_rect(&h), box_rect(&h));
         assert!(bar.top() > anchor.bottom(), "the bar hangs below the box: {bar:?} {anchor:?}");
-        assert!(bar.left() < anchor.left(), "the bar starts a little before the box: {bar:?} {anchor:?}");
-        assert!(anchor.left() - bar.left() < bar.right() - anchor.right(), "the bar lines up with the box's start edge, not its centre: {bar:?} {anchor:?}");
+        assert!((bar.center().x - anchor.center().x).abs() <= 1.0, "the bar is centred under the box: {bar:?} {anchor:?}");
     }
 
     // A box at the canvas's left edge: the bar stays inside the canvas instead of hanging past it.
