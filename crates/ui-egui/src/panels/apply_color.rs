@@ -53,6 +53,8 @@ pub fn swatch_picked(app: &mut PhotocraftApp) {
 }
 
 fn recolour(app: &mut PhotocraftApp, gesture: Option<String>, any_tool: bool) {
+    // A picked colour is the colour of new type too, also when it is the foreground's own (#31825).
+    crate::type_tool::forget_new_type_color(app);
     // Editing type: the selected characters, in the editing session's step; nothing else.
     if app.ui.text_edit.is_some() {
         crate::type_tool::foreground_changed(app);
