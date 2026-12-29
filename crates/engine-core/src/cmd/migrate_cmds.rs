@@ -45,21 +45,23 @@ fn new_shape_groups(cur: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>
     taken.insert(CUSTOM_GROUP.to_string());
     let keep: Vec<bool> = incoming.iter().map(|g| g.name != CUSTOM_GROUP && taken.insert(g.name.clone())).collect();
     // The groups a "Custom Shapes" group may have been migrated into before: the library's of a numbered name, then,
-    // as the file goes on, its kept ones of such a name and the ones this migration numbers.
-    let mut migrated: Vec<Vec<ShapePreset>> = cur.iter().filter(|g| numbered(&g.name)).map(|g| g.items.clone()).collect();
+    // as the file goes on, its kept ones of such a name and the ones this migration numbers. A group is its shapes and
+    // its subgroups.
+    let contents = |g: &Group<ShapePreset>| (g.items.clone(), g.subgroups.clone());
+    let mut migrated: Vec<(Vec<ShapePreset>, Vec<Group<ShapePreset>>)> = cur.iter().filter(|g| numbered(&g.name)).map(contents).collect();
     let mut next = 1usize;
     let mut fresh = Vec::new();
     for (mut g, keep) in incoming.into_iter().zip(keep) {
         if g.name != CUSTOM_GROUP {
             if keep {
                 if numbered(&g.name) {
-                    migrated.push(g.items.clone());
+                    migrated.push(contents(&g));
                 }
                 fresh.push(g);
             }
             continue;
         }
-        if migrated.contains(&g.items) {
+        if migrated.iter().any(|(items, subgroups)| *items == g.items && *subgroups == g.subgroups) {
             continue;
         }
         // The suffixes only go up, so each one is tried once over the whole migration.
@@ -71,7 +73,7 @@ fn new_shape_groups(cur: &[Group<ShapePreset>], incoming: Vec<Group<ShapePreset>
             }
         };
         g.name = name;
-        migrated.push(g.items.clone());
+        migrated.push(contents(&g));
         fresh.push(g);
     }
     fresh
@@ -359,6 +361,19 @@ mod tests {
         let incoming = vec![Group::new(CUSTOM_GROUP, vec![shape("A", 10.0)]), Group::new("Custom Shapes 1", vec![shape("B", 20.0)])];
         let names: Vec<String> = new_shape_groups(&[], incoming).into_iter().map(|g| g.name).collect();
         assert_eq!(names, ["Custom Shapes 2", "Custom Shapes 1"]);
+    }
+
+    /// A numbered group counts as an earlier migration only when its subgroups match too: two "Custom Shapes" groups
+    /// with no shapes of their own but different subgroups are different groups.
+    #[test]
+    fn a_group_with_other_subgroups_is_not_migrated_already() {
+        use crate::presets::shapes::CUSTOM_GROUP;
+        let with_sub = |sub: &str, size: f64| Group { subgroups: vec![Group::new(sub, vec![shape("A", size)])], ..Group::new(CUSTOM_GROUP, Vec::new()) };
+        let cur = vec![Group { name: "Custom Shapes 1".into(), ..with_sub("Old", 10.0) }];
+        let names: Vec<String> = new_shape_groups(&cur, vec![with_sub("New", 20.0)]).into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["Custom Shapes 2"], "different subgroups: the group is added");
+        let names: Vec<String> = new_shape_groups(&cur, vec![with_sub("Old", 10.0)]).into_iter().map(|g| g.name).collect();
+        assert!(names.is_empty(), "the same subgroups: migrated already, {names:?}");
     }
 
     /// Only a name the migration gives ("Custom Shapes 1", "Custom Shapes 2"…) counts as an earlier migration of the
