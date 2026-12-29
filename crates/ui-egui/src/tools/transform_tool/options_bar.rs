@@ -411,14 +411,10 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
 }
 
-/// Whether the bar is a lone smart object's, without the Interpolation menu: every mode of the box.
-fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+/// Whether the bar is a lone smart object's, without the Interpolation menu: every mode of the box, the Warp phase
+/// included.
+pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     transforms_smart_object(app, t)
-}
-
-/// Whether a lone smart object's bar has no Interpolation menu: its bar in every mode of the box, the Warp phase included.
-pub(super) fn hides_interpolation_menu(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
-    shows_smart_object_bar(app, t)
 }
 
 /// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer
