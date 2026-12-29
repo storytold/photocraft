@@ -11,6 +11,7 @@ use super::{
     str_param,
 };
 use crate::actions_cmds::ActionsExt;
+use photocraft_geom::Rect;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "image_processor_action_tests.rs"]
@@ -708,11 +709,45 @@ fn has_live_effects(l: &Layer) -> bool {
     l.effects.enabled && l.effects.items.iter().any(|e| e.enabled())
 }
 
+/// The area [`bake`] renders for a layer whose pixels are `content`: the union of the canvas and
+/// the content, so off-canvas pixels survive, and 256 px more on every side when effects are kept.
+fn bake_area(canvas: Rect, content: Option<&Surface>, keep_effects: bool) -> Rect {
+    let area = content.map_or(canvas, |s| s.content_bounds().union(&canvas));
+    if keep_effects { area.inflate(256) } else { area }
+}
+
+/// An error when `area` is past the compositor's render limit, which would give an empty render.
+fn check_bake_area(area: Rect, name: &str) -> Result<()> {
+    if u64::from(area.width()) * u64::from(area.height()) > photocraft_compose::MAX_RENDER_PIXELS {
+        return Err(EngineError::Other(format!(
+            "\"{name}\" cannot be flattened: rendering it needs {} x {} px, over the limit of {} pixels",
+            area.width(),
+            area.height(),
+            photocraft_compose::MAX_RENDER_PIXELS
+        )));
+    }
+    Ok(())
+}
+
+/// Every pixel surface of `l` that [`bake`] renders: its content and, for a video layer, each frame
+/// of the altered and the original stack.
+fn check_bake_areas(doc: &Document, l: &Layer, keep_effects: bool) -> Result<()> {
+    let canvas = doc.bounds();
+    check_bake_area(bake_area(canvas, l.surface(), keep_effects), &l.name)?;
+    if let Some(v) = &l.video {
+        for f in v.frames.iter().chain(v.original_frames.iter().flatten()) {
+            check_bake_area(bake_area(canvas, Some(f), keep_effects), &l.name)?;
+        }
+    }
+    Ok(())
+}
+
 /// The layer of `doc` rendered alone (keeping what `keep` says) with the document's Global Light,
 /// patterns and canvas, as a surface in the document's format. With `apply_mask` off the layer's
 /// pixel and vector masks are left out of the render, so a caller that keeps them live on the
-/// baked raster does not mask the pixels twice.
-fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surface {
+/// baked raster does not mask the pixels twice. An error when the render area is past the
+/// compositor's limit (it would give an empty surface).
+fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Result<Surface> {
     let canvas = doc.bounds();
     let mut tmp = l.clone();
     tmp.blend = photocraft_color::BlendMode::Normal;
@@ -730,9 +765,32 @@ fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surf
         tmp.vector_mask = None;
     }
     // Render over the union of the canvas and the content so off-canvas pixels survive.
-    let area = l.surface().map_or(canvas, |s| s.content_bounds().union(&canvas));
-    let area = if keep_effects { area.inflate(256) } else { area };
-    buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format())
+    let area = bake_area(canvas, l.surface(), keep_effects);
+    check_bake_area(area, &l.name)?;
+    Ok(buffer_surface(&photocraft_compose::render_layer_in(doc, &tmp, area), doc.pixel_format()))
+}
+
+/// The frames of a video layer's altered and original stacks, each baked like the layer's content
+/// (the layer's shared opacity and blend mode are reset afterwards, so every frame that can be
+/// shown must hold them).
+type BakedFrames = (Vec<Surface>, Option<Vec<Surface>>);
+
+fn bake_frames(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Result<Option<BakedFrames>> {
+    let Some(v) = &l.video else { return Ok(None) };
+    let mut frame_layer = l.clone();
+    frame_layer.video = None;
+    let mut bake_all = |frames: &[Surface]| -> Result<Vec<Surface>> {
+        frames
+            .iter()
+            .map(|f| {
+                frame_layer.content = LayerContent::Raster(f.clone());
+                bake(doc, &frame_layer, keep_effects, apply_mask)
+            })
+            .collect()
+    };
+    let frames = bake_all(&v.frames)?;
+    let original = v.original_frames.as_deref().map(&mut bake_all).transpose()?;
+    Ok(Some((frames, original)))
 }
 
 fn walk_ids(doc: &Document) -> Vec<LayerId> {
@@ -742,6 +800,9 @@ fn walk_ids(doc: &Document) -> Vec<LayerId> {
 pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
     let (mut n, mut skipped) = (0, 0);
     s.edit("Flatten All Layer Effects", |doc, _| {
+        // Paint on a video layer's displayed content is not in its frame yet.
+        crate::video_cmds::store(doc);
+        let mut layers = Vec::new();
         for id in walk_ids(doc) {
             let Some(l) = doc.layer(id) else { continue };
             if !has_live_effects(l) || matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
@@ -752,20 +813,47 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
                 skipped += 1;
                 continue;
             }
+            // A knockout depends on the backdrop and on the layer's opacity, which an isolated render
+            // cannot hold: resetting them would change the composite, so the layer stays as it is.
+            if l.advanced.knockout != photocraft_doc::Knockout::None && (l.opacity < 1.0 || l.blend != photocraft_color::BlendMode::Normal) {
+                skipped += 1;
+                continue;
+            }
+            // Refuse before anything is replaced when a render would be past the compositor's limit.
+            check_bake_areas(doc, l, true)?;
+            layers.push(id);
+        }
+        let mut video = false;
+        for id in layers {
+            let Some(l) = doc.layer(id) else { continue };
             // The pixel and vector masks stay on the layer (baking must not destroy them), so the
             // pixels are baked without them and each mask then applies once to the baked raster.
-            let px = bake(doc, l, true, false);
+            let frames = bake_frames(doc, l, true, false)?;
+            // A video layer's content is the baked frame at the playhead, set by the sync below.
+            let px = if frames.is_some() { None } else { Some(bake(doc, l, true, false)?) };
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-            l.content = LayerContent::Raster(px);
+            if let Some(px) = px {
+                l.content = LayerContent::Raster(px);
+            }
+            if let (Some(v), Some((frames, original))) = (&mut l.video, frames) {
+                v.frames = frames;
+                v.original_frames = original;
+                video = true;
+            }
             // The bake holds only the shown pixels; another variation would undo it.
             l.generative = None;
             l.effects = Default::default();
+            // The opacity and the blend mode are in the pixels now.
             l.blend = photocraft_color::BlendMode::Normal;
             l.opacity = 1.0;
             l.fill_opacity = 1.0;
             l.fill_cache = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms" | b"vogk" | b"vscg" | b"vstk"));
             n += 1;
+        }
+        if video {
+            // The layer shows the baked frame at the playhead (or the original, or nothing before its clip).
+            crate::video_cmds::sync(doc);
         }
         Ok(())
     })?;
@@ -775,6 +863,7 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
 pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
     let (mut n, mut skipped) = (0, 0);
     s.edit("Flatten All Masks", |doc, _| {
+        let mut layers = Vec::new();
         for id in walk_ids(doc) {
             let Some(l) = doc.layer(id) else { continue };
             let masked = l.mask.as_ref().is_some_and(|m| m.enabled) || l.vector_mask.is_some();
@@ -787,7 +876,13 @@ pub(super) fn flatten_all_masks(s: &mut Session) -> Result<Value> {
                 skipped += 1;
                 continue;
             }
-            let px = bake(doc, l, false, true);
+            // Refuse before anything is replaced when the render would be past the compositor's limit.
+            check_bake_area(bake_area(doc.bounds(), l.surface(), false), &l.name)?;
+            layers.push(id);
+        }
+        for id in layers {
+            let Some(l) = doc.layer(id) else { continue };
+            let px = bake(doc, l, false, true)?;
             let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
             l.content = LayerContent::Raster(px);
             l.generative = None;

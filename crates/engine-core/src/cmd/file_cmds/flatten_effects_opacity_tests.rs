@@ -72,3 +72,106 @@ fn flattening_a_multiply_layer_bakes_the_fill_and_stroke_and_undo_restores_the_s
     assert_eq!((masked.blend, masked.opacity, masked.fill_opacity), (old.blend, old.opacity, old.fill_opacity));
     assert_eq!(masked.surface().unwrap().pixel(12, 12)[3], old.surface().unwrap().pixel(12, 12)[3]);
 }
+
+fn composite(s: &Session) -> Vec<[f32; 4]> {
+    let doc = &s.active().unwrap().doc;
+    photocraft_compose::render(doc, doc.bounds()).px.clone()
+}
+
+fn same_picture(before: &[[f32; 4]], after: &[[f32; 4]], what: &str) {
+    assert_eq!(before.len(), after.len(), "{what}");
+    for (p, q) in before.iter().zip(after) {
+        assert!((0..4).all(|c| (p[c] - q[c]).abs() <= 1.0 / 255.0 + f32::EPSILON), "{what}: {p:?} became {q:?}");
+    }
+}
+
+#[test]
+fn a_styled_video_layer_looks_the_same_on_every_frame_after_flattening_and_undo_restores_it() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "background": "white"})).unwrap();
+    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
+    s.execute("timeline.setFrame", json!({"frame": 0})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(6, 6, 18, 18)), "#ff0000");
+    s.execute("timeline.setFrame", json!({"frame": 1})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(4, 4, 14, 14)), "#00ff00");
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#0000ff"})).unwrap();
+    s.edit("Blending", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().opacity = 0.3;
+        Ok(())
+    })
+    .unwrap();
+    let old = active(&s).clone();
+    let frames = [0, 1, 0, 1];
+    let before: Vec<_> = frames
+        .iter()
+        .map(|&f| {
+            s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+            composite(&s)
+        })
+        .collect();
+    assert_ne!(before[0], before[1]);
+
+    s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    assert_eq!((active(&s).opacity, active(&s).blend), (1.0, BlendMode::Normal));
+    assert!(active(&s).effects.items.is_empty());
+    // Playing back across the frames shows each as it looked, not at full opacity.
+    for (&f, shown) in frames.iter().zip(&before) {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        same_picture(shown, &composite(&s), &format!("frame {f}"));
+    }
+
+    assert!(s.undo());
+    assert_eq!(active(&s), &old);
+    for (&f, shown) in frames.iter().zip(&before) {
+        s.execute("timeline.setFrame", json!({"frame": f})).unwrap();
+        same_picture(shown, &composite(&s), &format!("undone, frame {f}"));
+    }
+}
+
+#[test]
+fn a_partly_opaque_knockout_layer_is_left_as_it_is_and_reported_skipped() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#00ff00");
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(6, 6, 18, 18)), "#ff0000");
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#0000ff"})).unwrap();
+    s.edit("Blending", |doc, id| {
+        let l = doc.layer_mut(id.unwrap()).unwrap();
+        l.opacity = 0.5;
+        l.advanced.knockout = photocraft_doc::Knockout::Deep;
+        Ok(())
+    })
+    .unwrap();
+    let (old, before) = (active(&s).clone(), composite(&s));
+    let result = s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    assert_eq!((result["flattened"].as_u64(), result["skipped"].as_u64()), (Some(0), Some(1)));
+    assert_eq!(active(&s), &old);
+    same_picture(&before, &composite(&s), "knockout layer");
+
+    // At full opacity and Normal there is nothing to reset: it flattens as before.
+    s.edit("Blending", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().opacity = 1.0;
+        Ok(())
+    })
+    .unwrap();
+    let result = s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap();
+    assert_eq!((result["flattened"].as_u64(), result["skipped"].as_u64()), (Some(1), Some(0)));
+}
+
+#[test]
+fn an_effects_render_past_the_compositor_limit_is_refused_and_changes_nothing() {
+    // The canvas is exactly at the limit; the bake area with its 256 px margin is not.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32768, "height": 32768, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(6, 6, 18, 18)), "#ff0000");
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#0000ff"})).unwrap();
+    let (old, steps) = (active(&s).clone(), s.active().unwrap().history.past_len());
+    let err = s.execute("file.scripts.flattenAllLayerEffects", json!({})).unwrap_err().to_string();
+    assert!(err.contains("cannot be flattened"), "{err}");
+    assert_eq!(active(&s), &old);
+    assert_eq!(s.active().unwrap().history.past_len(), steps);
+}
