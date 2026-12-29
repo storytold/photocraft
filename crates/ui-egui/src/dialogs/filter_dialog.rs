@@ -1080,6 +1080,9 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if let Some(target) = captured_target(app, command, false) {
         fields.set("target", FieldValue::Json(target));
     }
+    if command == rows::INDEXED_COLOR {
+        rows::forget_matte_seen(app.ctx());
+    }
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }

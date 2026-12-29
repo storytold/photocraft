@@ -180,3 +180,33 @@ fn the_dialog_keeps_no_extra_values_for_a_cancel() {
     let keys: Vec<String> = fields(&h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("matte")).collect();
     assert!(keys.iter().all(|key| key == "matte" || key == "matteColor"), "{keys:?}");
 }
+
+#[test]
+fn a_new_opening_keeps_nothing_from_an_earlier_one() {
+    let mut h = harness();
+    // An OK with a custom matte: the dialog reopens on Custom… from now on.
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "matte", json!("custom"));
+    set(&mut h, id, "matteColor", json!([0.0, 0.0, 1.0]));
+    confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state_mut().session.undo());
+    h.run_steps(2);
+    // An opening that closes while the picker Custom… opened is up, after 50% Gray.
+    let id = open(h.state_mut(), "image.mode.indexedColor").unwrap();
+    h.run_steps(3);
+    assert!(choose_matte(&mut h, "Custom…", "50% Gray").is_none());
+    assert!(choose_matte(&mut h, "50% Gray", "Custom…").is_some());
+    cancel(h.state_mut(), id).unwrap();
+    h.run_steps(4);
+    // The next opening shows Custom…: a Cancel of its colour row's picker puts back nothing from before.
+    let id = open(h.state_mut(), "image.mode.indexedColor").unwrap();
+    h.run_steps(3);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    h.get_by_role_and_label(Role::ColorWell, "Matte Color").click();
+    h.run_steps(4);
+    let row_picker = crate::color_picker_ui::top(h.state()).expect("the row opens the picker");
+    cancel(h.state_mut(), row_picker).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"), "nothing from the earlier opening comes back");
+}

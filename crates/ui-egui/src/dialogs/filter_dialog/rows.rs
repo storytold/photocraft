@@ -312,23 +312,29 @@ struct MatteSeen {
     before: Option<Option<String>>,
 }
 
-fn matte_seen_id(dialog: DialogId) -> egui::Id {
-    egui::Id::unique(("pc-indexed-matte", dialog))
+/// One slot: one Indexed Color dialog is open at a time, and each opening starts it afresh ([`forget_matte_seen`]).
+fn matte_seen_id() -> egui::Id {
+    egui::Id::unique("pc-indexed-matte")
 }
 
-/// After a pass of the Indexed Color dialog `id`, whose colour request (if any) asked for `requested`: a Matte Color
+/// The Indexed Color dialog opens: nothing an earlier opening kept for a Cancel carries over (#29053).
+pub(crate) fn forget_matte_seen(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<MatteSeen>(matte_seen_id()));
+}
+
+/// After a pass of the Indexed Color dialog, whose colour request (if any) asked for `requested`: a Matte Color
 /// picker asked for while the dialog showed another Matte than Custom… came from choosing Custom… in the list, so the
 /// Matte shown before is kept for a Cancel (#29053). One asked for while Custom… was showing (its colour row, or Custom…
 /// chosen again) keeps nothing, so its Cancel changes nothing. The dialog's remembered values count, as they are what
 /// it showed.
-pub(crate) fn follow_matte(ctx: &egui::Context, id: DialogId, dialog: &HostedParamDialog, requested: Option<&str>) {
-    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id(id))).unwrap_or_default();
+pub(crate) fn follow_matte(ctx: &egui::Context, dialog: &HostedParamDialog, requested: Option<&str>) {
+    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id())).unwrap_or_default();
     let now = dialog.fields().text("matte").map(str::to_owned);
     if requested == Some(MATTE_COLOR) && seen.shown.as_deref() != Some("custom") {
         seen.before = Some(seen.shown.clone());
     }
     seen.shown = now;
-    ctx.data_mut(|data| data.insert_temp(matte_seen_id(id), seen));
+    ctx.data_mut(|data| data.insert_temp(matte_seen_id(), seen));
 }
 
 /// The Matte Color picker of the dialog `parent` closed, cancelled when `cancelled`. A Cancel of the picker that
@@ -340,7 +346,7 @@ pub(crate) fn matte_picker_closed(app: &mut PhotocraftApp, parent: DialogId, can
     if dialog.key() != Some(INDEXED_COLOR) {
         return;
     }
-    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id(parent))).unwrap_or_default();
+    let mut seen = ctx.data(|data| data.get_temp::<MatteSeen>(matte_seen_id())).unwrap_or_default();
     let Some(before) = seen.before.take() else { return };
     if cancelled {
         match &before {
@@ -349,7 +355,7 @@ pub(crate) fn matte_picker_closed(app: &mut PhotocraftApp, parent: DialogId, can
         }
         seen.shown = before;
     }
-    ctx.data_mut(|data| data.insert_temp(matte_seen_id(parent), seen));
+    ctx.data_mut(|data| data.insert_temp(matte_seen_id(), seen));
 }
 
 // --- Shape Blur ------------------------------------------------------------------------------------------------
