@@ -2,6 +2,7 @@
 //! synthetic 24 MP RGB photo opened from JPEG like `perf_scenarios`' (gradients, soft blobs, fine
 //! noise and a high-contrast disc), scaled to 90 % width, undone between runs.
 //! `cargo run --release -p photocraft-engine --example bench_content_aware_scale [reps] [width height]`
+use photocraft_engine::color_cmds::ColorExt;
 use std::time::Instant;
 
 use photocraft_engine::Session;
@@ -36,6 +37,8 @@ fn main() -> Result<(), String> {
     let doc = photocraft_io::import("photo.jpg", &jpeg).map_err(|e| e.to_string())?.document;
     let mut s = Session::new();
     s.open_document(doc, Some("photo.jpg".into()));
+    // The photo is a Background, which scales only with a selection (#30946).
+    s.execute("select.all", json!({})).map_err(|e| e.to_string())?;
     let mut times = Vec::with_capacity(reps);
     for _ in 0..reps {
         let t = Instant::now();

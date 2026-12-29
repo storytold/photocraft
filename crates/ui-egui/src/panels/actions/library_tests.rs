@@ -1,3 +1,4 @@
+use photocraft_engine::actions_cmds::ActionsExt;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -16,7 +17,7 @@ fn new_app() -> Box<PhotocraftApp> {
 }
 
 fn sets(app: &PhotocraftApp) -> Vec<&str> {
-    app.session.actions.list.sets()
+    app.session.actions().list.sets()
 }
 
 /// The panel menu's `event`, then the question it opened.
@@ -73,7 +74,8 @@ fn reset_appends_or_replaces_the_list() {
     assert!(sets(&app).contains(&"Mine") && sets(&app).contains(&photocraft_engine::actions_edit_cmds::BASICS_SET), "{:?}", sets(&app));
     let id = ask(&mut app, ActionsEvent::Reset);
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
-    assert_eq!(sets(&app), [photocraft_engine::actions_edit_cmds::BASICS_SET]);
+    assert_eq!(sets(&app).len(), 6);
+    assert!(!sets(&app).contains(&"Mine") && sets(&app).contains(&photocraft_engine::actions_edit_cmds::BASICS_SET), "{:?}", sets(&app));
 }
 
 /// Replace reads and counts the chosen file before asking; the list stays until OK, which
@@ -90,7 +92,7 @@ fn replace_holds_the_read_file_until_ok() {
     assert_eq!(sets(&app), ["Original"]);
     crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
     assert_eq!(sets(&app), ["Replacement"]);
-    assert_eq!(app.session.actions.list.actions().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Invert"]);
+    assert_eq!(app.session.actions().list.actions().iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Invert"]);
 }
 
 /// The chosen path and the bytes read need the automation policy, and the bytes need it again on OK.
@@ -102,14 +104,14 @@ fn replace_checks_the_chosen_source_and_again_on_ok() {
     ]));
     let permit_data = Rc::new(Cell::new(true));
     let policy = Rc::clone(&permit_data);
-    let automation_command = Box::new(move |id: &str, p: &Value| -> Result<(), String> {
+    let automation_command = Box::new(move |id: &str, p: &Value| -> photocraft_engine::Result<()> {
         if id != "actions.replace" {
             return Ok(());
         }
         if p.get("path").is_some() {
-            return Err("path denied by policy".into());
+            return Err(photocraft_engine::EngineError::Other("path denied by policy".into()));
         }
-        if p.get("data").is_some() && policy.get() { Ok(()) } else { Err("payload denied by policy".into()) }
+        if p.get("data").is_some() && policy.get() { Ok(()) } else { Err(photocraft_engine::EngineError::Other("payload denied by policy".into())) }
     });
     let services = crate::Services { files: Some(files), automation_command: Some(automation_command), ..Default::default() };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);

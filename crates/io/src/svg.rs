@@ -6,9 +6,10 @@
 //! images and text. Each path becomes a [`ShapeLayer`] (cubic Bézier knots, fill, stroke) and
 //! each group a layer group with its opacity and blend mode. What the shape model cannot hold,
 //! clip paths, masks, filters, pattern paints and embedded images, is rasterised by `resvg` into
-//! a pixel layer so the picture still looks right, with a warning; gradient paints keep their
-//! stops and direction in the layer's own gradient fill, with a warning that the exact geometry
-//! is not kept.
+//! a pixel layer so the picture still looks right, with a warning. So are linear gradients that
+//! reflect or repeat inside their shape; the others keep their stops, direction, start and end.
+//! Circular radial gradients keep their centre and radius, and radial geometry the shape model
+//! cannot express is approximated with a warning.
 
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -21,8 +22,9 @@ use photocraft_doc::vector::{FillRule, Knot, LineCap, LineJoin, Path, PathOp, Sh
 use photocraft_doc::{Document, Fill, Group, Layer, LayerContent, MAX_GROUP_DEPTH};
 use photocraft_geom::{Point, Rect, Size};
 use photocraft_raster::Surface;
+use photocraft_vector::Paint;
 
-use crate::{ImportResult, IoError};
+use crate::{ImportOptions, ImportResult, IoError};
 
 #[cfg(test)]
 mod xml_reuse_tests;
@@ -83,31 +85,51 @@ const PARSER_STACK_BYTES: usize = 8 << 20;
 /// Largest `.svgz` accepted once inflated (a 1.5 MB gzip can hold 1.5 GB of whitespace).
 pub const MAX_INFLATED_BYTES: u64 = 128 << 20;
 
+/// Private PSD layer block for the compressed SVG vector-rendering option.
+pub(crate) const PSD_VECTOR_SVGZ: [u8; 4] = *b"pcVz";
+pub(crate) const PSD_VECTOR_SVGZ_V1: [u8; 4] = 1_u32.to_be_bytes();
+
 /// Does this look like an SVG document (plain XML; `.svgz` is recognised by its extension)?
 pub fn is_svg(bytes: &[u8]) -> bool {
     craft_svg::sniff::is_svg(bytes)
 }
 
+/// Check the XML and structural limits of an SVG document without rendering it.
+pub fn check_svg_xml(bytes: &[u8]) -> Result<(), IoError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| IoError::Svg("the SVG is not valid UTF-8".into()))?;
+    let limits = tree_limits(MAX_XML_DEPTH, MAX_RASTER_PIXELS);
+    craft_svg::tree::preflight(text, &limits).map(|_| ()).map_err(svg_parse_error)
+}
+
 /// The fonts text runs are shaped with: the bundled craft fonts plus, on the desktop, the
-/// system's. Loaded once per process.
+/// system's, or PhotoCraft's own when those are turned off. Loaded once per process.
 fn fonts() -> Arc<usvg::fontdb::Database> {
     static DB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    DB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        for f in photocraft_text::CRAFT_FONTS {
-            db.load_font_data(f.bytes.to_vec());
+    DB.get_or_init(|| font_database(photocraft_text::system_fonts_off())).clone()
+}
+
+/// The database [`fonts`] keeps. With the installed fonts off, a build without the craft fonts
+/// would have none at all and lose the text, so the fonts the shaper falls back to are loaded.
+fn font_database(system_fonts_off: bool) -> Arc<usvg::fontdb::Database> {
+    let mut db = usvg::fontdb::Database::new();
+    for f in photocraft_text::CRAFT_FONTS {
+        db.load_font_data(f.bytes.to_vec());
+    }
+    if system_fonts_off {
+        for (_, bytes) in &photocraft_text::fonts::BUNDLED {
+            db.load_font_data(bytes.to_vec());
         }
-        // The same installed files the shaper registers: one scan serves both.
+    } else {
+        // The same installed files the shaper selects. On Windows the shaper reads the font folders
+        // first and asks the font service only when they lack something; this list waits for the
+        // Catalog's full scan (the font service included), so SVG text pays that scan there.
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            for path in photocraft_text::fonts::installed_font_files() {
-                let _ = db.load_font_file(path);
-            }
+        for path in photocraft_text::fonts::installed_font_files() {
+            let _ = db.load_font_file(path);
         }
-        resolve_generic_families(&mut db, system_generic_family);
-        Arc::new(db)
-    })
-    .clone()
+    }
+    resolve_generic_families(&mut db, system_generic_family);
+    Arc::new(db)
 }
 
 /// Installed families that stand in for each generic one, best first: the metric-compatible
@@ -414,6 +436,8 @@ struct Parsed {
     /// Resolution may safely omit hostile/unreadable data URLs; disclose those omissions
     /// after conversion, including when editable nodes collapse to one raster layer.
     image_usage: craft_svg::tree::ImageUsage,
+    /// Pixels of an opened document for one unit of the drawing (#31734).
+    page_scale: f32,
 }
 
 /// Parses a drawing, `.svgz` included. The XML is inflated and checked here, before the parser
@@ -438,6 +462,9 @@ fn tree_limits(depth: usize, raster_pixels: u64) -> craft_svg::tree::Limits {
             let depth = depth.min(INLINE_XML_DEPTH);
             depth.saturating_add(1)
         },
+        // Drawing apps declare namespace/text entities only; refuse entities holding markup for
+        // both the top-level drawing and embedded SVG images while keeping character references.
+        refuse_entity_markup: true,
         embedded_bytes: usize::try_from(MAX_BOUNDED_SVG_BYTES).unwrap_or(usize::MAX),
         embedded_depth: MAX_EMBEDDED_SVG_DEPTH,
         embedded_raster_pixels: raster_pixels.min(MAX_RASTER_PIXELS),
@@ -452,10 +479,14 @@ fn parse_with(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>) -> Resul
 
 fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Database>, max_image_pixels: u64) -> Result<Parsed, IoError> {
     let xml = inflate(bytes)?;
-    let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
+    let (depth, root) = scan(&xml, MAX_XML_DEPTH)?;
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
     }
+    // The parser counts 96 units to the inch and a new document has 72 pixels, so a page sized in inches or another
+    // physical unit keeps its size at three quarters.
+    let physical = root.and_then(|tag| std::str::from_utf8(xml.get(tag)?).ok()).is_some_and(has_physical_size);
+    let page_scale = if physical { 0.75 } else { 1.0 };
     // Convert the already-bounded-and-decoded text through checked XML, never from_data:
     // re-checks the gzip magic and would decompress a second time without our size limit if
     // the inflated content happened to start with a nested gzip stream.
@@ -466,7 +497,7 @@ fn parse_with_image_limit(bytes: &[u8], fonts: fn() -> Arc<usvg::fontdb::Databas
         let (tree, fontless_text) = guarded_parse(|| parse_checked_svg(text, &image_resolver, fonts))??;
         // Ordinary Open retains usable artwork and discloses optional omissions.
         // Strict stored previews enforce completeness in their separate path.
-        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage() })
+        Ok(Parsed { tree, fontless_text, image_usage: image_resolver.usage(), page_scale })
     })
     .map_err(IoError::from)
 }
@@ -527,15 +558,20 @@ fn image_error(budget: &Mutex<ImageBudget>, error: impl Into<String>) {
 }
 
 /// Parse one bounded SVG with the shared tree parser and its format-neutral image resolver.
-fn parse_image_bounded_with(bytes: &[u8], budget: Arc<Mutex<ImageBudget>>, fonts: fn() -> Arc<usvg::fontdb::Database>) -> Result<usvg::Tree, IoError> {
+fn parse_image_bounded_with(
+    bytes: &[u8],
+    budget: Arc<Mutex<ImageBudget>>,
+    fonts: fn() -> Arc<usvg::fontdb::Database>,
+    source_limit: u64,
+) -> Result<usvg::Tree, IoError> {
     let overrun = |error: IoError| {
         image_error(&budget, error.to_string());
         error
     };
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_BOUNDED_SVG_BYTES {
-        return Err(overrun(IoError::Svg("embedded SVG source exceeds the 16 MiB byte limit".into())));
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > source_limit {
+        return Err(overrun(IoError::Svg(format!("SVG source exceeds the {} MiB byte limit", source_limit >> 20))));
     }
-    let xml = inflate_with_limit(bytes, MAX_BOUNDED_SVG_BYTES).map_err(overrun)?;
+    let xml = inflate_with_limit(bytes, source_limit).map_err(overrun)?;
     let depth = nesting_depth(&xml, MAX_XML_DEPTH)?;
     if depth > MAX_XML_DEPTH {
         return Err(IoError::Svg(format!("elements are nested more than {MAX_XML_DEPTH} levels deep")));
@@ -642,10 +678,14 @@ struct ParsedWork {
 /// scratch surfaces its embedded SVG images need at the drawing's own size count against the
 /// same limit.
 fn parse_bounded(bytes: &[u8], max_pixels: u64) -> Result<Parsed, IoError> {
-    let (parsed, chain) = parse_bounded_inner(bytes, max_pixels)?;
-    let area = canvas(&parsed.tree, &mut Vec::new()).size.area();
-    check_scratch_surfaces(area, chain, max_pixels)?;
-    Ok(parsed)
+    parse_bounded_with_source_limit(bytes, max_pixels, MAX_BOUNDED_SVG_BYTES)
+}
+
+fn parse_bounded_with_source_limit(bytes: &[u8], max_pixels: u64, source_limit: u64) -> Result<Parsed, IoError> {
+    let work = parse_bounded_work_with_source_limit(bytes, max_pixels, false, fonts, source_limit)?;
+    let area = canvas(&work.parsed.tree, &mut Vec::new()).size.area();
+    check_scratch_surfaces(area, work.svg_chain, max_pixels)?;
+    Ok(work.parsed)
 }
 
 /// [`parse_bounded`] without the scratch-surface check, also returning the deepest chain of
@@ -672,6 +712,16 @@ fn check_scratch_surfaces(area: u64, chain: u64, max_pixels: u64) -> Result<(), 
 
 /// The decoder's charged pixels, including raster images inside nested SVG images.
 fn parse_bounded_work_with(bytes: &[u8], max_pixels: u64, strict: bool, fonts: fn() -> Arc<usvg::fontdb::Database>) -> Result<ParsedWork, IoError> {
+    parse_bounded_work_with_source_limit(bytes, max_pixels, strict, fonts, MAX_BOUNDED_SVG_BYTES)
+}
+
+fn parse_bounded_work_with_source_limit(
+    bytes: &[u8],
+    max_pixels: u64,
+    strict: bool,
+    fonts: fn() -> Arc<usvg::fontdb::Database>,
+    source_limit: u64,
+) -> Result<ParsedWork, IoError> {
     let budget = Arc::new(Mutex::new(ImageBudget {
         pixels: max_pixels.min(MAX_RASTER_PIXELS),
         xml_bytes: MAX_BOUNDED_SVG_BYTES,
@@ -685,11 +735,12 @@ fn parse_bounded_work_with(bytes: &[u8], max_pixels: u64, strict: bool, fonts: f
         error: None,
         resolver: Arc::new(craft_svg::tree::ValidatedImageResolver::new(tree_limits(MAX_XML_DEPTH, max_pixels.min(MAX_RASTER_PIXELS)))),
     }));
-    let tree = parse_image_bounded_with(bytes, budget.clone(), fonts)?;
+    let tree = parse_image_bounded_with(bytes, budget.clone(), fonts, source_limit)?;
     let counter = budget.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let decoded = max_pixels.min(MAX_RASTER_PIXELS).saturating_sub(counter.pixels);
     Ok(ParsedWork {
-        parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage() },
+        // Smart-object contents and pasted drawings keep a pixel for each unit.
+        parsed: Parsed { tree, fontless_text: counter.fontless_text, image_usage: counter.resolver.usage(), page_scale: 1.0 },
         svg_images: counter.svg_images,
         svg_chain: counter.svg_chain,
         decoded,
@@ -724,6 +775,11 @@ fn inflate_with_limit(bytes: &[u8], limit: u64) -> Result<std::borrow::Cow<'_, [
 /// count, so an entity holding markup (a `<`) is an error: it could nest deeper than anything
 /// counted here. A `&#60;` there stays text.
 pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> {
+    scan(xml, limit).map(|(depth, _)| depth)
+}
+
+/// [`nesting_depth`], and where the start tag of the root element is.
+fn scan(xml: &[u8], limit: usize) -> Result<(usize, Option<std::ops::Range<usize>>), IoError> {
     let after = |from: usize, pat: &[u8]| -> usize {
         xml.get(from..).and_then(|s| s.windows(pat.len()).position(|w| w == pat)).map_or(xml.len(), |p| from.saturating_add(p).saturating_add(pat.len()))
     };
@@ -784,6 +840,7 @@ pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> 
         Ok(xml.len())
     };
     let (mut depth, mut deepest, mut i) = (0usize, 0usize, 0usize);
+    let mut root = None;
     while let Some(p) = xml.get(i..).and_then(|s| s.iter().position(|&b| b == b'<')) {
         let at = i.saturating_add(p);
         let rest = xml.get(at..).unwrap_or_default();
@@ -802,35 +859,68 @@ pub(crate) fn nesting_depth(xml: &[u8], limit: usize) -> Result<usize, IoError> 
             tag_end(at.saturating_add(2)).0
         } else {
             let (end, self_closing) = tag_end(at.saturating_add(1));
+            root.get_or_insert(at..end);
             if !self_closing {
                 depth = depth.saturating_add(1);
                 deepest = deepest.max(depth);
                 if deepest > limit {
-                    return Ok(deepest);
+                    return Ok((deepest, root));
                 }
             }
             end
         };
     }
-    Ok(deepest)
+    Ok((deepest, root))
+}
+
+/// Whether the root `tag` gives the page a size in inches, centimetres, millimetres, points or picas: both sides, or the
+/// only one that has an attribute. A side in percent is not physical, so beside a physical side the page keeps its size.
+fn has_physical_size(tag: &str) -> bool {
+    let physical = |side: &str| {
+        let length = craft_xml::unescape(attribute(tag, side)?);
+        let length = length.trim();
+        Some(["in", "cm", "mm", "pt", "pc"].iter().any(|unit| length.ends_with(unit)))
+    };
+    let sides = [physical("width"), physical("height")];
+    sides.contains(&Some(true)) && !sides.contains(&Some(false))
+}
+
+/// The value of the attribute `name` in a start tag.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag.split_once(char::is_whitespace)?.1;
+    while let Some((key, value)) = rest.split_once('=') {
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let (value, next) = value.get(1..)?.split_once(quote)?;
+        if key.trim() == name {
+            return Some(value);
+        }
+        rest = next;
+    }
+    None
 }
 
 /// The document canvas for a drawing: its size in px, scaled down to [`MAX_SIDE`] when needed.
 struct Canvas {
     size: Size,
-    /// Drawing units → canvas pixels (1 unless the drawing had to shrink).
+    /// Drawing units → canvas pixels (1 unless the page has a physical size or the drawing had to shrink).
     scale: f32,
 }
 
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
-    let (w, h) = (tree.size().width().max(1.0), tree.size().height().max(1.0));
+    page(tree, 1.0, warnings)
+}
+
+/// [`canvas`] with `unit` pixels for each unit of the drawing.
+fn page(tree: &usvg::Tree, unit: f32, warnings: &mut Vec<String>) -> Canvas {
+    let (w, h) = ((tree.size().width() * unit).max(1.0), (tree.size().height() * unit).max(1.0));
     let limit = MAX_SIDE as f32;
     let scale = (limit / w).min(limit / h).min(1.0);
     if scale < 1.0 {
         warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px"));
     }
     let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
-    Canvas { size: Size::new(side(w), side(h)), scale }
+    Canvas { size: Size::new(side(w), side(h)), scale: scale * unit }
 }
 
 /// Opens an SVG as a document of shape layers (see the module docs for what is rasterised).
@@ -842,6 +932,35 @@ pub fn import_svg(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
 /// layers. The document's hard nesting limit remains [`MAX_GROUP_DEPTH`].
 pub fn import_svg_with_group_depth(name: &str, bytes: &[u8], max_group_depth: usize) -> Result<ImportResult, IoError> {
     on_svg_stack(|| import_svg_inner(name, bytes, max_group_depth, None, false))
+}
+
+/// [`import_svg_with_group_depth`] with the caller's import settings, [`ImportOptions::svg_unit_pixels`] included.
+pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOptions) -> Result<ImportResult, IoError> {
+    on_svg_stack(|| {
+        let mut parsed = parse(bytes)?;
+        if opts.svg_unit_pixels {
+            parsed.page_scale = 1.0;
+        }
+        import_parsed(name, parsed, opts.max_group_depth, None, false)
+    })
+}
+
+/// The size in pixels, one to each unit of the drawing, of an SVG or SVGZ whose page has a physical size: the source box
+/// of a smart object holding it, which the document [`crate::import`] opens (72 pixels to the inch) does not share.
+/// `None` for any other page, which opens at one pixel to each unit. A page whose complete root tag gives no physical
+/// size is settled from that tag alone, without parsing the drawing or decoding its images. Otherwise parsed as
+/// [`import_svg`] parses it, and no pixels are rendered, so no layer cache budget applies.
+pub fn physical_page_unit_size(bytes: &[u8]) -> Result<Option<Size>, IoError> {
+    on_svg_stack(|| {
+        let xml = inflate(bytes)?;
+        let (depth, root) = scan(&xml, MAX_XML_DEPTH)?;
+        let tag = root.and_then(|tag| std::str::from_utf8(xml.get(tag)?).ok());
+        if depth <= MAX_XML_DEPTH && tag.is_some_and(|tag| tag.ends_with('>') && !has_physical_size(tag)) {
+            return Ok(None);
+        }
+        let parsed = parse(bytes)?;
+        Ok((parsed.page_scale != 1.0).then(|| canvas(&parsed.tree, &mut Vec::new()).size))
+    })
 }
 
 /// Opens an SVG with a conservative budget for eagerly rendered layer caches. A canvas above
@@ -908,6 +1027,25 @@ fn import_svg_bounded_with_work_mode(name: &str, bytes: &[u8], max_work: u64, st
     })
 }
 
+/// [`import_svg_bounded`] for callers that take the geometry of the shapes and not their paint
+/// (the clipboard's Paste as Path and Paste as Shape): a linear gradient the shape model can't
+/// lay out as drawn stays an approximated fill on its editable shape, with a warning, instead of
+/// turning the shape into pixels.
+pub fn import_svg_bounded_shapes(name: &str, bytes: &[u8], max_cached_pixels: u64) -> Result<ImportResult, IoError> {
+    on_svg_stack(|| {
+        let parsed = parse_bounded(bytes, max_cached_pixels)?;
+        import_parsed_with_limits(
+            name,
+            parsed,
+            MAX_GROUP_DEPTH,
+            Some(max_cached_pixels),
+            false,
+            MAX_PIXEL_BYTES,
+            Policy { omission: OmissionPolicy::Warn, editable_gradients: true },
+        )
+    })
+}
+
 /// The same cache bound without a lossy aggregate-budget fallback. Smart-object operations
 /// use this variant so editing contents or changing Stack Mode fails before excessive caches
 /// are rendered, rather than silently changing the source's layer structure.
@@ -924,15 +1062,25 @@ pub fn import_svg_bounded_images(name: &str, bytes: &[u8], max_decoded_pixels: u
 }
 
 /// The bounded layered import for callers without an omission-warning channel. Reject missing
-/// embedded images before rendering or caching any layers; keep the same decode and retained-
-/// pixel budgets as [`import_svg_bounded_images`].
+/// embedded images and artwork lost during conversion, with the same decode and retained-pixel
+/// budgets as [`import_svg_bounded_images`]. Skipping an optional shape cache preserves the artwork.
 pub fn import_svg_bounded_images_strict(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    import_svg_bounded_images_strict_with_source_limit(name, bytes, max_decoded_pixels, MAX_BOUNDED_SVG_BYTES)
+}
+
+/// For SVGZ recognized by Smart Object source admission. The already inflated
+/// outer XML uses Open's SVGZ allowance. Embedded resources keep their budgets.
+pub(super) fn import_inflated_svgz_bounded_images_strict(name: &str, xml: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
+    import_svg_bounded_images_strict_with_source_limit(name, xml, max_decoded_pixels, MAX_INFLATED_BYTES)
+}
+
+fn import_svg_bounded_images_strict_with_source_limit(name: &str, bytes: &[u8], max_decoded_pixels: u64, source_limit: u64) -> Result<ImportResult, IoError> {
     on_svg_stack(|| {
-        let parsed = parse_bounded(bytes, max_decoded_pixels)?;
+        let parsed = parse_bounded_with_source_limit(bytes, max_decoded_pixels, source_limit)?;
         if omitted_image_count(parsed.image_usage) != 0 {
             return Err(IoError::Svg("embedded images were unreadable or exceeded image limits; cannot import incomplete smart object contents".into()));
         }
-        import_parsed(name, parsed, MAX_GROUP_DEPTH, None, false)
+        import_parsed_with_limits(name, parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, Policy::REJECT)
     })
 }
 
@@ -976,12 +1124,30 @@ fn import_parsed(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
 ) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES)
+    import_parsed_with_limits(name, parsed, max_group_depth, max_cached_pixels, reject_cache_overflow, MAX_PIXEL_BYTES, Policy::WARN)
 }
 
 #[cfg(test)]
 fn import_parsed_with_budget(name: &str, parsed: Parsed, max_group_depth: usize, pixel_budget: u64) -> Result<ImportResult, IoError> {
-    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget)
+    import_parsed_with_limits(name, parsed, max_group_depth, None, false, pixel_budget, Policy::WARN)
+}
+
+enum OmissionPolicy {
+    Warn,
+    Reject,
+}
+
+/// How a conversion treats what the shape model can't show as it is drawn.
+struct Policy {
+    omission: OmissionPolicy,
+    /// Keep a linear gradient the shape model can't lay out as an approximated fill, instead of
+    /// rasterising the shape, for callers that need its geometry and not its paint.
+    editable_gradients: bool,
+}
+
+impl Policy {
+    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false };
+    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false };
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -995,8 +1161,9 @@ fn import_parsed_with_limits(
     max_cached_pixels: Option<u64>,
     reject_cache_overflow: bool,
     pixel_budget: u64,
+    policy: Policy,
 ) -> Result<ImportResult, IoError> {
-    let Parsed { tree, fontless_text, image_usage } = parsed;
+    let Parsed { tree, fontless_text, image_usage, page_scale } = parsed;
     let mut warnings = Vec::new();
     if let Some(warning) = omitted_image_warning(image_usage) {
         warnings.push(warning);
@@ -1004,7 +1171,7 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let cv = canvas(&tree, &mut warnings);
+    let cv = page(&tree, page_scale, &mut warnings);
     check_filter_cost(&tree, cv.scale)?;
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
@@ -1029,8 +1196,19 @@ fn import_parsed_with_limits(
     let fmt = doc.pixel_format();
     let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
     let max_group_depth = (max_group_depth != 0).then_some(max_group_depth.clamp(1, MAX_GROUP_DEPTH));
-    let mut conv =
-        Conv { fmt, canvas: doc.bounds(), global, max_group_depth, warnings, noted: Vec::new(), counts: [0; 4], pixel_budget, retained_pixel_bytes: 0 };
+    let mut conv = Conv {
+        fmt,
+        canvas: doc.bounds(),
+        global,
+        max_group_depth,
+        warnings,
+        noted: Vec::new(),
+        content_omitted: fontless_text,
+        counts: [0; 4],
+        pixel_budget,
+        retained_pixel_bytes: 0,
+        editable_gradients: policy.editable_gradients,
+    };
     if nodes > MAX_NODES || over_cache_budget {
         if over_cache_budget {
             conv.warnings.push("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".into());
@@ -1043,11 +1221,16 @@ fn import_parsed_with_limits(
             if let Some(Ok(rendered)) = rendered {
                 doc.layers.push(Layer::new("Background", LayerContent::Raster(surface(&rendered, doc.bounds(), fmt))));
             } else {
-                conv.note("raster-panic", "SVG: the drawing could not be rendered".to_string());
+                conv.note_omission("raster-panic", "SVG: the drawing could not be rendered".to_string());
             }
+        } else {
+            conv.content_omitted = true;
         }
     } else {
-        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform());
+        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
+    }
+    if conv.content_omitted && matches!(policy.omission, OmissionPolicy::Reject) {
+        return Err(IoError::Svg("SVG conversion omitted drawing content; cannot import incomplete smart object contents".into()));
     }
     if doc.layers.is_empty() && !conv.noted.contains(&"raster-panic") {
         conv.warnings.push("SVG: nothing to draw (an empty drawing)".to_string());
@@ -1129,13 +1312,17 @@ fn rasterize_tree(tree: &usvg::Tree, scale: f32) -> Result<photocraft_compose::B
 /// [`MAX_RASTER_PIXELS`] in all: its width, height and straight-alpha RGBA8 pixels. Paste uses it
 /// for a drawing copied as SVG markup.
 pub fn rasterize_rgba8(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), IoError> {
+    rasterize_rgba8_with_pixel_limit(bytes, MAX_RASTER_PIXELS)
+}
+
+fn rasterize_rgba8_with_pixel_limit(bytes: &[u8], max_pixels: u64) -> Result<(u32, u32, Vec<u8>), IoError> {
     on_svg_stack(|| {
         let tree = complete_raster_tree(parse(bytes)?)?;
         let cv = canvas(&tree, &mut Vec::new());
         let (w, h) = (f64::from(tree.size().width() * cv.scale), f64::from(tree.size().height() * cv.scale));
         // The largest k ≤ 1 with (w·k + 2)(h·k + 2) ≤ the limit: `render` rounds each side up, and
         // f32 rounding can add one more pixel.
-        let max = MAX_RASTER_PIXELS as f64;
+        let max = max_pixels as f64;
         let fit = if (w + 2.0) * (h + 2.0) <= max {
             1.0
         } else {
@@ -1315,12 +1502,17 @@ struct Conv {
     warnings: Vec<String>,
     /// Features already warned about (one warning each).
     noted: Vec<&'static str>,
+    /// Artwork was lost, independent of diagnostic text or optional shape caches.
+    content_omitted: bool,
     /// Unnamed shapes, groups, images and texts so far, for "Shape 3"-style names.
     counts: [usize; 4],
     /// Remaining budget for retained rasterised surfaces, in actual sample bytes.
     pixel_budget: u64,
     /// Successfully retained raster surface memory; rejected nodes are never counted.
     retained_pixel_bytes: u64,
+    /// A shape whose linear gradient the shape model can't lay out keeps an approximated fill,
+    /// where otherwise it would be rasterised.
+    editable_gradients: bool,
 }
 
 impl Conv {
@@ -1329,6 +1521,11 @@ impl Conv {
             self.noted.push(what);
             self.warnings.push(msg);
         }
+    }
+
+    fn note_omission(&mut self, what: &'static str, msg: String) {
+        self.content_omitted = true;
+        self.note(what, msg);
     }
 
     /// Check both retained and transient memory before rendering; charge only retained output.
@@ -1398,7 +1595,7 @@ impl Conv {
                         self.note("depth", "SVG: groups nested too deeply were rasterised".to_string());
                     }
                     let name = self.name(g.id(), 1);
-                    out.extend(self.raster_layer(node, name, parent));
+                    out.extend(self.raster_layer(node, name, parent, None));
                     return;
                 }
                 // A group that only carries a transform (baked into its paths by usvg) or that
@@ -1436,14 +1633,14 @@ impl Conv {
             usvg::Node::Image(i) => {
                 self.note("image", "SVG: embedded images are pixel layers".to_string());
                 let name = self.name(i.id(), 2);
-                out.extend(self.raster_layer(node, name, parent));
+                out.extend(self.raster_layer(node, name, parent, None));
             }
             usvg::Node::Text(t) => {
                 // The outlines are in the text element's own space.
                 let abs = t.abs_transform().pre_concat(t.flattened().transform());
                 let children = self.convert_children(t.flattened().children(), depth + 1, rec + 1, abs);
                 if children.is_empty() {
-                    self.note("text", "SVG: text needs a font the drawing can use; none matched, so it was dropped".to_string());
+                    self.note_omission("text", "SVG: text needs a font the drawing can use; none matched, so it was dropped".to_string());
                     return;
                 }
                 let name = if t.id().is_empty() {
@@ -1490,7 +1687,7 @@ impl Conv {
         if p.fill().is_some_and(|f| is_pattern(f.paint())) || p.stroke().is_some_and(|s| is_pattern(s.paint())) {
             self.note("pattern", "SVG: pattern paints were rasterised, so those shapes are not editable".to_string());
             let name = self.name(p.id(), 0);
-            return self.raster_layer(node, name, parent);
+            return self.raster_layer(node, name, parent, None);
         }
         // A path has no transform of its own: its data is in its parent's space.
         let ts = parent.post_concat(self.global);
@@ -1499,7 +1696,34 @@ impl Conv {
         if subpaths.is_empty() {
             return None;
         }
-        let fill = p.fill().map(|f| self.paint(f.paint(), f.opacity().get(), ts));
+        let fill_rule = match p.fill().map(|f| f.rule()) {
+            Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
+            _ => FillRule::NonZero,
+        };
+        let path = Path { subpaths, fill_rule, inverted: false };
+        let mut name = None;
+        if !self.holds_gradients(p, ts, &path, data.bounds()) {
+            let label = self.name(p.id(), 0);
+            if !self.editable_gradients {
+                let (warnings, noted, omitted) = (self.warnings.len(), self.noted.len(), self.content_omitted);
+                // The box its optional cache would cover, as that cache is sized below.
+                let cache = self.cache_pixels(data.bounds(), p.stroke().map_or(0.0, |s| stroke_width(s.width().get(), ts)));
+                if let Some(layer) = self.raster_layer(node, label.clone(), parent, Some(cache)) {
+                    self.note(
+                        "gradient",
+                        "SVG: linear gradients that repeat or can't be laid out on their shape were rasterised, so those shapes are not editable".to_string(),
+                    );
+                    return Some(layer);
+                }
+                // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
+                self.warnings.truncate(warnings);
+                self.noted.truncate(noted);
+                self.content_omitted = omitted;
+            }
+            self.note("gradient-approximated", "SVG: a linear gradient was approximated to fit the editable shape model".to_string());
+            name = Some(label);
+        }
+        let fill = p.fill().map(|f| self.paint(f.paint(), f.opacity().get(), ts, &path));
         let stroke = p.stroke().map(|s| {
             // Stroke widths are in drawing units; under a non-uniform scale they take the
             // geometric mean, the one width the shape model has.
@@ -1507,11 +1731,11 @@ impl Conv {
             if (kx - ky).abs() > 0.01 * kx.max(ky) {
                 self.note("stroke-scale", "SVG: strokes under a non-uniform scale keep one averaged width".to_string());
             }
-            let k = (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6);
-            let width = (s.width().get() * k).max(0.01);
+            let k = stroke_scale(ts);
+            let width = stroke_width(s.width().get(), ts);
             ShapeStroke {
                 width,
-                paint: self.paint(s.paint(), 1.0, ts),
+                paint: self.paint(s.paint(), 1.0, ts, &path),
                 opacity: s.opacity().get(),
                 align: StrokeAlign::Center,
                 cap: match s.linecap() {
@@ -1529,25 +1753,11 @@ impl Conv {
                 dash_offset: s.dashoffset() * k / width,
             }
         });
-        let fill_rule = match p.fill().map(|f| f.rule()) {
-            Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
-            _ => FillRule::NonZero,
-        };
-        let mut sh = ShapeLayer { path: Path { subpaths, fill_rule, inverted: false }, fill, stroke, ..Default::default() };
+        let mut sh = ShapeLayer { path, fill, stroke, ..Default::default() };
         // The pixel cache is optional, so it is charged like any other retained raster and left
         // out (the shape renders from its path) once the budget is spent: compact geometry can
         // cover the whole canvas in every one of thousands of shapes.
-        let b = data.bounds();
-        let reach = sh.stroke.as_ref().map_or(0.0, |s| s.width);
-        let area = Rect::new(
-            (b.left() - reach).floor() as i32,
-            (b.top() - reach).floor() as i32,
-            (b.right() + reach).ceil() as i32,
-            (b.bottom() + reach).ceil() as i32,
-        )
-        .intersect(&self.canvas);
-        // Whole tiles, as the cache stores them: a narrow shape keeps far more than its area.
-        let pixels = area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
+        let pixels = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
         if self.can_retain_pixels(pixels, pixels) {
             let cache = photocraft_vector::render_shape(&sh, self.fmt, self.canvas);
             // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
@@ -1556,56 +1766,107 @@ impl Conv {
             self.pixel_budget = self.pixel_budget.saturating_sub(bytes);
             self.retained_pixel_bytes += bytes;
         }
-        Some(Layer::new(self.name(p.id(), 0), LayerContent::Shape(sh)))
+        let name = name.unwrap_or_else(|| self.name(p.id(), 0));
+        Some(Layer::new(name, LayerContent::Shape(sh)))
+    }
+
+    /// The whole-tile pixels a shape's optional cache would keep: its path `bounds` widened by the
+    /// full stroke width `reach`, on the canvas. A narrow shape keeps far more than its area.
+    fn cache_pixels(&self, b: tiny_skia::Rect, reach: f32) -> u64 {
+        let area = Rect::new(
+            (b.left() - reach).floor() as i32,
+            (b.top() - reach).floor() as i32,
+            (b.right() + reach).ceil() as i32,
+            (b.bottom() + reach).ceil() as i32,
+        )
+        .intersect(&self.canvas);
+        area.tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2)
+    }
+
+    /// Whether the shape model can show the linear gradients of `p`, whose outline on the canvas
+    /// is `path` with the box `bounds`.
+    fn holds_gradients(&self, p: &usvg::Path, ts: tiny_skia::Transform, path: &Path, bounds: tiny_skia::Rect) -> bool {
+        // `painted` is the canvas-aligned box of what is drawn; `tight` the box of the shape itself
+        // in the path's own space, which a rotation or a curve's handles do not enlarge.
+        let holds = |paint: &usvg::Paint, painted: Option<tiny_skia::Rect>, tight: tiny_skia::Rect| {
+            let usvg::Paint::LinearGradient(g) = paint else { return true };
+            let Some(b) = painted else { return true };
+            let c = self.canvas;
+            let area = (
+                f64::from(b.left()).max(f64::from(c.x0)),
+                f64::from(b.top()).max(f64::from(c.y0)),
+                f64::from(b.right()).min(f64::from(c.x1)),
+                f64::from(b.bottom()).min(f64::from(c.y1)),
+            );
+            // Nothing of it is on the canvas.
+            if area.0 >= area.2 || area.1 >= area.3 {
+                return true;
+            }
+            LinearRamp::new(g, ts).is_some_and(|ramp| {
+                (g.spread_method() == usvg::SpreadMethod::Pad || ramp.spans(area) || ramp.spans_shape(ts, tight)) && ramp.fits(frame(path), area)
+            })
+        };
+        p.fill().is_none_or(|f| holds(f.paint(), Some(bounds), p.bounding_box()))
+            && p.stroke().is_none_or(|s| holds(s.paint(), p.stroke_bounding_box().transform(ts), p.stroke_bounding_box()))
     }
 
     /// A paint as a layer fill. `ts` maps the paint's space onto the canvas.
-    fn paint(&mut self, paint: &usvg::Paint, opacity: f32, ts: tiny_skia::Transform) -> Fill {
+    fn paint(&mut self, paint: &usvg::Paint, opacity: f32, ts: tiny_skia::Transform, path: &Path) -> Fill {
         let stops = |g: &usvg::BaseGradient| -> Vec<(f32, Color)> {
             g.stops().iter().map(|s| (s.offset().get(), color(s.color(), s.opacity().get() * opacity))).collect()
-        };
-        let gradient = |stops: Vec<(f32, Color)>, angle: f32, style: GradientStyle| Fill::Gradient {
-            stops,
-            angle,
-            scale: 1.0,
-            style,
-            reverse: false,
-            opacity_stops: Vec::new(),
-            midpoints: Vec::new(),
-            offset: (0.0, 0.0),
-            dither: false,
-            align: true,
         };
         match paint {
             usvg::Paint::Color(c) => Fill::Solid(color(*c, opacity)),
             usvg::Paint::LinearGradient(g) => {
-                self.note("gradient", "SVG: gradient paints keep their stops and direction, not their exact geometry".to_string());
-                let gt = g.transform().post_concat(ts);
-                let mut a = tiny_skia::Point::from_xy(g.x1(), g.y1());
-                let mut b = tiny_skia::Point::from_xy(g.x2(), g.y2());
-                gt.map_point(&mut a);
-                gt.map_point(&mut b);
-                // Photoshop's angle: 0° left → right, counter-clockwise positive (y points down).
-                let angle = (-(b.y - a.y)).atan2(b.x - a.x).to_degrees();
-                gradient(stops(g), if angle.is_finite() { angle } else { 0.0 }, GradientStyle::Linear)
+                let (angle, scale, offset) = LinearRamp::new(g, ts).map_or((0.0, 1.0, (0.0, 0.0)), |ramp| ramp.layout(frame(path)));
+                linear_fill(stops(g), angle, scale, offset)
             }
-            usvg::Paint::RadialGradient(g) => {
-                self.note("gradient", "SVG: gradient paints keep their stops and direction, not their exact geometry".to_string());
-                gradient(stops(g), 0.0, GradientStyle::Radial)
-            }
+            usvg::Paint::RadialGradient(g) => self.radial_gradient(g, stops(g), ts, path),
             // Pattern paints are rasterised before we get here.
             usvg::Paint::Pattern(_) => Fill::Solid(Color::rgba(0.5, 0.5, 0.5, opacity)),
         }
     }
 
-    /// The node rendered by resvg into a pixel layer over its bounding box, clipped to the canvas.
-    /// `parent` is the absolute transform of the node's parent group.
-    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform) -> Option<Layer> {
+    fn radial_gradient(&mut self, g: &usvg::RadialGradient, stops: Vec<(f32, Color)>, ts: tiny_skia::Transform, path: &Path) -> Fill {
+        // usvg has already folded gradientUnits into this transform. Apply it before the path's
+        // own transform to put the gradient's centre and axes in the document.
+        let gt = g.transform().post_concat(ts);
+        let mut centre = tiny_skia::Point::from_xy(g.cx(), g.cy());
+        gt.map_point(&mut centre);
+        let (sx, ky, kx, sy) = (f64::from(gt.sx), f64::from(gt.ky), f64::from(gt.kx), f64::from(gt.sy));
+        let (x_axis, y_axis) = (sx.hypot(ky), kx.hypot(sy));
+        let max_axis = x_axis.max(y_axis);
+        let tolerance = max_axis * 1e-5;
+        let circular = (x_axis - y_axis).abs() <= tolerance && (sx * kx + ky * sy).abs() <= tolerance * max_axis;
+
+        // The shape renderer places both fills and strokes in the fractional path frame.
+        let (x0, y0, w, h) = frame(path);
+        let offset = (((f64::from(centre.x) - x0) / w - 0.5) as f32, ((f64::from(centre.y) - y0) / h - 0.5) as f32);
+        // At zero angle a radial shape fill uses half the frame width as its unscaled radius.
+        let scale = (f64::from(g.r().get()) * (x_axis + y_axis) / w) as f32;
+        let finite = scale.is_finite() && offset.0.is_finite() && offset.1.is_finite();
+        if !finite || scale < 1e-3 || !circular || g.fx() != g.cx() || g.fy() != g.cy() || g.fr().get() > 0.0 || g.spread_method() != usvg::SpreadMethod::Pad {
+            self.note("radial-gradient", "SVG: a radial gradient was approximated to fit the editable shape model".to_string());
+        }
+        let (scale, offset) = if finite { (scale, offset) } else { (1.0, (0.0, 0.0)) };
+        let mut fill = Fill::gradient(stops, 0.0, scale, GradientStyle::Radial, false);
+        if let Fill::Gradient { offset: shift, .. } = &mut fill {
+            *shift = offset;
+        }
+        fill
+    }
+
+    /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
+    /// `parent` is the absolute transform of the node's parent group. A node with a
+    /// `fallback_cache` (a shape that can stay editable, given the whole-tile pixels its optional
+    /// cache would keep) is refused where that cache would be left out: it must not take
+    /// allowance, which later artwork may need, that the shape would not have taken.
+    fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, fallback_cache: Option<u64>) -> Option<Layer> {
         // Where the node lands, from its box in its parent's space (as usvg computes its absolute
         // box, but through `parent`, which is right inside text too).
         let bb = match node {
             usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
-            _ => node.bounding_box().to_non_zero_rect()?.transform(parent)?,
+            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
         };
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
@@ -1621,24 +1882,31 @@ impl Conv {
         let pixels = u64::from(w) * u64::from(h);
         // Preflight the pixmap limit first, without charging the shared allowance.
         if pixels > MAX_RASTER_PIXELS {
-            self.note("raster-size", "SVG: an element too large to rasterise was dropped".to_string());
+            self.note_omission("raster-size", "SVG: an element too large to rasterise was dropped".to_string());
             return None;
         }
         // The layer keeps whole tiles over its box, however narrow the box.
         let logical = pixels;
         let pixels = Rect::new(x0, y0, x1, y1).tile_count() * (photocraft_geom::TILE_SIZE as u64).pow(2);
+        if let Some(cache) = fallback_cache {
+            // Where that cache would have been left out, the shape stays as it is and charges nothing.
+            if !self.can_retain_pixels(cache, cache) {
+                return None;
+            }
+        }
         if !self.can_retain_pixels(pixels, logical) {
+            self.content_omitted = true;
             return None;
         }
         let Some(mut pixmap) = pixmap(w, h) else {
-            self.note("raster-alloc", "SVG: a rasterised element could not be allocated".to_string());
+            self.note_omission("raster-alloc", "SVG: a rasterised element could not be allocated".to_string());
             return None;
         };
         let canvas = tiny_skia::Transform::from_row(k, 0.0, 0.0, k, -(x0 as f32), -(y0 as f32));
         let ts = canvas.pre_concat(parent).pre_translate(shift.x(), shift.y());
         // The shared renderer charges this element's scratch buffers on top of already retained layers.
         let Some(rendered) = guarded(|| draw::render_node(node, ts, &mut pixmap, self.retained_pixel_bytes, MAX_PEAK_PIXEL_BYTES)) else {
-            self.note("raster-panic", "SVG: an element that could not be rendered was dropped".to_string());
+            self.note_omission("raster-panic", "SVG: an element that could not be rendered was dropped".to_string());
             return None;
         };
         let rendered = match rendered {
@@ -1659,7 +1927,7 @@ impl Conv {
                 } else {
                     "raster-scratch-limit"
                 };
-                self.note(key, format!("SVG: an element was dropped because it {why}: {}", refusal.message));
+                self.note_omission(key, format!("SVG: an element was dropped because it {why}: {}", refusal.message));
                 return None;
             }
         };
@@ -1673,6 +1941,127 @@ impl Conv {
         self.pixel_budget -= bytes;
         self.retained_pixel_bytes += bytes;
         Some(layer)
+    }
+}
+
+/// The factor by which `ts` scales a stroke's width and dashes.
+fn stroke_scale(ts: tiny_skia::Transform) -> f32 {
+    (ts.sx * ts.sy - ts.kx * ts.ky).abs().sqrt().max(1e-6)
+}
+
+/// The width on the canvas of a stroke `width` wide in drawing units.
+fn stroke_width(width: f32, ts: tiny_skia::Transform) -> f32 {
+    (width * stroke_scale(ts)).max(0.01)
+}
+
+/// The frame (`x, y, w, h`) the shape renderer lays gradients out in: the path's bounds, at least
+/// a pixel a side.
+fn frame(path: &Path) -> (f64, f64, f64, f64) {
+    let (x0, y0, x1, y1) = path.control_bounds().unwrap_or_default();
+    (x0, y0, (x1 - x0).max(1.0), (y1 - y0).max(1.0))
+}
+
+fn linear_fill(stops: Vec<(f32, Color)>, angle: f32, scale: f32, offset: (f32, f32)) -> Fill {
+    let mut fill = Fill::gradient(stops, angle, scale, GradientStyle::Linear, false);
+    if let Fill::Gradient { offset: shift, .. } = &mut fill {
+        *shift = offset;
+    }
+    fill
+}
+
+/// A linear gradient on the canvas: its position is 0 at `start` and grows by `slope` per pixel.
+/// Under a skew or a non-uniform scale (a diagonal in object units on a wide shape) the bands of
+/// one colour are no longer square to the line from start to end, but always square to `slope`.
+struct LinearRamp {
+    start: (f64, f64),
+    slope: (f64, f64),
+}
+
+impl LinearRamp {
+    /// `ts` maps the paint's space onto the canvas. `None` when that leaves no finite ramp.
+    fn new(g: &usvg::LinearGradient, ts: tiny_skia::Transform) -> Option<Self> {
+        let gt = g.transform().post_concat(ts);
+        let mut start = tiny_skia::Point::from_xy(g.x1(), g.y1());
+        gt.map_point(&mut start);
+        let (dx, dy) = (f64::from(g.x2()) - f64::from(g.x1()), f64::from(g.y2()) - f64::from(g.y1()));
+        let (sx, ky, kx, sy) = (f64::from(gt.sx), f64::from(gt.ky), f64::from(gt.kx), f64::from(gt.sy));
+        let k = (dx * dx + dy * dy) * (sx * sy - kx * ky);
+        let slope = ((sy * dx - ky * dy) / k, (sx * dy - kx * dx) / k);
+        let ramp = LinearRamp { start: (f64::from(start.x), f64::from(start.y)), slope };
+        let length = ramp.length();
+        (length.is_finite() && length > 0.0 && start.is_finite()).then_some(ramp)
+    }
+
+    /// Pixels from start to end, square to the bands.
+    fn length(&self) -> f64 {
+        self.slope.0.hypot(self.slope.1).recip()
+    }
+
+    fn at(&self, x: f64, y: f64) -> f64 {
+        (x - self.start.0) * self.slope.0 + (y - self.start.1) * self.slope.1
+    }
+
+    /// The `(angle, scale, offset)` of the layer gradient with this ramp in the frame.
+    fn layout(&self, (x, y, w, h): (f64, f64, f64, f64)) -> (f32, f32, (f32, f32)) {
+        let length = self.length();
+        let (c, s) = (self.slope.0 * length, self.slope.1 * length);
+        // Photoshop's angle: 0° left → right, counter-clockwise positive (y points down).
+        let angle = (-s).atan2(c).to_degrees();
+        // At 100 % a linear gradient spans the frame's chord along its angle.
+        let chord = (w / c.abs().max(1e-6)).min(h / s.abs().max(1e-6)).max(1.0);
+        let shift = (0.5 - self.at(x + w / 2.0, y + h / 2.0)) * length;
+        (angle as f32, (length / chord) as f32, ((shift * c / w) as f32, (shift * s / h) as f32))
+    }
+
+    /// Whether `area` (`x0, y0, x1, y1`) lies between start and end, so that spreading past them
+    /// never shows.
+    fn spans(&self, (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
+        self.spans_corners([(x0, y0), (x1, y0), (x0, y1), (x1, y1)])
+    }
+
+    /// Whether the box `tight` (in the space `ts` maps onto the canvas) lies between start and end
+    /// once placed on the canvas. The ramp is affine, so the corners of that placed box are its
+    /// extremes, and a rotated box is judged by its own corners, not by the upright box around it.
+    fn spans_shape(&self, ts: tiny_skia::Transform, tight: tiny_skia::Rect) -> bool {
+        let mut corners = [
+            tiny_skia::Point::from_xy(tight.left(), tight.top()),
+            tiny_skia::Point::from_xy(tight.right(), tight.top()),
+            tiny_skia::Point::from_xy(tight.left(), tight.bottom()),
+            tiny_skia::Point::from_xy(tight.right(), tight.bottom()),
+        ];
+        ts.map_points(&mut corners);
+        self.spans_corners(corners.map(|c| (f64::from(c.x), f64::from(c.y))))
+    }
+
+    fn spans_corners(&self, corners: [(f64, f64); 4]) -> bool {
+        // A hundredth of a pixel for rounding: a share of the ramp would be whole pixels on a long one.
+        let slack = 0.01 / self.length();
+        corners.iter().all(|&(x, y)| (-slack..=1.0 + slack).contains(&self.at(x, y)))
+    }
+
+    /// Whether the shape renderer draws this ramp where it belongs in `area`. It snaps the end
+    /// points to whole pixels, which turns a short ramp across a long shape visibly.
+    fn fits(&self, frame: (f64, f64, f64, f64), (x0, y0, x1, y1): (f64, f64, f64, f64)) -> bool {
+        let (angle, scale, offset) = self.layout(frame);
+        // A probe whose alpha is the position along the ramp.
+        let probe = linear_fill(vec![(0.0, Color::rgba(0.0, 0.0, 0.0, 0.0)), (1.0, Color::BLACK)], angle, scale, offset);
+        let bounds = (frame.0, frame.1, frame.0 + frame.2, frame.1 + frame.3);
+        let paint = Paint::from_fill(&probe, bounds, bounds);
+        // The difference peaks at a corner, or where the start, middle or end band leaves the area.
+        // On a ramp of two pixels or less the clamped position is never more than two pixels off,
+        // so that tolerance judges nothing there: the bands two pixels before the start and past
+        // the end must show nothing and all of the ramp, which a turned or moved ramp does not.
+        let margin = 2.0 / self.length();
+        let mut points = vec![(x0, y0, false), (x1, y0, false), (x0, y1, false), (x1, y1, false)];
+        for (t, strict) in [(-margin, true), (0.0, false), (0.5, false), (1.0, false), (1.0 + margin, true)] {
+            points.extend([y0, y1].map(|y| (self.start.0 + (t - (y - self.start.1) * self.slope.1) / self.slope.0, y, strict)));
+            points.extend([x0, x1].map(|x| (x, self.start.1 + (t - (x - self.start.0) * self.slope.0) / self.slope.1, strict)));
+        }
+        points.into_iter().filter(|&(x, y, _)| x >= x0 && x <= x1 && y >= y0 && y <= y1).all(|(x, y, strict)| {
+            let [.., drawn] = paint.at(x, y);
+            let off = (self.at(x, y).clamp(0.0, 1.0) - f64::from(drawn)).abs();
+            off <= 0.05 || (!strict && off * self.length() <= 2.0)
+        })
     }
 }
 
@@ -1779,3 +2168,8 @@ mod tests;
 
 #[cfg(test)]
 mod optional_image_review_tests;
+#[cfg(test)]
+mod physical_units_tests;
+
+#[cfg(test)]
+mod gradient_spread_tests;

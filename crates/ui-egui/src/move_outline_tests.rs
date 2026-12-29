@@ -44,7 +44,9 @@ fn app() -> (Box<PhotocraftApp>, LayerId, LayerId) {
         pending: Vec::new(),
         doc_size: [64, 64],
         rotation: 0.0,
+        flip_horizontal: false,
         zoom_animating: false,
+        zoom_jumping: false,
         zoom_anchor: None,
         zoom_from: None,
     }];

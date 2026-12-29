@@ -23,12 +23,13 @@ fn styled_shape(depth: u32) -> (Session, LayerId) {
                 position: StrokePosition::Outside,
                 paint: FxPaint::Color(Color::rgb(0.0, 0.0, 1.0)),
                 overprint: false,
+                fill: Default::default(),
             })],
             psd_raw: Some(Arc::new(b"preserved layer style".to_vec())),
             ..Default::default()
         };
         doc.layer_mut(id).unwrap().effects = effects.clone();
-        let children = std::mem::take(&mut doc.layers);
+        let children = std::mem::take(&mut *doc.layers);
         let mut outer = Layer::group("Outer", vec![Layer::group("Inner", children)]);
         outer.effects = effects;
         doc.layers.push(outer);
