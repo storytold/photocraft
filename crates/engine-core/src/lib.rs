@@ -647,6 +647,8 @@ mod guide_color_at_creation_tests;
 #[cfg(test)]
 mod maximum_radius_clamp_tests;
 #[cfg(test)]
+mod pointillize_seed_tests;
+#[cfg(test)]
 mod smart_blur_bit_depth_tests;
 #[cfg(test)]
 mod unsharp_mask_script_values_tests;

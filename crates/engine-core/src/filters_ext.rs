@@ -37,10 +37,10 @@ fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
-/// keep seed 0 as a seed.
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685) and Pointillize (#31653).
+/// Other seeded filters keep seed 0 as a seed.
 fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.pointillize")
 }
 
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
@@ -81,6 +81,10 @@ pub fn fresh_seed() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     use std::sync::atomic::{AtomicU64, Ordering};
     static DRAWS: AtomicU64 = AtomicU64::new(0);
+    #[cfg(test)]
+    if let Some(seed) = crate::tests::controlled_draws::next() {
+        return seed;
+    }
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(DRAWS.fetch_add(1, Ordering::Relaxed));
     let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);

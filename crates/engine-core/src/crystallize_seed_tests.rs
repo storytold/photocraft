@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 use crate::actions_cmds::{Action, ActionStep, ActionsExt};
+use crate::tests::controlled_draws;
 
 const CRYSTALLIZE: &str = "filter.pixelate.crystallize";
 const CANVAS: Rect = Rect { x0: 0, y0: 0, x1: 48, y1: 32 };
@@ -106,6 +107,23 @@ fn a_new_smart_filter_keeps_the_cells_it_was_drawn_with() {
     let cells = pixels(&s);
     assert!(smart_seed(&s).is_some_and(|seed| seed != 0), "the smart filter records its seed");
     // Hidden and shown again: both render the object anew.
+    for visible in [false, true] {
+        s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": visible})).unwrap();
+    }
+    assert_eq!(pixels(&s), cells);
+}
+
+/// PSD has no seed for Crystallize: ours is saved beside the filter, so a reopened file renders the same cells.
+#[test]
+fn a_smart_filter_saved_to_psd_keeps_its_cells() {
+    let _draws = controlled_draws::start(1);
+    let mut s = session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    s.execute(CRYSTALLIZE, json!({"cellSize": 10})).unwrap();
+    let cells = pixels(&s);
+    let file = photocraft_io::export(&s.active().unwrap().doc, "psd", &Default::default()).unwrap();
+    let back = photocraft_io::import("x.psd", &file.bytes).unwrap().document;
+    s.add_document(back, None);
     for visible in [false, true] {
         s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": visible})).unwrap();
     }
