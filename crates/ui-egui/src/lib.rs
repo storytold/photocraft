@@ -2144,6 +2144,8 @@ mod guide_layout_preset_memory_tests;
 mod pointillize_dialog_last_size_tests;
 #[cfg(test)]
 mod tiles_scripted_values_tests;
+#[cfg(test)]
+mod tiles_slider_whole_numbers_tests;
 
 #[cfg(test)]
 mod warp_session_undo_tests;
