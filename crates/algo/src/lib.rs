@@ -56,6 +56,8 @@ mod filter_gallery_glass_tests;
 #[cfg(test)]
 mod filter_gallery_ocean_ripple_magnitude_tests;
 #[cfg(test)]
+mod filter_gallery_ocean_ripple_shape_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
 mod fxutil;
 mod gallery;

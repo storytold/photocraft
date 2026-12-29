@@ -1342,10 +1342,13 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             }
         }
         F::OceanRipple => {
-            let s = 2.0 + g("rippleSize") * 1.2;
+            let size = g("rippleSize");
+            let s = 2.0 + 1.2 * size;
+            let warp = 1.35 * ((size - 1.0) / 8.0).min(1.0);
+            let calm = (size - 9.0).max(0.0) / 6.0;
             // Reading from below and to the right moves the content up and to the left.
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
-            let shift = |noise: f32| {
+            let displacement = |noise: f32| {
                 let v = (noise - 0.5) * 2.0;
                 // Damp the middle of the noise range: the measured peaks lie further above the
                 // mean than plain noise gives. The extremes, and so the halo, stay as they are.
@@ -1354,7 +1357,18 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             let src = Win { r: win.r, w, h, c: win.c.clone() };
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32 / s, y as f32 / s);
+                let (u, v) = (x as f32 / s, y as f32 / s);
+                // Above the default size leave parts of the surface still, easing
+                // back into moving water at the edges of those patches.
+                let movement = if calm > 0.0 { smoothstep(0.26 * calm, 0.57 * calm, vnoise(u, v, 118)) } else { 1.0 };
+                if movement == 0.0 {
+                    continue;
+                }
+                // A finer disturbance breaks up the wave fronts. It changes where
+                // the noise is read, so the displacement bound stays the same.
+                let offset = |seed| (vnoise(6.0 * u, 6.0 * v, seed) - 0.5) * warp;
+                let (fx, fy) = (u + offset(119), v + offset(120));
+                let shift = |v| movement * displacement(v);
                 let dx = shift(vnoise(fx, fy, 111));
                 let dy = shift(vnoise(fx, fy, 112));
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
