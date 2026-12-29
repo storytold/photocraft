@@ -211,11 +211,20 @@ pub(crate) fn wave(src: &Image, out: Rect, ctx: &Ctx, w: WaveSpec) -> Vec<f32> {
         .map(|x| x as f32 + 0.5 - b.x0 as f32)
         .map(|lx| gens.iter().fold(0.0, |sum, &(len, amp, _, phase)| sum + amp * shape(w.wave_type, lx, len, phase)))
         .collect();
-    let at = |shifts: &[f32], position: f32, start: i32| shifts.get((position.floor() as i32 - start) as usize).copied().unwrap_or(0.0);
-    remap(src, out, ctx, edge, |x, y| {
-        let (sx, sy) = (x + at(&across, y, out.y0), y + at(&down, x, out.x0));
-        if wrap { (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height())) } else { (sx, sy) }
-    })
+    // Walked beside the pixels, not looked up by their centres: far from the origin a centre rounds to the next pixel.
+    let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * src.ch);
+    let mut tmp = vec![0.0f32; src.ch];
+    for (y, dx) in (out.y0..out.y1).zip(&across) {
+        for (x, dy) in (out.x0..out.x1).zip(&down) {
+            let (mut sx, mut sy) = (x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+            if wrap {
+                (sx, sy) = (wave_coordinate(sx, b.x0, b.width()), wave_coordinate(sy, b.y0, b.height()));
+            }
+            src.sample(sx, sy, edge, ctx.bounds, ctx.alpha, &mut tmp);
+            res.extend_from_slice(&tmp);
+        }
+    }
+    res
 }
 
 fn wave_coordinate(position: f32, start: i32, length: u32) -> f32 {

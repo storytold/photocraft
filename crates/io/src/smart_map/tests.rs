@@ -1064,6 +1064,21 @@ fn wave_maps_up_to_the_generators_the_renderer_models() {
     }
 }
 
+/// A wavelength or amplitude the command would run as another number keeps the filter Photoshop's, unchanged.
+#[test]
+fn a_wave_outside_the_commands_ranges_stays_unchanged() {
+    for (key, first, last) in [("WLMn", 1, 998), ("WLMx", 2, 999), ("AmMn", 1, 998), ("AmMx", 1, 999)] {
+        for (value, mapped) in [(first - 1, false), (first, true), (last, true), (last + 1, false)] {
+            let mut wave = unscaled_wave();
+            set(&mut wave, key, Value::Integer(value));
+            let item = photoshop_fltr_item(wave);
+            let f = filter_from_item(&item);
+            assert_eq!(f.command == "filter.distort.wave", mapped, "{key} {value}");
+            assert_eq!(get_desc(&item_for_filter(&f).unwrap(), "Fltr").unwrap().items, get_desc(&item, "Fltr").unwrap().items, "{key} {value}");
+        }
+    }
+}
+
 /// A count out of range is drawn as the closest allowed one, so that one is exported; every other count is kept.
 #[test]
 fn wave_export_writes_only_the_generators_the_renderer_draws() {
