@@ -379,18 +379,23 @@ fn parse_attrs(cmd: &str, v: &Value) -> Result<(StyleAttrs, StyleAttrs)> {
     Ok((c, pa))
 }
 
-/// Refuses a model-form `kinsoku` or `mojikumi` (`{"Other": name}`) whose name is empty or longer than a PSD reads back, so a
-/// saved style does not lose the set when the file is opened again.
+/// Refuses a model-form `kinsoku` or `mojikumi` (`{"Other": name}`) whose name is empty, longer than a PSD reads back, or
+/// one a PSD reads as no set or a built-in set (`None`, the names of the built-in sets), so a saved style does not lose the
+/// set when the file is opened again.
 fn check_set_names(pa: &StyleAttrs) -> std::result::Result<(), String> {
     use photocraft_doc::text::{Kinsoku, MAX_SET_NAME, Mojikumi};
     let kinsoku = pa.get("kinsoku").and_then(|v| serde_json::from_value::<Kinsoku>(v.clone()).ok());
     let mojikumi = pa.get("mojikumi").and_then(|v| serde_json::from_value::<Mojikumi>(v.clone()).ok());
-    for (key, name) in [
-        ("kinsoku", kinsoku.and_then(|k| if let Kinsoku::Other(n) = k { Some(n) } else { None })),
-        ("mojikumi", mojikumi.and_then(|k| if let Mojikumi::Other(n) = k { Some(n) } else { None })),
+    for (key, name, reads_back) in [
+        (
+            "kinsoku",
+            kinsoku.and_then(|k| if let Kinsoku::Other(n) = k { Some(n) } else { None }),
+            photocraft_text::psd::kinsoku_name_reads_back as fn(&str) -> bool,
+        ),
+        ("mojikumi", mojikumi.and_then(|k| if let Mojikumi::Other(n) = k { Some(n) } else { None }), photocraft_text::psd::mojikumi_name_reads_back),
     ] {
-        if name.is_some_and(|n| n.is_empty() || n.len() > MAX_SET_NAME) {
-            return Err(format!("{key} names a set of 1 to {MAX_SET_NAME} bytes"));
+        if name.is_some_and(|n| !reads_back(&n)) {
+            return Err(format!("{key} names a set of 1 to {MAX_SET_NAME} bytes that is not \"None\" or the name of a built-in set"));
         }
     }
     Ok(())

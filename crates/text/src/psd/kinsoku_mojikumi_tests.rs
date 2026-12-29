@@ -146,10 +146,10 @@ fn a_deleted_layers_slot_holds_an_empty_text() {
 fn vacant_places_past_the_fill_limit_are_counted() {
     let set = layer([(); 3].map(|()| (Kinsoku::JisWeak, Mojikumi::Set1)));
     let full = |index: i32| crate::psd::build_txt2_full(&[(index, &set)], None, 72.0).unwrap();
-    let (_, _, unfilled) = full(1024);
-    assert_eq!(unfilled, 0, "1024 vacant places are filled");
-    let (block, _, unfilled) = full(1025);
-    assert_eq!(unfilled, 1025, "one more than the limit stays empty");
+    let (_, counts) = full(1024);
+    assert_eq!(counts.unfilled, 0, "1024 vacant places are filled");
+    let (block, counts) = full(1025);
+    assert_eq!(counts.unfilled, 1025, "one more than the limit stays empty");
     let e = parse_txt2(&block).unwrap();
     assert!(e.path(&["1", "1"]).and_then(E::as_array).unwrap().iter().take(1025).all(|o| matches!(o, E::Dict(items) if items.is_empty())));
     // A file's own block (one with more than PhotoCraft writes) keeps its empty places as they are and counts none.
@@ -157,8 +157,8 @@ fn vacant_places_past_the_fill_limit_are_counted() {
     file.set("77", E::Int(1));
     let E::Dict(items) = file else { panic!("block") };
     let file = crate::engine_data::write_bare(&items);
-    let (_, _, unfilled) = crate::psd::build_txt2_full(&[(1025, &set)], Some(&file), 72.0).unwrap();
-    assert_eq!(unfilled, 0);
+    let (_, counts) = crate::psd::build_txt2_full(&[(1025, &set)], Some(&file), 72.0).unwrap();
+    assert_eq!(counts.unfilled, 0);
 }
 
 /// An index past the file's list, of a paragraph or of the normal sheet, names no set after a pick made the list longer.
@@ -422,11 +422,63 @@ fn split_runs_share_one_copy_budget() {
     let mut sets = super::Txt2Sets::default();
     let mut split = || {
         let mut model = model.clone();
-        sets.set(&mut model, &layer);
-        model.path(&["5", "0"]).and_then(E::as_array).unwrap().to_vec()
+        let refused = sets.set(&mut model, &layer);
+        (model.path(&["5", "0"]).and_then(E::as_array).unwrap().to_vec(), refused)
     };
-    assert_eq!(split().len(), 40);
-    let past = split();
+    let (runs, refused) = split();
+    assert_eq!(runs.len(), 40);
+    assert!(!refused, "a split that fits is not reported");
+    let (past, refused) = split();
     assert_eq!(past.len(), 1);
     assert!(past[0].path(&["0", "0", "5", "27"]).is_none());
+    assert!(refused, "a run that keeps no set is reported");
+}
+
+/// A custom set whose name a PSD reads as no set or a built-in set is found, as one that is read back as itself is not.
+#[test]
+fn a_custom_set_named_like_a_reserved_one_is_found() {
+    let with = |kinsoku: Kinsoku, mojikumi: Mojikumi| {
+        let mut l = layer([(); 3].map(|()| (Kinsoku::None, Mojikumi::None)));
+        l.paragraphs[0].style = ParagraphStyle { kinsoku, mojikumi, ..Default::default() };
+        l
+    };
+    let other = |n: &str| (Kinsoku::Other(n.into()), Mojikumi::Other(n.into()));
+    let (k, m) = other("My set");
+    assert!(!crate::psd::has_unreadable_set_name(&with(k, m)));
+    for name in ["None", "", "Soft", "PhotoshopKinsokuHard"] {
+        let (k, _) = other(name);
+        assert!(crate::psd::has_unreadable_set_name(&with(k, Mojikumi::None)), "kinsoku {name:?}");
+    }
+    for name in ["None", "", "Photoshop6MojiKumiSet3"] {
+        let (_, m) = other(name);
+        assert!(crate::psd::has_unreadable_set_name(&with(Kinsoku::None, m)), "mojikumi {name:?}");
+    }
+    assert!(!crate::psd::has_unreadable_set_name(&with(Kinsoku::None, Mojikumi::Other("Soft".into()))), "Soft is only a kinsoku name");
+}
+
+/// The export gets the layers that lost their sets counted, on the full build and on the one that keeps a file's block.
+#[test]
+fn a_refused_split_is_counted_for_the_export() {
+    let paragraphs = (0..40).map(|i| {
+        let kinsoku = if i % 2 == 0 { Kinsoku::JisWeak } else { Kinsoku::None };
+        ParagraphRun { len: 2, style: ParagraphStyle { kinsoku, ..Default::default() } }
+    });
+    let many = TextLayer { text: "a\n".repeat(40), paragraphs: paragraphs.collect(), ..Default::default() };
+    // A file's block with two objects, each one large run over the 40 paragraphs: the first split uses up the allowance
+    // the two share, so the second layer loses its sets.
+    let props = E::Dict(vec![("27".into(), E::Name("nil".into())), ("99".into(), E::String("x".repeat(1 << 20)))]);
+    let sheet = E::Dict(vec![("0".into(), E::Dict(vec![("5".into(), props)]))]);
+    let run = E::Dict(vec![("0".into(), sheet), ("1".into(), E::Int(81))]);
+    let runs = E::Dict(vec![("0".into(), E::Array(vec![run]))]);
+    let model = E::Dict(vec![("0".into(), E::String(format!("{}\r", "a\r".repeat(40)))), ("5".into(), runs)]);
+    let object = E::Dict(vec![("0".into(), model)]);
+    let E::Dict(items) = E::Dict(vec![("1".into(), E::Dict(vec![("1".into(), E::Array(vec![object.clone(), object]))]))]) else { panic!("block") };
+    let file = crate::engine_data::write_bare(&items);
+    let (_, counts) = crate::psd::keep_txt2_full(&[(0, &many), (1, &many)], Some(&file));
+    assert_eq!(counts.sets_lost, 1);
+    let (_, counts) = crate::psd::build_txt2_full(&[(0, &many), (1, &many)], Some(&file), 72.0).unwrap();
+    assert_eq!(counts.sets_lost, 1);
+    // A layer with one choice for all its paragraphs has nothing to split.
+    let (_, counts) = crate::psd::keep_txt2_full(&[(0, &layer([(); 3].map(|()| (Kinsoku::None, Mojikumi::None))))], Some(&file));
+    assert_eq!(counts.sets_lost, 0);
 }

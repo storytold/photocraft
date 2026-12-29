@@ -1202,9 +1202,29 @@ pub fn keep_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<
 /// no object at its slot, or text the object no longer has) is counted when it keeps capitalized
 /// words off, the one setting only the block can hold.
 pub fn keep_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> (Vec<u8>, usize) {
-    let Some(previous) = previous else { return (Vec::new(), objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count()) };
-    let (block, refused) = refresh_txt2_hyphenation(objects, previous);
-    (block.unwrap_or_else(|| previous.to_vec()), refused)
+    let (block, counts) = keep_txt2_full(objects, previous);
+    (block, counts.refused)
+}
+
+/// What a save could not write to the block, for the export to say so.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Txt2Counts {
+    /// Layers whose hyphenation settings the block could not take ([`build_txt2_counting`]).
+    pub refused: usize,
+    /// Slots of a block PhotoCraft wrote from nothing that stay empty ([`build_txt2_full`]).
+    pub unfilled: usize,
+    /// Layers with a paragraph run that could not be split between paragraphs of different kinsoku or mojikumi (too large,
+    /// or past what a save may copy): the run keeps no set in the block, and the layer's own data has them.
+    pub sets_lost: usize,
+}
+
+/// [`keep_txt2_counting`], with the layers whose kinsoku or mojikumi the block could not take counted too.
+pub fn keep_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> (Vec<u8>, Txt2Counts) {
+    let Some(previous) = previous else {
+        return (Vec::new(), Txt2Counts { refused: objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count(), ..Txt2Counts::default() });
+    };
+    let (block, counts) = refresh_txt2_hyphenation(objects, previous);
+    (block.unwrap_or_else(|| previous.to_vec()), counts)
 }
 
 /// Whether `layer` keeps capitalized words whole off in some paragraph, a setting only the shared
@@ -1214,15 +1234,16 @@ fn holds_capitalized_off(layer: &TextLayer) -> bool {
 }
 
 /// [`keep_txt2`]'s block, or `None` when it would be `previous` itself, with the number of layers
-/// whose settings could not be written.
-fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, usize) {
-    let lost = || objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count();
+/// whose settings could not be written, and of those whose sets could not.
+fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (Option<Vec<u8>>, Txt2Counts) {
+    let lost = || Txt2Counts { refused: objects.iter().filter(|(_, l)| holds_capitalized_off(l)).count(), ..Txt2Counts::default() };
     let Some(mut block) = parse_txt2(previous) else { return (None, lost()) };
     let before = block.clone();
     let mut line_sets = Txt2Sets::read(Some(&block));
     line_sets.plan(objects.iter().map(|(_, layer)| *layer));
     let Some(E::Array(slots)) = block.get_mut("1").and_then(|o| o.get_mut("1")) else { return (None, lost()) };
     let mut refused = 0;
+    let mut sets_lost = 0;
     for (index, layer) in objects {
         let Some(model) = usize::try_from(*index).ok().and_then(|i| slots.get_mut(i)).and_then(|o| o.get_mut("0")) else {
             refused += usize::from(holds_capitalized_off(layer));
@@ -1242,14 +1263,15 @@ fn refresh_txt2_hyphenation(objects: &[(i32, &TextLayer)], previous: &[u8]) -> (
                     refused += 1;
                 }
             }
-            line_sets.set(model, layer);
+            sets_lost += usize::from(line_sets.set(model, layer));
         }
     }
     line_sets.store(&mut block);
+    let counts = Txt2Counts { refused, sets_lost, ..Txt2Counts::default() };
     match block {
-        _ if block == before => (None, refused),
-        E::Dict(items) => (Some(ed::write_bare(&items)), refused),
-        _ => (None, refused),
+        _ if block == before => (None, counts),
+        E::Dict(items) => (Some(ed::write_bare(&items)), counts),
+        _ => (None, counts),
     }
 }
 
@@ -1303,14 +1325,16 @@ fn fill_empty_slots(slots: &mut [E], native: bool, fonts: &mut Vec<E>, dpi: f32)
 /// kerning and the other settings only the block holds). The settings are then read from the
 /// layer's own type data on reopen, but for capitalized words, which only the block can hold.
 pub fn build_txt2_counting(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize), Txt2Error> {
-    build_txt2_full(objects, previous, dpi).map(|(block, refused, _)| (block, refused))
+    build_txt2_full(objects, previous, dpi).map(|(block, counts)| (block, counts.refused))
 }
 
-/// [`build_txt2_counting`], and the number of slots of a block PhotoCraft wrote from nothing that stay empty because more
-/// than [`MAX_FILLED_SLOTS`] of them were vacant (a layer numbered far past the others): the reference can refuse such a
-/// block (#29964). 0 for a file's own block.
-pub fn build_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, usize, usize), Txt2Error> {
+/// [`build_txt2_counting`], and what else the block could not take ([`Txt2Counts`]): the number of slots of a block
+/// PhotoCraft wrote from nothing that stay empty because more than [`MAX_FILLED_SLOTS`] of them were vacant (a layer numbered
+/// far past the others), which the reference can refuse (#29964), 0 for a file's own block; and the number of layers
+/// whose kinsoku or mojikumi a paragraph run could not carry.
+pub fn build_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, dpi: f32) -> Result<(Vec<u8>, Txt2Counts), Txt2Error> {
     let mut refused = 0usize;
+    let mut sets_lost = 0usize;
     let prev = previous.and_then(parse_txt2).filter(|p| !is_native(p));
     let prev_objects: &[E] = prev.as_ref().and_then(|p| p.path(&["1", "1"]).and_then(E::as_array)).unwrap_or(&[]);
     let mut slots: Vec<E> = prev_objects.to_vec();
@@ -1477,7 +1501,7 @@ pub fn build_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, d
             clear_txt2_hyphenation(&mut model);
             refused += 1;
         }
-        line_sets.set(&mut model, layer);
+        sets_lost += usize::from(line_sets.set(&mut model, layer));
         match model.get_mut("6") {
             Some(style_run @ E::Dict(_)) => style_run.set("0", E::Array(runs)),
             _ => model.set("6", E::Dict(vec![("0".into(), E::Array(runs))])),
@@ -1578,14 +1602,14 @@ pub fn build_txt2_full(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>, d
     if let (Some(bytes), Some(p)) = (previous, &prev)
         && *p == outer
     {
-        return Ok((bytes.to_vec(), refused, unfilled));
+        return Ok((bytes.to_vec(), Txt2Counts { refused, unfilled, sets_lost }));
     }
     let block = match outer {
         E::Dict(items) => ed::write_bare(&items),
         // Unreachable: `parse_txt2` and the fallback above both yield a dictionary.
         _ => ed::write_bare(&[]),
     };
-    Ok((block, refused, unfilled))
+    Ok((block, Txt2Counts { refused, unfilled, sets_lost }))
 }
 
 /// The largest EngineData `AntiAlias` number a platform-mode file keeps; the named modes are 0-4.

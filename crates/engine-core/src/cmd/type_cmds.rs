@@ -1035,11 +1035,33 @@ pub fn touched_paragraph_styles(t: &TextLayer, a: usize, b: usize) -> Vec<Paragr
         at = at.saturating_add(r.len);
     }
     let mut out = Vec::new();
-    for pr in photocraft_text::layout::split_paragraphs(&t.text).into_iter().filter(|pr| paragraph_touched(&t.text, pr.start, pr.end, a, b)) {
-        let inside: Vec<_> =
-            runs.iter().zip(&starts).filter(|(r, s)| pr.start < pr.end && **s < pr.end && s.saturating_add(r.len) > pr.start).map(|(r, _)| r).collect();
+    // Paragraphs and runs both come in text order, so the first run that reaches past a paragraph's start only moves on: one
+    // pass over the runs for all the paragraphs, not one per paragraph.
+    let mut first = 0usize;
+    for pr in photocraft_text::layout::split_paragraphs(&t.text) {
+        while let Some((r, s)) = runs.get(first).zip(starts.get(first)) {
+            if s.saturating_add(r.len) > pr.start {
+                break;
+            }
+            first += 1;
+        }
+        if !paragraph_touched(&t.text, pr.start, pr.end, a, b) {
+            continue;
+        }
+        let inside: Vec<_> = if pr.start < pr.end {
+            let from = first.min(runs.len());
+            runs[from..]
+                .iter()
+                .zip(&starts[from..])
+                .take_while(|(_, s)| **s < pr.end)
+                .filter(|(r, s)| s.saturating_add(r.len) > pr.start)
+                .map(|(r, _)| r)
+                .collect()
+        } else {
+            Vec::new()
+        };
         match inside.as_slice() {
-            [] => out.extend(starts.iter().rposition(|&s| s <= pr.start).or(Some(0)).and_then(|i| runs.get(i)).map(|r| r.style.clone())),
+            [] => out.extend(starts.partition_point(|&s| s <= pr.start).checked_sub(1).or(Some(0)).and_then(|i| runs.get(i)).map(|r| r.style.clone())),
             found => out.extend(found.iter().map(|r| r.style.clone())),
         }
     }

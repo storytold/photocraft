@@ -43,6 +43,26 @@ fn mojikumi_named(name: &str) -> Mojikumi {
     }
 }
 
+/// Whether the custom kinsoku set `name` is read back as itself from a PSD: not empty, not longer than a name may be, and
+/// not one that stands for no set or a built-in set.
+pub fn kinsoku_name_reads_back(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_SET_NAME && matches!(kinsoku_named(name), Kinsoku::Other(_))
+}
+
+/// [`kinsoku_name_reads_back`] for a custom mojikumi set.
+pub fn mojikumi_name_reads_back(name: &str) -> bool {
+    !name.is_empty() && name.len() <= MAX_SET_NAME && matches!(mojikumi_named(name), Mojikumi::Other(_))
+}
+
+/// Whether a paragraph of `layer` has a custom kinsoku or mojikumi set whose name a PSD does not read back as that set
+/// (a model that came from a project file, or from a selection, may hold one).
+pub fn has_unreadable_set_name(layer: &TextLayer) -> bool {
+    layer.paragraphs.iter().any(|p| {
+        matches!(&p.style.kinsoku, Kinsoku::Other(n) if !kinsoku_name_reads_back(n))
+            || matches!(&p.style.mojikumi, Mojikumi::Other(n) if !mojikumi_name_reads_back(n))
+    })
+}
+
 /// The set's name in EngineData, or in `Txt2`, which has the kinsoku sets under other names.
 fn kinsoku_name(set: &Kinsoku, txt2: bool) -> &str {
     match (set, txt2) {
@@ -255,8 +275,9 @@ impl Txt2Sets {
     }
 
     /// Sets the paragraph runs of the text model `model` to `layer`'s sets. A run that says them already stays; one over
-    /// paragraphs with different sets is split between them.
-    pub(super) fn set(&mut self, model: &mut E, layer: &TextLayer) {
+    /// paragraphs with different sets is split between them. Returns whether a run could not be split (too large, or past
+    /// what the save may copy): it then says no set in the block, and the export says so.
+    pub(super) fn set(&mut self, model: &mut E, layer: &TextLayer) -> bool {
         let paragraphs = layer.paragraph_runs();
         let mut starts = Vec::with_capacity(paragraphs.len());
         let mut at = 0usize;
@@ -267,7 +288,8 @@ impl Txt2Sets {
         let text = format!("{}\r", layer.text.replace('\n', "\r"));
         let count = |from: usize, to: usize| text.get(from..to).map_or(0, |t| t.encode_utf16().count() as i64);
         let breaks = |i: usize| i.checked_sub(1).and_then(|i| text.as_bytes().get(i)) == Some(&b'\r');
-        let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return };
+        let Some(E::Array(runs)) = model.get_mut("5").and_then(|p| p.get_mut("0")) else { return false };
+        let mut refused = false;
         let lens = run_lengths(runs, &text);
         // The import reads no more runs than this.
         let most = MAX_ENGINE_RUNS.max(runs.len());
@@ -304,6 +326,7 @@ impl Txt2Sets {
                     remove(props, "27");
                     remove(props, "28");
                 }
+                refused = true;
                 out.push(run);
                 at = end;
                 continue;
@@ -326,6 +349,7 @@ impl Txt2Sets {
             at = end;
         }
         *runs = out;
+        refused
     }
 
     fn set_run(&mut self, run: &mut E, style: &ParagraphStyle) {

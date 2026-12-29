@@ -313,7 +313,7 @@ fn a_paragraph_style_refuses_a_set_name_a_psd_does_not_read_back() {
     let styles = |s: &mut Session| s.execute("type.paragraphStyle.list", json!({})).unwrap();
     s.execute("type.paragraphStyle.new", json!({"name": "Fits", "attrs": {"kinsoku": {"Other": longest}, "mojikumi": {"Other": "m"}}, "layer": id})).unwrap();
     let before = styles(&mut s);
-    for refused in [json!({"Other": ""}), json!({"Other": format!("{longest}x")})] {
+    for refused in [json!({"Other": ""}), json!({"Other": format!("{longest}x")}), json!({"Other": "None"})] {
         for key in ["kinsoku", "mojikumi"] {
             let attrs = json!({ key: refused });
             let new = s.execute("type.paragraphStyle.new", json!({"name": "Long", "attrs": attrs, "layer": id}));
@@ -321,6 +321,11 @@ fn a_paragraph_style_refuses_a_set_name_a_psd_does_not_read_back() {
             let set = s.execute("type.paragraphStyle.set", json!({"id": 1, "attrs": attrs}));
             assert!(set.is_err(), "{key} {refused}");
         }
+    }
+    // A name a PSD reads as a built-in set, for the list it belongs to.
+    for (key, name) in [("kinsoku", "Soft"), ("kinsoku", "PhotoshopKinsokuHard"), ("mojikumi", "Photoshop6MojiKumiSet2")] {
+        let attrs = json!({ key: {"Other": name} });
+        assert!(s.execute("type.paragraphStyle.new", json!({"name": "Built-in", "attrs": attrs, "layer": id})).is_err(), "{key} {name}");
     }
     assert_eq!(styles(&mut s), before);
 }
