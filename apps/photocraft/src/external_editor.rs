@@ -16,7 +16,7 @@
 
 use photocraft_ui_egui::external_editors::{self, ManifestTool, ReturnPolicyKind};
 use photocraft_ui_egui::{ExternalEditorFn, ExternalEditorSession};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -61,7 +61,15 @@ fn start_with_manifest(m: &'static ManifestTool, tool: &'static str, bytes: Vec<
         return Err(format!("PhotoCraft supplied an empty TIFF to {editor}"));
     }
 
-    let dir = if policy == ReturnPolicy::WatchedOutput { prepare_fixed_dir(tool)? } else { make_session_dir()? };
+    // `WatchedOutput` tools share one fixed folder per tool id: take its cross-process lock
+    // first so a second PhotoCraft window fails fast instead of wiping the first session's
+    // files. `InPlace` sessions get a private folder and need no lock.
+    let (dir, work_lock) = if policy == ReturnPolicy::WatchedOutput {
+        let lock = acquire_work_folder_lock(tool)?;
+        (prepare_fixed_dir(tool)?, lock)
+    } else {
+        (make_session_dir()?, None)
+    };
     let input = dir.join(TIFF_NAME);
     if let Err(error) = fs::write(&input, bytes) {
         let _ = fs::remove_dir_all(&dir);
@@ -99,6 +107,9 @@ fn start_with_manifest(m: &'static ManifestTool, tool: &'static str, bytes: Vec<
         thread::Builder::new()
             .name("photocraft-external-editor-return-monitor".into())
             .spawn(move || {
+                // Holding the lock file keeps the cross-process flock until monitoring and
+                // cleanup finish; it is released when this thread ends.
+                let _work_lock = work_lock;
                 let result = wait_for_watched_output(child, monitor_dir, monitor_input);
                 let _ = result_tx.send(result);
             })
@@ -201,15 +212,97 @@ fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// On non-Unix targets the fixed folder lives in a per-user temp location, so only the
-/// "is it a directory" check applies.
-#[cfg(not(unix))]
+/// On Windows the fixed folder lives in a per-user temp location. `symlink_metadata` does not
+/// follow links, so a junction or symlink planted at this path is caught as a reparse point
+/// (`FILE_ATTRIBUTE_REPARSE_POINT` covers both directory symlinks and junctions) and rejected
+/// before `prepare_fixed_dir` clears the entries of whatever the link points at (CWE-59).
+#[cfg(windows)]
+fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    /// Windows file attribute marking a reparse point (directory symlink or junction).
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let meta = fs::symlink_metadata(dir).map_err(|error| format!("Could not inspect the fixed work folder: {error}"))?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err("The fixed work folder is a symlink or junction; refusing to use it".into());
+    }
+    if !meta.is_dir() {
+        return Err("The fixed work folder is not a directory; refusing to use it".into());
+    }
+    Ok(())
+}
+
+/// Non-Unix, non-Windows target: no reparse-point API is available, so only the directory check
+/// applies (the fixed folder lives in a per-user temp location there).
+#[cfg(all(not(unix), not(windows)))]
 fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
     let meta = fs::metadata(dir).map_err(|error| format!("Could not inspect the fixed work folder: {error}"))?;
     if !meta.is_dir() {
         return Err("The fixed work folder is not a directory; refusing to use it".into());
     }
     Ok(())
+}
+
+/// Path of the cross-process lock file for a tool's fixed work folder. It is a *sibling* of the
+/// folder (`{folder}.lock`), never inside it, so clearing the folder's contents cannot delete
+/// the lock. Tool ids are `[A-Za-z0-9._-]`, so the path is plain ASCII.
+fn fixed_dir_lock_path(tool: &str) -> PathBuf {
+    PathBuf::from(format!("{}.lock", fixed_dir(tool).display()))
+}
+
+/// Acquire an exclusive, non-blocking cross-process lock on a tool's fixed work folder.
+///
+/// Two PhotoCraft windows (launched with `--new-instance`) running the same `WatchedOutput`
+/// tool would otherwise share — and wipe — one folder. The lock file lives outside the folder,
+/// and `flock` is released automatically when the holding process dies, so a crash cannot wedge
+/// the tool. A second session gets an error instead of silently sharing the folder: fail fast,
+/// never block the UI.
+#[cfg(unix)]
+fn acquire_work_folder_lock(tool: &str) -> Result<Option<File>, String> {
+    use rustix::fs::{flock, FlockOperation};
+    let path = fixed_dir_lock_path(tool);
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .open(&path)
+        .map_err(|error| format!("Could not open the work-folder lock {}: {error}", path.display()))?;
+    // Same planting defenses as the folder itself (CWE-59): reject a symlink, a non-regular
+    // file, or a file owned by another user before locking it.
+    validate_lock_file(&path)?;
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Err(format!(
+            "Another PhotoCraft window is already running this editor's work folder; \
+             wait for it to finish, or close the other window"
+        )),
+        Err(error) => Err(format!("Could not lock the work folder: {error}")),
+    }
+}
+
+/// Reject a planted lock file: symlink, non-regular file, or owned by another user (CWE-59),
+/// mirroring `validate_fixed_dir`.
+#[cfg(unix)]
+fn validate_lock_file(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path).map_err(|error| format!("Could not inspect the work-folder lock: {error}"))?;
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err("The work-folder lock is a symlink; refusing to use it".into());
+    }
+    if !file_type.is_file() {
+        return Err("The work-folder lock is not a regular file; refusing to use it".into());
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err("The work-folder lock is owned by another user; refusing to use it".into());
+    }
+    Ok(())
+}
+
+/// Windows: the fixed folder lives in the per-user temp directory, so only same-user
+/// multi-instance sessions could collide. A safe cross-process lock would need a new
+/// dependency (the workspace forbids `unsafe`), so this is a documented no-op for now.
+#[cfg(not(unix))]
+fn acquire_work_folder_lock(_tool: &str) -> Result<Option<File>, String> {
+    Ok(None)
 }
 
 impl ExternalEditorSession for EditorSession {
@@ -267,7 +360,7 @@ fn tiff_outputs(dir: &Path, input: &Path, started: SystemTime) -> Vec<(PathBuf, 
 
 /// `WatchedOutput`: wait for the editor to close, then watch the fixed folder until a new TIFF is
 /// stable (unchanged across [`OUTPUT_STABLE_POLLS`] polls) and return it.
-fn wait_for_watched_output(mut child: Child, dir: PathBuf, input: PathBuf) -> Result<Vec<u8>, String> {
+fn wait_for_watched_output(child: Child, dir: PathBuf, input: PathBuf) -> Result<Vec<u8>, String> {
     wait_for_watched_output_with(child, dir, input, OUTPUT_WAIT_TIMEOUT)
 }
 
@@ -359,12 +452,12 @@ mod tests {
 
     /// A launcher that waits longer than the post-exit timeout, then saves a new TIFF beside the
     /// input and exits — used to prove the timeout counts from editor exit, not session start.
-    /// Unix gets a `/bin/sh` script; Windows gets a `.bat` file (`ping -n 4` waits ~3s).
+    /// Unix gets a `/bin/sh` script; Windows gets a `.bat` file (`ping -n 7` waits ~6s).
     fn slow_copy_launcher(root: &Path, result: &Path) -> PathBuf {
         #[cfg(unix)]
         {
             let launcher = root.join("launcher.sh");
-            fs::write(&launcher, format!("#!/bin/sh\nsleep 2.5\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result.display())).expect("launcher");
+            fs::write(&launcher, format!("#!/bin/sh\nsleep 6\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result.display())).expect("launcher");
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
             launcher
@@ -372,7 +465,27 @@ mod tests {
         #[cfg(windows)]
         {
             let launcher = root.join("launcher.bat");
-            fs::write(&launcher, format!("@echo off\r\nping -n 4 127.0.0.1 >nul\r\ncopy /Y \"{}\" \"%~dp1out.tif\" >nul\r\n", result.display())).expect("launcher");
+            fs::write(&launcher, format!("@echo off\r\nping -n 7 127.0.0.1 >nul\r\ncopy /Y \"{}\" \"%~dp1out.tif\" >nul\r\n", result.display())).expect("launcher");
+            launcher
+        }
+    }
+
+    /// A launcher that immediately saves a new TIFF beside its input and exits — the fast
+    /// `WatchedOutput` counterpart of `slow_copy_launcher`, used to exercise a full session.
+    /// Unix gets a `/bin/sh` script; Windows gets a `.bat` file.
+    fn watched_copy_launcher(root: &Path, result: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let launcher = root.join("watched-launcher.sh");
+            fs::write(&launcher, format!("#!/bin/sh\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result.display())).expect("launcher");
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
+            launcher
+        }
+        #[cfg(windows)]
+        {
+            let launcher = root.join("watched-launcher.bat");
+            fs::write(&launcher, format!("@echo off\r\ncopy /Y \"{}\" \"%~dp1out.tif\" >nul\r\n", result.display())).expect("launcher");
             launcher
         }
     }
@@ -399,6 +512,39 @@ mod tests {
         let link = root.join("link");
         std::os::unix::fs::symlink(&target, &link).expect("symlink");
         assert!(validate_fixed_dir(&link).is_err(), "a symlink must be rejected");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// On Windows a junction planted at the fixed folder path must be rejected without following
+    /// it: `prepare_fixed_dir` clears the folder's entries, so adopting a junction would delete
+    /// files in whatever the link points at (CWE-59). Junctions need no admin rights (unlike
+    /// directory symlinks); both carry `FILE_ATTRIBUTE_REPARSE_POINT`, which the check rejects.
+    #[cfg(windows)]
+    #[test]
+    fn validate_fixed_dir_rejects_junction_but_accepts_real_directory() {
+        let root = std::env::temp_dir().join(format!("photocraft-validate-junction-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test folder");
+        let real = root.join("real");
+        fs::create_dir(&real).expect("real dir");
+        validate_fixed_dir(&real).expect("a real owned directory is accepted");
+        let target = root.join("target");
+        fs::create_dir(&target).expect("target dir");
+        let marker = target.join("marker.txt");
+        fs::write(&marker, b"must survive").expect("marker file");
+        let link = root.join("link");
+        // `mklink` is a cmd built-in; `/J` junctions need no admin rights or developer mode.
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("mklink runs");
+        assert!(status.success(), "mklink /J must succeed");
+        assert!(validate_fixed_dir(&link).is_err(), "a junction must be rejected");
+        assert!(marker.exists(), "rejecting the junction must not touch its target");
+        // Remove the junction itself first (`remove_dir` does not follow it), then the rest.
+        let _ = fs::remove_dir(&link);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -480,11 +626,97 @@ mod tests {
         // input and exits.
         let launcher = slow_copy_launcher(&root, &result_file);
         let child = Command::new(&launcher).arg(&input).spawn().expect("launcher starts");
-        // Timeout 2s < the 2.5s edit: before the fix the deadline expired during editing and the
-        // saved TIFF was rejected; now the wait starts when the editor closes.
-        let result = wait_for_watched_output_with(child, root.clone(), input.clone(), Duration::from_secs(2));
+        // Timeout 4s < the 6s edit: before the fix the deadline expired during editing and the
+        // saved TIFF was rejected; now the wait starts when the editor closes. The post-exit
+        // stability check needs ~1.2s (6 polls x 200ms), so 4s keeps headroom on a loaded machine.
+        let result = wait_for_watched_output_with(child, root.clone(), input.clone(), Duration::from_secs(4));
         let _ = fs::remove_dir_all(&root);
         let bytes = result.expect("the saved TIFF must be imported despite the long edit");
         assert_eq!(bytes, b"edited result");
+    }
+
+    /// Two acquisitions of the same tool's lock in one process must collide: `flock` is per open
+    /// file description, so a second `File` on the same path cannot take the lock while the first
+    /// holds it. This is the mechanism behind "a second window gets an error, not a shared folder".
+    #[cfg(unix)]
+    #[test]
+    fn work_folder_lock_is_exclusive_across_handles() {
+        let tool = format!("lock-unit-{}", std::process::id());
+        let first = acquire_work_folder_lock(&tool)
+            .unwrap_or_else(|error| panic!("first lock: {error}"))
+            .expect("unix takes a real lock file");
+        let second = acquire_work_folder_lock(&tool);
+        assert!(second.is_err(), "a second handle must not take the lock");
+        assert!(second.unwrap_err().contains("Another PhotoCraft window"), "the error must name the collision");
+        drop(first);
+        // A parallel test's launcher fork can transiently inherit this lock's file descriptor:
+        // `flock` is per open file description, so the child keeps the lock alive until it execs
+        // (CLOEXEC closes the descriptor at exec). Retry briefly so the test reflects production,
+        // where the return-monitor thread holds the lock for the whole session and this fork/exec
+        // race never surfaces.
+        let mut third = None;
+        for _ in 0..100 {
+            match acquire_work_folder_lock(&tool) {
+                Ok(acquired) => { third = Some(acquired); break; }
+                Err(error) if error.contains("Another PhotoCraft window") => thread::sleep(Duration::from_millis(5)),
+                Err(error) => panic!("unexpected lock error after the holder drops: {error}"),
+            }
+        }
+        let third = third.expect("the lock is free again after the holder drops");
+        drop(third);
+        let _ = fs::remove_file(fixed_dir_lock_path(&tool));
+    }
+
+    /// A `WatchedOutput` session must be rejected while another session holds the tool's lock,
+    /// and accepted once the lock is free — the fail-fast behaviour chosen for multi-window use.
+    #[cfg(unix)]
+    #[test]
+    fn watched_output_session_fails_while_another_session_holds_the_lock() {
+        let tool: &'static str = Box::leak(format!("lock-session-{}", std::process::id()).into_boxed_str());
+        let root = std::env::temp_dir().join(format!("photocraft-lock-session-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test folder");
+        let result_file = root.join("result.tif");
+        fs::write(&result_file, b"watched result").expect("result file");
+        let launcher = watched_copy_launcher(&root, &result_file);
+        let manifest = serde_json::json!({"id": "lock-session", "name": "Lock Session",
+            "launcher": launcher.display().to_string(), "returnPolicy": "WatchedOutput"});
+        let m: &'static ManifestTool = Box::leak(Box::new(serde_json::from_value(manifest).expect("manifest")));
+
+        // Hold the lock as if another window's session were running.
+        let lock = acquire_work_folder_lock(tool).expect("the test takes the lock first");
+        let err = match start_with_manifest(m, tool, b"input".to_vec(), serde_json::json!({}), None) {
+            Ok(_) => panic!("a second session must be rejected while the lock is held"),
+            Err(err) => err,
+        };
+        assert!(err.contains("Another PhotoCraft window"), "unexpected error: {err}");
+        drop(lock);
+
+        // With the lock free, the same session starts and completes end to end. A parallel test's
+        // launcher fork can transiently inherit the lock's file descriptor (`flock` is per open file
+        // description, so the child keeps the lock alive until it execs); retry briefly so this
+        // reflects production, where the return-monitor thread holds the lock and the fork/exec race
+        // never surfaces.
+        let mut second = None;
+        for _ in 0..100 {
+            match start_with_manifest(m, tool, b"input".to_vec(), serde_json::json!({}), None) {
+                Ok(session) => { second = Some(session); break; }
+                Err(err) if err.contains("Another PhotoCraft window") => thread::sleep(Duration::from_millis(5)),
+                Err(err) => panic!("unexpected error starting the session once the lock is free: {err}"),
+            }
+        }
+        let mut session = second.expect("the session starts once the lock is free");
+        let mut result = None;
+        for _ in 0..200 {
+            result = session.poll();
+            if result.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let bytes = result.expect("a result arrived within 10s").expect("the round trip reported no error");
+        assert_eq!(bytes, b"watched result");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_file(fixed_dir_lock_path(tool));
     }
 }
