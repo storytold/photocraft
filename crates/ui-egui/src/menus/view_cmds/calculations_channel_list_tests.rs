@@ -189,16 +189,19 @@ fn a_cmyk_source_keeps_the_list_of_today() {
 #[test]
 fn load_selection_keeps_its_channel_list_and_apply_image_opens_on_the_merged_one() {
     let app = target();
-    let want = ["RGB", "Red", "Green", "Blue", "Alpha 1", "transparency", "mask", "selection"].to_vec();
+    // Load Selection's own list is the active layer's entries, then the alpha channels (#30737); Apply Image keeps the merged one.
+    let want = ["mask", "transparency", "Alpha 1"].to_vec();
     assert_eq!(ids(&rows(&app, "select.loadSelection"), "channel"), want, "Load Selection");
     assert_eq!(ids(&rows(&app, "image.applyImage"), "sourceChannel"), ["RGB", "Red", "Green", "Blue", "Alpha 1"], "Apply Image");
 }
 
 /// #17050: with a group active, Load Selection leaves out Transparency (a group has no pixels of its own to load),
 /// and its default channel is always one of the offered entries (even when an alpha channel is named "transparency"),
-/// while Apply Image and Calculations keep the shared list.
+/// while Apply Image and Calculations keep the shared list. With nothing left to offer the list is empty and so is the
+/// default (#30737).
 #[test]
 fn load_selection_leaves_out_a_groups_transparency() {
+    let in_list = |offered: &[String], default: &String| if offered.is_empty() { default.is_empty() } else { offered.contains(default) };
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 12, "background": "transparent"})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
@@ -209,7 +212,7 @@ fn load_selection_leaves_out_a_groups_transparency() {
     let offered = ids(&load_rows, "channel");
     let default = options(&load_rows, "channel").1.expect("Load Selection has a default channel");
     assert!(!offered.iter().any(|id| id.eq_ignore_ascii_case("transparency")), "Load Selection doesn't offer it");
-    assert!(offered.contains(&default), "default {default:?} must be in the offered list {offered:?}");
+    assert!(in_list(&offered, &default), "default {default:?} must be in the offered list {offered:?}");
     assert!(ids(&rows(&app, "image.applyImage"), "sourceChannel").contains(&"transparency".to_string()), "Apply Image keeps it");
 
     // An alpha channel named "transparency" is also filtered out while a group is active, so the default must fall
@@ -220,7 +223,7 @@ fn load_selection_leaves_out_a_groups_transparency() {
     let offered = ids(&load_rows, "channel");
     let default = options(&load_rows, "channel").1.expect("Load Selection has a default channel");
     assert!(!offered.iter().any(|id| id.eq_ignore_ascii_case("transparency")), "Load Selection filters out transparency");
-    assert!(offered.contains(&default), "default {default:?} must stay within the offered list {offered:?}");
+    assert!(in_list(&offered, &default), "default {default:?} must stay within the offered list {offered:?}");
     assert!(!default.eq_ignore_ascii_case("transparency"), "default must not be the filtered-out transparency entry");
 
     // When another alpha channel follows it, the default moves to that offered alpha channel.

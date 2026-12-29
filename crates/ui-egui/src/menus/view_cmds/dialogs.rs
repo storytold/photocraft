@@ -19,6 +19,8 @@ use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::memory::{SaveKey, saved_value, set_saved_value};
 use craft::ui::runtime::requests::PathKind;
 use craft::ui::value_drag::SliderScale;
+use photocraft_color::ColorMode;
+use photocraft_doc::LayerContent;
 use photocraft_engine::EngineError;
 use photocraft_engine::actions_cmds::ActionsExt;
 
@@ -1691,7 +1693,36 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             // doesn't offer it; Apply Image and Calculations keep it as a source.
             let group = layer.is_some_and(|l| l.is_group() && l.artboard().is_none());
             let mut load: Vec<String> = load.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
-            let first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
+            let mut first = d.channels.iter().map(|c| &c.name).find(|name| load.contains(name)).cloned().unwrap_or_else(|| chans[0].clone());
+            // RGB, CMYK and Grayscale documents list the active layer's own entries by name, a separator, then the
+            // alpha channels, with no composite, colour channels or Selection (#30737). The other modes were not
+            // measured and keep the list above.
+            let layered = matches!(mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale);
+            let mut layer_entries: Vec<(String, Label)> = Vec::new();
+            if layered {
+                let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).collect();
+                if let Some(l) = layer {
+                    // A group's, a shape's and the Background's transparency is not offered; an artboard and the kinds
+                    // that were not measured (adjustment, fill, smart object) keep theirs.
+                    let transparency = match l.content {
+                        LayerContent::Group(_) => l.artboard().is_some(),
+                        LayerContent::Shape(_) => false,
+                        _ => !d.is_background(l.id),
+                    };
+                    if l.mask.is_some() {
+                        layer_entries.push(("mask".into(), Label::from(format!("{} {}", l.name, tl!("Mask")))));
+                    }
+                    if transparency {
+                        layer_entries.push(("transparency".into(), Label::from(format!("{} {}", l.name, tl!("Transparency")))));
+                    }
+                }
+                if mode == ColorMode::Grayscale {
+                    layer_entries.push((chans[0].clone(), Label::from(chans[0].clone())));
+                }
+                // An alpha channel named like the group's transparency is left out with it (#17050).
+                load = alphas.into_iter().filter(|c| !(group && c.eq_ignore_ascii_case("transparency"))).collect();
+                first = layer_entries.first().map(|(id, _)| id.clone()).or_else(|| load.first().cloned()).unwrap_or_default();
+            }
             // While Quick Mask mode is on, its mask ends the list and is the one the dialog opens on (#30738). That
             // was measured with no entries of the active layer's own (no layer, or the Background without a mask);
             // with a normal or masked layer active the case is unmeasured, so the list and default stay as before.
@@ -1711,10 +1742,22 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
             if offers_quick_mask && let Some((_, label)) = load_options.last_mut() {
                 *label = Label::from(tl!("Quick Mask"));
             }
+            // The active layer's entries lead, a separator keeps them from the alpha channels. A document with
+            // nothing to list shows an empty list.
+            let separated = (!layer_entries.is_empty() && !load_options.is_empty()).then_some(layer_entries.len());
+            if layered {
+                load_options.splice(0..0, layer_entries);
+            }
             vec![
                 // Nothing is remembered: every opening starts on the first channel with Invert off and New
                 // Selection, as in the reference application (#30739).
-                choice("channel", tl!("Channel"), load_options, &first).not_remembered(),
+                {
+                    let row = choice("channel", tl!("Channel"), load_options, &first).not_remembered();
+                    match separated {
+                        Some(at) => row.separated_at(at),
+                        None => row,
+                    }
+                },
                 Param::new("invert", tl!("Invert"), ParamKind::bool(false)).not_remembered(),
                 // Four radio buttons with the full names, as in the reference application (#30741); the values stay.
                 // Without a selection there is nothing to combine with, so only New Selection can be chosen (#30740).
@@ -3175,6 +3218,9 @@ mod calculations_blending_list_tests;
 #[cfg(test)]
 #[path = "calculations_channel_list_tests.rs"]
 mod calculations_channel_list_tests;
+#[cfg(test)]
+#[path = "../../load_selection_channel_list_tests.rs"]
+mod load_selection_channel_list_tests;
 #[cfg(test)]
 #[path = "merge_hdr_local_controls_tests.rs"]
 mod merge_hdr_local_controls_tests;

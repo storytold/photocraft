@@ -1639,20 +1639,20 @@ fn load_selection_opens_its_dialog_and_loads_on_confirm() {
     assert_eq!(shown["channel"], "Keep");
     assert_eq!(shown["invert"], false);
     assert_eq!(shown["operation"], "new");
+    // The Background has no entry of its own and there is no composite (#30737): the alpha channel alone.
     let channels = choice_ids(&mut app, "select.loadSelection", "channel");
-    assert!(channels.contains(&"Keep".to_owned()) && channels.contains(&"transparency".to_owned()));
-    // The layer has no mask, so its mask is not offered.
-    assert!(!channels.contains(&"mask".to_owned()), "{channels:?}");
+    assert_eq!(channels, ["Keep"]);
     confirm(&mut app, &ctx, dialog).unwrap();
     assert!(app.session.active().unwrap().doc.selection.is_some());
 }
 
 #[test]
-fn load_selection_without_alpha_channels_offers_the_composite() {
+fn load_selection_without_alpha_channels_offers_no_channel() {
+    // A new document has only the Background and no alpha channel: the list is empty and so is the default (#30737).
     let (mut app, ctx) = app_with(1);
+    assert!(choice_ids(&mut app, "select.loadSelection", "channel").is_empty());
     let dialog = open_form(&mut app, &ctx, "select.loadSelection");
-    assert_eq!(fields(&app, dialog)["channel"], "RGB");
-    confirm(&mut app, &ctx, dialog).unwrap();
+    assert_eq!(fields(&app, dialog)["channel"], "");
 }
 
 /// A plain Esc press, through the canvas passes: the tool host claims it first where a gesture, a transform or a

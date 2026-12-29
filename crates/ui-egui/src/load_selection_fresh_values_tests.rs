@@ -82,14 +82,14 @@ fn the_same_in_another_document() {
     let mut app = app();
     new_doc(&mut app, &["Alpha 1", "Alpha 2"]);
     let id = open(&mut app, LOAD);
-    set(&mut app, id, "channel", json!("transparency"));
+    set(&mut app, id, "channel", json!("Alpha 2"));
     set(&mut app, id, "invert", json!(true));
     set(&mut app, id, "operation", json!("intersect"));
     ok(&mut app, id);
 
     new_doc(&mut app, &["Beta"]);
     let other = open(&mut app, LOAD);
-    assert_eq!(field(&app, other, "channel"), json!("Beta"), "the first entry; a chosen Transparency does not come back");
+    assert_eq!(field(&app, other, "channel"), json!("Beta"), "the first entry; the last choice does not come back");
     assert_eq!(field(&app, other, "invert"), json!(false));
     assert_eq!(field(&app, other, "operation"), json!("new"));
 }
