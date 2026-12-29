@@ -70,6 +70,14 @@ host's CUPS socket) and `org.freedesktop.Avahi` (`lpstat -e` finds driverless pr
 system without CUPS, or in a sandbox without the socket, the app falls back to the print portal,
 whose dialog runs outside the sandbox.
 
+The time limits are the shared client's, and the app cannot change them: 1 s to connect, 2 s for
+each discovery query (printers, classes, default) and 30 s for a whole `Print-Job` (sending the
+request and the PDF, and reading the reply). Each limit covers the whole exchange, not each read or
+write. A very large PDF sent over a slow link to a `printServer` can therefore end as an unknown
+outcome (the job may or may not have reached the queue), and a slow remote server's listing can
+time out. The previous in-app client allowed 3 s to connect, 60 s per socket read or write and
+120 s for the reply.
+
 ## Which printer
 
 The dialog's Printer field, or `"printer"` in the command, names a queue (case-insensitively; a
