@@ -16,7 +16,7 @@ fn scale_box() -> Box<PhotocraftApp> {
 }
 
 fn field(t: &mut FreeTransform, event: EditEvent<TransformRow>) {
-    let mut edit = TransformEdit::Fields(event);
+    let mut edit = TransformEdit::Fields(Box::new(event));
     if keep_valid_size(t, &mut edit) {
         t.session.apply(edit, 0.0);
     }
