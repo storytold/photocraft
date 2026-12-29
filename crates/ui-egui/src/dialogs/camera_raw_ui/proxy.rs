@@ -24,6 +24,8 @@ pub(crate) struct ProxyBase {
     pub(crate) inputs: DevelopInputs,
     /// The open-time dialog's last re-toned proxy, shared by every job of the dialog.
     pub(crate) retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's last picture before its colour stages, shared the same way.
+    pub(crate) toned: Arc<Mutex<Option<Toned>>>,
 }
 
 /// The proxy re-toned for one raw-stage setting ([`raw_stage`]) under one camera tone curve: kept while
@@ -36,7 +38,63 @@ pub(crate) struct Retoned {
     key: u64,
 }
 
+/// The proxy after the CPU develop's light and tone stages, kept while their settings stay: a change of a
+/// colour, detail or effect setting then runs only the stages after them.
+pub(crate) struct Toned {
+    /// Names the pixels the develop started from.
+    key: u64,
+    settings: CameraRaw,
+    px: Arc<Vec<[f32; 4]>>,
+}
+
+#[cfg(test)]
+impl Toned {
+    pub(crate) fn picture(&self) -> Arc<Vec<[f32; 4]>> {
+        self.px.clone()
+    }
+}
+
+/// `p` as the settings of the develop's stages up to Whites and Blacks, and those of the stages after them.
+/// One develop with each, in this order, makes the picture of one develop with `p`.
+fn split_after_tone(p: &CameraRaw) -> (CameraRaw, CameraRaw) {
+    let (mut tone, mut rest) = (CameraRaw::default(), p.clone());
+    macro_rules! move_to_tone {
+        ($($field:ident),*) => { $(std::mem::swap(&mut tone.$field, &mut rest.$field);)* };
+    }
+    move_to_tone!(temperature, tint, exposure, shadow_tint, calibration_hue, calibration_sat, dehaze);
+    move_to_tone!(highlights, shadows, contrast, texture, clarity, whites, blacks);
+    (tone, rest)
+}
+
 impl ProxyBase {
+    /// The CPU develop of `input` (named by `key`) with `p`; `None` when `stop` ended it.
+    fn develop_on_cpu(&self, input: &[[f32; 4]], key: u64, p: &CameraRaw, inputs: &DevelopInputs, stop: &dyn Fn() -> bool) -> Option<Vec<[f32; 4]>> {
+        let (w, h) = self.size;
+        let develop = |from: &[[f32; 4]], p: &CameraRaw, float: bool| {
+            let mut px = from.to_vec();
+            photocraft_algo::camera_raw::develop_until(&mut px, w, h, p, inputs, float, stop).then_some(px)
+        };
+        let (tone, rest) = split_after_tone(p);
+        if tone.is_identity() || rest.is_identity() {
+            return develop(input, p, self.float);
+        }
+        // Locked only to look up and to store, never while developing: a develop on the UI thread must not wait
+        // behind a background one, and a job waiting for the lock cannot ask `stop`. Jobs that miss together
+        // each develop, and the last one stores.
+        let lock = || self.toned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = lock().as_ref().filter(|t| t.key == key && t.settings == tone).map(|t| t.px.clone());
+        let px = match kept {
+            Some(px) => px,
+            None => {
+                // As a float develop: only the last stage clips to 0..1.
+                let px = Arc::new(develop(input, &tone, true)?);
+                *lock() = Some(Toned { key, settings: tone, px: px.clone() });
+                px
+            }
+        };
+        develop(&px, &rest, self.float)
+    }
+
     /// The pixels a develop with the raw-stage setting `tone` starts from, and the key of their GPU
     /// upload: the proxy itself outside the open-time dialog and for a neutral `tone` (re-toning
     /// changes nothing then), else the proxy re-toned, kept for the next job with the same `tone`.
@@ -111,20 +169,17 @@ impl ProxyJob {
         if base.raw_curve.is_some() {
             (p.shadows, p.highlights, p.clarity, p.texture, p.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
         }
-        let ProxyBase { proxy, selection, float, gpu, .. } = base;
         let develop_start = crate::gpu_canvas::now_ms();
-        let (mut px, backend) =
-            match gpu.as_ref().and_then(|g| g.develop(crate::camera_raw_gpu::ProxyPixels { px: &input, key: Some(key), w: pw, h: ph }, &p, &inputs, float)) {
-                Some(out) => (out, "gpu"),
-                None => {
-                    let mut px = input.to_vec();
-                    if !photocraft_algo::camera_raw::develop_until(&mut px, pw, ph, &p, &inputs, float, stop) {
-                        return None;
-                    }
-                    (px, "cpu")
-                }
-            };
+        let (mut px, backend) = match base
+            .gpu
+            .as_ref()
+            .and_then(|g| g.develop(crate::camera_raw_gpu::ProxyPixels { px: &input, key: Some(key), w: pw, h: ph }, &p, &inputs, base.float))
+        {
+            Some(out) => (out, "gpu"),
+            None => (base.develop_on_cpu(&input, key, &p, &inputs, stop)?, "cpu"),
+        };
         let develop_ms = crate::gpu_canvas::now_ms() - develop_start;
+        let ProxyBase { proxy, selection, .. } = base;
         if let Some(mask) = &selection {
             let blend = |(out, (original, coverage)): (&mut [f32; 4], (&[f32; 4], &f32))| {
                 for (out, original) in out.iter_mut().zip(original) {

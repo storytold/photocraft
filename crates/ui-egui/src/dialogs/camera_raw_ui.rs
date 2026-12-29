@@ -58,12 +58,13 @@ mod sidecar;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
+pub(crate) use open::document_ready;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
     without_develop_note,
 };
 use open::{Target, non_defaults};
-use proxy::{ProxyBase, ProxyJob, Retoned};
+use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
 
@@ -166,6 +167,33 @@ impl RasterSource for AfterRaster {
     }
 }
 
+/// The before picture: the undeveloped proxy. While it is shown the workspace reads no other picture, so each pass
+/// that asks for its revision also collects the refinement and starts the one that waits, as [`AfterRaster`] does.
+struct BeforeRaster {
+    picture: Arc<SharedPicture>,
+    detail: Arc<Mutex<DetailPreview>>,
+}
+
+impl RasterSource for BeforeRaster {
+    fn size(&self) -> PixelSize {
+        RasterSource::size(&*self.picture)
+    }
+
+    fn revision(&self) -> Revision {
+        // The refinement of the settings the after picture shows is not waiting for the view to return to it.
+        self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner).refresh();
+        RasterSource::revision(&*self.picture)
+    }
+
+    fn damage(&self, since: Revision) -> Option<PixelRect> {
+        RasterSource::damage(&*self.picture, since)
+    }
+
+    fn read(&self, region: PixelRect, factor: u32, out: &mut ColorImage) {
+        RasterSource::read(&*self.picture, region, factor, out);
+    }
+}
+
 /// What [`PcRawSource::new`] is built from.
 pub(crate) struct SourceInit {
     pub(crate) proxy: Vec<[f32; 4]>,
@@ -214,7 +242,7 @@ pub(crate) struct PcRawSource {
     pub(crate) scope_transform: Arc<craft::cms::Transform>,
     pub(crate) before_histogram: RgbHistogram,
     pub(crate) detail: Arc<Mutex<DetailPreview>>,
-    before: Arc<SharedPicture>,
+    before: BeforeRaster,
     after: AfterRaster,
     /// The last develop's result; the jobs fill it before they return.
     developed: Arc<Mutex<Option<Arc<Developed>>>>,
@@ -229,6 +257,8 @@ pub(crate) struct PcRawSource {
     developing: Arc<Mutex<InFlight>>,
     /// The open-time dialog's re-toned proxy, kept across jobs.
     retoned: Arc<Mutex<Option<Retoned>>>,
+    /// The CPU develop's proxy before the colour stages, kept across jobs.
+    toned: Arc<Mutex<Option<Toned>>>,
     /// Whether the workspace asked for the scope since the last request: the next job then counts it.
     scope_asked: AtomicBool,
     /// Proxy develops run so far, for the tests.
@@ -280,9 +310,11 @@ impl PcRawSource {
         } = init;
         let size = PixelSize::new(full_size.0 as u32, full_size.1 as u32);
         // Before (Y) is the undeveloped proxy, shown through the document's display.
-        let before = SharedPicture::new(size);
-        before.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let picture = SharedPicture::new(size);
+        picture.replace(image(&proxy, proxy_size.0, proxy_size.1, &display), block as u32);
+        let running = detail.proxies.clone();
         let detail = Arc::new(Mutex::new(detail));
+        let before = BeforeRaster { picture, detail: detail.clone() };
         let picture = SharedPicture::new(size);
         let after = AfterRaster { picture, detail: detail.clone(), display: display.clone() };
         PcRawSource {
@@ -306,12 +338,13 @@ impl PcRawSource {
             after,
             detail,
             developed: Arc::default(),
-            running: Arc::default(),
+            running,
             issued: AtomicU64::new(0),
             asked: Mutex::new(None),
             generation: Arc::default(),
             developing: Arc::default(),
             retoned: Arc::default(),
+            toned: Arc::default(),
             scope_asked: AtomicBool::new(false),
             #[cfg(test)]
             proxy_develops: Arc::default(),
@@ -358,6 +391,7 @@ impl PcRawSource {
             source_key: self.source_key,
             inputs: self.inputs,
             retoned: self.retoned.clone(),
+            toned: self.toned.clone(),
         }
     }
 
@@ -406,6 +440,10 @@ impl PcRawSource {
         };
         {
             let mut detail = self.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            // New settings, whether or not the view needs a refinement: a later zoom does not count as a change.
+            if generation == order {
+                detail.changed = web_time::Instant::now();
+            }
             if self.needs_detail(request) {
                 let visible = detail.to_document(request.visible);
                 detail.want(&self.ctx, order, &request.settings, &self.inputs, visible);
@@ -568,7 +606,7 @@ impl RawDevelopSource for PcRawSource {
     }
 
     fn before(&self) -> &dyn RasterSource {
-        &*self.before
+        &self.before
     }
 
     fn develop(&self, request: &RawPreviewRequest) -> Job<PreviewDone, String> {
@@ -745,6 +783,12 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
     result
 }
 
+/// Show Image Processor's sole temporary first raw through the ordinary import workspace.
+pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
+    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    filmstrip::open_held(app, &app.ctx().clone(), 0)
+}
+
 /// The result pump (a `TAKERS` row): answers the workspace's events, files a held OK, and ends a cancelled session.
 /// Each call acts on what the workspace reported since the last call, whatever number of passes the frame ran: the host keeps
 /// every pass's events and a held OK is taken once. A finish or cancel leaves its reply for the menu request that
@@ -804,7 +848,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         save_images::sync_progress(app);
     }
     if let Some(result) = hosted_mut(app).and_then(Hosted::take_ok) {
-        let outcome = finish(app, &result);
+        let outcome = crate::dialogs::image_processor_ui::first_raw::finish(app, &result).unwrap_or_else(|| finish(app, &result));
         if let Some(hosted) = hosted_mut(app) {
             hosted.answer_ok(outcome.as_ref().map(|_| ()).map_err(|e| Label::from(e.clone())));
         }
@@ -812,6 +856,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     }
     match app.framework.dialogs.take::<Hosted>() {
         Some(DialogResult::Cancel) => {
+            crate::dialogs::image_processor_ui::first_raw::cancel(app);
             open::cancel(app);
             reply.get_or_insert(Ok(json!({"cancelled": true})));
         }
@@ -937,3 +982,6 @@ mod apply_previous_tests;
 
 #[cfg(test)]
 mod save_images_tests;
+
+#[cfg(test)]
+mod global_default_tests;

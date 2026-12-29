@@ -11,6 +11,10 @@ mod place_locked_frame_tests;
 #[path = "place_into_frame_tests.rs"]
 mod place_into_frame_tests;
 
+#[cfg(test)]
+#[path = "place_linked_into_frame_tests.rs"]
+mod place_linked_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -40,6 +44,12 @@ pub(crate) fn remember_batch_open(s: &mut Session) {
 
 pub(crate) fn import(name: &str, bytes: &[u8]) -> Result<Document> {
     import_with_options(name, bytes, &photocraft_io::ImportOptions::default())
+}
+
+/// [`import`] for a file that becomes a smart object's contents, or pixels placed as one would be: an SVG keeps one
+/// pixel to each unit ([`photocraft_io::ImportOptions::svg_unit_pixels`]), the size smart objects render it at.
+pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
+    import_with_options(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() })
 }
 
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
@@ -133,18 +143,41 @@ pub(super) fn close_others(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn revert(s: &mut Session) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
     let bytes = read_file(&path)?;
-    let fresh = import_opened(s, &file_name(&path), &bytes)?;
+    revert_with(s, &bytes)
+}
+
+/// [`revert`] from `bytes` the caller read of the active document's file, for a caller that may
+/// not read it with the engine's own file access (a document opened through the automation
+/// read authority is read through it again).
+pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
+    let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
+    let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // They are the channels that were saved, so the Channels panel and the History states know them again.
+    if let Some(st) = s.active()
+        && st.saved_channels.len() == fresh.channels.len()
+    {
+        fresh.channels.iter_mut().zip(&st.saved_channels).for_each(|(channel, saved)| channel.id = saved.clone());
+    }
+    // The file has the canvas it was saved with.
+    fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
+    // Always a step of its own, whatever `coalesce` key the caller gave: folded into the edit before it, Undo could not
+    // bring back the document as it was when Revert ran.
+    s.coalesce_request = None;
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
+        // Not saved in the file, and a native file reloads its layers under the same ids (#32202).
+        let first_ids = std::mem::take(&mut doc.first_ids);
         *doc = fresh;
         // Keep the identity (colour state, views and caches are keyed by it) and the tab name.
         doc.id = id;
         doc.name = name;
+        doc.first_ids = first_ids;
         *active = doc.top_layer();
         Ok(())
     })?;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
+    st.saved_channels = st.doc.channel_ids();
     Ok(json!({"path": path, "layers": st.doc.layers.len()}))
 }
 
@@ -243,6 +276,12 @@ pub fn open_bytes_as_with_options(
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.psd_high_memory_approved = approve_high_memory;
     opts.psd_approved_estimate = None;
+    // A Batch scratch session without RAW settings (only the profile warnings are suppressed)
+    // renders RAWs as Batch does with both options off: no camera matching, no opening preset.
+    let batch_factory_raw = s.batch_open_notices.is_some() && s.batch_raw_open.is_none();
+    if batch_factory_raw {
+        opts.camera_matching = None;
+    }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
     let (r, raw_settings) = if let Some((imported, settings)) = raw {
         (imported, Some(settings))
@@ -257,8 +296,12 @@ pub fn open_bytes_as_with_options(
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
     }
     let mut doc = r.document;
+    let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
-    raw_defaults(s, &r.warnings, &mut doc);
+    raw_defaults(s, &warnings, &mut doc);
+    if raw_settings.is_none() && !batch_factory_raw {
+        super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+    }
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {
         Some(untitled) => {
@@ -278,7 +321,6 @@ pub fn open_bytes_as_with_options(
     if let Some(st) = s.active_mut() {
         st.source_read_only = r.source_read_only;
     }
-    let mut warnings = r.warnings;
     if let Some(settings) = raw_settings
         && let Some(notice) = super::raw_open::finish(s, settings)?
     {
@@ -297,7 +339,7 @@ const OPEN_AS_EXTRA: &[&str] =
     &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
-fn is_open_as_format(ext: &str) -> bool {
+pub(crate) fn is_open_as_format(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = ext.as_str();
     OPEN_AS_EXTRA.contains(&ext)
@@ -550,6 +592,9 @@ pub(crate) struct PlaceInput {
     /// The frame the image goes into: the active layer's, `"frame"` in the params, or none
     /// (`"frame": false`). Its image renders through a smart object.
     pub(super) frame: Option<(LayerId, photocraft_doc::Frame)>,
+    /// The artboard chosen when the place was requested, and its centre, where the image goes
+    /// unless the params give another.
+    pub(super) artboard: Option<(LayerId, (f64, f64))>,
     /// The PDF page the `page` param picked, once the file is read and known to be a PDF
     /// ([`PlaceInput::apply_page`]).
     pub(super) page: Option<u32>,
@@ -570,9 +615,11 @@ impl PlaceInput {
         }
         let prefs = s.prefs();
         let mut params = p.clone();
+        let artboard = p.get("artboard").filter(|value| !value.is_null());
         let frame_id = match p.get("frame") {
             Some(Value::Bool(false)) => None,
             Some(v) if !v.is_null() => Some(LayerId(v.as_u64().ok_or_else(|| EngineError::Other("frame must be a frame id or false".into()))?)),
+            _ if artboard.is_some() => None,
             _ => d.active_layer.and_then(|id| {
                 // Import Image uses implicit Place Embedded. With Lock All on the selected
                 // empty frame, place beside it so the place transform can open: at an explicit
@@ -605,6 +652,15 @@ impl PlaceInput {
                     .ok_or_else(|| EngineError::Other("the destination frame is unavailable".into()))
             })
             .transpose()?;
+        let artboard = artboard
+            .filter(|_| frame.is_none())
+            .map(|value| {
+                let id = LayerId(value.as_u64().ok_or_else(|| EngineError::Other("artboard must be an artboard id".into()))?);
+                let board = d.doc.layers.iter().find(|layer| layer.id == id).and_then(|layer| layer.artboard());
+                let r = board.ok_or_else(|| EngineError::Other("the destination artboard is unavailable".into()))?.rect;
+                Ok::<_, EngineError>((id, ((f64::from(r.x0) + f64::from(r.x1)) / 2.0, (f64::from(r.y0) + f64::from(r.y1)) / 2.0)))
+            })
+            .transpose()?;
         let canvas = frame.as_ref().map_or((d.doc.size.width as f64, d.doc.size.height as f64), |(_, f)| {
             let [a, b, c, d, _, _] = f.transform.m;
             (a.hypot(b), c.hypot(d))
@@ -626,6 +682,8 @@ impl PlaceInput {
         // A placed file stays upright with Ignore Rotation Metadata on (#25913): its smart object re-decodes the
         // embedded or linked source upright, so placing it as stored would fit upright pixels into the stored shape.
         opts.ignore_rotation = false;
+        // A placed SVG has one pixel to each unit, the size its smart object renders it at.
+        opts.svg_unit_pixels = true;
         Ok(Self {
             name: name.to_string(),
             canvas,
@@ -644,6 +702,7 @@ impl PlaceInput {
                 PlaceFile::Path(_) => Some(Arc::clone(&d.doc)),
             },
             frame,
+            artboard,
             params,
             file,
             linked,
@@ -699,10 +758,14 @@ fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
     }
 }
 
-/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
-/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+/// Why nothing can be placed into `doc`, if it can't: Indexed Color (#19764) and Bitmap (#30967)
+/// documents refuse File › Place Embedded, Place Linked and a file dropped on the canvas.
 pub fn place_refusal(doc: &Document) -> Option<&'static str> {
-    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
+    match doc.mode {
+        ColorMode::Indexed => Some("Placing is not available for Indexed Color documents."),
+        ColorMode::Bitmap => Some("Placing is not available for Bitmap documents."),
+        _ => None,
+    }
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
@@ -733,13 +796,22 @@ pub(crate) struct Prepared {
     pub(super) smart: bool,
     /// The frame the layer fills, if any (it becomes the frame's content instead of a new layer).
     pub(super) frame: Option<LayerId>,
+    pub(super) artboard: Option<LayerId>,
     /// The place was centred on the selection, which it removes in the same step.
     pub(super) deselect: bool,
+    /// The file an embedded place read, as an absolute path: Edit Contents resolves the
+    /// contents' relative links against it (#12239).
+    pub(super) origin: Option<String>,
 }
 
 /// Insert the prepared layer as one undo step and report the place. Runs on the session's thread.
 pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
-    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, deselect } = p;
+    let Prepared { warnings, content, layer_name, label, scale, bounds, smart, frame, artboard, deselect, origin } = p;
+    if let (Some(origin), LayerContent::Smart(object), Some(parent)) = (origin, &content, s.active().map(|d| d.doc.id))
+        && let photocraft_doc::SmartSource::Embedded { bytes, .. } = &object.source
+    {
+        s.note_smart_origin(parent, object.contents_id, origin, bytes);
+    }
     let embedded_frame =
         frame.filter(|_| matches!(&content, LayerContent::Smart(object) if matches!(&object.source, photocraft_doc::SmartSource::Embedded { .. })));
     let label = if let Some(frame_id) = embedded_frame {
@@ -748,7 +820,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     } else {
         label
     };
-    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
+    // The frame is named after the file and the new content is active for a linked placement too (#31357).
+    let frame_name = frame.filter(|_| matches!(&content, LayerContent::Smart(_))).map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {
@@ -761,7 +834,12 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
                 *active = Some(frame_id);
             }
         } else {
-            crate::layer_place::insert_new(doc, *active, layer, place_slot(doc, *active));
+            let (anchor, slot) = match artboard {
+                // Above the active layer when it is on that board, else on top of the board.
+                Some(board) => (active.filter(|id| doc.artboard_of(*id) == Some(board)).or(Some(board)), crate::layer_place::Place::OnArtboard),
+                None => (*active, place_slot(doc, *active)),
+            };
+            crate::layer_place::insert_new(doc, anchor, layer, slot);
             *active = Some(id);
         }
         if deselect {
