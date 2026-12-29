@@ -67,6 +67,10 @@ pub struct DocState {
     pub file_in_question: bool,
     /// How much of `revision` came from view-only changes (channel eyes, targeting): pixel caches can ignore those.
     pub view_revision: u64,
+    /// How many edits changed the document without making a history state (layer visibility while History Options ›
+    /// Make Layer Visibility Changes Undoable is off, a pattern rename): such an edit leaves the history as it was, so
+    /// the history alone cannot tell that the document changed.
+    pub unrecorded_edits: u64,
     /// How much of `revision` came from changes that leave the document as it is: a change of the layer selection, a
     /// redraw of type layers whose font arrived later. See [`Self::document_revision`].
     pub quiet_revision: u64,
@@ -393,6 +397,7 @@ impl DocState {
             own_file_writes: 0,
             file_in_question: false,
             view_revision: 0,
+            unrecorded_edits: 0,
             quiet_revision: 0,
             last_damage: None,
             damage_span: None,
