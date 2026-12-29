@@ -128,8 +128,9 @@ fn a_layer_mask_the_call_names_on_a_smart_object_is_still_adjusted() {
         // A soft-edged mask: grey levels between hidden and shown, so Equalize has levels to spread.
         s.execute("select.rect", json!({"x": 2, "y": 1, "width": 4, "height": 4})).unwrap();
         s.execute("select.modify.feather", json!({"radius": 1})).unwrap();
+        // Reveal Selection turns the selection into the mask and leaves none, so Equalize asks nothing.
         s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
-        s.execute("select.deselect", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_none());
         let mask = |s: &Session| {
             let m = s.active().unwrap().doc.layer(smart).unwrap().mask.clone().unwrap();
             let mut v = Vec::new();
