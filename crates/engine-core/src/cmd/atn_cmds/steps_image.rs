@@ -636,7 +636,7 @@ pub(super) fn color_range_to(_: &str, p: &Value) -> Option<Descriptor> {
 }
 
 const RADIAL_BLUR_FIELDS: &[F] =
-    &[F("Amnt", "amount", Kind::Long), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
+    &[F("Amnt", "amount", Kind::ExactLong), F("BlrM", "method", Kind::Enum("BlrM", RADIAL_METHOD)), F("BlrQ", "quality", Kind::Enum("BlrQ", RADIAL_QUALITY))];
 
 /// The optional centre is a point in fractions of the image dimensions (#30156).
 /// Keep an unrecognised point as a raw step so replay never silently moves it to the middle.
@@ -666,8 +666,15 @@ pub(super) fn radial_blur_to(_: &str, p: &Value) -> Option<Descriptor> {
         return None;
     }
     let mut d = fields_to(p, RADIAL_BLUR_FIELDS, desc("null"))?;
-    if p.get("centerX").is_some() || p.get("centerY").is_some() {
-        let axis = |key: &str| if p.get(key).is_some() { jnum(p, key) } else { Some(0.5) };
+    let supplied = |key: &str| p.get(key).is_some_and(|v| !v.is_null());
+    if supplied("centerX") || supplied("centerY") {
+        // The event has no field for a layer selector or for a rasterize request: played back, the step would
+        // edit the active layer, or be refused on a shape or type layer. `rasterize: false` plays as no request.
+        if supplied("layer") || p.get("rasterize").is_some_and(|v| *v != Value::Bool(false)) {
+            return None;
+        }
+        // The command takes 0..=1 only; an import clamps, so a value outside it would save as a different edit.
+        let axis = |key: &str| if supplied(key) { jnum(p, key).filter(|n| (0.0..=1.0).contains(n)) } else { Some(0.5) };
         let point = desc("Pnt ").with("Hrzn", D::Double(axis("centerX")?)).with("Vrtc", D::Double(axis("centerY")?));
         d = d.with("Cntr", D::Descriptor(point));
     }

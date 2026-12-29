@@ -948,7 +948,9 @@ fn a_selective_color_step_in_the_scalar_form_keeps_its_values() {
 }
 
 /// A setting the exported event has no field for is dropped by export, and the step then plays back
-/// as a different edit: Crystallize's `seed` (#7668), a non-numeric Radial Blur centre, Minimum's and
+/// as a different edit: Crystallize's `seed` (#7668), a Radial Blur centre that is non-numeric or
+/// outside 0..1, a fractional Radial Blur amount, a Radial Blur centre together with a layer or
+/// `rasterize: true`, Minimum's and
 /// Maximum's `preserve`, Equalize's `selectedAreaOnly`. Such a step is refused, as one with no
 /// equivalent event already is. So is an adjustment edit that names its layer: the event edits the
 /// active one (#8532).

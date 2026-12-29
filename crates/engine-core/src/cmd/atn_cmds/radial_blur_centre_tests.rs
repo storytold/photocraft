@@ -71,6 +71,40 @@ fn omitted_axes_and_outside_points_follow_the_filter() {
 }
 
 #[test]
+fn an_off_centre_step_the_event_cannot_hold_is_refused_in_both_modes() {
+    for params in [
+        json!({"amount": 37.5, "centerX": 0.25}),
+        json!({"amount": 10, "centerX": 1.5}),
+        json!({"amount": 10, "centerY": -0.001}),
+        json!({"amount": 10, "centerX": 1.0000001, "centerY": 0.5}),
+        json!({"amount": 10, "centerX": 0.25, "layer": "Subject"}),
+        json!({"amount": 10, "centerY": 0.25, "layer": 3}),
+        json!({"amount": 10, "centerX": 0.25, "rasterize": true}),
+        json!({"amount": 10, "centerX": 0.25, "rasterize": "yes"}),
+    ] {
+        let action = Action::new("Blur", vec![ActionStep::new(BLUR, params.clone())]);
+        assert!(export("Set", &[&action], &[], false).is_err(), "{params}");
+        let (_, skipped) = export("Set", &[&action], &[], true).unwrap();
+        assert_eq!(skipped.len(), 1, "{params}");
+    }
+}
+
+#[test]
+fn off_centre_steps_at_the_range_limits_still_export() {
+    for params in [
+        json!({"amount": 10, "centerX": 0, "centerY": 1}),
+        json!({"amount": 10, "centerX": 1.0, "layer": null, "rasterize": false}),
+        json!({"amount": 37.0, "centerY": 0.0}),
+    ] {
+        let action = Action::new("Blur", vec![ActionStep::new(BLUR, params.clone())]);
+        let (bytes, skipped) = export("Set", &[&action], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{params}");
+        let loaded = import(&bytes).unwrap();
+        assert_eq!(loaded.actions[0].steps[0].command, BLUR, "{params}");
+    }
+}
+
+#[test]
 fn malformed_points_stay_unsupported_and_save_verbatim() {
     for center in [
         desc("Pnt ").with("Hrzn", D::Double(0.4)),
