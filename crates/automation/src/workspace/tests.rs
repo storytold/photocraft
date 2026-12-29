@@ -2282,6 +2282,49 @@ fn write_replaces_a_link_that_leads_outside_the_root() {
     assert_eq!(std::fs::read(outside.join("target.png")).unwrap(), b"outside");
 }
 
+/// The permissions are read after the bytes are written, so a target restricted or created
+/// meanwhile keeps its own.
+#[cfg(unix)]
+#[test]
+fn write_keeps_a_mode_set_while_the_bytes_were_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let (inside, _, workspace) = roots("keep-mode-late");
+    for (name, existed) in [("restricted.png", true), ("created.png", false)] {
+        let target = inside.join(name);
+        if existed {
+            std::fs::write(&target, b"old").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let result = workspace.write_stream(name, &mut |w| {
+            std::fs::write(&target, b"meanwhile")?;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
+            w.write_all(b"new")
+        });
+        result.unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new", "{name}");
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+    }
+}
+
+/// A file the writer cannot open cannot hand over its attributes, an access-control list included,
+/// so its group bits (the list's mask where there is one) are not put on the replacement.
+#[cfg(unix)]
+#[test]
+fn write_drops_the_group_bits_of_a_file_it_cannot_open() {
+    use std::os::unix::fs::PermissionsExt;
+    let (inside, _, workspace) = roots("keep-mode-unreadable");
+    let target = inside.join("unreadable.png");
+    std::fs::write(&target, b"old").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o260)).unwrap();
+    if std::fs::File::open(&target).is_ok() {
+        return; // running with rights that ignore the mode
+    }
+    workspace.write("unreadable.png", b"new").unwrap();
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o200);
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"new");
+}
+
 // LCP profiles can be supplied as bounded inline XML in a sandbox. A file path must still
 // pass through the workspace's file capability, including a bare relative file name.
 #[test]

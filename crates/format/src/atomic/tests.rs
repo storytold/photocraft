@@ -813,6 +813,57 @@ fn a_streamed_replacement_keeps_the_original_file_mode() {
     assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
 }
 
+/// Only a refused permission change is forgiven; any other failure still reaches the caller.
+#[test]
+fn only_a_refused_chmod_is_tolerated() {
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::Unsupported] {
+        assert!(tolerate_chmod_refusal(Err(io::Error::from(kind))).is_ok(), "{kind:?}");
+    }
+    assert!(tolerate_chmod_refusal(Err(io::Error::from(io::ErrorKind::Other))).is_err());
+}
+
+/// A file that appears at the target while the bytes are being written still hands its mode on.
+#[cfg(unix)]
+#[test]
+fn a_file_created_during_the_write_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("created-meanwhile");
+    let p = d.0.join("doc.psd");
+    let result = atomic_write_stream(&p, &mut |w| {
+        std::fs::write(&p, ORIGINAL)?;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600))?;
+        w.write_all(b"new")
+    });
+    result.unwrap();
+    assert_eq!(std::fs::read(&p).unwrap(), b"new");
+    assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+/// A link put at the target while the bytes are being written is replaced, and the file it points
+/// at hands the replacement neither its mode nor its attributes.
+#[cfg(unix)]
+#[test]
+fn a_link_planted_during_the_write_gives_the_replacement_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = TempDir::new("link-planted");
+    let p = d.0.join("doc.psd");
+    let other = d.0.join("other");
+    std::fs::write(&p, ORIGINAL).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&other, b"other").unwrap();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let result = atomic_write_stream(&p, &mut |w| {
+        std::fs::remove_file(&p)?;
+        std::os::unix::fs::symlink(&other, &p)?;
+        w.write_all(b"new")
+    });
+    result.unwrap();
+    let after = std::fs::symlink_metadata(&p).unwrap();
+    assert!(!after.file_type().is_symlink());
+    assert_eq!(after.permissions().mode() & 0o077, 0);
+    assert_eq!(std::fs::read(&other).unwrap(), b"other");
+}
+
 #[cfg(unix)]
 #[test]
 fn new_file_follows_the_process_umask() {

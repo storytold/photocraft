@@ -587,10 +587,11 @@ fn publish_with<T>(
     // Create a fresh temporary file next to the target (same directory, so the rename never
     // crosses a device). The name is unique per process and call; retry a few on collisions.
     let mut tmp = None;
-    // A link that is replaced rather than followed has nothing to carry over: reading the target's
-    // attributes would open whatever it points at (a FIFO with no writer blocks there).
+    // A link at the target has nothing to carry over, whether it is replaced rather than followed or
+    // was put there during the write (a followed link is resolved above): reading the target's
+    // attributes would take them from whatever it points at (a FIFO with no writer blocks there).
     let replaces_file = || {
-        let replaced_link = !follow && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+        let replaced_link = std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
         validate.is_none() && target.exists() && !replaced_link
     };
     // Asked before the write: a temporary file that will replace a file starts owner-only.

@@ -276,7 +276,7 @@ impl AuthorizedWorkspace {
                 // the write rather than replacing a file without them.
                 // The group before the attributes, as in `meta::copy_metadata`: `chown` drops
                 // `security.capability` on Linux.
-                let mode = match root.dir.metadata(&relative) {
+                let mut mode = match root.dir.metadata(&relative) {
                     Ok(old) => {
                         let gid = cap_std::fs::MetadataExt::gid(&old);
                         let group_kept = file.metadata()?.gid() == gid || std::os::unix::fs::fchown(&file, None, Some(gid)).is_ok();
@@ -295,6 +295,10 @@ impl AuthorizedWorkspace {
                     let _ = photocraft_format::atomic::meta::copy_xattrs(old.as_fd(), file.as_fd());
                     // The creation time too (#9388), through the same handles.
                     let _ = photocraft_format::atomic::meta::copy_created_file(&old, &file);
+                } else {
+                    // Its attributes, an access-control list included, stay behind, and under a list
+                    // the group bits are its mask, not what the group itself may do: leave them off.
+                    mode = mode.map(|m| m & !0o070);
                 }
                 // The permission bits last: a read-only (0444) mode would refuse the attributes.
                 // A file system that refuses chmod (vfat/exFAT, SMB/NTFS mounts) still saves.
