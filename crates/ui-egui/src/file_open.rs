@@ -810,16 +810,9 @@ impl PhotocraftApp {
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
-        struct DropScope(bool);
-        impl Drop for DropScope {
-            fn drop(&mut self) {
-                IN_PRESET_DROP.with(|flag| flag.set(self.0));
-            }
-        }
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
-        let _drop_scope = DropScope(IN_PRESET_DROP.with(|flag| flag.replace(true)));
-        let before_job = self.jobs.last_started;
+        let _drop_scope = PresetDropScope::enter(true);
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
@@ -828,17 +821,6 @@ impl PhotocraftApp {
             self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
-        }
-        if std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("abr"))
-            && self.jobs.last_started != before_job
-            && let Some(job) = self.jobs.last_started
-        {
-            let weak = std::sync::Arc::downgrade(&self.thumbnail_cache);
-            DROP_ABR_JOBS.with(|jobs| {
-                let mut jobs = jobs.borrow_mut();
-                jobs.retain(|(w, _)| w.strong_count() > 0);
-                jobs.push((weak, job));
-            });
         }
         if slot.is_none() {
             return Ok(false);
@@ -1261,9 +1243,6 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
 
 thread_local! {
     static IN_PRESET_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static DROP_ABR_JOBS: std::cell::RefCell<
-        Vec<(std::sync::Weak<std::sync::Mutex<crate::home_recent_ui::ThumbnailCache>>, photocraft_engine::jobs::JobId)>,
-    > = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// True while handling a dropped preset file so panel-showing calls leave open panels and front tabs unchanged.
@@ -1271,18 +1250,40 @@ pub(crate) fn in_preset_drop() -> bool {
     IN_PRESET_DROP.with(std::cell::Cell::get)
 }
 
-/// Consume whether background `.abr` job `job` on `app` started from a file drop.
-pub(crate) fn take_drop_abr_job(app: &PhotocraftApp, job: photocraft_engine::jobs::JobId) -> bool {
-    let ptr = std::sync::Arc::as_ptr(&app.thumbnail_cache);
-    DROP_ABR_JOBS.with(|jobs| {
-        let mut jobs = jobs.borrow_mut();
-        jobs.retain(|(w, _)| w.strong_count() > 0);
-        if let Some(pos) = jobs.iter().position(|(w, id)| *id == job && w.as_ptr() == ptr) {
-            jobs.swap_remove(pos);
-            return true;
+/// Marks the code run while it lives as handling (`true`) or not handling (`false`) a file drop; the
+/// previous mark returns when it is dropped.
+pub(crate) struct PresetDropScope(bool);
+
+impl PresetDropScope {
+    pub(crate) fn enter(dropped: bool) -> Self {
+        Self(IN_PRESET_DROP.with(|flag| flag.replace(dropped)))
+    }
+}
+
+impl Drop for PresetDropScope {
+    fn drop(&mut self) {
+        IN_PRESET_DROP.with(|flag| flag.set(self.0));
+    }
+}
+
+impl PhotocraftApp {
+    /// Open a file the browser read after it was dropped (the web shell's inbox): presets import as
+    /// for [`Self::open_dropped`], without opening or focusing their panels.
+    pub(crate) fn open_dropped_bytes(&mut self, name: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        let _drop_scope = PresetDropScope::enter(true);
+        self.open_bytes(name, bytes)
+    }
+
+    /// Open the files the web shell read after they were dropped outside the tab strip.
+    pub(crate) fn drain_inbox(&mut self) {
+        let arrived: Vec<(String, Vec<u8>)> =
+            self.services.inbox.as_ref().map(|q| std::mem::take(&mut *q.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        for (name, bytes) in arrived {
+            if let Err(e) = self.open_dropped_bytes(&name, &bytes) {
+                self.open_failed(&name, &e);
+            }
         }
-        false
-    })
+    }
 }
 
 #[cfg(test)]

@@ -241,8 +241,10 @@ pub fn import_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8], replace: 
         }
         None => imported,
     };
-    // The imported swatches are what the user looks for next.
-    if !crate::file_open::in_preset_drop() {
+    // The imported swatches are what the user looks for next. A dropped `.aco` or `.act` leaves the panels as they
+    // are; a dropped `.ase` keeps today's behaviour (not measured against the reference application).
+    let is_ase = std::path::Path::new(name).extension().and_then(OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("ase"));
+    if is_ase || !crate::file_open::in_preset_drop() {
         let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
     }
     Ok(r)
