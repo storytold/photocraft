@@ -146,7 +146,7 @@ fn returning_to_data_sets_resets_the_order_but_keeps_the_selected_variable() {
     h.state_mut().set_json_field(&ctx, "page", json!("dataSets")).unwrap();
     h.run_steps(3);
     sorted(&h, "Name", Ascending, ["Badge", "Photo", "Title"]);
-    assert_eq!(h.state().table.selected.as_deref(), Some("Title"));
+    assert_eq!(h.state().table.selected, Some(0));
 }
 
 fn edit_title(h: &mut PageHarness) {
@@ -213,12 +213,48 @@ fn removing_an_earlier_definition_keeps_the_surviving_variable_selected() {
     click_header(&mut h, "Name"); // Badge stays selected but is no longer the default first row.
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
     // The same removal as on Define: Photo now occupies Badge's old index.
-    h.state_mut().state.defs.remove(0);
+    let dialog = h.state_mut();
+    dialog.table.remove_definition(&mut dialog.state.defs, 0);
     h.run_steps(3);
     assert_eq!(h.get_by_role_and_label(Role::ListItem, "Badge, Visibility").accesskit_node().is_selected(), Some(true));
     h.get_by_role_and_label(Role::CheckBox, "Visible").click();
     h.run_steps(3);
     assert_eq!(h.state().state.data_sets[0].values[2].value, Cell::Flag(true));
+}
+
+#[test]
+fn a_rename_and_duplicate_names_keep_the_exact_definition_selected() {
+    let mut h = harness(true);
+    h.get_by_role_and_label(Role::Tab, "Define").click();
+    h.run_steps(3);
+    // Rename Badge to an existing name. The first row in name order is now Photo, not Title.
+    h.state_mut().state.defs[1].name = "Title".into();
+    h.get_by_role_and_label(Role::Tab, "Data Sets").click();
+    h.run_steps(3);
+    let badge = h.get_by_role_and_label(Role::ListItem, "Title, Visibility");
+    assert_eq!(badge.accesskit_node().is_selected(), Some(true));
+    click_header(&mut h, "Layer");
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Visibility").accesskit_node().is_selected(), Some(true));
+    assert_eq!(h.state().state.data_sets[0].values[2].variable, "Badge");
+
+    // A wholesale replacement can reuse the index for a different definition.
+    let mut defs = h.state().state.defs.clone();
+    defs.swap(1, 2);
+    h.state_mut().set_json_field(&egui::Context::default(), "defs", json!(defs)).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().table.selected, Some(1)); // Photo, first by layer.
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Photo, Pixel Replacement").accesskit_node().is_selected(), Some(true));
+}
+
+#[test]
+fn deleting_the_selected_definition_falls_back_to_the_first_displayed_row() {
+    let mut h = page();
+    click_header(&mut h, "Name");
+    let dialog = h.state_mut();
+    dialog.table.remove_definition(&mut dialog.state.defs, 1);
+    h.run_steps(3);
+    // Photo inherited the removed index, but Title comes first in descending order.
+    assert_eq!(h.get_by_role_and_label(Role::ListItem, "Title, Text Replacement").accesskit_node().is_selected(), Some(true));
 }
 
 #[test]
