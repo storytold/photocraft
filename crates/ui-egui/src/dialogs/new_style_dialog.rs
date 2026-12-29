@@ -59,7 +59,8 @@ pub(crate) fn default_name<'a>(taken: impl IntoIterator<Item = &'a str>) -> Stri
 /// Whether blending options stand at the defaults a new layer has: Normal, Opacity 100 %, Fill 100 % (opacities in
 /// percent). The Include Layer Blending Options box starts off for them and on for any other.
 pub(crate) fn default_blending(normal: bool, opacity: f64, fill: f64) -> bool {
-    normal && opacity >= 99.5 && fill >= 99.5
+    // Within float noise of 100 %, not of the shown whole percent: 99.8 % is a change the style should keep.
+    normal && (opacity - 100.0).abs() < 1e-3 && (fill - 100.0).abs() < 1e-3
 }
 
 /// `params` with the two boxes as `include_effects` and `include_blending`: what is left out is taken out, so the

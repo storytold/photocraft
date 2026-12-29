@@ -124,3 +124,12 @@ fn ok_waits_for_a_box_and_a_name() {
     assert_eq!(fields(&app, id).bool("includeEffects"), Some(true), "with its settings");
     assert_eq!(styles(&app).len(), before);
 }
+
+/// Only Normal at exactly 100 % and 100 % counts as the defaults: an opacity of 99.8 % ticks the blending box.
+#[test]
+fn the_blending_box_starts_on_for_any_change() {
+    assert!(default_blending(true, 100.0, 100.0));
+    assert!(!default_blending(true, 99.8, 100.0));
+    assert!(!default_blending(true, 100.0, 99.8));
+    assert!(!default_blending(false, 100.0, 100.0));
+}

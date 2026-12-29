@@ -119,5 +119,6 @@ fn the_preview_without_effects_is_the_none_swatch() {
     );
     let with = |fx: bool, blend: bool| crate::dialogs::new_style_dialog::preview_pixels(&app, &params, fx, blend);
     assert_eq!(with(false, true).as_deref(), Some(none.as_slice()));
-    assert_ne!(with(true, false).as_deref(), Some(none.as_slice()), "the shadow shows with the effects");
+    let shadow = with(true, false).expect("an effects preview");
+    assert_ne!(shadow.as_slice(), none.as_slice(), "the shadow shows with the effects");
 }
