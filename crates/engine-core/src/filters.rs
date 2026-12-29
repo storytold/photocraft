@@ -881,9 +881,10 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
                 let extent = algo::separable::edge_extent(doc_bounds, content);
                 if filter_tone {
-                    let mut tone = crate::channel_cmds::InkTone::of(surf)?;
+                    let mut tone = crate::channel_cmds::InkTone::lazy(surf)?;
+                    tone.reach_with([surf.tile_bounds()], || ctx.check())?;
                     tone.painted = filter(&tone.painted, &fp, area, frame, selection.as_ref(), extent)?;
-                    tone.store(surf, area)?;
+                    tone.store_with(surf, area, || ctx.check())?;
                 } else {
                     *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
                 }

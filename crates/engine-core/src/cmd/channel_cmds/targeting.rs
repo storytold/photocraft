@@ -135,6 +135,10 @@ impl InkTone {
     /// Turns over the stored tiles under `areas` that are not yet. A tile that can't be read back or allocated is an
     /// error, not invented pixels; the tiles before it stay turned over, and the call can be repeated.
     pub fn reach(&mut self, areas: impl IntoIterator<Item = Rect>) -> Result<()> {
+        self.reach_with(areas, || Ok(()))
+    }
+
+    pub(crate) fn reach_with(&mut self, areas: impl IntoIterator<Item = Rect>, check: impl Fn() -> Result<()>) -> Result<()> {
         for area in areas {
             // The smaller of the two: the tiles of `area`, or the stored ones it reaches.
             let coords: Vec<_> = if area.tile_count() <= self.ink.tile_count() as u64 {
@@ -143,6 +147,7 @@ impl InkTone {
                 self.ink.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&area).is_empty()).collect()
             };
             for c in coords {
+                check()?;
                 if let (Some(tile), None) = (self.ink.tile(c), self.before.tile(c)) {
                     let tile = self.turned.of(&self.before, tile)?;
                     self.before.put_tiles([(c, tile.clone())]);
@@ -171,6 +176,10 @@ impl InkTone {
     /// touched. A 32-bit sample it left alone goes back as it was stored: turning it over twice can move it by a
     /// rounding step.
     pub fn store(&self, to: &mut Surface, area: Rect) -> Result<()> {
+        self.store_with(to, area, || Ok(()))
+    }
+
+    pub(crate) fn store_with(&self, to: &mut Surface, area: Rect, check: impl Fn() -> Result<()>) -> Result<()> {
         // Only tiles of `area`: its own tiles when it holds fewer than the channel stores, else the stored ones it reaches,
         // so the cost of a push follows the smaller of the two.
         let stored = self.painted.tile_count() + self.before.tile_count();
@@ -181,6 +190,7 @@ impl InkTone {
         };
         let mut turned = TurnedTiles::default();
         for c in coords {
+            check()?;
             let r = c.rect().intersect(&area);
             let (now, was) = (self.painted.tile(c), self.before.tile(c));
             if r.is_empty() || now.map(std::sync::Arc::as_ptr) == was.map(std::sync::Arc::as_ptr) {
@@ -718,7 +728,7 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597; Find Edges and Solarize #30266).
+/// #30823 #29597; 8-bit Find Edges and Solarize #30266).
 pub const INK_FILTERS: [&str; 27] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
@@ -749,20 +759,26 @@ pub const INK_FILTERS: [&str; 27] = [
     "filter.other.minimum",
 ];
 
+fn targets_all_inks(s: &Session, id: &str) -> bool {
+    INK_FILTERS.contains(&id)
+        && s.active().is_some_and(|st| {
+            st.channel_view.all_inks
+                && st.doc.is_multichannel_inks_only()
+                && (st.doc.depth == photocraft_color::SampleType::U8 || !matches!(id, "filter.stylize.findEdges" | "filter.stylize.solarize"))
+        })
+}
+
 /// Whether filter `id` runs on every ink of the active document: one of [`INK_FILTERS`] while every
 /// ink is targeted and the image is in the inks alone (a layer with pixels is filtered itself). Not
 /// Displace with the document as its own map, which each ink would change for the next.
 pub(crate) fn filters_every_ink(s: &Session, id: &str, params: &Value) -> bool {
-    INK_FILTERS.contains(&id)
-        && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only())
-        && !crate::filters_ext::maps_by_active_document(s, params)
+    targets_all_inks(s, id) && !crate::filters_ext::maps_by_active_document(s, params)
 }
 
 /// Why one of [`INK_FILTERS`] is refused while every ink is targeted, for its preview, which would
 /// otherwise show the first ink alone.
 pub fn ink_filter_refusal(s: &Session, id: &str, params: &Value) -> Option<String> {
-    let inks = INK_FILTERS.contains(&id) && s.active().is_some_and(|st| st.channel_view.all_inks && st.doc.is_multichannel_inks_only());
-    if inks && !filters_every_ink(s, id, params) { s.disabled_reason_with(id, params) } else { None }
+    if targets_all_inks(s, id) && crate::filters_ext::maps_by_active_document(s, params) { s.disabled_reason_with(id, params) } else { None }
 }
 
 /// An Eraser stroke (`paint.stroke` or `paint.pencil` with `"erase": true`): with every ink targeted it

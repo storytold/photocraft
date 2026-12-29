@@ -42,6 +42,23 @@ fn the_composite_filters_tone_on_every_ink_in_one_step() {
 }
 
 #[test]
+fn higher_depth_composites_still_need_an_explicit_channel() {
+    for depth in [16, 32] {
+        for id in [EDGES, SOLARIZE] {
+            let mut s = converted(depth);
+            let before = channels(&s);
+            let count = steps_of(&s);
+            assert!(!s.is_enabled(id), "{depth}-bit {id}");
+            assert!(s.execute(id, json!({})).is_err());
+            assert_eq!(steps_of(&s), count);
+            assert_eq!(channels(&s), before);
+            s.execute(id, json!({"target": {"channel": 0}})).unwrap();
+            assert_eq!(channels(&s)[1..], before[1..]);
+        }
+    }
+}
+
+#[test]
 fn naming_one_ink_still_filters_just_its_stored_samples() {
     for id in [EDGES, SOLARIZE] {
         let mut named = converted(8);
