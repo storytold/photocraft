@@ -140,3 +140,41 @@ fn a_position_locked_picture_stays_and_the_frame_still_moves() {
     assert_eq!(read(&h, id), ([60., 20.], picture), "the frame moves alone, as before #31341");
     assert_eq!(steps(&h).last().map(String::as_str), Some("Edit Frame"));
 }
+
+/// The frame's transform with its position at `x`, `y` (the page's 100 × 80 frame).
+fn edit_frame(h: &mut PageHarness, id: LayerId, x: f64, y: f64, coalesce: Option<&str>) -> Result<Value, String> {
+    let mut p = json!({"layer": id.0, "transform": [100., 0., 0., 80., x, y], "historyName": "Edit Frame", "moveContent": true});
+    if let Some(key) = coalesce {
+        p["coalesce"] = json!(key);
+    }
+    h.state_mut().run("layer.frame.set", p).map_err(|e| e.to_string())
+}
+
+/// A scrub of X in fractions of a pixel moves the picture as one edit from start to end would, and back where it was
+/// when the scrub comes back.
+#[test]
+fn a_scrub_moves_the_picture_by_the_rounded_position() {
+    let (mut h, id) = page(true);
+    for x in [20.4, 20.8, 21.2] {
+        edit_frame(&mut h, id, x, 20., Some("scrub")).unwrap();
+    }
+    assert_eq!(read(&h, id), ([21.2, 20.], Some([31, 30, 91, 70])), "as one edit from 20 to 21.2");
+    for x in [20.8, 20.4, 20.] {
+        edit_frame(&mut h, id, x, 20., Some("scrub")).unwrap();
+    }
+    assert_eq!(read(&h, id), ([20., 20.], Some([30, 30, 90, 70])), "back where it was");
+}
+
+/// A move between two positions a frame takes, however far apart, takes the picture along; a position past them is
+/// refused whole, the picture included.
+#[test]
+fn a_far_move_takes_the_picture_along() {
+    let (mut h, id) = page(true);
+    edit_frame(&mut h, id, -400_000., 20., None).unwrap();
+    assert_eq!(read(&h, id), ([-400_000., 20.], Some([-399_990, 30, -399_930, 70])));
+    edit_frame(&mut h, id, 300_000., 20., None).unwrap();
+    assert_eq!(read(&h, id), ([300_000., 20.], Some([300_010, 30, 300_070, 70])), "700000 px to the right");
+    let before = read(&h, id);
+    assert!(edit_frame(&mut h, id, 700_000., 20., None).is_err());
+    assert_eq!(read(&h, id), before, "nothing moved");
+}

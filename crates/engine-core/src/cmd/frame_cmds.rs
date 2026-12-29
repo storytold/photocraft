@@ -548,14 +548,16 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
             let l = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
             let old = l.frame.as_ref().ok_or_else(|| bad("not a frame"))?.transform.m;
             let content = l.children().and_then(|c| c.first()).map(|c| c.id);
-            let (dx, dy) = ((m[4] - old[4]).round(), (m[5] - old[5]).round());
+            // The picture follows the frame's position rounded to whole pixels: steps of a scrub add up to the move one
+            // edit from start to end makes, and coming back puts the picture back. A position past what a frame takes
+            // moves nothing here; the frame check below refuses the whole edit then.
+            let pixel = |v: f64| (v.is_finite() && v.abs() <= 600_000.0).then(|| v.round() as i32);
             // A position-locked picture stays where it is and the frame moves alone, as before.
             if let Some(content) = content
                 && !crate::layer_multi_cmds::locked_for_move(doc, content)
-                && dx.abs() <= 600_000.0
-                && dy.abs() <= 600_000.0
+                && let (Some(nx), Some(ny), Some(ox), Some(oy)) = (pixel(m[4]), pixel(m[5]), pixel(old[4]), pixel(old[5]))
             {
-                crate::layer_multi_cmds::move_layers(doc, &before, &[(content, dx as i32, dy as i32)])?;
+                crate::layer_multi_cmds::move_layers(doc, &before, &[(content, nx - ox, ny - oy)])?;
             }
         }
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
