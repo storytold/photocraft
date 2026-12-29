@@ -8,7 +8,7 @@ use super::commit::{DEGENERATE_BOX, STILL_APPLYING, cancel, commit, committing};
 use super::draw::texture_quad;
 use super::preview::{
     Above, AbovePlan, LayerPreview, Prepared, bare_texels, covers_of, drawn_in, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview,
-    prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image,
+    prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image, warp_preview_image_bounds,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LINKED_LOCKED, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview,
@@ -1510,14 +1510,13 @@ fn preview_without_smart_warp(app: &mut PhotocraftApp, ctx: &egui::Context, r: [
     let doc = st.doc.clone();
     let authorize = app.transform_preview.as_ref().and_then(|pv| pv.source_authorize).or_else(|| super::preview_authorization(app));
     let Some(plain) = without_smart_warp(&doc, id, st.link_path(), authorize) else { return false };
-    let b = photocraft_geom::Rect::new(r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
-    if b.is_empty() {
+    if !r.iter().all(|v| v.is_finite()) || !(r[2] > r[0] && r[3] > r[1]) {
         return false;
     }
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let Some(pv) = app.transform_preview.as_mut() else { return false };
     let bare = pv.styled.is_some() && bare_texels(&plain, id, pv.clip.as_ref());
-    let (image, uv) = warp_preview_image(&drawn_in(&plain, view), id, b, max_side, bare);
+    let (image, uv) = warp_preview_image_bounds(&drawn_in(&plain, view), id, r, max_side, bare);
     let unwarped = PreviewTextures::new(&mut app.texture_serials, format!("transform-{session}-unwarped"), PreviewPixels::new(image, uv));
     pv.other_texels = Some(OtherTexels { texture: std::mem::replace(&mut pv.textures, unwarped), texture_rect: None, stored_warp: true, stale: false });
     true
@@ -1745,6 +1744,10 @@ mod warp_smart_style_tests;
 #[cfg(test)]
 #[path = "warp_reset_stored_tests.rs"]
 mod warp_reset_stored_tests;
+
+#[cfg(test)]
+#[path = "warp_fractional_preview_tests.rs"]
+mod warp_fractional_preview_tests;
 
 #[cfg(test)]
 #[test]

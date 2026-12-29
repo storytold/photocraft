@@ -633,6 +633,71 @@ pub(super) fn par_rows<T: Send>(out: &mut [T], len: usize, row: impl Fn(usize, &
     }
 }
 
+/// Reads `bounds` (`[x0, y0, x1, y1]` in document space) of `surf` covering `render_rect`, sampling
+/// bilinearly at each output texel centre so fractional bounds align with mesh coordinates without
+/// a half-pixel offset.
+fn read_surface_bounds(
+    surf: &photocraft_raster::Surface,
+    render_rect: photocraft_geom::Rect,
+    bounds: [f64; 4],
+    [tw, th]: [usize; 2],
+    k: usize,
+    cmyk: Option<&Arc<CmykSpace>>,
+) -> PreviewPixels {
+    let rw_i = render_rect.width().max(1) as usize;
+    let rh_i = render_rect.height().max(1) as usize;
+    let mut raw = vec![[0u8; 4]; rw_i * rh_i];
+    with_cmyk_space(cmyk, || surf.read_rgba8_into(render_rect, &mut raw));
+    let premul: Vec<[f32; 4]> = raw
+        .into_iter()
+        .map(|p| {
+            let c = if p[3] == 255 { Color32::from_rgb(p[0], p[1], p[2]) } else { Color32::from_rgba_unmultiplied(p[0], p[1], p[2], p[3]) };
+            c.to_array().map(f32::from)
+        })
+        .collect();
+    let sample = |dx: f64, dy: f64| -> [f32; 4] {
+        let fx = dx - 0.5 - render_rect.x0 as f64;
+        let fy = dy - 0.5 - render_rect.y0 as f64;
+        let x0 = (fx.floor() as isize).clamp(0, rw_i as isize - 1) as usize;
+        let y0 = (fy.floor() as isize).clamp(0, rh_i as isize - 1) as usize;
+        let x1 = (x0 + 1).min(rw_i - 1);
+        let y1 = (y0 + 1).min(rh_i - 1);
+        let tx = (fx - fx.floor()).clamp(0.0, 1.0) as f32;
+        let ty = (fy - fy.floor()).clamp(0.0, 1.0) as f32;
+        let (p00, p10) = (premul[y0 * rw_i + x0], premul[y0 * rw_i + x1]);
+        let (p01, p11) = (premul[y1 * rw_i + x0], premul[y1 * rw_i + x1]);
+        let mut out = [0.0f32; 4];
+        for i in 0..4 {
+            let top = p00[i] + (p10[i] - p00[i]) * tx;
+            let bot = p01[i] + (p11[i] - p01[i]) * tx;
+            out[i] = top + (bot - top) * ty;
+        }
+        out
+    };
+    let (step_x, step_y) = ((bounds[2] - bounds[0]) / tw as f64, (bounds[3] - bounds[1]) / th as f64);
+    let mut px = vec![Color32::TRANSPARENT; tw * th];
+    let sub = k.clamp(1, 4);
+    let inv_sub = 1.0 / (sub * sub) as f32;
+    par_rows(&mut px, tw, |ty, out| {
+        for (tx, o) in out.iter_mut().enumerate() {
+            let mut acc = [0.0f32; 4];
+            for sy in 0..sub {
+                let dy = bounds[1] + (ty as f64 + (sy as f64 + 0.5) / sub as f64) * step_y;
+                for sx in 0..sub {
+                    let dx = bounds[0] + (tx as f64 + (sx as f64 + 0.5) / sub as f64) * step_x;
+                    let s = sample(dx, dy);
+                    for (a, v) in acc.iter_mut().zip(s) {
+                        *a += v;
+                    }
+                }
+            }
+            let v = acc.map(|a| (a * inv_sub).round().clamp(0.0, 255.0) as u8);
+            *o = Color32::from_rgba_premultiplied(v[0], v[1], v[2], v[3]);
+        }
+    });
+    PreviewPixels::new(egui::ColorImage::new([tw, th], px), [1.0, 1.0])
+}
+
 /// Reads `b` of `surf` as premultiplied texels, at full resolution when it fits in `max_side`
 /// (else box-filtered down by the smallest integer factor that fits), with the uv extent of them
 /// that covers `b`. The layer's masks are [`read_mask`]'s, applied with `PreviewPixels::masked`.
@@ -882,6 +947,100 @@ pub(super) fn warp_preview_image(doc: &Document, id: LayerId, b: photocraft_geom
     moving_preview_image(doc, id, None, b, max_side, Texels::flat(flat), &[]).0
 }
 
+/// [`warp_preview_image`] over exact document bounds `[x0, y0, x1, y1]`, sampling bilinearly when
+/// any bound is fractional so the preview texels align with the warp mesh (`#29294`).
+pub(super) fn warp_preview_image_bounds(doc: &Document, id: LayerId, bounds: [f64; 4], max_side: usize, bare: bool) -> (egui::ColorImage, [f32; 2]) {
+    if !(bounds[2] > bounds[0] && bounds[3] > bounds[1]) {
+        return (egui::ColorImage::new([1, 1], vec![Color32::TRANSPARENT]), [1.0, 1.0]);
+    }
+    if bounds.iter().all(|v| (*v - v.round()).abs() < 1e-6) {
+        let b = photocraft_geom::Rect::new(bounds[0].round() as i32, bounds[1].round() as i32, bounds[2].round() as i32, bounds[3].round() as i32);
+        return warp_preview_image(doc, id, b, max_side, bare);
+    }
+    let flat = Flat { bare, placed_masks: true, in_place: super::in_place::needed(doc, id) };
+    let render_rect = photocraft_geom::Rect::new(
+        (bounds[0] - 0.5).floor() as i32,
+        (bounds[1] - 0.5).floor() as i32,
+        (bounds[2] + 0.5).ceil() as i32,
+        (bounds[3] + 0.5).ceil() as i32,
+    );
+    let w = ((bounds[2] - bounds[0]).ceil() as usize).max(1);
+    let h = ((bounds[3] - bounds[1]).ceil() as usize).max(1);
+    let max_side = max_side.max(1);
+    let k = w.max(h).div_ceil(max_side).max(1);
+    let texels = [w.div_ceil(k).max(1), h.div_ceil(k).max(1)];
+    let (rendered, _) = render_moving_solo(doc, id, render_rect, flat, &[]);
+    let pixels = read_surface_bounds(&rendered, render_rect, bounds, texels, k, photocraft_compose::cmyk_space(doc).as_ref());
+    let approx = photocraft_geom::Rect::new(
+        bounds[0].round() as i32,
+        bounds[1].round() as i32,
+        bounds[0].round() as i32 + w as i32,
+        bounds[1].round() as i32 + h as i32,
+    );
+    let image = if bare { pixels.image } else { adjusted(doc, id, approx, pixels.image) };
+    (image, pixels.base_uv)
+}
+
+/// Renders layer `id` in isolation onto `b` according to `flat` and `unfiltered`, returning the
+/// rendered RGBA8 surface and the (possibly updated) document bounds.
+fn render_moving_solo(
+    doc: &Document,
+    id: LayerId,
+    mut b: photocraft_geom::Rect,
+    flat: Flat,
+    unfiltered: &[SourcePixels],
+) -> (photocraft_raster::Surface, photocraft_geom::Rect) {
+    let layer = doc.layer(id);
+    let mut solo = doc.clone();
+    if layer.is_some() {
+        solo_layer(&mut solo.layers, id);
+        // The groups around the layer stay in the live document the texels go back into.
+        if flat.in_place {
+            reset_groups_around(&mut solo, id);
+        }
+    } else {
+        // Keep the previous fallback for an invalid id: render the document, with only
+        // top-level clipping disabled. Production callers get ids from this document.
+        for l in &mut solo.layers {
+            l.clipped = false;
+        }
+    }
+    if let Some(l) = solo.layer_mut(id) {
+        let bounds = unfiltered_bounds(l, unfiltered);
+        if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
+            b = bounds;
+        }
+        show_unfiltered(l, unfiltered);
+        if flat.bare {
+            l.effects.enabled = false;
+        }
+        l.opacity = 1.0;
+        l.fill_opacity = 1.0;
+        // The composite applies the layer's Blend If to the moved pixels; a render keeps it.
+        if flat.in_place {
+            l.blend_if = Default::default();
+        }
+        // An unlinked mask stays in place while the pixels move, so the box's moving texels
+        // leave it out (#4560), as they do a raster layer's.
+        if !flat.placed_masks {
+            if l.mask.as_ref().is_some_and(|m| !m.linked) {
+                l.mask = None;
+            }
+            if l.vector_mask.as_ref().is_some_and(|v| !v.linked) {
+                l.vector_mask = None;
+            }
+        }
+    }
+    if !flat.placed_masks {
+        unmask_groups(&mut solo, id);
+    }
+    let buf = photocraft_compose::render(&solo, b);
+    let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+    let flat_px: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
+    s.write_region(b, &flat_px);
+    (s, b)
+}
+
 /// How [`moving_preview_image`] reads the moving texels: `flat` for a flattened render; under View › Show Active Layer
 /// Only, `view` is the layer it shows, and only the adjustments it draws reach the texels (#9705).
 #[derive(Clone, Copy)]
@@ -916,53 +1075,8 @@ pub(super) fn moving_preview_image(
         (Some(s), _) => Some(s),
         (None, Some(s)) if layer.is_some_and(|l| matches!(l.content, LayerContent::Raster(_))) => Some(s),
         _ => {
-            let mut solo = doc.clone();
-            if layer.is_some() {
-                solo_layer(&mut solo.layers, id);
-                // The groups around the layer stay in the live document the texels go back into.
-                if flat.in_place {
-                    reset_groups_around(&mut solo, id);
-                }
-            } else {
-                // Keep the previous fallback for an invalid id: render the document, with only
-                // top-level clipping disabled. Production callers get ids from this document.
-                for l in &mut solo.layers {
-                    l.clipped = false;
-                }
-            }
-            if let Some(l) = solo.layer_mut(id) {
-                let bounds = unfiltered_bounds(l, unfiltered);
-                if !bounds.is_empty() && !matches!(l.content, LayerContent::Group(_)) {
-                    b = bounds;
-                }
-                show_unfiltered(l, unfiltered);
-                if flat.bare {
-                    l.effects.enabled = false;
-                }
-                l.opacity = 1.0;
-                l.fill_opacity = 1.0;
-                // The composite applies the layer's Blend If to the moved pixels; a render keeps it.
-                if flat.in_place {
-                    l.blend_if = Default::default();
-                }
-                // An unlinked mask stays in place while the pixels move, so the box's moving texels
-                // leave it out (#4560), as they do a raster layer's.
-                if !flat.placed_masks {
-                    if l.mask.as_ref().is_some_and(|m| !m.linked) {
-                        l.mask = None;
-                    }
-                    if l.vector_mask.as_ref().is_some_and(|v| !v.linked) {
-                        l.vector_mask = None;
-                    }
-                }
-            }
-            if !flat.placed_masks {
-                unmask_groups(&mut solo, id);
-            }
-            let buf = photocraft_compose::render(&solo, b);
-            let mut s = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
-            let flat: Vec<f32> = buf.px.iter().flat_map(|p| *p).collect();
-            s.write_region(b, &flat);
+            let (s, rendered_b) = render_moving_solo(doc, id, b, flat, unfiltered);
+            b = rendered_b;
             rendered = s;
             Some(&rendered)
         }
