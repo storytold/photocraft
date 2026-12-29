@@ -2132,6 +2132,41 @@ impl RawSharpen {
             RawSharpen::Glossy => Some((40.0, 1.0)),
         }
     }
+
+    /// Unsharp-mask `(amount, radius)` for output sharpening of this medium at `level` and
+    /// `resolution_ppi` (pixels per inch), or `None` when sharpening is off (#28746).
+    ///
+    /// Screen sharpening uses a fixed radius (~2 px reach to each side of an edge) independent of
+    /// resolution. Glossy and Matte paper sharpening use a wider radius (~5 px reach at 300 ppi)
+    /// that scales with resolution.
+    pub fn output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32) -> Option<(f32, f32)> {
+        let ppi = if resolution_ppi.is_finite() && resolution_ppi > 0.0 { resolution_ppi } else { 300.0 };
+        let paper_radius = (1.9 * (ppi / 300.0).clamp(0.15, 4.0).powf(0.75)).clamp(0.1, 1000.0);
+        let (amount, radius) = match (self, level) {
+            (RawSharpen::None, _) => return None,
+            (RawSharpen::Screen, RawSharpenAmount::Low) => (25.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::Standard) => (45.0, 0.85),
+            (RawSharpen::Screen, RawSharpenAmount::High) => (86.0, 0.85),
+            (RawSharpen::Glossy, RawSharpenAmount::Low) => (42.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::Standard) => (80.0, paper_radius),
+            (RawSharpen::Glossy, RawSharpenAmount::High) => (155.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Low) => (48.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::Standard) => (92.0, paper_radius),
+            (RawSharpen::Matte, RawSharpenAmount::High) => (178.0, paper_radius),
+        };
+        Some((amount, radius))
+    }
+
+    /// Applies output sharpening to the active document in `session` after development and any
+    /// resize (#28746). Returns `Ok(true)` if sharpening ran, or `Ok(false)` when `self` is
+    /// `RawSharpen::None`.
+    pub fn apply_output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32, session: &mut Session) -> Result<bool> {
+        let Some((amount, radius)) = self.output_sharpening(level, resolution_ppi) else {
+            return Ok(false);
+        };
+        session.execute("filter.sharpen.unsharpMask", json!({"amount": amount, "radius": radius, "threshold": 0.0}))?;
+        Ok(true)
+    }
 }
 
 impl RawDemosaic {
