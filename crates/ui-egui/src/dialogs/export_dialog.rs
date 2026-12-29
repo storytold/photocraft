@@ -1975,6 +1975,7 @@ fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(
     let mut used = std::collections::HashSet::new();
     let mut next_suffix = std::collections::HashMap::new();
     let numbered_stem_limit = MAX_GENERATED_EXPORT_NAME_BYTES.saturating_sub(ext.len()).saturating_sub("-1.".len());
+    let canonical_stem_limit = numbered_stem_limit.saturating_sub(u64::MAX.ilog10() as usize);
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
         let stem = layer_file_stem(&doc.name);
@@ -1982,11 +1983,22 @@ fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(
         let mut keys = export_name_keys(&name);
         if keys.iter().any(|key| used.contains(key)) {
             // Every numbered name uses at most this much of the stem. ASCII casing
-            // preserves the byte cut and both collision keys. Keep the exact bytes
-            // elsewhere, where two folded names can truncate differently.
+            // preserves the byte cut and both collision keys.
             let prefix = &stem[..stem.floor_char_boundary(numbered_stem_limit)];
-            let prefix = if prefix.is_ascii() && prefix.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                Cow::Owned(prefix.to_ascii_lowercase())
+            let prefix = if prefix.is_ascii() {
+                if prefix.bytes().any(|byte| byte.is_ascii_uppercase()) { Cow::Owned(prefix.to_ascii_lowercase()) } else { Cow::Borrowed(prefix) }
+            } else if stem.len() <= canonical_stem_limit && !unicode_normalization::is_nfc(prefix) {
+                // Share the canonical stem only if both spellings fit even at the largest suffix.
+                // Otherwise their byte cuts could diverge. Generate the file with its original spelling.
+                let mut normalized: String = prefix.nfc().collect();
+                if normalized.len() <= canonical_stem_limit {
+                    if normalized.is_ascii() {
+                        normalized.make_ascii_lowercase();
+                    }
+                    Cow::Owned(normalized)
+                } else {
+                    Cow::Borrowed(prefix)
+                }
             } else {
                 Cow::Borrowed(prefix)
             };

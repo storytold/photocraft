@@ -551,6 +551,12 @@ impl PhotocraftApp {
         if !self.still_the_files(change) {
             return;
         }
+        if self.session.documents().iter().any(|d| d.doc.id == doc && d.file_in_question) {
+            self.doc_watch.ask.insert(doc.0, change.clone());
+            self.ui.status = crate::app::files::FILE_IN_QUESTION.into();
+            self.ui.status_error = true;
+            return;
+        }
         let path = change.path.to_string_lossy().into_owned();
         let name = crate::file_open::display_name(&path);
         let reverted = if self.doc_watch.automation.contains_key(&doc.0) {
@@ -587,7 +593,8 @@ impl PhotocraftApp {
     /// The document in front has unsaved changes and its file changed: ask whether to read it
     /// again. A document whose changes were undone meanwhile just reloads.
     fn ask_about_changed_file(&mut self) {
-        let Some(st) = self.session.active() else { return };
+        // While the file may hold another document, reading it again could load that one.
+        let Some(st) = self.session.active().filter(|st| !st.file_in_question) else { return };
         let (doc, dirty, name) = (st.doc.id, st.is_dirty(), st.doc.name.clone());
         let Some(change) = self.doc_watch.ask.remove(&doc.0) else { return };
         if !self.still_the_files(&change) {

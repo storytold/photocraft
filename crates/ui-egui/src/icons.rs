@@ -35,6 +35,10 @@ pub const TYPE_ORIENTATION_VERTICAL: &str = "type-orientation-vertical";
 /// The Dynamic Text toggle of the type task bar and the Type options bar.
 pub const TYPE_DYNAMIC: &str = "type-dynamic";
 
+/// The Slice tool's pointer over the canvas: our own knife, its blade tip at the lower left. The toolbar's
+/// `slice_knife` differs per icon set (one set draws scissors), so the pointer has one drawing of its own (#26608).
+pub const SLICE_KNIFE_CURSOR: &str = "slice-knife-cursor";
+
 /// The icon of tool `t`: the one its command names (`ToolCommand`'s `icon` attribute), which the tool rail also draws.
 pub fn tool_icon(t: Tool) -> IconId {
     static ICONS: OnceLock<HashMap<String, Cow<'static, str>>> = OnceLock::new();

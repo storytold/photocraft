@@ -203,7 +203,8 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
 fn unit_view(app: &PhotocraftApp, key: ViewKey) -> Option<(CanvasView, f32)> {
     let (rect, ppp) = canvas_rect(app, key);
     let options = &app.ui.view;
-    let mut view = view_of(app, key)?.canvas_view(rect, 1.0, options.flip_horizontal, options.display_aspect());
+    let shown = view_of(app, key)?;
+    let mut view = shown.canvas_view(rect, 1.0, shown.flip_horizontal, options.display_aspect());
     view.zoom = 1.0;
     Some((view, ppp))
 }
@@ -242,7 +243,7 @@ fn set_zoom(app: &mut PhotocraftApp, key: ViewKey, zoom: f32, animated: bool) {
 }
 
 /// The size of the document `key` shows.
-fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
+pub(crate) fn document_size(app: &PhotocraftApp, key: ViewKey) -> Option<Size> {
     let state = app.session.documents().get(super::tabs::document_index(app, key.doc)?)?;
     Some(Size::new(f64::from(state.doc.size.width), f64::from(state.doc.size.height)))
 }

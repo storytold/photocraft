@@ -227,6 +227,27 @@ fn set_filter_layer_edits_the_filter_in_one_step() {
     assert_eq!(s.active().unwrap().doc.layer(id), doc.layer(id), "a refused edit changes nothing");
 }
 
+/// A filter layer stores the values it renders: scripted numbers past the dialog's range are kept at
+/// its limits, when the layer is made and when its parameters are replaced.
+#[test]
+fn filter_layers_store_scripted_values_at_the_limits() {
+    let (mut s, _) = edge_session();
+    let stored = |s: &Session, id: LayerId| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Filter(f) => f.params.clone(),
+        _ => panic!("not a filter layer"),
+    };
+    let made = s.execute("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 1, "radius": 1001, "threshold": -5})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let p = stored(&s, id);
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(1000.0), Some(0.0)));
+    s.execute("layer.setFilterLayer", json!({"layer": id.0, "params": {"amount": 600, "radius": 2}})).unwrap();
+    let p = stored(&s, id);
+    assert_eq!((p["amount"].as_f64(), p["radius"].as_f64()), (Some(500.0), Some(2.0)));
+    let made = s.execute("layer.newFilterLayer.noise.dustAndScratches", json!({"radius": 600, "threshold": 300})).unwrap();
+    let p = stored(&s, LayerId(made["layer"].as_u64().unwrap()));
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(500.0), Some(255.0)));
+}
+
 /// An edit beneath a filter layer can change pixels past its own bounds, so the whole canvas is
 /// redrawn; a step that changes no pixels still redraws nothing.
 #[test]
@@ -247,6 +268,43 @@ fn create_clipping_mask_refuses_a_filter_layer() {
     let id = new_blur_layer(&mut s, 2.0);
     assert!(s.execute("layer.createClippingMask", json!({"layer": id.0})).is_err());
     assert!(!s.active().unwrap().doc.layer(id).unwrap().clipped);
+}
+
+/// `layer.setProps` refuses to clip a filter layer as Create Clipping Mask does, also as one of
+/// several layers, and a refused call changes none of them. The layer's other properties, and
+/// `"clipped": false`, still go through.
+#[test]
+fn set_props_refuses_to_clip_a_filter_layer() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let refusal = s.execute("layer.createClippingMask", json!({"layer": id.0})).unwrap_err().to_string();
+    for params in [json!({"clipped": true}), json!({"layers": [edge.0, id.0], "clipped": true, "opacity": 0.5})] {
+        let refused = s.execute("layer.setProps", params.clone()).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(refusal.clone()), "{params}");
+    }
+    let st = s.active().unwrap();
+    assert!(st.doc.layers == before.layers, "a refused call changes no layer");
+    assert_eq!(st.history.past_len(), steps, "a refused call adds no History step");
+    s.execute("layer.setProps", json!({"layer": id.0, "clipped": false, "opacity": 0.5})).unwrap();
+    assert!(s.active().unwrap().doc.layer(id).unwrap().opacity < 1.0);
+}
+
+/// The refusal comes before a floating selection drops: dropping it would add a Move step and
+/// discard the redo states.
+#[test]
+fn set_props_refusing_a_filter_layer_leaves_a_floating_selection_floating() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    s.execute("layer.select", json!({"layer": edge.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 10})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.setProps", json!({"layer": id.0, "clipped": true})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no Move step");
 }
 
 /// A pixel layer, opaque `rgb` over `rect` and transparent elsewhere.

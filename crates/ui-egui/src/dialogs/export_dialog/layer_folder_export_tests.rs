@@ -88,6 +88,25 @@ fn ascii_case_variants_share_probes_and_keep_their_spelling() {
 }
 
 #[test]
+fn canonically_equivalent_short_stems_share_numbered_probes() {
+    let docs: Vec<_> = (0..1024)
+        .map(|mask| {
+            let spelling: String = (0..10).map(|bit| if mask & (1 << bit) == 0 { "é" } else { "e\u{301}" }).collect();
+            named(&spelling)
+        })
+        .collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, (doc, name)) in docs.iter().zip(names).rev().enumerate() {
+        assert_eq!(name, generated_export_name(&doc.name, "png", (i > 0).then_some(i as u64)));
+    }
+}
+
+#[test]
 fn remembered_suffixes_keep_the_first_available_name_across_literal_gaps_and_aliases() {
     // Top first. The slash and colon produce the same stem; literals take 1 and 3, then 5 after 2 was chosen.
     let layers = ["a/b", "A_B-1", "a_b-3", "a:b", "a_b-5", "a/b", "a:b", "CON", "CON_", "CON", "...", "layer", " . ", "ς", "σ", "ς", "K", "K", "K"];

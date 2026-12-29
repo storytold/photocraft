@@ -353,7 +353,7 @@ pub(crate) fn named_layer_enabled(id: &str, s: &Session, p: &Value) -> Option<st
         return None;
     }
     Some(target(s, p).map_err(|e| e.to_string()).and_then(|layer| match id {
-        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::pixel_layer_id(s, layer).map(|_| ()),
+        CONTENT_AWARE_SCALE => crate::edit_menu_cmds::content_aware_scale_layer(s, layer).map(|_| ()),
         PERSPECTIVE => pixel_layer_kind_of(s, layer, "layer").and_then(|()| perspective_selection(s, layer)),
         _ => pixel_layer_kind_of(s, layer, "layer"),
     }))
@@ -636,11 +636,22 @@ fn liquify(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Lifts the selected pixels (when there is a selection), deforms them with `f` and puts them
-/// back over the rest; without a selection deforms the whole surface.
-fn deform_selected(cmd: &str, label: &str, surf: &Surface, sel: Option<&Surface>, f: impl FnOnce(&Surface) -> Result<Surface>) -> Result<Surface> {
+/// back over the rest; without a selection deforms the whole surface. `canvas` counts only with a
+/// selection: given for a layer's pixels, `None` for a mask's.
+fn deform_selected(
+    cmd: &str,
+    label: &str,
+    surf: &Surface,
+    sel: Option<&Surface>,
+    canvas: Option<Rect>,
+    f: impl FnOnce(&Surface) -> Result<Surface>,
+) -> Result<Surface> {
     match sel {
         Some(sel) => {
-            let (lifted, mut rest) = crate::transform_cmds::split_selected(surf, sel)?;
+            let (lifted, mut rest) = match canvas {
+                Some(canvas) => crate::transform_cmds::split_layer_pixels(surf, sel, canvas)?,
+                None => crate::transform_cmds::split_selected(surf, sel)?,
+            };
             if lifted.content_bounds().is_empty() {
                 return Err(bad(cmd, format!("Could not use {label} because the selected area is empty.")));
             }
@@ -676,11 +687,12 @@ fn puppet(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         s.active().and_then(|d| d.doc.layer(id)).and_then(|l| l.mask.as_ref()).filter(|m| m.linked && !follows_target(cmd, p)).map(|m| m.surface.clone());
     let moved_mask: Arc<Mutex<Option<Surface>>> = Arc::default();
     let left = moved_mask.clone();
+    let on_mask = follows_target(cmd, p);
     // Whether `run_on_layer` writes the selection back: not for a targeted mask or colour channel.
-    let carries = !follows_target(cmd, p) && crate::color_channels::target(s, p)?.is_none();
-    let layer_fn: LayerFn = Box::new(move |surf, sel, _, ctl| {
+    let carries = !on_mask && crate::color_channels::target(s, p)?.is_none();
+    let layer_fn: LayerFn = Box::new(move |surf, sel, canvas, ctl| {
         let mut moved_selection = None;
-        let pixels = deform_selected(&name, "Puppet Warp", surf, sel.as_ref(), |x| {
+        let pixels = deform_selected(&name, "Puppet Warp", surf, sel.as_ref(), (!on_mask).then_some(canvas), |x| {
             let b = x.content_bounds();
             if b.is_empty() {
                 return Ok(x.clone());
@@ -737,7 +749,8 @@ fn perspective(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
         p,
         true,
         Box::new(move |surf, _, _, ctl| {
-            deform_selected(&name, "Perspective Warp", surf, None, |x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled)).map(Some)
+            deform_selected(&name, "Perspective Warp", surf, None, None, |x| perspective_surface_with(x, &warped, it, ctl)?.ok_or(EngineError::Cancelled))
+                .map(Some)
         }),
         mask_fn,
         None,
