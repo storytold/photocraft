@@ -520,8 +520,9 @@ fn idle_frames_never_read_the_os_clipboard() {
     assert!(h.state().session.clipboard.is_none());
 }
 
-/// #2928: with the layer mask targeted, ⌘C copies the mask's values as grayscale, not the
-/// layer's pixels — so ⌘V (targeting another layer's mask, #1035) moves the mask itself.
+/// #2928: with the layer mask targeted, ⌘C of a selection copies the mask's values as grayscale, not the
+/// layer's pixels — so ⌘V (targeting another layer's mask, #1035) moves the mask itself. Without a selection
+/// ⌘C takes the whole layer (#22344).
 #[test]
 fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     let (os, reads) = (OsClip::default(), Arc::default());
@@ -533,7 +534,7 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     app.run("edit.fill", serde_json::json!({"color": "#000000"})).unwrap();
     app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
     app.run("edit.fill", serde_json::json!({"color": "#ffffff", "target": "mask"})).unwrap();
-    app.run("select.deselect", serde_json::json!({})).unwrap();
+    app.run("select.all", serde_json::json!({})).unwrap();
     app.ui.mask_target = true;
     let app_ctx = app.ctx().clone();
     crate::menus::invoke(&mut app, &app_ctx, "edit.copy", serde_json::json!({})).unwrap();
@@ -548,6 +549,62 @@ fn copy_with_the_mask_targeted_copies_the_mask_not_the_pixels() {
     let px = clip.surface.rgba(6, 6);
     assert!(px[0] > 0.99 && px[3] > 0.99, "white mask values: {px:?}");
     assert!(clip.surface.rgba(20, 20)[0] < 0.01, "the hidden area copies as black");
+}
+
+/// #22344: without a selection, Copy takes the whole layer although its mask is targeted, as it is on a new
+/// adjustment layer, and Paste adds that layer with its mask: no white pixel layer, nothing written into a mask.
+#[test]
+fn copy_and_paste_with_the_mask_targeted_keep_the_layer() {
+    use photocraft_doc::LayerContent;
+    for adjustment in [true, false] {
+        for in_channels_panel in [false, true] {
+            let mut app = app_with_os_clipboard(&OsClip::default(), &Arc::default());
+            if adjustment {
+                app.run("layer.newAdjustmentLayer.brightnessContrast", serde_json::json!({"brightness": 40})).unwrap();
+                assert!(app.ui.mask_target, "a new adjustment layer targets its mask");
+            } else {
+                app.run("layer.new.layer", serde_json::json!({})).unwrap();
+                app.run("edit.fill", serde_json::json!({"color": "#808080"})).unwrap();
+                app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+            }
+            app.run("select.rect", serde_json::json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+            app.run("edit.fill", serde_json::json!({"color": "#000000", "target": "mask"})).unwrap();
+            app.run("select.deselect", serde_json::json!({})).unwrap();
+            let target_mask = |app: &mut PhotocraftApp| {
+                app.ui.mask_target = true;
+                if in_channels_panel {
+                    app.session.active_mut().unwrap().channel_view.target = photocraft_engine::channel_cmds::ChannelTarget::LayerMask;
+                }
+            };
+            target_mask(&mut app);
+            let source = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).unwrap().clone();
+            let ctx = app.ctx().clone();
+            crate::menus::invoke(&mut app, &ctx, "edit.copy", serde_json::json!({})).unwrap();
+            // Over the copied layer, whose mask is still targeted, and over a masked layer of another document.
+            for (paste, other_document) in [("edit.paste", false), ("edit.pasteSpecial.pasteInPlace", true)] {
+                if other_document {
+                    app.run("file.new", serde_json::json!({"width": 64, "height": 64})).unwrap();
+                    app.run("layer.new.layer", serde_json::json!({})).unwrap();
+                    app.run("layer.layerMask.revealAll", serde_json::json!({})).unwrap();
+                    target_mask(&mut app);
+                }
+                let case = format!("adjustment {adjustment}, Channels panel {in_channels_panel}, {paste}");
+                let below = app.session.active().and_then(|st| st.doc.layer(st.active_layer?)).unwrap().clone();
+                let layers = app.session.active().unwrap().doc.layer_count();
+                crate::menus::invoke(&mut app, &ctx, paste, serde_json::json!({})).unwrap();
+                let st = app.session.active().unwrap();
+                assert_eq!(st.doc.layer_count(), layers + 1, "{case}: the paste made a layer");
+                let pasted = st.doc.layer(st.active_layer.unwrap()).unwrap();
+                match (&pasted.content, &source.content) {
+                    (LayerContent::Adjustment(pasted), LayerContent::Adjustment(copied)) => assert!(pasted == copied, "{case}: its settings"),
+                    (pasted, _) => assert!(!adjustment && matches!(pasted, LayerContent::Raster(_)), "{case}: a layer of the copied kind"),
+                }
+                let mask = pasted.mask.as_ref().unwrap_or_else(|| panic!("{case}: the mask came along"));
+                assert!(mask.value(6, 6) < 0.01 && mask.value(20, 20) > 0.99, "{case}: the mask keeps its values");
+                assert!(st.doc.layer(below.id).unwrap().mask == below.mask, "{case}: nothing is written into the targeted mask");
+            }
+        }
+    }
 }
 
 /// #1035: with the layer mask targeted (its thumbnail clicked), ⌘V pastes the clipboard's
