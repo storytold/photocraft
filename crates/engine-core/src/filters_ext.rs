@@ -539,17 +539,27 @@ fn uses_colours(id: &str) -> bool {
         || crate::gallery_cmds::uses_colours(id)
 }
 
-/// Tiles fills the gaps on each ink as if that ink were selected alone (#32178). The visible
-/// all-inks swatches are a separate pair. Capture the single-channel pair for the preview too,
-/// since its temporary session doesn't have the user's saved swatches.
+/// Tiles fills the gaps on each ink as if that ink were selected alone (#32178), with the swatches that ink is shown
+/// with: the pair put aside while several inks are targeted (the visible all-inks swatches are a separate pair), or the
+/// live pair while one ink is (a lone ink of a converted Grayscale document counts every ink as targeted). The preview's
+/// temporary session doesn't have the user's swatches, and its own targeting of the composite switches to its defaults,
+/// so the pair is given as explicit parameters. Parameters the caller gave stay.
 pub fn supply_tiles_ink_colours(s: &Session, id: &str, params: &mut Value) {
-    if id == "filter.stylize.tiles"
-        && s.tools.several_on
-        && (s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, params))
-            || params.get("target").is_none_or(Value::is_null) && crate::channel_cmds::filters_every_ink(s, id, params))
-        && let Value::Object(m) = params
-    {
-        let [fg, bg] = s.tools.other_colors;
+    if id != "filter.stylize.tiles" {
+        return;
+    }
+    let Some(st) = s.active() else { return };
+    let on_inks = crate::channel_cmds::is_multichannel_ink(&st.doc, params)
+        || params.get("target").is_none_or(Value::is_null) && crate::channel_cmds::filters_every_ink(s, id, params);
+    let tools = &s.tools;
+    let [fg, bg] = if tools.several_on {
+        tools.other_colors
+    } else if tools.alpha_swatches {
+        [tools.foreground, tools.background]
+    } else {
+        return;
+    };
+    if on_inks && let Value::Object(m) = params {
         m.entry("foreground").or_insert_with(|| json!(fg));
         m.entry("background").or_insert_with(|| json!(bg));
     }
