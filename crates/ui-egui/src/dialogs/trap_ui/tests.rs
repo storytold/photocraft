@@ -291,6 +291,7 @@ fn harness() -> H {
 
 #[test]
 fn opening_selection_tab_steps_and_escape_leave_the_document_untouched() {
+    let _shared = crate::i18n::lock_shared_number_format();
     let mut h = harness();
     let before = steps(h.state());
     assert!(h.get_by_role_and_label(Role::SpinButton, "Width").is_focused());
@@ -320,6 +321,7 @@ fn opening_selection_tab_steps_and_escape_leave_the_document_untouched() {
 
 #[test]
 fn letters_keep_the_old_width_and_the_wrong_decimal_mark_uses_the_minimum() {
+    let _shared = crate::i18n::lock_shared_number_format();
     let mut h = harness();
     let mark = Env::of_root(&h.ctx).units().reader(None).decimal_separator();
     let other = if mark == ',' { '.' } else { ',' };
@@ -338,6 +340,7 @@ fn letters_keep_the_old_width_and_the_wrong_decimal_mark_uses_the_minimum() {
 
 #[test]
 fn fractional_steps_and_enter_apply_the_displayed_width_once() {
+    let _shared = crate::i18n::lock_shared_number_format();
     let mut h = harness();
     let before = steps(h.state());
     h.get_by_role_and_label(Role::ComboBox, "Width unit").click();
