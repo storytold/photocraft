@@ -1,6 +1,6 @@
-//! #19890: a value typed into the Layers panel's Opacity or Fill field changes nothing until Tab or Enter, and
-//! Escape leaves the layer and the History as they were, as in the reference application. The real window, the
-//! real keys.
+//! #19890: a value typed into the Layers panel's Opacity or Fill field is one named History state
+//! once Tab or Enter commits it, as in the reference application (`layers_field_focus_release_tests` has the typing
+//! before that and Escape). The real window, the real keys.
 
 use egui::Key;
 use egui::accesskit::Role;
@@ -27,19 +27,6 @@ fn type_into(h: &mut H, name: &str, text: &str) {
     h.run_steps(2);
     h.event(egui::Event::Text(text.into()));
     h.run_steps(3);
-}
-
-#[test]
-fn typing_changes_nothing_and_escape_leaves_no_state() {
-    for name in ["Opacity", "Fill"] {
-        let mut h = opacity_fill_harness();
-        let before = layer_and_history(&h);
-        type_into(&mut h, name, "30");
-        assert_eq!(layer_and_history(&h), before, "typing in {name} changes neither the layer nor the History");
-        h.key_press(Key::Escape);
-        h.run_steps(4);
-        assert_eq!(layer_and_history(&h), before, "Escape in {name} leaves the value and the History as they were");
-    }
 }
 
 #[test]

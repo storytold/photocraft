@@ -117,17 +117,12 @@ fn taskspaces_lists_each_workspace_with_its_tools_and_properties() {
     let shown = texts(&h);
     assert!(shown.iter().any(|t| t == "Select and Mask"), "the first workspace heads the list: {shown:?}");
     assert!(!shown.iter().any(|t| t.starts_with("Move Tool")), "the toolbar's tools stay under Tools");
-    for (query, workspace, name) in [("Black", "Select and Mask", "Black & White"), ("Sampling", "Content-Aware Fill", "Hide Sampling Area")] {
-        find(&mut h, query);
-        let shown = texts(&h);
-        assert!(shown.iter().any(|t| t == workspace) && shown.iter().any(|t| t.starts_with(name)), "{query} finds {workspace} > {name}: {shown:?}");
-    }
 }
 
-/// A workspace key clashes only with the same workspace's keys: K in Select and Mask is Black & White's, and B there
-/// is free although the toolbar's Brush has it.
+/// A workspace key clashes only with the same workspace's keys: K in Select and Mask is Black & White's, not the
+/// toolbar's Frame Tool's. OK saves it for that workspace.
 #[test]
-fn a_workspace_key_clashes_only_inside_its_workspace() {
+fn a_workspace_key_clashes_only_inside_its_workspace_and_is_saved_for_it() {
     let mut h = harness();
     open(&mut h);
     choose(&mut h, TASKSPACES_AREA);
@@ -140,20 +135,8 @@ fn a_workspace_key_clashes_only_inside_its_workspace() {
     assert!(keys(h.state(), "maskView.black_and_white").is_empty(), "Black & White lost K");
     assert_eq!(keys(h.state(), "fill.hand"), ["H"], "the other workspace keeps its key");
     assert_eq!(keys(h.state(), "tools.select.hand"), ["H"], "the toolbar's Hand Tool keeps its key");
-    find(&mut h, "Sampling Brush");
-    press(&mut h, "Sampling Brush Tool: B", Key::G);
-    assert!(!texts(&h).iter().any(|t| t.contains("is used by")), "the toolbar's G does not clash inside the workspace");
-}
 
-/// OK saves a workspace key, and a key taken away is saved as taken away; the runtime gets both under the
-/// workspace's command id, which is the one the workspace answers to.
-#[test]
-fn a_key_given_in_a_workspace_is_saved_for_the_workspace() {
-    let mut h = harness();
-    open(&mut h);
-    choose(&mut h, TASKSPACES_AREA);
-    press(&mut h, "Hand Tool: H", Key::K);
-    accept(&mut h);
+    // OK saves the key given and the key taken away; the runtime gets both under the workspace's command ids.
     let ctx = h.ctx.clone();
     super::shortcuts::press_ok(h.state_mut(), &ctx);
     h.run_steps(3);

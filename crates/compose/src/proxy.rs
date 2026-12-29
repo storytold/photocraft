@@ -4,9 +4,11 @@
 //! channel thumbnails, histograms, file previews), where a full-resolution composite of a 200 MP
 //! document would cost seconds and gigabytes.
 
-use photocraft_doc::{Document, Layer, LayerContent, Size, SmartObject};
-use photocraft_geom::{Affine, Rect};
-use photocraft_raster::Surface;
+use photocraft_doc::{BlendMode, Document, Effect, Layer, LayerContent, Size, SmartObject};
+use photocraft_geom::{Affine, Rect, TILE_SIZE, TileCoord};
+use photocraft_raster::{Surface, Tile};
+use std::ops::Range;
+use std::sync::Arc;
 
 /// Nearest-neighbour downsample of a surface by integer factor `k` (document coordinates / k).
 pub fn downsample(s: &Surface, k: u32) -> Surface {
@@ -18,58 +20,187 @@ pub fn downsample(s: &Surface, k: u32) -> Surface {
     // Surfaces span at most ±2^30 px; larger factors reduce everything to one pixel anyway.
     let k = k.min(1 << 20) as i32;
     let bpp = s.format().bytes_per_pixel();
-    let ceil = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
-    // The output pixels the content covers; pixel x samples source x*k.
-    let (x0, x1, y0, y1) = (b.x0.div_euclid(k), ceil(b.x1), b.y0.div_euclid(k), ceil(b.y1));
-    let whole = Rect::new(x0, y0, x1, y1);
-    // Only output tiles that some stored source tile feeds are built: the gap between distant
-    // tiles stays the default pixel (which is what the source holds there) instead of being read
-    // and written as dense rows. Each tile is read a row at a time, so the scratch is one tile.
+    let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
+    let area = Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1));
+    let (kk, side) = (i64::from(k), i64::from(TILE_SIZE));
+    // The source pixel that result pixel `v` samples, kept on the surface: the first pixel of a surface at the
+    // i32 limit would sample below it.
+    let source = |v: i32| (i64::from(v) * kk).max(i64::from(i32::MIN));
+    // The source tile that result pixel `from` samples, and where the pixels sampling it end.
+    let run = |from: i32, end: i32| {
+        let at = source(from);
+        let tile = at.div_euclid(side);
+        let next = (tile + 1) * side;
+        // A pixel kept on the surface is a run of its own: the ones after it sample every `k`-th from their own place.
+        let stop = if at == i64::from(from) * kk { next.div_euclid(kk) + i64::from(next.rem_euclid(kk) != 0) } else { i64::from(from) + 1 };
+        (tile as i32, stop.min(i64::from(end)) as i32)
+    };
+    // One job per result tile and row of source tiles, holding each source tile while it picks
+    // from it: a tile on the scratch disk is read back once, not once per row, and a result of a
+    // tile or two (a thumbnail) still reads its rows of source tiles in parallel.
+    let row_bytes = TILE_SIZE as usize * bpp;
+    let fill_band = |(rows, xs, ys, ty): (&mut [u8], Range<i32>, Range<i32>, i32)| {
+        let at = |x: i64, y: i64| y as usize * row_bytes + x.rem_euclid(side) as usize * bpp;
+        let mut x = xs.start;
+        while x < xs.end {
+            let (tx, x_end) = run(x, xs.end);
+            if let Some(src) = s.tile(TileCoord { tx, ty }) {
+                let src = src.bytes();
+                for y in ys.clone() {
+                    let to = at(i64::from(x), i64::from(y - ys.start));
+                    let from = at(source(x), source(y).rem_euclid(side));
+                    pick(&mut rows[to..to + (x_end - x) as usize * bpp], &src[from..], bpp, k as usize);
+                }
+            }
+            x = x_end;
+        }
+    };
+    let fill = |dst: &mut [u8], a: Rect| {
+        let mut rest = &mut dst[i64::from(a.y0).rem_euclid(side) as usize * row_bytes..];
+        let mut bands = Vec::new();
+        let mut y = a.y0;
+        while y < a.y1 {
+            let (ty, y_end) = run(y, a.y1);
+            let (rows, below) = rest.split_at_mut((y_end - y) as usize * row_bytes);
+            bands.push((rows, a.x0..a.x1, y..y_end, ty));
+            (rest, y) = (below, y_end);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if super::par::multithreaded() {
+            use rayon::prelude::*;
+            bands.into_par_iter().for_each(fill_band);
+            return;
+        }
+        bands.into_iter().for_each(fill_band);
+    };
+    let tile = |c: TileCoord| (c, out.filled_tile(|dst| fill(dst, c.rect().intersect(&area))));
+    // Only result tiles that some stored source tile feeds are built: the gap between distant tiles stays the
+    // default pixel (which is what the source holds there) instead of being visited tile by tile.
     let mut todo = std::collections::BTreeSet::new();
     for (c, _) in s.tiles() {
         let r = c.rect();
-        let lower = |v: i32| if v == i32::MIN { v.div_euclid(k) } else { ceil(v) };
-        let reach = Rect::new(lower(r.x0), lower(r.y0), ceil(r.x1), ceil(r.y1)).intersect(&whole);
-        todo.extend(reach.tiles());
+        let lower = |v: i32| if v == i32::MIN { v.div_euclid(k) } else { up(v) };
+        todo.extend(Rect::new(lower(r.x0), lower(r.y0), up(r.x1), up(r.y1)).intersect(&area).tiles());
     }
-    let mut chunk = Vec::new();
-    for t in todo {
-        let o = t.rect().intersect(&whole);
-        if o.is_empty() {
-            continue;
-        }
-        let (w, h) = (o.width() as usize, o.height() as usize);
-        chunk.clear();
-        chunk.resize(w * h * bpp, 0u8);
-        // A very wide source row (large `k`) is read pixel by pixel instead of whole.
-        let wide = (w as u64) * u64::from(k.unsigned_abs()) > 1 << 16;
-        let fill = |(row, oy): (&mut [u8], i32)| {
-            let sy = oy.saturating_mul(k);
-            let src = if wide { Vec::new() } else { s.to_interleaved(Rect::new(o.x0.saturating_mul(k), sy, o.x1.saturating_mul(k), sy.saturating_add(1))) };
-            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
-                if wide {
-                    let sx = (o.x0.saturating_add(i as i32)).saturating_mul(k);
-                    px.copy_from_slice(&s.to_interleaved(Rect::new(sx, sy, sx.saturating_add(1), sy.saturating_add(1))));
-                } else if let Some(from) = (i * k as usize * bpp).checked_add(bpp).and_then(|end| src.get(i * k as usize * bpp..end)) {
-                    // Saturated edges (a surface at the i32 limits) can make `src` shorter than expected.
-                    px.copy_from_slice(from);
+    let tiles: Vec<(TileCoord, Arc<Tile>)> = super::par::map(&todo.into_iter().collect::<Vec<_>>(), |c| tile(*c));
+    out.put_tiles(tiles);
+    out
+}
+
+/// `s` reduced by `k` as [`downsample`], each pixel the average of the `k` × `k` it stands for, colour weighted by
+/// alpha: fine texture keeps its look instead of turning to noise. `size` is the document's: a last column or row that
+/// is only partly in the document averages that part, so an opaque layer stays opaque up to the edge.
+pub fn downsample_average(s: &Surface, k: u32, size: Size) -> Surface {
+    if k <= 1 {
+        return s.clone();
+    }
+    let k = k.min(1 << 10) as i32;
+    let small = reduced_bounds(s, k);
+    let average = |r: Rect| average_cells(s, k, size, r);
+    let tiles: Vec<Rect> = small.tiles().map(|c| c.rect().intersect(&small)).collect();
+    let tiles: Vec<_> = super::par::map(&tiles, |r| average(*r)).into_iter().flatten().collect();
+    let mut out = Surface::with_default(s.format(), &s.default_pixel());
+    out.write_regions_par(&tiles.iter().map(|(r, px)| (*r, px.as_slice())).collect::<Vec<_>>());
+    out
+}
+
+/// The cells `s` reduced by `k` covers.
+fn reduced_bounds(s: &Surface, k: i32) -> Rect {
+    let b = s.tile_bounds();
+    let up = |v: i32| v.div_euclid(k) + i32::from(v.rem_euclid(k) != 0);
+    Rect::new(b.x0.div_euclid(k), b.y0.div_euclid(k), up(b.x1), up(b.y1))
+}
+
+/// The averaged cells `r` of `s` reduced by `k` ([`downsample_average`]) and their samples; `None` where `s` has no
+/// tile in them.
+fn average_cells(s: &Surface, k: i32, size: Size, r: Rect) -> Option<(Rect, Vec<f32>)> {
+    let (n, alpha) = (s.channels(), s.format().alpha);
+    // How many of the pixels of column (or row) `at` lie before the document's `end`; all, off the document.
+    let within = |at: i32, end: u32| match i64::from(end) - i64::from(at) * i64::from(k) {
+        left if (1..i64::from(k)).contains(&left) => left as usize,
+        _ => k as usize,
+    };
+    let from = Rect::new(r.x0.saturating_mul(k), r.y0.saturating_mul(k), r.x1.saturating_mul(k), r.y1.saturating_mul(k));
+    if !s.has_tiles_in(from) {
+        return None;
+    }
+    let w = r.width() as usize * n;
+    let mut out = vec![0.0f32; w * r.height() as usize];
+    let mut row = vec![0.0f32; from.width() as usize * n];
+    let cols: Vec<usize> = (r.x0..r.x1).map(|x| within(x, size.width)).collect();
+    for (line, at) in out.chunks_exact_mut(w).zip(r.y0..r.y1) {
+        let rows = within(at, size.height);
+        for y in (at.saturating_mul(k)..).take(rows) {
+            row.fill(0.0);
+            s.read_samples_into(Rect::new(from.x0, y, from.x1, y.saturating_add(1)), &mut row);
+            for ((sum, cell), &cols) in line.chunks_exact_mut(n).zip(row.chunks_exact(n * k as usize)).zip(&cols) {
+                for px in cell.chunks_exact(n).take(cols) {
+                    let a = if alpha { px[n - 1] } else { 1.0 };
+                    let (color, last) = sum.split_at_mut(n - usize::from(alpha));
+                    color.iter_mut().zip(px).for_each(|(sum, v)| *sum += v * a);
+                    last.iter_mut().for_each(|sum| *sum += a);
                 }
             }
-        };
-        let rows = (w * bpp).max(1);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            use rayon::prelude::*;
-            chunk.par_chunks_mut(rows).zip(o.y0..o.y1).for_each(fill);
         }
-        #[cfg(target_arch = "wasm32")]
-        chunk.chunks_mut(rows).zip(o.y0..o.y1).for_each(fill);
-        out.write_interleaved(o, &chunk);
+        for (px, &cols) in line.chunks_exact_mut(n).zip(&cols) {
+            let count = (cols * rows) as f32;
+            let (color, last) = px.split_at_mut(n - usize::from(alpha));
+            let weight = last.first().copied().unwrap_or(count);
+            color.iter_mut().for_each(|v| *v = if weight > 0.0 { *v / weight } else { 0.0 });
+            last.iter_mut().for_each(|v| *v /= count);
+        }
+    }
+    Some((r, out))
+}
+
+/// `small`, the reduction of a surface by [`downsample_average`] at `k`, moved by (`dx`, `dy`) cells to stand for `s`,
+/// that surface moved by about as many pixels as that. The document's last column and row, when `k` does not divide its
+/// size, average only the part inside it: the cells there and those the old ones moved to are averaged again from
+/// `s`, so the edge stays as opaque as in a fresh reduction.
+pub fn translate_average(small: &Surface, s: &Surface, k: u32, size: Size, dx: i32, dy: i32) -> Surface {
+    let mut out = small.translated(dx, dy, small.tile_bounds());
+    let k = k.min(1 << 10) as i32;
+    if k <= 1 {
+        return out;
+    }
+    let area = reduced_bounds(s, k);
+    // The partly covered cell of a side, and the one the moved copy holds the old partial cell in.
+    let edge = |len: u32, by: i32| {
+        let partly = by != 0 && !len.is_multiple_of(k as u32);
+        partly.then(|| (len / k as u32) as i32).map(|e| [e, e.saturating_add(by)])
+    };
+    let mut strips = Vec::new();
+    for x in edge(size.width, dx).into_iter().flatten() {
+        strips.push(Rect::new(x, area.y0, x.saturating_add(1), area.y1));
+    }
+    for y in edge(size.height, dy).into_iter().flatten() {
+        strips.push(Rect::new(area.x0, y, area.x1, y.saturating_add(1)));
+    }
+    for r in strips.into_iter().map(|r| r.intersect(&area)).filter(|r| !r.is_empty()) {
+        match average_cells(s, k, size, r) {
+            Some((r, px)) => out.write_regions_par(&[(r, px.as_slice())]),
+            None => out.fill_rect(r, &s.default_pixel()),
+        }
     }
     out
 }
 
-fn shrink_layer(l: &mut Layer, k: u32) {
+/// Fills `dst` with every `k`-th pixel of `src`. The common pixel sizes copy without a call per pixel.
+fn pick(dst: &mut [u8], src: &[u8], bpp: usize, k: usize) {
+    fn sized<const N: usize>(dst: &mut [u8], src: &[u8], k: usize) {
+        for (d, s) in dst.as_chunks_mut::<N>().0.iter_mut().zip(src.as_chunks::<N>().0.iter().step_by(k)) {
+            *d = *s;
+        }
+    }
+    match bpp {
+        1 => sized::<1>(dst, src, k),
+        4 => sized::<4>(dst, src, k),
+        8 => sized::<8>(dst, src, k),
+        _ => dst.chunks_exact_mut(bpp).zip(src.chunks_exact(bpp).step_by(k)).for_each(|(d, s)| d.copy_from_slice(s)),
+    }
+}
+
+fn shrink_layer(l: &mut Layer, k: u32, shrink: &mut dyn FnMut(&Surface, u32) -> Surface) {
     if let Some(f) = &mut l.frame {
         f.transform = Affine::scale(1.0 / f64::from(k)).mul(&f.transform);
         if let Some(s) = &mut f.stroke {
@@ -80,13 +211,13 @@ fn shrink_layer(l: &mut Layer, k: u32) {
         }
     }
     if let Some(m) = &mut l.mask {
-        m.surface = downsample(&m.surface, k);
+        m.surface = shrink(&m.surface, k);
     }
     if let Some(fc) = &mut l.fill_cache {
-        fc.surface = downsample(&fc.surface, k);
+        fc.surface = shrink(&fc.surface, k);
     }
     match &mut l.content {
-        LayerContent::Raster(s) => *s = downsample(s, k),
+        LayerContent::Raster(s) => *s = shrink(s, k),
         LayerContent::Group(g) => {
             if let Some(ab) = &mut g.artboard {
                 let divisor = i64::from(k);
@@ -98,12 +229,12 @@ fn shrink_layer(l: &mut Layer, k: u32) {
                 ab.rect = Rect::new(edge(ab.rect.x0), edge(ab.rect.y0), edge(ab.rect.x1), edge(ab.rect.y1));
             }
             for c in &mut g.children {
-                shrink_layer(c, k);
+                shrink_layer(c, k, shrink);
             }
         }
-        LayerContent::Text(t) => t.cache = t.cache.as_ref().map(|s| downsample(s, k)),
-        LayerContent::Shape(sh) => sh.cache = sh.cache.as_ref().map(|s| downsample(s, k)),
-        LayerContent::Smart(so) => shrink_smart(so, k),
+        LayerContent::Text(t) => t.cache = t.cache.as_ref().map(|s| shrink(s, k)),
+        LayerContent::Shape(sh) => sh.cache = sh.cache.as_ref().map(|s| shrink(s, k)),
+        LayerContent::Smart(so) => shrink_smart(so, k, shrink),
         LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
     }
 }
@@ -112,10 +243,10 @@ fn shrink_layer(l: &mut Layer, k: u32) {
 /// placement too. A preview that adds a smart filter re-renders the source through the placement;
 /// left in full-size document coordinates, that render came out `k` times too large on the proxy
 /// canvas, so the Curves preview on a smart object zoomed in (#5766).
-fn shrink_smart(so: &mut SmartObject, k: u32) {
-    so.cache = so.cache.as_ref().map(|s| downsample(s, k));
+fn shrink_smart(so: &mut SmartObject, k: u32, shrink: &mut dyn FnMut(&Surface, u32) -> Surface) {
+    so.cache = so.cache.as_ref().map(|s| shrink(s, k));
     if let Some(m) = &mut so.filter_mask {
-        m.surface = downsample(&m.surface, k);
+        m.surface = shrink(&m.surface, k);
     }
     let s = 1.0 / f64::from(k);
     so.transform = Affine::scale(s).mul(&so.transform);
@@ -131,21 +262,26 @@ fn shrink_smart(so: &mut SmartObject, k: u32) {
 /// selection scales with it, so a filter previewed on the proxy stays inside the (feathered)
 /// selection exactly as the full-size result does.
 pub fn proxy_document(doc: &Document, k: u32) -> Document {
+    proxy_document_with(doc, k, &mut downsample)
+}
+
+/// [`proxy_document`] with every surface reduced by `shrink`.
+pub fn proxy_document_with(doc: &Document, k: u32, shrink: &mut dyn FnMut(&Surface, u32) -> Surface) -> Document {
     let mut p = doc.clone();
     if k <= 1 {
         return p;
     }
     p.size = Size::new(doc.size.width.div_ceil(k), doc.size.height.div_ceil(k));
     for l in &mut p.layers {
-        shrink_layer(l, k);
+        shrink_layer(l, k, shrink);
     }
     // Spot channels are printed under Multichannel composites.
     for c in &mut p.channels {
-        c.surface = downsample(&c.surface, k);
+        c.surface = shrink(&c.surface, k);
     }
-    p.selection = p.selection.as_ref().map(|s| downsample(s, k));
+    p.selection = p.selection.as_ref().map(|s| shrink(s, k));
     if let Some(mask) = &mut p.quick_mask {
-        mask.surface = downsample(&mask.surface, k);
+        mask.surface = shrink(&mask.surface, k);
     }
     p
 }
@@ -170,7 +306,8 @@ pub fn grain_needs_full_preview(doc: &Document, editing: photocraft_doc::LayerId
 /// document pixels), filter layers (whose filters' sizes are too) and nonempty vector masks (paths
 /// in document coordinates) would not scale with it. Empty vector masks have constant coverage,
 /// including inversion and density. Nonempty paths can still anchor fill layouts even when their
-/// mask density is zero.
+/// mask density is zero. Neither would a spatial adjustment layer's reach (Clarity and Dehaze, in
+/// document pixels).
 pub fn proxy_faithful(doc: &Document) -> bool {
     // Hidden layers (and what they hold) are not composited, so they don't count.
     crate::visible_layers(&doc.layers).iter().all(|l| {
@@ -178,7 +315,39 @@ pub fn proxy_faithful(doc: &Document) -> bool {
             && !crate::effects::has_effects(l)
             && !crate::filter_layer::is_filter(l)
             && l.vector_mask.as_ref().is_none_or(|v| !v.enabled || v.path.is_empty())
+            && !matches!(&l.content, LayerContent::Adjustment(a) if crate::adjust::spatial_reach(a) > 0)
     })
+}
+
+/// The blend modes an effect draws with.
+fn effect_blends(e: &Effect) -> [BlendMode; 2] {
+    let one = match e {
+        Effect::DropShadow(s) | Effect::InnerShadow(s) => &s.common,
+        Effect::OuterGlow(g) | Effect::InnerGlow(g) => &g.common,
+        Effect::Stroke(s) => &s.common,
+        Effect::ColorOverlay { common, .. } | Effect::GradientOverlay { common, .. } | Effect::PatternOverlay { common, .. } => common,
+        Effect::Satin(s) => &s.common,
+        Effect::BevelEmboss(b) => return [b.highlight.blend, b.shadow.blend],
+    };
+    [one.blend; 2]
+}
+
+/// Whether `doc` reduced by averaging ([`downsample_average`]), with its layer effects and vector masks scaled along,
+/// looks like its composite reduced: not where a layer works on single pixels (Threshold, Posterize, Hard Mix,
+/// Dissolve, Grain, an index into a palette) or reaches a distance that stays in document pixels (filter layers, Clarity
+/// and Dehaze).
+pub fn average_faithful(doc: &Document) -> bool {
+    use photocraft_doc::{Adjustment, ColorMode};
+    let by_pixel = |blend: BlendMode| matches!(blend, BlendMode::HardMix | BlendMode::Dissolve);
+    doc.mode != ColorMode::Indexed
+        && crate::visible_layers(&doc.layers).iter().all(|l| {
+            !by_pixel(l.blend)
+                && !(l.effects.enabled && l.effects.items.iter().filter(|e| e.enabled()).flat_map(effect_blends).any(by_pixel))
+                && !needs_grain_grid(l, None)
+                && !crate::filter_layer::is_filter(l)
+                && !matches!(&l.content, LayerContent::Adjustment(a)
+                    if crate::adjust::spatial_reach(a) > 0 || matches!(a, Adjustment::Threshold { .. } | Adjustment::Posterize { .. }))
+        })
 }
 
 #[cfg(test)]
@@ -211,7 +380,7 @@ mod tests {
     }
     use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
     use photocraft_doc::vector::{Knot, Path, Subpath, VectorMask};
-    use photocraft_doc::{Effect, Fill, GradientStyle, LayerMask};
+    use photocraft_doc::{Fill, FxCommon, GradientStyle, LayerMask};
 
     fn two_colors(size: Size, depth: SampleType) -> Document {
         let mut doc = Document::new("mask", size, ColorMode::Rgb, depth);
@@ -257,6 +426,37 @@ mod tests {
         assert_eq!(d.pixel(2, 2)[3], 0.0);
     }
 
+    /// The copy is picked tile by tile: every pixel is still the one at `k` times its position, over
+    /// tile borders, holes and pixel sizes, for factors that do and don't divide a tile.
+    #[test]
+    fn downsample_samples_the_same_pixels_across_tiles() {
+        let formats = [
+            PixelFormat::RGBA8,
+            PixelFormat::GRAY8,
+            PixelFormat::new(ColorMode::Cmyk, SampleType::U8, true),
+            PixelFormat::new(ColorMode::Rgb, SampleType::U16, true),
+            PixelFormat::new(ColorMode::Rgb, SampleType::F32, true),
+        ];
+        for format in formats {
+            let bpp = format.bytes_per_pixel();
+            let mut s = Surface::with_default(format, &vec![1.0; format.channels()]);
+            // The tile between the two rectangles is missing and reads as the default.
+            for r in [Rect::new(-301, -40, 200, 530), Rect::new(520, 3, 777, 300)] {
+                let bytes: Vec<u8> = (0..r.width() as usize * r.height() as usize * bpp).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8 & 0x3f).collect();
+                s.write_interleaved(r, &bytes);
+            }
+            let one = |s: &Surface, x: i32, y: i32| s.to_interleaved(Rect::new(x, y, x + 1, y + 1));
+            for k in [2, 3, 4, 7, 300] {
+                let d = downsample(&s, k as u32);
+                for y in -40 / k - 2..530 / k + 2 {
+                    for x in -301 / k - 2..777 / k + 2 {
+                        assert_eq!(one(&d, x, y), one(&s, x * k, y * k), "{format:?} 1/{k} at {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn downsample_handles_negative_coordinates() {
         let mut s = Surface::new(PixelFormat::RGBA8);
@@ -264,6 +464,88 @@ mod tests {
         let d = downsample(&s, 4);
         assert_eq!(d.pixel(-1, -1), vec![0.0, 1.0, 0.0, 1.0]);
         assert_eq!(d.pixel(0, 0)[3], 0.0);
+    }
+
+    #[test]
+    fn averaged_pixels_mix_colour_by_alpha_at_every_depth_and_side_of_the_origin() {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, depth, true));
+            // Red over half of each 4 x 4 cell, a quarter as much blue, the rest clear.
+            for x in [-4, 256] {
+                s.fill_rect(Rect::new(x, 0, x + 2, 4), &[1.0, 0.0, 0.0, 1.0]);
+                s.fill_rect(Rect::new(x + 2, 0, x + 3, 2), &[0.0, 0.0, 1.0, 1.0]);
+            }
+            let d = downsample_average(&s, 4, Size::new(512, 512));
+            for x in [-1, 64] {
+                let px = d.pixel(x, 0);
+                let near = px.iter().zip([0.8, 0.0, 0.2, 0.625]).all(|(a, b)| (a - b).abs() < 0.003);
+                assert!(near, "{depth:?} at {x}: {px:?}");
+            }
+            assert_eq!(d.pixel(0, 0)[3], 0.0, "{depth:?}");
+        }
+        let mask = LayerMask::reveal_all().surface;
+        assert_eq!(downsample_average(&mask, 4, Size::new(512, 512)).pixel(3, 3), vec![1.0], "a missing tile stays the default");
+    }
+
+    #[test]
+    fn averaging_keeps_a_document_s_edge_opaque_when_k_does_not_divide_its_size() {
+        for (format, px) in [(PixelFormat::RGBA8, &[1.0, 0.0, 0.0, 1.0][..]), (PixelFormat::GRAY8, &[1.0])] {
+            let mut s = Surface::new(format);
+            s.fill_rect(Rect::new(0, 0, 10, 7), px);
+            let d = downsample_average(&s, 4, Size::new(10, 7));
+            for (x, y) in [(1, 0), (2, 0), (1, 1), (2, 1)] {
+                assert_eq!(d.pixel(x, y), px, "at {x}, {y}");
+            }
+            assert_ne!(downsample_average(&s, 4, Size::new(12, 8)).pixel(2, 1), px, "inside the document the layer's own edge is soft");
+        }
+    }
+
+    #[test]
+    fn a_moved_copy_has_the_edge_coverage_of_a_fresh_reduction() {
+        let size = Size::new(10, 7);
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let layer = |r: Rect| {
+            let mut s = Surface::new(PixelFormat::RGBA8);
+            s.fill_rect(r, &red);
+            s
+        };
+        let small = downsample_average(&layer(Rect::new(0, 0, 10, 7)), 4, size);
+        // One cell right: the cells the old edge moved to, and the new edge, are as a fresh reduction has them.
+        let moved = layer(Rect::new(4, 0, 14, 7));
+        let right = translate_average(&small, &moved, 4, size, 1, 0);
+        let fresh = downsample_average(&moved, 4, size);
+        let naive = small.translated(1, 0, small.tile_bounds());
+        for (x, y) in [(0, 0), (1, 0), (2, 0), (3, 0), (1, 1), (3, 1)] {
+            assert_eq!(right.pixel(x, y), fresh.pixel(x, y), "at {x}, {y}");
+        }
+        assert_ne!(naive.pixel(3, 0), fresh.pixel(3, 0), "the plain move keeps the old edge's coverage");
+        // One cell down.
+        let moved = layer(Rect::new(0, 4, 10, 11));
+        let down = translate_average(&small, &moved, 4, size, 0, 1);
+        let fresh = downsample_average(&moved, 4, size);
+        for (x, y) in [(0, 0), (0, 1), (0, 2), (1, 2), (2, 1), (2, 2)] {
+            assert_eq!(down.pixel(x, y), fresh.pixel(x, y), "at {x}, {y}");
+        }
+    }
+
+    #[test]
+    fn a_blend_that_works_on_single_pixels_rules_out_averaging_in_layers_and_their_effects() {
+        let doc = |layer, effect| {
+            let mut doc = two_colors(Size::new(32, 16), SampleType::U8);
+            let l = &mut doc.layers[1];
+            l.blend = layer;
+            l.effects.enabled = true;
+            l.effects.items = vec![Effect::ColorOverlay { common: FxCommon::new(effect, 1.0), color: Color::BLACK }];
+            doc
+        };
+        assert!(average_faithful(&doc(BlendMode::Normal, BlendMode::Multiply)));
+        for by_pixel in [BlendMode::Dissolve, BlendMode::HardMix] {
+            assert!(!average_faithful(&doc(by_pixel, BlendMode::Normal)));
+            let mut overlay = doc(BlendMode::Normal, by_pixel);
+            assert!(!average_faithful(&overlay));
+            overlay.layers[1].effects.items[0].set_enabled(false);
+            assert!(average_faithful(&overlay), "an effect switched off draws nothing");
+        }
     }
 
     #[test]

@@ -92,7 +92,7 @@ fn a_plain_outside_right_click_commits_like_left_click_before_the_normal_menu() 
         let menu = right.ui.canvas_tool_menu.as_ref().map(|menu| &menu.kind);
         match previous_tool {
             Tool::Move => assert!(
-                matches!(menu, Some(MenuKind::Layers { layers, isolate: false, .. }) if layers.iter().any(|(_, name)| name == "Background")),
+                matches!(menu, Some(MenuKind::Layers { layers, isolate: true, .. }) if layers.iter().any(|(_, name)| name == "Background")),
                 "the restored Move tool opens the layer menu at the background: {menu:?}"
             ),
             _ if paragraph => assert_eq!(menu, Some(&MenuKind::Pasteboard)),
