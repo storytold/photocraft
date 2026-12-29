@@ -535,6 +535,10 @@ pub(crate) mod params {
                 dialog.take_action(),
                 dialog.take_range_alert(),
             );
+            // Indexed Color keeps the Matte its Custom… entry's picker goes back to on Cancel (#29053).
+            if key.as_deref() == Some(filter_dialog::rows::INDEXED_COLOR) {
+                filter_dialog::rows::follow_matte(dialog, colour.as_ref().map(|request| request.key.as_str()));
+            }
             // Contact Sheet II words its range alerts as the reference does (#13691), from the rows edited in the pass.
             if key.as_deref() == Some(contact_sheet_ui::COMMAND) {
                 let edited = dialog.take_edited();

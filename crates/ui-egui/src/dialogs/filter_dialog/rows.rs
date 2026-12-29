@@ -35,7 +35,7 @@ use crate::PhotocraftApp;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 const POLAR_COORDINATES: &str = "filter.distort.polarCoordinates";
-const INDEXED_COLOR: &str = "image.mode.indexedColor";
+pub(crate) const INDEXED_COLOR: &str = "image.mode.indexedColor";
 pub(crate) const LENS_BLUR: &str = "filter.blur.lensBlur";
 pub(crate) const SHAPE_BLUR: &str = "filter.blur.shapeBlur";
 const MATCH_COLOR: &str = "image.adjustments.matchColor";
@@ -51,8 +51,11 @@ const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
 /// Where Indexed Color's custom matte colour is kept; `matte` is `custom` while it applies.
 pub(crate) const MATTE_COLOR: &str = "matteColor";
-/// The Matte chosen before Custom…, kept so a cancelled Matte Color picker puts it back (#29053).
+/// The Matte chosen before Custom… opened the Matte Color picker, kept so a cancelled picker puts it back (#29053);
+/// empty for the row's default.
 pub(crate) const MATTE_BEFORE: &str = "matteBefore";
+/// The Matte the Indexed Color dialog showed after its last pass ([`follow_matte`]).
+pub(crate) const MATTE_SHOWN: &str = "matteShown";
 /// The Replace Color dropper armed: `sample`, `add`, `subtract`, or empty when none is.
 pub(crate) const SAMPLE_TOOL: &str = "sampleTool";
 /// The colour the Result swatch's Color Picker answers into; it is there only from the answer to the next pass.
@@ -296,32 +299,55 @@ fn indexed_color(params: &mut Vec<Param>) {
     relist(params, "matte", matte_options(), &[1, 7]);
     // Choosing Custom…, also while it is the current one, opens "Color Picker (Matte Color)" at once (#29053), at white
     // the first time, as the reference does, then at the colour picked last. A cancelled picker puts back the Matte
-    // chosen before ([`restore_matte`]).
+    // chosen before ([`follow_matte`], [`matte_picker_closed`]).
     if let Some(matte) = row(params, "matte") {
-        *matte = matte.clone().option_picks_color("custom", MATTE_COLOR, tl!("Matte Color")).on_change(keep_matte);
+        *matte = matte.clone().option_picks_color("custom", MATTE_COLOR, tl!("Matte Color"));
     }
     let matte_color = Param::new(MATTE_COLOR, Label::from(tl!("Matte Color")), ParamKind::color(Some([1.0; 3]))).visible_when("matte", "custom");
     params.insert(at + 1, matte_color);
 }
 
-/// Keeps the Matte chosen last other than Custom… under [`MATTE_BEFORE`].
-fn keep_matte(fields: &mut DialogFields) {
-    if let Some(matte) = fields.text("matte").filter(|matte| *matte != "custom").map(str::to_owned) {
-        fields.set(MATTE_BEFORE, FieldValue::Text(matte));
+/// After a pass of the Indexed Color dialog, whose colour request (if any) asked for `requested`: a Matte Color picker
+/// asked for while the dialog showed another Matte than Custom… came from choosing Custom… in the list, so the Matte
+/// shown before is kept under [`MATTE_BEFORE`] for a Cancel (#29053). One asked for while Custom… was showing (its
+/// colour row, or Custom… chosen again) keeps nothing, so its Cancel changes nothing. The dialog's remembered values
+/// count, as they are what it showed.
+pub(crate) fn follow_matte(dialog: &mut HostedParamDialog, requested: Option<&str>) {
+    let shown = dialog.fields().text(MATTE_SHOWN).map(str::to_owned);
+    if requested == Some(MATTE_COLOR) && shown.as_deref() != Some("custom") {
+        dialog.set_field(MATTE_BEFORE, FieldValue::Text(shown.clone().unwrap_or_default()));
+    }
+    let now = dialog.fields().text("matte").map(str::to_owned);
+    // The value before a pick of Custom… is the one to keep, so the pick's own pass does not count yet.
+    let picked_custom = requested == Some(MATTE_COLOR) && now.as_deref() == Some("custom") && shown.as_deref() != Some("custom");
+    if now != shown && !picked_custom {
+        match now {
+            Some(now) => dialog.set_field(MATTE_SHOWN, FieldValue::Text(now)),
+            None => dialog.clear_field(MATTE_SHOWN),
+        }
     }
 }
 
-/// The Matte Color picker of the Indexed Color dialog `parent` was cancelled: the Matte chosen before Custom… comes
-/// back, in the list and the preview (#29053). Nothing changes for another dialog.
-pub(crate) fn restore_matte(app: &mut PhotocraftApp, parent: DialogId) {
+/// The Matte Color picker of the dialog `parent` closed, cancelled when `cancelled`. A Cancel of the picker that
+/// choosing Custom… opened puts back the Matte chosen before, in the list and the preview (#29053); OK keeps Custom….
+/// Nothing changes for another dialog.
+pub(crate) fn matte_picker_closed(app: &mut PhotocraftApp, parent: DialogId, cancelled: bool) {
     let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(parent) else { return };
-    if dialog.key() != Some("image.mode.indexedColor") {
+    if dialog.key() != Some(INDEXED_COLOR) {
         return;
     }
-    // With no other Matte chosen in this dialog, it opened on the row's default: that comes back.
-    match dialog.fields().text(MATTE_BEFORE).map(str::to_owned) {
-        Some(before) => dialog.set_field("matte", FieldValue::Text(before)),
-        None => dialog.clear_field("matte"),
+    let Some(before) = dialog.fields().text(MATTE_BEFORE).map(str::to_owned) else { return };
+    dialog.clear_field(MATTE_BEFORE);
+    if !cancelled {
+        dialog.set_field(MATTE_SHOWN, FieldValue::Text("custom".into()));
+        return;
+    }
+    if before.is_empty() {
+        dialog.clear_field("matte");
+        dialog.clear_field(MATTE_SHOWN);
+    } else {
+        dialog.set_field("matte", FieldValue::Text(before.clone()));
+        dialog.set_field(MATTE_SHOWN, FieldValue::Text(before));
     }
 }
 

@@ -130,3 +130,40 @@ fn automation_sets_a_custom_matte_without_a_picker() {
     let [r, g, b, _] = edge(&h);
     assert!((r - 0.75).abs() <= 1.0 / 255.0 && g.abs() <= 1.0 / 255.0 && (b - 0.25).abs() <= 1.0 / 255.0, "{:?}", edge(&h));
 }
+
+#[test]
+fn cancel_from_the_colour_row_keeps_the_custom_matte() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    picker::set_color(h.state_mut(), picker_id, "#0000ff");
+    confirm(h.state_mut(), picker_id).unwrap();
+    h.run_steps(3);
+    // The Matte Color row's swatch asks for the same picker: its Cancel leaves the committed Custom… and colour alone.
+    h.get_by_role_and_label(Role::ColorWell, "Matte Color").click();
+    h.run_steps(4);
+    let row_picker = crate::color_picker_ui::top(h.state()).expect("the row opens the picker");
+    cancel(h.state_mut(), row_picker).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("custom"));
+    assert_eq!(fields(&h, id).color("matteColor"), Some([0.0, 0.0, 1.0]));
+}
+
+#[test]
+fn cancel_puts_back_a_remembered_matte() {
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    confirm(h.state_mut(), id).unwrap();
+    h.run_steps(3);
+    assert!(h.state_mut().session.undo(), "back to RGB");
+    h.run_steps(2);
+    // The dialog reopens on the remembered 50% Gray: a cancelled Custom… goes back to it.
+    let id = open(h.state_mut(), "image.mode.indexedColor").unwrap();
+    h.run_steps(3);
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    assert_eq!(fields(&h, id).text("matte"), Some("gray"));
+}

@@ -740,15 +740,13 @@ fn close(app: &mut PhotocraftApp, id: DialogId, picked: Option<PickedColor>) {
     crate::dialogs::canvas_input::disarm_dropper(app);
     let profile = app.tool_picker_converters.remove(&id);
     let Some(target) = app.color_targets.remove(&id) else { return };
-    let Some(picked) = picked else {
-        // A cancelled Matte Color picker of Indexed Color puts back the Matte chosen before Custom… (#29053).
-        if let PickTarget::Request { parent, key, .. } = &target
-            && key == crate::filter_dialog::rows::MATTE_COLOR
-        {
-            crate::filter_dialog::rows::restore_matte(app, *parent);
-        }
-        return;
-    };
+    // A cancelled Matte Color picker that choosing Custom… opened puts back the Matte chosen before (#29053).
+    if let PickTarget::Request { parent, key, .. } = &target
+        && key == crate::filter_dialog::rows::MATTE_COLOR
+    {
+        crate::filter_dialog::rows::matte_picker_closed(app, *parent, picked.is_none());
+    }
+    let Some(picked) = picked else { return };
     // A colour that applies to nothing is not a colour used, so it stays out of the Recently Used Colors too.
     if matches!(target, PickTarget::Inapplicable) {
         return;

@@ -1080,12 +1080,6 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if let Some(target) = captured_target(app, command, false) {
         fields.set("target", FieldValue::Json(target));
     }
-    // The Matte the dialog opens with is what a cancelled Matte Color picker goes back to (#29053).
-    if command == "image.mode.indexedColor"
-        && let Some(matte) = fields.text("matte").map(str::to_owned)
-    {
-        fields.set(rows::MATTE_BEFORE, FieldValue::Text(matte));
-    }
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }
@@ -2533,6 +2527,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
         let color = map.remove(rows::MATTE_COLOR);
         map.remove(rows::MATTE_BEFORE);
+        map.remove(rows::MATTE_SHOWN);
         if map.get("matte").and_then(Value::as_str) == Some("custom")
             && let Some(color) = color
         {
