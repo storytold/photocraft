@@ -2067,7 +2067,8 @@ impl Session {
         // Posterize too: a piece dropped beside the canvas can leave its layer empty (#25893).
         let posterize = id == crate::adjust_cmds::POSTERIZE_ID;
         // Displace too, for its refusal of a map file that is not 8 bits per channel (#29512), which
-        // leaves the document as it was.
+        // leaves the document as it was. A selected snapshot delete too: the return can fail on the snapshot above
+        // (unreadable scratch tiles), and a delete that fails leaves the piece floating (#30344).
         let checkpoint = if (id == "image.mode.indexedColor" && params.get("palette").and_then(Value::as_str) == Some("exact"))
             || matches!(id, "edit.fill" | "path.fill")
             || crate::channel_cmds::FILL_KEY_IDS.contains(&id)
@@ -2076,6 +2077,7 @@ impl Session {
             || requires_pixels
             || posterize
             || id == "filter.distort.displace"
+            || (id == "history.deleteSnapshot" && params.get("selected").and_then(Value::as_bool) == Some(true))
         {
             self.active.and_then(|index| {
                 self.docs

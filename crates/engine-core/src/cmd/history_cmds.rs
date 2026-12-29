@@ -223,10 +223,28 @@ fn rename_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "snapshot": snap.id, "name": name }))
 }
 
+/// The snapshot a `history.deleteSnapshot` with `selected` returns the document to before it removes snapshot `id`:
+/// the one above it. `None`, so the delete only takes `id` off the list, for the topmost snapshot, and while Clear
+/// History can still be undone, a later state can be stepped to or legacy ⌘Z holds a state. A click on a snapshot
+/// records a step, which leaves none of those, so the History panel has no selected snapshot while there is one, and
+/// the return's step would forget it. A floating selection is dropped as a step before the delete runs, which forgets
+/// it anyway.
+pub fn delete_returns_to(st: &crate::DocState, id: u64) -> Option<u64> {
+    let history = &st.history;
+    if crate::float_cmds::floating(st).is_none() && (history.is_cleared() || history.can_redo() || history.held_label().is_some()) {
+        return None;
+    }
+    let i = st.snapshots().iter().position(|snap| snap.id == id)?;
+    st.snapshots().get(i.checked_sub(1)?).map(|snap| snap.id)
+}
+
 /// Deleting a snapshot. With `selected` (it is the History panel's selected snapshot) the snapshot
 /// above it becomes current and the document returns to it, as a click on that row does (#30344).
-/// Otherwise, and for the topmost snapshot, the document and its history are unchanged. The return
-/// answers to the session's authorization gate as `history.selectSnapshot`, before anything changes.
+/// Otherwise, and where [`delete_returns_to`] names none, the document and its history are unchanged.
+/// The return answers to the session's authorization gate as `history.selectSnapshot`, before anything
+/// changes. It is a step under the normal History States and memory limits, so it can drop the oldest
+/// states, as a click does; it is recorded before `id` is taken off the list, so `id`'s pixels still
+/// count against the memory budget then.
 fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "history.deleteSnapshot";
     let i = snapshot_index(s, CMD, p)?;
@@ -237,7 +255,7 @@ fn delete_snapshot(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let id = st.snapshots().get(i).map(|snap| snap.id).ok_or_else(|| bad(CMD, "no such snapshot"))?;
-    let above = if selected { i.checked_sub(1).and_then(|j| st.snapshots().get(j)).map(|snap| snap.id) } else { None };
+    let above = if selected { delete_returns_to(st, id) } else { None };
     // The return comes first: when it can't happen (a background job), nothing is deleted.
     if let Some(above) = above {
         // The return is a command of its own: a session that may delete but not restore gets neither effect.
@@ -260,8 +278,7 @@ pub(crate) fn return_before_delete(s: &Session, id: &str, p: &Value) -> Option<V
     if id != "history.deleteSnapshot" || p.get("selected").and_then(Value::as_bool) != Some(true) {
         return None;
     }
-    let i = snapshot_index(s, id, p).ok()?;
-    let above = s.active()?.snapshots().get(i.checked_sub(1)?)?.id;
+    let above = delete_returns_to(s.active()?, p.get("snapshot").and_then(Value::as_u64)?)?;
     Some(json!({ "snapshot": above }))
 }
 
@@ -366,7 +383,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Delete Snapshot",
             menu: &[],
             shortcut: None,
-            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does; otherwise (and for the topmost snapshot) the document and its history are unchanged"##,
+            params: r##"{"snapshot":id,"selected":bool=false (it is the History panel's selected snapshot)} → {snapshot,snapshots,selected}: with `selected` the snapshot above it becomes current (`selected` = its id) and the document returns to it as one state named after it, as clicking it does (under the normal History States and memory limits, so the oldest states can drop off); otherwise (and for the topmost snapshot, or while a later state can be stepped to or Clear History or a legacy ⌘Z can still be taken back) the document and its history are unchanged"##,
             enabled: has_doc,
             run: delete_snapshot,
             journal: true,

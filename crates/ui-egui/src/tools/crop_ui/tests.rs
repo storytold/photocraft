@@ -241,6 +241,7 @@ fn history_jumps_wait_for_a_pending_crop() {
 #[test]
 fn deleting_the_selected_snapshot_waits_for_a_pending_crop() {
     use craft::ui::patterns::panels::{HistoryEvent, HistoryKey};
+    use photocraft_engine::actions_cmds::ActionsExt;
     let size = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.size.width, st.doc.size.height));
     let snapshots = |app: &PhotocraftApp| app.session.active().unwrap().snapshots().iter().map(|snap| snap.id).collect::<Vec<_>>();
     let mut app = app(SampleType::U8);
@@ -268,6 +269,14 @@ fn deleting_the_selected_snapshot_waits_for_a_pending_crop() {
     assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
     assert_eq!(size(&app), Some((300, 200)), "the document stays");
     assert_eq!(crop_ui::frame(&app), Some(frame), "the frame stays");
+    // An action step (a paced playback resumed under the frame) calls the engine directly and waits too.
+    let step = ("history.deleteSnapshot".to_string(), json!({"snapshot": selected, "selected": true}));
+    let action = craft::automation::actions::Action::new("Delete", vec![step.into()]);
+    app.session.actions_mut().list.push(action).unwrap();
+    let played = app.run("actions.play", json!({"action": "Delete"})).map_or_else(|error| error, |reply| reply.to_string());
+    assert!(played.contains("Commit or cancel the crop first"), "{played}");
+    assert_eq!(snapshots(&app), ids, "the selected snapshot stays");
+    assert_eq!((size(&app), crop_ui::frame(&app)), (Some((300, 200)), Some(frame)));
     // The snapshot above isn't selected: deleting it moves nothing, so it runs under the frame.
     crate::panels::history::apply(&mut app, HistoryEvent::Delete(Some(HistoryKey::Snapshot(above))));
     assert!(!snapshots(&app).contains(&above), "the other snapshot is deleted");

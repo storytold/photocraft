@@ -621,8 +621,15 @@ impl ActionRunner for ShellRunner<'_> {
         if crate::retouch_ui::wait::blocks(self.app, held) {
             return StepOutcome::Failed(tl!("Apply or reset the Remove strokes first").into());
         }
-        if held == "history.selectSnapshot" && id == "history.deleteSnapshot" && self.app.ui.transform.is_some() {
-            return StepOutcome::Failed(tl!("Commit or cancel the transform first").into());
+        // Such a delete waits for an open Free Transform box and a drawn crop frame too (a resumed paced playback can meet
+        // either): the step calls the engine directly, past `app.run`'s holds.
+        if held == "history.selectSnapshot" && id == "history.deleteSnapshot" {
+            if self.app.ui.transform.is_some() {
+                return StepOutcome::Failed(tl!("Commit or cancel the transform first").into());
+            }
+            if let Some(Err(error)) = crate::crop_ui::intercept(self.app, held) {
+                return StepOutcome::Failed(error);
+            }
         }
         match pause_menu_item(self.app, &PlayRef::of(action), i + 1, id, &p) {
             Ok(Some(dialog)) => return self.pause(json!({"step": i, "id": id, "dialog": dialog.value()})),

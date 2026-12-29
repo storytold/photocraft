@@ -267,24 +267,29 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: HistoryEvent) {
 }
 
 /// The params of `history.deleteSnapshot` for snapshot `id`. `selected` goes in only when the delete returns the
-/// document to the snapshot above (`id` is the selected one and has a snapshot above it). A delete that only takes
-/// the snapshot off the list keeps the old form, so a step recorded from it still runs on an engine without the key.
+/// document to the snapshot above (`id` is the selected one and `history_cmds::delete_returns_to` names one). A delete
+/// that only takes the snapshot off the list keeps the old form, so a step recorded from it still runs on an engine
+/// without the key.
 pub(crate) fn delete_snapshot_params(app: &PhotocraftApp, id: u64, selected: bool) -> serde_json::Value {
-    let above = app.session.active().is_some_and(|st| st.snapshots().iter().position(|snap| snap.id == id).is_some_and(|i| i > 0));
-    if selected && above { json!({"snapshot": id, "selected": true}) } else { json!({"snapshot": id}) }
+    if selected && delete_returns(app, id) { json!({"snapshot": id, "selected": true}) } else { json!({"snapshot": id}) }
+}
+
+/// Whether deleting snapshot `id` as the selected one returns the document to the snapshot above it.
+fn delete_returns(app: &PhotocraftApp, id: u64) -> bool {
+    app.session.active().is_some_and(|st| photocraft_engine::history_cmds::delete_returns_to(st, id).is_some())
 }
 
 /// The command whose waits `cmd` with `params` gets. Deleting the selected snapshot returns the document to the
 /// snapshot above it (#30344), so it waits as a click on that snapshot does: for a drawn crop frame
-/// (`crop_ui::holds_history`) and for waiting Remove strokes (`retouch_ui::wait`). Deleting another snapshot, or the
-/// topmost one, moves nothing and keeps its own id.
+/// (`crop_ui::holds_history`) and for waiting Remove strokes (`retouch_ui::wait`). Deleting another snapshot, or one the
+/// engine returns from to none (`history_cmds::delete_returns_to`, such as the topmost one), moves nothing and keeps
+/// its own id.
 pub(crate) fn waits_as<'a>(app: &PhotocraftApp, cmd: &'a str, params: &serde_json::Value) -> &'a str {
     if cmd != "history.deleteSnapshot" || params.get("selected").and_then(serde_json::Value::as_bool) != Some(true) {
         return cmd;
     }
-    let id = params.get("snapshot").and_then(serde_json::Value::as_u64);
-    let index = app.session.active().and_then(|st| st.snapshots().iter().position(|snap| Some(snap.id) == id));
-    if index.is_some_and(|i| i > 0) { "history.selectSnapshot" } else { cmd }
+    let returns = params.get("snapshot").and_then(serde_json::Value::as_u64).is_some_and(|id| delete_returns(app, id));
+    if returns { "history.selectSnapshot" } else { cmd }
 }
 
 /// After `history.deleteSnapshot` with `selected`: the snapshot above the deleted one is the selected row,
