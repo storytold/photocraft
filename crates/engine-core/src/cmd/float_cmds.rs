@@ -66,6 +66,16 @@ impl CutParts {
     /// selection or pixels. With `mask` the layer's mask is split instead of its pixels; the hole it
     /// leaves takes the background colour (as on the Background layer).
     pub fn new(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool) -> Result<Self> {
+        Self::cut(doc, layer, copy, background, mask, CutUse::Float)
+    }
+
+    /// The selected pixels of `layer` as a copy for another document ([`CutParts::selected_pixels`]): nothing is moved
+    /// or composited, so a large selection is not charged for a drag preview.
+    pub(crate) fn for_transfer(doc: &Document, layer: LayerId, background: [f32; 4]) -> Result<Self> {
+        Self::cut(doc, layer, true, background, false, CutUse::Transfer)
+    }
+
+    fn cut(doc: &Document, layer: LayerId, copy: bool, background: [f32; 4], mask: bool, use_: CutUse) -> Result<Self> {
         let sel = doc.selection.as_ref().ok_or_else(|| EngineError::Other("no selection".into()))?;
         let l = doc.layer(layer).ok_or(EngineError::NoLayer(layer))?;
         let surf = if mask {
@@ -84,23 +94,28 @@ impl CutParts {
         let mut piece = Surface::new(with_alpha);
         let mut outline: Option<Surface> = None;
         let fill = !copy && (mask || doc.is_background(layer));
-        let selected = sel.content_bounds();
-        let b = if mask {
-            selected.intersect(&doc.bounds())
-        } else if photocraft_color::read_sample(base.default_bytes(), with_alpha.sample, with_alpha.mode.color_channels()) <= 0.0 {
-            // Check alpha numerically: negative zero is transparent too.
-            selected.intersect(&base.content_bounds())
+        // Pixels equal to a surface's default are not in its content bounds, so a selection or a layer with a visible
+        // default is taken over the area it implies, not over its stored pixels alone (#29466).
+        // Alpha is read numerically: negative zero is transparent too.
+        let visible_default = !mask && photocraft_color::read_sample(base.default_bytes(), with_alpha.sample, with_alpha.mode.color_channels()) > 0.0;
+        let layer_extent = if mask {
+            doc.bounds()
+        } else if visible_default {
+            // The canvas, and any stored pixels beyond it.
+            doc.bounds().union(&base.content_bounds())
         } else {
-            // Content bounds omit pixels equal to the default. Include those on the canvas
-            // as well as any stored pixels beyond it (#29466).
-            let area = selected.intersect(&doc.bounds().union(&base.content_bounds()));
-            // Even a selection sharing one solid tile can expand into a piece, the cut-out
-            // layer, its outline and both the shifted and composited pixels during a drag.
-            let pixels = photocraft_raster::tile_storage_bytes(area, &with_alpha);
-            let outline = photocraft_raster::tile_storage_bytes(area, &sel.format());
-            crate::allocation::check_dense_with(area, 0, pixels.saturating_mul(4).saturating_add(outline), "floating selection")?;
-            area
+            base.content_bounds()
         };
+        let sel_clear = selection_default_clear(sel);
+        // A selection whose default covers pixels takes in the whole layer extent, as well as what it holds beyond it.
+        let selected = if sel_clear { sel.content_bounds() } else { layer_extent.union(&sel.content_bounds()) };
+        // A visible default continues past the canvas: pixels the selection holds there are the layer's too, even
+        // where they equal the default and so are no stored content (a piece dropped beyond the canvas, then moved back).
+        let b = if visible_default { selected } else { selected.intersect(&layer_extent) };
+        if visible_default && !b.is_empty() {
+            let src_tiles = if sel_clear { sel.tiles().filter(|(c, _)| !c.rect().intersect(&b).is_empty()).count() as u64 } else { b.tile_count() };
+            check_cut_memory(b, src_tiles, &with_alpha, &sel.format(), copy, use_)?;
+        }
         if !b.is_empty() {
             piece = cut_piece(&base, sel, b, with_alpha)?;
             // The moved pixels' selection is what they took with them: the alpha the piece
@@ -162,10 +177,67 @@ impl CutParts {
         if self.mask {
             crate::pixel_fill::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
         } else {
-            crate::transform_cmds::composite_over(&mut out, &piece);
+            // A destination tile that cannot be allocated fails the placement, rather than leave the piece's pixels out.
+            crate::transform_cmds::composite_over_checked(&mut out, &piece, &photocraft_raster::Interrupt::default())?;
         }
         Ok(out)
     }
+}
+
+/// What a cut is for: it decides which buffers [`check_cut_memory`] charges.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutUse {
+    /// A floating piece: cut-out layer, outline, and the shifted and composited pixels of every drag preview.
+    Float,
+    /// Only the selected pixels, copied into another document.
+    Transfer,
+}
+
+/// Whether the selection's default leaves pixels it does not hold unselected.
+fn selection_default_clear(sel: &Surface) -> bool {
+    sel.default_pixel().first().is_none_or(|v| *v <= 0.0)
+}
+
+/// Bytes of tile storage a cut over `src_tiles` tiles of an `area` can hold at once. A drag moves tiles by any offset,
+/// so each lands on up to four tiles (both axes cross a tile edge), and the moved piece cannot touch more tiles than
+/// its bounds shifted by a part of a tile do: one more column and row than `area` spans.
+fn cut_memory_bytes(
+    area: photocraft_geom::Rect,
+    src_tiles: u64,
+    pixels: &PixelFormat,
+    outline: &photocraft_color::PixelFormat,
+    copy: bool,
+    use_: CutUse,
+) -> u64 {
+    use photocraft_geom::TileCoord;
+    let outline_bytes = photocraft_raster::stored_tiles_bytes(src_tiles, outline);
+    if area.is_empty() {
+        return 0;
+    }
+    let (a, z) = (TileCoord::containing(area.x0, area.y0), TileCoord::containing(area.x1 - 1, area.y1 - 1));
+    let (cols, rows) = ((i64::from(z.tx) - i64::from(a.tx) + 1) as u64, (i64::from(z.ty) - i64::from(a.ty) + 1) as u64);
+    let moved = src_tiles.saturating_mul(4).min(cols.saturating_add(1).saturating_mul(rows.saturating_add(1)));
+    let tiles = match use_ {
+        CutUse::Transfer => src_tiles,
+        // The piece; the cut-out layer's edited tiles unless the pixels stay; the shifted piece and the composited layer tiles.
+        CutUse::Float => src_tiles.saturating_add(if copy { 0 } else { src_tiles }).saturating_add(moved.saturating_mul(2)),
+    };
+    photocraft_raster::stored_tiles_bytes(tiles, pixels).saturating_add(outline_bytes)
+}
+
+/// Refuses, before anything is cut, a piece whose tile storage past the working-memory limit.
+fn check_cut_memory(area: photocraft_geom::Rect, src_tiles: u64, pixels: &PixelFormat, outline: &PixelFormat, copy: bool, use_: CutUse) -> Result<()> {
+    let bytes = cut_memory_bytes(area, src_tiles, pixels, outline, copy, use_);
+    if bytes <= crate::allocation::MAX_DENSE_BYTES {
+        return Ok(());
+    }
+    Err(EngineError::Other(format!(
+        "floating selection would need {} MB of working memory for a {} x {} px area (limit {} MB); the document was not changed",
+        bytes >> 20,
+        area.width(),
+        area.height(),
+        crate::allocation::MAX_DENSE_BYTES >> 20
+    )))
 }
 
 /// Extract the selected pixels of `base` over `b` into a `with_alpha` surface, tile by tile in
@@ -191,7 +263,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
     // that is the source's stored tiles; with an empty selection default, the selection's. Two
     // distant tiles make `b` a grid of millions of tiles that hold nothing, so the full grid is
     // walked only when neither default is empty, after checking what it could produce.
-    let sel_default_empty = sel.default_pixel().first().is_none_or(|v| *v <= 0.0);
+    let sel_default_empty = selection_default_clear(sel);
     let stored = |s: &Surface| s.tiles().map(|(c, _)| *c).filter(|c| !c.rect().intersect(&b).is_empty()).collect::<Vec<_>>();
     let coords: Vec<TileCoord> = if src_empty_default {
         stored(base)

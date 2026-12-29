@@ -2,6 +2,7 @@ use photocraft_geom::Rect;
 use serde_json::json;
 
 use super::*;
+use photocraft_color::{ColorMode, PixelFormat};
 
 /// An 80×60 transparent document whose layer is painted red over (10..30)²; (10..30)² selected.
 fn session() -> (Session, LayerId) {
@@ -819,4 +820,166 @@ fn moving_an_opaque_default_refuses_an_oversized_select_all_before_cutting() {
     assert!(floating(st).is_none());
     assert_eq!(st.history.past_len(), steps);
     assert_eq!(st.doc.layer(id).unwrap().surface().unwrap().tile_count(), 0);
+}
+
+/// A `size` × `size` layer in `depth` bits whose default is opaque red, selected by `select`.
+fn red_default_session(size: u32, depth: u32, select: impl FnOnce(&mut Surface)) -> (Session, LayerId, [f32; 4]) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "background": "transparent", "depth": depth})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let red = [1.0, 0.0, 0.0, 1.0];
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 1, "height": 1})).unwrap();
+    let sel_format = s.active().unwrap().doc.selection.as_ref().unwrap().format();
+    s.edit("opaque default", |doc, _| {
+        doc.size = photocraft_geom::Size::new(size, size);
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = Surface::with_default(surface.format(), &red);
+        let mut sel = Surface::new(sel_format);
+        select(&mut sel);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    (s, id, red)
+}
+
+#[test]
+fn two_distant_painted_pixels_of_a_large_opaque_layer_still_move() {
+    let green = [0.0, 1.0, 0.0, 1.0];
+    for copy in [true, false] {
+        let (mut s, id, _) = red_default_session(16384, 16, |sel| {
+            sel.write_pixel(10, 10, &[1.0]);
+            sel.write_pixel(16380, 16380, &[1.0]);
+        });
+        s.edit("paint", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            surface.write_pixel(10, 10, &green);
+            surface.write_pixel(16380, 16380, &green);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.float", json!({"dx": 3, "copy": copy})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(13, 10), green, "copy {copy}");
+        assert_eq!(surface.rgba(16383, 16380), green, "copy {copy}");
+        assert_eq!(surface.rgba(10, 10), if copy { green } else { [0.0; 4] }, "copy {copy}");
+    }
+}
+
+#[test]
+fn a_cut_is_charged_for_the_destination_tiles_a_drag_can_touch() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba16 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U16, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // Eight two-pixel strips 256 pixels apart, each 490 tile rows tall: 3920 source tiles that a shift by 128 pixels
+    // spreads over 4410 destination tiles.
+    let area = Rect::new(127, 0, 127 + 256 * 7 + 2, 490 * 256);
+    let float = cut_memory_bytes(area, 3920, &rgba16, &gray8, false, CutUse::Float);
+    assert!(float > MAX_DENSE_BYTES, "{float} bytes of a drag fit");
+    // The same cut counted the old way (four surfaces of the source tiles) was admitted.
+    let source_only = photocraft_raster::stored_tiles_bytes(3920 * 4, &rgba16) + photocraft_raster::stored_tiles_bytes(3920, &gray8);
+    assert!(source_only <= MAX_DENSE_BYTES);
+    // A copy leaves the layer's tiles alone.
+    assert!(cut_memory_bytes(area, 3920, &rgba16, &gray8, true, CutUse::Float) < float);
+    // A sparse pair of tiles does not pay for the rectangle between them.
+    let two = cut_memory_bytes(Rect::new(10, 10, 16381, 16381), 2, &rgba16, &gray8, true, CutUse::Float);
+    assert!(two < MAX_DENSE_BYTES / 100, "{two}");
+    // Just over the limit is refused, the limit itself is admitted.
+    let tile = photocraft_raster::stored_tiles_bytes(1, &rgba16);
+    let tiles = MAX_DENSE_BYTES / tile;
+    let one_tile = Rect::new(0, 0, 1, 1);
+    assert!(check_cut_memory(one_tile, tiles, &rgba16, &gray8, true, CutUse::Transfer).is_err());
+    let fit = (MAX_DENSE_BYTES / (tile + photocraft_raster::stored_tiles_bytes(1, &gray8))).min(tiles);
+    assert!(check_cut_memory(one_tile, fit, &rgba16, &gray8, true, CutUse::Transfer).is_ok());
+    assert!(check_cut_memory(one_tile, fit + 1, &rgba16, &gray8, true, CutUse::Transfer).is_err());
+}
+
+#[test]
+fn a_transfer_is_not_charged_for_a_drag_preview() {
+    use crate::allocation::MAX_DENSE_BYTES;
+    let rgba8 = PixelFormat::new(ColorMode::Rgb, photocraft_color::SampleType::U8, true);
+    let gray8 = PixelFormat::new(ColorMode::Grayscale, photocraft_color::SampleType::U8, false);
+    // 23040 px a side: 90 × 90 tiles, fully selected.
+    let area = Rect::new(0, 0, 23040, 23040);
+    let tiles = area.tile_count();
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, false, CutUse::Float) > MAX_DENSE_BYTES);
+    assert!(cut_memory_bytes(area, tiles, &rgba8, &gray8, true, CutUse::Transfer) <= MAX_DENSE_BYTES);
+    // A transfer is still refused when its own buffers don't fit.
+    let huge = Rect::new(0, 0, 49152, 49152);
+    assert!(cut_memory_bytes(huge, huge.tile_count(), &rgba8, &gray8, true, CutUse::Transfer) > MAX_DENSE_BYTES);
+}
+
+#[test]
+fn a_large_fully_selected_opaque_layer_copies_to_another_document() {
+    let (mut s, id, _) = red_default_session(23040, 8, |sel| sel.fill_rect(Rect::new(0, 0, 23040, 23040), &[1.0]));
+    s.edit("fill", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 23040, 23040), &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let doc = &s.active().unwrap().doc;
+    let parts = CutParts::for_transfer(doc, id, [1.0; 4]).unwrap();
+    assert!(!parts.selected_pixels().content_bounds().is_empty());
+    assert!(CutParts::new(doc, id, false, [1.0; 4], false).unwrap_err().to_string().contains("working memory"));
+}
+
+#[test]
+fn moving_a_dropped_piece_back_from_beyond_the_canvas_restores_the_whole_hole() {
+    for (dx, name) in [(30, "partly beyond the canvas"), (100, "wholly beyond the canvas")] {
+        let (mut s, id, red) = red_default_session(40, 8, |sel| sel.fill_rect(Rect::new(5, 5, 15, 15), &[1.0]));
+        s.execute("select.float", json!({"dx": dx})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(8, 8)[3], 0.0, "{name}: the hole");
+        assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5 + dx, 5, 15 + dx, 15), "{name}");
+        s.execute("select.float", json!({"dx": -dx})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let st = s.active().unwrap();
+        let surface = st.doc.layer(id).unwrap().surface().unwrap();
+        for (x, y) in [(5, 5), (8, 8), (14, 14)] {
+            assert_eq!(surface.rgba(x, y), red, "{name}: ({x}, {y}) is back");
+        }
+        assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(5, 5, 15, 15), "{name}: the selection keeps its size");
+    }
+}
+
+#[test]
+fn a_selection_that_is_white_by_default_moves_the_whole_canvas() {
+    for hole in [false, true] {
+        let (mut s, id, red) = red_default_session(40, 8, |sel| {
+            *sel = Surface::with_default(sel.format(), &[1.0]);
+            if hole {
+                sel.fill_rect(Rect::new(5, 5, 15, 15), &[0.0]);
+            }
+        });
+        s.execute("select.float", json!({"dx": 15})).unwrap();
+        s.execute("select.drop", json!({})).unwrap();
+        let surface = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+        assert_eq!(surface.rgba(2, 20)[3], 0.0, "hole {hole}: vacated");
+        assert_eq!(surface.rgba(20, 20), red, "hole {hole}: arrived");
+        // An unselected rectangle stays where it was, under what moves.
+        assert_eq!(surface.rgba(8, 8), if hole { red } else { [0.0; 4] }, "hole {hole}");
+    }
+}
+
+#[test]
+fn a_destination_tile_that_cannot_be_allocated_fails_the_drop_and_leaves_the_piece_floating() {
+    let (mut s, id) = session();
+    s.edit("faint", |doc, _| {
+        doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(30, 10, 60, 30), &[0.0, 1.0, 0.0, 0.5]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.float", json!({"dx": 20})).unwrap();
+    let before = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().clone();
+    let steps = s.active().unwrap().history.past_len();
+    crate::allocation::fail_next_for_test();
+    assert!(s.execute("select.drop", json!({})).is_err());
+    let st = s.active().unwrap();
+    assert!(floating(st).is_some(), "the piece floats on");
+    assert_eq!(st.history.past_len(), steps);
+    assert!(*st.doc.layer(id).unwrap().surface().unwrap() == before);
+    s.execute("select.drop", json!({})).unwrap();
+    assert!(floating(s.active().unwrap()).is_none());
 }
