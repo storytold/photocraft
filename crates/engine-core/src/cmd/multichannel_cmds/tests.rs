@@ -100,9 +100,10 @@ fn cmyk_lab_and_gray_channel_sets() {
 fn mismatched_channel_count_converts_the_printed_look() {
     let mut s = session("rgb", 8);
     s.execute("image.mode.multichannel", json!({})).unwrap();
-    // Drop the Yellow plate: two inks can't be RGB channels.
-    s.edit("drop", |doc, _| {
-        doc.channels.truncate(2);
+    // A fourth ink: four inks can't be RGB channels. Fewer than three greys RGB Color (#30417).
+    s.edit("add", |doc, _| {
+        let extra = doc.channels[0].clone();
+        doc.channels.push(extra);
         Ok(())
     })
     .unwrap();

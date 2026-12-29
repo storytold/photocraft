@@ -82,7 +82,8 @@ fn a_mode_change_cannot_pass_the_limit() {
     s.execute("image.mode.multichannel", json!({})).unwrap();
     assert_eq!(alphas(&s), MAX_CHANNELS);
     refused(&mut s, "channel.new", json!({}));
-    refused(&mut s, "image.mode.cmyk", json!({}));
+    // Three inks can't become CMYK at all (#30417).
+    assert!(!s.is_enabled("image.mode.cmyk"));
     s.execute("image.mode.rgb", json!({})).unwrap();
     assert_eq!(alphas(&s), MAX_CHANNELS - 3);
 }

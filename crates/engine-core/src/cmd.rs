@@ -166,6 +166,8 @@ pub mod migrate_cmds;
 pub mod mode_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
+mod multichannel_mode_gates_tests;
+#[cfg(test)]
 mod new_document_history_name_tests;
 #[cfg(test)]
 mod new_document_unsaved_tests;
