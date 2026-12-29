@@ -9,7 +9,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use super::convert::open_pixels;
-use super::open::{Coverage, Target, document_index, open_raw};
+use super::open::{Coverage, Target, document_index, open_raw, raw_document};
 use super::sidecar::{existing_sidecar_is_ours, read_bounded};
 use super::*;
 use crate::PhotocraftApp;
@@ -609,9 +609,18 @@ fn raw_app_with_files(files: Option<Arc<dyn craft::host::Files>>) -> (Box<Photoc
     (app, spec.build())
 }
 
+/// The pixels of the raw the dialog shows or was given last, else of the active document.
+fn developed_pixels(app: &PhotocraftApp) -> &photocraft_raster::Surface {
+    let raw = app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).or_else(|| app.raw_shelf.last().map(|held| &held.raw));
+    let doc = match raw {
+        Some(raw) => raw_document(app, raw).unwrap(),
+        None => &app.session.active().unwrap().doc,
+    };
+    doc.layers.iter().find_map(|l| l.surface()).unwrap()
+}
+
 fn mean_red(app: &PhotocraftApp) -> f32 {
-    let st = app.session.active().unwrap();
-    let s = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let s = developed_pixels(app);
     (0..8).map(|i| s.rgba(4 + i * 4, 16)[0]).sum::<f32>() / 8.0
 }
 
@@ -642,8 +651,7 @@ fn raw_opens_in_camera_raw_and_open_redevelops() {
 }
 
 fn pixels(app: &PhotocraftApp) -> Vec<f32> {
-    let st = app.session.active().unwrap();
-    let s = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let s = developed_pixels(app);
     (0..32).flat_map(|y| (0..48).map(move |x| (x, y))).flat_map(|(x, y)| s.rgba(x, y)).collect()
 }
 
@@ -718,9 +726,10 @@ fn the_demosaic_method_is_chosen_at_open() {
     // The preference may change while a background open runs: the dialog starts from the
     // method the open developed with (its note), not from the newer preference.
     let warnings = app.open_bytes("IMG_0004.dng", &dng).unwrap();
-    take_queued(&mut app);
+    let developed = take_queued(&mut app).unwrap().developed.unwrap();
     app.run("prefs.set", json!({"path": "rawDefaults.demosaic", "value": "ahd"})).unwrap();
-    let document = app.session.active().unwrap().doc.id;
+    let index = app.session.add_document((*developed).clone(), None);
+    let document = app.session.documents()[index].doc.id;
     queue_open_dialog(&mut app, document, "IMG_0004.dng", None, Some(&std::sync::Arc::new(dng.clone())), &warnings).unwrap();
     let raw = take_queued(&mut app).unwrap();
     use photocraft_io::raw::Demosaic;
@@ -767,7 +776,7 @@ fn clarity_texture_and_dehaze_of_a_raw_open_act_on_the_raw_data() {
 }
 
 #[test]
-fn background_redevelop_keeps_the_tab_position_and_view() {
+fn a_background_redevelop_replaces_the_raw_opened_and_leaves_the_other_tabs() {
     let (mut app, dng) = raw_app();
     let ctx = app.ctx().clone();
     app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
@@ -776,8 +785,7 @@ fn background_redevelop_keeps_the_tab_position_and_view() {
     app.sync_views();
     let raw = take_queued(&mut app).unwrap();
     let old_id = raw.document;
-    assert_eq!(document_index(&app, old_id), Some(1));
-    app.ui.views[1].zoom = 3.0;
+    assert_eq!(document_index(&app, old_id), None, "no document while the dialog holds it");
     open_raw(&mut app, &ctx, raw).unwrap();
     let before = mean_red(&app);
     // The re-develop and the Camera Raw step run as jobs; the UI thread only polls.
@@ -786,6 +794,7 @@ fn background_redevelop_keeps_the_tab_position_and_view() {
     let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
     assert_eq!(r["pending"], true, "{r}");
     assert!(app.raw.is_none());
+    app.ui.views[2].zoom = 3.0;
     for _ in 0..3000 {
         crate::jobs_ui::tick(&mut app, &ctx);
         if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
@@ -796,12 +805,12 @@ fn background_redevelop_keeps_the_tab_position_and_view() {
     assert!(app.raw_redevelop.is_empty() && !app.session.has_jobs(), "the jobs never finished");
     let docs = app.session.documents();
     assert_eq!(docs.len(), 3);
-    assert_eq!((docs[0].doc.size.width, docs[2].doc.size.width), (10, 12), "the other tabs keep their places");
-    assert_ne!(docs[1].doc.id, old_id, "re-developed");
-    assert_eq!(docs[1].doc.depth, photocraft_color::SampleType::U16);
-    assert_eq!(docs[1].saved_revision, docs[1].revision, "Open leaves the document unmodified");
-    assert_eq!(app.session.active_index(), Some(1));
-    assert_eq!(app.ui.views[1].zoom, 3.0, "the view carries over to the re-developed document");
+    assert_eq!((docs[0].doc.size.width, docs[1].doc.size.width), (10, 12), "the other tabs keep their places");
+    assert_ne!(docs[2].doc.id, old_id, "re-developed");
+    assert_eq!(docs[2].doc.depth, photocraft_color::SampleType::U16);
+    assert_eq!(docs[2].saved_revision, docs[2].revision, "Open leaves the document unmodified");
+    assert_eq!(app.session.active_index(), Some(2));
+    assert_eq!(app.ui.views[2].zoom, 3.0, "the view carries over to the re-developed document");
     assert!(mean_red(&app) > before + 0.05, "{before} → {}", mean_red(&app));
 }
 
@@ -813,8 +822,8 @@ fn a_raw_opens_and_redevelops_at_the_raw_defaults_resolution() {
     let ctx = app.ctx().clone();
     app.run("prefs.set", json!({"path": "rawDefaults.resolution", "value": 240})).unwrap();
     app.open_bytes("IMG_0004.dng", &dng).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 240.0);
     let raw = take_queued(&mut app).unwrap();
+    assert_eq!(raw_document(&app, &raw).unwrap().resolution_dpi, 240.0);
     open_raw(&mut app, &ctx, raw).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
     let r = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
@@ -836,6 +845,7 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     app.open_bytes("three.dng", &dng).unwrap();
     assert_eq!(app.raw_shelf.len(), 3);
     assert!(app.raw_shelf.iter().all(|h| h.thumb.is_some()), "each has a thumbnail");
+    assert!(app.session.documents().is_empty(), "no raw is a document before Open");
     let ids: Vec<_> = app.raw_shelf.iter().map(|h| h.raw.document).collect();
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
@@ -861,6 +871,128 @@ fn several_raws_share_the_dialog_and_keep_their_own_settings() {
     assert_eq!(app.session.documents().len(), 3);
 }
 
+/// A raw is no document while the dialog shows it: Cancel leaves nothing behind, a second open of the file adds no
+/// second tile, and only Open gives it a tab, a path and a place in Open Recent.
+#[test]
+fn a_raw_becomes_a_document_only_when_open_opens_it() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("document-on-open", None);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 10, "height": 10})).unwrap();
+    let recent = app.ui.recent_files.clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    assert!(app.show_if_open(&raw_path), "the file is in the filmstrip already");
+    take(&mut app, &ctx);
+    assert!(app.raw.is_some(), "the dialog shows it");
+    assert_eq!((app.session.documents().len(), &app.ui.recent_files), (1, &recent), "with no document behind it");
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
+    assert_eq!((app.session.documents().len(), app.raw_shelf.len(), &app.ui.recent_files), (1, 0, &recent), "Cancel leaves nothing");
+
+    app.open_file(&raw_path, &dng).unwrap();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    let st = app.session.active().unwrap();
+    assert_eq!((app.session.documents().len(), st.path.as_deref()), (2, Some(raw_path.as_str())));
+    assert_eq!(app.ui.recent_files.first(), Some(&raw_path));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw too large for the preview has no dialog: it opens developed with the defaults, not at all would lose it.
+#[test]
+fn a_raw_the_dialog_cannot_show_opens_with_the_defaults() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("no-preview", None);
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.raw_shelf[0].raw.developed.as_mut().map(Arc::make_mut).unwrap().size.width = 2_000_000;
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
+    assert!(app.ui.status_error && app.ui.status.contains("too large"), "{}", app.ui.status);
+    let paths: Vec<_> = app.session.documents().iter().map(|st| st.path.clone()).collect();
+    assert_eq!(paths, [Some(raw_path)], "the photo is open");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw opened as a Smart Object keeps the names File › Open as Smart Object gives its first state and its snapshot.
+#[test]
+fn a_raw_opened_as_a_smart_object_keeps_its_history_names() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    doc.id = photocraft_doc::DocId::fresh();
+    let index = photocraft_engine::file_cmds::admit_as_smart_object(&mut app.session, doc);
+    let id = app.session.documents()[index].doc.id;
+    let names = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        (st.history.current_label().to_string(), st.snapshots().iter().map(|snap| snap.name.clone()).collect::<Vec<_>>())
+    };
+    let admitted = names(&app);
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    queue_open_dialog(&mut app, id, "IMG_0100.cr2", None, None, &[]).unwrap();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(names(&app), admitted);
+}
+
+/// A raw that could not be opened is not listed in Open Recent, also when its develop failed in the background.
+#[test]
+fn a_raw_that_fails_to_open_is_not_a_recent_file() {
+    for background in [false, true] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("not-recent-{background}"), None);
+        let ctx = app.ctx().clone();
+        app.open_file(&raw_path, &dng).unwrap();
+        let bytes = app.raw_shelf[0].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+        take(&mut app, &ctx);
+        app.background_jobs = background;
+        let open = |app: &mut PhotocraftApp| {
+            let _ = menu(app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}, "commit": true}})).unwrap();
+            for _ in 0..3000 {
+                crate::jobs_ui::tick(app, &ctx);
+                if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        open(&mut app);
+        assert_eq!(app.raw_shelf.len(), 1, "{background}: it is back in the filmstrip");
+        assert!(!app.ui.recent_files.contains(&raw_path), "{background}");
+
+        app.raw_shelf[0].raw.bytes = bytes.or_else(|| Some(Arc::new(dng.clone())));
+        app.raw = None;
+        crate::camera_raw_ui::dismiss(&mut app, &ctx);
+        take(&mut app, &ctx);
+        open(&mut app);
+        assert_eq!(app.ui.recent_files.first(), Some(&raw_path), "{background}: listed once it is open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Raws dropped between two tabs open there, in the order they were dropped in.
+#[test]
+fn raws_dropped_between_tabs_open_there() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("drop-slot", None);
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&first, &dng).unwrap();
+    std::fs::write(&second, &dng).unwrap();
+    for name in ["left", "right"] {
+        app.run("file.new", json!({"width": 10, "height": 10, "name": name})).unwrap();
+    }
+    let files = [&first, &second].map(|path| {
+        let mut file = craft::ui::runtime::drag::OsFile::default();
+        file.path = Some(path.into());
+        file
+    });
+    app.open_dropped(&ctx, files.into(), crate::file_open::DropTo::Slot(1));
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
+    assert_eq!(names, ["left", "IMG_0100.cr2", "IMG_0101.cr2", "right"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
 /// opening, so its filmstrip holds every one of them.
 #[test]
@@ -883,7 +1015,7 @@ fn raws_still_opening_in_the_background_join_the_filmstrip() {
     land(&mut app);
     take(&mut app, &ctx);
     let tiles = app.framework.dialogs.get::<HostedWorkspace<RawDevelopWorkspace>>().expect("RAW Develop is open").workspace().items().len();
-    assert_eq!(tiles, app.session.documents().len(), "one tile per raw opened");
+    assert_eq!((tiles, app.session.documents().len()), (2, 0), "one tile per raw opened, and no document behind");
 }
 
 /// A raw whose Open fails stays in the filmstrip with its settings, and the dialog comes back
@@ -938,8 +1070,7 @@ fn a_raw_that_cannot_be_shown_keeps_the_dialog_and_the_filmstrip() {
     app.raw_shelf[1].kept = Some((kept.clone(), CameraRaw::default()));
     filmstrip::open_held(&mut app, &ctx, 0).unwrap();
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}}})).unwrap().unwrap();
-    let two = document_index(&app, ids[1]).unwrap();
-    app.session.close(two);
+    app.raw_shelf[1].raw.developed = None;
     assert!(filmstrip::show_raw(&mut app, &ctx, 1).is_err());
     assert!(app.raw.is_some(), "the dialog stays");
     assert_eq!((session(&app).raw_open.as_ref().unwrap().document, shown(&app).exposure), (ids[0], 1.0));
@@ -1052,6 +1183,9 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
     let method = photocraft_io::raw::Demosaic::Ahd;
     let mut raw = RawOpen {
         document,
+        developed: None,
+        origins: Vec::new(),
+        slot: None,
         name: "pattern.dng".into(),
         path: None,
         bytes: None,
@@ -1103,6 +1237,9 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
             &ctx,
             RawOpen {
                 document: photocraft_doc::DocId(u64::MAX),
+                developed: None,
+                origins: Vec::new(),
+                slot: None,
                 name: "x".into(),
                 path: None,
                 bytes: None,
@@ -1375,8 +1512,9 @@ fn a_sidecar_crop_crops_the_opened_raw() {
     let ctx = app.ctx().clone();
     let size = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.size.width, st.doc.size.height));
     open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+    let source = &session(&app).source;
+    assert_eq!((source.full_w, source.full_h), (48, 32), "the dialog previews the whole frame");
     assert!(app.ui.status.contains("IMG_0100.xmp") && !app.ui.status.contains("not supported"), "{}", app.ui.status);
-    assert_eq!(size(&app), Some((48, 32)), "the dialog previews the whole frame");
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
     assert_eq!(size(&app), Some((24, 16)), "Open crops the 48x32 frame to x 6..30, y 8..24");
     let st = app.session.active().unwrap();

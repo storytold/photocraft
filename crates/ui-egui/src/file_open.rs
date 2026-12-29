@@ -514,6 +514,9 @@ impl PhotocraftApp {
         } else if let Some(o) = self.jobs.opens.iter().find(|o| o.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // A template still loading opens as another Untitled, as it does once loaded.
             self.jobs.focus = Some(o.job);
+        } else if crate::camera_raw_ui::holds_file(self, &same) {
+            // RAW Develop has it in its filmstrip, or shows it with the next frame.
+            return true;
         } else if self.held_memory_prompts.iter().any(|m| m.path.as_deref().is_some_and(|p| !is_template(p) && same(p))) {
             // The file's high-memory prompt is already waiting: show it, don't queue a second
             // prompt and a second open for the same file. A template still opens again as
@@ -810,7 +813,8 @@ impl PhotocraftApp {
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
-        let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
+        // A raw RAW Develop shows first waits there with its slot.
+        let (docs, opens, raws) = (self.session.documents().len(), self.jobs.opens.len(), self.raw_shelf.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
@@ -824,7 +828,10 @@ impl PhotocraftApp {
         if slot.is_none() {
             return Ok(false);
         }
-        let took = self.jobs.opens.len() > opens || self.session.documents().len() > docs || self.held_opens.len() + self.held_memory_prompts.len() > held;
+        let took = self.jobs.opens.len() > opens
+            || self.session.documents().len() > docs
+            || self.raw_shelf.len() > raws
+            || self.held_opens.len() + self.held_memory_prompts.len() > held;
         Ok(took)
     }
 

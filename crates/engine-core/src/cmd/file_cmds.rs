@@ -69,8 +69,8 @@ pub use open::{
 pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
-pub use open_as_smart_object::admit_as_smart_object;
 use open_as_smart_object::open_as_smart_object;
+pub use open_as_smart_object::{admit_as_smart_object, name_smart_object_opening};
 #[cfg(not(target_arch = "wasm32"))]
 pub use paths::destination_identity;
 use paths::is_file;

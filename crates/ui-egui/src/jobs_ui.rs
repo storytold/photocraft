@@ -1444,15 +1444,20 @@ fn finish_open_bytes(
         crate::open_prompt::arrive(app, waiting);
         return Ok(());
     }
-    if let Some(slot) = tab_slot(app, document, slot, order) {
+    // A raw RAW Develop shows first is in no tab until the dialog opens it.
+    if !crate::camera_raw_ui::wants_open_dialog(app, &warnings)
+        && let Some(slot) = tab_slot(app, document, slot, order)
+    {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())
+    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    crate::camera_raw_ui::keep_tab_slot(app, document, slot);
+    Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
-/// so, show the import warnings (a raw opens in Camera Raw first, developed from `path` or
-/// `bytes`) and fire the "Open Document" script events.
+/// so, show the import warnings and fire the "Open Document" script events. A raw goes to Camera Raw
+/// first, developed from `path` or `bytes`: it is a document, with all of this, once Open opens it there.
 pub(crate) fn after_open(
     app: &mut PhotocraftApp,
     document: DocId,
@@ -1462,7 +1467,42 @@ pub(crate) fn after_open(
     bytes: Option<&Arc<Vec<u8>>>,
 ) -> Result<(), String> {
     let index = app.session.documents().iter().position(|st| st.doc.id == document).ok_or("the opened document is missing")?;
+    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
+    let bytes = native_raw.as_ref().or(bytes);
+    if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
+        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
+        let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
+        app.ui.status_error = false;
+        // The dialog says how the raw was developed.
+        notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
+        app.ui.status = opened;
+        return Ok(());
+    }
     app.session.set_active(index);
+    opened_document(app, document, name, path, true);
+    app.sync_views();
+    // Fonts the document's type uses that aren't installed join the import warnings (#4559).
+    let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
+    let warnings = warnings.as_slice();
+    let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
+    app.ui.status = opened.clone();
+    app.ui.status_error = false;
+    notices::io_warnings(app, &opened, warnings);
+    // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
+    if let Some(index) = app.session.active_index() {
+        crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
+    }
+    // Script events bound to "Open Document".
+    if let Some(document) = app.session.active().map(|st| st.doc.id) {
+        crate::camera_raw_ui::document_ready(app, document);
+    }
+    app.sync_views();
+    Ok(())
+}
+
+/// Remembers where the active document `document`, opened just now as `name`, came from; `listed` puts it in Open
+/// Recent.
+pub(crate) fn opened_document(app: &mut PhotocraftApp, document: DocId, name: &str, path: Option<&str>, listed: bool) {
     // A browser or host-opened byte document has no filesystem path, but its admitted source
     // filename still guides Save/Save As. Keep this transient and out of document/history data.
     let source_filename = std::path::Path::new(name)
@@ -1477,35 +1517,11 @@ pub(crate) fn after_open(
     {
         st.source_filename = Some(source_filename);
     }
-    if let Some(p) = path {
-        app.opened_from(p);
+    match path {
+        Some(p) if listed => app.opened_from(p),
+        Some(p) => app.opened_from_listed(p, None),
+        None => {}
     }
-    app.sync_views();
-    let native_raw = app.session.document_mut(document).and_then(|st| st.opening_raw_source.take());
-    let bytes = native_raw.as_ref().or(bytes);
-    // Fonts the document's type uses that aren't installed join the import warnings (#4559).
-    let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
-    let warnings = warnings.as_slice();
-    let opened = crate::i18n::fmt(tl!("Opened {name}"), &[("name", name)]);
-    app.ui.status = opened.clone();
-    app.ui.status_error = false;
-    // A raw opens in Camera Raw first; the dialog says how it was developed.
-    if crate::camera_raw_ui::wants_open_dialog(app, warnings) {
-        crate::camera_raw_ui::queue_open_dialog(app, document, name, path, bytes, warnings)?;
-        notices::io_warnings(app, &opened, &crate::camera_raw_ui::without_develop_note(warnings));
-    } else {
-        notices::io_warnings(app, &opened, warnings);
-        // A raw that opened without the dialog is developed by its sidecar / Camera Raw Defaults.
-        if let Some(index) = app.session.active_index() {
-            crate::camera_raw_ui::opened_without_dialog(app, index, name, path, bytes, warnings);
-        }
-    }
-    // Script events bound to "Open Document".
-    if let Some(document) = app.session.active().map(|st| st.doc.id) {
-        crate::camera_raw_ui::document_ready(app, document);
-    }
-    app.sync_views();
-    Ok(())
 }
 
 // ------------------------------------------------------------------------------------- drawing

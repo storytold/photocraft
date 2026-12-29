@@ -109,7 +109,7 @@ fn an_open_where_every_selected_raw_fails_keeps_the_others_in_place() {
     assert!(refused.is_err(), "both selected raws fail: {refused:?}");
     let left: Vec<_> = app.raw_shelf.iter().map(|held| held.raw.document).collect();
     assert_eq!(left, ids, "every raw stays at its place, the one not selected too");
-    assert_eq!(app.session.documents().len(), 3, "nothing is closed");
+    assert!(app.session.documents().is_empty(), "no failed raw stays behind as a document");
     assert!(app.raw.is_some(), "the dialog stays open");
 }
 
@@ -121,6 +121,6 @@ fn open_replies_with_the_tab_the_raw_has_after_the_others_close() {
     let third = app.raw_shelf[2].raw.document;
     let reply = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).expect("RAW Develop answers").expect("Open");
     let index = reply.pointer("/result/document").or_else(|| reply.get("document")).and_then(Value::as_u64).expect("a document index");
-    assert_eq!(app.session.documents().len(), 1, "the two raws not selected closed");
+    assert_eq!(app.session.documents().len(), 1, "only the raw selected is a document");
     assert_eq!(app.session.documents().get(index as usize).map(|st| st.doc.id), Some(third), "{reply}");
 }

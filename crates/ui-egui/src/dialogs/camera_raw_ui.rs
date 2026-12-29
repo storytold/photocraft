@@ -58,12 +58,12 @@ mod sidecar;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
-pub(crate) use open::document_ready;
 pub use open::{
     REDEVELOP_JOB, RawOpen, Redevelop, on_redevelop_event, open, open_smart_filter, opened_without_dialog, queue_open_dialog, wants_open_dialog,
     without_develop_note,
 };
 use open::{Target, non_defaults};
+pub(crate) use open::{document_ready, holds_file, keep_tab_slot, reviewed_exif};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
@@ -893,9 +893,10 @@ pub(crate) fn describe(app: &PhotocraftApp) -> Value {
     result
 }
 
-/// Show Image Processor's sole temporary first raw through the ordinary import workspace.
+/// Show Image Processor's sole temporary first raw through the ordinary import workspace. Its document stays among the
+/// open ones: Image Processor owns it and closes it.
 pub(crate) fn open_processor_raw(app: &mut PhotocraftApp, document: photocraft_doc::DocId, name: &str, path: &str, warnings: &[String]) -> Result<(), String> {
-    queue_open_dialog(app, document, name, Some(path), None, warnings)?;
+    open::hold_raw(app, document, None, name, Some(path), None, warnings);
     filmstrip::open_held(app, &app.ctx().clone(), 0)
 }
 
@@ -919,8 +920,8 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         && !raw_still_opening(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
-        // The document stays open, developed with the defaults.
-        app.raw_shelf.remove(0);
+        // The raw opens without the dialog, developed with the defaults.
+        open::open_unshown(app);
         app.ui.status = e;
         app.ui.status_error = true;
     }

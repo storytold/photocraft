@@ -241,12 +241,16 @@ fn open_session(
     if hosted_mut(app).is_some() && !showing_another {
         return Err(tl!("RAW Develop is already open").to_string());
     }
-    let st = app.session.active().ok_or("no document")?;
-    let document = st.doc.id;
-    let canvas = st.doc.bounds();
-    let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
+    // A raw being opened is not the active document: the dialog holds it.
+    let doc: &photocraft_doc::Document = match &raw {
+        Some(start) => super::open::raw_document(app, &start.raw).ok_or("the raw document was closed")?,
+        None => &app.session.active().ok_or("no document")?.doc,
+    };
+    let document = doc.id;
+    let canvas = doc.bounds();
+    let name = doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
-    let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(&st.doc);
+    let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(doc);
     let (area, w, h) = preview_area(canvas, &surf)?;
     let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
     // Coverage at the centre of each proxy block.
@@ -257,12 +261,12 @@ fn open_session(
             .collect::<Vec<_>>()
     };
     let selection = match &coverage {
-        Coverage::Selection => st.doc.selection.as_ref().map(|mask| sample(&|x, y| mask.sample_channel(x, y, 0))),
+        Coverage::Selection => doc.selection.as_ref().map(|mask| sample(&|x, y| mask.sample_channel(x, y, 0))),
         Coverage::Mask(mask) => Some(sample(&|x, y| mask.value(x, y))),
         Coverage::None => None,
     };
-    let source = photocraft_engine::color_cmds::composite_profile(&st.doc);
-    let display = app.session.color().canvas_display(&st.doc).map_err(|e| e.to_string())?;
+    let source = photocraft_engine::color_cmds::composite_profile(doc);
+    let display = app.session.color().canvas_display(doc).map_err(|e| e.to_string())?;
     let lab_transform = craft::cms::cached(&source, craft::cms::Builtin::LabD50.profile(), Default::default()).map_err(|e| e.to_string())?;
     let scope_transform = craft::cms::cached(&source, craft::cms::Builtin::Srgb.profile(), Default::default()).map_err(|e| e.to_string())?;
     let float = surf.format().sample == photocraft_color::SampleType::F32;
@@ -274,8 +278,7 @@ fn open_session(
         surf,
         area,
         match coverage {
-            Coverage::Selection => st
-                .doc
+            Coverage::Selection => doc
                 .selection
                 .clone()
                 .map(crate::dialogs::camera_raw_detail_ui::Coverage::Selection)
