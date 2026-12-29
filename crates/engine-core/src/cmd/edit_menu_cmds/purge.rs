@@ -25,7 +25,7 @@ fn clip_bytes(s: &Session) -> usize {
 pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
     let mut freed = 0usize;
     let mut items: Vec<&str> = Vec::new();
-    if matches!(what, "undo" | "all") && s.active().is_some_and(|d| d.history.can_undo()) {
+    if matches!(what, "undo" | "all") && s.active().is_some_and(|d| d.history.can_step_back()) {
         // An open type edit's steps go back past what Undo can still reach: they go too.
         let held = s.active().map_or(0, |d| d.memory_bytes());
         if let Some(st) = s.active_mut() {
@@ -111,7 +111,7 @@ fn has_history(d: &crate::DocState) -> bool {
 }
 
 pub(super) fn can_purge_undo(s: &Session) -> std::result::Result<(), String> {
-    s.active().filter(|d| d.history.can_undo()).map(|_| ()).ok_or_else(|| "nothing to purge".into())
+    s.active().filter(|d| d.history.can_step_back()).map(|_| ()).ok_or_else(|| "nothing to purge".into())
 }
 
 pub(super) fn can_purge_clipboard(s: &Session) -> std::result::Result<(), String> {

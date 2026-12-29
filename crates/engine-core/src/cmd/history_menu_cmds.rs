@@ -21,7 +21,7 @@ fn list(s: &Session) -> Result<Value> {
 
 fn step(s: &mut Session, forward: bool) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
-    let possible = if forward { st.history.can_redo() } else { st.history.can_undo() };
+    let possible = if forward { st.history.can_redo() } else { st.history.can_step_back() };
     if !possible {
         return Err(EngineError::Other(if forward { "no later state to step forward to" } else { "no earlier state to step back to" }.into()));
     }
@@ -55,7 +55,7 @@ fn can_step_forward(s: &Session) -> std::result::Result<(), String> {
 
 fn can_step_backward(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
-    if st.history.can_undo() { Ok(()) } else { Err("no earlier state".into()) }
+    if st.history.can_step_back() { Ok(()) } else { Err("no earlier state".into()) }
 }
 
 fn can_clear(s: &Session) -> std::result::Result<(), String> {

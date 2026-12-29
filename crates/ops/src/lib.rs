@@ -180,6 +180,10 @@ pub struct History {
     /// the list alone no longer tells.
     watched: Option<u64>,
     watched_left: bool,
+    /// State id current before a click in the History panel (`history.selectState`, #30338):
+    /// the next Undo returns to this state instead of stepping one row back from the clicked state.
+    /// Cleared on any move or change to the list.
+    selected_from: Option<u64>,
 }
 
 /// A run of Step Backward / Step Forward moves (Use Legacy Undo Shortcuts): one state change
@@ -296,6 +300,9 @@ struct Cleared {
 /// The undo label of the step [`History::clear_states`] adds (Edit › Undo Clear History).
 pub const CLEAR_HISTORY_LABEL: &str = "Clear History";
 
+/// The undo label after a click in the History panel (Edit › Undo State Change, #30338).
+pub const STATE_CHANGE_LABEL: &str = "State Change";
+
 impl Default for History {
     fn default() -> Self {
         Self::new(50)
@@ -333,6 +340,7 @@ impl History {
             undo_or_redo_last: false,
             watched: None,
             watched_left: false,
+            selected_from: None,
         }
     }
 
@@ -346,6 +354,7 @@ impl History {
         }
         self.step_run = None;
         self.undo_or_redo_last = false;
+        self.selected_from = None;
     }
 
     /// A number that identifies what the history holds: every call that changes it takes a fresh one, clones keep
@@ -525,8 +534,13 @@ impl History {
         self.kept_source == Some(id)
     }
 
-    pub fn can_undo(&self) -> bool {
+    /// Whether there is an earlier state to step back to (or a Clear History to undo),
+    /// excluding a History panel state-change click ([`Self::selected_from`]).
+    pub fn can_step_back(&self) -> bool {
         !self.undo.is_empty() || self.cleared.is_some()
+    }
+    pub fn can_undo(&self) -> bool {
+        self.can_step_back() || self.selected_from().is_some()
     }
     /// Whether the document can step forward to a later state. The source state a step kept
     /// ([`History::discard_later_states`], #12844) is listed in that place but is not such a state.
@@ -536,6 +550,9 @@ impl History {
     pub fn undo_label(&self) -> Option<&str> {
         if self.cleared.is_some() {
             return Some(CLEAR_HISTORY_LABEL);
+        }
+        if self.selected_from().is_some() {
+            return Some(STATE_CHANGE_LABEL);
         }
         self.can_undo().then_some(self.current_label.as_str())
     }
@@ -821,6 +838,7 @@ impl History {
         let next = self.held_undone.take()?;
         self.changed();
         self.step_run = None;
+        self.selected_from = None;
         Some(self.step_to(next, current))
     }
 
@@ -872,6 +890,19 @@ impl History {
     pub fn set_step_run(&mut self, anchor: u64, stood: Option<u64>) {
         self.changed();
         self.step_run = Some(StepRun { anchor, stood });
+    }
+
+    /// The state id current before a click in the History panel (`history.selectState`),
+    /// while that state is still a row other than the current one (#30338).
+    pub fn selected_from(&self) -> Option<u64> {
+        self.selected_from.filter(|&id| id != self.current_id && self.row_of(id).is_some())
+    }
+
+    /// Note the state id `id` that was current before a click in the History panel (`history.selectState`).
+    /// Call it after the jump; the steps of the jump itself cleared any earlier one.
+    pub fn set_selected_from(&mut self, id: u64) {
+        self.changed();
+        self.selected_from = Some(id);
     }
 
     /// Note that Edit › Undo or Redo made the move just taken, for Toggle Last State (#29663). Call it after the move.
@@ -1381,6 +1412,7 @@ impl History {
         self.held_undone = None;
         self.step_run = None;
         self.undo_or_redo_last = false;
+        self.selected_from = None;
         self.reset_brush_source();
     }
 

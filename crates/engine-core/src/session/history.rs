@@ -12,7 +12,11 @@ impl Session {
     /// In a run started with Use Legacy Undo Shortcuts it is Step Backward, part of a run of
     /// steps the legacy ⌘Z takes back as one state change ([`Self::legacy_toggle`]).
     pub fn undo(&mut self) -> bool {
-        let taken = self.step_back();
+        let taken = if let Some(target) = self.active().and_then(|st| st.history.selected_from()) {
+            self.history_move(|s| s.step_to_id(target))
+        } else {
+            self.step_back()
+        };
         self.note_undo_or_redo(taken);
         taken
     }
@@ -99,26 +103,32 @@ impl Session {
     /// starts no new one). Returns whether the state changed.
     fn state_change(&mut self, anchor: u64, target: u64, stood: Option<u64>) -> bool {
         self.history_move(|s| {
-            let mut moved = false;
-            let rows = s.active().map_or(0, |st| st.history.row_ids().count());
-            for _ in 0..rows {
-                let Some((at, to)) = s.active().map(|st| (st.history.past_len(), st.history.row_of(target))) else { break };
-                let stepped = match to.map(|to| to.cmp(&at)) {
-                    Some(std::cmp::Ordering::Less) => s.undo_step(History::undo),
-                    Some(std::cmp::Ordering::Greater) => s.redo_step(History::redo),
-                    Some(std::cmp::Ordering::Equal) | None => break,
-                };
-                if !stepped {
-                    break;
-                }
-                moved = true;
-            }
+            let moved = s.step_to_id(target);
             if moved && let Some(st) = s.active_mut() {
                 let reached = st.history.current_id() == target;
                 st.history.set_step_run(anchor, if reached { stood } else { None });
             }
             moved
         })
+    }
+
+    /// Step along the History list to the state with id `target`. Returns whether the state changed.
+    fn step_to_id(&mut self, target: u64) -> bool {
+        let mut moved = false;
+        let rows = self.active().map_or(0, |st| st.history.row_ids().count());
+        for _ in 0..rows {
+            let Some((at, to)) = self.active().map(|st| (st.history.past_len(), st.history.row_of(target))) else { break };
+            let stepped = match to.map(|to| to.cmp(&at)) {
+                Some(std::cmp::Ordering::Less) => self.undo_step(History::undo),
+                Some(std::cmp::Ordering::Greater) => self.redo_step(History::redo),
+                Some(std::cmp::Ordering::Equal) | None => break,
+            };
+            if !stepped {
+                break;
+            }
+            moved = true;
+        }
+        moved
     }
 
     /// A history step taken outside `dispatch` brings back the Layer Mask Display Options the state
