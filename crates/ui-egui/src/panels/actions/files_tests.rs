@@ -247,16 +247,23 @@ fn bulk_load_summary_counts_unsupported_steps_of_surviving_sets() {
     assert!(app.session.actions().list.actions()[0].steps.iter().any(|step| step.command == "actions.photoshopStep"));
 }
 
-/// #27140: a Duplicate Layer into an artboard has no place in an Actions file. Save Actions… does not write the file
-/// without it, nor ask for a place to write; the same action with a plain duplicate saves.
+/// #27140: a Duplicate Layer into an artboard has no place in an Actions file, nor has a Paste that keeps its position
+/// (#29661). Save Actions… does not write the file without it, nor ask for a place to write; the same action with a
+/// plain duplicate or paste saves.
 #[test]
-fn save_actions_refuses_an_action_with_a_duplicate_into_an_artboard() {
+fn save_actions_refuses_an_action_with_a_duplicate_into_an_artboard_or_a_paste_in_position() {
     use craft::automation::actions::{Action, ActionStep};
-    for (params, saves) in [(json!({"artboard": "One"}), false), (json!({"artboardId": 7}), false), (json!({}), true)] {
+    for (command, params, saves) in [
+        ("layer.duplicate", json!({"artboard": "One"}), false),
+        ("layer.duplicate", json!({"artboardId": 7}), false),
+        ("layer.duplicate", json!({}), true),
+        ("edit.paste", json!({"keepPosition": true}), false),
+        ("edit.paste", json!({}), true),
+    ] {
         let fake = Arc::new(ScriptedFiles::answering([Picked::Cancelled]));
         let mut app = super::runner_tests::disk_app(fake.clone());
         app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
-        let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new("layer.duplicate", params.clone())];
+        let steps = vec![ActionStep::new("image.adjustments.invert", json!({})), ActionStep::new(command, params.clone())];
         app.session.actions_mut().list.push(Action::new("Board", steps)).unwrap();
         let saved = files::save_dialog(&mut app, None);
         settle(&mut app);

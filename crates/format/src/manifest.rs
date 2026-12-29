@@ -76,8 +76,18 @@ pub struct DocM {
     /// Window › Layer Comps.
     #[serde(default)]
     pub layer_comps: Vec<LayerCompM>,
+    /// The comp with the apply marker. While `layout_comp` is set it is the comp the layers came
+    /// from instead, so that builds which do not know `layout_comp` compare the layers with it.
     #[serde(default)]
     pub last_applied_comp: Option<u32>,
+    /// The comp the layers were last laid out from, where that is not the marked comp (absent
+    /// in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_comp: Option<u32>,
+    /// The comp with the apply marker, written only with `layout_comp`; none there means no comp is
+    /// marked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marked_comp: Option<u32>,
     #[serde(default)]
     pub last_document_state: Option<LayerCompM>,
     /// Image › Variables and Data Sets.
@@ -104,6 +114,9 @@ pub struct DocM {
     /// Web slices (user and layer-based; layer ids are remapped on load).
     #[serde(default, skip_serializing_if = "photocraft_doc::Slices::is_empty")]
     pub slices: photocraft_doc::Slices,
+    /// Top-level layers taken out of artboards, whose effects keep their artboard frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from_artboard: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -169,6 +182,8 @@ pub struct NamedPathM {
 
 /// [`photocraft_doc::ColorIndices`]: the layer (by id) and its pixels' indices. Saved only while
 /// they hold for the layer as saved, so the layer's own pixels are the recorded ones on open.
+/// Indices that no longer held are saved as an empty map of another format than gray 8-bit: the
+/// marker of lost indices ([`photocraft_doc::ColorIndices::unknown`]), which holds for no pixels.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ColorIndicesM {
     pub layer: u64,
@@ -195,6 +210,9 @@ pub struct VideoDataM {
     pub fps: f32,
     #[serde(default)]
     pub show_altered: bool,
+    /// Timeline frame the clip starts at (missing in older files = 0).
+    #[serde(default)]
+    pub start: usize,
 }
 
 /// A generative layer's variations (Edit › Generative Fill), beside the pixels the layer shows.
@@ -335,6 +353,17 @@ pub enum ContentM {
         /// from its `psd_raw` and the document's shared text block, as they held them.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hyphenation_limits: bool,
+        /// Whether `paragraphs` hold every paragraph's word spacing, letter spacing and glyph scaling (#29156).
+        /// Written only when so; files from before the ranges existed lack it, and the load then reads a type
+        /// layer's ranges from its `psd_raw` and the document's shared text block, as they held them. A file whose
+        /// paragraphs carry the ranges without the marker (a build that saved them before it existed) has it set on
+        /// load instead: the ranges are the layer's own.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paragraph_spacing: bool,
+        /// Whether `paragraphs` hold hanging punctuation (#31472). Written only when so; the load
+        /// reads the setting of a file without it from the type layer's `psd_raw`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hanging_punctuation: bool,
     },
     Shape {
         fill: Option<Fill>,

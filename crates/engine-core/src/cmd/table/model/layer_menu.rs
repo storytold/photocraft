@@ -6,8 +6,10 @@ use crate::cmd::{
     merge_group, move_mask, parse_blend, set_clipped, set_mask, set_mask_and_deselect,
 };
 use photocraft_color::BlendMode;
+use photocraft_doc::Document;
 
 mod replace_adjustment;
+mod reset_adjustment;
 
 /// Layer menu, first run: new layers and groups to the solid color fill layer.
 pub fn specs_before_gradient() -> Vec<CommandSpec> {
@@ -16,7 +18,7 @@ pub fn specs_before_gradient() -> Vec<CommandSpec> {
 
 /// Layer menu, last run: adjustment layers, move and translate.
 pub fn specs_after_gradient() -> Vec<CommandSpec> {
-    [adjustments(), vec![replace_adjustment::spec()], placement()].into_iter().flatten().collect()
+    [adjustments(), vec![replace_adjustment::spec(), reset_adjustment::spec()], placement()].into_iter().flatten().collect()
 }
 
 /// New layers and groups, and grouping the selected layers.
@@ -433,7 +435,7 @@ fn merging() -> Vec<CommandSpec> {
             merge_group(s, id)
         }),
         cmd!("layer.flattenImage", "Flatten Image", ["Layer"], None, "{}", has_doc, |s, _| {
-            s.edit("Flatten Image", |doc, active| {
+            let edit = |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
                 let fmt = doc.pixel_format();
                 // The composite is a layer the size of the canvas: one past the budget can't be held.
                 crate::allocation::check_layer(doc.bounds(), fmt.bytes_per_pixel() as u64, "Flatten Image")?;
@@ -448,8 +450,8 @@ fn merging() -> Vec<CommandSpec> {
                 crate::cmd::slice_cmds::keep_layer_slices(doc);
                 doc.layers = vec![bg].into();
                 Ok(())
-            })?;
-            Ok(Value::Null)
+            };
+            crate::jobs::edit_job(s, "Flatten Image", edit, |()| Value::Null)
         }),
     ]
 }
@@ -597,7 +599,7 @@ fn placement() -> Vec<CommandSpec> {
             "Move Layer",
             [],
             None,
-            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
+            r##"{"layer":id?,"dx":i32,"dy":i32,"units":"px"|"pt"="px" (pt: points, whole pixels at the document's resolution),"target":"pixels"|"mask"|"vectorMask"="pixels","selection":bool=false,"wrap":bool=false,"nest":bool=false,"stepName":"Free Transform"? (History step name; Properties sends it for a smart object; default "Move"; any other value is refused)} → null | {nested:[id]} (no layer: every selected layer; linked layers follow; target mask: a layer whose mask is unlinked moves that mask alone, a linked mask moves with the layer; target vectorMask: the same for the vector mask; selection: the selection moves too, in the same step; wrap: View › Pattern Preview, pixels that leave the canvas come back on the opposite edge so the tile stays seamless; nest: auto-nesting as the Move tool does it, a layer whose bounds centre lands on another artboard joins it and one whose centre is off every artboard leaves for the top level; a clipping base takes the layers clipped to it along and a clipped layer goes only where its base goes; artboards, the Background, empty layers, layers whose board doesn't change, groups that would nest too deep and layers locked with Prevent Auto-Nesting (on the layer, a group around it or the destination board) stay put, with their whole clipping group; nested lists the layers that changed board; a smart object last drawn with another Image Interpolation preference is drawn anew with the current one, but keeps its pixels when `nest` is given, true or false, as moves by hand give it: Move and Frame tool drags and arrow keys, and the Properties panel's X / Y)"##,
             has_layer,
             crate::layer_multi_cmds::translate
         ),
@@ -634,6 +636,8 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let (opacity, fill) = (unit_prop(p, "opacity")?, unit_prop(p, "fill")?);
     clipping_refusal(s, p)?;
+    // Dispatch asks this before a floating selection drops; a direct call of the command refuses too.
+    crate::extra_cmds::admit_hiding_index_layer(s, "layer.setProps", p)?;
     let label = props_label(p);
     // The eye: a history state only with History Options › Make Layer Visibility
     // Changes Undoable.
@@ -649,9 +653,6 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
         let background = doc.background().map(|layer| layer.id);
         let index_layer = doc.mode == photocraft_color::ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some());
         for (id, path) in targets {
-            if index_layer && background == Some(id) && p.get("visible").and_then(Value::as_bool) == Some(false) {
-                return Err(bad("layer.setProps", "the Index layer cannot be hidden"));
-            }
             let l = doc.layer_at_mut(&path).ok_or(EngineError::NoLayer(id))?;
             if background == Some(id) && (num("opacity") || num("fill") || blends) {
                 crate::extra_cmds::unlock_background(l);
@@ -674,7 +675,7 @@ fn set_props(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Several layers at once (the Layers panel with several selected, as in Photoshop),
 /// else the given or active one.
-fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+pub(crate) fn prop_targets(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
     match p.get("layers") {
         None | Some(Value::Null) => Ok(vec![layer_param(s, p)?]),
         Some(Value::String(target)) if target == "selectedNonBackground" => {

@@ -18,6 +18,9 @@ pub fn import(doc: &mut Document) -> Vec<String> {
     let mut styles = std::mem::take(&mut doc.text_styles);
     let mut char_ids: HashMap<String, u32> = styles.character.iter().map(|d| (d.name.clone(), d.id)).collect();
     let mut para_ids: HashMap<String, u32> = styles.paragraph.iter().map(|d| (d.name.clone(), d.id)).collect();
+    // The next free ids, found once: asking the styles for each new sheet scanned every style
+    // added so far (quadratic in the number of named sheets a file brings).
+    let (mut next_char, mut next_para) = (styles.next_char_id(), styles.next_para_id());
     let ids: Vec<LayerId> = doc.walk().into_iter().filter(|(_, _, l)| matches!(l.content, LayerContent::Text(_))).map(|(_, _, l)| l.id).collect();
     for id in ids {
         let Some(LayerContent::Text(t)) = doc.layer_mut(id).map(|l| &mut l.content) else { continue };
@@ -27,25 +30,8 @@ pub fn import(doc: &mut Document) -> Vec<String> {
         }
         let Some(sh) = photocraft_text::psd_styles::read_style_sheets(&raw, dpi) else { continue };
         adopt_basic(&sh, &mut styles);
-        let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut warnings);
-        let mut pmap: HashMap<usize, u32> = HashMap::new();
-        for (((ix, name, p, cs), para_set), char_set) in sh.para_sheets.iter().zip(&sh.para_attrs).zip(&sh.para_char_attrs) {
-            let id = if let Some(id) = para_ids.get(name).copied() {
-                id
-            } else {
-                let Some(id) = styles.next_para_id() else {
-                    warnings.push(format!("paragraph style {:?} was not imported: style id space exhausted", name));
-                    continue;
-                };
-                let mut char_attrs = char_set.clone().or_else(|| cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char))).unwrap_or_default();
-                drop_face_name(&mut char_attrs, &styles.basic);
-                let para_attrs = para_set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
-                styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
-                para_ids.insert(name.clone(), id);
-                id
-            };
-            pmap.insert(*ix, id);
-        }
+        let cmap = merge_character_sheets(&sh, &mut styles, &mut char_ids, &mut next_char, &mut warnings);
+        let pmap = merge_paragraph_sheets(&sh, &mut styles, &mut para_ids, &mut next_para, &mut warnings);
         link(t, &sh.run_char, &sh.run_char_lens, &cmap, &sh.run_para, &pmap);
     }
     doc.text_styles = styles;
@@ -73,11 +59,13 @@ fn drop_face_name(attrs: &mut StyleAttrs, basic: &ParagraphStyleDef) {
 }
 
 /// Adds the named character sheets of one type layer to `styles`, a name already there keeping its style. Returns
-/// each sheet's style id by its index in the layer's set.
+/// each sheet's style id by its index in the layer's set. `next_id` is the next free id, kept by the caller across
+/// layers so that no sheet rescans the styles added so far.
 fn merge_character_sheets(
     sh: &photocraft_text::psd_styles::PsdStyleSheets,
     styles: &mut TextStyles,
     ids: &mut HashMap<String, u32>,
+    next_id: &mut Option<u32>,
     warnings: &mut Vec<String>,
 ) -> HashMap<usize, u32> {
     let mut map = HashMap::new();
@@ -85,10 +73,11 @@ fn merge_character_sheets(
         let id = if let Some(id) = ids.get(name).copied() {
             id
         } else {
-            let Some(id) = styles.next_char_id() else {
+            let Some(id) = *next_id else {
                 warnings.push(format!("character style {name:?} was not imported: style id space exhausted"));
                 continue;
             };
+            *next_id = id.checked_add(1);
             let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
             drop_face_name(&mut attrs, &styles.basic);
             styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
@@ -100,29 +89,60 @@ fn merge_character_sheets(
     map
 }
 
-/// The character styles of the PSD or PSB file at `path`, as [`character_styles_in`] reads them. The pixels stay
+/// Adds the named paragraph sheets of one type layer to `styles`, as [`merge_character_sheets`] does the character ones.
+fn merge_paragraph_sheets(
+    sh: &photocraft_text::psd_styles::PsdStyleSheets,
+    styles: &mut TextStyles,
+    ids: &mut HashMap<String, u32>,
+    next_id: &mut Option<u32>,
+    warnings: &mut Vec<String>,
+) -> HashMap<usize, u32> {
+    let mut map = HashMap::new();
+    for (((ix, name, p, cs), para_set), char_set) in sh.para_sheets.iter().zip(&sh.para_attrs).zip(&sh.para_char_attrs) {
+        let id = if let Some(id) = ids.get(name).copied() {
+            id
+        } else {
+            let Some(id) = *next_id else {
+                warnings.push(format!("paragraph style {name:?} was not imported: style id space exhausted"));
+                continue;
+            };
+            *next_id = id.checked_add(1);
+            let mut char_attrs = char_set.clone().or_else(|| cs.as_ref().map(|c| diff_attrs(c, &sh.normal_char))).unwrap_or_default();
+            drop_face_name(&mut char_attrs, &styles.basic);
+            let para_attrs = para_set.clone().unwrap_or_else(|| diff_attrs(p, &sh.normal_para));
+            styles.paragraph.push(ParagraphStyleDef { id, name: name.clone(), para_attrs, char_attrs });
+            ids.insert(name.clone(), id);
+            id
+        };
+        map.insert(*ix, id);
+    }
+    map
+}
+
+/// The character and paragraph styles of the PSD or PSB file at `path`, as [`styles_in`] reads them. The pixels stay
 /// unread, so a large file costs no more than its layer records.
 #[cfg(any(unix, windows))]
-pub fn character_styles_of_file(path: &std::path::Path) -> Result<Vec<CharacterStyleDef>, IoError> {
+pub fn styles_of_file(path: &std::path::Path) -> Result<TextStyles, IoError> {
     let read_failed = |e: std::io::Error| IoError::Read(e.to_string());
     let (file, _) = photocraft_format::read::open_regular_file(path).map_err(read_failed)?;
-    character_styles_in(craft_psd::Source::new(craft_psd::FileSource::new(file).map_err(read_failed)?))
+    styles_in(craft_psd::Source::new(craft_psd::FileSource::new(file).map_err(read_failed)?))
 }
 
-/// The character styles of a PSD or PSB file's bytes, as [`character_styles_in`] reads them.
-pub fn character_styles_of_bytes(bytes: Vec<u8>) -> Result<Vec<CharacterStyleDef>, IoError> {
-    character_styles_in(craft_psd::Source::new(bytes))
+/// The character and paragraph styles of a PSD or PSB file's bytes, as [`styles_in`] reads them.
+pub fn styles_of_bytes(bytes: Vec<u8>) -> Result<TextStyles, IoError> {
+    styles_in(craft_psd::Source::new(bytes))
 }
 
-/// The named character styles a PSD or PSB holds, in its order: the ones opening it would give the document. A file
-/// without any gives an empty list.
-fn character_styles_in(source: craft_psd::Source) -> Result<Vec<CharacterStyleDef>, IoError> {
+/// The named character and paragraph styles a PSD or PSB holds, in its order: the ones opening it would give the
+/// document. A file without any gives empty lists.
+fn styles_in(source: craft_psd::Source) -> Result<TextStyles, IoError> {
     // Embedded smart objects can be most of a file and hold no styles of it: they stay unread too.
     let linked = |key: &[u8; 4], _| matches!(key, b"lnk2" | b"lnk3" | b"lnkD");
     let (file, _) = craft_psd::PsdFile::from_source_deferring(source, linked, |_| Ok(false), |_| false)?;
     // The document's resolution as the importer takes it: below 1 ppi the field is not a usable one.
     let dpi = file.resolution().map(|r| r.h_res()).filter(|x| x.is_finite() && *x >= 1.0).map_or(72.0, |x| x as f32);
-    let (mut styles, mut ids, mut warnings) = (TextStyles::default(), HashMap::new(), Vec::new());
+    let (mut styles, mut char_ids, mut para_ids, mut warnings) = (TextStyles::default(), HashMap::new(), HashMap::new(), Vec::new());
+    let (mut next_char, mut next_para) = (styles.next_char_id(), styles.next_para_id());
     // As in the import, a record with an adjustment's data is that adjustment, whatever type data it has.
     let is_adjustment = |layer: &craft_psd::LayerRecord| crate::adjust_map::ADJUSTMENT_KEYS.into_iter().any(|k| layer.block(k).is_some());
     for block in file.layers().iter().filter(|layer| !is_adjustment(layer)).filter_map(|layer| layer.block(b"TySh")) {
@@ -132,10 +152,11 @@ fn character_styles_in(source: craft_psd::Source) -> Result<Vec<CharacterStyleDe
             && let Some(sheets) = photocraft_text::psd_styles::read_style_sheets(&block.data, dpi)
         {
             adopt_basic(&sheets, &mut styles);
-            merge_character_sheets(&sheets, &mut styles, &mut ids, &mut warnings);
+            merge_character_sheets(&sheets, &mut styles, &mut char_ids, &mut next_char, &mut warnings);
+            merge_paragraph_sheets(&sheets, &mut styles, &mut para_ids, &mut next_para, &mut warnings);
         }
     }
-    Ok(styles.character)
+    Ok(styles)
 }
 
 fn link(

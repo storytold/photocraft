@@ -12,7 +12,7 @@ pub(crate) const SAVE_OPTIONS_OPEN: &str = "Answer the TIFF, Targa, DDS, JPEG or
 /// `"tiffLayers"`), the PDF standard, output condition and bleed (`"pdfStandard"`,
 /// `"pdfOutputProfile"`, `"pdfBleedMm"`, `"pdfConvert"`) and a PSD/PSB's Maximize Compatibility (`"maximizeCompatibility"`). `None`
 /// asks in Save As and takes the default in automation saves, which never prompt (Maximize
-/// Compatibility: Preferences › File Handling decides).
+/// Compatibility: a plain Save keeps what the PSD has, else Preferences › File Handling decides).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FormatChoices {
     pub tga_bits: Option<photocraft_io::TgaBits>,
@@ -291,7 +291,8 @@ impl ExportSettings {
 /// flat file stores the setting (#16838). The file itself must have held only
 /// this one image (not an animation, a multi-page TIFF or a multi-size icon), and its encoder
 /// must not quantise (GIF's palette and on/off transparency); a JPEG is rewritten at its own
-/// quality (#4032). An embedded colour profile needs a format that keeps one. Anything else still
+/// quality (#4032). An embedded colour profile needs a format that keeps one, except the linear
+/// profile a float map opens with, which its samples imply. Anything else still
 /// goes through Save As, so the original is never overwritten with less than the document has.
 pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
     let Some(layer) = plain_raster(doc) else { return false };
@@ -302,9 +303,10 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
     let caps = codec_format.caps();
     // Transparency is kept where the format's plan writes alpha for this document: DPX has no
     // gray + alpha, and float PNM (PFM) no alpha at all.
-    let keeps_alpha = caps.alpha
-        && !(format == photocraft_formats::Format::Dpx && doc.mode == photocraft_doc::ColorMode::Grayscale)
-        && !(format == photocraft_formats::Format::Pnm && doc.depth == photocraft_color::SampleType::F32);
+    let float_map = format == photocraft_formats::Format::Pnm && doc.depth == photocraft_color::SampleType::F32;
+    let keeps_alpha = caps.alpha && !(format == photocraft_formats::Format::Dpx && doc.mode == photocraft_doc::ColorMode::Grayscale) && !float_map;
+    // A float map opens with the linear profile that its samples imply, so the file loses nothing without it.
+    let keeps_profile = caps.icc || doc.icc_profile.is_none() || (float_map && doc.icc_profile == photocraft_io::linear_light_profile(doc.mode));
     !photocraft_engine::file_cmds::saves_in_place(path)
         && !doc.content_credentials
         && doc.file_encoding.source_images.is_none()
@@ -316,7 +318,7 @@ pub(crate) fn saves_flat_in_place(doc: &Document, path: &str) -> bool {
             photocraft_color::SampleType::U16 => photocraft_codecs::SampleType::U16,
             photocraft_color::SampleType::F32 => photocraft_codecs::SampleType::F32,
         })
-        && (doc.icc_profile.is_none() || caps.icc)
+        && keeps_profile
         && doc.channels.is_empty()
         && matches!(doc.mode, photocraft_doc::ColorMode::Rgb | photocraft_doc::ColorMode::Grayscale)
         // Last: it may read every tile.

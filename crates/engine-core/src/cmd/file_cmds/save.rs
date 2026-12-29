@@ -64,6 +64,9 @@ pub struct SaveOpts {
     /// PSD/PSB: write the real merged image (Preferences › File Handling › Maximize PSD and PSB
     /// File Compatibility).
     pub psd_maximize_compatibility: bool,
+    /// PSD: a plain Save, which keeps the merged image the document's file has or lacks
+    /// ([`photocraft_doc::FileEncoding::psd_merged_image`]) over the field above.
+    pub keep_merged_image: bool,
     /// `.pcraft`: request the full-size composite (`"pcraftFullComposite"`; unset, Preferences ›
     /// File Handling › Save Full-Size Composite in .pcraft Files, off by default). The save may
     /// omit it; check the manifest's `full_composite` member.
@@ -97,6 +100,7 @@ impl Default for SaveOpts {
             pdf_spot_plates: true,
             image_previews: true,
             psd_maximize_compatibility: true,
+            keep_merged_image: false,
             pcraft_full_composite: false,
             pdf: None,
             remove_location: false,
@@ -133,6 +137,7 @@ impl SaveOpts {
             pdf_spot_plates: pdf_spot_plates_param(p, cmd)?,
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: maximize_compatibility_param(p, cmd)?.unwrap_or(file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never),
+            keep_merged_image: false,
             pcraft_full_composite: pcraft_full_composite_param(p, cmd)?.unwrap_or(file_handling.pcraft_full_composite),
             pdf: match pdf_params(p, cmd)? {
                 Some(pdf) => PdfRequest::resolve(s.color(), &pdf).map_err(|e| e.to_string()).transpose(),
@@ -205,7 +210,8 @@ pub fn pcraft_full_composite_param(p: &Value, cmd: &str) -> Result<Option<bool>>
 }
 
 /// One save's Maximize Compatibility in `p` (`"maximizeCompatibility": bool`, Photoshop's checkbox
-/// when saving a PSD/PSB; absent or null: the File Handling preference decides). Anything else is
+/// when saving a PSD/PSB; absent or null: a plain Save keeps what the PSD has,
+/// otherwise the File Handling preference decides). Anything else is
 /// a bad parameter of command `cmd` (#8064).
 pub fn maximize_compatibility_param(p: &Value, cmd: &str) -> Result<Option<bool>> {
     match p.get("maximizeCompatibility") {
@@ -609,7 +615,7 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
         bmp_bits: save.bmp_bits,
         pdf_spot_plates: save.pdf_spot_plates,
         image_previews: save.image_previews,
-        psd_maximize_compatibility: save.psd_maximize_compatibility,
+        psd_maximize_compatibility: doc.file_encoding.psd_merged_image.filter(|_| save.keep_merged_image).unwrap_or(save.psd_maximize_compatibility),
         pcraft_full_composite: save.pcraft_full_composite,
         remove_location: save.remove_location,
         // Linked files a PSD embeds are resolved against the document being worked on.
@@ -735,10 +741,15 @@ pub(super) fn save_a_copy(s: &mut Session, p: &Value) -> Result<Value> {
     if !alpha_channels {
         photocraft_io::tiff_layers::drop_alpha_channels_for_copy(&mut doc, &path, opts.tiff_layers);
     }
+    let merged = opts.psd_maximize_compatibility || photocraft_io::psd_always_has_merged_image(&doc);
     let warnings = save_doc(&doc, &path, opts)?;
     let written = doc.canvas_state;
     if let Some(st) = s.active_mut() {
         st.copied_to(&path, written);
+        // Over the document's own file, its later plain Saves keep what this copy holds (#28449).
+        if st.path.as_deref().is_some_and(|own| same_file(&path, own)) {
+            st.note_merged_image(&path, merged);
+        }
     }
     Ok(json!({"path": path, "warnings": warnings}))
 }
