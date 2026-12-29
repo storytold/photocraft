@@ -1,6 +1,6 @@
 //! Reuse the jittered lattice in cell space. Raster work stays in the original
 //! row/candidate order, including f32 ties.
-use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, hash01, native, ncol, subtractive};
+use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, dot_blend_weight, hash01, mix_dot_colors, native, ncol, subtractive};
 
 #[derive(Clone, Copy)]
 struct Site {
@@ -149,15 +149,6 @@ fn certified_dot_span(
     if len == 0 {
         return Some(());
     }
-    let x1 = x0.checked_add(i32::try_from(len).ok()?)?;
-    let middle = x0 + (len / 2) as i32;
-    let mut best = (-0.5f32, None);
-    for &i in ids {
-        let value = score::<true>(grid.sites.get(i)?, middle, y);
-        if value > best.0 {
-            best = (value, Some(i));
-        }
-    }
     if len == 1 {
         let mut top = (-0.5f32, None);
         let mut runner = (-0.5f32, None);
@@ -177,6 +168,15 @@ fn certified_dot_span(
         second_owners[0] = runner.1.map_or(u32::MAX, |i| i as u32);
         second_depths[0] = runner.0;
         return Some(());
+    }
+    let x1 = x0.checked_add(i32::try_from(len).ok()?)?;
+    let middle = x0 + (len / 2) as i32;
+    let mut best = (-0.5f32, None);
+    for &i in ids {
+        let value = score::<true>(grid.sites.get(i)?, middle, y);
+        if value > best.0 {
+            best = (value, Some(i));
+        }
     }
     if let Some(i) = best.1 {
         let site = grid.sites.get(i)?;
@@ -503,13 +503,11 @@ fn composite_row(
         if owner != u32::MAX {
             let dot = grid.sites.get(owner as usize)?;
             let mut color = dot.color;
-            if second_owner != u32::MAX && depth - second_depth < 1.0 {
+            if second_owner != u32::MAX
+                && let Some(w) = dot_blend_weight(depth, second_depth)
+            {
                 let dot2 = grid.sites.get(second_owner as usize)?;
-                let w = (0.5 + 0.5 * (depth - second_depth)).clamp(0.5, 1.0);
-                for (c, value) in color.iter_mut().enumerate().take(n) {
-                    let c2 = *dot2.color.get(c)?;
-                    *value = c2 + (*value - c2) * w;
-                }
+                mix_dot_colors(color.get_mut(..n)?, dot2.color.get(..n)?, w, ctx.alpha);
             }
             let k = (depth + 0.5).clamp(0.0, 1.0);
             for (c, value) in canvas.iter_mut().enumerate().take(n) {
@@ -615,23 +613,44 @@ mod tests {
                             for dots in [false, true] {
                                 let mut owners = vec![u32::MAX; (x1 - x0) as usize];
                                 let mut depths = vec![-0.5; owners.len()];
+                                let mut second_owners = vec![u32::MAX; owners.len()];
+                                let mut second_depths = vec![-0.5; owners.len()];
                                 if dots {
-                                    certified_span::<true>(&grid, &ids, x0, y, &mut owners, &mut depths).unwrap();
+                                    certified_dot_span(&grid, &ids, x0, y, &mut owners, &mut depths, &mut second_owners, &mut second_depths).unwrap();
                                 } else {
                                     certified_span::<false>(&grid, &ids, x0, y, &mut owners, &mut depths).unwrap();
                                 }
                                 for (offset, (&owner, &depth)) in owners.iter().zip(&depths).enumerate() {
                                     let x = x0 + offset as i32;
                                     let mut best = (if dots { -0.5 } else { -f32::MAX }, u32::MAX);
+                                    // Scalar top two, as `pointillize_direct` keeps them.
+                                    let mut runner = (-0.5f32, u32::MAX);
                                     for &i in &ids {
                                         let value = if dots { score::<true>(&grid.sites[i], x, y) } else { score::<false>(&grid.sites[i], x, y) };
                                         if value > best.0 {
+                                            runner = best;
                                             best = (value, i as u32);
+                                        } else if dots && value > runner.0 {
+                                            runner = (value, i as u32);
                                         }
                                     }
                                     assert_eq!(owner, best.1, "x={x} y={y} cell={cell} seed={seed}");
                                     if dots && owner != u32::MAX {
                                         assert_eq!((depth + 0.5).clamp(0.0, 1.0).to_bits(), (best.0 + 0.5).clamp(0.0, 1.0).to_bits());
+                                        // The runner-up that actually blends (owner and weight) is the scalar one.
+                                        let effective = |owner: u32, depth: f32, second_owner: u32, second_depth: f32| {
+                                            (second_owner != u32::MAX)
+                                                .then(|| dot_blend_weight(depth, second_depth))
+                                                .flatten()
+                                                .map(|w| (owner, second_owner, w.to_bits()))
+                                        };
+                                        assert_eq!(
+                                            effective(owner, depth, second_owners[offset], second_depths[offset]),
+                                            effective(best.1, best.0, runner.1, runner.0),
+                                            "runner-up x={x} y={y} cell={cell} seed={seed}"
+                                        );
+                                    } else if dots {
+                                        assert_eq!(second_owners[offset], u32::MAX, "x={x} y={y} cell={cell} seed={seed}");
                                     }
                                 }
                             }

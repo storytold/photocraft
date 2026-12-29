@@ -287,6 +287,40 @@ fn pointillize_dot_color(src: &Image, ctx: &Ctx, cell: (i32, i32), center: (f32,
     }
 }
 
+/// Weight of the winning dot's colour where a runner-up dot (`second` deep, still reaching the pixel) meets it
+/// within 1 px of depth; `None` when the winner's colour stays as it is. The runner-up's share is its own
+/// antialiased coverage times the depth-based share, so it fades to zero where the runner-up stops covering the
+/// pixel (depth -0.5) and equals the depth-based share where it fully covers it.
+fn dot_blend_weight(depth: f32, second: f32) -> Option<f32> {
+    if second <= -0.5 || depth - second >= 1.0 {
+        return None;
+    }
+    let w = (0.5 + 0.5 * (depth - second)).clamp(0.5, 1.0);
+    let coverage = (second + 0.5).clamp(0.0, 1.0);
+    Some(if coverage >= 1.0 { w } else { w + (1.0 - w) * (1.0 - coverage) })
+}
+
+/// Mix the colour `other` into `win` with weight `w` on `win`. Samples with different alpha (the last channel
+/// when `alpha`) weigh each colour by its alpha, so the hidden colour of a transparent dot never tints the
+/// visible one; the alpha itself mixes linearly. Equal alpha mixes the channels straight.
+fn mix_dot_colors(win: &mut [f32], other: &[f32], w: f32, alpha: bool) {
+    let n = win.len().min(other.len());
+    let straight = |a: f32, b: f32| b + (a - b) * w;
+    if alpha && n > 0 && win[n - 1] != other[n - 1] {
+        let (wa, oa) = (win[n - 1], other[n - 1]);
+        let (weight_win, weight_other) = (wa * w, oa * (1.0 - w));
+        let mixed = weight_win + weight_other;
+        for c in 0..n - 1 {
+            win[c] = if mixed > 0.0 { (win[c] * weight_win + other[c] * weight_other) / mixed } else { straight(win[c], other[c]) };
+        }
+        win[n - 1] = straight(wa, oa);
+        return;
+    }
+    for c in 0..n {
+        win[c] = straight(win[c], other[c]);
+    }
+}
+
 /// Pointillize: randomly sized dots, coloured from the image at their centre,
 /// on a canvas of the background colour.
 fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
@@ -332,13 +366,10 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         if let Some((depth, gx, gy, px0, py0)) = best {
             pointillize_dot_color(src, ctx, (gx, gy), (px0, py0), seed, &mut dot);
             if let Some((d2, gx2, gy2, px2, py2)) = second
-                && depth - d2 < 1.0
+                && let Some(w) = dot_blend_weight(depth, d2)
             {
                 pointillize_dot_color(src, ctx, (gx2, gy2), (px2, py2), seed, &mut dot2);
-                let w = (0.5 + 0.5 * (depth - d2)).clamp(0.5, 1.0);
-                for c in 0..n {
-                    dot[c] = dot2[c] + (dot[c] - dot2[c]) * w;
-                }
+                mix_dot_colors(&mut dot[..n], &dot2[..n], w, ctx.alpha);
             }
             let k = (depth + 0.5).clamp(0.0, 1.0);
             for c in 0..n {
