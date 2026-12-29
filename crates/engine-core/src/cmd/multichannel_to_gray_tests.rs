@@ -103,3 +103,72 @@ fn other_documents_keep_the_conversion_of_the_printed_look() {
     // Sixteen bits per channel.
     assert_old_conversion(multichannel_from("rgb", 16), 0);
 }
+
+#[test]
+fn a_fill_layer_over_the_inks_stays_in_the_picture() {
+    let mut s = triplet();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#000000"})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let out = s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(out["converted"], "appearance");
+    let d = s.active().unwrap();
+    assert!(d.doc.channels.is_empty());
+    let gray = d.doc.layers[0].surface().unwrap();
+    assert!(gray.pixel(2, 2)[0] < 0.5 && gray.pixel(12, 2)[0] < 0.5);
+}
+
+fn target_and_eyes(s: &Session) -> (ChannelTarget, bool, Vec<bool>) {
+    let v = &s.active().unwrap().channel_view;
+    (v.target, v.all_inks, v.alpha_visible.clone())
+}
+
+#[test]
+fn a_history_jump_across_multichannel_matches_undo_and_redo() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 8, "mode": "rgb", "depth": 8})).unwrap();
+    s.execute("channel.new", json!({"name": "Alpha 1", "fill": "black"})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Alpha 1", "visible": false})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let first = s.active().unwrap().history.past_len();
+    let rgb = target_and_eyes(&s);
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    s.execute("channel.delete", json!({"channel": "Alpha 1"})).unwrap();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    let last = s.active().unwrap().history.past_len();
+    let gray = target_and_eyes(&s);
+    for _ in first..last {
+        assert!(s.undo());
+    }
+    assert_eq!(target_and_eyes(&s), rgb);
+    for _ in first..last {
+        assert!(s.redo());
+    }
+    assert_eq!(target_and_eyes(&s), gray);
+    s.execute("history.selectState", json!({"state": first})).unwrap();
+    assert_eq!(target_and_eyes(&s), rgb);
+    s.execute("history.selectState", json!({"state": last})).unwrap();
+    assert_eq!(target_and_eyes(&s), gray);
+}
+
+#[test]
+fn every_ink_targeted_is_the_picture_wherever_the_target_index_sits() {
+    let mut s = triplet();
+    s.execute("channel.move", json!({"channel": "Cyan", "to": 1})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    s.execute("channel.move", json!({"channel": "Cyan", "to": 0})).unwrap();
+    assert_eq!(target_and_eyes(&s).0, ChannelTarget::Alpha(1));
+    let before = s.active().unwrap().history.past_len();
+    s.execute("image.mode.grayscale", json!({})).unwrap();
+    assert_eq!(target_and_eyes(&s).0, ChannelTarget::Composite);
+    assert!(s.undo());
+    assert!(s.redo());
+    assert_eq!(target_and_eyes(&s).0, ChannelTarget::Composite);
+    assert!(s.undo());
+    s.execute("history.selectState", json!({"state": before + 1})).unwrap();
+    assert_eq!(target_and_eyes(&s).0, ChannelTarget::Composite);
+    // One plate targeted after the undo stays that plate.
+    assert!(s.undo());
+    s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
+    assert!(s.redo());
+    assert_eq!(target_and_eyes(&s).0, ChannelTarget::Alpha(1));
+}

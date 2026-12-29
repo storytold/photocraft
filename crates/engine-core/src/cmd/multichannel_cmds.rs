@@ -13,9 +13,9 @@
 //!
 //! Existing alpha channels stay alpha channels. Converting back reinterprets the channel data when
 //! the count matches the target (3 → RGB / Lab, 4 → CMYK, 1 → Grayscale), the inverse of the
-//! above. For a Cyan, Magenta, Yellow triplet converted to Grayscale (see `convert_from`),
-//! Cyan becomes the picture and the two other inks remain channels. Otherwise the printed look
-//! is converted.
+//! above. For a Cyan, Magenta, Yellow triplet with no layer content converted to Grayscale (see
+//! `convert_from`), Cyan becomes the picture and the two other inks remain channels. Otherwise the
+//! printed look is converted.
 
 use photocraft_color::{Color, ColorMode, PixelFormat};
 use photocraft_doc::{AlphaChannel, Document, Layer, LayerContent};
@@ -230,8 +230,9 @@ fn remap_view(s: &mut Session, before: &ChannelView, map: &[Option<usize>]) {
 /// `color_cmds::convert_mode`). Profiles are not involved: Multichannel has none.
 ///
 /// Grayscale takes the first plate as the picture and keeps the other two as channels when the
-/// document is 8-bit without a Quick Mask, its only channels are the inks Cyan, Magenta and
-/// Yellow, and the target is every ink or the composite. The document records no earlier mode, so
+/// document is 8-bit without a Quick Mask, has no layer besides the empty Background, its only
+/// channels are the inks Cyan, Magenta and Yellow, and the target is every ink or the composite.
+/// A document with other layers prints them over the inks. The document records no earlier mode, so
 /// the ink names and count stand for the RGB triplet: a CMYK-derived triplet with Black deleted
 /// also takes this conversion.
 pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Result<Value> {
@@ -239,13 +240,14 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         return Err(EngineError::Other(format!("a Multichannel document can't be converted to {mode:?}")));
     }
     // The inks leave; the other channels close up.
-    let Some((spots, view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
+    let Some((spots, mut view)) = s.active().map(|st| (st.doc.channels.iter().map(|c| c.spot.is_some()).collect::<Vec<_>>(), st.channel_view.clone())) else {
         return Err(EngineError::NoDocument);
     };
     let first_as_gray = mode == ColorMode::Grayscale
         && s.active().is_some_and(|st| {
             st.doc.depth == photocraft_color::SampleType::U8
                 && st.doc.quick_mask.is_none()
+                && st.doc.is_multichannel_inks_only()
                 && st.doc.channels.len() == 3
                 && ink_names(&st.doc) == ["Cyan", "Magenta", "Yellow"]
                 && (view.all_inks || view.target == ChannelTarget::Composite)
@@ -256,6 +258,9 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
         spots.iter().enumerate().map(|(i, &spot)| (!spot).then(|| spots.iter().take(i).filter(|&&sp| !sp).count())).collect()
     };
     let view_before = first_as_gray.then(|| crate::channel_cmds::view_before_step(s)).flatten();
+    if first_as_gray {
+        view.target_picture_plate();
+    }
     let how = s.edit(crate::color_cmds::mode_step_label(mode), |doc, active| {
         crate::channel_cmds::admit_mode(doc, mode)?;
         let (mut inks, mut others): (Vec<AlphaChannel>, Vec<AlphaChannel>) = std::mem::take(&mut doc.channels).into_iter().partition(|c| c.spot.is_some());
@@ -315,7 +320,7 @@ pub(crate) fn convert_from(s: &mut Session, mode: ColorMode, _p: &Value) -> Resu
     if first_as_gray {
         // The first plate leaves the channels as Delete Channel does: redo makes that change to the
         // view the user has then, so an eye set after the undo stays on a plate that survives.
-        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::DeleteAlpha(0));
+        crate::channel_cmds::keep_view_for_undo_and_redo(s, view_before, crate::channel_cmds::RedoView::FirstPlateToGray);
     }
     Ok(json!({ "mode": format!("{mode:?}").to_lowercase(), "from": "multichannel", "converted": how }))
 }
