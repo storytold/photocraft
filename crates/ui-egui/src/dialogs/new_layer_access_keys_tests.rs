@@ -92,6 +92,30 @@ fn alt_n_reaches_the_neutral_box_only_while_it_is_enabled() {
     assert!(focused(&h, Role::CheckBox, NEUTRAL), "and focuses it");
 }
 
+/// #26988: with the neutral fill box enabled every Alt+N toggles it and focuses it, wherever the focus is, including on
+/// the box itself (a second press unticks it); the key returns to Name once the box is greyed.
+#[test]
+fn every_alt_n_toggles_the_enabled_neutral_box() {
+    let mut h = dialog(Some(BlendMode::Multiply));
+    for (press, expected) in [(1, true), (2, false), (3, true)] {
+        alt(&mut h, Key::N, "n");
+        assert_eq!(field(&h, "fillNeutral"), Some(json!(expected)), "Alt+N press {press} toggles the neutral box");
+        assert!(focused(&h, Role::CheckBox, NEUTRAL), "press {press} keeps the focus on the neutral box");
+    }
+    alt(&mut h, Key::C, "c");
+    assert!(focused(&h, Role::ComboBox, "Color"), "Alt+C focuses Color");
+    alt(&mut h, Key::N, "n");
+    assert_eq!(field(&h, "fillNeutral"), Some(json!(false)), "Alt+N from Color toggles the box");
+    alt(&mut h, Key::O, "o");
+    alt(&mut h, Key::N, "n");
+    assert_eq!(field(&h, "fillNeutral"), Some(json!(true)), "Alt+N from Opacity toggles the box");
+    let id = top(h.state());
+    set(h.state_mut(), id, "mode", json!(BlendMode::Normal.key())).unwrap();
+    h.run_steps(6);
+    alt(&mut h, Key::N, "n");
+    assert!(focused(&h, Role::TextInput, "Name"), "with the box greyed again Alt+N focuses Name");
+}
+
 #[test]
 fn alt_m_and_alt_o_focus_mode_and_opacity_without_changing_them() {
     let mut h = dialog(None);
