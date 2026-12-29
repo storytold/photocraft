@@ -127,9 +127,10 @@ pub fn contrast_ends(histograms: &[[u32; 256]], clip: [f64; 2]) -> Option<(f32, 
     let (black, white) = at_least_two_levels((low as f32 / 255., high as f32 / 255.));
     Some(((black * 255.).round(), (white * 255.).round()))
 }
-/// Find the native 0.1-percent histogram endpoints; empty or flat ranges use identity.
-fn clip_points(histogram: &[u64; 256]) -> (f32, f32) {
-    clip_bins(histogram).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
+/// The histogram endpoints with the shares `clip` (at the dark and at the light end) left out; empty or flat ranges use
+/// identity.
+fn clip_points(histogram: &[u64; 256], clip: [f64; 2]) -> (f32, f32) {
+    clip_bins_at(histogram, clip).map_or((0., 1.), |(low, high)| (low as f32 / 255., high as f32 / 255.))
 }
 
 /// The composite Levels row of [`brightness_contrast`], in levels 0..=255.
@@ -219,7 +220,7 @@ fn median(histogram: &[u64; 256]) -> f32 {
 /// channels hardly stretched.
 ///
 /// Derived from the one document measured in the reference application, within 2 levels there.
-fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
+fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], clip: [f64; 2], ctl: &Interrupt<'_>) -> Result<[(f32, f32); 3], Error> {
     // Per luma level: how many samples it has, and the sum of their colours.
     let mut lumas = [(0u64, [0u64; 3]); 256];
     each_sample(surface, area, ctl, |pixel| {
@@ -232,21 +233,21 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], ctl: 
             }
         }
     })?;
-    let own = histograms.map(|channel| clip_points(&channel));
+    let own = histograms.map(|channel| clip_points(&channel, clip));
     // The mean colour of the samples at a luma level, in levels.
     let colour = |luma: usize| {
         let (count, sums) = lumas.get(luma).copied().unwrap_or_default();
         (count > 0).then(|| sums.map(|sum| sum as f32 / count as f32))
     };
     // Colours of one brightness, or none: nothing to stretch, or only what the channels show by themselves.
-    let ends = clip_bins(&lumas.map(|(count, _)| count)).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
+    let ends = clip_bins_at(&lumas.map(|(count, _)| count), clip).and_then(|(low, high)| Some((colour(low)?, colour(high)?)));
     let Some((dark, light)) = ends else { return Ok(own.map(at_least_two_levels)) };
     // Whether a channel follows the line: neither factor that fits its range is above `MAX_FACTOR`.
     const MAX_FACTOR: f32 = 4.;
     let mut follows = [false; 3];
     let (mut below, mut above) = (1f32, 1f32);
     for (((follows, channel), dark), light) in follows.iter_mut().zip(histograms).zip(dark).zip(light) {
-        let Some((black, white)) = clip_bins(channel).map(|(low, high)| (low as f32, high as f32)) else { continue };
+        let Some((black, white)) = clip_bins_at(channel, clip).map(|(low, high)| (low as f32, high as f32)) else { continue };
         let gap = light - dark;
         if gap <= 0. {
             continue;
@@ -278,6 +279,12 @@ fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
 /// Uses the existing 256 display bins, ordinary alpha exclusion, sampled-grid
 /// policy, 0.1% end clipping, and Auto Color median neutralization unchanged.
 pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
+    analyze_clipped(surface, area, kind, [0.001; 2], ctl)
+}
+
+/// [`analyze`] with the shares `clip` (0..=1 of the samples, at the dark and at the light end) left out in place of
+/// 0.1 % at each end (#28045).
+pub fn analyze_clipped(surface: &Surface, area: Rect, kind: Kind, clip: [f64; 2], ctl: &Interrupt<'_>) -> Result<[[f32; 3]; 3], Error> {
     let histogram = histograms(surface, area, ctl)?;
     let mut rows = [[0., 1., 1.]; 3];
     if kind == Kind::Contrast {
@@ -287,13 +294,13 @@ pub fn analyze(surface: &Surface, area: Rect, kind: Kind, ctl: &Interrupt<'_>) -
                 *sum += value;
             }
         }
-        let (black, white) = clip_points(&combined);
+        let (black, white) = clip_points(&combined, clip);
         rows.fill([black, white, 1.]);
     } else if kind == Kind::DarkLight {
-        rows = dark_light(surface, area, &histogram, ctl)?.map(|(black, white)| [black, white, 1.]);
+        rows = dark_light(surface, area, &histogram, clip, ctl)?.map(|(black, white)| [black, white, 1.]);
     } else {
         for (row, channel) in rows.iter_mut().zip(&histogram) {
-            let (black, white) = clip_points(channel);
+            let (black, white) = clip_points(channel, clip);
             *row = [black, white, 1.];
         }
         if kind == Kind::Color {
@@ -370,6 +377,10 @@ mod tests {
         assert!(matches!(analyze(&surface, Rect::new(0, 0, 1, 1), Kind::Tone, &Interrupt::cancel_only(&|| true)), Err(Error::Cancelled)));
     }
 }
+
+#[cfg(test)]
+#[path = "auto_clip_percent_tests.rs"]
+mod auto_clip_percent_tests;
 
 #[cfg(test)]
 #[path = "auto_dark_light_tests.rs"]
