@@ -59,6 +59,28 @@ fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Another photo put at the marked one's path, here one of the same size and date, is not the file the person marked.
+#[test]
+fn a_file_put_in_place_of_the_marked_one_is_not_moved() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("replaced", None);
+    let ctx = app.ctx().clone();
+    let moved = recording_trash(&mut app);
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let (other, bytes) = (dir.join("other.tmp"), vec![7; dng.len()]);
+    std::fs::write(&other, &bytes).unwrap();
+    let date = std::fs::metadata(&raw_path).unwrap().modified().unwrap();
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(date).unwrap();
+    std::fs::rename(&other, &raw_path).unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!((r["trashed"].clone(), r["notTrashed"].clone()), (json!([]), json!(["IMG_0100.cr2"])), "{r}");
+    assert!(moved.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&raw_path).unwrap(), bytes);
+    assert!(app.ui.notices.iter().any(|n| n.title.contains("not the file that was opened")), "a notice says why it was kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn without_a_trash_the_marked_raw_stays_and_the_user_is_told() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("no-trash", None);

@@ -26,6 +26,8 @@ pub struct RawOpen {
     pub path: Option<String>,
     /// The original RAW buffer, so redevelopment cannot pick up a replacement at the same path.
     pub bytes: Option<std::sync::Arc<Vec<u8>>>,
+    /// The file at `path` when the raw joined the dialog: another one there now is not moved to the trash.
+    pub(super) file: Option<photocraft_io::FileIdentity>,
     /// The demosaic method the open developed it with.
     pub developed_with: photocraft_io::raw::Demosaic,
     /// The method chosen in the dialog: Open re-develops when it differs from `developed_with`.
@@ -105,6 +107,7 @@ pub fn queue_open_dialog(
         crop: report.crop,
         marks: report.marks.clone(),
         read_marks: report.marks,
+        file: path.and_then(|path| photocraft_io::FileIdentity::of_path(path.as_ref()).ok()),
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
@@ -535,6 +538,7 @@ pub fn opened_without_dialog(
         initial_auto: None,
         marks: Default::default(),
         read_marks: Default::default(),
+        file: None,
         trash: false,
         original_from_sidecar: false,
     };
