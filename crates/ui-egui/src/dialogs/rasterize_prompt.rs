@@ -736,6 +736,11 @@ fn convert_for_filter(app: &mut PhotocraftApp, ctx: &egui::Context, smart: bool,
     // The engine's `filters::rasterize_then_filter` lists the same filters for `"rasterize": true`.
     const ONE_STEP: [&str; 5] = ["filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.render.clouds", "filter.render.differenceClouds"];
     if ONE_STEP.contains(&filter) {
+        // The filter's params name no layer, so it runs on the active one: another layer selected while the question
+        // was open (a control client, say) refuses the answer instead of rasterizing a layer nobody was asked about.
+        if app.session.active().and_then(|st| st.active_layer).map(|id| id.0) != Some(layer) {
+            return Err("the layer this question was about is no longer the active layer, so nothing was rasterized".into());
+        }
         let with = |params: Value, field: &str, value: Value| match params {
             Value::Object(mut fields) => {
                 fields.insert(field.into(), value);

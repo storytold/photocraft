@@ -240,3 +240,28 @@ fn other_filters_last_filter_and_other_layers_keep_their_steps() {
     app.session.execute("filter.blur.average", json!({"rasterize": true})).unwrap();
     assert_eq!((past(&app), label(&app)), (before + 2, "Average".to_owned()));
 }
+
+/// Another type layer selected while the prompt for the first one is open: neither answer rasterizes, converts or
+/// filters the newly selected layer (or the first one), and the status says why.
+#[test]
+fn an_answer_after_another_layer_was_selected_changes_nothing() {
+    for (filter, _) in FILTERS {
+        for choice in ["proceed", "alternate"] {
+            let mut app = app_with(Kind::Type);
+            let first = active(&app);
+            menu(&mut app, filter).unwrap();
+            let id = prompt(&app).unwrap_or_else(|| panic!("{filter}: the prompt opens"));
+            app.run("type.create", json!({"x": 10, "y": 70, "text": "Other"})).unwrap();
+            let other = active(&app);
+            assert_ne!(other, first);
+            let before = past(&app);
+            choose(&mut app, id, choice).unwrap();
+            answer(&mut app, id);
+            assert!(app.ui.status_error, "{filter} {choice}: the answer is refused");
+            assert_eq!(past(&app), before, "{filter} {choice}: no history step");
+            for layer in [first, other] {
+                assert!(matches!(content(&app, layer), LayerContent::Text(_)), "{filter} {choice}: {layer:?} is still a type layer");
+            }
+        }
+    }
+}
