@@ -14,7 +14,7 @@ use std::sync::Arc;
 use craft::imaging::save_images::{NameInput, SaveDepth, SaveDestination, SaveFormat, SaveImagesOptions, SaveMetadata, SharpenAmount, SharpenFor};
 use photocraft_algo::camera_raw::CameraRaw;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
-use photocraft_io::raw::{Demosaic, RawTuning};
+use photocraft_io::raw::{Demosaic, RawGeometry, RawTuning};
 
 use super::{EngineError, Result, Session, Value, json};
 use crate::jobs::JobCtx;
@@ -39,14 +39,16 @@ pub struct RawSaveInput {
     pub demosaic: Demosaic,
     /// The rendering used to open the raw in RAW Develop.
     pub camera_matching: bool,
-    /// Its sidecar's crop, which the develop applies as Open does.
+    /// The crop in the stored orientation.
     pub crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    /// The transform in the upright orientation.
+    pub geometry: RawGeometry,
 }
 
 impl RawSaveInput {
     /// The raw named `name` at `path`, developed with `settings` and `demosaic`.
     pub fn new(name: impl Into<String>, path: Option<String>, settings: CameraRaw, demosaic: Demosaic) -> Self {
-        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, camera_matching: false, crop: None }
+        RawSaveInput { name: name.into(), path, bytes: None, settings, demosaic, camera_matching: false, crop: None, geometry: RawGeometry::default() }
     }
 
     /// The raw's bytes, so it is not read again.
@@ -56,7 +58,7 @@ impl RawSaveInput {
         self
     }
 
-    /// The sidecar's crop.
+    /// Set the crop.
     #[must_use]
     pub fn crop(mut self, crop: Option<photocraft_io::camera_raw_xmp::Crop>) -> Self {
         self.crop = crop;
@@ -202,6 +204,7 @@ fn develop(prefs: &Preferences, input: &RawSaveInput, bytes: &[u8], options: &Sa
         texture: s.texture,
         dehaze: s.dehaze,
         crop: input.crop,
+        geometry: input.geometry,
         camera_matching: input.camera_matching,
     };
     let (developed, white_balance) =
@@ -459,7 +462,7 @@ fn bad(message: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: RAW_SAVE_IMAGES.into(), msg: message.into() }
 }
 
-/// `file.rawSaveImages`: `{"files": [{"path", "settings"?, "demosaic"?}…], "options": {…}}`.
+/// `file.rawSaveImages`: `{"files": [{"path", "settings"?, "demosaic"?, "crop"?, "geometry"?}…], "options": {…}}`.
 pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
     let options: SaveImagesOptions = match p.get("options") {
         None | Some(Value::Null) => SaveImagesOptions::default(),
@@ -477,7 +480,21 @@ pub(super) fn raw_save_images(s: &mut Session, p: &Value) -> Result<Value> {
             Some(value) => serde_json::from_value(value.clone()).map_err(|error| bad(format!("{path}: settings: {error}")))?,
         };
         settings.validate_changes(&CameraRaw::default()).map_err(|error| bad(format!("{path}: settings: {error}")))?;
-        inputs.push(RawSaveInput::new(file_name_of(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?));
+        let mut input = RawSaveInput::new(file_name_of(path), Some(path.to_owned()), settings, demosaic_param(file.get("demosaic"))?);
+        if let Some(value) = file.get("crop").filter(|v| !v.is_null()) {
+            let crop: super::raw_open::RunCrop = serde_json::from_value(value.clone()).map_err(|error| bad(format!("{path}: crop: {error}")))?;
+            if !crop.valid() {
+                return Err(bad(format!("{path}: crop must be a nonempty rectangle within 0..1")));
+            }
+            input.crop = Some(crop.value());
+        }
+        if let Some(value) = file.get("geometry").filter(|v| !v.is_null()) {
+            input.geometry = serde_json::from_value(value.clone()).map_err(|error| bad(format!("{path}: geometry: {error}")))?;
+            if !input.geometry.is_valid() {
+                return Err(bad(format!("{path}: geometry requires 0 to 3 quarter turns and an angle from -45 to 45 degrees")));
+            }
+        }
+        inputs.push(input);
     }
     let prefs = s.prefs().clone();
     crate::jobs::run(s, "Save Images", false, move |ctx| Ok(save_raw_images(&prefs, &inputs, &options, ctx)), |_, report| Ok(report))

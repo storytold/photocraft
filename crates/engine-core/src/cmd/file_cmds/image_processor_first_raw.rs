@@ -1,4 +1,5 @@
 //! Run-local first-image RAW settings and a non-mutating UI handshake.
+use super::super::raw_open::RunCrop;
 use super::{BatchInput, Result, Session, Value, image_processor_param, json, processor_bool, read_file};
 use photocraft_algo::camera_raw::CameraRaw;
 use serde::{Deserialize, Serialize};
@@ -11,32 +12,8 @@ pub(super) struct Settings {
     defaults: crate::prefs::RawDefaults,
     #[serde(default)]
     crop: Option<RunCrop>,
-}
-
-/// The supported first-image crop, captured once rather than reread from each file's sidecar.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct RunCrop {
-    top: f32,
-    left: f32,
-    bottom: f32,
-    right: f32,
-}
-
-impl RunCrop {
-    fn value(&self) -> photocraft_io::camera_raw_xmp::Crop {
-        photocraft_io::camera_raw_xmp::Crop { top: self.top, left: self.left, bottom: self.bottom, right: self.right }
-    }
-
-    fn valid(&self) -> bool {
-        [self.top, self.left, self.bottom, self.right].iter().all(|n| n.is_finite())
-            && 0.0 <= self.top
-            && self.top < self.bottom
-            && self.bottom <= 1.0
-            && 0.0 <= self.left
-            && self.left < self.right
-            && self.right <= 1.0
-    }
+    #[serde(default)]
+    geometry: photocraft_io::raw::RawGeometry,
 }
 
 pub(super) struct Options {
@@ -58,6 +35,9 @@ pub(super) fn options(p: &Value) -> Result<Options> {
             selected.settings.validate().map_err(image_processor_param)?;
             if selected.crop.as_ref().is_some_and(|crop| !crop.valid()) {
                 return Err(image_processor_param("rawSettings.crop must be a nonempty rectangle within 0..1"));
+            }
+            if !selected.geometry.is_valid() {
+                return Err(image_processor_param("rawSettings.geometry requires 0 to 3 quarter turns and an angle from -45 to 45 degrees"));
             }
             Ok(selected)
         })
@@ -111,7 +91,7 @@ pub(super) fn prepare(scratch: &mut Session, parent: &Session, selected: &Settin
         None,
         Some(path),
         &bytes,
-        Some((&selected.settings, selected.crop.as_ref().map(RunCrop::value))),
+        Some((&selected.settings, selected.crop.as_ref().map(RunCrop::value), selected.geometry)),
     )?
     .ok_or_else(|| image_processor_param("complete RAW development is required"))?;
     super::super::open::raw_defaults(scratch, &imported.warnings, &mut imported.document);

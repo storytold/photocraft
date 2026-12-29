@@ -70,7 +70,7 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // A rating or label given in the dialog is kept even when no setting moved. The marks the
     // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
     // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
+    if loaded == Some(params) && !raw.geometry_edited() && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
         return;
     }
     store_sidecar(app, raw, params);
@@ -117,12 +117,10 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
-        None if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
+        None if params.is_identity() && raw.marks.is_empty() && raw.crop.is_none() && raw.geometry == Default::default() => return Stored::Defaults,
         _ => {}
     }
-    // The crop it opened with stays in the file, though the dialog has no control for it; the rating and label go
-    // beside the settings.
-    let bytes = photocraft_io::camera_raw_xmp::save_sidecar(params, raw.crop, &raw.marks).into_bytes();
+    let bytes = photocraft_io::camera_raw_xmp::save_sidecar_with_geometry(params, raw.crop, &raw.marks, raw.geometry).into_bytes();
     let Some(write) = app.services.write.as_mut() else { return Stored::Skipped };
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
@@ -158,7 +156,11 @@ fn existing_sidecar_is_ours(_: &str) -> Option<bool> {
 /// Save Settings…: the dialog's settings as a Camera Raw `.xmp` settings file.
 pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     let current = settings(app).ok_or(tl!("RAW Develop isn't open"))?;
-    let bytes = photocraft_io::camera_raw_xmp::save(current).into_bytes();
+    let bytes = match app.raw.as_ref().and_then(|s| s.raw_open.as_ref()) {
+        Some(raw) => photocraft_io::camera_raw_xmp::save_sidecar_with_geometry(current, raw.crop, &Default::default(), raw.geometry),
+        None => photocraft_io::camera_raw_xmp::save(current),
+    }
+    .into_bytes();
     app.pick_save("RAW Develop Settings.xmp", move |app, path| {
         let write = app.services.write.as_mut().ok_or("no writer configured")?;
         write(&path, &bytes)?;
@@ -177,14 +179,28 @@ pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
         let workspace = hosted_mut(app).ok_or(tl!("RAW Develop isn't open"))?.workspace_mut();
         let mut next = workspace.session().clone();
         let mut report = photocraft_io::camera_raw_xmp::load(&mut next, &bytes).map_err(|e| format!("{file}: {e}"))?;
-        // A crop only applies as a raw file opens; the filter has none, so it is not supported.
-        if report.crop.take().is_some() {
-            report.applied = report.applied.saturating_sub(1);
-            report.ignored.extend(photocraft_io::camera_raw_xmp::CROP_KEYS.iter().take(4).map(|k| k.to_string()));
-        }
         next.validate_changes(&original).map_err(|e| format!("{file}: {e}"))?;
-        // One history step; nothing changes when the file holds the settings already.
-        workspace.load(&ctx, next);
+        if let Some(raw) = app.raw.as_mut().and_then(|s| s.raw_open.as_mut()) {
+            // An explicit PhotoCraft preset can also clear a crop. A color-only preset leaves the frame alone.
+            if report.has_geometry || report.crop.is_some() {
+                raw.crop = report.crop;
+                if report.has_geometry {
+                    raw.geometry = report.geometry;
+                }
+                super::geometry::refresh(app)?;
+            }
+        } else {
+            // The RGB filter must keep the layer dimensions.
+            if report.crop.is_some() {
+                report.applied = report.applied.saturating_sub(1);
+                report.ignored.extend(photocraft_io::camera_raw_xmp::CROP_KEYS.iter().take(4).map(|k| k.to_string()));
+            }
+            if report.geometry != Default::default() {
+                report.applied = report.applied.saturating_sub(1);
+                report.ignored.push("Geometry".into());
+            }
+        }
+        hosted_mut(app).ok_or(tl!("RAW Develop isn't open"))?.workspace_mut().load(&ctx, next);
         app.ui.status_error = false;
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Loaded RAW Develop settings from {file}"), &[("file", &file)])

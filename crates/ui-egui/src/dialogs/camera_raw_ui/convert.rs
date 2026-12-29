@@ -270,6 +270,7 @@ fn open_session(
     let gray = surf.format().mode == photocraft_color::ColorMode::Grayscale;
     // Builds the GPU pass the first time any Camera Raw dialog opens.
     let gpu = crate::camera_raw_gpu::for_app(app);
+    let original_pixels = raw.as_ref().map(|_| surf.clone());
     let detail = crate::dialogs::camera_raw_detail_ui::DetailPreview::new(
         surf,
         area,
@@ -286,7 +287,7 @@ fn open_session(
     );
     let navigation = crate::canvas::document_display::navigation(app);
     let checkerboard = crate::canvas::document_display::checkerboard(app);
-    let source = Arc::new(PcRawSource::new(SourceInit {
+    let mut source = PcRawSource::new(SourceInit {
         proxy,
         selection,
         gray,
@@ -301,7 +302,7 @@ fn open_session(
         scope_transform,
         detail,
         ctx: ctx.clone(),
-    }));
+    });
     let original = raw.as_ref().and_then(|r| r.original.clone()).unwrap_or_else(|| params.clone());
     let mut settings = params;
     let mut raw_open = None;
@@ -337,15 +338,21 @@ fn open_session(
         Target::SmartFilter(_) => RawTarget::SmartFilter,
         Target::OpenRaw => RawTarget::OpenRaw,
     };
+    if let (Some(raw), Some(pixels)) = (&raw_open, original_pixels) {
+        source = super::geometry::attach(source, pixels, area, raw)?;
+    }
+    let size = PixelSize::new(source.full_w as u32, source.full_h as u32);
+    let source = Arc::new(source);
     let dyn_source: Arc<dyn RawDevelopSource> = source.clone();
     if showing_another {
         let (_, current) = film.unwrap_or_default();
         if let Some(hosted) = hosted_mut(app) {
             hosted.set_source(dyn_source);
+            hosted.workspace_mut().reframe(ctx, size);
             hosted.workspace_mut().show_item(current, settings, original.clone(), demosaic);
         }
     } else {
-        let mut open = RawDevelopOpen::new(subject, PixelSize::new(w as u32, h as u32), raw_target, settings).original(original.clone()).navigation(navigation);
+        let mut open = RawDevelopOpen::new(subject, size, raw_target, settings).original(original.clone()).navigation(navigation);
         if let Some(checker) = checkerboard {
             open = open.checkerboard(checker);
         }

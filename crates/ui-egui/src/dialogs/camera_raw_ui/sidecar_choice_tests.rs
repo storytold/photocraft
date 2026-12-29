@@ -2,6 +2,68 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn geometry_alone_writes_a_sidecar_and_the_next_open_applies_it_once() {
+    let (mut app, dng, dir, path, written) = raw_with_sidecar("transform", None);
+    let ctx = app.ctx().clone();
+    open_dialog_at(&mut app, &ctx, &dng, &path);
+    let geometry = photocraft_io::raw::RawGeometry { turns: 1, flip_horizontal: true, angle: 2.0, ..Default::default() };
+    let preview = develop(&mut app, &ctx, json!({"ui":{"set":{"geometry":geometry}}}));
+    assert_eq!(preview["sourceSize"], json!([32, 48]));
+    assert_eq!(preview["geometry"], json!(geometry));
+    let open = json!({"ui": {"commit": true}});
+    menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    let bytes = written.lock().unwrap()[0].1.clone();
+    let report = photocraft_io::camera_raw_xmp::load(&mut CameraRaw::default(), &bytes).unwrap();
+    assert_eq!(report.geometry, geometry);
+    std::fs::write(sidecar_path(&path), bytes).unwrap();
+    open_dialog_at(&mut app, &ctx, &dng, &path);
+    let raw = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap();
+    assert_eq!(raw.geometry, geometry);
+    assert!(!raw.geometry_edited());
+    menu(&mut app, &ctx, "filter.cameraRaw", &open).unwrap().unwrap();
+    assert_eq!(written.lock().unwrap().len(), 1, "opening an unchanged sidecar must not rewrite it");
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    app.open_file(&path, &dng).unwrap();
+    assert_eq!(app.session.documents().len(), 3);
+    for state in app.session.documents() {
+        assert_eq!((state.doc.size.width, state.doc.size.height), (32, 48));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn explicit_framing_survives_ignore_and_stays_with_its_filmstrip_entry() {
+    let files = Arc::new(ScriptedFiles::answering([]));
+    let (mut app, dng, dir, path, written) = raw_with_sidecar_and_files("transform-ignore", None, Some(files.clone()));
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    app.open_file(&path, &dng).unwrap();
+    app.open_bytes("second.dng", &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    let crop = photocraft_io::camera_raw_xmp::Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let geometry = photocraft_io::raw::RawGeometry { turns: 3, ..Default::default() };
+    let preset = photocraft_io::camera_raw_xmp::save_sidecar_with_geometry(&CameraRaw::default(), Some(crop), &Default::default(), geometry);
+    files.queue(Picked::Contents(vec![("Manual.xmp".into(), preset.into_bytes())]));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"loadSettings": true}})).unwrap().unwrap();
+    frame(&mut app);
+    app.poll_file_dialog();
+    frame(&mut app);
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    let inputs = super::super::save_images::inputs(&app, &[0, 1]);
+    assert_eq!((inputs[0].crop, inputs[0].geometry), (Some(crop), geometry));
+    assert_eq!((inputs[1].crop, inputs[1].geometry), (None, Default::default()));
+    assert!(done(&mut app, &ctx).is_err(), "Done cannot save geometry while sidecars are off");
+    filmstrip::show_raw(&mut app, &ctx, 0).unwrap();
+    let raw = app.raw.as_ref().unwrap().raw_open.as_ref().unwrap();
+    assert_eq!((raw.crop, raw.geometry), (Some(crop), geometry));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set":{"selectAll":true}, "commit":true}})).unwrap().unwrap();
+    let sizes: Vec<_> = app.session.documents().iter().map(|st| (st.doc.size.width, st.doc.size.height)).collect();
+    assert_eq!(sizes, [(16, 24), (48, 32)]);
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn the_raw_preferences_offer_only_the_two_supported_sidecar_choices() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
