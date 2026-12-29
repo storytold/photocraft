@@ -1,4 +1,4 @@
-//! A render smart filter is written to PSD with the seed the renderer draws with (#29841).
+//! A render or Add Noise smart filter is written to PSD with the seed the renderer draws with (#29841, #27281).
 use super::*;
 
 /// The seed PSD stores for `command`, and the seed that file reads back with.
@@ -14,7 +14,9 @@ fn stored_and_reopened(command: &str, key: &str, params: J) -> (Option<i32>, J) 
 /// the file keeps those bits, and a seed that is missing or not a number is 0.
 #[test]
 fn render_filters_keep_the_seed_the_renderer_draws() {
-    for (command, key) in [("filter.render.fibers", "RndS"), ("filter.render.clouds", "FlRs"), ("filter.render.differenceClouds", "FlRs")] {
+    for (command, key) in
+        [("filter.render.fibers", "RndS"), ("filter.render.clouds", "FlRs"), ("filter.render.differenceClouds", "FlRs"), ("filter.noise.addNoise", "FlRs")]
+    {
         for (seed, drawn) in [
             (json!(-1), u32::MAX),
             (json!(-123), 4_294_967_173),

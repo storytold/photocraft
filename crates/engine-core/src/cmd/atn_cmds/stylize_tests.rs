@@ -390,7 +390,12 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.actions_mut().list.set_step(0, solarize, false).unwrap();
             }
             imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
-            let steps = imported.actions().list.actions()[0].steps.clone();
+            let unseeded = imported.actions().list.actions()[0].steps.clone();
+            // Tiles and Wind draw a new pattern on every run without a seed (#32167, #32459): both sides get one here.
+            let steps: Vec<_> = unseeded.iter().cloned().map(with_a_seed).collect();
+            for (index, step) in steps.iter().enumerate() {
+                imported.actions_mut().list.replace_step(0, index, step.clone()).unwrap();
+            }
             // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
             let refused: Vec<usize> = steps
                 .iter()
@@ -442,11 +447,22 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
                 imported.execute("edit.redo", json!({})).unwrap();
             }
             assert_eq!(imported.active().unwrap().doc.as_ref(), after_doc.as_ref(), "{depth}/{mode} redo");
+            for (index, step) in unseeded.into_iter().enumerate() {
+                imported.actions_mut().list.replace_step(0, index, step).unwrap();
+            }
             let saved = saved_items(&mut imported);
             assert!(!saved[10].enabled);
             assert!(saved[0].with_dialog);
         }
     }
+}
+
+/// The step, with a seed when its filter would draw a new pattern on every run without one.
+fn with_a_seed(mut step: ActionStep) -> ActionStep {
+    if crate::filters_ext::draws_new_pattern(&step.command) {
+        step.params["seed"] = json!(7);
+    }
+    step
 }
 
 /// A nonuniform image and nondefault tool colors expose differences hidden by flat inputs.

@@ -53,7 +53,8 @@ fn a_run_without_settings_uses_the_last_ones_and_10_10_background_before_any() {
     let reply = s.execute(TILES, json!({})).unwrap();
     let filter = &reply["filter"];
     assert_eq!(settings(filter), (json!(5), json!(50.0), json!("inverse")));
-    assert_eq!((&filter["foreground"], &filter["background"], &filter["seed"]), (&first["foreground"], &first["background"], &json!(0)));
+    assert_eq!((&filter["foreground"], &filter["background"]), (&first["foreground"], &first["background"]));
+    assert!(filter["seed"].as_u64().is_some_and(|seed| ![0, 9].contains(&seed)), "a new seed (#32167): {filter}");
 }
 
 #[test]
