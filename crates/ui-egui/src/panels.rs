@@ -252,6 +252,9 @@ mod color_tests;
 mod fx_drag_tests;
 
 #[cfg(test)]
+mod smart_filter_drag_reorder_tests;
+
+#[cfg(test)]
 mod mask_alt_drag_trash_tests;
 
 #[cfg(test)]
