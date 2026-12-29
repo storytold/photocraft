@@ -1779,12 +1779,13 @@ fn ink_surface(s: &Surface, d: &Duotone) -> Surface {
     out
 }
 
-/// The transparent Exact Index's locks belong only to Indexed mode: leaving it frees them.
+/// The transparent Index layer's locks belong only to Indexed mode: leaving it frees them, also from a layer that
+/// no longer has the Background traits. The mode takes no lock of the user's, so these are the conversion's own.
 fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
     if doc.mode == ColorMode::Indexed
         && mode != ColorMode::Indexed
         && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-        && let Some(layer) = doc.background_mut()
+        && let Some(layer) = doc.layers.first_mut()
     {
         layer.locks.transparency = false;
         layer.locks.position = false;
@@ -2279,7 +2280,7 @@ fn convert_to_profile(s: &mut Session, p: &Value) -> Result<Value> {
     let discard_measured_adjustments = discard_adjustments && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && dst.color_space == ColorSpace::Gray;
     let mut lost = Vec::new();
     s.edit("Convert to Profile", |doc, active| {
-        // The destination is never Indexed: a transparent Exact Index layer is freed of its Indexed-only locks.
+        // The destination is never Indexed: a transparent Index layer is freed of its Indexed-only locks.
         clear_indexed_only_locks(doc, ColorMode::Rgb);
         if flatten {
             // Flatten consumes the displayed image; discarded hidden objects need no source read.

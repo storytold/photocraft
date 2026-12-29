@@ -87,23 +87,40 @@ fn a_tiff_of_the_index_layer_keeps_its_clear_pixel() {
     }
 }
 
-/// Lens Correction with a transparent edge frees the Index layer's transparency and position locks but not the
-/// artboard one, so the layer is no longer the Background. The layered TIFF is RGB: it still writes none of them.
+/// [`converted`], with the Index layer's transparency and position locks freed but not the artboard one, so it
+/// no longer has the Background traits.
+fn without_background_traits(palette: &str) -> crate::Session {
+    let mut s = converted(palette);
+    s.edit("free", |doc, _| {
+        let layer = doc.layers.first_mut().unwrap();
+        layer.locks.transparency = false;
+        layer.locks.position = false;
+        layer.name = "Layer 0".into();
+        assert!(layer.locks.artboard, "{palette}: the artboard lock stays");
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.active().unwrap().doc.background().is_none(), "{palette}");
+    s
+}
+
+#[test]
+fn leaving_indexed_color_frees_an_index_layer_that_lost_its_background_traits() {
+    for (command, params) in [("image.mode.rgb", json!({})), ("image.mode.grayscale", json!({})), ("edit.convertToProfile", json!({"profile": "srgb"}))] {
+        let mut s = without_background_traits("selective");
+        s.execute(command, params).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_ne!(doc.mode, photocraft_doc::ColorMode::Indexed, "{command}");
+        assert!(!doc.layers[0].locks.any(), "{command}: none of the Index layer's locks stay");
+    }
+}
+
+/// The layered TIFF is RGB: it writes none of the Index layer's locks, also without the Background traits.
 #[test]
 fn a_tiff_of_an_index_layer_that_lost_its_background_traits_has_no_locks() {
     for palette in ["selective", "exact"] {
-        let mut s = converted(palette);
-        s.edit("free", |doc, _| {
-            let layer = doc.layers.first_mut().unwrap();
-            layer.locks.transparency = false;
-            layer.locks.position = false;
-            layer.name = "Layer 0".into();
-            assert!(layer.locks.artboard, "{palette}: the artboard lock stays");
-            Ok(())
-        })
-        .unwrap();
+        let s = without_background_traits(palette);
         let doc = &s.active().unwrap().doc;
-        assert!(doc.background().is_none(), "{palette}");
 
         let opts = photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() };
         let bytes = photocraft_io::export(doc, "x.tif", &opts).unwrap().bytes;
