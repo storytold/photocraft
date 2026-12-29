@@ -103,23 +103,7 @@ pub(crate) fn floor_new_maximum_radius(id: &str, params: &mut Value, old: Option
 fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
     Some(match id {
         "filter.blur.blur" => ("Blur", FilterParams::Blur { transparency_locked: false }),
-        // In the reference application Blur More is the 3×3 kernel [1 2 1; 2 2 2; 1 2 1] / 14 (its response
-        // to a single white pixel, exactly). Written as halves over 7, the same result: Custom's
-        // rounding of whole weights was not measured for this filter (#27886).
-        "filter.blur.blurMore" => (
-            "Blur More",
-            FilterParams::Custom {
-                kernel: vec![
-                    0.0, 0.0, 0.0, 0.0, 0.0, //
-                    0.0, 0.5, 1.0, 0.5, 0.0, //
-                    0.0, 1.0, 1.0, 1.0, 0.0, //
-                    0.0, 0.5, 1.0, 0.5, 0.0, //
-                    0.0, 0.0, 0.0, 0.0, 0.0,
-                ],
-                scale: 7.0,
-                offset: 0.0,
-            },
-        ),
+        "filter.blur.blurMore" => ("Blur More", FilterParams::BlurMore { transparency_locked: false }),
         "filter.sharpen.sharpen" => ("Sharpen", FilterParams::UnsharpMaskGaussian { amount: 60.0, radius: 0.5, threshold: 0.0 }),
         "filter.sharpen.sharpenMore" => ("Sharpen More", FilterParams::UnsharpMaskGaussian { amount: 150.0, radius: 0.6, threshold: 0.0 }),
         "filter.sharpen.sharpenEdges" => ("Sharpen Edges", FilterParams::UnsharpMaskGaussian { amount: 100.0, radius: 0.8, threshold: 6.0 }),
@@ -962,7 +946,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
         state_name,
         move |doc, _, ctx| {
             ctx.check()?;
-            // Custom divides and rounds by the document's colour mode, which a layer's RGB format does not tell.
+            // Custom and Blur More go by the document's colour mode, which a layer's RGB format does not tell.
             let doc_mode = Some(doc.mode);
             let prepare_kernel = |fp: &mut FilterParams| ctx.stage(0.0, 0.1, "Preparing filter", |ctl| crate::filters_ext::resolve_shape_kernel(fp, &p, ctl));
             let filter = |surf: &photocraft_raster::Surface, fp: &FilterParams, area, bounds, sel: Option<&photocraft_raster::Surface>, extent| {
@@ -1065,7 +1049,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 }
                 _ => return Err(EngineError::Other("not a pixel layer".into())),
             };
-            if let FilterParams::Blur { transparency_locked } = &mut fp {
+            if let FilterParams::Blur { transparency_locked } | FilterParams::BlurMore { transparency_locked } = &mut fp {
                 *transparency_locked = locks.transparency;
             }
             prepare_kernel(&mut fp)?;

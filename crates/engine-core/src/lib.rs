@@ -712,6 +712,9 @@ mod vector_mask_load_empty_tests;
 mod median_lock_transparency_tests;
 
 #[cfg(test)]
+mod blur_more_transparency_tests;
+
+#[cfg(test)]
 mod wind_modes_tests;
 
 #[cfg(test)]
