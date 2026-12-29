@@ -197,7 +197,13 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         ..panel("histogram", || tl!("Histogram").to_string(), "chart_line", LEAST, |app, ui| scrolled(app, ui, super::histogram_panel::show))
     },
     PanelEntry {
-        rows: |_| vec![PanelRow::Command(CommandRef::from(InfoCommand::ColorSamplers))],
+        rows: |_| {
+            vec![
+                PanelRow::Command(CommandRef::from(InfoCommand::ColorSamplers)),
+                PanelRow::Separator,
+                PanelRow::Command(CommandRef::from(InfoCommand::PanelOptions)),
+            ]
+        },
         states: info_source_states,
         run: info_run,
         ..panel("info", || tl!("Info").to_string(), "info", LEAST, |app, ui| scrolled(app, ui, super::info::info_panel))
@@ -314,6 +320,8 @@ pub(crate) static PANELS: &[PanelEntry] = &[
 enum InfoCommand {
     #[command(label = "Color Samplers")]
     ColorSamplers,
+    #[command(label = "Panel Options…")]
+    PanelOptions,
 }
 
 fn has_color_samplers(app: &PhotocraftApp) -> bool {
@@ -329,19 +337,29 @@ struct InfoMenuFacts {
 fn info_source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
     let facts = InfoMenuFacts { available: has_color_samplers(app), visible: !app.ui.analysis.hide_color_samplers };
     derived_states(app, name, &facts, || {
-        vec![(CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(!facts.available || facts.visible))]
+        vec![
+            (CommandRef::from(InfoCommand::ColorSamplers), CommandState::new().enabled(facts.available).checked(!facts.available || facts.visible)),
+            (CommandRef::from(InfoCommand::PanelOptions), CommandState::new().enabled(true)),
+        ]
     })
 }
 
 fn info_run(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
-    if InfoCommand::from_ref(command) != Some(InfoCommand::ColorSamplers) {
-        return false;
+    match InfoCommand::from_ref(command) {
+        Some(InfoCommand::ColorSamplers) => {
+            if has_color_samplers(app) {
+                app.ui.analysis.hide_color_samplers = !app.ui.analysis.hide_color_samplers;
+                ctx.request_repaint();
+            }
+            true
+        }
+        Some(InfoCommand::PanelOptions) => {
+            super::info::open_options(app);
+            ctx.request_repaint();
+            true
+        }
+        None => false,
     }
-    if has_color_samplers(app) {
-        app.ui.analysis.hide_color_samplers = !app.ui.analysis.hide_color_samplers;
-        ctx.request_repaint();
-    }
-    true
 }
 
 /// The Color panel menu's states, from the panel's own state.
