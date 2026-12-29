@@ -132,24 +132,26 @@ fn undo_goes_past_a_save_made_under_another_name() {
     }
 }
 
-/// Cancelling the save dialog leaves the document alone, and the anchors removed after a save are removed from the Work Path.
+/// Cancelling the save dialog leaves the document alone, and removing every anchor removes what was drawn and saved.
 #[test]
 fn a_save_that_does_not_happen_and_a_removed_path_leave_nothing_behind() {
     let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
     three_anchors(&mut app);
     let ctx = app.ctx().clone();
-    let steps = app.session.active().unwrap().history.past_len();
+    // The anchors are in the document as they are placed (#12752): the cancelled save must leave it as it was.
+    let state = |app: &PhotocraftApp| (counts(&work(app)), app.session.active().unwrap().history.past_len());
+    let before = state(&app);
     // No file picker here: the save ends before it has a path.
     let _ = crate::menus::invoke(&mut app, &ctx, "file.saveAs", json!({}));
-    assert_eq!(app.session.active().unwrap().history.past_len(), steps, "the anchors are steps of their own (#12752); the save adds none");
+    assert_eq!(state(&app), before);
+    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "drawing goes on");
     app.save_automation(Some("x.psd".into())).unwrap();
     assert_eq!(counts(&work(&app)), [3]);
     for _ in 0..3 {
         testing::key(&mut app, Key::Backspace, Modifiers::NONE);
     }
     assert!(app.ui.pen.is_none());
-    // Each Backspace is a step that removes an anchor (#12752); the first anchor stays in the Work Path, as the Pen's.
-    assert_eq!(counts(&work(&app)), [1]);
+    assert_eq!(counts(&work(&app)), Vec::<usize>::new());
 }
 
 /// A path the document refuses stops the save: no file is written without it.

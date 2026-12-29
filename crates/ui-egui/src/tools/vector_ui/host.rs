@@ -404,7 +404,12 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut VectorTools, _response:
     // handles may differ (the press solves the curve again, which a Ctrl/Cmd-drag left undone).
     let grabbed = presses.press.is_some()
         && events.iter().any(|e| matches!(e, PenEvent::Edit(EditEvent::Update { value, .. }) if before.as_ref().is_some_and(|b| same_anchors(b, value))));
+    // Backspace or Delete on the only anchor ends the drawing; a live Curvature Pen Work Path loses that anchor too.
+    let removed = app.ui.pen.clone().filter(|_| events.iter().any(|e| matches!(e, PenEvent::Finished(PenEnd::Removed))));
     apply_pen(app, events);
+    if let Some(pen) = removed.filter(|_| app.ui.pen.is_none()) {
+        pen::remove_live_anchor(app, &pen);
+    }
     if grabbed && let Some(pen) = app.ui.pen.as_mut().filter(|p| p.curvature && (p.live_layer || p.live_path)) {
         pen.pressed_anchor = true;
     }

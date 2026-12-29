@@ -1051,6 +1051,28 @@ pub(super) fn sync_live_path_from_draft(app: &mut PhotocraftApp) {
     }
 }
 
+/// Backspace or Delete on the only anchor of a Work Path the Curvature Pen is drawing live ended the drawing: that
+/// anchor leaves the Work Path too, as the step "Delete Anchor Point", so taking every anchor back leaves none in the
+/// document, as it did before the anchors went in as they were placed (#12752, #33131). `pen` is the draft before the
+/// key. Only a subpath still as the draft last left it is edited; the Pen's own lone anchor stays (#12890).
+pub(super) fn remove_live_anchor(app: &mut PhotocraftApp, pen: &PenPath) {
+    if !pen.curvature || !pen.live_path || pen.commit_failed || pen.draft.knots.len() != 1 {
+        return;
+    }
+    let Some(r) = pen.resumes.as_ref().filter(|r| r.layer.is_none()) else { return };
+    let Some(st) = app.session.active() else { return };
+    if pen.owner.as_ref().is_none_or(|o| o.document != st.doc.id) {
+        return;
+    }
+    if !live_subpath(&st.doc, pen).is_some_and(|sub| *sub == r.was && !sub.closed && sub.knots.len() == 1) {
+        return;
+    }
+    if let Err(e) = app.run("path.deleteAnchor", json!({"name": r.path.clone(), "subpath": r.index, "knot": 0})) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
+
 /// What the finish of a live Work Path draft still owes the document (#12890): its clicks were steps of their own, so
 /// ↩ and Esc add none. `Close` is the closing of a path whose anchors are in it, and `Rest` the anchors a write
 /// refused or did not name, which go in under the command's own label.
