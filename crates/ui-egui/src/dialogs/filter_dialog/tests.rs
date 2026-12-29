@@ -226,7 +226,16 @@ fn color_settings_reports_profiles_it_installed_without_selecting() {
         finish_profile_load(&mut app, id, "edit.colorSettings", &json!({"class": class, "colorSpace": "rgb", "path": path, "description": description}));
         assert_eq!(field_json(&app, id, "workingRgb"), previous);
         assert!(!app.ui.status_error, "the file was successfully copied");
-        assert_eq!(app.ui.status, format!("Imported {description}. It cannot be selected as a working space in Color Settings."));
+        let note = format!("Imported {description}. It cannot be selected as a working space in Color Settings.");
+        assert_eq!(app.ui.status, note);
+        // The status bar can be out of sight behind the dialog: the note is also an alert over it (#28204).
+        let alert = app.framework.dialogs.get::<craft::ui::dialog::HostedAlert>().expect("an alert is open");
+        let fields = alert.json_fields().unwrap();
+        assert_eq!(fields["message"].as_str(), Some(note.as_str()));
+        assert_eq!(profile_alert_title("edit.colorSettings"), "Color Settings");
+        let alert = alert.id();
+        crate::dialogs::testing::confirm(&mut app, alert).unwrap();
+        assert!(app.framework.dialogs.get::<craft::ui::dialog::HostedAlert>().is_none());
     }
 
     finish_profile_load(
@@ -237,6 +246,7 @@ fn color_settings_reports_profiles_it_installed_without_selecting() {
     );
     assert_eq!(field_json(&app, id, "workingRgb"), json!("display-p3"));
     assert_eq!(app.ui.status, "Display P3");
+    assert!(app.framework.dialogs.get::<craft::ui::dialog::HostedAlert>().is_none(), "a selected profile gives no alert");
 }
 
 #[test]

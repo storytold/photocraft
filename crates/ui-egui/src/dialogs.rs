@@ -1394,6 +1394,8 @@ pub(crate) mod pattern_fill_ui;
 mod picture_frame_swatches_tests;
 pub mod preset_group_prompt;
 #[cfg(test)]
+mod profile_load_error_tests;
+#[cfg(test)]
 mod proof_setup_absolute_tests;
 #[cfg(test)]
 mod proof_setup_ok_tests;

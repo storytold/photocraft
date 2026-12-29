@@ -1804,7 +1804,14 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
         let imported = match builtin_copy(&cmd, path) {
             Some(builtin) => builtin,
             // The command reads the selected path with the profile byte limit before allocating.
-            None => app.run("edit.importProfile", json!({"path": path, "name": name}))?,
+            None => match app.run("edit.importProfile", json!({"path": path, "name": name})) {
+                Ok(imported) => imported,
+                Err(error) => {
+                    // The refused file changes nothing: an alert over the dialog says why (#28204).
+                    profile_load_alert(app, id, &cmd, path, &error);
+                    return Ok(Value::Null);
+                }
+            },
         };
         finish_profile_load(app, id, &cmd, &imported);
         Ok(Value::Null)
@@ -1814,6 +1821,35 @@ pub(crate) fn profile_load(app: &mut PhotocraftApp, _ctx: &egui::Context, id: Di
     {
         crate::dialogs::alerts::report_error(app, e);
     }
+}
+
+/// The alert over the dialog `id` for a profile at `path` that `edit.importProfile` refused with `error`: the dialog's
+/// name as its title, the file and the reason in plain words (#28204).
+fn profile_load_alert(app: &mut PhotocraftApp, id: DialogId, cmd: &str, path: &str, error: &str) {
+    let file = std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path);
+    let reason = profile_refusal_reason(error, path);
+    let message = crate::i18n::fmt(tl!("Could not load {file}: {reason}"), &[("file", file), ("reason", &reason)]);
+    profile_alert(app, id, cmd, message);
+}
+
+/// The title of the profile alerts: `cmd`'s dialog name.
+pub(crate) fn profile_alert_title(cmd: &str) -> String {
+    let label = photocraft_engine::commands::find(cmd).map_or("Color Settings", |spec| spec.label);
+    crate::i18n::t(label).trim_end_matches('…').to_string()
+}
+
+/// `message` as an alert titled with `cmd`'s dialog name, over the dialog `id`.
+fn profile_alert(app: &mut PhotocraftApp, id: DialogId, cmd: &str, message: String) {
+    let alert = craft::ui::dialog::Alert::new(profile_alert_title(cmd), message);
+    crate::dialogs::alerts::show_under(app, alert, Some(id));
+}
+
+/// The engine's refusal without its command prefix (`invalid parameters for \`edit.importProfile\`: `) and without the
+/// file's path, which the alert names on its own.
+fn profile_refusal_reason(error: &str, path: &str) -> String {
+    let reason = error.split_once("`: ").map_or(error, |(_, rest)| rest);
+    let reason = reason.strip_prefix(path).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(reason);
+    reason.to_owned()
 }
 
 /// The ten Shadows/Highlights settings an .SHH file holds.
@@ -1925,7 +1961,10 @@ fn finish_profile_load(app: &mut PhotocraftApp, id: DialogId, cmd: &str, importe
     };
     app.ui.status_error = false;
     app.ui.status = if cmd == "edit.colorSettings" && !selected {
-        crate::i18n::fmt(tl!("Imported {profile}. It cannot be selected as a working space in Color Settings."), &[("profile", description)])
+        let note = crate::i18n::fmt(tl!("Imported {profile}. It cannot be selected as a working space in Color Settings."), &[("profile", description)]);
+        // The status bar can be out of sight behind the dialog, so the note is also an alert over it (#28204).
+        profile_alert(app, id, cmd, note.clone());
+        note
     } else {
         description.to_owned()
     };
