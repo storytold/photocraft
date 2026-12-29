@@ -5510,6 +5510,12 @@ fn content_aware_transform_rounds_moves_up_and_names_invalid_params() {
     assert_eq!(s.active().unwrap().revision, revision);
     let moved = s.execute(cmd, json!({"scaleX": 100, "dx": -0.5, "dy": -1.5})).unwrap();
     assert_eq!(moved["bounds"], json!([0, -1, 12, 8]));
+    s.undo();
+    let placed = s.execute(cmd, json!({"reference":"center","scaleY":50,"x":-1.5,"dy":-2.5})).unwrap();
+    assert_eq!(placed["bounds"], json!([-2, 0, 12, 4]));
+    s.undo();
+    let placed = s.execute(cmd, json!({"reference":"topLeft","scaleX":50,"y":-1.5,"dx":-0.5})).unwrap();
+    assert_eq!(placed["bounds"], json!([0, -2, 6, 8]));
 }
 
 #[test]

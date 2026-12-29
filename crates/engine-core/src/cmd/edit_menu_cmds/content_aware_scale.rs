@@ -136,9 +136,12 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
             (None, None) if !relative && shift == 0.0 => return Ok(cur),
             (None, None) => Some(f64::from(cur) + shift),
         };
-        let parameter = if relative && absolute.is_none() { delta } else { key };
+        // An absolute coordinate on one axis keeps native rounding even when the
+        // other axis is an offset from a recorded reference point.
+        let relative_axis = relative && absolute.is_none();
+        let parameter = if relative_axis { delta } else { key };
         pos.filter(|x| (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(x))
-            .map(|x| if relative { (x + 0.5).floor() as i32 } else { x.round() as i32 })
+            .map(|x| if relative_axis { (x + 0.5).floor() as i32 } else { x.round() as i32 })
             .ok_or_else(|| bad(cmd, format!("`{parameter}` must place the box within ±300000 px")))
     };
     let x = at("x", "dx", region.x0, (w as f64 - f64::from(nw)) * ax)?;
