@@ -132,6 +132,9 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// does (#27243).
 pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
+/// What Minimum says on a pixel layer with nothing on it, with or without a selection (#30898).
+pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -740,10 +743,25 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
+pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
-/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
-pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match id {
+        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+        MINIMUM_ID => empty_raster_refusal(s, p, MINIMUM_EMPTY),
+        _ => Ok(()),
+    }
+}
+
+fn empty_raster_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -753,7 +771,7 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         && surface.default_is_clear()
         && surface.content_bounds().is_empty()
     {
-        return Err(EngineError::Other(BOX_BLUR_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -806,9 +824,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == DIFFUSE_ID {
         diffuse_empty_refusal(s, p)?;
     }
-    if id == BOX_BLUR_ID {
-        box_blur_empty_refusal(s, p)?;
-    }
+    empty_filter_refusal_for(s, id, p)?;
     let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
