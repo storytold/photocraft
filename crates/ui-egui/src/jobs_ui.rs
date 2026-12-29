@@ -1159,8 +1159,8 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
             app.ui.status = imported.clone();
             app.ui.status_error = false;
             crate::notices::io_result_warnings(app, &v, &imported);
-            // The import's result is in the Brushes panel.
-            let _ = crate::panels::panel_docking::show_panel(app, "brushes", Some(true));
+            // The import's result is in the Brushes panel (unless dropped onto the app).
+            let _ = (!crate::file_open::take_drop_abr_job(app, e.id)).then(|| crate::panels::panel_docking::show_panel(app, "brushes", Some(true)));
         }
         JobOutcome::Done(ref result) if matches!(e.command.as_str(), "file.print" | "file.printOneCopy") => {
             app.sync_views();

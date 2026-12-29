@@ -195,7 +195,9 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
             app.ui.status = imported.clone();
             crate::notices::io_warnings(app, &imported, &warnings);
             // Show them: Brush Settings › Brushes tab.
-            let _ = show_panel(app, "brushes", Some(true));
+            if !crate::file_open::in_preset_drop() {
+                let _ = show_panel(app, "brushes", Some(true));
+            }
         } else {
             app.ui.status = match warnings.first() {
                 Some(warning) => {
@@ -205,7 +207,7 @@ pub(crate) fn run_import(app: &mut PhotocraftApp, cmd: &str, what: &str, stem: &
                 None => imported,
             };
         }
-        if what == "styles" {
+        if what == "styles" && !crate::file_open::in_preset_drop() {
             let _ = show_panel(app, "styles", Some(true));
         }
     })

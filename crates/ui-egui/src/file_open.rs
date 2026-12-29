@@ -810,8 +810,16 @@ impl PhotocraftApp {
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+        struct DropScope(bool);
+        impl Drop for DropScope {
+            fn drop(&mut self) {
+                IN_PRESET_DROP.with(|flag| flag.set(self.0));
+            }
+        }
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
+        let _drop_scope = DropScope(IN_PRESET_DROP.with(|flag| flag.replace(true)));
+        let before_job = self.jobs.last_started;
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
@@ -820,6 +828,17 @@ impl PhotocraftApp {
             self.open_bytes_placed(name, bytes, None, slot, order)?;
         } else {
             return Err(tl!("couldn't read the file").to_string());
+        }
+        if std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("abr"))
+            && self.jobs.last_started != before_job
+            && let Some(job) = self.jobs.last_started
+        {
+            let weak = std::sync::Arc::downgrade(&self.thumbnail_cache);
+            DROP_ABR_JOBS.with(|jobs| {
+                let mut jobs = jobs.borrow_mut();
+                jobs.retain(|(w, _)| w.strong_count() > 0);
+                jobs.push((weak, job));
+            });
         }
         if slot.is_none() {
             return Ok(false);
@@ -1240,6 +1259,32 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
     p == path || canon.is_some_and(|c| std::path::Path::new(p) == c || canonical(p).is_some_and(|q| q == c))
 }
 
+thread_local! {
+    static IN_PRESET_DROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DROP_ABR_JOBS: std::cell::RefCell<
+        Vec<(std::sync::Weak<std::sync::Mutex<crate::home_recent_ui::ThumbnailCache>>, photocraft_engine::jobs::JobId)>,
+    > = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// True while handling a dropped preset file so panel-showing calls leave open panels and front tabs unchanged.
+pub(crate) fn in_preset_drop() -> bool {
+    IN_PRESET_DROP.with(std::cell::Cell::get)
+}
+
+/// Consume whether background `.abr` job `job` on `app` started from a file drop.
+pub(crate) fn take_drop_abr_job(app: &PhotocraftApp, job: photocraft_engine::jobs::JobId) -> bool {
+    let ptr = std::sync::Arc::as_ptr(&app.thumbnail_cache);
+    DROP_ABR_JOBS.with(|jobs| {
+        let mut jobs = jobs.borrow_mut();
+        jobs.retain(|(w, _)| w.strong_count() > 0);
+        if let Some(pos) = jobs.iter().position(|(w, id)| *id == job && w.as_ptr() == ptr) {
+            jobs.swap_remove(pos);
+            return true;
+        }
+        false
+    })
+}
+
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod auto_update_tests;
@@ -1253,5 +1298,8 @@ mod tests;
 #[cfg(test)]
 mod web_drop_pane_tests;
 
+#[cfg(test)]
+#[path = "file_drop_preset_panels_tests.rs"]
+mod file_drop_preset_panels_tests;
 #[cfg(test)]
 mod unreadable_alert_tests;

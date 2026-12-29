@@ -242,7 +242,9 @@ pub fn import_bytes(app: &mut PhotocraftApp, name: &str, bytes: &[u8], replace: 
         None => imported,
     };
     // The imported swatches are what the user looks for next.
-    let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    if !crate::file_open::in_preset_drop() {
+        let _ = crate::panel_docking::show_panel(app, "swatches", Some(true));
+    }
     Ok(r)
 }
 
