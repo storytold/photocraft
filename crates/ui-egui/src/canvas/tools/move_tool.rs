@@ -565,8 +565,11 @@ fn press_at(
     }
     // A locked layer: no drag, and the message once the pointer moves, or on release for the drag of one locked layer,
     // which still snaps and reads its offset where Smart Guides would show it (#19855).
-    // Outside the selection the drag moves whole layers, so only their own locks count.
-    if crate::move_lock::blocked(app, standing_in || outside) {
+    // Outside the selection the drag moves whole layers, so only their own locks count. The ⌘ stand-in takes the selected
+    // part of a targeted mask along, which only Lock all holds (#27482).
+    let mask_part = standing_in && pixels_now && crate::move_lock::mask_targeted(app);
+    let blocked = if mask_part { crate::move_lock::pixels_locked(app) } else { crate::move_lock::blocked(app, standing_in || outside) };
+    if blocked {
         // Offer conversion only on the lock-refusal route, after Auto-Select could have started a marquee.
         if !standing_in
             && mods == Mods::NONE

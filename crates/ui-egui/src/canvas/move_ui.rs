@@ -19,7 +19,7 @@ use crate::state::Tool;
 
 /// Does the Move tool drag (and do the arrow keys nudge) the selected pixels of the active layer
 /// rather than the whole layer, with `tool` in effect? With a selection, as in Photoshop; a layer
-/// whose pixels can't float (type, shape, Smart Object, group, position-locked), a hidden layer or
+/// whose pixels can't float (type, shape, Smart Object, group, position-locked unless its mask is targeted), a hidden layer or
 /// several selected layers still move whole, as without one, and a targeted unlinked vector mask
 /// moves alone. A press moves them only [inside the selection](inside_selection). The canvas cursor asks before the
 /// press, and the ⌘ stand-in (the host's `StandInKey::Command`) runs the Move tool for a press made

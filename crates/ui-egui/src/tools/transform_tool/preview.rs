@@ -403,7 +403,7 @@ pub(super) fn prepare_layer(
         clip,
         texture_rect: (texture != b).then_some(texture),
         unfiltered,
-        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, fill, failed: None, changes: 0 }),
+        vacated: fill.map(|fill| VacatedPart { source: doc.clone(), layer: id, mask: false, fill, failed: None, changes: 0 }),
         live_mask: None,
     })
 }
@@ -539,15 +539,19 @@ fn previews_live(doc: &Document, layer: LayerId) -> bool {
     !linked || matches!(l.content, LayerContent::Adjustment(_) | LayerContent::Fill(_))
 }
 
-pub(super) fn prepare_lone(
-    doc: &Document,
-    surf: &photocraft_raster::Surface,
-    target: &serde_json::Value,
-    layer: LayerId,
-    b: photocraft_geom::Rect,
-    max_side: usize,
-    canceled: &dyn Fn() -> bool,
-) -> PreviewResult {
+/// The mask, alpha channel or Quick Mask a box moves by itself.
+pub(super) struct Lone {
+    pub(super) surf: photocraft_raster::Surface,
+    pub(super) target: serde_json::Value,
+    /// The layer whose mask it is.
+    pub(super) layer: LayerId,
+    /// The colour a selected part of a mask leaves.
+    pub(super) vacated: Option<photocraft_engine::transform_cmds::Vacated>,
+}
+
+pub(super) fn prepare_lone(doc: &Arc<Document>, lone: &Lone, b: photocraft_geom::Rect, max_side: usize, canceled: &dyn Fn() -> bool) -> PreviewResult {
+    let Lone { surf, target, layer, vacated } = lone;
+    let (layer, vacated) = (*layer, *vacated);
     use photocraft_engine::transform_cmds as tc;
     let whole;
     let sel = match &doc.selection {
@@ -559,9 +563,9 @@ pub(super) fn prepare_lone(
             &whole
         }
     };
-    let (lifted, rest) = tc::split_gray_selected(surf, sel).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
+    let (lifted, rest) = tc::split_gray_selected(surf, sel, vacated).map_err(|e| e.to_string())?.ok_or("this channel can't be transformed")?;
     check_cancel(canceled)?;
-    let mut pd = doc.clone();
+    let mut pd = (**doc).clone();
     // Alpha channels and the Quick Mask change nothing in the picture: they keep the grey preview. A mask
     // that isn't shown now (disabled, or its layer not drawn) keeps its live state: it may show later.
     let shows_through_layer = *target == json!("mask") && previews_live(doc, layer);
@@ -586,7 +590,7 @@ pub(super) fn prepare_lone(
         clip: None,
         texture_rect: None,
         unfiltered: Unfiltered::new(),
-        vacated: None,
+        vacated: vacated.map(|fill| VacatedPart { source: doc.clone(), layer, mask: true, fill, failed: None, changes: 0 }),
         live_mask: shows_through_layer.then_some(lifted),
     })
 }

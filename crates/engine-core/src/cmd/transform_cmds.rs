@@ -120,8 +120,8 @@ pub(crate) fn admit_greyed_transform(s: &Session, id: &str, p: &Value) -> Result
     if !matches!(layer.content, LayerContent::Smart(_)) {
         return Ok(());
     }
-    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (by
-    // itself too, with a selection) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.
+    // An unlinked layer mask or a vector mask turns without moving the layer; the layer's pixels, a linked mask (a
+    // selected part of it only by Lock all) and a filter mask are kept by a lock in place. A target the layer lacks fails as the command does.
     let alone = p.get("target").and_then(Value::as_str) == Some("vectorMask") || lone_target(&st.doc, Some(layer.id), &p).map_or(true, |t| t.is_some());
     if (!alone && locked_for_transform(&st.doc, layer.id)) || linked_mask_locked(&st.doc, Some(layer.id), &p) {
         return Err(EngineError::Disabled(id.to_string(), format!("layer \"{}\" is locked", layer.name)));
@@ -403,13 +403,16 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
 
 /// Split a single-channel surface whose outside reads as its default (a mask, a channel) by a
 /// selection: (the selected values as grey + alpha = selection, the surface with the selected
-/// values replaced by the default). `None` for surfaces that aren't a single grey channel.
-pub fn split_gray_selected(s: &Surface, sel: &Surface) -> Result<Option<(Surface, Surface)>> {
+/// values replaced by the colour of `vacated`, or by the default without one). `None` for surfaces
+/// that aren't a single grey channel.
+pub fn split_gray_selected(s: &Surface, sel: &Surface, vacated: Option<Vacated>) -> Result<Option<(Surface, Surface)>> {
     let fmt = s.format();
     if fmt.alpha || fmt.channels() != 1 {
         return Ok(None);
     }
     let default = s.default_pixel().first().copied().unwrap_or(0.0);
+    let vacated = vacated.map(|v| (v.canvas, v.gray(&fmt)));
+    let left_at = |x: i32, y: i32| vacated.filter(|(canvas, _)| canvas.contains(x, y)).map_or(default, |(_, gray)| gray);
     let mut rest = s.clone();
     let mut lifted = Surface::new(PixelFormat::new(fmt.mode, fmt.sample, true));
     // Everything selected moves, including default-valued parts outside the painted content, so
@@ -429,7 +432,7 @@ pub fn split_gray_selected(s: &Surface, sel: &Surface) -> Result<Option<(Surface
         let (x, y) = (area.x0 + (i % w) as i32, area.y0 + (i / w) as i32);
         let k = sel.sample_channel(x, y, 0);
         lp.extend([*g, k]);
-        rp.push(g * (1.0 - k) + default * k);
+        rp.push(g * (1.0 - k) + left_at(x, y) * k);
     }
     lifted.try_write_region(area, &lp)?;
     lifted.prune();
@@ -438,10 +441,10 @@ pub fn split_gray_selected(s: &Surface, sel: &Surface) -> Result<Option<(Surface
     Ok(Some((lifted, rest)))
 }
 
-/// [`warp_gray`] limited to a selection: only the selected values move (the vacated area reads as
-/// the default), as the selected pixels of the layer do.
-pub(crate) fn warp_gray_selected(s: &Surface, sel: &Surface, h: &Homography, interp: Interp) -> Result<Surface> {
-    move_gray_selected(s, sel, &|lifted, src| Ok(warp_surface(lifted, src, h, interp)?), &|s| warp_gray(s, h, interp))
+/// [`warp_gray`] limited to a selection: only the selected values move (the area they leave takes the colour of
+/// `vacated`, else the default), as the selected pixels of the layer do.
+pub(crate) fn warp_gray_selected(s: &Surface, sel: &Surface, vacated: Option<Vacated>, h: &Homography, interp: Interp) -> Result<Surface> {
+    move_gray_selected(s, sel, vacated, &|lifted, src| Ok(warp_surface(lifted, src, h, interp)?), &|s| warp_gray(s, h, interp))
 }
 
 /// [`warp_gray_selected`] with any geometric warp: `warp` moves the lifted grey + alpha values
@@ -449,10 +452,11 @@ pub(crate) fn warp_gray_selected(s: &Surface, sel: &Surface, h: &Homography, int
 pub(crate) fn move_gray_selected(
     s: &Surface,
     sel: &Surface,
+    vacated: Option<Vacated>,
     warp: &dyn Fn(&Surface, Rect) -> Result<Surface>,
     whole: &dyn Fn(&Surface) -> Result<Surface>,
 ) -> Result<Surface> {
-    let Some((lifted, out)) = split_gray_selected(s, sel)? else { return whole(s) };
+    let Some((lifted, out)) = split_gray_selected(s, sel, vacated)? else { return whole(s) };
     lay_moved(out, &lifted, warp)
 }
 
@@ -530,9 +534,9 @@ pub fn selection_lone_target<'a>(st: &'a crate::DocState, named: Option<LayerId>
     lone_target(&st.doc, layer, p)
 }
 
-/// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) on a layer that is
-/// locked in place, by itself or by a group? The mask moves in the layer's place then, so Lock position and Lock
-/// all refuse it also with a selection, which lets only the layer's own pixels move ([`locks_refuse`]). An
+/// Is `layer`'s targeted *linked* mask a lone target of Free Transform (see [`lone_target`]) that a lock of the layer
+/// or of a group around it keeps in place? A whole mask moves in the layer's place, so Lock position and Lock all
+/// refuse it. A selected part of it keeps the layer in place, so only Lock all does ([`mask_part_locked`]). An
 /// unlinked mask moves by itself whatever the layer's locks.
 pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
     use crate::channel_cmds::Target;
@@ -541,7 +545,13 @@ pub fn linked_mask_locked(doc: &Document, layer: Option<LayerId>, p: &Value) -> 
     matches!(crate::channel_cmds::target_of(p), Target::Mask)
         && linked
         && lone_target(doc, layer, p).is_ok_and(|t| t.is_some())
-        && locked_moving(doc, id, false)
+        && if doc.selection.is_some() { mask_part_locked(doc, id) } else { locked_moving(doc, id, false) }
+}
+
+/// Does a lock of the layer `id`, or of a group around it, stop a selected part of its mask moving? Lock all does,
+/// Lock position doesn't: it holds the layer, not the values inside its mask (#27482, measured).
+pub fn mask_part_locked(doc: &Document, id: LayerId) -> bool {
+    doc.effective_locks(id).all
 }
 
 /// [`lone_target`], mutably.
@@ -1308,7 +1318,7 @@ fn apply_transform(
         && m.linked
     {
         m.surface = match lift {
-            Some(lift) => warp_gray_selected(&m.surface, lift.sel, h, interp.pixels)?,
+            Some(lift) => warp_gray_selected(&m.surface, lift.sel, None, h, interp.pixels)?,
             // The mask of a pixel layer, a group or a smart object stays on the pixels, also where those land on whole pixels.
             None => {
                 let snapped = match &l.content {
@@ -1428,7 +1438,8 @@ impl<'a> Lift<'a> {
 }
 
 /// The background colour that a transform or warp of a selected part of the Background leaves behind. The
-/// Background can't hold transparency and stays the Background, as when the Move tool cuts it (#28099).
+/// Background can't hold transparency and stays the Background, as when the Move tool cuts it (#28099). A
+/// transform of a selected part of a layer mask leaves it too (#27482).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vacated {
     color: [f32; 4],
@@ -1442,6 +1453,18 @@ impl Vacated {
         let part = doc.selection.is_some() && doc.is_background(id) && doc.layer(id).is_some_and(|l| !moves_whole(l));
         let color = in_color_table(doc, [background[0], background[1], background[2], 1.0]);
         part.then_some(Self { color, canvas: doc.bounds() })
+    }
+
+    /// The colour a transform of the selected part of a layer mask leaves, when the params `p` target one. `None`
+    /// without a selection, and for an alpha channel or the Quick Mask (not measured).
+    pub fn of_mask(doc: &Document, p: &Value, background: [f32; 4]) -> Option<Self> {
+        let part = doc.selection.is_some() && crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask;
+        part.then_some(Self { color: [background[0], background[1], background[2], 1.0], canvas: doc.bounds() })
+    }
+
+    /// The colour as the value of a single-channel surface of format `fmt`.
+    fn gray(&self, fmt: &PixelFormat) -> f32 {
+        photocraft_raster::from_rgba(fmt, self.color).first().copied().unwrap_or(0.0)
     }
 
     /// The selected part of the Background. Without an alpha channel, black pixels are the surface's default and
@@ -2143,11 +2166,12 @@ fn transform_doc(
                 Target::Mask | Target::Alpha(_) => sampling.pixels,
                 _ => sampling.other,
             };
+            let vacated = Vacated::of_mask(doc, p, background);
             let (surf, _) = crate::channel_cmds::target_surface(doc, id, p)?;
             let src = sel.as_ref().map_or_else(|| surf.content_bounds(), Surface::content_bounds);
             check_budget(src, h, "mask or channel", surf.format())?;
             *surf = match &sel {
-                Some(sel) => warp_gray_selected(surf, sel, h, interp)?,
+                Some(sel) => warp_gray_selected(surf, sel, vacated, h, interp)?,
                 None => warp_gray(surf, h, interp)?,
             };
             if let Some(sel) = &doc.selection {
@@ -2275,3 +2299,7 @@ mod transform_paragraph_type_frame_tests;
 #[cfg(test)]
 #[path = "transform_masked_frame_tests.rs"]
 mod transform_masked_frame_tests;
+
+#[cfg(test)]
+#[path = "transform_cmds/selected_mask_part_tests.rs"]
+mod selected_mask_part_tests;

@@ -536,17 +536,38 @@ fn holds_warp(t: &FreeTransform, pv: &OpenPreview) -> bool {
     pv.held.is_some() && t.session.warp().is_none()
 }
 
-/// The Background an open box moves a selected part of, and the colour its preview shows behind that part.
+/// The Background or the layer mask an open box moves a selected part of, and the colour its preview shows behind
+/// that part.
 struct VacatedPart {
     /// The document as the box opened.
     source: Arc<Document>,
     layer: LayerId,
+    /// The part is one of the layer's mask, not of its pixels.
+    mask: bool,
     /// The colour `OpenPreview::doc` shows.
     fill: photocraft_engine::transform_cmds::Vacated,
     /// A colour that could not be filled in: reported once, and tried again only when the colour changes.
     failed: Option<photocraft_engine::transform_cmds::Vacated>,
     /// How often the colour changed while the box was open.
     changes: u64,
+}
+
+impl VacatedPart {
+    /// What the part leaves with `background` as the background colour.
+    fn fill_with(&self, background: [f32; 4]) -> Option<photocraft_engine::transform_cmds::Vacated> {
+        use photocraft_engine::transform_cmds::Vacated;
+        if self.mask { Vacated::of_mask(&self.source, &json!({"target": "mask"}), background) } else { Vacated::of(&self.source, self.layer, background) }
+    }
+
+    /// The layer's pixels or mask without the part, `fill` where it was. `None` when the layer has none.
+    fn rest_with(&self, fill: photocraft_engine::transform_cmds::Vacated) -> photocraft_engine::Result<Option<photocraft_raster::Surface>> {
+        let (Some(layer), Some(sel)) = (self.source.layer(self.layer), &self.source.selection) else { return Ok(None) };
+        if self.mask {
+            let Some(mask) = &layer.mask else { return Ok(None) };
+            return Ok(photocraft_engine::transform_cmds::split_gray_selected(&mask.surface, sel, Some(fill))?.map(|(_, rest)| rest));
+        }
+        layer.surface().map(|pixels| fill.split(pixels, sel).map(|(_, rest)| rest)).transpose()
+    }
 }
 
 /// The background colour while an open box shows it: a change draws the canvas again.
@@ -718,6 +739,9 @@ mod tests;
 
 #[cfg(test)]
 mod background_selection_preview_tests;
+
+#[cfg(test)]
+mod mask_part_background_tests;
 
 #[cfg(test)]
 mod selection_preview_tests;

@@ -1577,6 +1577,45 @@ fn selection_ctrl_drag_copies_and_moves_mask_on_adjustment_layer() {
     assert_eq!(st.doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 35, 60, 55), "selection moved with cut");
 }
 
+/// #27482: ⌘ summons the Move tool from a marquee tool and from the Brush alike, and Lock position holds the layer, not a
+/// selected part of its targeted mask. Lock all holds that part too.
+#[test]
+fn a_selected_mask_part_is_dragged_under_lock_position_with_every_tool() {
+    for tool in [Tool::Move, Tool::RectMarquee, Tool::Brush] {
+        for (locks, moves) in [(json!({}), true), (json!({"position": true}), true), (json!({"all": true}), false)] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+            app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+            app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+            app.session.execute("layer.setProps", json!({"locks": locks})).unwrap();
+            app.sync_views();
+            app.ui.mask_target = true;
+            app.ui.tool = tool;
+            app.ui.tool_options.move_auto_select = false;
+            app.ui.extras.snap = false;
+            app.ui.view.show.smart_guides = false;
+            let held = tool != Tool::Move;
+            drag(&mut app, [20.0, 20.0], [50.0, 20.0], egui::Modifiers { command: held, mac_cmd: held, ..Default::default() });
+            assert_eq!(offset(&app), moves.then_some((30, 0)), "{tool:?}, {locks}");
+        }
+    }
+}
+
+/// #27482: without its mask targeted the layer itself is what moves, so Lock position refuses with its alert.
+#[test]
+fn lock_position_holds_an_adjustment_layer_whose_own_icon_is_targeted() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 100, "height": 80, "background": "white"})).unwrap();
+    app.session.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
+    app.session.execute("select.rect", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap();
+    app.session.execute("layer.setProps", json!({"locks": {"position": true}})).unwrap();
+    app.sync_views();
+    app.ui.mask_target = false;
+    assert!(crate::move_lock::pixels_locked(&app));
+    app.ui.mask_target = true;
+    assert!(!crate::move_lock::pixels_locked(&app));
+}
+
 /// A 6 MP picture on its own layer over a white background, too few layers for a drag too costly
 /// to show live, the Move tool picked.
 fn large_layer_app() -> Box<PhotocraftApp> {

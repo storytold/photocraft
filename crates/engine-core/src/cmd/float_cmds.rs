@@ -427,14 +427,15 @@ pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(),
     } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
     }
-    if locked_for_float(&st.doc, l) {
+    let locked = if mask { crate::transform_cmds::mask_part_locked(&st.doc, l.id) } else { locked_for_float(&st.doc, l) };
+    if locked {
         return Err(format!("layer \"{}\" is locked", l.name));
     }
     Ok(())
 }
 
 /// Do `l`'s locks (its own, or a locked group's: `effective_locks`) stop its selected pixels
-/// floating? The Background is position-locked, but its selected pixels move (Photoshop).
+/// floating? A selected part of its mask asks [`crate::transform_cmds::mask_part_locked`] instead. The Background is position-locked, but its selected pixels move (Photoshop).
 pub fn locked_for_float(doc: &Document, l: &photocraft_doc::Layer) -> bool {
     let locks = doc.effective_locks(l.id);
     locks.all || (locks.position && !doc.is_background(l.id))

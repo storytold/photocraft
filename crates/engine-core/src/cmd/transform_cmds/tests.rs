@@ -903,7 +903,7 @@ fn moved_gray_matches_the_committed_mask() {
             w.fill_rect(target_frame(&st.doc, &surf), &[1.0]);
             w
         });
-        let (lifted, rest) = split_gray_selected(&surf, &sel).unwrap().unwrap();
+        let (lifted, rest) = split_gray_selected(&surf, &sel, None).unwrap().unwrap();
         let h = Homography([1.0, 0.0, 7.0, 0.0, 1.0, 30.0, 0.0, 0.0, 1.0]);
         let live = moved_gray(&rest, &lifted, &h, Interp::Bicubic, &|| false).unwrap();
         s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 7, 30], "target": "mask"})).unwrap();
@@ -917,7 +917,7 @@ fn moved_gray_matches_the_committed_mask() {
     let surf = lone_target(&s.active().unwrap().doc, s.active().unwrap().active_layer, &json!({"target": "mask"})).unwrap().unwrap().clone();
     let mut sel = Surface::new(PixelFormat::GRAY8);
     sel.fill_rect(Rect::new(0, 0, 64, 64), &[1.0]);
-    let (lifted, rest) = split_gray_selected(&surf, &sel).unwrap().unwrap();
+    let (lifted, rest) = split_gray_selected(&surf, &sel, None).unwrap().unwrap();
     let huge = Homography([1e6, 0.0, 0.0, 0.0, 1e6, 0.0, 0.0, 0.0, 1.0]);
     assert!(moved_gray(&rest, &lifted, &huge, Interp::Bilinear, &|| false).is_err());
     // A canceled build stops instead of finishing a frame nobody shows.
@@ -1004,7 +1004,7 @@ fn split_gray_selected_rejects_non_gray() {
     let s = Surface::new(PixelFormat::RGBA8);
     let mut sel = Surface::new(PixelFormat::GRAY8);
     sel.fill_rect(Rect::new(0, 0, 4, 4), &[1.0]);
-    assert!(matches!(split_gray_selected(&s, &sel), Ok(None)));
+    assert!(matches!(split_gray_selected(&s, &sel, None), Ok(None)));
 }
 
 /// #2630: type can't be partly transformed, so a selection doesn't narrow the frame: Free
@@ -1478,17 +1478,17 @@ fn an_adjustment_mask_moves_with_its_linked_vector_mask() {
 }
 
 #[test]
-fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
-    let lock = |s: &mut Session, id: LayerId| {
+fn position_lock_refuses_a_whole_linked_mask_and_lock_all_a_selected_part_of_it() {
+    let lock = |s: &mut Session, id: LayerId, locks: Locks| {
         s.edit("lock", |doc, _| {
-            doc.layer_mut(id).unwrap().locks.position = true;
+            doc.layer_mut(id).unwrap().locks = locks;
             Ok(())
         })
         .unwrap();
     };
     let mut s = masked(&[Rect::new(10, 10, 20, 20)], true);
     let id = s.active().unwrap().active_layer.unwrap();
-    lock(&mut s, id);
+    lock(&mut s, id, Locks { all: true, ..Locks::default() });
     s.execute("select.rect", json!({"x": 10, "y": 10, "width": 10, "height": 10})).unwrap();
     let before = mask_at(&s, 15, 15);
     assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 0, 40], "target": "mask"})).is_err(), "selected linked mask of a locked layer");
@@ -1498,7 +1498,7 @@ fn position_lock_refuses_a_lone_linked_mask_but_not_an_unlinked_one() {
     s.execute("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     let id = s.active().unwrap().active_layer.unwrap();
-    lock(&mut s, id);
+    lock(&mut s, id, Locks { position: true, ..Locks::default() });
     assert!(s.execute("edit.transform", json!({"matrix": [1, 0, 0, 1, 30, 0], "target": "mask"})).is_err(), "adjustment layer's mask, no selection");
 }
 

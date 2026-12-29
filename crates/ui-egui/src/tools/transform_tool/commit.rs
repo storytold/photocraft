@@ -1033,13 +1033,13 @@ fn reread_texels(
     }
 }
 
-/// Shows the background colour picked while the box is open where the selected part of the Background was: the
+/// Shows the background colour picked while the box is open where the selected part of the Background or mask was: the
 /// commit fills that area with the colour of its own time. A running commit has its colour already.
 fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
     let Some(pv) = app.transform_preview.as_mut().filter(|pv| pv.ready() && pv.committing.is_none()) else { return Ok(()) };
     let old_key = pv.key();
     let Some(part) = pv.vacated.as_mut() else { return Ok(()) };
-    let Some(fill) = photocraft_engine::transform_cmds::Vacated::of(&part.source, part.layer, app.session.tools.background) else { return Ok(()) };
+    let Some(fill) = part.fill_with(app.session.tools.background) else { return Ok(()) };
     if fill == part.fill {
         part.failed = None;
         return Ok(());
@@ -1048,16 +1048,22 @@ fn follow_background_colour(app: &mut PhotocraftApp) -> Result<(), String> {
     if part.failed == Some(fill) {
         return Ok(());
     }
-    let (Some(surf), Some(sel)) = (part.source.layer(part.layer).and_then(|l| l.surface()), &part.source.selection) else { return Ok(()) };
-    let rest = match fill.split(surf, sel) {
-        Ok((_, rest)) => rest,
+    let rest = match part.rest_with(fill) {
+        Ok(Some(rest)) => rest,
+        Ok(None) => return Ok(()),
         Err(error) => {
             part.failed = Some(fill);
             return Err(error.to_string());
         }
     };
-    if let Some(shown) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer).and_then(|l| l.surface_mut()) {
-        *shown = rest;
+    if let Some(layer) = Arc::make_mut(&mut pv.doc).layer_mut(part.layer) {
+        let shown = if part.mask { layer.mask.as_mut().map(|m| &mut m.surface) } else { layer.surface_mut() };
+        if let Some(shown) = shown {
+            *shown = rest;
+        }
+    }
+    if let Some(live) = pv.live_mask.as_mut() {
+        live.rebuild();
     }
     (part.fill, part.failed) = (fill, None);
     part.changes += 1;

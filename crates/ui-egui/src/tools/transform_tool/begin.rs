@@ -7,8 +7,8 @@ use super::commit::{DEGENERATE_BOX, STILL_APPLYING, cancel, commit, committing};
 #[cfg(test)]
 use super::draw::texture_quad;
 use super::preview::{
-    Above, AbovePlan, LayerPreview, Prepared, bare_texels, covers_of, drawn_in, finish_preview, has_rendered_smart_filters, open_pending_preview, open_preview,
-    prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image,
+    Above, AbovePlan, LayerPreview, Lone, Prepared, bare_texels, covers_of, drawn_in, finish_preview, has_rendered_smart_filters, open_pending_preview,
+    open_preview, prepare_layer, prepare_lone, prepare_several, shows_smart_filters, view_of, warp_preview_image,
 };
 use super::{
     Arc, BezierMesh, CAS_ONLY_SCALES, Color32, DocId, Document, Follow, Homography, LINKED_LOCKED, LOCKED, LayerContent, LayerId, MadeLayer, OpenPreview,
@@ -999,7 +999,8 @@ pub(super) fn fold_made(app: &mut PhotocraftApp, document: DocId, layer: LayerId
 /// Free Transform of a targeted layer mask, alpha channel or Quick Mask by itself: the box frames its
 /// content (or the selection). An unlinked mask, or a linked one of an adjustment or fill layer, previews
 /// live through its layer ([`super::live_mask`]); the others (a selected part of a pixel layer's linked
-/// mask, alpha channels, the Quick Mask) as the moving values in grey over the document with them vacated.
+/// mask, alpha channels, the Quick Mask) as the moving values in grey over the document with them vacated: a selected part
+/// of a layer mask leaves the background colour.
 fn begin_lone(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
@@ -1039,7 +1040,9 @@ fn begin_lone(
     };
     let max_side = texture_limit(app, ctx);
     let source = doc.clone();
-    open_preview(app, ctx, entry, transform, doc, move |canceled| prepare_lone(&source, &surf, &target, LayerId(layer), b, max_side, canceled))
+    let vacated = tc::Vacated::of_mask(&doc, &json!({ "target": target }), app.session.tools.background);
+    let lone = Lone { surf, target, layer: LayerId(layer), vacated };
+    open_preview(app, ctx, entry, transform, doc, move |canceled| prepare_lone(&source, &lone, b, max_side, canceled))
 }
 
 /// Edit › Free Transform Path: the box frames the path's anchors and handles and draws the
