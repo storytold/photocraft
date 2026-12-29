@@ -310,7 +310,10 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
         let diff = mean_diff(&shown.read_region(Rect::new(0, 0, w, h)), &reference);
         // The old preview (every 4th pixel, filtered at that size) for comparison.
         let old = mean_diff(&render(&sample(&source.src, vis, k), &params).read_region(Rect::new(0, 0, w, h)), &reference);
-        assert!(diff < 1e-3, "{f}: preview differs from the applied result by {diff}");
+        // The applied result is rounded to the 8-bit document, the preview is not: where a filter
+        // paints flat ink or paper the rounding error is the same in every pixel of a block and
+        // does not average out, and it can be half a level (0.5/255) at most.
+        assert!(diff <= 0.5 / 255.0, "{f}: preview differs from the applied result by {diff}");
         assert!(old > 20.0 * diff.max(1e-3), "{f}: the old preview differed by only {old}");
     }
 }
