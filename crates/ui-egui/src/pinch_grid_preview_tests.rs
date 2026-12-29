@@ -22,7 +22,7 @@ fn grid(amount: f32) -> Vec<Vec<(f32, f32)>> {
 fn straight(line: usize, i: usize) -> (f32, f32) {
     let at = -1.0 + 2.0 * (line / 2) as f32 / 16.0;
     let along = -1.0 + 2.0 * i as f32 / 64.0;
-    if line % 2 == 0 { (at, along) } else { (along, at) }
+    if line.is_multiple_of(2) { (at, along) } else { (along, at) }
 }
 
 #[test]
