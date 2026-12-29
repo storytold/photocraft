@@ -1,22 +1,25 @@
 //! #14198: Auto-Align Layers enabled state and layer collection across pixel, Background,
-//! adjustment, group, type, smart object, and shape layers.
+//! adjustment, fill, group, type, smart object, and shape layers.
 
+use super::tests::paint_texture;
 use super::*;
 
 fn new_doc_with_two_layers() -> (Session, LayerId, LayerId) {
     let mut s = Session::new();
-    s.execute("file.new", json!({"width": 80, "height": 60, "depth": 8})).unwrap();
+    s.execute("file.new", json!({"width": 300, "height": 240, "depth": 8, "background": "white"})).unwrap();
     let bg = s.active().unwrap().active_layer.unwrap();
     s.execute("layer.new.layer", json!({"name": "Pixel"})).unwrap();
     let p = s.active().unwrap().active_layer.unwrap();
-    for (id, c) in [(bg, [0.4, 0.4, 0.4, 1.0]), (p, [0.7, 0.2, 0.2, 1.0])] {
-        s.edit("paint", |doc, _| {
-            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(10, 10, 50, 40), &c);
-            Ok(())
-        })
-        .unwrap();
-    }
+    // The same detail on both layers, shifted, so Auto-Align has something to register.
+    paint_texture(&mut s, bg, 20, 20);
+    paint_texture(&mut s, p, 31, 13);
     (s, bg, p)
+}
+
+/// The layer `id` was moved from its offset onto the Background's texture at (20, 20).
+fn assert_aligned(s: &Session, id: LayerId) {
+    let b = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().content_bounds();
+    assert!((b.x0 - 20).abs() <= 1 && (b.y0 - 20).abs() <= 1, "{b:?}");
 }
 
 #[test]
@@ -62,6 +65,7 @@ fn enabled_and_runs_for_group_and_adjustment_layers_with_pixel_layers() {
     assert!(s.is_enabled("edit.autoAlignLayers"));
     assert!(!s.is_enabled("edit.autoBlendLayers"));
     s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_aligned(&s, p);
 
     s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap();
     let adj = s.active().unwrap().active_layer.unwrap();
@@ -82,4 +86,20 @@ fn enabled_and_runs_for_group_and_adjustment_layers_with_pixel_layers() {
     s.execute("layer.select", json!({"layer": adj.0, "mode": "add"})).unwrap();
     assert!(s.is_enabled("edit.autoAlignLayers"));
     s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+}
+
+#[test]
+fn a_fill_layer_in_the_selection_is_allowed_and_left_unchanged() {
+    let (mut s, bg, p) = new_doc_with_two_layers();
+    s.execute("layer.newFillLayer.solidColor", json!({"color": "#00ff00"})).unwrap();
+    let fill = s.active().unwrap().active_layer.unwrap();
+    let before = format!("{:?}", s.active().unwrap().doc.layer(fill).unwrap());
+
+    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
+    s.execute("layer.select", json!({"layer": p.0, "mode": "add"})).unwrap();
+    s.execute("layer.select", json!({"layer": fill.0, "mode": "add"})).unwrap();
+    assert!(s.is_enabled("edit.autoAlignLayers"));
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    assert_aligned(&s, p);
+    assert_eq!(format!("{:?}", s.active().unwrap().doc.layer(fill).unwrap()), before);
 }

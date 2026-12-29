@@ -95,7 +95,7 @@ fn auto_align_enabled(s: &Session) -> std::result::Result<(), String> {
     let all_allowed = sel.iter().all(|id| {
         st.doc
             .layer(*id)
-            .is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_)))
+            .is_some_and(|l| matches!(l.content, LayerContent::Raster(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) | LayerContent::Fill(_)))
     });
     if !all_allowed {
         return Err("Auto-Align Layers is not available for the selected layer types".into());

@@ -9,7 +9,7 @@ fn texture_layer(s: &mut Session, name: &str, dx: i32, dy: i32) -> LayerId {
 }
 
 /// Writes the deterministic texture into layer `id` at offset (dx, dy).
-fn paint_texture(s: &mut Session, id: LayerId, dx: i32, dy: i32) {
+pub(super) fn paint_texture(s: &mut Session, id: LayerId, dx: i32, dy: i32) {
     s.edit("tex", |doc, _| {
         let surf = doc.layer_mut(id).unwrap().surface_mut().unwrap();
         let mut seed = 99u64;
