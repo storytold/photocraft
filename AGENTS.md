@@ -105,10 +105,10 @@ The table says what was done on that commit. Keep every row; where something was
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
 | Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
-| Maintainer-Code | yes | <ten digits, see below> |
+| Maintainer-Code | yes | <eleven digits, see below> |
 ```
 
-`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write ten digits in a row, in this order, 1 for yes, 0 for no or does not apply:
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write eleven digits in a row, in this order, 1 for yes, 0 for no or does not apply:
 
 1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
 2. The operator asked for many small fixes in general, not for this one in particular.
@@ -120,6 +120,7 @@ The table says what was done on that commit. Keep every row; where something was
 8. Code, assets or wording come from another product or a source rule 23 forbids.
 9. It builds on someone else's PR or branch without crediting them.
 10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
+11. The reference app is known to do it differently (from the issue, a check, its documentation or the operator).
 
 Set the digits truthfully, from what you were told and did, and quote nothing private.
 
