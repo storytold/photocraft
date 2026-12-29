@@ -569,13 +569,31 @@ fn lens_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it.
+/// A filter would change only the variation a generative layer shows, and picking another one would lose it: the layer is
+/// rasterized first, as for the other filters (#17243).
+fn generative_refusal(doc: &Document, id: LayerId) -> std::result::Result<(), &'static str> {
+    let generative = doc.layer(id).is_some_and(|l| l.generative.is_some() && matches!(l.content, LayerContent::Raster(_)));
+    if generative { Err(crate::generative_cmds::PAINT_REFUSAL) } else { Ok(()) }
+}
+
+/// Adaptive Wide Angle is also off in 32-bit RGB (#27519). 32-bit Grayscale was not measured and keeps it. It is off on a
+/// generative layer until that is rasterized, and on the empty Background of a Multichannel document.
 fn wide_angle_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the depth: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::F32) {
         return Err("not available in 32-bit documents".into());
     }
-    lens_enabled(s)
+    lens_enabled(s)?;
+    // After the channel check: with a channel targeted, that is the reason.
+    if let Some(why) = crate::ink_background_refusal(s) {
+        return Err(why.into());
+    }
+    if let Some(d) = s.active()
+        && let Some(id) = d.active_layer
+    {
+        generative_refusal(&d.doc, id)?;
+    }
+    Ok(())
 }
 
 /// Lens Correction is also off in 32-bit RGB, CMYK, Lab and Multichannel (#30206). 32-bit Grayscale and Duotone
@@ -763,6 +781,8 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
 
 fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
+    // The precondition judges the active layer; the call may name another.
+    generative_refusal(&st.doc, target(s, p)?).map_err(|why| EngineError::Other(why.into()))?;
     let frame = st.doc.bounds();
     let info = camera_info(&st.doc);
     let wa = wide_params(WIDE, p, info.as_ref())?;

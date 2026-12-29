@@ -1405,6 +1405,10 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
     if let Value::Object(m) = &mut params {
         m.remove("layer");
         m.remove("target");
+        // A script's history key would fold the repeat into the run it repeats.
+        if id == crate::lens_cmds::WIDE {
+            m.remove("coalesce");
+        }
     }
     Some((id, params))
 }

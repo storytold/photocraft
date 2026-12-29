@@ -1,6 +1,6 @@
 //! Lens Correction is greyed and refused in 32-bit RGB, CMYK, Lab and Multichannel documents (#30206). RGB 8- and
 //! 16-bit and Grayscale 8- and 16-bit keep it. 32-bit Grayscale and Duotone were not measured and keep today's
-//! behaviour. Adaptive Wide Angle is not changed here.
+//! behaviour. Adaptive Wide Angle takes none of these mode refusals but the 32-bit one.
 
 use photocraft_raster::from_rgba;
 use serde_json::json;
@@ -110,11 +110,13 @@ fn converting_a_32_bit_document_to_16_bit_brings_lens_correction_back() {
 
 #[test]
 fn adaptive_wide_angle_is_not_changed() {
-    for (case, s) in
-        [("CMYK 8-bit", session("cmyk", 8)), ("Lab 8-bit", session("lab", 8)), ("Multichannel", multichannel()), ("Gray 32-bit", session("gray", 32))]
-    {
+    for (case, s) in [("CMYK 8-bit", session("cmyk", 8)), ("Lab 8-bit", session("lab", 8)), ("Gray 32-bit", session("gray", 32))] {
         assert_eq!(s.disabled_reason(WIDE), None, "{case}");
     }
+    // Not the mode: a converted document has only the empty Background, which no pixel edit takes.
+    let s = multichannel();
+    assert_eq!(s.disabled_reason(WIDE).as_deref(), crate::ink_background_refusal(&s), "Multichannel");
+    assert!(!s.is_enabled(WIDE), "Multichannel");
     assert_eq!(session("rgb", 32).disabled_reason(WIDE).as_deref(), Some("not available in 32-bit documents"));
     assert_eq!(session("rgb", 8).disabled_reason(WIDE), None);
 }

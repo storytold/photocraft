@@ -414,6 +414,11 @@ fn refuses_masks(id: &str) -> bool {
     matches!(id, crate::lens_cmds::LENS | crate::lens_cmds::WIDE | crate::vp_cmds::VP)
 }
 
+/// Whether `id` is Last Filter about to repeat one of the filters of [`refuses_masks`].
+fn repeats_mask_refusing(s: &Session, id: &str) -> bool {
+    id == "filter.lastFilter" && crate::filters::last_filter(s).is_some_and(|(last, _)| refuses_masks(&last))
+}
+
 /// The Blur Gallery and Last Filter on the mask of an adjustment layer (#30210): it takes no Blur Gallery filter,
 /// and Last Filter where the filter it repeats is available. None for other commands and layers.
 fn adjustment_mask_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
@@ -432,7 +437,8 @@ fn adjustment_mask_enabled(s: &Session, id: &str, p: &Value) -> Option<std::resu
 
 /// The precondition of `id` for the target in `p` (named by the caller or filled in from the
 /// Channels panel), when the target decides it: Lens Correction, Adaptive Wide Angle and Vanishing
-/// Point refuse any mask or channel; what edits a smart object's filter mask needs one; and what
+/// Point refuse any mask or channel, as does Last Filter when it repeats one of them; what edits a
+/// smart object's filter mask needs one; and what
 /// edits a targeted layer mask (`"target":"mask"`) needs the layer to have a mask, whatever its
 /// content (but see [`adjustment_mask_enabled`]), plus an RGB or Grayscale document for the Camera
 /// Raw Filter; and Liquify and Camera
@@ -516,7 +522,9 @@ pub(crate) fn mask_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     match target_of(p) {
         // Photoshop greys these out on a targeted mask or channel, so a target named in the params
         // is refused as one from the Channels panel is (#10457).
-        t if t != Target::Pixels && refuses_masks(id) => Some(Err("not available while a mask or channel is targeted".into())),
+        t if t != Target::Pixels && (refuses_masks(id) || repeats_mask_refusing(s, id)) => {
+            Some(Err("not available while a mask or channel is targeted".into()))
+        }
         // The commands that paint, fill, filter or adjust the filter mask need a smart object with
         // smart filters, not a pixel layer. Paste keeps its own check (something to paste).
         Target::FilterMask if follows_filter_mask(id) && !PASTE_IDS.contains(&id) => {
