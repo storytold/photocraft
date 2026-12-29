@@ -131,17 +131,17 @@ fn transparent_pixels_do_not_darken_a_square() {
 
 #[test]
 fn a_picture_away_from_the_origin_keeps_the_grid_and_the_edge_average() {
-    // 5 px squares from the origin: the picture starts at column 12, three columns into the
-    // square that begins at 10. Those columns are two black and one white, a third on average.
+    // 7 px squares are counted from the corner of the picture at column 12, so the last one begins at
+    // column 54 and holds three columns: two black and one white, a third on average.
     let third = 1.0 / 3.0;
     let pic = Rect::new(12, 12, 12 + W as i32, 12 + W as i32);
-    let out = run_on_canvas(vec![patchwork(0.0)], pic, |x, _| match x {
-        12 | 13 => [0.0, 0.0, 0.0, 1.0],
-        14 => [1.0, 1.0, 1.0, 1.0],
+    let out = run_in(vec![patchwork(2.0)], pic, pic, |x, _| match x {
+        54 | 55 => [0.0, 0.0, 0.0, 1.0],
+        56 => [1.0, 1.0, 1.0, 1.0],
         _ => [0.5, 0.5, 0.5, 1.0],
     });
-    let expected = run_on_canvas(vec![patchwork(0.0)], pic, |x, _| if x < 15 { [third, third, third, 1.0] } else { [0.5, 0.5, 0.5, 1.0] });
-    for x in [12, 13] {
+    let expected = run_in(vec![patchwork(2.0)], pic, pic, |x, _| if x < 54 { [0.5, 0.5, 0.5, 1.0] } else { [third, third, third, 1.0] });
+    for x in [55, 56] {
         let (got, want) = (red_at(&out, pic, x, 17), red_at(&expected, pic, x, 17));
         assert!((got - want).abs() < 0.01, "column {x}: {got} {want}");
     }
@@ -233,11 +233,11 @@ fn hidden_colour_that_is_not_finite_stays_out_of_the_average() {
 
 #[test]
 fn windows_at_the_ends_of_the_coordinate_range_have_their_squares() {
-    // The first square of a window at the start of the range begins before the smallest `i32`, and
-    // the last one at the end of it ends past the largest.
+    // The squares are counted from the origin. The first square of a window at the start of the range
+    // begins before the smallest `i32`, and the last one at the end of it ends past the largest.
     for x0 in [i32::MIN, i32::MAX - 12] {
         let rect = Rect::new(x0, 0, x0 + 12, 12);
-        let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+        let ctx = Ctx { bounds: Rect::new(0, 0, 12, 12), mode: ColorMode::Rgb, alpha: true };
         let mut img = Image::new(rect, 4);
         img.data.iter_mut().for_each(|v| *v = 0.5);
         let out = crate::artistic_fx::run(&[patchwork(0.0)], &img, rect, &ctx);
