@@ -7,7 +7,7 @@
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::params`] passes it straight through.
 
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
+use craft::behavior::{Anchor9, ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::choice::Checkbox;
@@ -21,7 +21,7 @@ use craft::ui::layout_components::Row;
 use craft::ui::list::ListRow;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
-use craft::ui::pickers::Select;
+use craft::ui::pickers::{ReferencePoint, Select};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Label, with_env};
 use craft::ui::sections::GroupBox;
@@ -39,6 +39,9 @@ use crate::PhotocraftApp;
 mod default_name_tests;
 #[cfg(test)]
 mod value_table_tests;
+#[cfg(test)]
+#[path = "variables_define_layer_page_tests.rs"]
+mod variables_define_layer_page_tests;
 #[cfg(test)]
 #[path = "variables_description_tests.rs"]
 mod variables_description_tests;
@@ -62,6 +65,11 @@ fn center() -> String {
 }
 fn visibility() -> String {
     "visibility".into()
+}
+
+/// An unnamed variable of type `ty` on `layer` with the default pixel settings: what an unticked type shows.
+fn blank(layer: u64, ty: &str) -> VarDef {
+    VarDef { name: String::new(), layer, ty: ty.into(), method: fit(), align: center(), clip: false }
 }
 
 /// One variable definition, shaped as an entry of the `image.variables.define` params.
@@ -132,6 +140,13 @@ pub struct VariablesState {
     pub page: Page,
     /// The data set the Data Sets page shows, always within `data_sets`.
     pub cur: usize,
+    /// The layer the Define page shows. A layer the page does not list shows the top one.
+    #[serde(default)]
+    pub layer: u64,
+    /// The definitions whose checkbox was turned off again: the page keeps their name and pixel settings, greyed,
+    /// and OK does not send them.
+    #[serde(default)]
+    pub parked: Vec<VarDef>,
 }
 
 fn method_name(m: &photocraft_doc::PixelMethod) -> &'static str {
@@ -199,7 +214,7 @@ impl VariablesState {
                     .collect(),
             })
             .collect();
-        let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0) };
+        let mut state = VariablesState { defs, data_sets, page, cur: v.active.unwrap_or(0), ..Default::default() };
         state.clamp();
         state
     }
@@ -212,6 +227,87 @@ impl VariablesState {
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
+    }
+
+    /// The definition of type `ty` on `layer`, as a position in `defs`.
+    fn def_at(&self, layer: u64, ty: &str) -> Option<usize> {
+        self.defs.iter().position(|d| d.layer == layer && d.ty == ty)
+    }
+
+    /// The definitions of type `ty` on `layer`, as positions in `defs`. An older document can hold several.
+    fn defs_at<'a>(&'a self, layer: u64, ty: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.defs.iter().enumerate().filter(move |(_, d)| d.layer == layer && d.ty == ty).map(|(at, _)| at)
+    }
+
+    /// What the page shows for type `ty` on `layer`, one entry per set of fields: the definitions, else the ones
+    /// parked when the checkbox was turned off, else an unnamed one with the default pixel settings.
+    fn drafts(&self, layer: u64, ty: &str) -> Vec<VarDef> {
+        let of = |list: &[VarDef]| list.iter().filter(|d| d.layer == layer && d.ty == ty).cloned().collect::<Vec<_>>();
+        let mut shown = of(&self.defs);
+        if shown.is_empty() {
+            shown = of(&self.parked);
+        }
+        if shown.is_empty() {
+            shown.push(blank(layer, ty));
+        }
+        shown
+    }
+
+    /// The first of [`Self::drafts`], which the flat automation fields address.
+    fn draft(&self, layer: u64, ty: &str) -> VarDef {
+        self.drafts(layer, ty).into_iter().next().unwrap_or_else(|| blank(layer, ty))
+    }
+
+    /// The name a new variable gets: `var<N>` by count, skipping the names the definitions and the parked ones hold
+    /// and the names data set values still go by, whose values the new variable would take over.
+    fn default_variable_name(&self) -> String {
+        let held = self.defs.iter().chain(&self.parked).map(|d| d.name.as_str());
+        let taken: std::collections::HashSet<_> = held.chain(self.data_sets.iter().flat_map(|set| set.values.iter().map(|v| v.variable.as_str()))).collect();
+        let mut n = self.defs.len() + 1;
+        loop {
+            let name = format!("var{n}");
+            if !taken.contains(name.as_str()) {
+                return name;
+            }
+            n += 1;
+        }
+    }
+
+    /// Turns the checkbox of type `ty` on `layer` on or off. Off parks every definition of that type on the layer
+    /// (an older document can hold several) with its name and pixel settings; on brings the parked ones back, or
+    /// adds a new variable under the default name. A parked name another definition took meanwhile is replaced by
+    /// the default name, as the engine refuses the whole list for a duplicate.
+    fn set_on(&mut self, layer: u64, ty: &str, on: bool) {
+        let here = |d: &VarDef| d.layer == layer && d.ty == ty;
+        match (self.def_at(layer, ty).is_some(), on) {
+            (true, false) => {
+                self.parked.retain(|d| !here(d));
+                let (off, kept) = std::mem::take(&mut self.defs).into_iter().partition(here);
+                self.defs = kept;
+                self.parked.extend::<Vec<_>>(off);
+            }
+            (false, true) => {
+                let (back, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.parked).into_iter().partition(here);
+                self.parked = kept;
+                if back.is_empty() {
+                    let def = VarDef { name: self.default_variable_name(), ..self.draft(layer, ty) };
+                    self.defs.push(def);
+                }
+                // All of them go back first, so a new name skips the names the others return under.
+                let before = self.defs.len();
+                self.defs.extend(back);
+                for at in before..self.defs.len() {
+                    let taken = self.defs.get(at).is_some_and(|def| self.defs.iter().take(before).any(|d| d.name == def.name));
+                    if taken {
+                        let name = self.default_variable_name();
+                        if let Some(def) = self.defs.get_mut(at) {
+                            def.name = name;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Gives every data set one value per variable.
@@ -239,12 +335,59 @@ pub struct VariablesAnswer {
     pub state: VariablesState,
 }
 
+/// One layer of the document, with the variable types the Define page shows for it. In [`layer_options`] those
+/// are the types the layer's kind takes; in [`listed`] also the types the dialog holds a variable of for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LayerRow {
+    id: u64,
+    name: String,
+    /// The page shows Visibility: every layer but the Background, and a Background that holds such a variable.
+    visibility: bool,
+    /// The page shows Pixel Replacement: pixel, shape and fill layers, and a layer that holds such a variable.
+    pixel: bool,
+    /// The page shows Text Replacement: text layers, and a layer that holds such a variable.
+    text: bool,
+}
+
+impl LayerRow {
+    /// The variable types the page shows for the layer, in the page's order.
+    fn types(&self) -> impl Iterator<Item = &'static str> {
+        [("visibility", self.visibility), ("pixelReplacement", self.pixel), ("textReplacement", self.text)]
+            .into_iter()
+            .filter_map(|(ty, shown)| shown.then_some(ty))
+    }
+}
+
+/// The layers the Define page lists, top to bottom, with the types it shows for each: those the layer's kind
+/// takes and those `state` holds a variable of for it, ticked or parked, so a variable stored before the layer
+/// changed kind, on the Background, or handed in through `defs` can still be renamed and removed. A layer with no
+/// type to show, which is a Background without a variable, is not listed.
+fn listed(layers: &[LayerRow], state: &VariablesState) -> Vec<LayerRow> {
+    let rows = layers.iter().map(|l| {
+        let holds = |ty: &str| state.defs.iter().chain(&state.parked).any(|d| d.layer == l.id && d.ty == ty);
+        LayerRow {
+            visibility: l.visibility || holds("visibility"),
+            pixel: l.pixel || holds("pixelReplacement"),
+            text: l.text || holds("textReplacement"),
+            ..l.clone()
+        }
+    });
+    rows.filter(|row| row.types().next().is_some()).collect()
+}
+
+/// The position in `layers` of the layer the Define page shows: `layer`, else the top one.
+fn shown_layer(layers: &[LayerRow], layer: u64) -> Option<usize> {
+    layers.iter().position(|l| l.id == layer).or(if layers.is_empty() { None } else { Some(0) })
+}
+
 /// The Variables dialog, hosted on the framework's dialog host.
 pub struct VariablesDialog {
     state: VariablesState,
     table: ValueTable,
-    /// Layers available to bind, top to bottom: (id, display name, is-text).
-    layers: Vec<(u64, String, bool)>,
+    /// Whether a document is open.
+    open: bool,
+    /// The document's layers, top to bottom, with the types each one's kind takes; [`listed`] makes the page's list.
+    layers: Vec<LayerRow>,
     /// The row an Apply click asked for; [`take`] runs it once.
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
@@ -252,13 +395,44 @@ pub struct VariablesDialog {
 }
 
 impl VariablesDialog {
-    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, table: ValueTable::default() }
+    fn new(state: VariablesState, open: bool, layers: Vec<LayerRow>) -> Self {
+        VariablesDialog { opening: Some(state.clone()), state, open, layers, apply: None, table: ValueTable::default() }
+    }
+
+    /// The layer the Define page shows, when it lists `ty` for it; else why a field of that type takes no value.
+    fn layer_taking(&self, ty: &str) -> Result<u64, String> {
+        let layers = listed(&self.layers, &self.state);
+        let row = shown_layer(&layers, self.state.layer).and_then(|at| layers.get(at)).ok_or("the Define page lists no layer")?;
+        if row.types().any(|t| t == ty) { Ok(row.id) } else { Err(format!("layer {} takes no `{ty}` variable", row.id)) }
+    }
+
+    /// The position in `defs` of the shown layer's definition of type `ty`; an error while its checkbox is off.
+    fn ticked(&self, ty: &str) -> Result<usize, String> {
+        let layer = self.layer_taking(ty)?;
+        self.state.def_at(layer, ty).ok_or_else(|| format!("`{ty}` is off for layer {layer}; turn it on first"))
+    }
+
+    /// The shown layer's Pixel Replacement definition, for a field that is live only for some methods.
+    fn pixel_def(&mut self, field: &str, live: fn(&str) -> bool) -> Result<&mut VarDef, String> {
+        let at = self.ticked("pixelReplacement")?;
+        let def = self.state.defs.get_mut(at).ok_or("no such definition")?;
+        if live(&def.method) { Ok(def) } else { Err(format!("`{field}` takes no value while the method is `{}`", def.method)) }
     }
 }
 
-const TYPES: &[(&str, &str)] = &[("visibility", "Visibility"), ("textReplacement", "Text Replacement"), ("pixelReplacement", "Pixel Replacement")];
-const METHODS: &[(&str, &str)] = &[("fit", "Fit"), ("fill", "Fill"), ("conform", "Conform"), ("asIs", "As Is")];
+const METHODS: &[(&str, &str)] = &[("fit", "Fit"), ("fill", "Fill"), ("asIs", "As Is"), ("conform", "Conform")];
+/// The alignment names of the command params, in the order of [`Anchor9::ALL`]: row by row from the top left.
+const ALIGNS: [&str; 9] = ["topLeft", "topCenter", "topRight", "centerLeft", "center", "centerRight", "bottomLeft", "bottomCenter", "bottomRight"];
+
+/// Alignment applies to Fit, Fill and As Is; Conform fills the layer's bounds whatever it is.
+fn aligns(method: &str) -> bool {
+    method != "conform"
+}
+
+/// Clip to Bounding Box applies to the two methods that can leave pixels outside the layer's bounds.
+fn clips(method: &str) -> bool {
+    matches!(method, "fill" | "asIs")
+}
 
 fn label(text: &str) -> Label {
     Label::from(text.to_string())
@@ -341,67 +515,133 @@ fn description(ui: &mut egui::Ui, text: &'static str, picture: Option<Vec2>) {
     }
 }
 
-fn define_page(ui: &mut egui::Ui, layers: &[(u64, String, bool)], state: &mut VariablesState) {
+/// The Name field and, for Pixel Replacement, the placement controls of one variable. They are greyed while its
+/// type's checkbox is off and keep what they showed.
+fn def_fields(ui: &mut egui::Ui, draft: &mut VarDef, title: &'static str, on: bool, help: &mut &'static str, picture: &mut Option<Vec2>) {
+    // The page has a Name field per type: the type is each one's accessible description, which tells them apart.
+    let name = TextField::new(label(tl!("Name")), Bind::bound(&mut draft.name)).description(title).enabled(on).show(ui);
+    if name.response.container_hovered() {
+        *help = tl!("Name a new variable or rename an existing variable. The name links this layer to a value in each data set.");
+    }
+    if draft.ty == "pixelReplacement" {
+        let method = Select::new(label(tl!("Method")), Bind::given(draft.method.clone()), &entries(METHODS)).enabled(on).show(ui);
+        if let Some(value) = method.value() {
+            draft.method.clone_from(value);
+        }
+        if method.response.container_hovered() {
+            let (text, size) = method_example(&draft.method);
+            *help = text;
+            *picture = Some(size);
+        }
+        let mut point = ALIGNS.iter().position(|a| *a == draft.align).and_then(|at| Anchor9::ALL.get(at).copied());
+        ReferencePoint::new(label(tl!("Alignment")), Bind::bound(&mut point)).enabled(on && aligns(&draft.method)).show(ui);
+        if let Some(name) = point.and_then(|point| Anchor9::ALL.iter().position(|p| *p == point)).and_then(|at| ALIGNS.get(at)) {
+            draft.align = (*name).into();
+        }
+        Checkbox::new(Bind::bound(&mut draft.clip)).label(label(tl!("Clip to Bounding Box"))).enabled(on && clips(&draft.method)).show(ui);
+    }
+}
+
+/// The checkbox of type `ty` on `layer` and the fields of its variable. A layer that holds several variables of the
+/// type (an older document can) shows the fields of each, so every one can be renamed; the checkbox is for all,
+/// and each has a Remove Variable button, so one can go while the others stay.
+fn type_controls(ui: &mut egui::Ui, state: &mut VariablesState, layer: u64, ty: &'static str, help: &mut &'static str, picture: &mut Option<Vec2>) {
+    let was = state.def_at(layer, ty).is_some();
+    let mut on = was;
+    let title = match ty {
+        "visibility" => tl!("Visibility"),
+        "pixelReplacement" => tl!("Pixel Replacement"),
+        _ => tl!("Text Replacement"),
+    };
+    let check = Checkbox::new(Bind::bound(&mut on)).label(label(title)).show(ui);
+    if check.response.container_hovered() {
+        *help = match ty {
+            "visibility" => tl!("Visibility uses the value stored in each data set to show or hide the layer."),
+            "pixelReplacement" => tl!("Pixel Replacement loads the image from the file path stored in each data set."),
+            _ => *help,
+        };
+    }
+    if on != was {
+        state.set_on(layer, ty, on);
+    }
+    let drafts = state.drafts(layer, ty);
+    let several = drafts.len() > 1;
+    let mut remove = None;
+    for (n, shown) in drafts.into_iter().enumerate() {
+        let mut draft = shown.clone();
+        let at = state.defs_at(layer, ty).nth(n);
+        {
+            let mut fields = |ui: &mut egui::Ui| {
+                def_fields(ui, &mut draft, title, on, help, picture);
+                if several && IconButton::new(IconId::new("minus")).label(label(tl!("Remove Variable"))).enabled(on).show(ui).clicked() {
+                    remove = at;
+                }
+            };
+            if n == 0 {
+                fields(ui);
+            } else {
+                with_env(ui, |env| env.id_salt = Some(egui::Id::unique((layer, ty, n))), |ui| fields(ui));
+            }
+        }
+        if draft != shown
+            && let Some(def) = at.and_then(|at| state.defs.get_mut(at))
+        {
+            *def = draft;
+        }
+    }
+    if let Some(at) = remove.filter(|at| *at < state.defs.len()) {
+        state.defs.remove(at);
+    }
+}
+
+fn define_page(ui: &mut egui::Ui, layers: &[LayerRow], state: &mut VariablesState) {
     let mut help = tl!("Variables let each data set control a layer's visibility, text or replacement pixels.");
     let mut picture = None;
-    let layer_entries: Vec<Entry<u64>> = layers.iter().map(|(id, name, _)| Entry::new(*id, label(name))).collect();
-    let type_entries = entries(TYPES);
-    let method_entries = entries(METHODS);
-    let mut remove = None;
-    for (i, def) in state.defs.iter_mut().enumerate() {
-        with_env(
-            ui,
-            |env| env.id_salt = Some(egui::Id::unique(i)),
-            |ui| {
-                Row::new().show(ui, |ui, _| {
-                    let name = TextField::new(label(tl!("Name")), Bind::bound(&mut def.name)).show(ui);
-                    if name.response.container_hovered() {
-                        help = tl!("Name a new variable or rename an existing variable. The name links this layer to a value in each data set.");
-                    }
-                    let layer = Select::new(label(tl!("Layer")), Bind::given(def.layer), &layer_entries).show(ui);
-                    if let Some(id) = layer.value() {
-                        def.layer = *id;
-                    }
-                    if layer.response.container_hovered() {
-                        help = tl!("Choose the layer you're defining this variable for.");
-                    }
-                    let ty = Select::new(label(tl!("Type")), Bind::given(def.ty.clone()), &type_entries).show(ui);
-                    if let Some(value) = ty.value() {
-                        def.ty.clone_from(value);
-                    }
-                    if ty.response.container_hovered() {
-                        help = match def.ty.as_str() {
-                            "visibility" => tl!("Visibility uses the value stored in each data set to show or hide the layer."),
-                            "pixelReplacement" => tl!("Pixel Replacement loads the image from the file path stored in each data set."),
-                            _ => help,
-                        };
-                    }
-                    if def.ty == "pixelReplacement" {
-                        let method = Select::new(label(tl!("Method")), Bind::given(def.method.clone()), &method_entries).show(ui);
-                        if let Some(value) = method.value() {
-                            def.method.clone_from(value);
-                        }
-                        if method.response.container_hovered() {
-                            let (text, size) = method_example(&def.method);
-                            help = text;
-                            picture = Some(size);
-                        }
-                    }
-                    if IconButton::new(IconId::new("minus")).label(label(tl!("Remove Variable"))).show(ui).clicked() {
-                        remove = Some(i);
-                    }
-                });
-            },
-        );
+    let layers = &listed(layers, state);
+    let Some((at, row)) = shown_layer(layers, state.layer).and_then(|at| Some((at, layers.get(at)?))) else {
+        Notice::new(Tone::Info, label(tl!("This document has no layer that can take a variable."))).layout(NoticeLayout::Centred).show(ui);
+        return;
+    };
+    let layer_entries: Vec<Entry<u64>> = layers
+        .iter()
+        .map(|l| {
+            // A layer that has a variable is marked, as the list of the reference application marks it.
+            let mark = if state.defs.iter().any(|d| d.layer == l.id) { " *" } else { "" };
+            Entry::new(l.id, label(&format!("{}{mark}", l.name)))
+        })
+        .collect();
+    // Previous and Next walk the list and wrap around at its ends.
+    let step = |by: usize| layers.get((at + by) % layers.len()).map_or(row.id, |l| l.id);
+    let mut stepped = None;
+    Row::new().show(ui, |ui, _| {
+        let layer = Select::new(label(tl!("Layer")), Bind::given(row.id), &layer_entries).show(ui);
+        if let Some(id) = layer.value() {
+            state.layer = *id;
+        }
+        if layer.response.container_hovered() {
+            help = tl!("Choose the layer you're defining this variable for.");
+        }
+        if IconButton::new(IconId::new("chevron_left")).label(label(tl!("Previous Layer"))).show(ui).clicked() {
+            stepped = Some(step(layers.len() - 1));
+        }
+        if IconButton::new(IconId::new("chevron_right")).label(label(tl!("Next Layer"))).show(ui).clicked() {
+            stepped = Some(step(1));
+        }
+    });
+    // Focus stays on the arrow, whose name does not change, so the layer it moved to is announced.
+    if let Some(id) = stepped {
+        state.layer = id;
+        if let Some(to) = layers.iter().find(|l| l.id == id) {
+            announce(ui.ctx(), to.name.as_str(), Politeness::Polite);
+        }
     }
-    if let Some(i) = remove {
-        state.defs.remove(i);
-    }
-    if Button::new(label(tl!("Add Variable"))).show(ui).clicked() {
-        let n = state.defs.len() + 1;
-        let layer = layers.first().map_or(0, |l| l.0);
-        state.defs.push(VarDef { name: format!("var{n}"), layer, ty: visibility(), method: fit(), align: center(), clip: false });
-    }
+    // The list or an arrow may have moved to another layer: its controls show in this same pass.
+    let row = shown_layer(layers, state.layer).and_then(|at| layers.get(at)).unwrap_or(row);
+    GroupBox::new(tl!("Variable Type"), None).show(ui, |ui, _| {
+        for (i, ty) in row.types().enumerate() {
+            with_env(ui, |env| env.id_salt = Some(egui::Id::unique((row.id, i))), |ui| type_controls(ui, state, row.id, ty, &mut help, &mut picture));
+        }
+    });
     description(ui, help, picture);
 }
 
@@ -489,12 +729,12 @@ impl ValueTable {
         }
     }
 
-    fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
+    fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[LayerRow], set: &mut DataSetRow, cur: usize) {
         let previous = self.selected.as_deref().and_then(|name| defs.iter().position(|def| def.name == name));
         let mut rows = ValueRows(Vec::with_capacity(defs.len()));
         for (index, def) in defs.iter().enumerate() {
             let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
-            let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
+            let layer = layers.iter().find(|l| l.id == def.layer).map_or("", |l| l.name.as_str());
             let preview = self.editing.as_ref().filter(|_| previous == Some(index));
             let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
             rows.0.push(ValueRow { index, def, value, layer });
@@ -589,7 +829,7 @@ impl ValueTable {
 }
 
 /// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64, String, bool)], table: &mut ValueTable) -> Option<usize> {
+fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[LayerRow], table: &mut ValueTable) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
@@ -641,7 +881,7 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening, table } = self;
+        let VariablesDialog { state, open, layers, apply, opening, table } = self;
         let previous = state.page;
         let mut reset = false;
         let mut form = FormDialog::new(label(tl!("Variables")), Bind::bound(state)).on_reset(|_| reset = true);
@@ -664,7 +904,7 @@ impl StackDialog for VariablesDialog {
             }
             state.page = if page == 0 { Page::Define } else { Page::DataSets };
             table.page_changed(previous, state.page);
-            if layers.is_empty() {
+            if !*open {
                 Notice::new(Tone::Info, label(tl!("Open a document to define variables."))).layout(NoticeLayout::Centred).show(ui);
             } else if state.page == Page::Define {
                 define_page(ui, layers, state);
@@ -694,14 +934,56 @@ impl StackDialog for VariablesDialog {
         Some(VariablesAnswer { state: self.state.clone() })
     }
 
+    /// The state, the layers the Define page lists and, flat, the controls of the layer it shows: a flag and a name
+    /// per variable type that layer takes, and the Pixel Replacement placement. `set_json_field` takes the same names.
+    /// Where a layer holds several variables of one type, the name and placement are the first one's; `defs` has all.
     fn json_fields(&self) -> Option<Value> {
-        serde_json::to_value(&self.state).ok()
+        let mut fields = serde_json::to_value(&self.state).ok()?;
+        let map = fields.as_object_mut()?;
+        let layers = listed(&self.layers, &self.state);
+        map.insert("layers".into(), layers.iter().map(|l| json!({"id": l.id, "name": l.name})).collect());
+        // The stored layer is only where the page last stood: with no layer listed, none is the shown one.
+        map.remove("layer");
+        if let Some(row) = shown_layer(&layers, self.state.layer).and_then(|at| layers.get(at)) {
+            map.insert("layer".into(), json!(row.id));
+            for ty in row.types() {
+                let draft = self.state.draft(row.id, ty);
+                map.insert(ty.into(), json!(self.state.def_at(row.id, ty).is_some()));
+                map.insert(format!("{ty}Name"), json!(draft.name));
+                if ty == "pixelReplacement" {
+                    map.insert("method".into(), json!(draft.method));
+                    map.insert("align".into(), json!(draft.align));
+                    map.insert("clip".into(), json!(draft.clip));
+                }
+            }
+        }
+        Some(fields)
     }
 
     fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         match field {
-            "defs" => self.state.defs = serde_json::from_value(value).map_err(bad)?,
+            "defs" => {
+                // The engine takes two spellings of two types; the page knows one. A type or a layer it could not
+                // show would be saved, or refused at OK, with no control to change it: the list is refused here.
+                let mut defs: Vec<VarDef> = serde_json::from_value(value).map_err(bad)?;
+                for def in &mut defs {
+                    let ty = match def.ty.as_str() {
+                        "visibility" => "visibility",
+                        "textReplacement" | "text" => "textReplacement",
+                        "pixelReplacement" | "pixel" => "pixelReplacement",
+                        other => return Err(format!("`{other}` is not a variable type")),
+                    };
+                    def.ty = ty.into();
+                    if !self.layers.iter().any(|l| l.id == def.layer) {
+                        return Err(format!("the document has no layer {}", def.layer));
+                    }
+                }
+                self.state.defs = defs;
+                // A parked definition is the greyed text of an unticked type: one the new list defines has none.
+                let defs = &self.state.defs;
+                self.state.parked.retain(|p| !defs.iter().any(|d| d.layer == p.layer && d.ty == p.ty));
+            }
             "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
@@ -712,6 +994,37 @@ impl StackDialog for VariablesDialog {
                 self.state.page = page;
             }
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
+            "layer" => {
+                let layer: u64 = serde_json::from_value(value).map_err(bad)?;
+                if !listed(&self.layers, &self.state).iter().any(|l| l.id == layer) {
+                    return Err(format!("the Define page does not list layer {layer}"));
+                }
+                self.state.layer = layer;
+            }
+            "visibility" | "pixelReplacement" | "textReplacement" => {
+                let layer = self.layer_taking(field)?;
+                self.state.set_on(layer, field, serde_json::from_value(value).map_err(bad)?);
+            }
+            "visibilityName" | "pixelReplacementName" | "textReplacementName" => {
+                let at = self.ticked(field.trim_end_matches("Name"))?;
+                let name: String = serde_json::from_value(value).map_err(bad)?;
+                self.state.defs.get_mut(at).ok_or("no such definition")?.name = name;
+            }
+            "method" => {
+                let method: String = serde_json::from_value(value).map_err(bad)?;
+                if !METHODS.iter().any(|(key, _)| *key == method) {
+                    return Err(format!("`{method}` is not a method"));
+                }
+                self.pixel_def(field, |_| true)?.method = method;
+            }
+            "align" => {
+                let align: String = serde_json::from_value(value).map_err(bad)?;
+                if !ALIGNS.contains(&align.as_str()) {
+                    return Err(format!("`{align}` is not an alignment"));
+                }
+                self.pixel_def(field, aligns)?.align = align;
+            }
+            "clip" => self.pixel_def(field, clips)?.clip = serde_json::from_value(value).map_err(bad)?,
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
@@ -720,10 +1033,37 @@ impl StackDialog for VariablesDialog {
     }
 }
 
-/// Layers available to bind, top to bottom: (id, display name, is-text).
-fn layer_options(app: &PhotocraftApp) -> Vec<(u64, String, bool)> {
-    let Some(st) = app.session.active() else { return Vec::new() };
-    st.doc.walk().iter().map(|(_, _, l)| (l.id.0, l.name.clone(), matches!(l.content, photocraft_doc::LayerContent::Text(_)))).collect()
+/// The document's layers, top to bottom as the Layers panel shows them, a group before its layers and none
+/// indented, each with the variable types its kind takes: a new variable goes only there. The Background takes
+/// none. [`listed`] adds the types a layer already holds a variable of.
+fn layer_options(doc: &photocraft_doc::Document) -> Vec<LayerRow> {
+    use photocraft_doc::LayerContent::{Fill, Raster, Shape, Text};
+    fn rec(doc: &photocraft_doc::Document, layers: &[photocraft_doc::Layer], out: &mut Vec<LayerRow>) {
+        for l in layers.iter().rev() {
+            let free = !doc.is_background(l.id);
+            out.push(LayerRow {
+                id: l.id.0,
+                name: l.name.clone(),
+                visibility: free,
+                pixel: free && matches!(l.content, Raster(_) | Fill(_) | Shape(_)),
+                text: free && matches!(l.content, Text(_)),
+            });
+            if let Some(children) = l.children() {
+                rec(doc, children, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    rec(doc, &doc.layers, &mut out);
+    out
+}
+
+/// The layer the Define page opens on: the active layer, which with several layers selected is the one selected
+/// last (a range is stored top to bottom, whichever end was clicked, so its order does not tell). The Background,
+/// listed or not, gives 0: the top layer.
+fn opening_layer(st: &photocraft_engine::DocState, layers: &[LayerRow]) -> u64 {
+    let picked = st.active_layer.filter(|id| !st.doc.is_background(*id));
+    picked.map(|id| id.0).filter(|id| layers.iter().any(|l| l.id == *id)).unwrap_or(0)
 }
 
 /// Menu entry points. Returns None for ids this module doesn't own.
@@ -738,8 +1078,15 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         }
         _ => return None,
     };
-    let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
-    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
+    let layers = app.session.active().map(|st| layer_options(&st.doc)).unwrap_or_default();
+    let state = match app.session.active() {
+        Some(st) => {
+            let state = VariablesState::from_doc(&st.doc, page);
+            VariablesState { layer: opening_layer(st, &listed(&layers, &state)), ..state }
+        }
+        None => VariablesState { page, ..Default::default() },
+    };
+    let opened = app.framework.dialogs.open(VariablesDialog::new(state, app.session.active().is_some(), layers));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
@@ -774,6 +1121,11 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                 let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
                 if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
+                    fresh.layer = state.layer;
+                    // A parked variable of a type its layer's kind does not take was shown so it could be removed:
+                    // the removal is saved now, and the page offers that type no longer.
+                    let takes = |d: &VarDef| dialog.layers.iter().any(|l| l.id == d.layer && l.types().any(|ty| ty == d.ty));
+                    fresh.parked = state.parked.iter().filter(|d| takes(d)).cloned().collect();
                     fresh.clamp();
                     dialog.state = fresh;
                 }

@@ -1,6 +1,6 @@
 //! Exercise the Data Sets table through the controls and the accessible rows and cells.
 
-use super::{Cell, VariablesDialog, data_sets_page, value_summary};
+use super::{Cell, LayerRow, VariablesDialog, data_sets_page, value_summary};
 use crate::PhotocraftApp;
 use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::{Role, SortDirection};
@@ -36,7 +36,9 @@ fn harness(with_tabs: bool) -> PageHarness {
         ]
     }))
     .expect("dialog state");
-    let dialog = VariablesDialog::new(state, vec![(3, "Artwork".into(), false), (2, "Mark".into(), false), (1, "Heading".into(), true)]);
+    let layers = [(3, "Artwork", false), (2, "Mark", false), (1, "Heading", true)];
+    let layers = layers.into_iter().map(|(id, name, text)| LayerRow { id, name: name.into(), visibility: true, pixel: !text, text }).collect();
+    let dialog = VariablesDialog::new(state, true, layers);
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
