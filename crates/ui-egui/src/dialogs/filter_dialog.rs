@@ -80,6 +80,22 @@ const DUST_THRESHOLD_TRACK: &[(f64, f64)] = &[(0.0, 0.0), (128.0, 0.7), (160.0, 
 /// The tracks of the filters below, from the places where the reference application puts these values.
 const MEDIAN_RADIUS_TRACK: &[(f64, f64)] =
     &[(1.0, 0.0), (2.0, 0.005), (10.0, 0.05), (25.0, 0.13), (50.0, 0.27), (100.0, 0.54), (175.0, 0.75), (250.0, 0.87), (375.0, 0.95), (500.0, 1.0)];
+/// Maximum's Radius track for Preserve: Roundness (0.2 to 500 px); Squareness shares [`MEDIAN_RADIUS_TRACK`] (#30773).
+const MAXIMUM_ROUNDNESS_TRACK: &[(f64, f64)] = &[
+    (0.2, 0.0),
+    (0.5, 0.02),
+    (1.0, 0.05),
+    (2.0, 0.10),
+    (5.0, 0.27),
+    (10.0, 0.30),
+    (25.0, 0.40),
+    (50.0, 0.45),
+    (100.0, 0.55),
+    (175.0, 0.75),
+    (250.0, 0.85),
+    (375.0, 0.93),
+    (500.0, 1.0),
+];
 const EMBOSS_AMOUNT_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (48.0, 0.25), (94.0, 0.5), (178.0, 0.75), (261.0, 0.88), (500.0, 1.0)];
 /// Motion Blur's Distance and Box Blur's Radius, 1 to 2000 px, were measured within 1 % of each other.
 const LONG_BLUR_TRACK: &[(f64, f64)] = &[(1.0, 0.0), (46.0, 0.25), (190.0, 0.5), (654.0, 0.75), (2000.0, 1.0)];
@@ -141,7 +157,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
             SliderScale::custom(|value, min, max| TAPER.position(&(min..=max), value), |position, min, max| TAPER.value_at(&(min..=max), position).round())
         }
         ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
-        ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
+        ("filter.noise.median", "radius") | ("filter.other.maximum", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
         ("filter.sharpen.unsharpMask", "threshold") | ("filter.stylize.traceContour", "level") => SliderScale::Table(LEVEL_TRACK),
@@ -1725,6 +1741,7 @@ fn builder(
             "edit.colorSettings" => color_settings_greying(&params, fields),
             warp_text_styles::COMMAND if fields.text(warp_text_styles::KEY) != Some("cylinder") => greyed_without_warp_style(params),
             warp_text_styles::COMMAND => warp_text_styles::cylinder_greying(params, fields),
+            "filter.other.maximum" => maximum_radius_scale(params, fields),
             _ => params,
         };
         if key == MATCH_COLOR {
@@ -1990,6 +2007,19 @@ fn layout_of(command: &str) -> ParamLayout {
 fn color_settings_greying(params: &[Param], fields: &DialogFields) -> Vec<Param> {
     let all_off = ["policyRgb", "policyCmyk", "policyGray"].iter().all(|key| fields.text(key) == Some("off"));
     params.iter().map(|p| if all_off && matches!(p.key.as_str(), "askOnPaste" | "askOnMissing") { p.clone().disabled() } else { p.clone() }).collect()
+}
+
+/// Maximum's Radius slider follows Preserve: Squareness shares [`MEDIAN_RADIUS_TRACK`] and Roundness uses [`MAXIMUM_ROUNDNESS_TRACK`] (#30773).
+pub(crate) fn maximum_radius_scale(mut params: Vec<Param>, fields: &DialogFields) -> Vec<Param> {
+    let track = if fields.text("preserve") == Some("roundness") { MAXIMUM_ROUNDNESS_TRACK } else { MEDIAN_RADIUS_TRACK };
+    for p in &mut params {
+        if p.key == "radius"
+            && let ParamKind::Range { scale, .. } = &mut p.kind
+        {
+            *scale = SliderScale::Table(track);
+        }
+    }
+    params
 }
 
 /// Opens `command`'s schema dialog using the current settings and editing target. The dialog's key
