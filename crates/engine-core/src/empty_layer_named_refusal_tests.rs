@@ -1,16 +1,19 @@
-//! #27300 #30781 #31134 #31314: Add Noise, Maximum, Mosaic and Oil Paint on a pixel layer with nothing on it stop with a
-//! message that names the filter, and change nothing.
+//! #27300 #30050 #30781 #31134 #31314: Add Noise, Average, Blur, Blur More, Maximum, Mosaic and Oil Paint on a pixel
+//! layer with nothing on it stop with a message, and change nothing.
 
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::filters::{ADD_NOISE_EMPTY, MAXIMUM_EMPTY, MOSAIC_EMPTY, OIL_PAINT_EMPTY};
+use crate::filters::{ADD_NOISE_EMPTY, BLUR_EMPTY, BLUR_MORE_EMPTY, MAXIMUM_EMPTY, MOSAIC_EMPTY, OIL_PAINT_EMPTY, SELECTED_AREA_EMPTY};
 
 const ADD_NOISE: &str = "filter.noise.addNoise";
-const REFUSALS: [(&str, &str); 4] = [
+const REFUSALS: [(&str, &str); 7] = [
     (ADD_NOISE, ADD_NOISE_EMPTY),
+    ("filter.blur.average", SELECTED_AREA_EMPTY),
+    ("filter.blur.blur", BLUR_EMPTY),
+    ("filter.blur.blurMore", BLUR_MORE_EMPTY),
     ("filter.other.maximum", MAXIMUM_EMPTY),
     ("filter.pixelate.mosaic", MOSAIC_EMPTY),
     ("filter.stylize.oilPaint", OIL_PAINT_EMPTY),

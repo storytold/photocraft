@@ -626,8 +626,10 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
-/// Refusals on an empty pixel layer that name the filter, as Box Blur's does (#27300, #30781, #31134, #31314).
+/// Refusals on an empty pixel layer that name the filter, as Box Blur's does (#27300, #30050, #30781, #31134, #31314).
 pub const ADD_NOISE_EMPTY: &str = "Could not complete the Add Noise command because the selected area is empty.";
+pub const BLUR_EMPTY: &str = "Could not complete the Blur command because the selected area is empty.";
+pub const BLUR_MORE_EMPTY: &str = "Could not complete the Blur More command because the selected area is empty.";
 pub const MAXIMUM_EMPTY: &str = "Could not complete the Maximum command because the selected area is empty.";
 pub const MOSAIC_EMPTY: &str = "Could not complete the Mosaic command because the selected area is empty.";
 pub const OIL_PAINT_EMPTY: &str = "Could not complete the Oil Paint command because the selected area is empty.";
@@ -635,6 +637,8 @@ pub const OIL_PAINT_EMPTY: &str = "Could not complete the Oil Paint command beca
 /// What the filter `id` of [`requires_pixels`] says on an empty pixel layer.
 pub(crate) fn empty_layer_message(id: &str) -> &'static str {
     match id {
+        "filter.blur.blur" => BLUR_EMPTY,
+        "filter.blur.blurMore" => BLUR_MORE_EMPTY,
         "filter.noise.addNoise" => ADD_NOISE_EMPTY,
         "filter.other.maximum" => MAXIMUM_EMPTY,
         "filter.pixelate.mosaic" => MOSAIC_EMPTY,
@@ -647,7 +651,10 @@ pub(crate) fn empty_layer_message(id: &str) -> &'static str {
 pub(crate) fn requires_pixels(id: &str) -> bool {
     matches!(
         id,
-        "filter.blur.radialBlur"
+        "filter.blur.average"
+            | "filter.blur.blur"
+            | "filter.blur.blurMore"
+            | "filter.blur.radialBlur"
             | "filter.blur.smartBlur"
             | "filter.distort.pinch"
             | "filter.distort.ripple"
@@ -681,8 +688,9 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
     )
 }
 
-/// Check the resolved pixel target of the filter `id` before editing (#27719, #30223, #31760). Masks, channels and
-/// an empty selected part of a painted layer still run.
+/// Check the resolved pixel target of the filter `id` before editing (#27719, #30223, #31760). Masks and channels still
+/// run, and so does an empty selected part of a painted layer, except for Average, which stays inside the selection
+/// (#30050).
 pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
@@ -698,7 +706,33 @@ pub(crate) fn empty_layer_refusal(s: &Session, id: &str, p: &Value) -> Result<()
     {
         return Err(EngineError::Other(empty_layer_message(id).into()));
     }
+    // A floating piece takes the selection along when it drops, so there the check after the drop decides.
+    if id == "filter.blur.average"
+        && crate::float_cmds::floating(d).is_none()
+        && let LayerContent::Raster(surface) = &layer.content
+        && let Some(selection) = &d.doc.selection
+        && surface.format().alpha
+        && !selection_shows_paint(surface, selection, d.doc.bounds())?
+    {
+        return Err(EngineError::Other(empty_layer_message(id).into()));
+    }
     Ok(())
+}
+
+/// Whether any selected pixel of `s` on the canvas has alpha above 0. Reads tile by tile and stops at the first one.
+fn selection_shows_paint(s: &Surface, selection: &Surface, canvas: Rect) -> Result<bool> {
+    let (channels, mask_channels) = (s.channels(), selection.channels());
+    let area = selection.content_bounds().intersect(&canvas);
+    for tile in area.tiles() {
+        let part = tile.rect().intersect(&area);
+        let (pixels, mask) = (s.try_read_region(part)?, selection.try_read_region(part)?);
+        let alphas = pixels.chunks_exact(channels).filter_map(<[f32]>::last);
+        let coverage = mask.chunks_exact(mask_channels).filter_map(<[f32]>::first);
+        if alphas.zip(coverage).any(|(alpha, selected)| *alpha > 0.0 && *selected > 0.0) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is

@@ -478,6 +478,8 @@ mod add_noise_lab_tests;
 #[cfg(test)]
 mod alpha_channel_default_name_tests;
 #[cfg(test)]
+mod average_blur_empty_layer_tests;
+#[cfg(test)]
 mod bitmap_new_channel_tests;
 #[cfg(test)]
 mod bitmap_quick_mask_tests;
