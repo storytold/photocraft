@@ -169,8 +169,9 @@ fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 }
 
 /// Takes the size changes out of `edits` while the one selected layer is a fully locked type layer, and shows the
-/// locked-layer alert when a gesture ends with another size (#31539). Whether it showed it. Several layers, and a layer
-/// locked through its group, were not measured: `type.setStyle` refuses those as before, in the status bar.
+/// locked-layer alert when a gesture ends with another size (#31539). Returns whether it showed the alert, so the caller
+/// shows no range alert for the same entry. Several layers, and a layer locked through its group, were not measured:
+/// `type.setStyle` refuses those as before, in the status bar.
 fn refuse_locked_size(app: &mut PhotocraftApp, edits: &mut Vec<EditEvent<CharacterChange>>) -> bool {
     let locked = app.ui.text_edit.is_none()
         && app.session.active().is_some_and(|st| {
