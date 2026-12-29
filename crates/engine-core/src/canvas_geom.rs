@@ -334,6 +334,10 @@ pub(crate) fn transform_geometry(doc: &mut Document, a: &Affine) {
 
 /// Perspective Crop maps artboard frames with the pixel warp. Other geometry keeps the affine fit.
 pub(crate) fn transform_perspective_crop_geometry(doc: &mut Document, a: &Affine, h: &Homography) {
+    // As after a Crop, artboards count from the new canvas corner when the crop moves it (#31362).
+    if *a != Affine::default() {
+        doc.artboard_origin = [0, 0];
+    }
     let affine = h.0[6].abs().max(h.0[7].abs()) <= 1e-12 * h.0[8].abs();
     if affine {
         transform_geometry(doc, a);

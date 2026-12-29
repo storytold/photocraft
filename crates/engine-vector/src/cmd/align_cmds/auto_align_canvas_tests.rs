@@ -478,3 +478,23 @@ fn placed_masks_and_video_frames_near_the_i32_limits_refuse_instead_of_overflowi
         assert_eq!(bounds(&s, a), Rect::new(100, 75, 300, 225), "{what}: layer untouched");
     }
 }
+
+/// An unselected artboard moves with the canvas origin, and so does the point its position in Properties counts from
+/// (#31362).
+#[test]
+fn an_artboard_keeps_its_shown_position_when_the_canvas_grows() {
+    let (mut s, bg, shift, _) = wide_shift_doc(8);
+    let made = s.execute("layer.new.artboard", json!({"rect": [30, 20, 100, 80]})).unwrap();
+    let board = LayerId(made["layer"].as_u64().unwrap());
+    select(&mut s, &[bg, shift]);
+    let place = |s: &Session| {
+        let doc = &s.active().unwrap().doc;
+        let (rect, origin) = (doc.layer(board).unwrap().artboard().unwrap().rect, doc.artboard_origin);
+        ([rect.x0, rect.y0], [rect.x0 - origin[0], rect.y0 - origin[1]])
+    };
+    let (at, shown) = place(&s);
+    s.execute("edit.autoAlignLayers", json!({"projection": "reposition"})).unwrap();
+    let (moved, still_shown) = place(&s);
+    assert!(moved[0] > at[0] && moved[1] > at[1], "the canvas grew left and up: {at:?} {moved:?}");
+    assert_eq!(still_shown, shown);
+}

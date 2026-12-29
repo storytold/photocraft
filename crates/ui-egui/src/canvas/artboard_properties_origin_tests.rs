@@ -150,6 +150,7 @@ fn a_resized_turned_or_cropped_document_counts_from_the_canvas_corner() {
         ("image.rotation.arbitrary", json!({"angle": 90})),
         ("image.crop", json!({"x": 0, "y": 20, "width": 1600, "height": 900})),
         ("image.canvasSize", json!({"width": 1600, "height": 1200, "anchor": "bottom"})),
+        ("image.perspectiveCrop", json!({"corners": [[0, 20], [1600, 20], [1600, 920], [0, 920]], "width": 1600, "height": 900})),
     ] {
         let (mut h, [first, ..]) = page();
         type_into(&mut h, "Y", "-50");

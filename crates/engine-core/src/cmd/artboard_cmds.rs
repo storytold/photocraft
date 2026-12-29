@@ -407,7 +407,7 @@ fn fit_canvas_over(doc: &mut Document, extra: &[Rect]) -> (i32, i32) {
 
 /// The artboards' zero point follows a shift that shows a board or a layer past the canvas corner, so every board keeps
 /// the position Properties shows for it (#31362).
-fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
+pub fn move_origin(doc: &mut Document, (dx, dy): (i32, i32)) {
     let [x, y] = doc.artboard_origin;
     doc.artboard_origin = [x.saturating_add(dx), y.saturating_add(dy)];
 }
