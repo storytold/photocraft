@@ -2114,6 +2114,9 @@ mod wind_stagger_tests;
 #[cfg(test)]
 mod fragment_result_tests;
 
+#[cfg(test)]
+mod fibers_variance_strength_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
