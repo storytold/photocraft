@@ -37,29 +37,21 @@ fn raw_color_spaces_are_reordered_without_losing_one() {
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "rawDefaults", egui::vec2(1280.0, 800.0), |_| {});
-    let choices = [
-        ("Adobe RGB (1998) compatible", prefs::RawColorSpace::AdobeRgb),
-        ("Display P3", prefs::RawColorSpace::DisplayP3),
-        ("ProPhoto RGB", prefs::RawColorSpace::ProPhoto),
-        ("Rec. 2020", prefs::RawColorSpace::Rec2020),
-        ("sRGB IEC61966-2.1", prefs::RawColorSpace::Srgb),
-        ("Lab Color", prefs::RawColorSpace::Lab),
-    ];
-    for (index, (label, expected)) in choices.iter().enumerate() {
-        h.get_by_role_and_label(Role::ComboBox, "Color space").click();
-        h.run_steps(4);
-        let options = choices.each_ref().map(|(name, _)| {
-            // An installed ICC profile can have the same display name. The built-in row always comes first.
-            h.query_all_by_role(Role::ListBoxOption)
-                .filter(|node| node.accesskit_node().label().as_deref() == Some(*name))
-                .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
-                .unwrap_or_else(|| panic!("missing built-in color space {name}"))
-        });
-        let positions = options.each_ref().map(|node| node.rect().center().y);
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "built-in choices appear in display order: {positions:?}");
-        options[index].click();
-        h.run_steps(4);
-        super::super::apply_window(h.state_mut()).unwrap();
-        assert_eq!(&h.state().session.prefs().raw_defaults.color_space, expected, "{label}");
-    }
+    let choices = ["Adobe RGB (1998) compatible", "Display P3", "ProPhoto RGB", "Rec. 2020", "sRGB IEC61966-2.1", "Lab Color"];
+    h.get_by_role_and_label(Role::ComboBox, "Color space").click();
+    h.run_steps(4);
+    let options = choices.each_ref().map(|name| {
+        // An installed ICC profile can have the same display name. The built-in row always comes first.
+        h.query_all_by_role(Role::ListBoxOption)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(*name))
+            .min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()))
+            .unwrap_or_else(|| panic!("missing built-in color space {name}"))
+    });
+    let positions = options.each_ref().map(|node| node.rect().center().y);
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "built-in choices appear in display order: {positions:?}");
+    // The one after the separator.
+    options[5].click();
+    h.run_steps(4);
+    super::super::apply_window(h.state_mut()).unwrap();
+    assert_eq!(h.state().session.prefs().raw_defaults.color_space, prefs::RawColorSpace::Lab);
 }

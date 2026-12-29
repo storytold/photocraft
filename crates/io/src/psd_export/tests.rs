@@ -980,6 +980,7 @@ fn a_linked_fifo_is_not_read() {
         psd_raw: None,
         filters_enabled: true,
         filter_mask: None,
+        filter_mask_deleted: false,
         warp: None,
         stack_mode: None,
         interpolation: Default::default(),
@@ -1288,4 +1289,28 @@ fn embed_icc_off_writes_no_profile_resource_for_an_indexed_document() {
         assert_eq!((off.header.color_mode, off.header.version == Version::Psb), (PsdMode::Indexed, force_psb));
         assert!(!off.resources.iter().any(|r| r.id == ids::ICC_PROFILE), "psb {force_psb}: off");
     }
+}
+
+/// Copies of a smart object share their contents: the scan for video layers reads each once, however many copies hold it.
+#[test]
+fn the_scan_for_video_in_smart_objects_reads_shared_contents_once() {
+    let fmt = PixelFormat::new(ColorMode::Rgb, SampleType::U8, true);
+    let mut doc = Document::new("contents", photocraft_geom::Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+    doc.layers = vec![photocraft_doc::Layer::raster("a", fmt)].into();
+    for _ in 0..4 {
+        let bytes = std::sync::Arc::new(photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap());
+        let copy = |_| {
+            let source = photocraft_doc::SmartSource::Embedded { file_name: "contents.pcraft".into(), bytes: bytes.clone() };
+            photocraft_doc::Layer::new("smart", LayerContent::Smart(photocraft_doc::SmartObject::new(source, photocraft_geom::Affine::IDENTITY, None)))
+        };
+        doc.layers = (0..6).map(copy).collect::<Vec<_>>().into();
+    }
+    let mut scan = super::document::VideoScan::new(&Interrupt::NONE);
+    assert!(!scan.inside(&doc, 0));
+    assert_eq!(scan.seen.len(), 4, "one read per level, not one per copy");
+
+    let cancelled = || true;
+    let ctl = Interrupt::cancel_only(&cancelled);
+    let mut scan = super::document::VideoScan::new(&ctl);
+    assert!(!scan.inside(&doc, 0) && scan.seen.is_empty(), "a cancelled export reads nothing");
 }

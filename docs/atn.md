@@ -1022,7 +1022,7 @@ Measured with three comps (CompA, CompB, CompC) that each show a different layer
 | By index (`indx`) | 1-based, in panel order. 0, negative and past-the-end indexes are **accepted and change nothing**. |
 | By ID (`Idnt`) | Applies the comp with that `ID`. An unknown ID fails. |
 | By offset (`rele`) | Always fails, for every offset. |
-| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current (last applied) comp; `Nxt ` and `Prvs` do not move. |
+| Ordinal (`Ordn`) `Trgt`, `Nxt `, `Prvs` | Applies the current comp (the one with the apply marker: last applied, created or duplicated); `Nxt ` and `Prvs` do not move. |
 | Ordinal `Frst`, `Lst `, `Al  ` | Applies the **first** comp (also for `Lst `). |
 
 Delete (`Dlt `) by index uses the same 1-based numbering. PhotoCraft's `applyComp` import reads only the
@@ -2066,8 +2066,9 @@ The Distort events below map to PhotoCraft's `filter.distort.*` commands for the
 - `shearPoints` is a list of curve points; keep their order and count.
 
 Supported for complete curves: import clamps finite grid coordinates to the measured ranges below,
-maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and half-width offset `Hrzn / 64`,
-and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
+maps them to the native top-to-bottom position `(Vrtc - 1) / 127` and the offset `Hrzn / 64`, a share of half
+the height of the image or of the selection's box (of half the width before #31925, so an action played on a
+wide or tall image then moved it further or less far), and preserves fractional recorded coordinates exactly on save. Both edge modes are supported.
 Only `ShrS` 0 and `ShrE` equal to the last point's index map; an omitted `ShrE` still defaults to 1.
 The adapter accepts 2..4096 points as an execution safety budget, not a measured Photoshop format
 maximum. This bounds point-vector allocation and the renderer's linear per-row curve search while
@@ -2076,7 +2077,7 @@ exports above that budget are refused before point conversion. No renderer perfo
 The budget covers adapter mapping and playback; input parsing and generic export copies remain outside it.
 Malformed settings, unknown keys, nonfinite values, and curves whose order or points the native
 renderer would change remain complete kept steps. Export refuses unrepresentable native options
-and mask targets. The native Shear renderer and its ordinary command behavior are unchanged.
+and mask targets. A recorded curve is drawn like the same `points` of the command.
 
 | Key | String ID | Type | Unit | Default | Allowed |
 |---|---|---|---|---|---|

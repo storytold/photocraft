@@ -570,8 +570,9 @@ fn mask_from_descriptor(d: &Descriptor) -> Option<Mapped> {
 fn new_document_from_descriptor(d: &Descriptor) -> Option<Mapped> {
     let nw = get_obj(d, "Nw  ")?;
     if get_enum(d, "Usng").as_deref() == Some("Slct") {
-        let id = if get_bool(d, "Cpy ") == Some(true) { "layer.new.layerViaCopy" } else { "layer.new.layerViaCut" };
-        let mut mapped_steps = vec![(id, json!({}))];
+        // This event names the selected pixels as its source, so a copy lifts them from a shape layer too (#27743).
+        let first = if get_bool(d, "Cpy ") == Some(true) { ("layer.new.layerViaCopy", json!({"pixels": true})) } else { ("layer.new.layerViaCut", json!({})) };
+        let mut mapped_steps = vec![first];
         let mut props = Map::new();
         if let Some(n) = get_text(nw, "Nm  ") {
             props.insert("name".into(), n.into());
@@ -891,6 +892,8 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             // step without one keeps the target-layer form (#7236).
             desc("null").with("null", class_ref("layerSection")).with("From", layer_ref(p)?).with("Usng", D::Descriptor(with_name("layerSection")))
         }
+        // A copy that did not ask for the selected pixels is written as the Layer Via Copy event instead (#27743).
+        "layer.new.layerViaCopy" if p.get("pixels").and_then(Value::as_bool) != Some(true) => return None,
         "layer.new.layerViaCopy" | "layer.new.layerViaCut" => {
             let mut d = desc("null").with("Nw  ", D::Descriptor(desc("Lyr "))).with("Usng", enm("ArSl", "Slct"));
             if id == "layer.new.layerViaCopy" {
@@ -908,7 +911,15 @@ pub(super) fn make_to(id: &str, p: &Value) -> Option<Descriptor> {
             desc("null").with("null", class_ref("contentLayer")).with("Usng", D::Descriptor(desc("contentLayer").with("Type", D::Descriptor(t))))
         }
         "layer.newFillLayer.pattern" => {
-            if p.get("path").is_some() {
+            // The currently supported pattern descriptor carries only pattern placement.
+            // A recorded creation with layer properties must not silently lose them on export. Even a
+            // property at its default is refused: on an empty layer the step reuses, it resets the
+            // layer's own value, while the descriptor leaves it alone. Only an omitted property, or
+            // `clipped: false` (a reused layer's clipping is never assigned), loses nothing.
+            if p.get("path").is_some()
+                || ["name", "labelColor", "mode", "opacity"].iter().any(|key| p.get(key).is_some_and(|v| !v.is_null()))
+                || p.get("clipped").is_some_and(|v| !v.is_null() && *v != Value::Bool(false))
+            {
                 return None;
             }
             let t = pattern_desc(p)?;
@@ -1503,7 +1514,10 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
         }
         "layer.layerStyle.blendingOptions" => blending_options_to(p)?,
         "layer.smartFilter.blendingOptions" => {
-            if p.get("layer").is_some() {
+            // The event targets the active layer, and an imported step without `activeLayer` plays as one for it
+            // (`playback_params`). A step that opts out of that (`false`) would change its meaning in a saved file, so it
+            // stays a kept step instead (#30609).
+            if p.get("layer").is_some() || p.get("activeLayer").and_then(Value::as_bool) == Some(false) {
                 return None;
             }
             let index = u32::try_from(p.get("index")?.as_u64()?).ok()?.checked_add(1)?;

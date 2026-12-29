@@ -25,7 +25,9 @@ use crate::layer_place::{Place, insert_new};
 use crate::presets::gradients::{GradientPreset, transparency_param_preserving};
 use crate::{DocState, EngineError, Result, Session};
 
+mod doc_tones;
 mod source;
+pub use doc_tones::DocTones;
 pub use source::{fill_in_mode, rebake, source_view};
 
 pub const CREATE: &str = "gradient.fill.create";
@@ -445,6 +447,7 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
     let (from, to) = if style == GradientStyle::Angle { (pixel_centre(from), pixel_centre(to)) } else { (from, to) };
     let g = preset_param(s, p, CMD)?;
     let (stops, opacity_stops) = g.fill_stops(s.tools.foreground, s.tools.background);
+    let stops = DocTones::of(s).stops(stops);
     let reverse = p.get("reverse").and_then(Value::as_bool).unwrap_or(false);
     let dither = p.get("dither").and_then(Value::as_bool).unwrap_or(true);
     let opacity = num(p, "opacity").unwrap_or(100.0).clamp(0.0, 100.0) / 100.0;
@@ -471,8 +474,12 @@ pub fn new_layer(s: &Session, doc: &Document, p: &Value) -> Result<Layer> {
         align: false,
         interpolation: None,
     };
-    // Baked from the colours as given, then converted once for the document (`fill_in_mode`).
-    let fill = fill_in_mode(with_default_method(fill), None, doc);
+    // Baked from the colours as given (in Grayscale from their tones), then converted once for the document (`fill_in_mode`).
+    let fill = match source::method_param(CMD, p)? {
+        Some(method) => with_method(fill, method),
+        None => with_default_method(fill),
+    };
+    let fill = fill_in_mode(fill, None, doc);
     let mut l = Layer::new(doc.next_numbered_layer_name("Gradient Fill"), LayerContent::Fill(fill));
     l.opacity = opacity;
     l.blend = blend;
@@ -516,19 +523,27 @@ pub(crate) fn default_method_in_mode(f: Fill, doc: &Document) -> Fill {
 /// baked. Smoothness stays 0: neither Smooth's colour curve nor its opacity curve in a fill layer
 /// depends on it (#27126), and another method picked later starts without smoothing.
 fn with_default_method(f: Fill) -> Fill {
+    with_method(f, gradient_bake::Method::Smooth)
+}
+
+/// `f` interpolated with `method` and baked. The methods other than Smooth take 100 % Smoothness, as a painted gradient
+/// does (`paint.gradient`'s default) and as they were measured on a live drag (#32926).
+fn with_method(f: Fill, method: gradient_bake::Method) -> Fill {
+    let smoothness = if method == gradient_bake::Method::Smooth { 0.0 } else { 100.0 };
     let mut edited = f.clone();
     if let Fill::Gradient { stops, interpolation, .. } = &mut edited {
-        *interpolation = Some(Box::new(GradientInterpolation::new(gradient_bake::Method::Smooth.name(), 0.0, stops.clone())));
+        *interpolation = Some(Box::new(GradientInterpolation::new(method.name(), smoothness, stops.clone())));
     }
     source::rebake_layer(edited, &f, &f)
 }
 
-/// Invalid ratios and refused tool draws leave a pending floating selection and its History untouched.
+/// Invalid ratios or methods and refused tool draws leave a pending floating selection and its History untouched.
 pub(crate) fn admit_create(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id != CREATE {
         return Ok(());
     }
     aspect_ratio_param(CREATE, p)?;
+    source::method_param(CREATE, p)?;
     if p.get("respectTargetLocks").and_then(Value::as_bool) != Some(true) {
         return Ok(());
     }
@@ -776,7 +791,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         (d.doc.layer(id).cloned().ok_or(EngineError::NoLayer(id))?, d.doc.bounds())
     };
-    let new = apply_set(&layer, &fill, canvas, p, fg, bg)?;
+    let new = DocTones::of(s).edited(apply_set(&layer, &fill, canvas, p, fg, bg)?, &fill);
     let edited = new != fill;
     let new = stored_fill(s, &fill, new);
     // A midpoint's drag records a state even where it leaves the gradient as it was (#17495), and so does a colour
@@ -1060,7 +1075,7 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let id = layer_param(s, p)?;
     let gesture = Gesture::of(STOP, p, &[Gesture::ChangeStopColor, Gesture::ChangeOpacityStopOpacity])?;
     let (fill, _) = gradient_of(s, id, STOP)?;
-    let new = apply_stop(&fill, p, s.tools.foreground, s.tools.background)?;
+    let new = DocTones::of(s).edited(apply_stop(&fill, p, s.tools.foreground, s.tools.background)?, &fill);
     let edited = new != fill;
     let new = stored_fill(s, &fill, new);
     if edited && new != fill {
@@ -1121,7 +1136,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Gradient (Live)",
             menu: &[],
             shortcut: None,
-            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","aspectRatio":1..20? (default 1),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
+            params: r##"{"from":[x,y],"to":[x,y],"style":"linear|radial|angle|reflected|diamond"="linear","aspectRatio":1..20? (default 1),"gradient":preset name?,"stops":[[t,"#rrggbb"|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]? (default: the current gradient),"reverse":bool=false,"dither":bool=true,"method":"classic|perceptual|linear|smooth|stripes"="smooth","opacity":0..100=100,"mode":"normal|multiply|…"="normal","respectTargetLocks":bool=false (use the Gradient tool's Lock All refusal)} → {"layer":id}; a Gradient Fill layer above the active layer, masked by the selection"##,
             enabled: has_doc,
             run: create,
             journal: true,
@@ -1131,7 +1146,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Gradient Fill",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"aspectRatio":1..20?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|changeEllipticalRatio|changeGradientAngle|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it a style-only change records Change gradient style, a reverse-only one Gradient reverse on / Gradient reverse off, a single colour stop colour Change color stop color, a single opacity stop opacity Change opacity stop opacity, anything else Edit Gradient Fill; a `changeColorSpread`, `moveColorStop` or `changeEllipticalRatio` records a state even where the gradient is unchanged"##,
+            params: r##"{"layer":id?,"from":[x,y]?,"to":[x,y]?,"style":"linear|radial|angle|reflected|diamond"?,"angle":deg?,"scale":%?,"aspectRatio":1..20?,"offset":[x%,y%]?,"reverse":bool?,"dither":bool?,"align":bool?,"stops":[[t,"#rrggbb"|"#rrggbbaa"|[r,g,b,a]|"foreground"|"background"],…]?,"transparency":[[t,0..100],…]?,"midpoints":[0.05..0.95 per segment]?,"method":"classic|perceptual|linear|smooth|stripes"?,"smoothness":0..100? (Photoshop's interpolation: stops, midpoints and transparency are then baked into the rendered gradient; classic with 0 renders them as they are),"gesture":"moveEndpoint|moveGradient|newColorStop|moveColorStop|deleteColorStop|changeColorSpread|changeEllipticalRatio|changeGradientAngle|redraw"?} → the gradient (see gradient.fill.get); `gesture` names the canvas gesture and so its History state, as the reference names it; without it a style-only change records Change gradient style, a reverse-only one Gradient reverse on / Gradient reverse off, a single colour stop colour Change color stop color, a single opacity stop opacity Change opacity stop opacity, anything else Edit Gradient Fill; a `changeColorSpread`, `moveColorStop` or `changeEllipticalRatio` records a state even where the gradient is unchanged"##,
             enabled: has_gradient_fill,
             run: set,
             journal: true,

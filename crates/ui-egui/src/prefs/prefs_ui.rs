@@ -83,7 +83,9 @@ mod startup;
 
 // PLAN: assumed top-w18's appearance file keeps `display_scale` and `selected_theme` and exports `theme_menu`.
 pub use appearance::{active_pasteboard_slot, canvas_style, pasteboard_color, pasteboard_slot, slot_color};
-pub(crate) use appearance::{cycle_appearance, interface_zoom, saved_look, show_selected_theme, step_brightness, sync_appearance, theme_submenu};
+pub(crate) use appearance::{
+    cycle_appearance, interface_zoom, saved_look, show_selected_theme, shown_highlight, step_brightness, sync_appearance, theme_submenu,
+};
 #[cfg(test)]
 pub(crate) use customize_toolbar::CustomizeToolbarDialog;
 pub(crate) use customize_toolbar::{live_show as customize_toolbar_live_show, open as open_customize_toolbar, take as take_customize_toolbar};
@@ -97,8 +99,8 @@ pub(crate) use dialogs::{preference_pages, set_draft};
 pub(crate) use presets::{PRESETS_FAMILY, take as take_presets};
 #[cfg(test)]
 pub(crate) use save::SAVE_FAILED_TITLE;
-pub(crate) use save::save_preferences;
 pub use save::{autosave_now, tick};
+pub(crate) use save::{save_preferences, write_preferences};
 pub(crate) use scratch_launch::{command_of as scratch_launch_command, take as take_scratch_launch, waiting as scratch_launch_waiting};
 pub use shortcuts::{open as open_shortcuts, recording, shortcuts_open, show as show_shortcuts};
 pub use startup::load;

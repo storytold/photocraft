@@ -1,7 +1,7 @@
 //! Create Rectangle / Ellipse / Triangle / Polygon: a single click (no drag) with a Shape tool opens
 //! the framework's `CreateShapeDialog` on the dialog host. Its OK draws the shape with the options
 //! bar's fill and stroke, as a drag does. The dialog owns the fields, their validation and the
-//! remembered values.
+//! remembered values. While the Quick Mask or an alpha channel is edited, OK paints the shape there instead.
 
 use craft::behavior::kurbo::Point;
 use craft::draw::ui::shape_drag::{CreateShapeDialog, CreateShapeOptions, ShapeKind};
@@ -103,11 +103,16 @@ fn polygon_size(app: &PhotocraftApp) -> Option<(f64, f64)> {
 
 /// The exact strokeless bounds of the stored cubic segments, not their control hull.
 fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
-    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
-
     if path.inverted {
         return None;
     }
+    outline_box(path).map(|rect| (rect.width(), rect.height()))
+}
+
+/// The box of the path's cubic segments, not of their control points; `None` with no segment or one that is not finite.
+pub(crate) fn outline_box(path: &photocraft_doc::Path) -> Option<craft::behavior::kurbo::Rect> {
+    use craft::behavior::kurbo::{CubicBez, Rect, Shape};
+
     let mut bounds: Option<Rect> = None;
     for [a, b, c, d] in path.subpaths.iter().flat_map(photocraft_doc::Subpath::segments) {
         if [a, b, c, d].iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
@@ -120,7 +125,7 @@ fn polygon_outline_size(path: &photocraft_doc::Path) -> Option<(f64, f64)> {
         }
         bounds = Some(bounds.map_or(segment, |bounds| bounds.union(segment)));
     }
-    bounds.map(|rect| (rect.width(), rect.height()))
+    bounds
 }
 
 /// Create Triangle opens on the active triangle's outline dimensions or the standard size (#13357).
@@ -148,7 +153,7 @@ fn triangle_prefill(app: &PhotocraftApp, mut options: CreateShapeOptions) -> Cre
 pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Rectangle || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Rectangle || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };
@@ -172,7 +177,7 @@ pub(crate) fn click_inside_active_rectangle(app: &PhotocraftApp, kind: ShapeKind
 pub(crate) fn click_inside_active_ellipse(app: &PhotocraftApp, kind: ShapeKind, at: [f64; 2]) -> bool {
     use photocraft_doc::{LayerContent, LiveShape};
 
-    if kind != ShapeKind::Ellipse || !matches!(app.ui.tool_options.shape_mode, craft::draw::ui::VectorMode::Shape) {
+    if kind != ShapeKind::Ellipse || crate::vector_ui::drawing_mode(app) != craft::draw::ui::VectorMode::Shape {
         return false;
     }
     let Some(layer) = app.session.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))) else { return false };

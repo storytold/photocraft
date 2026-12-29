@@ -287,7 +287,15 @@ fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate
 /// Replace a pixel layer's or a smart object's content with an image file, scaled (method) and
 /// aligned.
 fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelMethod, align: PixelAlign, clip: bool, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    let target = doc.layer(layer).and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
+    let target_layer = doc.layer(layer);
+    // These layers can have a variable, but changing their rendered pixels would leave
+    // the fill or shape that generates them unchanged.
+    if let Some(l) = target_layer
+        && matches!(l.content, LayerContent::Fill(_) | LayerContent::Shape(_))
+    {
+        return Err(EngineError::Other(format!("Pixel Replacement is not supported for the fill or shape layer “{}”.", l.name)));
+    }
+    let target = target_layer.and_then(|l| l.surface()).map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds());
     if target.is_empty() {
         return Ok(());
     }
@@ -299,7 +307,7 @@ fn replace_pixels(doc: &mut Document, layer: LayerId, path: &str, method: PixelM
         std::io::ErrorKind::NotFound => EngineError::Other(format!("{DATA_SET_FILE_MISSING} ({path})")),
         _ => EngineError::Other(format!("read `{path}`: {e}")),
     })?;
-    let src = crate::file_cmds::import(path, &bytes)?;
+    let src = crate::file_cmds::import_placed(path, &bytes)?;
     let img = crate::file_cmds::flattened(&src, fmt);
     let (iw, ih) = (src.size.width.max(1) as f64, src.size.height.max(1) as f64);
     let (tw, th) = (target.width() as f64, target.height() as f64);
@@ -432,7 +440,7 @@ pub fn data_set_preview(s: &Session, index: usize) -> Result<Document> {
     authorize_pixel_paths(s, &set)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
-    let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+    let _document = crate::doc_path::scope(st.link_path().map(std::path::Path::new));
     // The command refuses a set that replaces locked text and applies none of it (#14499).
     if replaces_locked_text(&st.doc, &st.doc.variables, &set) {
         return Err(EngineError::Other(DATA_SET_LAYER_LOCKED.into()));
@@ -950,7 +958,7 @@ pub fn export_data_sets_report_with(s: &Session, p: &Value, write: impl FnMut(&s
     // and the document's path into `encode` and `apply_to_doc`: a PSD embeds no file a linked
     // smart object names, and stored relative paths resolve as they do through the command.
     let _authorization = crate::jobs::render_authorization_scope(s.authorize);
-    let _document = crate::doc_path::scope(st.path.as_deref().map(std::path::Path::new));
+    let _document = crate::doc_path::scope(st.link_path().map(std::path::Path::new));
     export.run(|_, _| Ok(()), write)
 }
 
@@ -992,10 +1000,28 @@ impl DataSetExport {
         let st = s.active().ok_or(EngineError::NoDocument)?;
         let original = st.doc.clone();
         let vars = original.variables.clone();
-        let wanted: Option<Vec<String>> =
-            p.get("dataSets").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect());
+        let wanted = match p.get("dataSets") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let invalid = || bad("file.export.dataSetsAsFiles", "`dataSets` must be a list of names");
+                let available: HashSet<_> = vars.data_sets.iter().map(|d| d.name.as_str()).collect();
+                let mut selected = HashSet::new();
+                for entry in value.as_array().ok_or_else(invalid)? {
+                    let name = entry.as_str().ok_or_else(invalid)?;
+                    // Prefer an exact match when the full name was stored. Otherwise try
+                    // the 255-character form of a truncated name (#34840).
+                    let stored = available.get(name).or_else(|| {
+                        let (end, _) = name.char_indices().nth(255)?;
+                        available.get(name.get(..end)?)
+                    });
+                    selected.insert(*stored.ok_or_else(|| bad("file.export.dataSetsAsFiles", format!("no data set `{name}`")))?);
+                }
+                Some(selected)
+            }
+        };
         // Each chosen set keeps its place among the document's data sets, whatever its name repeats (CodeRabbit on #16239).
-        let chosen: Vec<(usize, &DataSet)> = vars.data_sets.iter().enumerate().filter(|(_, d)| wanted.as_ref().is_none_or(|w| w.contains(&d.name))).collect();
+        let chosen: Vec<(usize, &DataSet)> =
+            vars.data_sets.iter().enumerate().filter(|(_, d)| wanted.as_ref().is_none_or(|w| w.contains(d.name.as_str()))).collect();
         let positions: Vec<usize> = chosen.iter().map(|(i, _)| *i).collect();
         let sets: Vec<DataSet> = chosen.into_iter().map(|(_, d)| d.clone()).collect();
         if sets.is_empty() {
@@ -1250,7 +1276,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "file.export.dataSetsAsFiles",
             "Data Sets as Files…",
             &["File", "Export"],
-            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names], missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
+            "{dir, format?:psd|png|jpg|tif|webp|psb|… (a bare format name), extension?:\".psd\"|\".PSD\" (PSD only), dataSets?[names] (each must match before writing, exact name first then the first 255 characters), missingImage?:error|skip|stop, start?:n, naming?:\"{name}|{index}|{number}|{paddedNumber}|{document}\", compatibility?:{windows?:bool,macintosh?:bool,unix?:bool} (unix writes spaces in file names as hyphens)} → {files,count,warnings,skipped?,stopped?:{name,index,remaining,error}}: apply each data set and write it as a layered PSD (default) or in another `format`, as Save As writes that format; colliding filenames are rejected before writing (include {index} to disambiguate). Missing replacements error by default, or can be skipped or stop the batch; start resumes from its 0-based index without renumbering files",
             has_data_sets,
             |s, p| export_as_files(s, p)
         ),
