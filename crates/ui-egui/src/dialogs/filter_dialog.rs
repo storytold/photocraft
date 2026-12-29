@@ -905,6 +905,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0);
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -980,6 +983,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
     }
+    if command == warp_text_styles::COMMAND {
+        list = greyed_without_warp_style(list);
+    }
     if command == CONVERT_PROFILE && convert_profile_option_state(app).is_some() {
         for param in &mut list {
             if param.key == "dither" {
@@ -993,6 +999,18 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         }
     }
     list
+}
+
+/// Warp Text's rows below Style take input only with a style; with None they are greyed and their numbers empty, as in
+/// the reference application (#32425).
+fn greyed_without_warp_style(list: Vec<Param>) -> Vec<Param> {
+    let styles: Vec<String> = match list.iter().find(|p| p.key == warp_text_styles::KEY).map(|p| &p.kind) {
+        Some(ParamKind::Choice { options, .. }) => options.iter().map(|(id, _)| id.clone()).filter(|id| id != "none").collect(),
+        _ => return list,
+    };
+    list.into_iter()
+        .map(|p| if p.key == warp_text_styles::KEY { p } else { p.enabled_when_in(warp_text_styles::KEY, styles.iter().cloned()).blank_when_disabled() })
+        .collect()
 }
 
 /// The read-only shape swatch beside Name, shared by the Edit menu and Pen path dialog. Not a full-width row: one of
@@ -2424,6 +2442,7 @@ fn warp_text_row(command: &str, p: Param) -> Param {
 }
 
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
@@ -2456,6 +2475,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
+fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.stylize.tiles" {
+        for key in TILES_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
     }
 }
 
@@ -2566,6 +2596,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_tiles_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
@@ -2931,7 +2962,7 @@ fn warp_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
         vertical_distortion: 0.0,
         horizontal: true,
     });
-    // A style without a short id (from a PSD) shows as None, with the layer's values.
+    // A style without a short id (from a PSD) shows as None. The layer's values show once a style is picked.
     fields.insert("style".into(), json!(photocraft_text::warp::short_style(&w.style).unwrap_or("none")));
     fields.insert("bend".into(), json!(w.value));
     fields.insert("horizontalDistortion".into(), json!(w.horizontal_distortion));
@@ -3121,7 +3152,8 @@ pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamRes
             app.ui.status_error = false;
             crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
         } else if !auto_align_no_match(app, &command, &error) {
-            crate::notices::error(app, error);
+            // The status and the notice say it in the interface language; the command's own error stays English.
+            crate::notices::error(app, crate::app::refusal_status(&error));
         }
     }
 }
@@ -4120,6 +4152,10 @@ mod warp_text_empty_field_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
+
+#[cfg(test)]
+#[path = "warp_text_none_controls_tests.rs"]
+mod warp_text_none_controls_tests;
 
 #[cfg(test)]
 #[path = "warp_text_none_reset_tests.rs"]

@@ -3029,6 +3029,10 @@ mod median_multichannel_tests;
 mod dust_and_scratches_multichannel_tests;
 
 #[cfg(test)]
+#[path = "wind_multichannel_tests.rs"]
+mod wind_multichannel_tests;
+
+#[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]
 pub(crate) mod psd_open_fixture;
 
