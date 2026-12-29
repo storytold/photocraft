@@ -28,7 +28,7 @@ fn large_app() -> Box<PhotocraftApp> {
     let st = app.session.active().unwrap();
     let layer = st.active_layer.unwrap();
     let surface = st.doc.layer(layer).unwrap().surface().unwrap().clone();
-    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter).unwrap();
+    open_pixels(&mut app, &ctx, layer, surface, CameraRaw::default(), Coverage::None, Target::NewFilter(json!("pixels"))).unwrap();
     app
 }
 
@@ -116,8 +116,8 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     let visible = RasterRect::new(400, 300, 900, 700);
     drop(source.preview(&request(1, &warm, visible, 1.0)));
     let (developing, area) = {
-        let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        (detail.developing().expect("a refinement started"), detail.area())
+        let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (detail.wait_started(), detail.area())
     };
     let on_screen = Rect::new(400, 300, 900, 700);
     assert!(developing.contains_rect(&on_screen), "the refinement covers the part on screen: {developing:?}");
@@ -139,6 +139,19 @@ fn zoomed_in_only_the_part_on_screen_is_refined() {
     assert!(detail.refined().len() >= 2);
 }
 
+/// Zooming in from a view the proxy serves refines at once when the settings have rested: the zoom changes none.
+#[test]
+fn a_zoom_in_with_rested_settings_refines_at_once() {
+    let app = large_app();
+    let source = source(&app);
+    let warm = settings(|s| s.exposure = 0.5);
+    drop(source.preview(&request(1, &warm, RasterRect::new(0, 0, 2400, 1200), 0.2)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(source.preview(&request(1, &warm, RasterRect::new(400, 300, 900, 700), 1.0)));
+    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert!(detail.developing().is_some(), "the zoom waited as if the settings had changed");
+}
+
 /// A stage that reads the whole frame (here the vignette, centred on the frame, and Dehaze, measured over it) refines
 /// only the part on screen too (#21857).
 #[test]
@@ -146,8 +159,8 @@ fn a_stage_that_reads_the_whole_frame_refines_only_the_part_on_screen() {
     let app = large_app();
     let source = source(&app);
     drop(source.preview(&request(1, &settings(|s| (s.vignette_amount, s.dehaze) = (-40.0, 30.0)), RasterRect::new(400, 300, 900, 700), 1.0)));
-    let detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let developing = detail.developing().expect("a refinement started");
+    let mut detail = source.detail.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let developing = detail.wait_started();
     assert!(developing.contains_rect(&Rect::new(400, 300, 900, 700)) && developing != detail.area(), "{developing:?}");
 }
 
@@ -205,4 +218,129 @@ fn a_job_for_replaced_settings_develops_nothing() {
     newer(&Cancel::new()).unwrap();
     assert_eq!(source.proxy_develops.load(Ordering::Relaxed), before + 1);
     assert_eq!(source.developed().map(|d| d.settings.exposure), Some(-0.3));
+}
+
+/// New settings whose proxy job is dropped unrun, then a rest: the requests below refine at once (their own proxy jobs are
+/// no reason to wait), and no frame of these settings is shown.
+fn rested_without_a_frame(source: &PcRawSource, settings: &CameraRaw) {
+    drop(source.preview(&request(1, settings, RasterRect::new(0, 0, 2400, 1200), 0.2)));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+/// A refinement that waits for the proxy's frame to run its develop at screen size does not wait on when a request of the
+/// same settings no longer wants that develop (a zoom into the photo): the proxy jobs below never run.
+#[test]
+fn a_zoom_that_skips_the_screen_develop_ends_its_wait_for_the_proxy() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    let warm = settings(|s| s.exposure = 0.4);
+    rested_without_a_frame(&source, &warm);
+    let fit = source.preview(&request(1, &warm, whole, 0.45));
+    assert!(source.detail.lock().unwrap().developing().is_some(), "the refinement started with its develop at screen size");
+    let zoomed = source.preview(&request(1, &warm, whole, 0.8));
+    wait_refined(&app);
+    assert!(source.developed().is_none(), "the refinement did not wait for the proxy of its settings");
+    assert!(source.screen.lock().unwrap().is_none(), "and made no develop at screen size");
+    drop((fit, zoomed));
+}
+
+/// Back at Fit while a refinement runs without a develop at screen size (it started zoomed in, or a zoom ended that
+/// develop), the develop at screen size does not wait for it. The refinement is never collected here, so it stays the
+/// running one.
+#[test]
+fn back_at_fit_the_screen_develop_does_not_wait_for_the_running_refinement() {
+    for zooms in [&[0.45, 0.8, 0.45][..], &[0.8, 0.45]] {
+        let app = large_app();
+        let source = source(&app);
+        let whole = RasterRect::new(0, 0, 2400, 1200);
+        let warm = settings(|s| s.exposure = 0.4);
+        rested_without_a_frame(&source, &warm);
+        let mut jobs: Vec<_> = zooms.iter().map(|&zoom| source.preview(&request(1, &warm, whole, zoom))).collect();
+        assert!(source.detail.lock().unwrap().developing().is_some(), "the refinement runs after zooms {zooms:?}");
+        jobs.pop().unwrap()(&Cancel::new()).unwrap();
+        let shown = || source.screen.lock().unwrap().as_ref().is_some_and(|(.., generation)| *generation == source.generation.load(Ordering::Relaxed));
+        for _ in 0..6000 {
+            if shown() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shown(), "no develop at screen size after zooms {zooms:?}");
+    }
+}
+
+/// The develop at screen size keeps its own picture before the colour stages: the preview's kept picture stays, so the next
+/// change of a colour setting does not repeat the preview's tone stages.
+#[test]
+fn the_screen_develop_leaves_the_previews_toned_picture() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    // Calibration keeps the develop on the CPU; the colour setting comes after the tone stages.
+    let warm = settings(|s| (s.calibration_hue[0], s.shadows, s.saturation) = (20.0, 40.0, 30.0));
+    source.preview(&request(1, &warm, whole, 0.45))(&Cancel::new()).unwrap();
+    let kept = source.toned.lock().unwrap().as_ref().expect("the preview kept its picture after the tone stages").picture();
+    wait_refined(&app);
+    let (block, shown) = source
+        .screen
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|(block, base, generation)| (*block, (base.toned.clone(), *generation)))
+        .expect("the develop at screen size ran");
+    assert!(block > 1 && shown.1 == source.generation.load(Ordering::Relaxed));
+    assert!(!Arc::ptr_eq(&source.toned, &shown.0), "the develop at screen size has its own slot");
+    assert!(shown.0.lock().unwrap().is_some(), "and keeps its picture there");
+    assert!(Arc::ptr_eq(&kept, &source.toned.lock().unwrap().as_ref().unwrap().picture()), "the preview's picture is still the one kept");
+}
+
+/// With the whole picture in view and more pixels on screen than the proxy has, a develop at screen size shows until the
+/// refinement lands: closer to the refinement than the proxy is, and only while its settings are the ones shown.
+#[test]
+fn a_develop_at_screen_size_shows_before_the_whole_picture_is_refined() {
+    let app = large_app();
+    let source = source(&app);
+    let whole = RasterRect::new(0, 0, 2400, 1200);
+    let ask = |exposure: f32| request(1, &settings(|s| s.exposure = exposure), whole, 0.45);
+    let pass = || {
+        // As if none had run for these settings.
+        *source.screen.lock().unwrap() = None;
+        let (detail, generation) = (source.detail.lock().unwrap(), source.generation.load(Ordering::Relaxed));
+        source.screen_pass(&ask(0.4), generation, &detail).expect("the view shows more pixels than the proxy has")
+    };
+    let read = |from: &dyn RasterSource| {
+        let mut out = ColorImage::filled([1200, 600], Color32::TRANSPARENT);
+        from.read(whole, 2, &mut out);
+        out
+    };
+    source.preview(&ask(0.4))(&Cancel::new()).unwrap();
+    wait_refined(&app);
+    let shown = source.screen.lock().unwrap().as_ref().map(|(block, _, generation)| (*block, *generation));
+    let (block, generation) = shown.expect("the refinement made a develop at screen size");
+    assert!(block > 1 && block < source.block as usize, "finer than the proxy, coarser than the source: {block}");
+    assert_eq!(generation, source.generation.load(Ordering::Relaxed), "the refinement showed its develop at screen size first");
+    let (first, replaced) = (pass(), pass());
+    let refined = read(&source.after);
+    let off = |image: &ColorImage| -> u64 { image.pixels.iter().zip(&refined.pixels).map(|(a, b)| u64::from(a.r().abs_diff(b.r()))).sum() };
+    // The proxy's frame again, then the pass.
+    let shown = source.developed().unwrap();
+    source.after.picture.replace(proxy::display_pixels(&shown.processed, source.pw, source.ph, &source.display), source.block);
+    let proxy = off(&read(&*source.after.picture));
+    first(&|| false);
+    let screen = off(&read(&*source.after.picture));
+    assert!(screen * 4 < proxy, "the screen-size develop is much closer to the refinement: {screen} against {proxy}");
+
+    // The frame of newer settings lands after the pass has seen its own settings' frame, while it develops.
+    *source.screen.lock().unwrap() = None;
+    let landed = std::cell::Cell::new(false);
+    let revision = std::cell::Cell::new(None);
+    replaced(&|| {
+        if !landed.replace(true) {
+            source.preview(&request(1, &settings(|s| s.exposure = -0.4), whole, 0.2))(&Cancel::new()).unwrap();
+            revision.set(Some(RasterSource::revision(&*source.after.picture)));
+        }
+        false
+    });
+    assert_eq!(Some(RasterSource::revision(&*source.after.picture)), revision.get(), "a pass for replaced settings shows nothing");
 }

@@ -180,3 +180,44 @@ fn indexed_index_layer_refuses_both_grouping_commands() {
         rgb.execute(cmd, json!({})).unwrap_or_else(|e| panic!("RGB {cmd}: {e}"));
     }
 }
+
+/// #27888: Duplicate Layer… is disabled with a reason in the three modes and makes nothing, in the same document or
+/// a new one; the layered modes and Duotone still duplicate.
+#[test]
+fn duplicate_layer_is_refused_only_in_the_modes_without_layers() {
+    let converted = |from: &str, steps: &[(&str, Value)]| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 16, "height": 16, "mode": from, "depth": 8, "background": "white"})).unwrap();
+        for (id, params) in steps {
+            s.execute(id, params.clone()).unwrap();
+        }
+        assert!(s.active().unwrap().active_layer.is_some(), "only the mode can refuse it");
+        s
+    };
+    for (from, to, label) in [
+        ("rgb", "image.mode.indexedColor", "Indexed Color mode"),
+        ("gray", "image.mode.bitmap", "Bitmap mode"),
+        ("rgb", "image.mode.multichannel", "Multichannel mode"),
+    ] {
+        let mut s = converted(from, &[(to, json!({}))]);
+        let why = s.disabled_reason("layer.duplicate");
+        assert!(why.as_deref().is_some_and(|w| w.contains(label)), "{label}: {why:?}");
+        let doc_before = s.active().unwrap().doc.clone();
+        let hist_before = s.active().unwrap().history.entries();
+        for params in [json!({}), json!({"inPlace": true, "withLinks": true}), json!({"document": "new"})] {
+            let err = s.execute("layer.duplicate", params.clone()).unwrap_err();
+            assert!(matches!(err, EngineError::Disabled(..)), "{label} {params}: got {err:?}");
+        }
+        assert_eq!(s.documents().len(), 1, "{label}: made a document");
+        assert!(std::sync::Arc::ptr_eq(&doc_before, &s.active().unwrap().doc), "{label}: touched the document");
+        assert_eq!(s.active().unwrap().history.entries(), hist_before, "{label}: touched History");
+    }
+    for (from, steps) in
+        [("rgb", vec![]), ("gray", vec![]), ("cmyk", vec![]), ("lab", vec![]), ("gray", vec![("image.mode.duotone", json!({"type": "monotone"}))])]
+    {
+        let mut s = converted(from, &steps);
+        let before = s.active().unwrap().doc.layer_count();
+        s.execute("layer.duplicate", json!({})).unwrap_or_else(|e| panic!("{from} {steps:?}: {e}"));
+        assert!(s.active().unwrap().doc.layer_count() > before, "{from} {steps:?}: no copy");
+    }
+}

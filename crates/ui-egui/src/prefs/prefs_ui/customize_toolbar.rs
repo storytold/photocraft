@@ -35,7 +35,13 @@
 //! button (#25470). Each is an icon-only toggle whose tooltip is also its accessible name, reported toggled or not; on,
 //! its icon sits on a filled plate, off, the icon stands alone. Done writes the five with the lists (`showMore`,
 //! `showColors`, `showQuickMask`, `showScreenMode`, `showAddImages` of `edit.toolbar`); Restore Defaults turns them all on; Cancel drops the changes. The fields of those names read and set
-//! them over the control channel.
+//! them over the control channel. While the dialog is open the toolbar itself follows the row ([`live_show`], #28257): a
+//! toggle or Restore Defaults shows or hides the buttons at once, and a dialog left without Done gives back the stored
+//! toolbar. The lists and a loaded preset show in the toolbar only after Done.
+//!
+//! Under it, the Disable Shortcuts for Hidden Toolbar Extras checkbox (#12594), off by default: with it on the extra
+//! tools answer no key. While the "…" toggle is off it reads on and is disabled, and Done stores it on; turning "…" back
+//! on brings back its own value. Restore Defaults turns it off. Its field is `disableHiddenShortcuts`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
@@ -44,6 +50,7 @@ use std::sync::Arc;
 use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource};
 use craft::keymap::{Chord, CommandKind};
 use craft::ui::buttons::ToggleButton;
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
     Bind, CollectionEvent, DragScope, DropAt, DropKind, DropPlace, Gap, ListDrag, Props as _, ReorderRule, RowPreview, SelectMode, Show as _,
     ShowCollection as _, ShowContainer as _,
@@ -91,6 +98,9 @@ pub(super) const SHOW: [(&str, &str, &str); 5] = [
     ("showAddImages", "image-plus", "Add or generate images"),
 ];
 
+/// The checkbox's field and `edit.toolbar` flag.
+const DISABLE_SHORTCUTS: &str = "disableHiddenShortcuts";
+
 /// The footer index of Restore Defaults: the extra buttons count from 2, after Done and Cancel.
 const RESTORE_DEFAULTS: usize = 2;
 /// The footer index of Clear Tools.
@@ -114,6 +124,11 @@ pub struct ToolLists {
     pub extras: Vec<Vec<String>>,
     /// The Show toggles as set in the dialog, in [`SHOW`] order; while `restored`, they all show on.
     pub show: [bool; 5],
+    /// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order; while `restored`, they are all on.
+    /// They differ from `show` only after Load Preset…, whose flags wait for Done.
+    live: [bool; 5],
+    /// Disable Shortcuts for Hidden Toolbar Extras as set in the dialog; [`Self::shortcuts_disabled`] is what it shows.
+    pub disable_hidden_shortcuts: bool,
     pub preset: Option<String>,
     /// The letters the presets loaded since the open set, by tool name (`""`: none), a later preset's over an earlier
     /// one's: Done keeps them all, unchecked as a preset's letters are, so loading a preset that doesn't name a tool keeps
@@ -128,7 +143,8 @@ impl ToolLists {
     fn of(toolbar: &ToolbarCustomization) -> Self {
         let ToolbarLayout { toolbar: groups, extras } = toolbar.layout();
         let show = [toolbar.show_more, toolbar.show_colors, toolbar.show_quick_mask, toolbar.show_screen_mode, toolbar.show_add_images];
-        ToolLists { toolbar: groups, extras, show, preset: None, preset_letters: BTreeMap::new(), restored: false }
+        let disable_hidden_shortcuts = toolbar.disable_hidden_shortcuts;
+        ToolLists { toolbar: groups, extras, show, live: show, disable_hidden_shortcuts, preset: None, preset_letters: BTreeMap::new(), restored: false }
     }
 
     /// The `edit.toolbar` params that make these lists, the Show toggles as the row shows them (all on after Restore
@@ -145,6 +161,7 @@ impl ToolLists {
         for ((flag, ..), on) in SHOW.iter().zip(self.shown()) {
             params[*flag] = json!(on);
         }
+        params[DISABLE_SHORTCUTS] = json!(self.shortcuts_disabled());
         params
     }
 
@@ -152,7 +169,8 @@ impl ToolLists {
     /// the layout itself places it), and every Show toggle on. The toggles as they were stay behind `restored`, so
     /// taking it back over the control channel brings them back. A loaded preset is dropped with its letters.
     pub(super) fn restore_defaults(&mut self) {
-        *self = ToolLists { show: self.show, restored: true, ..ToolLists::of(&ToolbarCustomization::default()) };
+        let ToolLists { show, live, disable_hidden_shortcuts, .. } = *self;
+        *self = ToolLists { show, live, disable_hidden_shortcuts, restored: true, ..ToolLists::of(&ToolbarCustomization::default()) };
     }
 
     /// The Show toggles as the dialog shows them and Done writes them, in [`SHOW`] order.
@@ -160,14 +178,46 @@ impl ToolLists {
         if self.restored { [true; 5] } else { self.show }
     }
 
+    /// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order.
+    fn live(&self) -> [bool; 5] {
+        if self.restored { [true; 5] } else { self.live }
+    }
+
     /// Turns the Show toggle at `at` ([`SHOW`] order) on or off; the others keep what they show.
     pub(crate) fn set_shown(&mut self, at: usize, on: bool) {
-        let mut show = self.shown();
-        if let Some(flag) = show.get_mut(at) {
+        self.take_restored();
+        if let Some(flag) = self.show.get_mut(at) {
             *flag = on;
         }
-        self.show = show;
-        self.restored = false;
+        if let Some(flag) = self.live.get_mut(at) {
+            *flag = on;
+        }
+    }
+
+    /// Whether the "…" slot is off, which holds the checkbox on.
+    fn extras_unreachable(&self) -> bool {
+        !self.shown()[0]
+    }
+
+    /// Disable Shortcuts for Hidden Toolbar Extras as the dialog shows it and Done writes it.
+    pub(crate) fn shortcuts_disabled(&self) -> bool {
+        self.extras_unreachable() || (!self.restored && self.disable_hidden_shortcuts)
+    }
+
+    /// Turns Disable Shortcuts for Hidden Toolbar Extras on or off; the Show toggles keep what they show.
+    pub(crate) fn set_shortcuts_disabled(&mut self, on: bool) {
+        self.take_restored();
+        self.disable_hidden_shortcuts = on;
+    }
+
+    /// Makes what Restore Defaults shows the dialog's own values, before one of them changes.
+    fn take_restored(&mut self) {
+        if self.restored {
+            self.show = [true; 5];
+            self.live = [true; 5];
+            self.disable_hidden_shortcuts = false;
+            self.restored = false;
+        }
     }
 
     /// Clear Tools: every Toolbar group moves, in order, to the front of Extra Tools.
@@ -901,6 +951,20 @@ fn show_row(ui: &mut egui::Ui, lists: &mut ToolLists) {
     });
 }
 
+/// The Disable Shortcuts for Hidden Toolbar Extras checkbox, on and disabled while the "…" toggle is off.
+fn shortcuts_row(ui: &mut egui::Ui, lists: &mut ToolLists) {
+    let shown = lists.shortcuts_disabled();
+    let mut on = shown;
+    Checkbox::new(Bind::bound(&mut on))
+        .label(tl!("Disable Shortcuts for Hidden Toolbar Extras"))
+        .tooltip(tl!("Tools in Extra Tools do not answer their shortcut keys"))
+        .enabled(!lists.extras_unreachable())
+        .show(ui);
+    if on != shown {
+        lists.set_shortcuts_disabled(on);
+    }
+}
+
 impl StackDialog for CustomizeToolbarDialog {
     type Result = Customized;
 
@@ -917,9 +981,9 @@ impl StackDialog for CustomizeToolbarDialog {
             FooterButton::new(label(tl!("Save Preset…")), DialogRole::Other).stays_open(true),
             FooterButton::new(label(tl!("Load Preset…")), DialogRole::Other).stays_open(true),
         ];
-        // The lists take what the window has left after the title, the help text and the Show row (about 240 points), up
-        // to 440 and at least 120, so the dialog fits a short window.
-        let height = (ui.ctx().content_rect().height() - 240.0).clamp(120.0, 440.0);
+        // The lists take what the window has left after the title, the help text, the Show row and the checkbox (about 270
+        // points), up to 440 and at least 120, so the dialog fits a short window.
+        let height = (ui.ctx().content_rect().height() - 270.0).clamp(120.0, 440.0);
         let shown = FormDialog::new(label(tl!("Customize Toolbar")), Bind::bound(&mut *lists))
             .ok_label(label(tl!("Done")))
             .button_place(ButtonPlace::Side)
@@ -951,6 +1015,8 @@ impl StackDialog for CustomizeToolbarDialog {
                 }
                 ui.add_space(8.0);
                 show_row(ui, lists);
+                ui.add_space(4.0);
+                shortcuts_row(ui, lists);
                 true
             });
         // A field its row no longer shows wholly (scrolled away, moved, cleared) cannot lose focus where the edit sees it:
@@ -996,6 +1062,7 @@ impl StackDialog for CustomizeToolbarDialog {
             for ((flag, ..), on) in SHOW.iter().zip(self.lists.shown()) {
                 fields[*flag] = json!(on);
             }
+            fields[DISABLE_SHORTCUTS] = json!(self.lists.shortcuts_disabled());
             fields
         })
     }
@@ -1023,6 +1090,15 @@ impl StackDialog for CustomizeToolbarDialog {
                     }
                 }
             }
+            DISABLE_SHORTCUTS => {
+                let on = value.as_bool().ok_or("`disableHiddenShortcuts` is true or false")?;
+                if !on && self.lists.extras_unreachable() {
+                    return Err("`disableHiddenShortcuts` stays on while `showMore` is off".to_string());
+                }
+                if on != self.lists.shortcuts_disabled() {
+                    self.lists.set_shortcuts_disabled(on);
+                }
+            }
             // The Show toggles, by their `edit.toolbar` flag.
             _ => {
                 let Some(at) = SHOW.iter().position(|(flag, ..)| *flag == field) else {
@@ -1035,6 +1111,12 @@ impl StackDialog for CustomizeToolbarDialog {
         ctx.request_repaint();
         Ok(())
     }
+}
+
+/// The Show flags the toolbar draws while the dialog is open, in [`SHOW`] order (#28257); `None` while it is closed, when
+/// the stored flags count.
+pub(crate) fn live_show(app: &PhotocraftApp) -> Option<[bool; 5]> {
+    app.framework.dialogs.get_by_id::<CustomizeToolbarDialog>(dialog_key()).map(|dialog| dialog.lists.live())
 }
 
 /// Opens the dialog on the stored layout. It needs no document.
@@ -1178,7 +1260,16 @@ pub(super) fn load_preset(app: &mut PhotocraftApp, bytes: &[u8]) -> Result<Value
     let dialog = app.framework.dialogs.get_mut_by_id::<CustomizeToolbarDialog>(dialog_key()).ok_or("the Customize Toolbar dialog closed")?;
     let mut preset_letters = std::mem::take(&mut dialog.lists.preset_letters);
     preset_letters.extend(reply["letters"].as_object().into_iter().flatten().filter_map(|(name, l)| Some((name.clone(), l.as_str()?.to_string()))));
-    let lists = ToolLists { toolbar: groups("toolbar")?, extras: groups("extras")?, show, preset: Some(data), preset_letters, restored: false };
+    let lists = ToolLists {
+        toolbar: groups("toolbar")?,
+        extras: groups("extras")?,
+        show,
+        live: dialog.lists.live(),
+        disable_hidden_shortcuts: reply[DISABLE_SHORTCUTS].as_bool().unwrap_or(false),
+        preset: Some(data),
+        preset_letters,
+        restored: false,
+    };
     // Done stores the preset's letters with the lists, so they are the letters its own letter edits compare with.
     for (name, loaded) in reply["letters"].as_object().into_iter().flatten() {
         let (Some(tool), Some(loaded)) = (Tool::from_name(name), loaded.as_str()) else { continue };
@@ -1222,3 +1313,11 @@ mod customize_toolbar_show_row_tests;
 #[cfg(test)]
 #[path = "../../customize_toolbar_no_letter_dash_tests.rs"]
 mod customize_toolbar_no_letter_dash_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_hidden_shortcuts_tests.rs"]
+mod customize_toolbar_hidden_shortcuts_tests;
+
+#[cfg(test)]
+#[path = "../../customize_toolbar_show_live_tests.rs"]
+mod customize_toolbar_show_live_tests;

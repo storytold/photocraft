@@ -1361,7 +1361,7 @@ fn artboard_edit_rejects_typos_and_keeps_imported_background_actions() {
 }
 
 #[test]
-fn a_layers_array_sets_every_listed_boards_background_in_one_step() {
+fn a_layers_array_sets_every_listed_boards_background_and_size_in_one_step() {
     let mut s = session(8);
     let a = LayerId(s.execute("layer.new.artboard", json!({"rect": [0, 0, 50, 50]})).unwrap()["layer"].as_u64().unwrap());
     let b = LayerId(s.execute("layer.new.artboard", json!({"rect": [200, 0, 50, 50]})).unwrap()["layer"].as_u64().unwrap());
@@ -1382,7 +1382,36 @@ fn a_layers_array_sets_every_listed_boards_background_in_one_step() {
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, 9999], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [], "background": "white"})).is_err());
     assert!(s.execute("layer.artboard.set", json!({"layers": [a.0]})).is_err());
+    // A width that only the second board cannot take changes neither, and a field for one board is refused.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": i32::MAX - 100, "background": "white"})).is_err());
+    for (key, value) in [("layer", json!(a.0)), ("x", json!(5)), ("rect", json!([0, 0, 9, 9])), ("name", json!("N"))] {
+        let mut params = json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 60});
+        params[key] = value;
+        assert!(s.execute("layer.artboard.set", params).is_err(), "{key}");
+    }
+    // A value of the wrong type refuses the whole edit instead of applying the rest.
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 60, "background": 5})).is_err());
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 60, "color": 5})).is_err());
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": "bad", "height": 60})).is_err());
+    // A size without `resizeLayers` is refused whole, so it never reads like the older background-only request.
+    for marker in [json!(null), json!(false), json!(1)] {
+        let params = json!({"layers": [a.0, b.0], "width": 60, "background": "white", "resizeLayers": marker});
+        assert!(s.execute("layer.artboard.set", params).is_err(), "{marker}");
+    }
+    assert!(s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "height": 60})).is_err());
     assert_eq!(s.active().unwrap().history.entries().len(), n);
+    // A width alone keeps each board's corner, height and background, and the canvas grows to show both (#33254).
+    s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "width": 120, "color": null})).unwrap();
+    for (id, x) in [(a, 0), (b, 200)] {
+        let board = doc(&s).layer(id).and_then(Layer::artboard).unwrap();
+        assert_eq!((board.rect, board.background), (Rect::new(x, 0, x + 120, 50), ArtboardBackground::Black));
+    }
+    assert!(doc(&s).size.width >= 320);
+    // A resize keeps each board's stored preset name, as for one board (#31352).
+    s.execute("layer.artboard.set", json!({"layer": a.0, "preset": "iPhone 8/7/6"})).unwrap();
+    s.execute("layer.artboard.set", json!({"layers": [a.0, b.0], "resizeLayers": true, "height": 90})).unwrap();
+    let board = doc(&s).layer(a).and_then(Layer::artboard).unwrap();
+    assert_eq!((board.rect.height(), board.preset.as_str()), (90, "iPhone 8/7/6"));
 }
 
 #[test]

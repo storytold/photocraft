@@ -218,9 +218,10 @@ impl BridgeClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let challenge = match exchange(conn, id, &request_line(id, CHALLENGE_METHOD, &json!({"clientNonce": client_nonce}))?).await? {
             Ok(challenge) => challenge,
-            Err(AutomationError::App(e)) => {
+            Err(AutomationError::App(_) | AutomationError::ReportedApp { .. }) => {
+                // The listener's own text is not repeated: it may be any process on that port.
                 return Ok(Err(AutomationError::Bridge(format!(
-                    "{} refused challenge authentication ({e}): it is not PhotoCraft, or a PhotoCraft too old to support it (update the app); the control token was not sent",
+                    "{} refused challenge authentication: it is not PhotoCraft, or a PhotoCraft too old to support it (update the app); the control token was not sent",
                     self.addr
                 ))));
             }
@@ -238,7 +239,13 @@ impl BridgeClient {
         };
         let proof = handshake_proof(&self.token, ProofRole::Client, &client_nonce, server_nonce)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        Ok(exchange(conn, id, &request_line(id, AUTH_METHOD, &json!({"proof": proof}))?).await?.map(|_| ()))
+        // A refusal of the proof is its own error, not the app's reply to a command: no request
+        // was sent, and the app's text is not kept.
+        Ok(match exchange(conn, id, &request_line(id, AUTH_METHOD, &json!({"proof": proof}))?).await? {
+            Ok(_) => Ok(()),
+            Err(AutomationError::App(_) | AutomationError::ReportedApp { .. }) => Err(AutomationError::AuthRefused(self.addr.clone())),
+            Err(e) => Err(e),
+        })
     }
 }
 

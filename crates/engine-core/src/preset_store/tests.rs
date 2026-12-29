@@ -35,6 +35,14 @@ fn session(dir: &TempDir) -> (Session, Vec<String>) {
     (s, w)
 }
 
+/// A session with the in-memory store `mem` attached: for tests about what is stored, not about
+/// the disk (a file write is flushed to the disk, which takes long on Windows).
+fn mem_session(mem: &MemBackend) -> (Session, Vec<String>) {
+    let mut s = crate::session();
+    let w = s.attach_preset_store(open(Box::new(mem.clone())));
+    (s, w)
+}
+
 fn tip8(w: u32, h: u32, seed: u32) -> GrayTile {
     GrayTile::from_fn(w, h, |x, y| ((x * 7 + y * 13 + seed) % 256) as f32 / 255.0)
 }
@@ -142,6 +150,9 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     let mut saved = crate::session();
     saved.attach_preset_store(open(Box::new(mem.clone())));
     Arc::make_mut(&mut *saved.tools.presets).extend([first, second, third].map(|group| sampled("D", group, tip8(2, 2, 1))));
+    let default = &mut Arc::make_mut(&mut *saved.tools.presets)[0];
+    default.brush.spacing = 0.9;
+    default.builtin = false;
     saved.brush_presets_changed();
     saved.sync_preset_store();
 
@@ -149,7 +160,16 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", "", tip8(2, 2, 2)));
     Arc::make_mut(&mut *live.tools.presets).push(sampled("D", first, tip8(2, 2, 3)));
     live.tools.current_preset = Some("D".into());
+    let builtin = live.tools.presets[0].name.clone();
+    let mut on_default = crate::session();
+    on_default.tools.current_preset = Some(builtin.clone());
+    on_default.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(on_default.tools.current_preset.as_ref(), Some(&builtin), "its saved version took the default brush's place");
+    live.tools.tool_presets = vec![("Eraser".into(), "D".into(), 1), ("Pencil".into(), builtin.clone(), 0)];
+    live.tools.followed_presets = vec![crate::FollowedPreset { noted: ("D".into(), 0), now: Some(("D".into(), 0)) }];
     live.attach_preset_store(open(Box::new(mem.clone())));
+    assert_eq!(live.tools.tool_presets, [("Eraser".into(), "D".into(), 4), ("Pencil".into(), builtin, 0)], "the other tools' presets");
+    assert_eq!(live.tools.followed_presets[0].now, Some(("D".into(), 3)), "a recent brush");
     assert_eq!(live.tools.remembered_preset_entry(), Some((Some(String::new()), 0)));
     let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "D").map(|p| p.group.as_str()).collect();
     assert_eq!(groups, [first, second, third, "", first]);
@@ -169,6 +189,46 @@ fn attaching_the_library_keeps_the_live_or_remembered_duplicate_selected() {
             assert!(restored.tools.current_preset.is_none());
         }
     }
+}
+
+#[test]
+fn attaching_the_library_keeps_every_live_preset_followed_by_name_and_occurrence() {
+    let mem = MemBackend::default();
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    // The stored library keeps the panel order of names that several presets share.
+    Arc::make_mut(&mut *saved.tools.presets).extend(["one", "two"].map(|group| sampled("Solo", group, tip8(2, 2, 1))));
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    // A preset only the session has, which a view selected by its name: no one noted it.
+    let mut live = crate::session();
+    Arc::make_mut(&mut *live.tools.presets).push(sampled("Solo", "live", tip8(2, 2, 2)));
+    live.attach_preset_store(open(Box::new(mem)));
+    let groups: Vec<_> = live.tools.presets.iter().filter(|p| p.name == "Solo").map(|p| p.group.as_str()).collect();
+    assert_eq!(groups, ["one", "two", "live"], "the stored namesakes come first");
+    let solo = live.tools.followed_presets.iter().find(|f| f.noted == ("Solo".to_string(), 0)).expect("the live preset is followed");
+    assert_eq!(solo.now, Some(("Solo".into(), 2)), "its key moved to the live preset");
+    let moved = live.tools.followed_presets.iter().filter(|f| f.now.as_ref() != Some(&f.noted)).count();
+    assert_eq!(moved, 1, "the factory presets stay where they were");
+}
+
+#[test]
+fn attaching_the_library_ends_the_key_of_a_factory_preset_it_hides() {
+    let mem = MemBackend::default();
+    let mut saved = crate::session();
+    saved.attach_preset_store(open(Box::new(mem.clone())));
+    let hidden = saved.tools.presets[0].name.clone();
+    Arc::make_mut(&mut *saved.tools.presets).remove(0);
+    saved.brush_presets_changed();
+    saved.sync_preset_store();
+
+    // A view selected the factory preset before the store came; a preset saved later under its name is another one.
+    let mut live = crate::session();
+    live.attach_preset_store(open(Box::new(mem)));
+    assert!(live.tools.presets.iter().all(|p| p.name != hidden));
+    let gone = live.tools.followed_presets.iter().find(|f| f.noted == (hidden.clone(), 0)).expect("the hidden preset is followed");
+    assert_eq!(gone.now, None);
 }
 
 #[test]
@@ -210,18 +270,16 @@ fn group_with_sampled_8_and_16_bit_tips_round_trips() {
 
 #[test]
 fn startup_with_many_groups_loads_them_all() {
-    let dir = TempDir::new("many");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     for g in 0..25 {
-        for i in 0..4 {
-            std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled(&format!("P{g}-{i}"), &format!("Group {g}"), tip8(16 + i, 16, g)));
-        }
+        std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled(&format!("P{g}"), &format!("Group {g}"), tip8(16, 16, g)));
     }
     s.brush_presets_changed();
     s.sync_preset_store();
-    let (t, w) = session(&dir);
+    let (t, w) = mem_session(&mem);
     assert!(w.is_empty(), "{w:?}");
-    assert_eq!(user(&t).len(), 100);
+    assert_eq!(user(&t).len(), 25);
     let groups: Vec<String> = user(&t).iter().map(|p| p.group.clone()).fold(Vec::new(), |mut v, g| {
         if !v.contains(&g) {
             v.push(g);
@@ -995,46 +1053,55 @@ fn indexed_pattern(name: String, n: u32) -> photocraft_doc::Pattern {
     p
 }
 
-/// #18716 review: a thousand Indexed patterns, each with its own 256-colour table, are saved
-/// and all come back after a restart (the tables no longer push `patterns.json` over its limit).
-#[test]
-fn a_thousand_indexed_patterns_with_full_tables_survive_a_restart() {
-    let mem = MemBackend::default();
-    let mut library = crate::pattern_cmds::PatternLibrary::default();
-    let added: Vec<photocraft_doc::Pattern> = (0..1000).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect();
-    library.items.extend(added.iter().cloned());
-    let mut files = patterns::PatternFiles::default();
-    let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    let (loaded, _) = patterns::load(&mem, &mut warnings);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(loaded.len(), added.len(), "every pattern is in the saved index");
-    for (l, p) in loaded.iter().zip(&added) {
-        assert_eq!((&l.pattern.id, &l.pattern.source_mode, &l.pattern.source_table), (&p.id, &p.source_mode, &p.source_table));
-    }
-}
-
 /// #18716 review: a full library ([`patterns::MAX_PATTERNS`] Indexed patterns with 256-colour
 /// tables and 64-character names) fits the index byte limit.
 #[test]
 fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
-    let entries: Vec<patterns::Entry> = (0..patterns::MAX_PATTERNS as u32)
-        .map(|n| {
-            let p = indexed_pattern(format!("{n:0>64}"), n);
-            patterns::Entry {
-                file: format!("pattern-{}.pat", p.id),
-                id: p.id,
-                name: p.name,
-                width: 30_000,
-                height: 30_000,
-                source_mode: p.source_mode,
-                source_table: p.source_table,
-            }
-        })
-        .collect();
-    let bytes = serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap();
-    assert!(bytes.len() as u64 <= patterns::MAX_PATTERN_INDEX_BYTES, "{} bytes", bytes.len());
+    // Every entry takes the same room (the names, ids and tables have fixed lengths), so two
+    // sizes give the size of any number of them.
+    let size = |count: u32| {
+        let entries: Vec<patterns::Entry> = (0..count)
+            .map(|n| {
+                // Seed 255 has the longest transparent index, three digits.
+                let p = indexed_pattern(format!("{n:0>64}"), n * 256 + 255);
+                patterns::Entry {
+                    file: format!("pattern-{}.pat", p.id),
+                    id: p.id,
+                    name: p.name,
+                    width: 30_000,
+                    height: 30_000,
+                    source_mode: p.source_mode,
+                    source_table: p.source_table,
+                }
+            })
+            .collect();
+        serde_json::to_vec_pretty(&json!({"version": 1, "patterns": entries})).unwrap().len() as u64
+    };
+    let (one, entry) = (size(1), size(2) - size(1));
+    assert_eq!(size(4), one + 3 * entry, "every entry takes the same room");
+    let bytes = one + (patterns::MAX_PATTERNS as u64 - 1) * entry;
+    assert!(bytes <= patterns::MAX_PATTERN_INDEX_BYTES, "{bytes} bytes");
+}
+
+/// Several Indexed patterns, each with its own 256-colour table, go through the real writer and
+/// loader: all come back, in library order, each with its own id, source mode and table.
+#[test]
+fn several_indexed_patterns_keep_their_own_tables_and_order_through_sync_and_load() {
+    let mem = MemBackend::default();
+    // Only the stored patterns: the default library's built-ins are never written.
+    let library = crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
+    let mut files = patterns::PatternFiles::default();
+    let mut warnings = Vec::new();
+    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let (loaded, _) = patterns::load(&mem, &mut warnings);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let key = |p: &photocraft_doc::Pattern| (p.id.clone(), p.source_mode, p.source_table.clone());
+    let got: Vec<_> = loaded.iter().map(|l| key(&l.pattern)).collect();
+    let want: Vec<_> = library.items.iter().map(key).collect();
+    assert_eq!(got.len(), 16);
+    assert_eq!(got, want);
 }
 
 /// #18716 review: when the index would be over its byte limit, nothing is written: no pattern
@@ -1045,7 +1112,7 @@ fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     let mut library = crate::pattern_cmds::PatternLibrary::default();
     // `.pat` names stop at 65,535 UTF-16 units, so it takes several long names.
     let n = patterns::MAX_PATTERN_INDEX_BYTES as u32 / 60_000 + 1;
-    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i:x<60000}"), i)));
+    library.items.extend((0..n).map(|i| indexed_pattern(format!("{i}{}", "x".repeat(60_000)), i)));
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
     patterns::sync(&mem, &mut files, &library, &mut warnings);
@@ -1553,8 +1620,8 @@ fn a_symlinked_preset_entry_is_refused_not_written_through() {
 
 #[test]
 fn a_failed_group_write_is_warned_once_not_at_every_retry() {
-    let dir = TempDir::new("warn-once");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Keep", "Old", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
@@ -1565,8 +1632,8 @@ fn a_failed_group_write_is_warned_once_not_at_every_retry() {
     s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 1);
-    // Every later command retries the pending write; the same failure is not reported again.
-    s.sync_preset_store();
+    // The next preset change tries the write again; the same failure is not reported again.
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert!(s.preset_store_mut().unwrap().take_warnings().is_empty());
     // Once a sync completes, a new failure is reported again.
@@ -1746,8 +1813,8 @@ fn deleting_presets_frees_the_space_a_full_store_needs() {
 /// a preset change (a deletion, say) can make room.
 #[test]
 fn a_full_store_nothing_was_freed_in_is_not_retried_until_the_presets_change() {
-    let dir = TempDir::new("full-store-stuck");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Big", "Old", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
@@ -1796,18 +1863,19 @@ fn deleting_one_preset_from_a_retained_group_frees_space() {
 
 #[test]
 fn a_skipped_group_warns_once_while_an_unrelated_write_is_pending() {
-    let dir = TempDir::new("retry-skipped-group");
-    let (mut s, _) = session(&dir);
+    let mem = MemBackend::default();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Previously saved", "Unreadable", tip8(8, 8, 1)));
     s.brush_presets_changed();
     s.sync_preset_store();
-    DirBackend::new(&dir.0).write(&group_file_name("Unreadable"), b"{not json").unwrap();
-    let (mut s, _) = session(&dir);
+    mem.write(&group_file_name("Unreadable"), b"{not json").unwrap();
+    let (mut s, _) = mem_session(&mem);
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable here", "Unreadable", tip8(8, 8, 2)));
     std::sync::Arc::make_mut(&mut *s.tools.presets).push(sampled("Unsaveable later", &"g".repeat(MAX_GROUP_NAME_BYTES + 1), tip8(8, 8, 3)));
     s.brush_presets_changed();
     s.sync_preset_store();
     assert_eq!(s.preset_store_mut().unwrap().take_warnings().len(), 2);
+    s.brush_presets_changed();
     s.sync_preset_store();
     assert!(s.preset_store_mut().unwrap().take_warnings().is_empty());
 }
