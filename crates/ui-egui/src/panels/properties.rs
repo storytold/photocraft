@@ -77,6 +77,10 @@ mod transform_union_tests;
 mod mixed_selection_page_tests;
 
 #[cfg(test)]
+#[path = "group_mixed_page_tests.rs"]
+mod group_mixed_page_tests;
+
+#[cfg(test)]
 #[path = "properties_type_size_in_box_tests.rs"]
 mod type_size_in_box_tests;
 
@@ -95,30 +99,57 @@ enum MixedPage {
     Layer(LayerId),
 }
 
-/// The page for `selected`, the pairs the reference application was measured on: two smart objects, a smart object
-/// beside a pixel layer and a type layer beside a pixel layer show none; a live shape beside a pixel layer shows the
-/// shape's own page. Other selections (more layers, a hidden layer, the Background, a group) keep the active layer's page.
+/// The page for `selected`, the selections the reference application was measured on. No Properties: a group alone; a
+/// group with one or two pixel layers, at least one of them outside it; two smart objects, a smart object beside a pixel layer, a
+/// type layer beside a pixel layer; three smart objects; two pixel layers with a type layer; an artboard beside a pixel
+/// layer, inside it or not (#30103). A live shape beside a pixel layer shows the shape's own page. Other selections
+/// (a hidden layer, the Background, a frame, kinds not measured) keep the active layer's page.
 fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage {
-    if selected.len() != 2 {
+    if selected.is_empty() {
         return MixedPage::Active;
     }
-    let (mut raster, mut text, mut smart, mut live) = (0, 0, 0, Vec::new());
+    let (mut raster, mut text, mut smart, mut live) = (Vec::new(), 0, 0, Vec::new());
+    let (mut groups, mut boards) = (Vec::new(), Vec::new());
     for id in selected {
         let Some(l) = doc.layer(*id) else { return MixedPage::Active };
-        if !doc.path_of(*id).is_some_and(|p| doc.shown_at(&p)) || l.frame.is_some() || l.artboard().is_some() || doc.is_background(*id) {
+        if !doc.path_of(*id).is_some_and(|p| doc.shown_at(&p)) || l.frame.is_some() || doc.is_background(*id) {
             return MixedPage::Active;
         }
         match &l.content {
-            LayerContent::Raster(_) => raster += 1,
+            LayerContent::Raster(_) => raster.push(*id),
             LayerContent::Text(_) => text += 1,
             LayerContent::Smart(_) => smart += 1,
             LayerContent::Shape(sh) if sh.live.is_some() => live.push(*id),
+            LayerContent::Group(_) if l.artboard().is_some() => boards.push(*id),
+            LayerContent::Group(_) => groups.push(*id),
             _ => return MixedPage::Active,
         }
     }
-    match (raster, text, smart, live.as_slice()) {
-        (0, 0, 2, []) | (1, 0, 1, []) | (1, 1, 0, []) => MixedPage::Empty,
-        (1, 0, 0, [shape]) => MixedPage::Layer(*shape),
+    // A frame is not a group (checked above). A single artboard keeps its page.
+    if groups.len() == 1 && selected.len() == 1 {
+        return MixedPage::Empty;
+    }
+    if selected.len() == 2 && !boards.is_empty() {
+        return match (boards.len(), raster.len()) {
+            (1, 1) => MixedPage::Empty,
+            _ => MixedPage::Active,
+        };
+    }
+    if !boards.is_empty() {
+        return MixedPage::Active;
+    }
+    if let [group] = groups.as_slice() {
+        // One or two pixel layers beside the group, one of them outside it; nothing else was measured.
+        let inside = |id: &LayerId| doc.path_of(*id).zip(doc.path_of(*group)).is_some_and(|(p, g)| p.starts_with(&g));
+        let others_are_pixels = raster.len() + 1 == selected.len() && selected.len() <= 3;
+        return if others_are_pixels && raster.iter().any(|id| !inside(id)) { MixedPage::Empty } else { MixedPage::Active };
+    }
+    if !groups.is_empty() {
+        return MixedPage::Active;
+    }
+    match (raster.len(), text, smart, live.as_slice()) {
+        (0, 0, 2 | 3, []) | (1, 0, 1, []) | (1, 1, 0, []) | (2, 1, 0, []) => MixedPage::Empty,
+        (1, 0, 0, [shape]) if selected.len() == 2 => MixedPage::Layer(*shape),
         _ => MixedPage::Active,
     }
 }
@@ -372,7 +403,7 @@ fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, ou
 /// and leave out corners of the box that hold no layer (#19064); this maps their frames and resamples nothing. Otherwise
 /// the frames of the layers one box would move joined, the box Free Transform opens on them. `None` with one layer
 /// selected, which shows its own frame as before, and when the layers have nothing to frame.
-fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
+pub(super) fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
     if st.selected_layers().len() < 2 {
