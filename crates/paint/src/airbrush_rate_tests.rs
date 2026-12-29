@@ -117,3 +117,29 @@ fn a_rejected_sample_does_not_build_up_through_smoothing() {
     let after = 255.0 * (1.0 - s.rgba(30, 30)[3]);
     assert!(after > click - 5.0, "the rejected sample adds no build-up: {after} against {click}");
 }
+
+/// Smoothing's corner curve holds the arc to the newest brush position back until the next point.
+/// A held brush must not hand the walker that position early: the arc would then be walked back
+/// over and distance-spaced dabs laid twice along it.
+#[test]
+fn a_held_brush_with_the_corner_curve_does_not_walk_back_over_its_arc() {
+    let smoothed = BrushSettings {
+        size: 2.0,
+        spacing: 1.0,
+        smoothing: crate::Smoothing { enabled: true, amount: 0.5, catch_up: false, ..Default::default() },
+        ..brush(true)
+    };
+    let mut generator = DabGenerator::new(&smoothed, 1.0);
+    let (mut dabs, mut dual) = (Vec::new(), Vec::new());
+    let points: Vec<StrokePoint> =
+        (0..12).map(|i| StrokePoint { time: f64::from(i) * 16.0, ..StrokePoint::new(10.0 + f64::from(i) * 12.0, 30.0, 1.0) }).collect();
+    for point in &points {
+        generator.push(&[*point], &mut dabs, &mut dual);
+    }
+    generator.finish(&mut dabs, &mut dual);
+    assert!(dabs.len() > 4, "{} dabs", dabs.len());
+    // Dabs after the two initial ones are laid along a path that only moves forward (the brush is
+    // dragged to the right); repeats at one spot are timed build-up, not a walk back.
+    let back = dabs.windows(2).map(|w| w[0].center.x - w[1].center.x).fold(0.0, f64::max);
+    assert!(back < 1e-6, "the dabs step back by {back}");
+}

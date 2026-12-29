@@ -407,6 +407,18 @@ fn a_launch_out_of_time_keeps_its_files_and_retries() {
     assert!(read_request(&stream, deadline).is_none(), "no files were sent");
 }
 
+/// A file list the primary would drop unanswered (over one request line) must not read as a lost
+/// receipt: the launch keeps its files and opens them itself.
+#[test]
+fn a_file_list_over_the_request_limit_is_not_sent_and_falls_back_to_standalone() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let paths: Vec<String> = (0..MAX_PATHS).map(|i| format!("/{i}/{}", "x".repeat(300))).collect();
+    assert!(matches!(send(&contact, &paths, Instant::now() + Duration::from_secs(5)), Err(SendError::TooLarge(_))));
+    listener.set_nonblocking(true).unwrap();
+    assert!(listener.accept().is_err(), "nothing was sent");
+}
+
 /// Review of #3755, point 2 and the smaller points: who takes part in single-instance.
 #[test]
 fn only_per_user_launches_without_process_options_take_part() {

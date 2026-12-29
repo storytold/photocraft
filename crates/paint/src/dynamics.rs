@@ -1982,7 +1982,16 @@ impl DabGenerator {
                 && p.y.is_finite()
                 && let Some(held) = self.smoother.brush_position()
             {
-                sm.push(StrokePoint { time: p.time, ..held });
+                let held = StrokePoint { time: p.time, ..held };
+                if let Some(curve) = self.curve.as_mut() {
+                    // The curve still holds the arc to the brush back, so the walker would be given
+                    // the arc's end and then walk back along it: draw the arc first, then the hold.
+                    curve.finish(&mut sm);
+                    curve.push(held, &mut sm);
+                    curve.finish(&mut sm);
+                } else {
+                    sm.push(held);
+                }
             }
         }
         self.walk(&sm, dabs, dual);

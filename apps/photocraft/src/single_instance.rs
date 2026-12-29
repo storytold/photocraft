@@ -34,7 +34,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use photocraft_automation::security::{LineRead, generate_token, read_bounded_line, token_matches};
+use photocraft_automation::security::{LineRead, MAX_REQUEST_BYTES, generate_token, read_bounded_line, token_matches};
 use photocraft_ui_egui::{OsEvent, OsEventsFn};
 use serde_json::{Value, json};
 
@@ -389,6 +389,8 @@ pub fn claim_in(dir: &Path, paths: &[String], timing: Timing, transport: &Transp
                 Ok(()) => return Launch::Forwarded,
                 Err(SendError::Retry(reason)) => last = reason,
                 Err(SendError::Unconfirmed(reason)) => return Launch::Unconfirmed(reason),
+                // No retry can fit it into one request line; the running instance never saw it.
+                Err(SendError::TooLarge(reason)) => return Launch::Standalone(reason),
             }
         }
         if Instant::now() >= deadline {
@@ -721,11 +723,23 @@ fn parse_request(line: &str, token: &str) -> Option<(Vec<String>, Duration)> {
 enum SendError {
     Retry(String),
     Unconfirmed(String),
+    /// The request line would exceed what the primary reads, so it would drop it unanswered.
+    TooLarge(String),
+}
+
+/// The request line for `paths`; `wait_ms` is how long the sender will wait for the UI.
+fn open_request(token: &str, paths: &[String], wait_ms: u64) -> Value {
+    json!({"token": token, "open": paths, "wait_ms": wait_ms})
 }
 
 /// Offer `paths` to the primary; `Ok` once its UI has taken them.
 fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), SendError> {
     let retry = |error: std::io::Error| SendError::Retry(error.to_string());
+    // Measured with the longest `wait_ms` and the newline, before connecting: the primary drops a
+    // longer line without a reply, which would read as a lost receipt for files it never saw.
+    if open_request(&contact.token, paths, u64::MAX).to_string().len() + 1 > MAX_REQUEST_BYTES {
+        return Err(SendError::TooLarge(format!("the file list is over {MAX_REQUEST_BYTES} bytes")));
+    }
     let mut stream = Stream::connect(&contact.endpoint, time_left(deadline).map_err(retry)?).map_err(retry)?;
     let prepare = contact.prepares_open && !paths.is_empty();
     if prepare {
@@ -744,7 +758,7 @@ fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), Se
         return Err(SendError::Retry("out of time before sending the files".into()));
     }
     let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
-    let request = json!({"token": contact.token, "open": paths, "wait_ms": wait_ms});
+    let request = open_request(&contact.token, paths, wait_ms);
     let unresolved = |reason| if prepare { SendError::Unconfirmed(reason) } else { SendError::Retry(reason) };
     write_message(&mut stream, &request, deadline).map_err(|error| unresolved(error.to_string()))?;
     match read_flag(&stream, deadline, "ok") {
