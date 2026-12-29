@@ -130,30 +130,51 @@ fn a_jump_past_quick_mask_keeps_the_target() -> Result<(), String> {
     Ok(())
 }
 
-/// Quick Mask is the target while it is on, and the composite after a jump out of it. The mask's thumbnail clicked there
-/// stays the target for after it.
+/// Quick Mask is the target while it is on, and the layer mask after a jump out of it (#32669). The mask's thumbnail clicked
+/// there stays the target for after it.
 #[test]
-fn a_jump_out_of_quick_mask_targets_the_pixels() -> Result<(), String> {
+fn a_jump_out_of_quick_mask_targets_the_layer_mask() -> Result<(), String> {
+    for thumbnail in [false, true] {
+        let mut app = mask_targeted()?;
+        app.run(toolbar::QUICK_MASK, json!({}))?;
+        app.run("edit.fill", json!({"color": "#000000"}))?;
+        if thumbnail {
+            click_mask_thumbnail(&mut app);
+        }
+        jump_back(&mut app, 1)?;
+        assert!(in_quick_mask(&app) && !app.layer_mask_targeted());
+        assert_eq!(app.ui.mask_target, thumbnail);
+        jump_back(&mut app, 1)?;
+        assert!(!in_quick_mask(&app) && app.layer_mask_targeted());
+        assert_eq!(fill_black_hits(&mut app)?, (true, false), "Fill paints on the target");
+    }
+    Ok(())
+}
+
+/// The channel that was the target is not there in the state reached: the layer mask is the target (#32669), although the
+/// pixels were before New Channel.
+#[test]
+fn a_jump_to_before_the_targeted_channel_makes_fill_paint_on_the_mask() -> Result<(), String> {
     let mut app = mask_targeted()?;
-    app.run(toolbar::QUICK_MASK, json!({}))?;
-    app.run("edit.fill", json!({"color": "#000000"}))?;
-    click_mask_thumbnail(&mut app);
-    jump_back(&mut app, 1)?;
-    assert!(in_quick_mask(&app) && app.ui.mask_target);
-    app.run("history.selectState", json!({"state": history(&app).len() - 3}))?;
-    assert!(!in_quick_mask(&app) && !app.layer_mask_targeted());
+    app.run("channel.target", json!({"channel": "composite"}))?;
+    for step in ["select.all", "channel.new", "select.deselect"] {
+        app.run(step, json!({}))?;
+    }
+    jump_back(&mut app, 2)?;
+    assert!(app.layer_mask_targeted() && mask_row_targeted(&app));
+    assert_eq!(fill_black_hits(&mut app)?, (true, false), "Fill paints on the target");
     Ok(())
 }
 
 /// The thumbnail of a mask that is the target stays so while its layer is active and has one. After a channel that was the
-/// target instead, the composite is.
+/// target instead, the layer mask is (#32669), but a vector mask is not.
 #[test]
 fn a_jump_keeps_a_mask_the_target_while_it_is_there() -> Result<(), String> {
     for (kind, thumbnail) in [("layerMask", (true, false)), ("vectorMask", (false, true))] {
         let [add, delete] = ["revealAll", "delete"].map(|command| format!("layer.{kind}.{command}"));
         for (steps, kept) in [
             (["select.all", "select.deselect"], true),
-            (["channel.new", "select.all"], false),
+            (["channel.new", "select.all"], kind == "layerMask"),
             ([delete.as_str(), add.as_str()], true),
             (["layer.new.layer", add.as_str()], false),
         ] {

@@ -42,31 +42,44 @@ fn has_one_ink(doc: &Document) -> bool {
     (0..doc.channels.len()).filter(|i| is_ink(doc, *i)).count() == 1
 }
 
+/// Whether the eye of a colour channel, or of an ink in Multichannel, is on in `v`, a view of `doc`.
+fn shows_colors(doc: &Document, v: &ChannelView) -> bool {
+    match doc.mode {
+        ColorMode::Multichannel => (0..doc.channels.len()).any(|i| is_ink(doc, i) && v.alpha_shown(i)),
+        _ => v.visible_colors(channel_cmds::color_count(doc)) > 0,
+    }
+}
+
 /// Puts `v`, the channel view a jump began with on `start` while `layer` was active, on the state it reached, which is
 /// current in `st`: the target and the eyes stay with their own channels, and a channel that the jump brings back has its
-/// eye off (#28048). If the target is not there, the composite is, with every colour channel shown. Returns whether the
-/// target stayed.
+/// eye off (#28048). If the target is not there, the composite is, or the layer mask of a masked layer after a channel or
+/// the Quick Mask. Then every colour channel is shown, but only if no channel that was shown is there, the Quick Mask aside
+/// (#32669). Returns whether the target stayed.
 ///
-/// Multichannel has no composite: there, every ink becomes the target instead (the first ink, with `all_inks` set), and an
-/// ink that the jump brings back is shown if every ink or the composite was the target.
+/// Multichannel has no composite: an ink is the target instead, the first that was there before the jump, or else the first.
+/// So it is if every ink was the target and the jump brings another back: the target can't be some of several (#28470).
 fn carry_view(st: &mut DocState, start: &Document, layer: Option<LayerId>, v: ChannelView) -> bool {
     use ChannelTarget::{Alpha, Color, Composite, LayerMask, VectorMask};
     let doc = st.doc.clone();
     // The colour channels of another mode are other channels (#29067), and so are the masks of another layer.
     let same_colors = start.mode == doc.mode;
     let same_layer = st.active_layer == layer;
-    let masked = layer.filter(|_| same_layer).and_then(|id| doc.layer(id));
-    // Multichannel has no composite: every ink is the target instead (#19850).
-    let composite = (0..doc.channels.len()).find(|i| is_ink(&doc, *i)).map_or((Composite, false), |i| (Alpha(i), true));
+    let active_layer = st.active_layer.and_then(|id| doc.layer(id));
+    let masked = active_layer.filter(|_| same_layer);
+    let inks: Vec<usize> = (0..doc.channels.len()).filter(|i| is_ink(&doc, *i)).collect();
+    // An ink that the jump brings back is the target only if there is no other.
+    let old_inks: Vec<usize> = inks.iter().copied().filter(|i| doc.channel_in(*i, start).is_some_and(|was| is_ink(start, was))).collect();
+    let composite = (old_inks.first().or(inks.first()).map_or(Composite, |i| Alpha(*i)), false);
     // Where the channel the view counts as `i` is in the state reached. The view can count more channels than `start` has:
     // an ink in `before_quick_mask` that a mode change took away comes last ([`ChannelView::channels`]).
     let place = |i: usize| v.channels.get(i).and_then(|was| doc.channels.iter().position(|now| now.id.is(was)));
+    // Whether the target is a single channel. The composite of a Multichannel document that was just opened is every ink.
+    let single = |target: ChannelTarget, every_ink: bool| target != Composite && (!every_ink || has_one_ink(start));
     // The target, and whether it stands for every ink, in the state reached.
     let follow = |target: ChannelTarget, every_ink: bool| match target {
-        Composite if same_colors && !channel_cmds::uses_multichannel_shortcuts(&doc) => Some((target, false)),
-        Composite => Some(composite),
-        Alpha(_) if every_ink && !has_one_ink(start) => Some(composite),
-        Alpha(i) => place(i).map(|i| (Alpha(i), false)),
+        Alpha(i) if single(target, every_ink) => place(i).map(|i| (Alpha(i), false)),
+        Composite | Alpha(_) if inks.is_empty() => Some(composite),
+        Composite | Alpha(_) => (!old_inks.is_empty()).then_some((composite.0, old_inks.len() == inks.len())),
         Color(_) => same_colors.then_some((target, false)),
         LayerMask => masked.is_some_and(|l| l.mask.is_some()).then_some((target, false)),
         VectorMask => masked.is_some_and(|l| l.vector_mask.is_some()).then_some((target, false)),
@@ -75,7 +88,9 @@ fn carry_view(st: &mut DocState, start: &Document, layer: Option<LayerId>, v: Ch
     let quick_mask = v.quick_mask_targeted(start);
     let target = if quick_mask { doc.quick_mask.is_some().then_some((Composite, false)) } else { follow(v.target, v.all_inks) };
     let stays = target.is_some();
-    let mut target = target.unwrap_or(composite);
+    // Quick Mask, which the composite as the target is while it is on, goes before the layer mask.
+    let mask = !matches!(v.target, LayerMask | VectorMask) && doc.quick_mask.is_none() && active_layer.is_some_and(|l| l.mask.is_some());
+    let mut target = target.unwrap_or(if mask { (LayerMask, false) } else { composite });
     // What leaving Quick Mask targets again (#19853). A mode without inks still knows the saved one.
     let multichannel = doc.mode == ColorMode::Multichannel;
     let mut channels = doc.channel_ids();
@@ -92,34 +107,30 @@ fn carry_view(st: &mut DocState, start: &Document, layer: Option<LayerId>, v: Ch
         None if multichannel && !same_colors => Some(composite),
         saved => saved,
     };
-    if target.1 && doc.quick_mask.is_some() {
-        (target, saved) = ((Composite, false), Some(target));
+    // Quick Mask is the target instead of several inks and of a lost target. Leaving it targets what it kept, or else them.
+    if doc.quick_mask.is_some() && matches!(target.0, Alpha(_)) && !(stays && single(v.target, v.all_inks)) {
+        (target, saved) = ((Composite, false), saved.or(Some(target)));
     }
 
-    let colors_shown = match start.mode {
-        ColorMode::Multichannel => (0..start.channels.len()).any(|i| is_ink(start, i) && v.alpha_shown(i)),
-        _ => v.visible_colors(channel_cmds::color_count(start)) > 0,
-    };
+    let colors_shown = shows_colors(start, &v);
     // With every eye off, the picture is the mask of the active layer.
     let mask_shown = !colors_shown && !v.alpha_visible.contains(&true) && (start.quick_mask.is_none() || v.quick_mask_hidden);
-    let show_all = !stays || mask_shown && !same_layer;
-    // Colour channels and inks that were not there are shown with every other one of them.
-    let every_ink = target.1 || saved.map_or(target.0 == Composite, |ink| ink.1);
-    let show_new = show_all || if same_colors { every_ink } else { colors_shown };
-    let shown = |i: usize| {
-        let was = doc.channel_in(i, start);
-        was.is_some_and(|i| v.alpha_shown(i)) || is_ink(&doc, i) && show_new && (was.is_none() || show_all)
-    };
+    // The colour channels and inks of another mode are shown if any of the ones before were.
+    let shown = |i: usize| doc.channel_in(i, start).map_or(!same_colors && colors_shown && is_ink(&doc, i), |was| v.alpha_shown(was));
     let (alpha_visible, active, one_ink) = ((0..doc.channels.len()).map(shown).collect(), st.active_layer, has_one_ink(&doc));
     let view = &mut st.channel_view;
     (view.target, view.all_inks) = (target.0, target.1 && !one_ink);
-    view.color_hidden = if show_all || !same_colors { vec![!show_new; channel_cmds::color_count(&doc)] } else { v.color_hidden };
+    view.color_hidden = if same_colors { v.color_hidden } else { vec![!colors_shown; channel_cmds::color_count(&doc)] };
     view.alpha_visible = alpha_visible;
+    if (!stays || mask_shown && !same_layer) && !shows_colors(&doc, view) && !view.alpha_visible.contains(&true) {
+        view.color_hidden.clear();
+        inks.iter().for_each(|i| view.set_alpha_visible(*i, true));
+    }
     view.channels = channels;
     view.before_quick_mask = saved.map(|ink| ink.0);
     view.all_inks_before_quick_mask = !one_ink && saved.is_some_and(|ink| ink.1);
     if !stays {
-        (view.layer_mask, view.adjustment_icon) = (None, active);
+        (view.layer_mask, view.adjustment_icon) = (None, active.filter(|_| target.0 != LayerMask));
     }
     channel_cmds::fix_view(st);
     stays
@@ -231,7 +242,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Select History State",
         menu: &[],
         shortcut: None,
-        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,targetKept?}: returns the document to that state in one step; the states after it stay redoable; targetKept: false if the channel that was the target is not in that state, so that the composite is (in Multichannel, which has no composite, every ink is, and an ink that comes back is shown along with every ink), or if another layer is active there"##,
+        params: r##"{"state":index} (History entry as the panel lists them: 0 = oldest, then the current state, then the redo states) → {state,changed,current?,targetKept?}: returns the document to that state in one step; the states after it stay redoable; targetKept: false if the channel that was the target is not in that state, so that the active layer's mask is, else the composite (the Quick Mask while it is on; in Multichannel, which has no composite, one ink: the first that was there before, or else the first), or if another layer is active there"##,
         enabled: can_select,
         run: select_state,
         journal: true,
