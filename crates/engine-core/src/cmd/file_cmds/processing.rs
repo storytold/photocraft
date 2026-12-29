@@ -715,11 +715,13 @@ fn has_live_effects(l: &Layer) -> bool {
 fn bake(doc: &Document, l: &Layer, keep_effects: bool, apply_mask: bool) -> Surface {
     let canvas = doc.bounds();
     let mut tmp = l.clone();
-    tmp.opacity = 1.0;
     tmp.blend = photocraft_color::BlendMode::Normal;
     tmp.visible = true;
     tmp.clipped = false;
     if !keep_effects {
+        // Flatten All Masks leaves both opacities on the layer. Flatten All Layer
+        // Effects renders them into the pixels, including opacity on the stroke.
+        tmp.opacity = 1.0;
         tmp.effects.items.clear();
         tmp.fill_opacity = 1.0;
     }
@@ -758,6 +760,8 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
             // The bake holds only the shown pixels; another variation would undo it.
             l.generative = None;
             l.effects = Default::default();
+            l.blend = photocraft_color::BlendMode::Normal;
+            l.opacity = 1.0;
             l.fill_opacity = 1.0;
             l.fill_cache = None;
             l.psd_blocks.retain(|(k, _)| !matches!(k, b"TySh" | b"SoLd" | b"PlLd" | b"SoLE" | b"vmsk" | b"vsms" | b"vogk" | b"vscg" | b"vstk"));

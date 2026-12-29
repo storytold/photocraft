@@ -660,6 +660,10 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 #[cfg(test)]
+#[path = "file_cmds/flatten_effects_opacity_tests.rs"]
+mod flatten_effects_opacity_tests;
+
+#[cfg(test)]
 #[path = "file_cmds/flatten_effects_clip_base_tests.rs"]
 mod flatten_effects_clip_base_tests;
 
