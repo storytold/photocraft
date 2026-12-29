@@ -128,3 +128,61 @@ fn a_crop_or_resize_after_the_move_keeps_the_origin() {
         assert_eq!(covers(&s), Rect::new(0, 0, 200, 100), "{command}");
     }
 }
+
+/// A Trim that finds nothing to cut is a history step, but the canvas and the footage stay where they are.
+#[test]
+fn a_trim_that_cuts_nothing_keeps_the_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&footage(dir.path(), 160, 120));
+    s.execute("layer.translate", json!({"dx": 100, "dy": 80})).unwrap();
+    let clip = s.active().unwrap().active_layer;
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("cover", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 400, 300), &[0.5, 0.5, 0.5, 1.0]);
+        // Trim has no Transparent pixels while the Background shows.
+        doc.background_mut().unwrap().visible = false;
+        Ok(())
+    })
+    .unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert_eq!(s.active().unwrap().history.past_len(), steps + 1, "the Trim ran");
+    s.set_active_layer(clip);
+    replace(&mut s, &footage(dir.path(), 200, 100));
+    assert_eq!(covers(&s), Rect::new(100, 80, 300, 180));
+}
+
+/// Frames away from the origin can need more tiles than they were imported with: the import's limit holds for them too.
+#[test]
+fn moved_frames_stay_within_the_import_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, second) = (footage(dir.path(), 160, 120), footage(dir.path(), 200, 100));
+    // Two frames of one tile each, and of two tiles each beside a tile's edge.
+    let tile = 256 * 256 * 4;
+    for (dx, fits) in [(0, true), (10, true), (100, false)] {
+        let mut s = session(&first);
+        s.execute("layer.translate", json!({"dx": dx, "dy": 0})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let _limit = limits::Scoped::max_footage_bytes(3 * tile);
+        let replaced = s.execute(REPLACE, json!({"path": second}));
+        assert_eq!(replaced.is_ok(), fits, "{dx}: {replaced:?}");
+        assert_eq!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before), !fits, "{dx}");
+    }
+}
+
+/// Past the last tile a saved document can hold, wider footage is refused and nothing changes.
+#[test]
+fn footage_that_would_leave_the_coordinate_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&footage(dir.path(), 160, 120));
+    s.edit("far", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().moved = (i32::MAX - 511, 0);
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert!(s.execute(REPLACE, json!({"path": footage(dir.path(), 300, 100)})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    replace(&mut s, &footage(dir.path(), 200, 100));
+    assert_eq!(covers(&s).x0, i32::MAX - 511);
+}

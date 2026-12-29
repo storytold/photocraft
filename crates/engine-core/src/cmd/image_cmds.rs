@@ -1025,7 +1025,10 @@ fn crop_doc_with_shape_paint(doc: &mut Document, cmd: &str, r: Rect, delete_pixe
         delete_cropped_pixels(&mut doc.layers, r);
     }
     translate_doc(doc, cmd, dx, dy)?;
-    forget_footage_places(&mut doc.layers);
+    // A Trim that finds nothing to cut also comes here, and moves nothing.
+    if r != old_canvas {
+        forget_footage_places(&mut doc.layers);
+    }
     doc.size = Size::new(r.width(), r.height());
     // A Background cannot hold transparent pixels: like an opaque Canvas Size extension, the area
     // an extending Crop adds is filled with the extension (background) colour.

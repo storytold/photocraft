@@ -859,6 +859,33 @@ fn place_beside(doc: &Document, active: Option<photocraft_doc::LayerId>) -> crat
     if on_group { crate::layer_place::Place::AboveNew } else { crate::layer_place::Place::AutoEditable }
 }
 
+/// Moves imported frames by `by`. A frame that reached into one tile can reach into four then, so the limit of the import
+/// ([`MAX_FOOTAGE_BYTES`]) counts again; and no pixel may land where a saved document could not hold it.
+fn move_footage(frames: &mut [Surface], by: (i32, i32)) -> Result<()> {
+    if by == (0, 0) {
+        return Ok(());
+    }
+    let margin = photocraft_geom::TILE_SIZE;
+    let fits = |lo: i32, hi: i32, d: i32| {
+        lo.checked_add(d).and_then(|v| v.checked_sub(margin)).is_some() && hi.checked_add(d).and_then(|v| v.checked_add(margin)).is_some()
+    };
+    let limit = footage_byte_limit();
+    let mut kept = 0u64;
+    for frame in frames {
+        let b = photocraft_compose::bounds::content_bounds(frame);
+        if !b.is_empty() && !(fits(b.x0, b.x1, by.0) && fits(b.y0, b.y1, by.1)) {
+            return Err(EngineError::Other("the layer is too far from the canvas for this footage".into()));
+        }
+        *frame = crate::layer_multi_cmds::shift_surface(frame, by.0, by.1);
+        let tile = u64::from(margin.unsigned_abs()).pow(2) * frame.format().bytes_per_pixel() as u64;
+        kept = kept.saturating_add(tile.saturating_mul(frame.tile_count() as u64));
+        if kept > limit {
+            return Err(EngineError::Other(format!("the footage needs more than {} MiB of frames where the layer is", limit >> 20)));
+        }
+    }
+    Ok(())
+}
+
 fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p
         .get("path")
@@ -875,10 +902,7 @@ fn replace_footage(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // Footage takes the place of the footage before it (#31784). On a blank video layer it lands at the origin.
         if matches!(v.source, photocraft_doc::VideoSource::File { .. }) {
-            let (dx, dy) = v.moved;
-            for frame in &mut frames {
-                *frame = crate::layer_multi_cmds::shift_surface(frame, dx, dy);
-            }
+            move_footage(&mut frames, v.moved)?;
         } else {
             v.moved = (0, 0);
         }
