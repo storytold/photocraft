@@ -97,7 +97,10 @@ pub(crate) fn gpu_picture(app: &mut PhotocraftApp, req: &GpuRequest<'_>) -> Opti
             .or_else(|| ensure_filter_preview(app, idx, ctx))
             .or_else(|| ensure_proxy_preview(app, idx, req.render_zoom))
     {
-        app.navigator_gpu.remove(&doc.id);
+        // Only the document's own canvas sets the Navigator's source, so another view's proxy leaves it alone.
+        if req.host.is_primary(app) {
+            app.navigator_gpu.remove(&doc.id);
+        }
         // These textures hold the document's every layer: under View › Show Active Layer Only (#9705) the CPU canvas
         // draws the filtered preview instead (`canvas_picture`).
         if active_only_key(app, doc) != 0 {

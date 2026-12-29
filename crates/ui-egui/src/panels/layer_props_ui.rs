@@ -237,7 +237,7 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
     // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
     // pattern preview stays "Move".
-    if matches!(layer.content, LayerContent::Smart(_)) && !app.ui.view.pattern_preview {
+    if matches!(layer.content, LayerContent::Smart(_)) && !crate::view_cmds::pattern_preview_on(app) {
         params["stepName"] = json!("Free Transform");
     }
     let params = crate::move_ui::pattern_wrap(app, params);
@@ -729,7 +729,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
-        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation, sm.sampling()),
+        LayerContent::Smart(sm) => {
+            let drawn = layer.surface().map_or(sm.sampling(), |s| photocraft_algo::warp::placement_interp(sm.sampling(), s.format()));
+            smart_object_section(app, ui, layer.id, sm.interpolation, drawn);
+        }
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -855,7 +858,14 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
 fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>, drawn: Interpolation) {
     let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
-    let unpicked = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == drawn).map_or("Bicubic", |(_, _, label)| label);
+    let unpicked = match drawn {
+        Interpolation::Nearest => "Nearest Neighbor",
+        Interpolation::Bilinear => "Bilinear",
+        Interpolation::Bicubic => "Bicubic",
+        Interpolation::BicubicSmoother => "Bicubic Smoother",
+        Interpolation::BicubicSharper => "Bicubic Sharper",
+        Interpolation::BicubicAutomatic => "Bicubic Automatic",
+    };
     let mut picked = current;
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {

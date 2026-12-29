@@ -94,10 +94,15 @@ pub(crate) fn freeform_escape(app: &mut PhotocraftApp) {
 /// the draft stays as it was, marked `commit_failed`, and the error is shown and returned.
 pub(super) fn try_pen_commit(app: &mut PhotocraftApp, closed: bool) -> Result<Option<bool>, String> {
     // This is an explicit commit request; passive frame reconciliation never clears this flag.
-    if let Some(pen) = app.ui.pen.as_mut() {
-        pen.commit_failed = false;
+    let mut retried = None;
+    if let Some(pen) = app.ui.pen.as_mut()
+        && std::mem::take(&mut pen.commit_failed)
+    {
+        retried = pen.owner.as_ref().map(|o| o.document);
     }
     if cancel_stale_pen(app) {
+        // A refused path finished from another document is finished, not interrupted.
+        app.interrupted_pens.retain(|p| Some(p.document()) != retried);
         return if app.ui.pen.is_none() { Ok(None) } else { Err(app.ui.status.clone()) };
     }
     let Some(mut pen) = app.ui.pen.take() else { return Ok(None) };
@@ -260,8 +265,15 @@ pub(super) fn draft_shape_path(app: &PhotocraftApp, pen: &PenPath) -> Option<(Va
 }
 
 /// Does `doc` have the path the Paths panel calls `name`: "work", or a saved path's name?
-fn path_exists(doc: &Document, name: &str) -> bool {
+pub(super) fn path_exists(doc: &Document, name: &str) -> bool {
     doc_path(doc, name).is_some()
+}
+
+/// Does the path of `doc` called `name` have `pen`'s draft as one of its subpaths?
+pub(super) fn path_holds(doc: &Document, name: &str, pen: &PenPath) -> bool {
+    let drawn = pen_path(pen);
+    let Some((path, drawn)) = doc_path(doc, name).zip(drawn.subpaths.first()) else { return false };
+    path.subpaths.iter().any(|sub| same_subpath(sub, drawn))
 }
 
 /// The path the Paths panel calls `name`: "work", or a saved path's name.
