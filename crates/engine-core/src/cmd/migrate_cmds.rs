@@ -4,6 +4,7 @@
 
 use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
+use crate::presets::tools::ToolPreset;
 use serde_json::{Value, json};
 
 use crate::presets::{Group, PresetState};
@@ -11,9 +12,11 @@ use crate::{EngineError, Result, Session};
 
 /// The incoming groups whose name neither the library nor an earlier incoming group has.
 fn new_groups<T>(cur: &[Group<T>], incoming: Vec<Group<T>>) -> Vec<Group<T>> {
+    // Names seen so far: a file of many distinct groups must not rescan the growing library.
+    let mut names: std::collections::HashSet<String> = cur.iter().map(|e| e.name.clone()).collect();
     let mut fresh: Vec<Group<T>> = Vec::new();
     for g in incoming {
-        if !cur.iter().chain(&fresh).any(|e| e.name == g.name) {
+        if names.insert(g.name.clone()) {
             fresh.push(g);
         }
     }
@@ -25,11 +28,16 @@ fn groups<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> Vec<Group<T>>
     v.get(key).cloned().and_then(|g| serde_json::from_value(g).ok()).unwrap_or_default()
 }
 
-fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
+/// The file a call names. `Session::admit` asks for it before dispatch drops a floating selection, so that a call
+/// without one (which the automation rule lets through, for the menu item's message box) leaves the piece floating.
+pub(crate) fn require_path(p: &Value) -> Result<&str> {
+    p.get("path")
         .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })?;
+        .ok_or_else(|| EngineError::BadParams { cmd: "edit.presets.migratePresets".into(), msg: "need `path` to a presets or preferences file".into() })
+}
+
+fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = require_path(p)?;
     let text = std::fs::read_to_string(path).map_err(|e| EngineError::Other(format!("read `{path}`: {e}")))?;
     let root: Value = serde_json::from_str(&text).map_err(|e| EngineError::Other(format!("`{path}` is not JSON: {e}")))?;
     // Accept a full preferences file (has a `presets` section) or a bare presets object.
@@ -39,21 +47,19 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
     let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
-    let styles = new_groups(&ps.styles, groups(&v, "styles"));
+    let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
-    // Tool presets are a flat list, matched by name. Read them like the launch loader does (entry by
-    // entry, checked names), and keep the library within its cap, so what we import survives a restart.
+    // Tool presets are a flat list. Read them like the launch loader does (entry by entry, checked
+    // names), and keep the library within its cap, so what we import survives a restart.
     let mut tool_presets = Vec::new();
     if let Some(arr) = v.get("tool_presets").cloned() {
         let room = crate::presets::tools::MAX_PRESETS.saturating_sub(ps.tool_presets.len());
-        for t in crate::presets::tools::load(arr) {
+        for t in new_tool_presets(&ps.tool_presets, crate::presets::tools::load(arr)) {
             if tool_presets.len() >= room {
                 break;
             }
-            if !ps.tool_presets.iter().chain(&tool_presets).any(|e| e.name == t.name) {
-                tool_presets.push(t);
-            }
+            tool_presets.push(t);
         }
     }
     let (g, st, sh, pt, tp) = (gradients.len(), styles.len(), shapes.len(), pattern_groups.len(), tool_presets.len());
@@ -76,6 +82,27 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     counts.insert("patternGroups".into(), json!(pt));
     counts.insert("toolPresets".into(), json!(tp));
     Ok(json!({"migrated": total, "added": counts}))
+}
+
+/// The presets of `file` the `library` lacks. Presets may share a name (#28405), so each library preset stands for one
+/// of the file's with its name and tool: first one with the same options, then any other. The rest are new, but an
+/// empty name is added only once, as the saved list keeps one.
+fn new_tool_presets(library: &[ToolPreset], file: Vec<ToolPreset>) -> Vec<ToolPreset> {
+    let mut taken = vec![false; library.len()];
+    let mut held = vec![false; file.len()];
+    for same_options in [true, false] {
+        for (new, held) in file.iter().zip(&mut held).filter(|(_, held)| !**held) {
+            let free = library.iter().zip(&mut taken).find(|(old, taken)| {
+                !**taken && old.name == new.name && old.tool.eq_ignore_ascii_case(&new.tool) && (!same_options || old.options == new.options)
+            });
+            if let Some((_, taken)) = free {
+                *taken = true;
+                *held = true;
+            }
+        }
+    }
+    let empty_taken = library.iter().any(|old| old.name.is_empty());
+    file.into_iter().zip(held).filter(|(new, held)| !held && !(empty_taken && new.name.is_empty())).map(|(new, _)| new).collect()
 }
 
 pub fn specs() -> Vec<crate::commands::CommandSpec> {
@@ -136,33 +163,31 @@ mod tests {
     #[test]
     fn each_migrated_preset_kind_marks_preferences_dirty_and_survives_reload() {
         let file = std::env::temp_dir().join(format!("pc-migrate-persist-{}.json", std::process::id()));
-        for (key, incoming) in [
-            ("gradients", json!([{"name": "Imported gradients", "items": []}])),
-            ("styles", json!([{"name": "Imported styles", "items": []}])),
-            ("shapes", json!([{"name": "Imported shapes", "items": []}])),
-            ("pattern_groups", json!([{"name": "Imported patterns", "items": ["Bricks"]}])),
-            ("tool_presets", json!([{"name": "Imported tool", "tool": "brush", "options": {"size": 17.0}}])),
+        for (key, wrapped, incoming) in [
+            ("gradients", false, json!([{"name": "Imported gradients", "items": []}])),
+            ("styles", true, json!([{"name": "Imported styles", "items": []}])),
+            ("shapes", false, json!([{"name": "Imported shapes", "items": []}])),
+            ("pattern_groups", true, json!([{"name": "Imported patterns", "items": ["Bricks"]}])),
+            ("tool_presets", false, json!([{"name": "Imported tool", "tool": "brush", "options": {"size": 17.0}}])),
         ] {
-            for wrapped in [false, true] {
-                let mut s = crate::session();
-                let mut data = json!({});
-                data[key] = incoming.clone();
-                if wrapped {
-                    data = json!({"presets": data});
-                }
-                std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
-                let prefs_rev = s.prefs.rev();
-                let presets_rev = s.presets().revision();
-                let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
-                assert_eq!(r["migrated"], 1, "{key}, wrapped={wrapped}");
-                assert_eq!(s.prefs.rev(), prefs_rev + 1, "{key}, wrapped={wrapped}: preferences must be saved");
-                assert_ne!(s.presets().revision(), presets_rev);
-                let saved = s.prefs_to_json();
-                let mut restored = crate::session();
-                restored.load_prefs_json(&saved).unwrap();
-                let imported = &incoming[0];
-                assert!(restored.prefs_value()["presets"][key].as_array().unwrap().contains(imported), "{key}, wrapped={wrapped}");
+            let mut s = crate::session();
+            let mut data = json!({});
+            data[key] = incoming.clone();
+            if wrapped {
+                data = json!({"presets": data});
             }
+            std::fs::write(&file, serde_json::to_string(&data).unwrap()).unwrap();
+            let prefs_rev = s.prefs.rev();
+            let presets_rev = s.presets().revision();
+            let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+            assert_eq!(r["migrated"], 1, "{key}, wrapped={wrapped}");
+            assert_eq!(s.prefs.rev(), prefs_rev + 1, "{key}, wrapped={wrapped}: preferences must be saved");
+            assert_ne!(s.presets().revision(), presets_rev);
+            let saved = s.prefs_to_json();
+            let mut restored = crate::session();
+            restored.load_prefs_json(&saved).unwrap();
+            let imported = &incoming[0];
+            assert!(restored.prefs_value()["presets"][key].as_array().unwrap().contains(imported), "{key}, wrapped={wrapped}");
         }
         let _ = std::fs::remove_file(file);
     }
@@ -204,6 +229,22 @@ mod tests {
         let r = migrate(&mut s, json!({"tool_presets": many}));
         assert_eq!(s.presets().tool_presets.len(), MAX_PRESETS);
         assert_eq!(r["added"]["toolPresets"], MAX_PRESETS - before);
+        let _ = std::fs::remove_file(file);
+    }
+
+    #[test]
+    fn migrating_keeps_tool_presets_that_share_a_name() {
+        let file = std::env::temp_dir().join(format!("pc-migrate-namesakes-{}.json", std::process::id()));
+        let ink = |size: f64| ToolPreset { name: "Ink".into(), tool: "brush".into(), options: json!({"size": size}) };
+        std::fs::write(&file, json!({"tool_presets": [ink(80.0), ink(20.0)]}).to_string()).unwrap();
+        let mut s = crate::session();
+        s.presets_mut().tool_presets = vec![ink(20.0)];
+        // The second run adds nothing: the library has both.
+        for added in [1, 0] {
+            let r = s.execute("edit.presets.migratePresets", json!({"path": file.to_string_lossy()})).unwrap();
+            assert_eq!(r["added"]["toolPresets"], added);
+            assert_eq!(s.presets().tool_presets, [ink(20.0), ink(80.0)]);
+        }
         let _ = std::fs::remove_file(file);
     }
 
