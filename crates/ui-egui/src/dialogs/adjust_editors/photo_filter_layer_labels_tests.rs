@@ -2,7 +2,7 @@
 //! Picker its swatch opens is titled "Color Picker (Photo Filter Color)", as in the reference application.
 
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::{app_harness, open_picker};
 

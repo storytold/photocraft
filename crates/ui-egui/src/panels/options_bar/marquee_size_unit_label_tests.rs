@@ -2,6 +2,7 @@
 
 use super::constraint_fields;
 use crate::PhotocraftApp;
+use crate::state::Tool;
 use craft::host::{AppInfo, Host};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::contract::ShowContainer as _;
@@ -16,13 +17,13 @@ fn rig(style: &str, unit: Unit, locale: &str) -> (Fixture, Rc<RefCell<Box<Photoc
     app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.resolution_dpi, 72.0);
     let o = &mut app.ui.tool_options;
-    o.marquee_style = style.into();
-    o.marquee_unit = unit.name().into();
-    (o.marquee_width, o.marquee_height) = if style == "fixedRatio" { (2.0, 1.0) } else { (100.0, 50.0) };
+    o.rect_marquee.style = style.into();
+    o.rect_marquee.unit = unit.name().into();
+    (o.rect_marquee.width, o.rect_marquee.height) = if style == "fixedRatio" { (2.0, 1.0) } else { (100.0, 50.0) };
     let app = Rc::new(RefCell::new(app));
     let shown = app.clone();
     let mut fixture = Fixture::new(move |ui| {
-        Bar::new("Options", BarKind::Options).show(ui, |ui, _| constraint_fields(&mut shown.borrow_mut(), ui, true));
+        Bar::new("Options", BarKind::Options).show(ui, |ui, _| constraint_fields(&mut shown.borrow_mut(), ui, Tool::RectMarquee));
     });
     let catalogs = if locale == "en" { Vec::new() } else { vec![(locale.to_owned(), String::new(), String::new())] };
     let (i18n, problems) = craft::i18n::I18n::from_owned(catalogs, &[locale]);
@@ -61,18 +62,22 @@ fn localized_inch_display_and_rounded_commit_keep_the_exact_stored_pixels() {
     fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("1,3889 in").key(Key::Enter, Modifiers::NONE).settle();
     {
         let app = app.borrow();
-        assert_eq!((app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height), (100.0, 50.0));
-        assert_eq!(app.ui.tool_options.marquee_unit, Unit::Inches.name());
+        assert_eq!((app.ui.tool_options.rect_marquee.width, app.ui.tool_options.rect_marquee.height), (100.0, 50.0));
+        assert_eq!(app.ui.tool_options.rect_marquee.unit, Unit::Inches.name());
     }
 
     // Rejection also leaves 100x50 unchanged. An expression waits for commit, so live typing cannot satisfy this control.
     let width = fixture.by_label("Width").unwrap();
     fixture.click(&width).key(Key::A, Modifiers::COMMAND).type_text("2,5 in * 1").settle();
-    assert_eq!(app.borrow().ui.tool_options.marquee_width, 100.0, "the expression is not applied provisionally");
+    assert_eq!(app.borrow().ui.tool_options.rect_marquee.width, 100.0, "the expression is not applied provisionally");
     fixture.key(Key::Enter, Modifiers::NONE).settle();
     let app = app.borrow();
-    assert_eq!((app.ui.tool_options.marquee_width, app.ui.tool_options.marquee_height), (180.0, 50.0), "the accepted 2.5 inches at 72 ppi changes Width");
-    assert_eq!(app.ui.tool_options.marquee_unit, Unit::Inches.name(), "committing a value keeps the selected unit");
+    assert_eq!(
+        (app.ui.tool_options.rect_marquee.width, app.ui.tool_options.rect_marquee.height),
+        (180.0, 50.0),
+        "the accepted 2.5 inches at 72 ppi changes Width"
+    );
+    assert_eq!(app.ui.tool_options.rect_marquee.unit, Unit::Inches.name(), "committing a value keeps the selected unit");
 }
 
 #[test]
