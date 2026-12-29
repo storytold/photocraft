@@ -94,7 +94,7 @@ impl PhotocraftApp {
         }
         // Paste on an adjustment layer makes a new layer above it: a new adjustment layer targets its mask, and
         // ⌘V there wrote the pasted picture into that mask (#9863). A shown mask (⌥-click) or one targeted in the
-        // Channels panel still takes the paste, as the engine routes those itself (#1035).
+        // Channels panel still takes copied pixels, as the engine routes those itself (#1035).
         // A fill layer has no pixels either, and a new one targets its mask the same way.
         if PASTE_IDS.contains(&id) && self.session.active().is_some_and(|st| adjustment_layer_active(st) || fill_layer_active(st)) {
             return params;
@@ -130,6 +130,9 @@ impl PhotocraftApp {
             "vectorMask"
         } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
             // The Remove tool leaves a pixel layer's selected mask alone (#32972).
+            return params;
+        } else if photocraft_engine::channel_cmds::whole_layers_pass_mask(&self.session, id) {
+            // Copy and Paste of whole layers leave the targeted mask alone (#22344).
             return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
