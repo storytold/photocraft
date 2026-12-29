@@ -25,6 +25,8 @@ pub(super) struct Streak {
     steep: bool,
     /// How far the streak moves across that axis for one pixel along it.
     slope: f32,
+    /// Change in slope per pixel on the two halves of a curved streak.
+    bend: [f32; 2],
     /// Half its length along that axis, ends included.
     half: f32,
     /// The light at a distance of `d` pixels is `exp(-fade * d)`.
@@ -44,25 +46,43 @@ impl Streak {
         let len = len * along.abs() / length;
         let half = (len + ENDS) / 2.0;
         // Up to half a pixel on either side it stays on the pixel itself.
-        (half > 0.5).then(|| Self { steep, slope: across / along, half, fade: TAPER * taper / len })
+        (half > 0.5).then(|| Self { steep, slope: across / along, bend: [0.0; 2], half, fade: TAPER * taper / len })
+    }
+
+    /// Estimate each half's displacement from the direction halfway along it (the midpoint
+    /// rule). Interpolate from the centre tangent so both halves join smoothly. This needs
+    /// only two more motion lookups per pixel, regardless of the streak length.
+    pub(super) fn bend(&mut self, direction: impl Fn(f32, f32) -> (f32, f32)) {
+        self.bend = [-0.5, 0.5].map(|side| {
+            let along = self.half * side;
+            let across = self.slope * along;
+            let (a, b) = if self.steep {
+                let (x, y) = direction(across, along);
+                (y, x)
+            } else {
+                direction(along, across)
+            };
+            let slope = b / a;
+            if slope.is_finite() { (slope.clamp(-1.0, 1.0) - self.slope) / self.half } else { 0.0 }
+        });
     }
 
     /// Adds the streak of the pixel `(x, y)` to `acc`, premultiplied when the source has alpha, and returns the sum of its
     /// weights. `N` is the number of channels, or 0 to take it from the source.
-    pub(super) fn add_to<const N: usize>(&self, acc: &mut [f32; MAXC], source: &Source, at: (i32, i32)) -> f32 {
+    pub(super) fn add_to<const N: usize, const CURVED: bool>(&self, acc: &mut [f32; MAXC], source: &Source, at: (i32, i32)) -> f32 {
         // The light at a distance of `d` pixels, and on the next `d` pixels from a place where it is 1.
         let light = |d: f32| (-self.fade * d).exp();
         let over = |d: f32| if self.fade > 0.0 { -(-self.fade * d).exp_m1() / self.fade } else { d };
         let mut total = 2.0 * over(self.half.min(0.5));
-        self.sample::<N>(acc, source, at, 0, total);
+        self.sample::<N, CURVED>(acc, source, at, 0, total);
         let last = (self.half + 0.5).floor() as i32;
         let (mut whole, fall) = (light(0.5) * over(1.0), light(1.0));
         for d in 1..=last {
             // The streak ends somewhere on the last pixel.
             let start = d as f32 - 0.5;
             let weight = if d == last { light(start) * over(self.half - start) } else { whole };
-            self.sample::<N>(acc, source, at, d, weight);
-            self.sample::<N>(acc, source, at, -d, weight);
+            self.sample::<N, CURVED>(acc, source, at, d, weight);
+            self.sample::<N, CURVED>(acc, source, at, -d, weight);
             total += 2.0 * weight;
             whole *= fall;
         }
@@ -71,13 +91,18 @@ impl Streak {
 
     /// Adds the source `d` pixels along the streak of `(x, y)` with `weight`.
     #[inline]
-    fn sample<const N: usize>(&self, acc: &mut [f32; MAXC], source: &Source, (x, y): (i32, i32), d: i32, weight: f32) {
+    fn sample<const N: usize, const CURVED: bool>(&self, acc: &mut [f32; MAXC], source: &Source, (x, y): (i32, i32), d: i32, weight: f32) {
         let clip = source.clip;
         let ((along, across), (first, last), (low, high)) =
             if self.steep { ((y, x), (clip.y0, clip.y1 - 1), (clip.x0, clip.x1 - 1)) } else { ((x, y), (clip.x0, clip.x1 - 1), (clip.y0, clip.y1 - 1)) };
         let along = along.saturating_add(d).clamp(first, last);
         // Only the way across is a fraction: added to a large coordinate, it would be rounded away.
-        let aside = self.slope * d as f32;
+        // Keep the samples within the streak's long axis, including its partial end pixel.
+        let mut slope = self.slope;
+        if CURVED {
+            slope += self.bend[usize::from(d > 0)] * (d.abs() as f32).min(self.half);
+        }
+        let aside = slope * d as f32;
         let near = aside.floor();
         let between = aside - near;
         for (step, weight) in [(near as i32, weight * (1.0 - between)), (near as i32 + 1, weight * between)] {
