@@ -247,3 +247,20 @@ fn a_dialog_where_no_algorithm_can_run_changes_nothing_and_reports_nothing() {
     press(&mut h, Key::Escape);
     assert_eq!(levels(&h, id), before);
 }
+
+#[test]
+fn cancel_after_a_conversion_under_the_dialog_keeps_the_rows_of_the_new_mode() {
+    // The control channel converts the document to Grayscale while the options dialog is open: the Levels dialog
+    // follows with the one gray row, and Cancel must not put the four RGB rows from before back into it.
+    let (mut h, id) = levels_dialog(None);
+    hand_set(&mut h, id);
+    open_options(&mut h);
+    pick(&mut h, MONOCHROMATIC);
+    h.state_mut().session.execute("image.mode.grayscale", json!({})).unwrap();
+    h.run_steps(3);
+    let reseeded = levels(&h, id);
+    assert_eq!(reseeded.len(), 1, "the dialog follows the conversion");
+    press(&mut h, Key::Escape);
+    assert!(!options_open(&h), "Esc closes the options dialog");
+    assert_eq!(levels(&h, id), reseeded, "no RGB row comes back after the conversion");
+}
