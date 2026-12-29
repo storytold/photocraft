@@ -59,10 +59,9 @@ fn save_settings_suggests_the_shown_raw_photos_name_across_filmstrip_switches() 
     let dng = test_dng();
     let (mut app, files, _) = raw_app_with_scripted_files([Picked::Cancelled, Picked::Cancelled]);
     let ctx = app.ctx().clone();
-    let base = std::env::temp_dir().join(format!("photocraft-save-settings-name-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&base);
-    let dir_a = base.join("day1");
-    let dir_b = base.join("day2");
+    let base = tempfile::tempdir().unwrap();
+    let dir_a = base.path().join("day1");
+    let dir_b = base.path().join("day2");
     std::fs::create_dir_all(&dir_a).unwrap();
     std::fs::create_dir_all(&dir_b).unwrap();
     let first_path = dir_a.join("DSC_0001.dng").to_string_lossy().into_owned();
@@ -95,17 +94,13 @@ fn save_settings_suggests_the_shown_raw_photos_name_across_filmstrip_switches() 
     assert_eq!(asked[1].file_name.as_deref(), Some("Harbour at dawn.v2.xmp"));
     assert_eq!(asked[1].suggested_extension.as_deref(), Some("xmp"));
     assert_eq!(asked[1].directory.as_deref(), Some(dir_b.as_path()));
-
-    let _ = std::fs::remove_dir_all(&base);
 }
 
 #[test]
 fn save_settings_uses_save_picker_when_sidecar_already_exists_in_folder() {
     let dng = test_dng();
-    let dir = std::env::temp_dir().join(format!("photocraft-save-settings-overwrite-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let raw_path = dir.join("IMG_0100.cr2").to_string_lossy().into_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let raw_path = dir.path().join("IMG_0100.cr2").to_string_lossy().into_owned();
     let existing_xmp = sidecar_path(&raw_path);
     let original_xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#;
     std::fs::write(&raw_path, &dng).unwrap();
@@ -123,7 +118,7 @@ fn save_settings_uses_save_picker_when_sidecar_already_exists_in_folder() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].kind, PickKind::Save);
     assert_eq!(asked[0].file_name.as_deref(), Some("IMG_0100.xmp"));
-    assert_eq!(asked[0].directory.as_deref(), Some(dir.as_path()));
+    assert_eq!(asked[0].directory.as_deref(), Some(dir.path()));
     assert!(written.lock().unwrap().is_empty(), "cancelling the save picker must not overwrite the existing sidecar");
     assert_eq!(std::fs::read_to_string(&existing_xmp).unwrap(), original_xmp);
 
@@ -132,8 +127,6 @@ fn save_settings_uses_save_picker_when_sidecar_already_exists_in_folder() {
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0].0, existing_xmp);
     assert!(String::from_utf8_lossy(&writes[0].1).contains("crs:Exposure2012=\"+1.25\""));
-
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -187,10 +180,69 @@ fn save_settings_name_handles_extensions_dotfiles_and_missing_names() {
         assert_eq!(last.kind, PickKind::Save);
         assert_eq!(last.file_name.as_deref(), Some(expected), "name={name:?}, path={path:?}");
         assert_eq!(last.suggested_extension.as_deref(), Some("xmp"));
-        if path.is_none() && expected != DEFAULT_NAME {
-            assert_eq!(sidecar_path(name), expected);
-            assert_eq!(sidecar_path(&format!("/photos/{name}")), format!("/photos/{expected}"));
-            assert_eq!(sidecar_path(&format!("C:\\photos\\{name}")), format!("C:\\photos\\{expected}"));
-        }
     }
+}
+
+#[test]
+fn reopening_extensionless_dotfile_loads_existing_sidecar_while_save_settings_suggests_dotfile_name() {
+    let dng = test_dng();
+    let dir = tempfile::tempdir().unwrap();
+    let raw_path = dir.path().join(".hidden").to_string_lossy().into_owned();
+    let existing_xmp = dir.path().join(".xmp");
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.75"/></rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(&raw_path, &dng).unwrap();
+    std::fs::write(&existing_xmp, xmp).unwrap();
+
+    // Automatic sidecar lookup stays compatible with previously saved `.xmp` sidecars and Batch raw_open.
+    assert_eq!(sidecar_path(&raw_path), existing_xmp.to_string_lossy());
+
+    let (mut app, files, _) = raw_app_with_scripted_files([Picked::Cancelled]);
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+
+    let loaded = super::settings(&app).expect("camera raw settings");
+    assert!((loaded.exposure - 0.75).abs() < 1e-4, "expected existing .xmp sidecar exposure to load, got {}", loaded.exposure);
+    assert!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).is_some_and(|r| r.original_from_sidecar));
+
+    // Save Settings suggestion remains independent of automatic sidecar naming.
+    deliver_save_settings(&mut app, &ctx);
+    let asked = files.requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, PickKind::Save);
+    assert_eq!(asked[0].file_name.as_deref(), Some(".hidden.xmp"));
+    assert_eq!(asked[0].suggested_extension.as_deref(), Some("xmp"));
+    assert_eq!(asked[0].directory.as_deref(), Some(dir.path()));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_filename_with_backslash_before_extension_preserves_sidecar_and_suggested_name() {
+    let dng = test_dng();
+    let dir = tempfile::tempdir().unwrap();
+    let raw_path = dir.path().join("shot\\.dng").to_string_lossy().into_owned();
+    let existing_xmp = dir.path().join("shot\\.xmp");
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" crs:Exposure2012="+0.50"/></rdf:RDF></x:xmpmeta>"#;
+    std::fs::write(&raw_path, &dng).unwrap();
+    std::fs::write(&existing_xmp, xmp).unwrap();
+
+    assert_eq!(sidecar_path("shot\\.dng"), "shot\\.xmp");
+    assert_eq!(sidecar_path(&raw_path), existing_xmp.to_string_lossy());
+
+    let (mut app, files, _) = raw_app_with_scripted_files([Picked::Cancelled]);
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+
+    let loaded = super::settings(&app).expect("camera raw settings");
+    assert!((loaded.exposure - 0.50).abs() < 1e-4, "expected shot\\.xmp sidecar exposure to load, got {}", loaded.exposure);
+    assert!(app.raw.as_ref().and_then(|s| s.raw_open.as_ref()).is_some_and(|r| r.original_from_sidecar));
+
+    deliver_save_settings(&mut app, &ctx);
+    let asked = files.requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].kind, PickKind::Save);
+    assert_eq!(asked[0].file_name.as_deref(), Some("shot\\.xmp"));
+    assert_eq!(asked[0].suggested_extension.as_deref(), Some("xmp"));
+    assert_eq!(asked[0].directory.as_deref(), Some(dir.path()));
 }

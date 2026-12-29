@@ -4,7 +4,7 @@ use super::{CameraRaw, PhotocraftApp, Value, hosted_mut, json, settings};
 /// The sidecar beside a raw file: `IMG_0001.xmp` for `IMG_0001.CR2`, as Camera Raw names it.
 pub fn sidecar_path(path: &str) -> String {
     match path.rsplit_once('.') {
-        Some((stem, ext)) if !ext.contains(['/', '\\']) && !stem.is_empty() && !stem.ends_with(['/', '\\']) => format!("{stem}.xmp"),
+        Some((stem, ext)) if !ext.contains(['/', '\\']) => format!("{stem}.xmp"),
         _ => format!("{path}.xmp"),
     }
 }
