@@ -1205,17 +1205,25 @@ pub(crate) fn picker_shape_key(
     shape_at_as(groups, has_custom, key, path).and_then(|(gi, ii)| shape_keys(groups, has_custom).get(gi)?.get(ii).cloned()).unwrap_or_else(|| key.to_string())
 }
 
-/// The key of the chosen shape in the params of a command (`shape.presets.place`, the footer's delete). A key with no
-/// group and position stays as it is, so the command finds the shape by its name, as it did before another shape got
-/// the name; one with a group and position is the row key of its shape now ([`picker_shape_key`]): the name alone
-/// while no other shape has it, so an action recorded with it plays back on other libraries (#30929).
+/// The key of the chosen shape in the params of a command (`shape.presets.place`, the footer's delete). The commands
+/// take a name for the first shape of the name. A key with no group and position stays as it is while that first shape
+/// is the chosen one ([`shape_at_as`]), so the command finds it by its name, as it did before another shape got the name.
+/// Otherwise (a key with a group and position, or a bare name whose outline is now that of a later shape of the name)
+/// it is the row key of the chosen shape now ([`picker_shape_key`]): the name alone while no other shape has it, so an
+/// action recorded with it plays back on other libraries, and with its group and position while shared, so the command
+/// acts on the shape the panel frames and the tool previews (#30929).
 fn command_shape_key(
     groups: &[photocraft_engine::presets::Group<ShapePreset>],
     has_custom: bool,
     key: &str,
     path: Option<&photocraft_doc::vector::Path>,
 ) -> String {
-    if shape_ref(key, true).get("position").is_none() { key.to_string() } else { picker_shape_key(groups, has_custom, key, path) }
+    let bare = shape_ref(key, true).get("position").is_none();
+    if bare && shape_at_as(groups, has_custom, key, path) == shape_at(groups, has_custom, key) {
+        key.to_string()
+    } else {
+        picker_shape_key(groups, has_custom, key, path)
+    }
 }
 
 /// The shape the Custom Shape tool draws: the one the Shapes panel or the picker chose last ([`shape_at`]).

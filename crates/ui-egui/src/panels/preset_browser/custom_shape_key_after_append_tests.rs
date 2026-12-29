@@ -303,6 +303,34 @@ fn a_stale_position_that_holds_another_shape_of_the_name_is_not_the_chosen_shape
     assert_eq!(left, [4], "the footer's Delete deleted the triangle, not the new square");
 }
 
+/// A choice stored by its bare name and outline, whose shape is not the first of its name (two defined shapes share the
+/// name, the first with another outline), is framed, previewed and also drawn and deleted as the shape with that outline:
+/// the commands name it by group and position, as the engine takes a bare name for the first shape of the name.
+#[test]
+fn a_bare_name_choice_that_is_not_the_first_of_its_name_is_drawn_and_deleted_as_chosen() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let square = json!({"subpaths": [{"closed": true, "knots": [[0, 0], [100, 0], [100, 100], [0, 100]]}]});
+    let triangle = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]});
+    for path in [&triangle, &square] {
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    }
+    let groups = all_groups(&app.session);
+    let outline = groups.last().and_then(|g| g.items.last()).map(|s| s.path.clone());
+    assert_eq!(outline.as_ref().map(knots), Some(4), "the last Tent is the square");
+    let ui = &mut app.ui.presets_ui;
+    (ui.custom_shape, ui.custom_shape_path) = ("Tent".into(), outline.clone());
+    ui.selected.insert(SHAPES.id.into(), "Tent".into());
+    ui.selected_shape_path = outline;
+    assert_eq!(knots(&chosen_shape(app).unwrap().path), 4, "the tool previews the square");
+    assert_eq!(draw(app).0, 4, "a drag draws the square, not the first Tent");
+    let ctx = egui::Context::default();
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    let left: Vec<usize> = all_groups(&app.session).iter().flat_map(|g| &g.items).filter(|s| s.name == "Tent").map(|s| knots(&s.path)).collect();
+    assert_eq!(left, [3], "the footer's Delete deleted the square, the shape the panel frames");
+}
+
 /// The Shapes panel's selection of a defined custom shape stays on it when a library shape gets its name.
 #[test]
 fn the_shapes_panel_selection_of_a_defined_shape_stays_on_it_when_a_library_shape_gets_its_name() {
