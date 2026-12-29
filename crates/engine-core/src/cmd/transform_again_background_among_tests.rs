@@ -189,3 +189,17 @@ fn free_transform_still_refuses_the_background_and_leaves_a_linked_one() {
     assert!(s.active().unwrap().doc.is_background(bg));
     assert_eq!(bounds(&s, a), HALVED_A);
 }
+
+/// A relative Free Transform with `withBackground` moves whole layers and drops the selection, so it
+/// scales about the layers' whole bounds, not the selection's (#17071 review).
+#[test]
+fn a_relative_scale_with_the_background_ignores_the_selection_frame() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1000, "height": 700, "background": "white"})).unwrap();
+    let bg = s.active().unwrap().doc.background().unwrap().id;
+    s.execute("layer.new.layer", json!({"name": "A"})).unwrap();
+    select_both(&mut s, bg);
+    s.execute("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 100})).unwrap();
+    s.execute("edit.transform", json!({"withBackground": true, "scaleX": 50, "scaleY": 50, "interpolation": "nearest"})).unwrap();
+    assert_eq!(bounds(&s, bg), HALVED_CANVAS.translate(150, 75), "halved about the canvas centre 500,350");
+}

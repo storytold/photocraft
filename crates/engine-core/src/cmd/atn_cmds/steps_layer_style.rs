@@ -1,6 +1,8 @@
-//! The measured Scale Effects event and Make-from-layer-effects form.
-use super::descriptors::{PCT, class, class_ref, desc, get_ref, jstr, pct, ref_class};
+//! The measured Scale Effects event, the Make-from-layer-effects form and the Layer Style
+//! dialog's Set of a layer's effects.
+use super::descriptors::{PCT, class, class_ref, desc, enm, get_ref, jstr, layer_ref, pct, ref_class};
 use super::fields::{Mapped, step};
+use super::tables::blend_ps;
 use super::{D, Descriptor, Id, ReferenceItem, Value, json};
 
 const SCALE: &str = "layer.layerStyle.scaleEffects";
@@ -340,6 +342,26 @@ fn snapshot_effects(p: &Value) -> Option<Vec<photocraft_doc::Effect>> {
         .collect()
 }
 
+/// The effects a `layer.layerStyle.replace` step plays, each entry built as the command builds
+/// it: the Layer Style dialog's OK sends its page's values on top of each loaded snapshot
+/// (#17071).
+fn built_effects(p: &Value) -> Option<Vec<photocraft_doc::Effect>> {
+    let entries = p.get("effects")?.as_array()?;
+    if entries.len() > MAX_EFFECTS {
+        return None;
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let (fx, params, _) = crate::layer_style::entry_effect(entry).ok()?;
+            // A pattern stroke the step names a pattern for, or one with none yet, finds its
+            // pattern as it plays (by name, or the Patterns panel's pick): the Set cannot say which.
+            let found_on_play = matches!(&fx, photocraft_doc::Effect::Stroke(st) if matches!(&st.paint, photocraft_doc::FxPaint::Pattern { name, id, .. } if crate::pattern_cmds::names_stroke_pattern(&params) || (name.is_empty() && id.is_empty())));
+            (!found_on_play).then_some(fx)
+        })
+        .collect()
+}
+
 /// Whether the effects descriptor writes `e` as it plays: a glow's pattern paint is written as a
 /// white colour, so it would load back as a different glow.
 fn writable(e: &photocraft_doc::Effect) -> bool {
@@ -362,20 +384,22 @@ fn contours_fit(e: &photocraft_doc::Effect) -> bool {
 }
 
 /// A `layer.layerStyle.replace` step as the Set of the layer's effects: the loaded Set while its
-/// effects, switch and layer are unchanged, else the effects written afresh. Blending Options,
-/// global light, the master switch off, edits on top of a snapshot and effects the descriptor
-/// cannot hold (a custom contour of more than 16 points, once the effects are written afresh)
-/// have no place in it.
+/// effects, switch and layer are unchanged, else the effects written afresh (a snapshot with the
+/// dialog's values on top is written as it plays). Blending Options go in a Set of their own
+/// before it ([`blending_set_to`]). Global light, the master switch off and effects the
+/// descriptor cannot hold (a custom contour of more than 16 points, once the effects are written
+/// afresh) have no place in it.
 pub(super) fn effects_set_to(p: &Value) -> Option<Descriptor> {
     let object = p.as_object()?;
-    if object.keys().any(|k| !matches!(k.as_str(), "layer" | "effects" | VISIBLE | EFFECTS_SOURCE)) {
+    // The dialog's Blending Options go in a Set of their own ([`blending_set_to`]).
+    if object.keys().any(|k| !matches!(k.as_str(), "layer" | "effects" | "blendingOptions" | VISIBLE | EFFECTS_SOURCE)) {
         return None;
     }
     // The Set records the switch on; a step that turns it off has no Set the loader plays.
     if !matches!(object.get(VISIBLE), None | Some(Value::Null) | Some(Value::Bool(true))) {
         return None;
     }
-    let effects = snapshot_effects(p)?;
+    let effects = snapshot_effects(p).or_else(|| built_effects(p))?;
     if !effects.iter().all(writable) {
         return None;
     }
@@ -407,4 +431,51 @@ pub(super) fn effects_set_to(p: &Value) -> Option<Descriptor> {
     let mut r = vec![ReferenceItem::Property { class: class("Prpr"), key: Id::new("Lefx") }];
     r.append(&mut layer);
     Some(desc("null").with("null", D::Reference(r)).with("T   ", D::Descriptor(fx)))
+}
+
+/// The Layer Style dialog's Blending Options, which `layer.layerStyle.replace` carries whole, as a
+/// Set of the layer that goes before the Set of its effects (#17071): opacity, fill, mode and (on
+/// the target layer) the Advanced checkboxes, each as the step carries it. `Some(None)`: the step
+/// carries none of them, nothing to write. `None`: a changed value the Set has no key for
+/// (channels, knockout, Blend If, the interior and mask options), so the step stays unexported
+/// rather than play back without it.
+pub(super) fn blending_set_to(p: &Value) -> Option<Option<Descriptor>> {
+    let Some(b) = p.get("blendingOptions").filter(|b| !b.is_null()) else { return Some(None) };
+    let b = b.as_object()?;
+    let full_range = |v: Option<&Value>| v.is_none_or(|v| v.as_array().is_some_and(|a| a.iter().map(Value::as_f64).eq([0.0, 0.0, 255.0, 255.0].map(Some))));
+    let named = p.get("layer").is_some_and(|l| !l.is_null());
+    let mut t = desc("Lyr ");
+    for (key, value) in b {
+        let as_default = match key.as_str() {
+            "layer" => continue,
+            "opacity" | "fillOpacity" => value.as_f64().filter(|v| v.is_finite()).map(|v| v == 100.0),
+            "blend" => value.as_str().map(|m| m.eq_ignore_ascii_case("normal")),
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" => value.as_bool(),
+            "blendInteriorEffectsAsGroup" | "layerMaskHidesEffects" | "vectorMaskHidesEffects" => value.as_bool().map(|on| !on),
+            "knockout" => value.as_str().map(|k| k == "none"),
+            // Only a channel listed as false is turned off, so an empty list is the default too. A
+            // Blend If entry that isn't an object is not.
+            "channels" => value.as_array().map(|c| c.iter().all(|on| on.as_bool() == Some(true))),
+            "blendIf" => value.as_array().map(|list| list.iter().all(|e| e.is_object() && full_range(e.get("thisLayer")) && full_range(e.get("underlying")))),
+            _ => None,
+        }?;
+        // The step sets every value it carries, so the ones the Set has a key for are written
+        // also at a new layer's value: an explicit 100 % opacity resets a layer at 60 %.
+        t = match key.as_str() {
+            "opacity" => t.with("Opct", pct(value.as_f64()?)),
+            "fillOpacity" => t.with("fillOpacity", pct(value.as_f64()?)),
+            "blend" => t.with("Md  ", enm("BlnM", blend_ps(value.as_str()?)?)),
+            // A Set of a named layer loads its opacities and mode, not the Advanced checkboxes.
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" if named && !as_default => return None,
+            "blendClippedLayersAsGroup" | "transparencyShapesLayer" if named => continue,
+            "blendClippedLayersAsGroup" => t.with("blendClipped", D::Boolean(value.as_bool()?)),
+            "transparencyShapesLayer" => t.with("transparencyShapesLayer", D::Boolean(value.as_bool()?)),
+            _ if as_default => continue,
+            _ => return None,
+        };
+    }
+    if t.items.is_empty() {
+        return Some(None);
+    }
+    Some(Some(desc("null").with("null", layer_ref(p)?).with("T   ", D::Descriptor(t))))
 }
