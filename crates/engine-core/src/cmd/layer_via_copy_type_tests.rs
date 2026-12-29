@@ -1,0 +1,69 @@
+//! #30554: Layer Via Copy with a selection on a type layer is refused, and changes nothing.
+
+use photocraft_doc::{LayerContent, LayerId};
+use serde_json::{Value, json};
+
+use crate::Session;
+
+const COPY: &str = "layer.new.layerViaCopy";
+
+/// A white document with an active type layer.
+fn with_type() -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 80, "height": 60, "background": "white"})).unwrap();
+    let made = s.execute("type.create", json!({"text": "Hi", "size": 30, "x": 10, "y": 40})).unwrap();
+    (s, LayerId(made["layer"].as_u64().unwrap()))
+}
+
+fn select_all(s: &mut Session) {
+    s.execute("select.all", json!({})).unwrap();
+}
+
+/// The layers, the active one, the selection's bounds, the history and the revision.
+fn state(s: &Session) -> Value {
+    let d = s.active().unwrap();
+    let layers: Vec<_> = d.doc.layers.iter().map(|l| (l.id.0, l.name.clone())).collect();
+    let selection = d.doc.selection.as_ref().map(|m| format!("{:?}", m.content_bounds()));
+    json!([layers, d.active_layer.map(|l| l.0), selection, d.history.entries(), d.revision])
+}
+
+#[test]
+fn a_selection_on_a_type_layer_is_refused_and_changes_nothing() {
+    let (mut s, _) = with_type();
+    select_all(&mut s);
+    let before = state(&s);
+    let error = s.execute(COPY, json!({})).unwrap_err().to_string();
+    assert!(error.contains("type layer") && error.contains("rasterize the layer first"), "{error}");
+    assert_eq!(state(&s), before);
+    assert!(!s.is_enabled("layer.new.layerViaCut"), "the cut stays greyed");
+}
+
+#[test]
+fn without_a_selection_the_layer_is_copied_as_type() {
+    let (mut s, id) = with_type();
+    let name = s.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let copy = LayerId(s.execute(COPY, json!({})).unwrap()["layer"].as_u64().unwrap());
+    let d = s.active().unwrap();
+    let copy = d.doc.layer(copy).unwrap();
+    assert!(matches!(copy.content, LayerContent::Text(_)));
+    assert_eq!(copy.name, format!("{name} copy"));
+    assert_eq!(d.history.entries().last().map(String::as_str), Some("Layer Via Copy"));
+}
+
+#[test]
+fn after_rasterizing_the_selected_pixels_are_copied() {
+    let (mut s, _) = with_type();
+    s.execute("layer.rasterize.type", json!({})).unwrap();
+    select_all(&mut s);
+    let copy = LayerId(s.execute(COPY, json!({})).unwrap()["layer"].as_u64().unwrap());
+    assert!(matches!(s.active().unwrap().doc.layer(copy).unwrap().content, LayerContent::Raster(_)));
+}
+
+/// Free Transform on a copy asks for the pixels, which was not measured.
+#[test]
+fn the_pixels_parameter_still_copies_the_text_as_pixels() {
+    let (mut s, _) = with_type();
+    select_all(&mut s);
+    let copy = LayerId(s.execute(COPY, json!({"pixels": true})).unwrap()["layer"].as_u64().unwrap());
+    assert!(matches!(s.active().unwrap().doc.layer(copy).unwrap().content, LayerContent::Raster(_)));
+}
