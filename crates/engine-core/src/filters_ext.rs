@@ -498,8 +498,9 @@ fn spin_blur(p: &Value) -> FilterParams {
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
 /// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    let centered = b(p, "centered", true);
     if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
-        return FilterParams::PathBlur { paths: Vec::new() };
+        return FilterParams::PathBlur { paths: Vec::new(), centered };
     }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
@@ -517,6 +518,7 @@ fn path_blur(p: &Value) -> FilterParams {
                     taper: f(p, "taper", 0.0).clamp(0.0, 100.0),
                 }]
             }),
+        centered,
     }
 }
 
@@ -1220,7 +1222,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"centered":bool=true,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),

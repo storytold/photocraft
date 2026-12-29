@@ -24,6 +24,8 @@ use crate::{BlurPath, Ctx, FieldPin, IrisPin, SpinPin};
 #[path = "field_blur_two_pin_tests.rs"]
 mod field_blur_two_pin_tests;
 #[cfg(test)]
+mod path_centered_tests;
+#[cfg(test)]
 mod path_streak_tests;
 #[cfg(test)]
 mod tests;
@@ -408,12 +410,13 @@ fn spin_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, pins: &[SpinPin]
 
 /// Path Blur: motion blur whose direction follows the nearest paths
 /// (inverse-distance weighted tangents) and whose length is the path speed.
-/// Taper lets the streak of every pixel fade toward both its ends.
-pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
-    if src.ch == 4 { path_impl::<4>(src, out, ctx, paths) } else { path_impl::<0>(src, out, ctx, paths) }
+/// Taper lets the streak of every pixel fade toward both its ends; when `centered`
+/// is false the streak runs only forward from each pixel along the path.
+pub(crate) fn path(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath], centered: bool) -> Vec<f32> {
+    if src.ch == 4 { path_impl::<4>(src, out, ctx, paths, centered) } else { path_impl::<0>(src, out, ctx, paths, centered) }
 }
 
-fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath]) -> Vec<f32> {
+fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPath], centered: bool) -> Vec<f32> {
     let n = if N == 0 { src.ch } else { N };
     let b = ctx.bounds;
     let (bw, bh) = (b.width() as f32, b.height() as f32);
@@ -448,7 +451,7 @@ fn path_impl<const N: usize>(src: &Image, out: Rect, ctx: &Ctx, paths: &[BlurPat
             ws += w;
         }
         // No command asks for more than 500 px.
-        let Some(streak) = streak::Streak::new((dx, dy), (len / ws).min(1000.0), taper / ws) else { continue };
+        let Some(streak) = streak::Streak::new((dx, dy), (len / ws).min(1000.0), taper / ws, centered) else { continue };
         acc.fill(0.0);
         let total = streak.add_to::<N>(&mut acc, &source, (x, y));
         for v in acc.iter_mut().take(n) {
