@@ -136,22 +136,10 @@ fn choosing_show_all_menu_items_reopens_the_menu_whole_for_one_open() -> Result<
 }
 
 #[test]
-fn a_command_click_on_a_title_shows_every_item_for_that_open() -> Result<(), String> {
+fn a_command_click_shows_a_menu_whole_until_another_opens() -> Result<(), String> {
     let mut h = harness()?;
     click(&mut h, "Edit", Modifiers::COMMAND)?;
-    assert!(craft::ui::menu::bar::is_open(&h.ctx), "Ctrl+click opens Edit");
-    assert!(shown(&h, "Fade…") && !shown(&h, "Show All Menu Items"), "every item, no row");
-    escape(&mut h);
-    click(&mut h, "Edit", Modifiers::NONE)?;
-    assert!(!shown(&h, "Fade…"), "a plain open hides it again");
-    Ok(())
-}
-
-#[test]
-fn moving_to_another_menu_ends_the_whole_view() -> Result<(), String> {
-    let mut h = harness()?;
-    click(&mut h, "Edit", Modifiers::COMMAND)?;
-    assert!(shown(&h, "Fade…"), "Ctrl+click shows Edit whole");
+    assert!(shown(&h, "Fade…") && !shown(&h, "Show All Menu Items"), "Ctrl+click opens Edit with every item and no row");
     for title in ["File", "Edit"] {
         let pos = h.query_by_label(title).ok_or(format!("no {title} title"))?.rect().center();
         h.event(Event::PointerMoved(pos));

@@ -413,6 +413,25 @@ fn visibility_export_session(names: &[&str]) -> Session {
 }
 
 #[test]
+fn export_data_sets_refuses_a_partial_match_before_writing() {
+    let mut s = visibility_export_session(&["A", "B"]);
+    let root = tmp("missing-set");
+    let dir = format!("{root}/out");
+    let err = s.execute("file.export.dataSetsAsFiles", json!({"dir": dir, "dataSets": ["A", "absent"]})).unwrap_err();
+    assert!(matches!(err, EngineError::BadParams { .. }) && err.to_string().contains("absent"), "{err}");
+    assert!(!std::path::Path::new(&dir).exists());
+}
+
+#[test]
+fn export_data_sets_matches_a_truncated_name_in_document_order() {
+    let stored = "é".repeat(255);
+    let s = visibility_export_session(&[&stored, "B"]);
+    let p = json!({"dataSets": ["B", format!("{stored}x")], "naming": "{index}"});
+    let plan = DataSetExport::plan(&s, &p).unwrap();
+    assert_eq!(plan.sets, doc(&s).variables.data_sets);
+}
+
+#[test]
 fn export_data_sets_rejects_collisions_before_writing() {
     for (label, names, naming, collision) in [
         // A space is kept (#13758); `/` maps to `_`.

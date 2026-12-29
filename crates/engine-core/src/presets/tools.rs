@@ -2,8 +2,10 @@
 //!
 //! The engine doesn't know the shell's options-bar fields, so a preset's `options` are opaque
 //! JSON that the frontend writes and reads back (the desktop shell stores its `ToolOptions` under
-//! `"toolOptions"`). Two keys the engine understands itself: `"brush"` (brush settings, applied
-//! to the session brush like `tools.setBrush`) and `"foreground"` (Include Color).
+//! `"toolOptions"`). Three keys the engine understands itself: `"brush"` (brush settings, applied
+//! to the session brush like `tools.setBrush`), `"foreground"` (Include Color) and, in presets of the
+//! Gradient tool, `"gradient"` (the tool's gradient itself, so deleting it from the Gradients panel
+//! leaves the preset whole).
 //!
 //! The Crop tool's options-bar presets (New / Delete Crop Preset…) are tool presets of the
 //! `"crop"` tool, as in Photoshop, so they also show in the Tool Presets panel.
@@ -13,9 +15,12 @@ use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+use super::gradients::{GradientPreset, StopColor};
 use super::{Group, Named, always, bad, edit_groups, req_str, str_param};
 use crate::commands::CommandSpec;
 use crate::{Result, Session};
@@ -68,8 +73,8 @@ fn cut_name(name: &str, cmd: &str) -> Result<String> {
     Ok(cut.trim_end().to_string())
 }
 
-/// Read saved tool presets entry by entry, skipping malformed or duplicate names without discarding the others.
-/// An exactly empty name created by inline rename survives reload, once; whitespace-only names still do not.
+/// Read saved tool presets entry by entry, preserving duplicate names and order.
+/// One exactly empty name created by inline rename survives reload; whitespace-only names still do not.
 pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
     let Some(entries) = value.as_array() else { return Vec::new() };
     let mut presets: Vec<ToolPreset> = Vec::new();
@@ -78,13 +83,14 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
             break;
         }
         let Ok(mut preset) = serde_json::from_value::<ToolPreset>(entry.clone()) else { continue };
+        take_real_name(&mut preset);
         let name = if preset.name.is_empty() {
             String::new()
         } else {
             let Ok(name) = checked_name(&preset.name, "") else { continue };
             name
         };
-        if preset.tool.trim().is_empty() || presets.iter().any(|p| p.name == name) {
+        if preset.tool.trim().is_empty() || (name.is_empty() && presets.iter().any(|p| p.name.is_empty())) {
             continue;
         }
         if !preset.options.is_object() {
@@ -94,6 +100,50 @@ pub(crate) fn load(value: Value) -> Vec<ToolPreset> {
         presets.push(preset);
     }
     presets
+}
+
+/// The key in a saved preset's `options` that marks a preset [`to_saved`] renamed: `{"name": its name, "as": the name it
+/// is saved under}`.
+const SAME_NAME: &str = "sameNamePreset";
+
+/// `presets` as the preferences hold them. Builds from before presets could share a name (#28405) keep only the first
+/// preset of each name and write that list back, so the later ones are saved under a numbered name of their own, with
+/// their real name in the `options`, which those builds keep as they are. [`load`] gives the names back.
+pub(super) fn to_saved(presets: &[ToolPreset]) -> Vec<ToolPreset> {
+    let mut taken: std::collections::HashSet<String> = presets.iter().map(|preset| preset.name.clone()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut saved = presets.to_vec();
+    // The numbers have one width, so an older build that sorts the list by name (Sort by Tool) keeps the rows of a name in
+    // their order: "Ink 02" sorts before "Ink 10", where "Ink 2" would sort after it.
+    let width = (presets.len() + 1).to_string().len();
+    for preset in &mut saved {
+        if seen.insert(preset.name.clone()) {
+            continue;
+        }
+        let stem: String = preset.name.chars().take(MAX_TOOL_PRESET_NAME).collect();
+        let Some(name) = (2..=presets.len() + 1).map(|n| format!("{} {n:0width$}", stem.trim_end()).trim().to_owned()).find(|name| !taken.contains(name))
+        else {
+            continue;
+        };
+        if !preset.options.is_object() {
+            preset.options = json!({});
+        }
+        preset.options[SAME_NAME] = json!({"name": preset.name, "as": name});
+        taken.insert(name.clone());
+        preset.name = name;
+    }
+    saved
+}
+
+/// Undoes [`to_saved`] for one preset, and drops the marker either way, so no list in a session holds one. One that an
+/// older build renamed since keeps its new name.
+pub(crate) fn take_real_name(preset: &mut ToolPreset) {
+    let Some(mark) = preset.options.as_object_mut().and_then(|options| options.remove(SAME_NAME)) else { return };
+    if mark["as"] == preset.name.as_str()
+        && let Some(name) = mark["name"].as_str()
+    {
+        preset.name = name.to_owned();
+    }
 }
 
 fn norm(t: &str) -> String {
@@ -159,7 +209,8 @@ pub(crate) fn insert(presets: &mut Vec<ToolPreset>, preset: ToolPreset, sorted: 
 
 /// The starting presets (our own names and values), for the tools the reference application's
 /// default set covers, in its order. The Brush, Eraser and Clone Stamp have none (#17812). The
-/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty.
+/// Crop preset stores no ratio, so the Crop options bar's saved-preset list stays empty. The options a
+/// preset leaves out are at the tool's defaults when it is chosen ([`is_bundled`]).
 pub fn builtin() -> Vec<ToolPreset> {
     let brush = |size: f32, hardness: f32| json!({"brush": {"size": size, "hardness": hardness}});
     let options = |o: Value| json!({ "toolOptions": o });
@@ -191,6 +242,27 @@ pub fn builtin() -> Vec<ToolPreset> {
             o
         }),
     ]
+}
+
+/// Whether a preset is one of ours: it has the tool and the options of a preset in [`builtin`] or a bundled set,
+/// under any name. Those name only the options that differ from the tool's defaults, so the shell puts the tool's
+/// other options back to their defaults when one is chosen (#31884). A user's preset without an option leaves that
+/// option alone instead.
+pub fn is_bundled(preset: &ToolPreset) -> bool {
+    static BUNDLED: LazyLock<Vec<ToolPreset>> = LazyLock::new(|| [builtin(), print_size_set(), type_set()].concat());
+    BUNDLED.iter().any(|bundled| norm(&bundled.tool) == norm(&preset.tool) && same_options(&bundled.options, &preset.options))
+}
+
+/// Whether two presets' options are the same. Saving a number as JSON text can change its last digit.
+fn same_options(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(key, a)| b.get(key).is_some_and(|b| same_options(a, b))),
+        (Value::Number(a), Value::Number(b)) => match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => (a - b).abs() <= 1e-9 * a.abs().max(1.0),
+            _ => a == b,
+        },
+        (a, b) => a == b,
+    }
 }
 
 /// The id `tool.presets.loadSet` takes for [`print_size_set`].
@@ -275,10 +347,23 @@ fn mode_param(p: &Value, cmd: &str, default: Option<Mode>) -> Result<Mode> {
     }
 }
 
-/// Puts `set` into the list: Replace makes it the list, Append adds each preset after the last row, in its order. While
-/// Sort by Tool is on, the list is then in tool order (a replaced list is sorted, an appended preset goes to its sorted
-/// place). An appended preset whose name is taken gets " 2", " 3"… as `tool.presets.new` gives, because selecting and
-/// the saved list both key on the name. A list that would pass [`MAX_PRESETS`] is refused and nothing changes.
+/// Resolve an optional occurrence among exact name matches. Legacy calls select the first.
+pub fn preset_index(presets: &[ToolPreset], name: &str, occurrence: usize) -> Option<usize> {
+    presets.iter().enumerate().filter(|(_, p)| p.name == name).nth(occurrence).map(|(i, _)| i)
+}
+
+fn requested_index(presets: &[ToolPreset], name: &str, p: &Value, cmd: &str) -> Result<usize> {
+    let occurrence = match p.get("occurrence") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad(cmd, "`occurrence` must be a non-negative integer"))?,
+    };
+    preset_index(presets, name, occurrence).ok_or_else(|| bad(cmd, format!("no tool preset \"{name}\" at occurrence {occurrence}")))
+}
+
+/// Replace installs the set. Append inserts each row at the end or in tool order when sorting is on.
+/// Every preset keeps its name, also one the list already has: a row is addressed by its name and occurrence
+/// (see [`preset_index`]).
+/// A list that would pass `MAX_PRESETS` is refused and nothing changes.
 fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Result<usize> {
     let added = set.len();
     let before = if mode == Mode::Replace { 0 } else { s.presets().tool_presets.len() };
@@ -296,8 +381,10 @@ fn take_in(s: &mut Session, set: Vec<ToolPreset>, mode: Mode, cmd: &str) -> Resu
         }
         Mode::Append => {
             let mut presets = s.presets().tool_presets.clone();
-            for mut preset in set {
-                preset.name = super::unique_name_by(&preset.name, |n| presets.iter().any(|t| t.name == n));
+            if sorted {
+                sort(&mut presets);
+            }
+            for preset in set {
                 insert(&mut presets, preset, sorted);
             }
             presets
@@ -325,27 +412,105 @@ fn load_set(s: &mut Session, p: &Value) -> Result<Value> {
 /// The largest tool preset set file `tool.presets.load` reads.
 pub const MAX_SET_BYTES: u64 = 16 << 20;
 
-/// The most saved sets the Tool Presets panel menu remembers; saving another forgets the oldest.
+/// The most sets saved outside the tool presets folder that are remembered; saving another forgets the oldest.
 pub const MAX_SAVED_SETS: usize = 100;
+
+/// The most set files listed from the tool presets folder, the first by name.
+pub const MAX_FOLDER_SETS: usize = 1000;
 
 /// The extension of a saved tool preset set: the preset file Edit › Presets › Export/Import Presets writes, holding tool
 /// presets alone.
 pub const SET_EXTENSION: &str = "pcpresets";
 
-/// The name a saved set is listed under: its file name without the extension.
+/// The name a saved set is listed under: its file name without the extension. The system's own path rules apply: a
+/// backslash is part of a file name where it separates no folders.
 pub fn saved_set_name(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    match file.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => stem.to_string(),
-        _ => file.to_string(),
-    }
+    Path::new(path).file_stem().map_or_else(|| path.to_owned(), |name| name.to_string_lossy().into_owned())
 }
 
-/// The sets saved through `tool.presets.save`, as (name, path), by name.
-pub fn saved_sets(s: &Session) -> Vec<(String, String)> {
-    let mut sets: Vec<(String, String)> = s.presets().tool_preset_sets.iter().map(|path| (saved_set_name(path), path.clone())).collect();
-    sets.sort_by_cached_key(|(name, path)| (name.to_lowercase(), name.clone(), path.clone()));
-    sets
+/// The user's tool preset sets, as (name, path), by name: every set file in the tool presets folder, whoever wrote it,
+/// and the sets `tool.presets.save` wrote elsewhere, while their file exists. Reads the disk at each call. A folder that
+/// is there but can't be listed is an error, not an empty folder.
+pub fn saved_sets(s: &Session) -> std::io::Result<Vec<(String, String)>> {
+    let presets = s.presets();
+    sets_on_disk(presets.tool_presets_folder.as_deref(), &presets.tool_preset_sets)
+}
+
+/// [`saved_sets`] without a session, so a thread of its own can read the disk: the sets in `folder` and those of the
+/// `remembered` paths whose file exists. Fails when the folder exists and can't be read, so a caller keeps what it knew
+/// instead of taking a partial list for the whole.
+pub fn sets_on_disk(folder: Option<&Path>, remembered: &[String]) -> std::io::Result<Vec<(String, String)>> {
+    let mut sets = match folder {
+        Some(folder) => folder_sets(folder, MAX_FOLDER_SETS)?,
+        None => Vec::new(),
+    };
+    let real = OnceCell::new();
+    let elsewhere = remembered.iter().filter(|path| !in_folder(folder, &real, path) && still_there(path));
+    sets.extend(elsewhere.map(|path| (saved_set_name(path), path.clone())));
+    sets.sort_by_cached_key(|(name, path)| set_order(name, path));
+    Ok(sets)
+}
+
+/// The key sets are sorted by: the name, upper and lower case alike.
+fn set_order(name: &str, path: &str) -> (String, String, String) {
+    (name.to_lowercase(), name.to_owned(), path.to_owned())
+}
+
+/// Whether `path` has a set file's extension, in upper or lower case.
+fn is_set_file(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(SET_EXTENSION))
+}
+
+/// The set files directly in `folder`, the first `most` by name; none when it is not there (the first Load, Save or
+/// Replace dialog makes it, see [`dialog_folder`]). A folder or an entry that can't be read is an error. A file whose
+/// path is not Unicode is left out: no command could name it. However many files there are, only `most` are kept in
+/// memory, and only one that would be among them is looked at.
+fn folder_sets(folder: &Path, most: usize) -> std::io::Result<Vec<(String, String)>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut first = std::collections::BTreeSet::new();
+    for entry in entries {
+        let path = entry?.path();
+        if !is_set_file(&path) {
+            continue;
+        }
+        let Some(text) = path.to_str() else { continue };
+        let key = set_order(&saved_set_name(text), text);
+        let listed = first.len() < most || first.last().is_some_and(|last| key < *last);
+        if listed && path.is_file() {
+            first.insert(key);
+            if first.len() > most {
+                first.pop_last();
+            }
+        }
+    }
+    Ok(first.into_iter().map(|(_, name, path)| (name, path)).collect())
+}
+
+/// Whether reading `folder` lists the set file `path`, also when the two spell the folder differently.
+/// `real` keeps the folder's resolved path, so that many paths resolve it once.
+fn in_folder(folder: Option<&Path>, real: &OnceCell<Option<PathBuf>>, path: &str) -> bool {
+    let path = Path::new(path);
+    let (Some(folder), Some(parent)) = (folder, path.parent()) else { return false };
+    let real = || real.get_or_init(|| std::fs::canonicalize(folder).ok()).as_deref();
+    let same = || real().is_some_and(|real| std::fs::canonicalize(parent).is_ok_and(|parent| parent == real));
+    is_set_file(path) && (folder == parent || same())
+}
+
+/// Whether a remembered set's file still exists. The web build has no files to ask about and keeps every one.
+fn still_there(path: &str) -> bool {
+    cfg!(target_arch = "wasm32") || Path::new(path).is_file()
+}
+
+/// The tool presets folder for a file dialog to start in, made when it is not there yet. `None` without one, or when
+/// it can't be made.
+pub fn dialog_folder(s: &Session) -> Option<PathBuf> {
+    let folder = s.presets().tool_presets_folder.clone()?;
+    std::fs::create_dir_all(&folder).ok()?;
+    Some(folder)
 }
 
 /// Restores what a preferences file holds of the Tool Presets panel: the presets (entry by entry, see [`load`]), Sort
@@ -370,8 +535,12 @@ pub(crate) fn restore(st: &mut super::PresetState, presets: Option<Value>, sorte
     }
 }
 
-/// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`].
+/// Lists `path` among the saved sets (once, as the newest), forgetting the oldest past [`MAX_SAVED_SETS`]. A file in the
+/// tool presets folder is listed from there and takes no place among them.
 fn remember_set(s: &mut Session, path: &str) {
+    if in_folder(s.presets().tool_presets_folder.as_deref(), &OnceCell::new(), path) {
+        return;
+    }
     let st = &mut **s.presets_mut();
     st.tool_preset_sets.retain(|known| known != path);
     st.tool_preset_sets.push(path.to_string());
@@ -434,6 +603,8 @@ fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut set = Vec::with_capacity(file.tool_presets.len());
     for mut preset in file.tool_presets {
+        // A preset an older build saved under a numbered name has its real name back, and no marker stays in its options.
+        take_real_name(&mut preset);
         preset.name = checked_name(&preset.name, CMD)?;
         if preset.tool.trim().is_empty() || !preset.options.is_object() {
             return Err(bad(CMD, format!("tool preset \"{}\" has no tool or no options", preset.name)));
@@ -446,14 +617,19 @@ fn load_file(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn list(s: &mut Session, p: &Value) -> Result<Value> {
     let filter = str_param(p, "tool").map(norm);
-    let items: Vec<Value> = s
-        .presets()
-        .tool_presets
-        .iter()
-        .filter(|t| filter.as_ref().is_none_or(|f| norm(&t.tool) == *f))
-        .map(|t| json!({"name": t.name, "tool": t.tool}))
-        .collect();
-    let sets: Vec<Value> = saved_sets(s).into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
+    // Counted over the whole list, as [`preset_index`] counts, also when `tool` leaves rows out.
+    let mut seen = HashMap::<&str, usize>::new();
+    let mut items = Vec::new();
+    for t in &s.presets().tool_presets {
+        let count = seen.entry(&t.name).or_default();
+        let occurrence = *count;
+        *count += 1;
+        if filter.as_ref().is_none_or(|f| norm(&t.tool) == *f) {
+            items.push(json!({"name": t.name, "tool": t.tool, "occurrence": occurrence}));
+        }
+    }
+    let sets = saved_sets(s).map_err(|error| crate::EngineError::Other(format!("tool.presets.list: the tool presets folder can't be read: {error}")))?;
+    let sets: Vec<Value> = sets.into_iter().map(|(name, path)| json!({"name": name, "path": path})).collect();
     Ok(json!({"presets": items, "sortByTool": s.presets().tool_presets_sorted, "sets": sets}))
 }
 
@@ -463,6 +639,10 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let mut options = p.get("options").cloned().unwrap_or_else(|| json!({}));
     if !options.is_object() {
         return Err(bad(CMD, "`options` must be an object"));
+    }
+    // Only [`to_saved`] writes this key: a preset made with it would be renamed at the next load.
+    if options.get(SAME_NAME).is_some() {
+        return Err(bad(CMD, format!("`options` must not use the reserved key `{SAME_NAME}`")));
     }
     // Brush-based tools carry the current brush unless the caller sent one.
     let brushy = [
@@ -486,6 +666,9 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     ];
     if options.get("brush").is_none() && brushy.contains(&norm(&tool).as_str()) {
         options["brush"] = serde_json::to_value(&*s.tools.brush).unwrap_or(Value::Null);
+    }
+    if options.get("gradient").is_none() && is_gradient_tool(&tool) {
+        options["gradient"] = serde_json::to_value(&s.presets().gradient).unwrap_or(Value::Null);
     }
     if p.get("includeColor").and_then(Value::as_bool).unwrap_or(false) {
         let f = s.tools.foreground;
@@ -514,6 +697,27 @@ fn is_stored_color(value: &Value) -> bool {
     value.as_array().is_some_and(|channels| matches!(channels.len(), 3 | 4) && channels.iter().all(Value::is_number))
 }
 
+fn is_gradient_tool(tool: &str) -> bool {
+    norm(tool) == "gradient"
+}
+
+/// The gradient a Gradient tool preset stores; `None` for other tools' presets and for one saved without a gradient.
+fn stored_gradient(t: &ToolPreset, cmd: &str) -> Result<Option<GradientPreset>> {
+    let Some(value) = t.options.get("gradient").filter(|v| !v.is_null() && is_gradient_tool(&t.tool)) else { return Ok(None) };
+    let damaged = || bad(cmd, format!("tool preset \"{}\": its `gradient` is damaged", t.name));
+    let gradient = GradientPreset::deserialize(value).map_err(|_| damaged())?;
+    // Channels are 0..1, give or take a rounding error: a 0..255 colour would paint as a flat, clipped band.
+    let sound_color = |c: &StopColor| match c {
+        StopColor::Rgb(rgb) => rgb.iter().all(|v| (-0.001..=1.001).contains(v)),
+        StopColor::Foreground | StopColor::Background => true,
+    };
+    let sound = gradient.stops.len() >= 2
+        && gradient.stops.iter().all(|(at, color)| at.is_finite() && sound_color(color))
+        && gradient.opacity.iter().all(|(at, opacity)| at.is_finite() && opacity.is_finite())
+        && gradient.color_midpoints.iter().chain(&gradient.opacity_midpoints).all(|v| v.is_finite());
+    if sound { Ok(Some(gradient)) } else { Err(damaged()) }
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.select";
     let name = preset_key(p, CMD)?;
@@ -522,13 +726,8 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(on)) => *on,
         Some(_) => return Err(bad(CMD, "`deferBrush` must be true or false")),
     };
-    let t = s
-        .presets()
-        .tool_presets
-        .iter()
-        .find(|t| t.name == name)
-        .cloned()
-        .ok_or_else(|| bad(CMD, format!("no tool preset \"{name}\" (see tool.presets.list)")))?;
+    let at = requested_index(&s.presets().tool_presets, name, p, CMD)?;
+    let t = s.presets().tool_presets[at].clone();
     // Validate before applying the brush too: an invalid colour must leave the preset unapplied.
     let foreground = match t.options.get("foreground") {
         None => s.tools.foreground,
@@ -539,6 +738,7 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
             crate::commands::color_param(CMD, &t.options, "foreground", s.tools.foreground)?
         }
     };
+    let gradient = stored_gradient(&t, CMD)?;
     // The desktop shell can hand over the destination tool's typed brush and apply the
     // preset brush after switching tools. Headless callers have no shell, so a deferred
     // request without that handoff still applies the brush here.
@@ -574,6 +774,11 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         s.tools.model_roles[0] = None;
     }
     s.tools.foreground = foreground;
+    // The tool's gradient alone: the active layer, even a gradient fill, stays as it is.
+    if let Some(gradient) = gradient.filter(|g| *g != s.presets().gradient) {
+        s.presets_mut().gradient = gradient;
+        presets_changed(s);
+    }
     Ok(json!({"name": t.name, "tool": t.tool, "options": t.options}))
 }
 
@@ -623,12 +828,32 @@ fn preset_key<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
     }
 }
 
-fn rename_index(presets: &[ToolPreset], from: &str, to: &str, cmd: &str) -> Result<usize> {
-    let at = presets.iter().position(|preset| preset.name == from).ok_or_else(|| bad(cmd, format!("no preset \"{from}\"")))?;
-    if presets.iter().enumerate().any(|(other, preset)| other != at && preset.name == to) {
-        return Err(bad(cmd, format!("a preset named \"{to}\" already exists")));
+/// Names the tool preset at `at` `name`, unless another preset has that name. Its own name is always accepted, also
+/// when it shares it.
+fn rename_at(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let presets = &s.presets().tool_presets;
+    if presets.get(at).is_some_and(|preset| preset.name != name) && presets.iter().any(|preset| preset.name == name) {
+        return Err(bad(cmd, format!("a preset named \"{name}\" already exists")));
     }
-    Ok(at)
+    let st = &mut **s.presets_mut();
+    let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(cmd, format!("no preset {at}"))) };
+    let renamed = preset.name != name;
+    preset.name = name.to_owned();
+    if st.tool_presets_sorted {
+        sort(&mut st.tool_presets);
+    } else if renamed {
+        // Only the renamed preset moves: other tools and the neighbours keep their manual order.
+        let tool = norm(&preset.tool);
+        let key = sort_key(preset);
+        let different = |p: &ToolPreset| norm(&p.tool) != tool;
+        let start = st.tool_presets[..at].iter().rposition(different).map_or(0, |i| i + 1);
+        let end = st.tool_presets[at..].iter().position(different).map_or(st.tool_presets.len(), |i| at + i);
+        let preset = st.tool_presets.remove(at);
+        let to = st.tool_presets[start..end - 1].iter().position(|p| sort_key(p) > key).map_or(end - 1, |i| start + i);
+        st.tool_presets.insert(to, preset);
+    }
+    presets_changed(s);
+    Ok(())
 }
 
 fn edit(s: &mut Session, p: &Value) -> Result<Value> {
@@ -649,15 +874,19 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         if str_param(p, "group").is_some() {
             return Err(bad(CMD, format!("no preset \"{from}\"")));
         }
-        let at = rename_index(&s.presets().tool_presets, from, &name, CMD)?;
-        let st = &mut **s.presets_mut();
-        let Some(preset) = st.tool_presets.get_mut(at) else { return Err(bad(CMD, "the tool preset no longer exists")) };
-        preset.name = name.clone();
-        if st.tool_presets_sorted {
-            sort(&mut st.tool_presets);
-        }
-        presets_changed(s);
+        let at = requested_index(&s.presets().tool_presets, from, p, CMD)?;
+        rename_at(s, at, &name, CMD)?;
         return Ok(json!({"name": name}));
+    }
+    if p.get("occurrence").is_some_and(|v| !v.is_null()) {
+        if str_param(p, "group").is_some() {
+            return Err(bad(CMD, "tool presets have no named groups"));
+        }
+        let name = preset_key(p, CMD)?;
+        let at = requested_index(&s.presets().tool_presets, name, p, CMD)?;
+        s.presets_mut().tool_presets.remove(at);
+        presets_changed(s);
+        return Ok(json!({"deleted": 1}));
     }
     // The shared scalar-name parser rejects empty names. Its array delete already addresses exact names, including empty.
     let exact_empty = (p.get("preset").and_then(Value::as_str) == Some("")).then(|| {
@@ -675,6 +904,34 @@ fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     presets_changed(s);
     Ok(r)
+}
+
+/// Preset Manager: renames the tool preset at `at` as the Tool Presets panel does (`tool.presets.edit`), but by its
+/// row: a loaded set can hold a name twice.
+pub(crate) fn manager_rename(s: &mut Session, at: usize, name: &str, cmd: &str) -> Result<()> {
+    let name = cut_name(name, cmd)?;
+    rename_at(s, at, &name, cmd)
+}
+
+/// Preset Manager: deletes the tool preset at `at`, by its row as [`manager_rename`] does.
+pub(crate) fn manager_delete(s: &mut Session, at: usize, cmd: &str) -> Result<()> {
+    if at >= s.presets().tool_presets.len() {
+        return Err(bad(cmd, format!("no preset {at}")));
+    }
+    s.presets_mut().tool_presets.remove(at);
+    presets_changed(s);
+    Ok(())
+}
+
+/// Preset Manager: moves the tool preset at `at` to `to`.
+pub(crate) fn manager_move(s: &mut Session, at: usize, to: usize, cmd: &str) -> Result<()> {
+    // With Sort by Tool on the list is kept in tool order: a move would be undone by the next rename, delete or load.
+    if s.presets().tool_presets_sorted {
+        return Err(bad(cmd, "turn off Sort by Tool before moving a tool preset"));
+    }
+    crate::move_item(&mut s.presets_mut().tool_presets, at, to).ok_or_else(|| bad(cmd, format!("no preset {at}")))?;
+    presets_changed(s);
+    Ok(())
 }
 
 /// The tools whose presets Convert All turns into brush presets: the ones measured in the
@@ -759,6 +1016,9 @@ fn brush_over(base: &photocraft_paint::BrushSettings, patch: &Value) -> std::res
     }
     if let Some(p) = pattern {
         out.texture.pattern = p;
+    } else if !touches(&["texture", "patternId"]) {
+        // The patch's own pattern is not the library's any more, as in `merge_brush`.
+        out.texture.pattern_id = None;
     }
     let dual_size_set = patch.get("dualBrush").is_some_and(|d| !d.is_object() || d.get("size").is_some());
     if patch.get("size").is_some() && !dual_size_set {
@@ -817,15 +1077,20 @@ fn converted(s: &Session, t: &ToolPreset, name: String, group: &str, cmd: &str) 
         Some(_) => return Err(bad(cmd, format!("tool preset \"{}\": `foreground` must be [r, g, b] or [r, g, b, a] numbers", t.name))),
     };
     let sets = |keys: &[&str]| patch.is_some_and(|p| keys.iter().any(|k| p.get(k).is_some()));
-    let captures =
-        photocraft_paint::PresetCaptures { size: sets(&["size"]), tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]), color };
+    let captures = photocraft_paint::PresetCaptures {
+        size: sets(&["size"]),
+        tool_settings: sets(&["mode", "opacity", "flow", "pressureSize", "pressureOpacity"]),
+        color,
+        pattern: None,
+        eraser_mode: None,
+    };
     Ok(photocraft_paint::BrushPreset { name, brush, builtin: false, group: group.to_string(), folder: Vec::new(), captures })
 }
 
 /// Convert All to Brush Presets: one brush preset per brush-tool preset, in the Tool Presets
-/// order and with their names, appended in a new group at the end of the brush list. The tool
-/// presets stay. Brush preset names stay unique across the library (agents and the preset store
-/// address brush presets by name), so a name already taken gets ` 2`, ` 3`…
+/// order and with exactly their names, appended in a new group at the end of the brush list. The
+/// tool presets stay. A brush preset that already has the name stays too (#20690): brush presets may
+/// share a name, and the commands tell them apart by occurrence.
 ///
 /// `remove` then deletes the converted tool presets, and only those (#19840). With no tool preset to convert it is
 /// refused with [`NOTHING_TO_CONVERT`] and changes nothing; the command itself stays enabled, as in the reference.
@@ -841,13 +1106,15 @@ fn convert_all(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(CMD, NOTHING_TO_CONVERT));
     }
     let group = super::unique_name_by(CONVERTED_GROUP, |g| s.tools.presets.iter().any(|p| p.group == g));
-    let mut taken: std::collections::HashSet<String> = s.tools.presets.iter().map(|p| p.name.to_lowercase()).collect();
-    let mut made = Vec::with_capacity(sources.len());
+    let mut made: Vec<photocraft_paint::BrushPreset> = Vec::with_capacity(sources.len());
     for t in &sources {
-        // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a name.
-        let base = if t.name.is_empty() { t.tool.trim() } else { &t.name };
-        let name = fitting_name(base, |n| taken.contains(&n.to_lowercase()));
-        taken.insert(name.to_lowercase());
+        let name = if t.name.is_empty() {
+            // Brush preset commands require a nonempty name. Use the tool name as when creating a preset without a
+            // name, numbered when a brush preset has it.
+            fitting_name(t.tool.trim(), |n| s.tools.presets.iter().chain(&made).any(|p| p.name.eq_ignore_ascii_case(n)))
+        } else {
+            t.name.chars().take(crate::brush_preset_cmds::MAX_NAME).collect()
+        };
         made.push(converted(s, t, name, &group, CMD)?);
     }
     let names: Vec<String> = made.iter().map(|p| p.name.clone()).collect();
@@ -877,18 +1144,13 @@ pub fn converts_to_brush_preset(tool: &str) -> bool {
 }
 
 /// Convert to Brush Preset: one named tool preset of a brush tool becomes a brush preset of the same name (numbered
-/// when the name is taken) at the end of the brush presets, like Convert All makes them. The tool preset, the current
-/// brush and the foreground stay as they were.
+/// when the name is taken, unlike Convert All, which keeps it) at the end of the brush presets. The tool preset, the
+/// current brush and the foreground stay as they were.
 fn convert(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "tool.presets.convert";
     let name = req_str(p, "preset", CMD)?;
-    let t = s
-        .presets()
-        .tool_presets
-        .iter()
-        .find(|t| t.name == name)
-        .cloned()
-        .ok_or_else(|| bad(CMD, format!("no tool preset \"{name}\" (see tool.presets.list)")))?;
+    let at = requested_index(&s.presets().tool_presets, name, p, CMD)?;
+    let t = s.presets().tool_presets[at].clone();
     if !converts_to_brush_preset(&t.tool) {
         return Err(bad(CMD, format!("\"{name}\" is a preset of the {} tool: only brush tool presets convert to brush presets", t.tool)));
     }
@@ -933,7 +1195,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool}],sortByTool,sets:[{name,path}] (the sets tool.presets.save wrote, by name)}"##,
+            params: r##"{"tool":name? (Current Tool Only)} → {presets:[{name,tool,occurrence}],sortByTool,sets:[{name,path}] (the set files in the tool presets folder and those tool.presets.save wrote elsewhere, by name)} (occurrence addresses the row in select, edit and convert: its zero-based place among all rows of that name)"##,
             enabled: always,
             run: list,
             journal: false,
@@ -943,7 +1205,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "New Tool Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque; "brush" defaults to the current brush for painting tools),"includeColor":bool=false}"##,
+            params: r##"{"name":str?=tool (a longer name is cut to 240 characters; a taken name gets " 2", " 3"…),"tool":name ("crop" for Crop presets),"options":{…}? (opaque, but the key sameNamePreset is reserved and refused; "brush" defaults to the current brush for painting tools, "gradient" to the current gradient for the gradient tool),"includeColor":bool=false}"##,
             enabled: always,
             run: new_preset,
             journal: true,
@@ -953,7 +1215,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Tool Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"deferBrush":bool=false} → {name,tool,options} (applies "brush" and "foreground"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
+            params: r##"{"preset":name,"occurrence":integer?=0,"deferBrush":bool=false} → {name,tool,options} (occurrence is a zero-based exact-name match; applies "brush", "foreground" and a gradient preset's "gradient"; the shell switches tool and options. In recorded Actions, deferBrush lets a following brush step apply the preset brush after the tool switch.)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -963,7 +1225,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Edit Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"name":str (rename; a longer name is cut to 240 characters),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
+            params: r##"{"action":"rename|delete","preset":name|[names] (exact empty name is addressable),"occurrence":integer?=0 (zero-based exact-name match for a scalar preset),"name":str (rename; a longer name is cut to 240 characters),"allowEmptyName":bool=false (rename only; accepts an exactly empty inline name)}"##,
             enabled: always,
             run: edit,
             journal: true,
@@ -973,7 +1235,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Reset Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"mode":"replace|append"="replace"} → {presets,added} (append adds the defaults after the last row; a taken name gets " 2", " 3"…)"##,
+            params: r##"{"mode":"replace|append"="replace"} → {presets,added} (append adds the defaults after the last row; every name stays as it is, also a taken one: address such a row with `occurrence`)"##,
             enabled: always,
             run: reset,
             journal: true,
@@ -983,7 +1245,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Tool Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"path":".pcpresets file"?,"data":base64 bytes?,"mode":"append|replace"="append"} → {presets,added} (the file's tool presets; a taken name gets " 2", " 3"…; a file that is not a preset file or holds a damaged preset changes nothing)"##,
+            params: r##"{"path":".pcpresets file"?,"data":base64 bytes?,"mode":"append|replace"="append"} → {presets,added} (the file's tool presets; every name stays as it is, also a taken one: address such a row with `occurrence`; a file that is not a preset file or holds a damaged preset changes nothing)"##,
             enabled: always,
             run: load_file,
             journal: true,
@@ -1013,7 +1275,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert All to Brush Presets",
             menu: &[],
             shortcut: None,
-            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; a taken brush preset name gets " 2", " 3"…; the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
+            params: r##"{"remove":bool=false (then delete the converted tool presets)} → {group,converted:[names],count,removed:[tool preset names]} (one brush preset per Brush, Pencil, Eraser, Mixer Brush, Clone Stamp, History Brush, Blur and Dodge tool preset, in list order, into a new group "Converted Tool Presets", then "… 2", "… 3"; each named exactly as its tool preset, also when a brush preset has that name already (an unnamed one gets its tool's name, numbered when a brush preset has it); the other tool presets stay; with none of those tools' presets it is refused and changes nothing)"##,
             enabled: always,
             run: convert_all,
             journal: true,
@@ -1023,7 +1285,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Convert to Brush Preset",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name (a tool preset of a brush tool)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count} (the tool preset stays)"##,
+            params: r##"{"preset":name (a tool preset of a brush tool),"occurrence":integer?=0 (zero-based exact-name match)} → {name (the new brush preset, last in the list; a taken name gets " 2", " 3"…),preset,count} (the tool preset stays)"##,
             enabled: always,
             run: convert,
             journal: true,
@@ -1033,7 +1295,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Tool Preset Set",
             menu: &[],
             shortcut: None,
-            params: r##"{"set":"printSize|type","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; a taken name gets " 2", " 3"…)"##,
+            params: r##"{"set":"printSize|type","mode":"append|replace"} → {presets,added} (append adds the set after the last row in its order; every name stays as it is, also a taken one: address such a row with `occurrence`)"##,
             enabled: always,
             run: load_set,
             journal: true,
@@ -1064,3 +1326,15 @@ mod tool_presets_convert_all_confirm_tests;
 #[cfg(test)]
 #[path = "tool_preset_sets_tests.rs"]
 mod tool_preset_sets_tests;
+
+#[cfg(test)]
+#[path = "tool_preset_sets_folder_tests.rs"]
+mod tool_preset_sets_folder_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_append_duplicates_tests.rs"]
+mod tool_presets_append_duplicates_tests;
+
+#[cfg(test)]
+#[path = "tool_presets_gradient_tests.rs"]
+mod tool_presets_gradient_tests;

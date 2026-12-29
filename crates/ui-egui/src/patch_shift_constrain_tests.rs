@@ -1,4 +1,4 @@
-//! #12129: ⇧ pressed during a Patch drag (after the press) keeps the drag horizontal or vertical.
+//! #12129: ⇧ pressed during a Patch or Content-Aware Move drag (after the press) keeps it horizontal or vertical.
 //! Only 0 and 90 degrees snap; ⇧ at the press still adds to the selection.
 
 use egui::Modifiers;
@@ -73,6 +73,22 @@ fn the_outline_the_preview_and_the_applied_patch_use_the_snapped_offset() {
     assert_eq!(outline_offset(&mut app, drag), [240, 30]);
     tool_event(&mut app, ToolEvent::Up { x: 380.0, y: 170.0 }, Modifiers::NONE);
     assert_eq!(patch_offsets(&app), vec![json!([240, 30])]);
+}
+
+/// #33331: the Content-Aware Move tool holds its drag to an axis too, in the live copy and in the drop.
+#[test]
+fn shift_holds_a_content_aware_move_to_the_dominant_axis() {
+    for (to, offset) in [([240.0, 160.0], [100, 0]), ([160.0, 240.0], [0, 100])] {
+        let mut app = app();
+        app.ui.tool = Tool::ContentAwareMove;
+        tool_event(&mut app, ToolEvent::Down { x: 140.0, y: 140.0, pressure: 1.0 }, Modifiers::NONE);
+        mv(&mut app, 150.0, 145.0, Modifiers::NONE);
+        mv(&mut app, to[0], to[1], Modifiers::SHIFT);
+        assert_eq!(crate::cam_preview::drag_offset(&mut app), Some(offset), "live copy");
+        assert_eq!(app.canvas_tools.retouch.drag_offset(), Some((offset[0], offset[1])), "outline and readout");
+        tool_event(&mut app, ToolEvent::Up { x: to[0], y: to[1] }, Modifiers::SHIFT);
+        assert_eq!(app.ui.cam_transform.as_ref().map(|t| t.offset), Some(offset), "drop");
+    }
 }
 
 #[test]
