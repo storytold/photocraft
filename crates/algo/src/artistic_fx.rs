@@ -105,6 +105,8 @@ fn saturate(p: Px, k: f32) -> Px {
     map(p, |v| l + (v - l) * k)
 }
 
+const HATCH_SIGMA: f32 = 1.2;
+
 /// Pixels a Gaussian blur of `sigma` reads (three box passes per axis).
 fn gs(sigma: f32) -> i32 {
     if sigma < 0.3 { 0 } else { gauss_box_radii(sigma).iter().sum::<usize>() as i32 + 1 }
@@ -466,7 +468,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
         F::AccentedEdges => gs(0.4 + g("smoothness") * 0.3) + gs(g("edgeWidth") * 0.5) + 2,
         F::AngledStrokes => gs(0.8) + (g("strokeLength").max(3.0) / 2.0) as i32 + gs(1.0) + 3,
-        F::Crosshatch => (g("strokeLength") / 3.0) as i32 + gs(1.0) + 2,
+        // The soft base and the diagonal strokes read the same source. Sharpening reads their result.
+        F::Crosshatch => ((g("strokeLength") / 2.0) as i32 + 1).max(gs(HATCH_SIGMA)) + gs(HATCH_SIGMA),
         F::DarkStrokes => 9,
         F::InkOutlines => (g("strokeLength") / 2.0) as i32 + 3,
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
@@ -1096,21 +1099,40 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             unsharp(win, 1.0, 0.2 + g("sharpness") / 10.0 * 2.3);
         }
         F::Crosshatch => {
-            let len = g("strokeLength");
-            let r = (len / 3.0) as usize;
-            let st = g("strength");
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let n = (hash01(x, y, 0, 81) - 0.5) * 0.12 * st;
-                win.c[i] = map(win.c[i], |v| v + n);
+            let r = (g("strokeLength") / 2.0) as usize;
+            let extra = g("strength") - 1.0;
+            let ink = 0.12 + 0.18 * extra;
+            let src = win.c.clone();
+            // The soft base stays local even when the hatch lines are long.
+            blur3(&mut win.c, w, h, HATCH_SIGMA);
+            let mut down = vec![[0.0; 3]; src.len()];
+            par_rows2(&mut win.c, &mut down, w, |y, base, corners| {
+                let (top, bottom) = (y.saturating_sub(1), (y + 1).min(h - 1));
+                for x in 0..w {
+                    let (left, right) = (x.saturating_sub(1), (x + 1).min(w - 1));
+                    for c in 0..3 {
+                        let at = |x: usize, y: usize| src[y * w + x][c];
+                        let (a, b, d, e) = (at(left, y), at(right, y), at(x, top), at(x, bottom));
+                        base[x][c] -= ink * (a.max(b).max(d).max(e) - a.min(b).min(d).min(e));
+                        // A change in the horizontal gradient from top to bottom
+                        // picks up corners but vanishes on a straight ramp.
+                        let above = at(right, top) - at(left, top);
+                        let below = at(right, bottom) - at(left, bottom);
+                        corners[x][c] = 0.5 * (below - above);
+                    }
+                }
+            });
+            drop(src);
+            let mut up = down.clone();
+            line_blur3(&mut down, w, h, (1, 1), r);
+            line_blur3(&mut up, w, h, (1, -1), r);
+            // Extend opposite sides of the corner in opposite diagonals. Offset
+            // the loss of contrast from averaging over a longer line.
+            let gain = (0.55 + 0.1 * extra) * ((2 * r + 1) as f32).sqrt();
+            for ((p, a), b) in win.c.iter_mut().zip(down).zip(up) {
+                *p = std::array::from_fn(|c| clamp01(p[c] + gain * (b[c] - a[c])));
             }
-            let mut a = win.c.clone();
-            line_blur3(&mut a, w, h, (1, 1), r);
-            line_blur3(&mut win.c, w, h, (1, -1), r);
-            for i in 0..win.c.len() {
-                win.c[i] = mix(a[i], win.c[i], 0.5);
-            }
-            unsharp(win, 1.0, g("sharpness") / 20.0 * 3.0);
+            unsharp(win, HATCH_SIGMA, g("sharpness") * 0.3);
         }
         F::DarkStrokes => {
             let (bal, bi, wi) = (g("balance") / 10.0, g("blackIntensity") / 10.0, g("whiteIntensity") / 10.0);
