@@ -163,7 +163,7 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, host: CanvasHost) -> FamilyTool<'a> {
     let knife = scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
-        let locked = app.session.file_menu.slices_locked;
+        let locked = app.session.slices_locked();
         state
             .mode(mode)
             .items(&items(app))
@@ -260,7 +260,7 @@ fn follow_arrows(ctx: &egui::Context) -> Arrows {
 /// one history step a press. Whether the key was used: with no slice selected, an auto or layer-based slice selected
 /// (not measured) or Lock Slices on, the arrows stay what they were.
 fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64) -> bool {
-    if app.ui.tool != Tool::Slice || app.session.file_menu.slices_locked {
+    if app.ui.tool != Tool::Slice || app.session.slices_locked() {
         return false;
     }
     let Some(number) = app.ui.slices.selected else { return false };
@@ -476,7 +476,7 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         .color(color)
         .dotted_user_lines(true)
         .selected_user_color(inverse(color))
-        .locked(app.session.file_menu.slices_locked)
+        .locked(app.session.slices_locked())
         .rules(SliceRules::PHOTOSHOP);
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
@@ -485,7 +485,7 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     if !own {
         return;
     }
-    if tool_on && tool == Tool::SliceSelect && !app.session.file_menu.slices_locked {
+    if tool_on && tool == Tool::SliceSelect && !app.session.slices_locked() {
         let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
         select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
     }
@@ -716,7 +716,7 @@ pub(crate) fn menu_call(app: &PhotocraftApp, number: u32, row: &str) -> (String,
 pub(crate) fn row_enabled(app: &PhotocraftApp, number: Option<u32>, row: &str) -> bool {
     let Some(number) = number else { return false };
     let Some(slice) = usize::try_from(number).ok().and_then(|n| resolved(app, n)) else { return false };
-    let locked = app.session.file_menu.slices_locked;
+    let locked = app.session.slices_locked();
     if let Some(direction) = crate::canvas_tool_menu::slice_direction(row) {
         let up = matches!(direction, "front" | "forward");
         let users = app.session.active().into_iter().flat_map(|st| &st.doc.slices.list).filter(|sl| sl.origin == SliceOrigin::User);
@@ -762,7 +762,7 @@ fn run_command(app: &mut PhotocraftApp, command: SliceCommand) {
 /// The state of each slice command: gated by the selected slice's origin, the lock and the document.
 pub(crate) fn command_states(app: &PhotocraftApp) -> Vec<(CommandRef, CommandState)> {
     let origin = app.ui.slices.selected.and_then(|n| resolved(app, n)).map(|r| origin_of(r.origin));
-    let locked = app.session.file_menu.slices_locked;
+    let locked = app.session.slices_locked();
     let has_doc = app.session.active().is_some();
     [SliceCommand::Delete, SliceCommand::Options, SliceCommand::Promote, SliceCommand::Divide, SliceCommand::FromGuides]
         .into_iter()
@@ -781,7 +781,7 @@ struct StatesFacts<'a> {
 
 /// [`command_states`], derived from [`StatesFacts`].
 pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::sync::Arc<crate::app::framework::SourceStates> {
-    let facts = StatesFacts { doc: app.session.active_tracked(), selected: app.ui.slices.selected, locked: app.session.file_menu.slices_locked };
+    let facts = StatesFacts { doc: app.session.active_tracked(), selected: app.ui.slices.selected, locked: app.session.slices_locked() };
     crate::app::framework::derived_states(app, name, &facts, || command_states(app))
 }
 
@@ -801,7 +801,7 @@ pub fn options_bar(ui: &mut egui::Ui, app: &mut PhotocraftApp, tool: Tool) -> bo
     }
     let mode = if tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
     let mut current = settings(app);
-    let out = SliceBar::new(mode, &mut current).locked(app.session.file_menu.slices_locked).show(ui);
+    let out = SliceBar::new(mode, &mut current).locked(app.session.slices_locked()).show(ui);
     if out.settings_changed {
         store(app, current);
     }
