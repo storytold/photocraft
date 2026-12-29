@@ -1084,10 +1084,14 @@ pub(crate) fn fields(app: &PhotocraftApp, command: &str, params: &[Param]) -> Di
     if command == rows::LENS_BLUR {
         rows::lens_blur_channels(app, &mut fields);
     }
-    // Indexed Color's greyed Amount is empty (#29034): its stand-in rows have no value.
+    // Indexed Color's greyed Amount is empty (#29034): its stand-in rows have no value. A Matte greyed for an image
+    // with no transparency sends None.
     if command == "image.mode.indexedColor" {
         for key in rows::INDEXED_AMOUNT_OFF {
             fields.set_mixed(key);
+        }
+        if params.iter().any(|p| p.key == "matte" && !p.enabled(&fields)) {
+            fields.set(rows::INDEXED_MATTE_OFF, FieldValue::Bool(true));
         }
     }
     if command == crate::bitmap_dialog::COMMAND {
@@ -2613,7 +2617,11 @@ fn indexed_color_params(map: &mut Map<String, Value>) {
     {
         map.insert("matte".into(), color);
     }
-    // Greyed rows have no effect (#29034): the fixed palettes take no forced colours, and Exact is not dithered.
+    // Greyed rows have no effect (#29034): the fixed palettes take no forced colours, Exact is not dithered, and an
+    // image with no transparency takes no matte.
+    if map.remove(rows::INDEXED_MATTE_OFF) == Some(json!(true)) {
+        map.insert("matte".into(), json!("none"));
+    }
     let palette = map.get("palette").and_then(Value::as_str).unwrap_or("selective").to_owned();
     if matches!(palette.as_str(), "systemMac" | "systemWindows" | "web" | "uniform") {
         map.insert("forced".into(), json!("none"));

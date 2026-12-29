@@ -306,36 +306,58 @@ const INDEXED_DITHERED: [&str; 7] = ["systemMac", "systemWindows", "web", "unifo
 /// The palettes whose count is typed in the Colors field; the others show their count as text.
 const INDEXED_TYPED_COUNT: [&str; 4] = ["uniform", "perceptual", "selective", "adaptive"];
 /// The rows that show Amount greyed and empty while it has no effect: one for a dither other than Diffusion, one for
-/// Exact, whose Dither is greyed. They have no value (`indexed_open_fields` marks them blank) and send nothing.
+/// Exact, whose Dither is greyed. They have no value (`filter_dialog::fields` marks them blank) and send nothing.
 pub(crate) const INDEXED_AMOUNT_OFF: [&str; 2] = ["__indexedAmountOff", "__indexedAmountOffExact"];
 
-/// What the Indexed Color dialog's rows read from the open image: its Exact count without and with Transparency (the
-/// clear entry counted), `None` past 256 colours, and whether any pixel is not fully opaque.
+/// Set when the image has no transparency, so the greyed Matte sends None (#29034); it has no row and is not remembered.
+pub(crate) const INDEXED_MATTE_OFF: &str = "__indexedMatteOff";
+/// The images the dialog counts when it opens: past this many pixels it keeps the Colors field for Exact and Matte live,
+/// as before, rather than hold up the opening with a flatten and a colour count.
+const INDEXED_COUNT_BUDGET: u64 = 1 << 24;
+
+/// What the Indexed Color dialog's rows read from the open image: the number of colours Exact finds (`None` past 256),
+/// whether white is one of them, and which pixels make the clear entry. Without a matte every pixel below half alpha is
+/// clear; a matte fills every pixel that is not wholly clear (`mode_cmds::indexed_color`).
 struct IndexedImage {
-    exact: Option<usize>,
-    exact_clear: Option<usize>,
+    colors: Option<usize>,
+    white: bool,
     clear: bool,
+    clear_matted: bool,
     transparent: bool,
 }
 
-/// The flattened image of the active document as the conversion reads it, or `None` without one or past what can be
-/// flattened.
+impl IndexedImage {
+    /// The Exact count: without Transparency clear pixels read as white; with it the clear entry adds one.
+    fn exact(&self, transparency: bool, matted: bool) -> Option<usize> {
+        let extra = if !transparency {
+            self.clear && !self.white
+        } else if matted {
+            self.clear_matted
+        } else {
+            self.clear
+        };
+        self.colors.map(|n| n + usize::from(extra)).filter(|&n| n <= 256)
+    }
+}
+
+/// The flattened image of the active document as the conversion reads it, or `None` without one or past
+/// [`INDEXED_COUNT_BUDGET`].
 fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
     use photocraft_algo::quantize::{Forced, PaletteKind, build_palette};
     let doc = app.session.active()?.doc.as_ref();
-    if u64::from(doc.size.width) * u64::from(doc.size.height) > photocraft_compose::MAX_RENDER_PIXELS {
+    if u64::from(doc.size.width) * u64::from(doc.size.height) > INDEXED_COUNT_BUDGET {
         return None;
     }
-    photocraft_engine::allocation::check_dense(doc.bounds(), 2 * std::mem::size_of::<[f32; 4]>() as u64, "Indexed Color").ok()?;
     let px = photocraft_compose::flatten(doc).into_px();
-    let transparent = px.iter().any(|p| p[3] < 1.0);
-    let clear = px.iter().any(|p| p[3] < 0.5);
-    let count = |px: &[[f32; 4]]| build_palette(px, PaletteKind::Exact, 256, Forced::None).ok().map(|pal| pal.len());
-    // Without Transparency the conversion reads clear pixels as white (`mode_cmds::composite`).
-    let opaque: Vec<[f32; 4]> = px.iter().map(|&p| if p[3] < 0.5 { [1.0; 4] } else { [p[0], p[1], p[2], 1.0] }).collect();
-    let exact = count(&opaque);
-    let exact_clear = count(&px).map(|n| n + usize::from(clear)).filter(|&n| n <= 256);
-    Some(IndexedImage { exact, exact_clear, clear, transparent })
+    // The count reads the pixels from half alpha up, as the conversion's does.
+    let palette = build_palette(&px, PaletteKind::Exact, 256, Forced::None).ok();
+    Some(IndexedImage {
+        colors: palette.as_ref().map(Vec::len),
+        white: palette.is_some_and(|palette| palette.contains(&[255, 255, 255])),
+        clear: px.iter().any(|p| p[3] < 0.5),
+        clear_matted: px.iter().any(|p| p[3] <= 0.0),
+        transparent: px.iter().any(|p| p[3] < 1.0),
+    })
 }
 
 /// Greys the Indexed Color rows that have no effect for the chosen palette, dither or image, and shows Colors as text
@@ -365,21 +387,45 @@ fn indexed_enabled_controls(app: &PhotocraftApp, params: &mut Vec<Param>) {
     let Some(at) = params.iter().position(|p| p.key == "colors") else { return };
     let label = params[at].label.clone();
     let text = |key: &str, count: usize| Param::read_only_text(key, label.clone(), Label::from(count.to_string()));
-    let mut shown = vec![
-        text("__indexedColorsSystem", 256).visible_when_in("palette", ["systemMac", "systemWindows"]),
-        text("__indexedColorsWeb", 216).visible_when("palette", "web").visible_when_in("transparency", [false]),
-    ];
-    // The clear entry is counted only where the conversion adds one: an image with clear pixels.
-    let clear = image.as_ref().is_some_and(|image| image.clear);
-    shown.push(text("__indexedColorsWebClear", if clear { 217 } else { 216 }).visible_when("palette", "web").visible_when_in("transparency", [true]));
+    let mattes = ["foreground", "background", "white", "black", "gray", "netscapeGray", "custom"];
+    let mut shown = vec![text("__indexedColorsSystem", 256).visible_when_in("palette", ["systemMac", "systemWindows"])];
     let mut typed: Vec<&str> = INDEXED_TYPED_COUNT.to_vec();
-    match image.as_ref().and_then(|image| image.exact.zip(image.exact_clear)) {
-        Some((exact, exact_clear)) => {
-            shown.push(text("__indexedColorsExact", exact).visible_when("palette", "exact").visible_when_in("transparency", [false]));
-            shown.push(text("__indexedColorsExactClear", exact_clear).visible_when("palette", "exact").visible_when_in("transparency", [true]));
+    // Each palette's count without Transparency, with it and no matte, and with it and a matte.
+    let states = [("", false, false), ("Clear", true, false), ("Matted", true, true)];
+    match image.as_ref() {
+        Some(image) => {
+            // Past 256 colours in any state (the clear entry can take the count past it), Exact keeps the field.
+            let counted = states.iter().all(|&(_, transparency, matted)| image.exact(transparency, matted).is_some());
+            if !counted {
+                typed.push("exact");
+            }
+            for (suffix, transparency, matted) in states {
+                let shown_when = |row: Param| {
+                    let row = row.visible_when_in("transparency", [transparency]);
+                    match (transparency, matted) {
+                        (false, _) => row,
+                        (true, false) => row.visible_when("matte", "none"),
+                        (true, true) => row.visible_when_in("matte", mattes),
+                    }
+                };
+                let clear = if !transparency {
+                    false
+                } else if matted {
+                    image.clear_matted
+                } else {
+                    image.clear
+                };
+                shown.push(shown_when(text(&format!("__indexedColorsWeb{suffix}"), 216 + usize::from(clear)).visible_when("palette", "web")));
+                if let Some(count) = image.exact(transparency, matted).filter(|_| counted) {
+                    shown.push(shown_when(text(&format!("__indexedColorsExact{suffix}"), count).visible_when("palette", "exact")));
+                }
+            }
         }
-        // Past 256 colours (or with no image to count) Exact keeps the field.
-        None => typed.push("exact"),
+        // With no image to read, Web shows its 216 colours and Exact keeps the field.
+        None => {
+            shown.push(text("__indexedColorsWeb", 216).visible_when("palette", "web"));
+            typed.push("exact");
+        }
     }
     let row = params.remove(at);
     params.insert(at, row.visible_when_in("palette", typed));

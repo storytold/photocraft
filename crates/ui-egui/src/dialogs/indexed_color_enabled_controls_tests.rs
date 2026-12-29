@@ -191,3 +191,42 @@ fn greyed_controls_keep_the_remembered_values() {
     assert_eq!((reopened.text("palette"), reopened.text("forced"), reopened.text("dither")), (Some("systemMac"), Some("primaries"), Some("pattern")));
     assert_eq!(reopened.int("colors"), Some(17));
 }
+
+#[test]
+fn the_clear_entry_follows_the_matte() {
+    // A matte fills a pixel below half alpha that is not wholly clear: Web then has no clear entry.
+    let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 0.25]]);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("web"));
+    assert_eq!(colors_text(&h).as_deref(), Some("217"), "no matte: the faint pixel is clear");
+    set(&mut h, id, "matte", json!("white"));
+    assert_eq!(colors_text(&h).as_deref(), Some("216"), "a matte fills the faint pixel");
+    set(&mut h, id, "palette", json!("exact"));
+    assert_eq!(colors_text(&h).as_deref(), Some("1"), "the faint pixel is matted, not clear");
+    set(&mut h, id, "matte", json!("none"));
+    assert_eq!(colors_text(&h).as_deref(), Some("2"), "red and the clear entry");
+
+    // A wholly clear pixel keeps its entry under a matte.
+    let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("web"));
+    set(&mut h, id, "matte", json!("white"));
+    assert_eq!(colors_text(&h).as_deref(), Some("217"));
+    set(&mut h, id, "palette", json!("exact"));
+    assert_eq!(colors_text(&h).as_deref(), Some("2"));
+}
+
+#[test]
+fn a_greyed_matte_sends_none() {
+    let mut h = harness(&FOUR);
+    let id = open_indexed(&mut h);
+    // A matte remembered from an image with transparency.
+    let mut remembered = fields(&h, id);
+    remembered.set("matte", craft::ui::patterns::form_dialogs::FieldValue::Text("foreground".into()));
+    assert_eq!(command_params(CMD, &remembered)["matte"], json!("none"), "an opaque image takes no matte");
+
+    let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "matte", json!("foreground"));
+    assert_eq!(command_params(CMD, &fields(&h, id))["matte"], json!("foreground"), "a live Matte sends its choice");
+}
