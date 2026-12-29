@@ -84,8 +84,8 @@ struct Surroundings {
     look: Look,
     /// The canvas grown to every pixel the layers show; the canvas itself when none lies past it.
     extent: DRect,
-    /// Document pixels per texel `extent` was measured with: it is exact to that.
-    measured: u32,
+    /// What `extent` was measured in, and the document pixels per texel: it is exact to that.
+    measured: (DRect, u32),
     bands: Vec<Band>,
 }
 
@@ -162,18 +162,20 @@ pub(super) fn surroundings(
         draft: false,
     };
     let kept = match cached {
-        Some(kept) if kept.extent == canvas || kept.look == look(texel(kept.extent)) => kept,
+        Some(kept) if kept.look == look(texel(kept.extent)) && kept.measured.1 <= texel(kept.measured.0) => kept,
         cached => {
             let started = crate::gpu_canvas::now_ms();
             // A new fill, or a view zoomed out, keeps the measured extent.
-            let known = cached.filter(|kept| kept.measured <= texel(kept.extent)).map(|kept| (kept.extent, kept.measured));
+            let known = cached.filter(|kept| kept.measured.1 <= texel(kept.measured.0)).map(|kept| (kept.extent, kept.measured));
             let (extent, measured) = known.unwrap_or_else(|| {
                 let reach = layers_reach(&doc, canvas);
-                let measured = texel(reach);
-                (shown_extent(&doc, reach, canvas, look(measured)), measured)
+                let factor = texel(reach);
+                (shown_extent(&doc, reach, canvas, look(factor)), (reach, factor))
             });
             let look = look(texel(extent));
             let scratch = if extent == canvas { None } else { Scratch::new(&doc, extent, canvas, look) };
+            // Nothing to show there widens nothing.
+            let extent = if scratch.is_some() { extent } else { canvas };
             let bands = scratch.map_or_else(Vec::new, |scratch| {
                 let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
                 load(ctx, scratch.images(&ring(extent, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref()), look)
@@ -197,34 +199,57 @@ pub(super) fn surroundings(
 /// The canvas with everything the visible layers of `doc` may show past it, no larger than a crop can make a canvas.
 fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
     fn reach(layer: &Layer, canvas: DRect, doc: &Document) -> DRect {
-        let own = photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light).unwrap_or(DRect::EMPTY);
-        // What those bounds leave out or cut at the canvas.
+        let stored = || layer.surface().map_or(DRect::EMPTY, photocraft_compose::bounds::content_bounds);
+        let own = photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light).unwrap_or_else(stored);
+        // What those bounds cut at the canvas.
         let more = match &layer.content {
             LayerContent::Group(group) if group.artboard.is_none() => {
                 group.children.iter().filter(|child| child.visible).fold(DRect::EMPTY, |all, child| all.union(&reach(child, canvas, doc)))
             }
-            LayerContent::Fill(_) => photocraft_compose::bounded_fill_mask_area(layer).unwrap_or(DRect::EMPTY),
-            LayerContent::Shape(shape) => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
+            LayerContent::Fill(_) => fill_area(layer).unwrap_or(DRect::EMPTY),
+            LayerContent::Shape(shape) if shape.density >= 1.0 => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
             _ => DRect::EMPTY,
         };
-        own.union(&more)
+        own.union(&photocraft_compose::effects::output_bounds(layer, more))
     }
     let room = i32::try_from(MAX_DIMENSION.saturating_sub(canvas.width().max(canvas.height())) / 2).unwrap_or(0);
     let layers = doc.layers.iter().filter(|layer| layer.visible);
     layers.fold(canvas, |all, layer| all.union(&reach(layer, canvas, doc))).intersect(&canvas.inflate(room))
 }
 
+/// Where a mask ends the fill layer `layer`; `None` for one that goes on past the canvas without an end.
+fn fill_area(layer: &Layer) -> Option<DRect> {
+    let hiding = layer.mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|v| *v <= 0.0));
+    let masked = hiding.map(|mask| mask.surface.content_bounds().inflate((mask.feather.max(0.0) * 3.0).ceil() as i32));
+    masked.or_else(|| photocraft_compose::bounded_fill_mask_area(layer))
+}
+
+/// Takes the fill layers without an end out of `layers`; what is clipped to one shows as it does over it.
+fn hide_endless_fills(layers: &mut [Layer]) {
+    let mut endless_base = false;
+    for layer in layers {
+        let endless = matches!(layer.content, LayerContent::Fill(_)) && fill_area(layer).is_none();
+        if !layer.clipped {
+            endless_base = endless && layer.visible;
+        } else if endless_base {
+            layer.clipped = false;
+        }
+        layer.visible &= !endless;
+        if let Some(children) = layer.children_mut() {
+            hide_endless_fills(children);
+        }
+    }
+}
+
 /// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
-/// crop fills with, a channel view and a fill layer without an end of its own would cover all of it.
+/// crop fills with, a channel view and a fill layer without an end would cover all of it.
 fn shown_extent(doc: &Document, reach: DRect, canvas: DRect, look: Look) -> DRect {
     if canvas.contains_rect(&reach) {
         return canvas;
     }
     let look = Look { fill: None, delete: false, sampled: false, ..look };
     let mut doc = doc.clone();
-    photocraft_engine::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
-        layer.visible &= !matches!(layer.content, LayerContent::Fill(_)) || photocraft_compose::bounded_fill_mask_area(layer).is_some();
-    });
+    hide_endless_fills(&mut doc.layers);
     let Some(scratch) = Scratch::new(&doc, reach, canvas, look) else { return canvas };
     let pictures = scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None);
     pictures.iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))

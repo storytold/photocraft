@@ -228,6 +228,35 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
     }
 }
 
+/// How far the preview goes: effects widen it, also on a group; a fill layer without an end does not, and hides nothing
+/// clipped to it; one that a mask ends does.
+#[test]
+fn the_shown_extent_ends_with_what_the_layers_show() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let extent = |layers: Vec<Layer>| {
+        let mut doc = Document::new("extent", Size::new(canvas.width(), canvas.height()), ColorMode::Rgb, SampleType::U8);
+        doc.layers = layers;
+        shown_extent(&doc, layers_reach(&doc, canvas), canvas, look(1))
+    };
+    // 14 px square, its right edge at 138.
+    let red = || patch(&document(), "Red", RED, [1.0, 0.0, 0.0, 1.0]);
+    let endless = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    let plain = extent(vec![red()]);
+    assert_eq!(plain.x1, 138);
+    assert_eq!(extent(vec![endless(), red()]), plain, "an endless fill below");
+    let mut clipped = red();
+    clipped.clipped = true;
+    assert_eq!(extent(vec![endless(), clipped]), plain, "clipped to an endless fill");
+    let mut group = Layer::group("Group", vec![red()]);
+    group.effects.items.push(stroke(4.0));
+    assert_eq!(extent(vec![group]).x1, plain.x1 + 4, "the group's stroke");
+    let mut ended = endless();
+    let mut mask = LayerMask::hide_all();
+    mask.surface.fill_rect(DRect::new(100, 0, 150, 20), &[1.0]);
+    ended.mask = Some(mask);
+    assert_eq!(extent(vec![ended]).x1, 150, "a fill its mask ends");
+}
+
 #[test]
 fn classic_mode_and_other_tools_show_nothing_past_the_canvas() {
     let _gpu = photocraft_testkit::gpu_lock();
