@@ -2982,6 +2982,9 @@ mod zigzag_multichannel_tests;
 mod trace_contour_multichannel_tests;
 
 #[cfg(test)]
+#[path = "diffuse_multichannel_tests.rs"]
+mod diffuse_multichannel_tests;
+#[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
 mod emboss_multichannel_tests;
 
