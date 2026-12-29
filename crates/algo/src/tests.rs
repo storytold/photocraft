@@ -4,6 +4,7 @@ mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
+mod trace_contour_edge_sides;
 
 #[test]
 fn relight_admission_tracks_the_document_dependent_working_set() {
@@ -41,6 +42,22 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     assert_eq!(working_bytes(&custom, area, area, 4), working_bytes(&plain, area, area, 4) + kernel);
     // Unresolved, it holds no kernel yet.
     assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), working_bytes(&plain, area, area, 4));
+}
+
+/// Lens Flare holds four RGB light buffers of its tile beside the windows, even on a one-channel surface.
+#[test]
+fn lens_flare_admission_counts_its_four_light_buffers() {
+    let area = Rect::new(0, 0, 256, 256);
+    let flare = FilterParams::LensFlare { brightness: 230.0, center_x: 0.3, center_y: 0.3, lens: LensType::Zoom };
+    // Another filter with the same halo, for the windows alone.
+    let plain = FilterParams::Fibers { variance: 16.0, strength: 4.0, seed: 1, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
+    assert!(matches!((plain.halo_for(area), flare.halo_for(area)), (Halo::Radius(0), Halo::Radius(0))));
+    assert_eq!(working_bytes(&flare, area, area, 1), working_bytes(&plain, area, area, 1) + 256 * 256 * 48);
+    // Four tiles on two workers: each worker holds its own four buffers.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("thread pool");
+    let wide = Rect::new(0, 0, 512, 512);
+    let (with, without) = pool.install(|| (working_bytes(&flare, wide, wide, 1), working_bytes(&plain, wide, wide, 1)));
+    assert_eq!(with, without + 2 * 256 * 256 * 48);
 }
 
 /// Only as many workers as there are tiles hold a tile's windows at once: a 24 MP Shape Blur
@@ -254,6 +271,8 @@ fn all_filters() -> Vec<FilterParams> {
         FilterParams::Offset { horizontal: 7, vertical: -3, undefined: UndefinedAreas::Wrap },
         FilterParams::Mosaic { cell_size: 6.0 },
         FilterParams::Emboss { angle: 135.0, height: 2.0, amount: 100.0 },
+        FilterParams::Blur { transparency_locked: false },
+        FilterParams::Blur { transparency_locked: true },
         FilterParams::FindEdges,
         FilterParams::Solarize,
         FilterParams::Invert,
@@ -496,7 +515,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
             assert_eq!(px[0], px[1]);
             assert_eq!(px[1], px[2]);
             if matches!(distribution, Distribution::Uniform) {
-                assert!((px[0] - 0.5).abs() <= 0.25 + 1e-6);
+                assert!((px[0] - 0.5).abs() <= 0.5 + 1e-6);
             }
             assert_eq!(px[3], 1.0);
             mean += px[0];
@@ -508,7 +527,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
     }
 }
 
-/// RGB8 goldens from 799e1296's original Add Noise, before monochrome sampling was hoisted.
+/// RGB8 goldens of the per-channel sampling that monochrome sampling was hoisted out of, at #27279's strength.
 #[test]
 fn monochrome_noise_matches_original_rgb8_bytes() {
     let area = Rect::new(0, 0, 3, 2);
@@ -516,8 +535,8 @@ fn monochrome_noise_matches_original_rgb8_bytes() {
     source.fill_rect(area, &[0.5, 0.5, 0.5]);
     let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
     let cases: [(Distribution, [u8; 18]); 2] = [
-        (Distribution::Uniform, [65, 65, 65, 96, 96, 96, 134, 134, 134, 67, 67, 67, 86, 86, 86, 118, 118, 118]),
-        (Distribution::Gaussian, [105, 105, 105, 104, 104, 104, 117, 117, 117, 103, 103, 103, 167, 167, 167, 136, 136, 136]),
+        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 6, 6, 6, 44, 44, 44, 108, 108, 108]),
+        (Distribution::Gaussian, [34, 34, 34, 33, 33, 33, 86, 86, 86, 30, 30, 30, 255, 255, 255, 161, 161, 161]),
     ];
     for (distribution, expected) in cases {
         let monochrome = apply(&source, &FilterParams::AddNoise { amount: 50.0, distribution, monochromatic: true, seed: 1 }, area, area, None);
@@ -551,8 +570,8 @@ fn minimum_maximum_spread() {
 }
 
 /// CMYK samples are ink, so Maximum spreads paper white and Minimum spreads ink, as Photoshop
-/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha keeps
-/// the usual polarity (Maximum grows opaque areas, Minimum grows transparent ones).
+/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha goes the
+/// other way in every mode (Maximum shrinks opaque areas, Minimum grows them).
 #[test]
 fn minimum_maximum_treat_cmyk_as_ink() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -565,13 +584,13 @@ fn minimum_maximum_treat_cmyk_as_ink() {
             for x in 17..24 {
                 assert!(mx.pixel(x, 15)[0].abs() < 1e-6, "{depth:?} {preserve:?} Maximum C at x {x}: {:?}", mx.pixel(x, 15));
             }
-            assert!((mx.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Maximum grows alpha");
+            assert!(mx.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Maximum shrinks alpha");
             let mn = run(&s, &FilterParams::Minimum { radius: 1.0, preserve });
             for x in 17..24 {
                 let want = if (19..=21).contains(&x) { 1.0 } else { 0.0 };
                 assert!((mn.pixel(x, 15)[0] - want).abs() < 1e-6, "{depth:?} {preserve:?} Minimum C at x {x}: {:?}", mn.pixel(x, 15));
             }
-            assert!(mn.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Minimum shrinks alpha");
+            assert!((mn.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Minimum grows alpha");
         }
     }
 }
