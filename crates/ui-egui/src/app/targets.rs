@@ -53,6 +53,21 @@ impl PhotocraftApp {
         }
     }
 
+    /// A filter mask just added to the active layer becomes the edit target (#30607). A background job gets here when
+    /// its edit lands: until then the reply names no layer. A colour or alpha channel targeted before gives way to it.
+    pub(crate) fn target_added_filter_mask(&mut self, command: &str, reply: &Value) {
+        use photocraft_engine::channel_cmds::{ChannelTarget, target_composite};
+        let Some(st) = self.session.active() else { return };
+        let Some(active) = st.active_layer else { return };
+        if command != "layer.smartFilter.addFilterMask" || reply.get("layer").and_then(Value::as_u64) != Some(active.0) {
+            return;
+        }
+        if matches!(st.channel_view.target, ChannelTarget::Color(_) | ChannelTarget::Alpha(_)) {
+            target_composite(&mut self.session);
+        }
+        self.select_filter_mask_target(Some(active.0));
+    }
+
     /// The visible Quick Mask's document-space frame, using the live channel rather than the
     /// selection that was transferred into it on entry. Entered without a selection, the channel
     /// reads empty in Selected Areas mode until it is painted, and the frame is then the canvas;
@@ -72,7 +87,7 @@ impl PhotocraftApp {
     /// `params` aimed at the active layer's mask (`"target":"mask"`) when the Layers panel targets
     /// it and command `id` edits the target (adjustments, filters, fills) without naming one:
     /// ⌘I then inverts the mask, as in Photoshop (#780). A targeted alpha channel or Quick Mask
-    /// mode wins, as the engine routes those itself.
+    /// mode wins, as the engine routes those itself. Edit › Cut and Clear also get their `"wholeLayer"` here.
     pub fn with_mask_target(&self, id: &str, params: Value) -> Value {
         if !photocraft_engine::channel_cmds::follows_target(id) || params.get("target").is_some() {
             return params;
@@ -87,6 +102,11 @@ impl PhotocraftApp {
         // The panel's mask target is the active layer's: Rotate/Flip on a named layer turns that
         // layer, as the engine's admission keeps it (`channel_cmds::inject_target`).
         if photocraft_engine::channel_cmds::follows_vector_mask_target(id) && !matches!(params.get("layer"), None | Some(Value::Null)) {
+            return params;
+        }
+        // A Magic Eraser call that names another layer erases that one, as the engine's admission has it (#34062).
+        if id == "paint.magicEraser" && photocraft_engine::cmd::layer_param(&self.session, &params).ok() != self.session.active().and_then(|st| st.active_layer)
+        {
             return params;
         }
         // A filter mask is painted, filled and filtered in place; it doesn't float or move, and
@@ -108,10 +128,13 @@ impl PhotocraftApp {
             // The Layers panel targets a vector mask: the Rotate/Flip presets turn its path
             // alone, whether it is linked or not (#12283).
             "vectorMask"
+        } else if id == "paint.remove" && photocraft_engine::channel_cmds::remove_fills_pixels(&self.session, &params) {
+            // The Remove tool leaves a pixel layer's selected mask alone (#32972).
+            return params;
         } else if self.layer_mask_targeted_with_fallbacks(!layer_itself && !mixer_content, !mixer_content) {
             "mask"
         } else {
-            return params;
+            return self.with_whole_layer(id, params);
         };
         match params {
             Value::Object(mut m) => {
@@ -120,6 +143,42 @@ impl PhotocraftApp {
             }
             _ => serde_json::json!({ "target": target }),
         }
+    }
+
+    /// `params` asking Edit › Cut and Clear for the whole layer while a path is selected in the Paths panel or a vector
+    /// mask is targeted: there both run without a selection, which the engine refuses otherwise (#29608). Only a call
+    /// it would refuse gets it, so a recorded Cut of a selection or a channel stays as it is.
+    fn with_whole_layer(&self, id: &str, params: Value) -> Value {
+        if !matches!(id, "edit.cut" | "edit.clear") || params.get("wholeLayer").is_some() {
+            return params;
+        }
+        // The targeted vector mask is the active layer's, so it says nothing about a layer the call names.
+        let live = self.path_selected() || self.vector_mask_targeted() && params.get("layer").is_none();
+        if !live || !photocraft_engine::cmd::needs_selection(&self.session, id, &params) {
+            return params;
+        }
+        match params {
+            Value::Object(mut m) => {
+                m.insert("wholeLayer".into(), Value::from(true));
+                Value::Object(m)
+            }
+            _ => serde_json::json!({ "wholeLayer": true }),
+        }
+    }
+
+    /// A path of the active document is selected in the Paths panel. A path that is gone (its creation undone), or a
+    /// selection made in another document and not dropped yet by `sync_views`, doesn't count.
+    pub(crate) fn path_selected(&self) -> bool {
+        let (Some(name), Some(st)) = (self.ui.selected_path.as_deref(), self.session.active()) else { return false };
+        self.path_document.as_ref().is_some_and(|(id, ..)| *id == st.doc.id)
+            && match name {
+                "work" if st.doc.work_path.is_some() => true,
+                // The selection is a bare name: the Paths panel's flag says whether it is a saved path called "layer" or
+                // the active layer's own path, and each is checked where it lives (#23869).
+                "layer" if self.ui.selected_path_saved => st.doc.paths.iter().any(|path| path.name == "layer"),
+                "layer" => crate::vector_ui::has_layer_row(&st.doc, st.active_layer),
+                name => st.doc.paths.iter().any(|path| path.name == name),
+            }
     }
 
     /// The Layers panel targets the active smart object's filter mask (FILE-215-3), and no alpha
@@ -243,6 +302,16 @@ impl PhotocraftApp {
             v.target = ChannelTarget::LayerMask;
             v.selected_colors.clear();
             v.color_hidden.clear();
+        }
+    }
+
+    /// After a jump in the History panel, the thumbnail of a mask is not the target any more if another layer is active or if
+    /// a channel, which was the target instead, is gone (#28048). [`Self::sync_mask_targets`] checks that the mask is there.
+    pub(crate) fn end_mask_targets_after_jump(&mut self, id: &str, reply: &Value) {
+        if id == "history.selectState" && reply["targetKept"] == false {
+            self.ui.mask_target = false;
+            self.ui.vector_mask_target = false;
+            self.ui.filter_mask_target = None;
         }
     }
 

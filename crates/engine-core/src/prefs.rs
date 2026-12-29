@@ -129,6 +129,10 @@ fn interpolation_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::
     }
 }
 choice!(ColorPicker { Adobe = "adobe", System = "system" } default Adobe);
+choice!(
+    /// The shape and size of the HUD Color Picker on the canvas, in the dropdown's order (#25923).
+    HudColorPicker { StripSmall = "hueStripSmall", StripMedium = "hueStripMedium", StripLarge = "hueStripLarge", WheelSmall = "hueWheelSmall", Wheel = "hueWheel", WheelMedium = "hueWheelMedium", WheelLarge = "hueWheelLarge" } default StripSmall
+);
 choice!(AppearanceMode { Auto = "auto", Dark = "dark", Light = "light" } default Dark);
 choice!(
     /// The interface density the Craft suite shares (Preferences › Interface › Size).
@@ -203,7 +207,13 @@ fn cache_tile_size_compat<'de, D: serde::Deserializer<'de>>(d: D) -> std::result
 }
 choice!(UiFontSize { Tiny = "tiny", Small = "small", Medium = "medium", Large = "large" } default Small);
 choice!(LogDestination { Metadata = "metadata", TextFile = "textFile", Both = "both" } default Metadata);
-choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default Concise);
+choice!(LogDetail { SessionsOnly = "sessionsOnly", Concise = "concise", Detailed = "detailed" } default SessionsOnly);
+choice!(
+    /// History & Content Credentials › Content Credentials (Beta): Document Settings: which documents carry Content
+    /// Credentials. `saved`: saved documents that already have them; `all`: those and new documents.
+    /// Today only File › New reads it, for `all`; `none` and `saved` don't differ yet (#16838).
+    CredentialsDocuments { None = "none", Saved = "saved", All = "all" } default None
+);
 choice!(Ask { Always = "always", Never = "never", Ask = "ask" } default Always);
 choice!(QuickExportFormat { Png = "png", Jpg = "jpg", Gif = "gif", Webp = "webp", Exr = "exr" } default Png);
 choice!(ExportLocation { Ask = "ask", SameFolder = "sameFolder" } default Ask);
@@ -293,7 +303,7 @@ impl PathOptionsColor {
     }
 }
 choice!(TextEngine { Modern = "modern", EastAsian = "eastAsian", WorldReady = "worldReady" } default WorldReady);
-choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Medium);
+choice!(FontPreview { Off = "off", Small = "small", Medium = "medium", Large = "large", ExtraLarge = "extraLarge", Huge = "huge" } default Large);
 choice!(RawDepth { Eight = "8", Sixteen = "16" } default Sixteen);
 choice!(RawResolutionUnit { PixelsPerInch = "in", PixelsPerCentimeter = "cm" } default PixelsPerInch);
 choice!(RawSharpen { None = "none", Screen = "screen", Glossy = "glossy", Matte = "matte" } default None);
@@ -303,6 +313,10 @@ choice!(
     /// (Hirakawa–Parks) keeps edges cleanest, Malvar–He–Cutler is sharp and fast, bilinear is the
     /// fastest and softest. Photoshop's Camera Raw has no such choice.
     RawDemosaic { Ahd = "ahd", Mhc = "mhc", Bilinear = "bilinear" } default Ahd
+);
+choice!(
+    /// RAW Defaults › Intent: the rendering intent a raw is converted to a CMYK space with (#17772).
+    RawIntent { Perceptual = "perceptual", Relative = "relative" } default Relative
 );
 
 impl Unit {
@@ -481,6 +495,8 @@ impl PointSize {
 #[serde(default, rename_all = "camelCase")]
 pub struct General {
     pub color_picker: ColorPicker,
+    /// What Shift+Alt+right-click opens on the canvas.
+    pub hud_color_picker: HudColorPicker,
     /// Default resampling for Image Size and transforms.
     #[serde(deserialize_with = "interpolation_compat")]
     pub image_interpolation: Interpolation,
@@ -515,6 +531,7 @@ impl Default for General {
     fn default() -> Self {
         Self {
             color_picker: ColorPicker::Adobe,
+            hud_color_picker: HudColorPicker::StripSmall,
             image_interpolation: Interpolation::BicubicAutomatic,
             beep_when_done: false,
             export_clipboard: true,
@@ -565,8 +582,15 @@ pub struct Interface {
     /// Pasteboard colour of a document with artboards, in every screen mode (`artboardsCanvasCustomColor` when "custom").
     pub artboards_canvas_color: CanvasColor,
     pub artboards_canvas_custom_color: String,
-    /// Document border in standard screen mode.
+    /// Document border of the Standard slot ([`PasteboardSlot::Standard`]); the one border of settings saved before
+    /// the other slots had their own (#25948).
     pub canvas_border: CanvasBorder,
+    /// Document border of the Full Screen with Menus slot.
+    pub full_screen_with_menus_canvas_border: CanvasBorder,
+    /// Document border of the Full Screen slot.
+    pub full_screen_canvas_border: CanvasBorder,
+    /// Border of the boards of a document with artboards, in every screen mode.
+    pub artboards_canvas_border: CanvasBorder,
     /// UI language: `auto` (follow the system) or a language code such as `en`, `ja`. The list of
     /// languages belongs to the shell (`ui-egui` i18n); an unknown code falls back to `auto`.
     /// Command ids and the control protocol stay English.
@@ -609,8 +633,8 @@ pub struct Interface {
     pub notification_duration_seconds: u32,
 }
 
-/// The pasteboard colour slots of Preferences › Interface: one per screen mode, and one for documents with artboards.
-/// Each has its own colour and its own custom colour.
+/// The pasteboard slots of Preferences › Interface: one per screen mode, and one for documents with artboards. Each has
+/// its own colour, its own custom colour and its own border.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PasteboardSlot {
     Standard,
@@ -620,6 +644,19 @@ pub enum PasteboardSlot {
 }
 
 impl PasteboardSlot {
+    /// Every slot, in the order Preferences › Interface lists them.
+    pub const ALL: [Self; 4] = [Self::Standard, Self::FullScreenWithMenus, Self::FullScreen, Self::Artboards];
+
+    /// The `prefs.set` path of the slot's border.
+    pub fn border_key(self) -> &'static str {
+        match self {
+            Self::Standard => "interface.canvasBorder",
+            Self::FullScreenWithMenus => "interface.fullScreenWithMenusCanvasBorder",
+            Self::FullScreen => "interface.fullScreenCanvasBorder",
+            Self::Artboards => "interface.artboardsCanvasBorder",
+        }
+    }
+
     /// The `prefs.set` path of the slot's colour choice.
     pub fn color_key(self) -> &'static str {
         match self {
@@ -649,6 +686,16 @@ impl Interface {
             PasteboardSlot::FullScreenWithMenus => (self.full_screen_with_menus_canvas_color, &self.full_screen_with_menus_canvas_custom_color),
             PasteboardSlot::FullScreen => (self.full_screen_canvas_color, &self.full_screen_canvas_custom_color),
             PasteboardSlot::Artboards => (self.artboards_canvas_color, &self.artboards_canvas_custom_color),
+        }
+    }
+
+    /// The document border of pasteboard `slot`.
+    pub fn border(&self, slot: PasteboardSlot) -> CanvasBorder {
+        match slot {
+            PasteboardSlot::Standard => self.canvas_border,
+            PasteboardSlot::FullScreenWithMenus => self.full_screen_with_menus_canvas_border,
+            PasteboardSlot::FullScreen => self.full_screen_canvas_border,
+            PasteboardSlot::Artboards => self.artboards_canvas_border,
         }
     }
 
@@ -707,6 +754,9 @@ impl Default for Interface {
             show_canvas_dots: true,
             show_home_recent_files: true,
             canvas_border: CanvasBorder::DropShadow,
+            full_screen_with_menus_canvas_border: CanvasBorder::DropShadow,
+            full_screen_canvas_border: CanvasBorder::None,
+            artboards_canvas_border: CanvasBorder::Line,
             ui_scale: UiScale::Auto,
             language: "auto".into(),
             ui_font_size: UiFontSize::Small,
@@ -733,6 +783,10 @@ pub struct Workspace {
     pub open_documents_as_tabs: bool,
     pub enable_floating_document_window_docking: bool,
     pub large_tabs: bool,
+    /// Align UI according to OS settings (#26021): the menu bar's menus open to the left of their title's right edge
+    /// while Windows is set to right-handed menus. A menu with no room there, and every menu while this is off or on
+    /// another system, opens from its title's left edge.
+    pub align_ui_to_os_settings: bool,
     pub enable_narrow_options_bar: bool,
     pub remember_workspace_changes: bool,
 }
@@ -744,7 +798,8 @@ impl Default for Workspace {
             auto_show_hidden_panels: true,
             open_documents_as_tabs: true,
             enable_floating_document_window_docking: true,
-            large_tabs: false,
+            large_tabs: true,
+            align_ui_to_os_settings: false,
             enable_narrow_options_bar: false,
             remember_workspace_changes: true,
         }
@@ -950,8 +1005,8 @@ mod toolbar_presets;
 mod validate;
 
 pub use cmds::{
-    PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED, check_values, finish_preferences_on_quit,
-    specs,
+    PIXEL_ASPECT_RATIOS_COPY_SECTION, PIXEL_ASPECT_RATIOS_SECTION, RESET_ON_QUIT, RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS, WARNING_DIALOG_RESTORED,
+    check_values, finish_preferences_on_quit, reset_saved, specs,
 };
 pub use customize::MENU_COLORS;
 #[cfg(test)]
@@ -984,11 +1039,35 @@ pub struct HistoryLog {
     /// Text file the log is appended to (destination textFile/both).
     pub file_path: String,
     pub detail: LogDetail,
+    /// The page's Content Credentials (Beta): Document Settings group (#16838).
+    pub content_credentials: ContentCredentials,
 }
 
 impl Default for HistoryLog {
     fn default() -> Self {
-        Self { enabled: false, destination: LogDestination::Metadata, file_path: String::new(), detail: LogDetail::Concise }
+        Self {
+            enabled: false,
+            destination: LogDestination::Metadata,
+            file_path: String::new(),
+            detail: LogDetail::SessionsOnly,
+            content_credentials: ContentCredentials::default(),
+        }
+    }
+}
+
+/// Content Credentials (Beta): Document Settings, on the History & Content Credentials page (#16838).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ContentCredentials {
+    /// Which documents carry Content Credentials: with `all`, a new document starts with them on.
+    pub document: CredentialsDocuments,
+    /// "Enable collecting attribution and history data: Ask when opening", offered with `none` only.
+    pub ask_when_opening: bool,
+}
+
+impl Default for ContentCredentials {
+    fn default() -> Self {
+        Self { document: CredentialsDocuments::None, ask_when_opening: true }
     }
 }
 
@@ -1142,11 +1221,12 @@ impl Default for Export {
     }
 }
 
-/// [`Performance::memory_usage_mb`]'s default.
+/// [`Performance::memory_usage_mb`]'s default, the limit where the machine's memory is unknown. Where it is known this
+/// value means that no limit in MB is set, and [`Performance::memory_usage_percent`] is the limit.
 pub const DEFAULT_MEMORY_USAGE_MB: u32 = 8192;
 
-/// [`Performance::memory_usage_percent`]'s default, in percent of the machine's memory: also the
-/// share History is capped at when the percent is unset.
+/// [`Performance::memory_usage_percent`]'s default, in percent of the memory the process can
+/// reach ([`crate::memory::reachable_memory`]): also the limit when the percent is unset.
 pub const DEFAULT_MEMORY_USAGE_PERCENT: u8 = 70;
 
 /// The most Memory Usage the web build honours, in MB: a wasm module's linear memory tops out at
@@ -1162,6 +1242,12 @@ const SMALL_ADDRESS_SPACE: bool = cfg!(target_pointer_width = "32");
 /// Separate from the target check so native tests exercise both.
 fn honoured_memory_usage_mb(stored: u32, web: bool) -> u32 {
     if web { stored.min(WASM_MEMORY_USAGE_CAP_MB) } else { stored }
+}
+
+/// The whole percent of `ram` bytes nearest to `mb` MB, 1-100.
+fn nearest_memory_percent(mb: u32, ram: u64) -> u8 {
+    let percent = (f64::from(mb) * f64::from(1 << 20) * 100.0 / ram as f64).round();
+    percent.clamp(1.0, 100.0) as u8
 }
 
 /// The smallest Effect Cache the Preferences dialog and `prefs.set` accept, in MB.
@@ -1190,10 +1276,15 @@ fn effect_cache_budget_bytes_for(stored: u32, small: bool) -> u64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Performance {
-    /// Memory PhotoCraft may use, in MB: bounds each document's pixels plus its History (the
-    /// oldest states are dropped beyond it), and the result of one transform.
+    /// Memory PhotoCraft may use, in MB, where the machine's memory is unknown (the browser). Elsewhere it is the
+    /// setting of older installs: loading or setting it turns it into the nearest [`Performance::memory_usage_percent`]
+    /// ([`Performance::adopt_memory_percent`]), and resetting it restores that percent's default. The settings file
+    /// keeps a loaded limit until Memory Usage is changed or reset.
     pub memory_usage_mb: u32,
-    /// Percent of physical RAM for the complete process; None preserves the legacy MB limit.
+    /// Memory PhotoCraft may use, in percent of the memory it can reach (the installed RAM, or the memory cgroup's limit
+    /// where that is lower: [`crate::memory::reachable_memory`]): bounds the process, each document's pixels plus its
+    /// History (the oldest states are dropped beyond it), the result of one transform and the automatic GPU budget.
+    /// None is the default.
     #[serde(default)]
     pub memory_usage_percent: Option<u8>,
     /// Undo steps kept per document (History panel states).
@@ -1250,35 +1341,48 @@ impl Performance {
         self.rendering_mode.unwrap_or_else(|| if !self.use_gpu || self.gpu_backend == GpuBackend::Cpu { RenderingMode::Cpu } else { RenderingMode::Auto })
     }
 
-    /// [`Performance::memory_usage_mb`] as the build can honour it: capped on the web, where the
-    /// stored preference (a saved 8192 still loads) is larger than the module's address space.
+    /// Memory Usage in whole MB on this machine ([`Self::memory_limit_for`]).
     pub fn effective_memory_usage_mb(&self) -> u32 {
-        honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))
+        u32::try_from(self.memory_limit_for(crate::memory::reachable_memory()) >> 20).unwrap_or(u32::MAX)
+    }
+
+    /// The one limit of Preferences › Performance › Memory Usage where the process can reach `ram` bytes, in bytes:
+    /// `ram / 100 * percent` (integer division, so it rounds down), at most the share the process may take
+    /// ([`photocraft_raster::memory::MAX_PROCESS_PERCENT`]). `None` and `Some(0)` mean unknown and give
+    /// [`Performance::memory_usage_mb`], capped on the web, where a saved 8192 is larger than the module's address
+    /// space. A limit in MB that was not turned into a percent yet still holds.
+    fn memory_limit_for(&self, ram: Option<u64>) -> u64 {
+        let mb = u64::from(honoured_memory_usage_mb(self.memory_usage_mb, cfg!(target_arch = "wasm32"))) << 20;
+        let Some(ram) = ram.filter(|&r| r > 0) else { return mb };
+        let share = |percent: u8| ram / 100 * u64::from(percent.clamp(1, photocraft_raster::memory::MAX_PROCESS_PERCENT));
+        if self.memory_usage_mb == DEFAULT_MEMORY_USAGE_MB {
+            share(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT))
+        } else {
+            mb.min(share(self.memory_usage_percent.unwrap_or(100)))
+        }
+    }
+
+    /// Turns a limit in MB, as older installs stored it, into the nearest percent of the `ram` bytes the process can
+    /// reach; of two stored limits the lower one stays. Nothing changes when the memory is unknown or no MB limit is set.
+    fn adopt_memory_percent(&mut self, ram: Option<u64>) {
+        let Some(ram) = ram.filter(|&r| r > 0) else { return };
+        if self.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB {
+            let percent = nearest_memory_percent(self.memory_usage_mb, ram);
+            self.memory_usage_percent = Some(self.memory_usage_percent.map_or(percent, |p| p.min(percent)));
+            self.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
+        }
     }
 
     /// Pixel memory a document and its History may hold (Memory Usage), in bytes: beyond it
-    /// the oldest history states are dropped. Never more than the Memory Usage percent
-    /// ([`Performance::memory_usage_percent`], [`DEFAULT_MEMORY_USAGE_PERCENT`] when unset) of
-    /// this machine's memory when it is known ([`crate::memory::physical_memory`]): the 8 GB
-    /// default would otherwise let History fill an 8 GB machine. When the machine's memory is
-    /// unknown or reported as 0, the stored preference is used unchanged.
+    /// the oldest history states are dropped.
     pub fn history_budget_bytes(&self) -> usize {
-        self.history_budget_for(crate::memory::physical_memory())
+        self.history_budget_for(crate::memory::reachable_memory())
     }
 
-    /// [`Self::history_budget_bytes`] on a machine with `ram` bytes: the smaller of the
-    /// preference and `ram / 100 * percent` (integer division, so it rounds down; the percent
-    /// clamped to 1-95, as [`photocraft_raster::memory::budgets`] does for the process ceiling). `None` and `Some(0)`
-    /// mean unknown and give the preference. Saturates at `usize::MAX` on 32-bit targets.
+    /// [`Self::history_budget_bytes`] where the process can reach `ram` bytes; `None` and `Some(0)` mean unknown. Saturates at
+    /// `usize::MAX` on 32-bit targets.
     pub fn history_budget_for(&self, ram: Option<u64>) -> usize {
-        let pref = (self.effective_memory_usage_mb() as usize).saturating_mul(1 << 20);
-        match ram.filter(|&r| r > 0) {
-            Some(ram) => {
-                let percent = u64::from(self.memory_usage_percent.unwrap_or(DEFAULT_MEMORY_USAGE_PERCENT).clamp(1, 95));
-                pref.min(usize::try_from(ram / 100 * percent).unwrap_or(usize::MAX))
-            }
-            None => pref,
-        }
+        usize::try_from(self.memory_limit_for(ram)).unwrap_or(usize::MAX)
     }
 
     /// The byte limit History enforces now: none (only History States) while the scratch disk
@@ -1308,7 +1412,7 @@ impl Performance {
 }
 
 impl Default for Performance {
-    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_MB`] of Memory Usage among it.
+    /// What a new install starts with, [`DEFAULT_MEMORY_USAGE_PERCENT`] of the reachable memory among it.
     fn default() -> Self {
         Self {
             memory_usage_mb: DEFAULT_MEMORY_USAGE_MB,
@@ -1723,7 +1827,7 @@ impl Default for TypePrefs {
             show_font_names_in_english: false,
             use_esc_to_commit: true,
             text_engine: TextEngine::WorldReady,
-            font_preview: FontPreview::Medium,
+            font_preview: FontPreview::Large,
             fill_new_type_layers_with_placeholder: true,
             recent_fonts: 10,
             favorite_fonts: Vec::new(),
@@ -1779,6 +1883,12 @@ pub struct RawDefaults {
     pub workflow_presets: Vec<RawWorkflowPreset>,
     pub color_space: RawColorSpace,
     pub bit_depth: RawDepth,
+    /// The rendering intent of the conversion to a CMYK [`Self::color_space`]; the other spaces
+    /// convert Relative Colorimetric whatever it holds (#17772).
+    pub intent: RawIntent,
+    /// Simulate Paper & Ink for a CMYK [`Self::color_space`]. It is stored only: the conversion
+    /// is the same with it on or off (#17772).
+    pub simulate_paper_ink: bool,
     /// The resolution a developed raw opens at, in the selected unit: a whole number within [`Self::RESOLUTION`].
     /// A saved value outside it loads as the nearest one, a saved fraction rounded (#17773).
     #[serde(deserialize_with = "raw_resolution")]
@@ -1789,25 +1899,97 @@ pub struct RawDefaults {
     pub sharpen_amount: RawSharpenAmount,
     pub open_as_smart_object: bool,
     pub apply_auto_tone: bool,
+    /// The starting adjustments for a raw without its own settings.
+    #[serde(default)]
+    pub opening_default: RawOpeningDefault,
+    #[serde(default)]
+    pub override_opening_by_camera: bool,
+    #[serde(default)]
+    pub camera_opening_defaults: Vec<RawCameraDefault>,
+    #[serde(default)]
+    pub develop_presets: Vec<RawDevelopPreset>,
     /// Opening a raw file interactively shows the Camera Raw dialog first (Open / Cancel), as
     /// Photoshop does; off develops it with the defaults straight away. Automation opens never
     /// show the dialog.
     pub open_in_camera_raw: bool,
     /// The demosaic method raws are developed with; the open-time Camera Raw dialog starts from it.
     pub demosaic: RawDemosaic,
-    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`),
-    /// as Camera Raw's "Save image settings in: Sidecar .xmp files"; the sidecar is read again
-    /// when the file is next opened. Off disables automatic writes.
+    /// Keep a raw file's develop settings in a sidecar (`IMG_0001.xmp` beside `IMG_0001.CR2`).
+    /// The older preference name remains readable and writable alongside `ignore_xmp_sidecars`.
     pub write_xmp_sidecars: bool,
-    /// Ignore adjacent XMP sidecars when opening raws. Kept separate from
-    /// `write_xmp_sidecars` so older clients can continue to use that preference: setting it
-    /// selects the historical sidecar/read-only behavior and clears this flag.
+    /// Ignore adjacent XMP sidecars when opening raws and leave them alone on Open or Done.
     pub ignore_xmp_sidecars: bool,
 }
 
 impl RawDefaults {
     /// What Resolution takes, as the reference application's field does.
     pub const RESOLUTION: std::ops::RangeInclusive<u32> = 1..=999;
+
+    /// Rows are kept when temporarily disabled. An absent model always uses the global choice.
+    pub fn opening_default(&self, camera: Option<&photocraft_io::raw::CameraModel>) -> &RawOpeningDefault {
+        if self.override_opening_by_camera
+            && let Some(camera) = camera
+            && let Some(row) = self.camera_opening_defaults.iter().find(|row| &row.camera == camera)
+        {
+            return &row.default;
+        }
+        &self.opening_default
+    }
+
+    /// A preset supplies the adjustments as saved. Auto applies to the baseline when there is no usable preset.
+    pub fn opening_adjustments(&self, exif: Option<&[u8]>) -> (photocraft_algo::camera_raw::CameraRaw, bool) {
+        self.opening_preset(exif).map_or_else(|| (Default::default(), self.apply_auto_tone), |preset| (preset.clone(), false))
+    }
+
+    /// Whether an open might need the RAW source again to apply a selected preset at the sensor stage.
+    pub fn may_apply_opening_preset(&self) -> bool {
+        !self.develop_presets.is_empty() && self.has_preset_choice()
+    }
+
+    fn has_preset_choice(&self) -> bool {
+        matches!(self.opening_default, RawOpeningDefault::Preset(_))
+            || self.override_opening_by_camera && self.camera_opening_defaults.iter().any(|row| matches!(row.default, RawOpeningDefault::Preset(_)))
+    }
+
+    /// Resolve the usable named preset for this RAW, if it has one.
+    pub fn opening_preset(&self, exif: Option<&[u8]>) -> Option<&photocraft_algo::camera_raw::CameraRaw> {
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        let RawOpeningDefault::Preset(name) = self.opening_default(camera.as_ref()) else { return None };
+        let preset = self.develop_presets.iter().find(|preset| &preset.name == name)?;
+        preset.settings.validate_changes(&Default::default()).ok()?;
+        // Sensor redevelopment rejects exposure outside this range. Fall back before starting it.
+        if !(-10.0..=10.0).contains(&preset.settings.exposure) {
+            return None;
+        }
+        Some(&preset.settings)
+    }
+
+    /// Report a stale preference separately from a deliberate Factory or Camera choice.
+    pub fn opening_preset_warning(&self, exif: Option<&[u8]>) -> Option<&'static str> {
+        if !self.has_preset_choice() {
+            return None;
+        }
+        let camera = if self.override_opening_by_camera { exif.and_then(photocraft_io::raw::CameraModel::from_exif) } else { None };
+        (matches!(self.opening_default(camera.as_ref()), RawOpeningDefault::Preset(_)) && self.opening_preset(exif).is_none())
+            .then_some("The selected RAW Develop preset is missing or invalid and could not be applied.")
+    }
+
+    /// Pass just the camera-matching policy to the decoder, which also applies it to path-based opens.
+    pub fn camera_matching(&self) -> Option<std::sync::Arc<photocraft_io::raw::CameraMatching>> {
+        let global = self.opening_default == RawOpeningDefault::Camera;
+        let cameras = if self.override_opening_by_camera {
+            self.camera_opening_defaults.iter().map(|row| (row.camera.clone(), row.default == RawOpeningDefault::Camera)).collect()
+        } else {
+            Vec::new()
+        };
+        (global || cameras.iter().any(|(_, enabled)| *enabled)).then(|| std::sync::Arc::new(photocraft_io::raw::CameraMatching { global, cameras }))
+    }
+
+    /// Apply one sidecar policy through both the current and legacy preference keys.
+    pub(super) fn set_ignore_sidecars(&mut self, ignore: bool) {
+        self.ignore_xmp_sidecars = ignore;
+        self.write_xmp_sidecars = !ignore;
+    }
 
     /// Apply output sharpening if a medium is selected and the raw has no Detail sharpening.
     pub fn apply_output_sharpening(&self, settings: &mut photocraft_algo::camera_raw::CameraRaw) -> bool {
@@ -1850,11 +2032,13 @@ pub enum RawColorSpace {
     DisplayP3,
     Rec2020,
     Lab,
+    /// The built-in Coated CMYK profile (`coated-cmyk`).
+    CoatedCmyk,
     Installed(String),
 }
 
 impl RawColorSpace {
-    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab"];
+    pub const NAMES: &'static [&'static str] = &["adobeRgb", "displayP3", "proPhoto", "rec2020", "srgb", "lab", "coatedCmyk"];
 
     const INSTALLED_PREFIX: &str = "installed:";
 
@@ -1866,6 +2050,7 @@ impl RawColorSpace {
             "displayP3" => Self::DisplayP3,
             "rec2020" => Self::Rec2020,
             "lab" => Self::Lab,
+            "coatedCmyk" => Self::CoatedCmyk,
             path => Self::Installed(path.strip_prefix(Self::INSTALLED_PREFIX).filter(|p| !p.is_empty())?.to_owned()),
         })
     }
@@ -1878,6 +2063,7 @@ impl RawColorSpace {
             Self::DisplayP3 => "displayP3".into(),
             Self::Rec2020 => "rec2020".into(),
             Self::Lab => "lab".into(),
+            Self::CoatedCmyk => "coatedCmyk".into(),
             Self::Installed(path) => format!("{}{path}", Self::INSTALLED_PREFIX).into(),
         }
     }
@@ -1891,13 +2077,34 @@ impl RawColorSpace {
             Self::DisplayP3 => "display-p3",
             Self::Rec2020 => "rec2020",
             Self::Lab => "lab-d50",
+            Self::CoatedCmyk => "coated-cmyk",
             Self::Installed(path) => path,
         }
     }
 
     /// The same eligible installed RGB destinations as Convert to Profile.
     pub fn installed_rgb() -> Vec<crate::installed_profiles::InstalledProfile> {
-        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == craft_cms::ColorSpace::Rgb && p.is_destination()).collect()
+        Self::installed_of(craft_cms::ColorSpace::Rgb)
+    }
+
+    /// The same eligible installed CMYK destinations as Convert to Profile (#17772).
+    pub fn installed_cmyk() -> Vec<crate::installed_profiles::InstalledProfile> {
+        Self::installed_of(craft_cms::ColorSpace::Cmyk)
+    }
+
+    fn installed_of(space: craft_cms::ColorSpace) -> Vec<crate::installed_profiles::InstalledProfile> {
+        crate::installed_profiles::installed().into_iter().filter(|p| p.color_space == space && p.is_destination()).collect()
+    }
+
+    /// Whether a raw opens as a CMYK document in this space, so Intent and Simulate Paper & Ink
+    /// apply (#17772). A saved installed profile that is no longer installed is not CMYK: the
+    /// raw opens in the factory RGB space then.
+    pub fn is_cmyk(&self) -> bool {
+        match self {
+            Self::CoatedCmyk => true,
+            Self::Installed(path) => Self::installed_cmyk().iter().any(|profile| &profile.path == path),
+            _ => false,
+        }
     }
 }
 
@@ -1943,12 +2150,18 @@ impl Default for RawDefaults {
         Self {
             color_space: RawColorSpace::default(),
             bit_depth: RawDepth::Sixteen,
+            intent: RawIntent::Relative,
+            simulate_paper_ink: false,
             resolution: 300,
             resolution_unit: RawResolutionUnit::default(),
             sharpen_for: RawSharpen::None,
             sharpen_amount: RawSharpenAmount::Standard,
             open_as_smart_object: false,
             apply_auto_tone: false,
+            opening_default: RawOpeningDefault::default(),
+            override_opening_by_camera: false,
+            camera_opening_defaults: Vec::new(),
+            develop_presets: Vec::new(),
             open_in_camera_raw: true,
             demosaic: RawDemosaic::Ahd,
             write_xmp_sidecars: true,
@@ -1957,6 +2170,52 @@ impl Default for RawDefaults {
             workflow_presets: Vec::new(),
         }
     }
+}
+
+/// The global choice or one camera model's override. Preset names are local to the user's library.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum RawOpeningDefault {
+    #[default]
+    Factory,
+    Camera,
+    Preset(String),
+}
+
+impl Serialize for RawOpeningDefault {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Factory => serializer.serialize_str("factory"),
+            Self::Camera => serializer.serialize_str("camera"),
+            Self::Preset(name) => serializer.collect_str(&format_args!("preset:{name}")),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for RawOpeningDefault {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        match value.as_str() {
+            "factory" => Ok(Self::Factory),
+            "camera" => Ok(Self::Camera),
+            other => other
+                .strip_prefix("preset:")
+                .filter(|name| !name.trim().is_empty())
+                .map(|name| Self::Preset(name.to_owned()))
+                .ok_or_else(|| serde::de::Error::custom("unknown RAW opening default")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawCameraDefault {
+    pub camera: photocraft_io::raw::CameraModel,
+    pub default: RawOpeningDefault,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RawDevelopPreset {
+    pub name: String,
+    pub settings: photocraft_algo::camera_raw::CameraRaw,
 }
 
 /// A named RAW Defaults workflow preset: the space, depth, resolution, sharpening and Smart Object settings a raw
@@ -2096,6 +2355,23 @@ impl Default for HistoryOptions {
             show_new_snapshot_dialog_by_default: false,
             make_layer_visibility_changes_undoable: true,
         }
+    }
+}
+
+/// Edit › Search's own Preferences page (#26540).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SearchOptions {
+    /// Location coach marks: holding the pointer over a result shows a callout at the tool or menu in the window
+    /// (#26896).
+    pub location_coach_marks: bool,
+    /// Quick select: Enter in the search field takes the best match instead of showing all results.
+    pub quick_select: bool,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self { location_coach_marks: true, quick_select: false }
     }
 }
 
@@ -2458,6 +2734,8 @@ pub struct Preferences {
     pub integrations: Integrations,
     /// History panel › History Options… (`history.options`).
     pub history_options: HistoryOptions,
+    /// Edit › Search › Preferences.
+    pub search: SearchOptions,
     /// Edit › Keyboard Shortcuts: command id → shortcut (`Cmd+Shift+N` notation); an empty
     /// string removes the default shortcut.
     pub shortcuts: BTreeMap<String, String>,
@@ -2509,6 +2787,10 @@ pub struct Preferences {
     /// The framework's workspace set (the saved workspaces, the one in use, the lock). JSON owned
     /// by the shell.
     pub workspace_set: Value,
+    /// The built-in workspaces the user deleted, by id: `true` until Restore Default Workspaces. One key per workspace
+    /// so saves of two running instances merge workspace by workspace.
+    #[serde(default)]
+    pub deleted_workspaces: BTreeMap<String, bool>,
     /// PhotoCraft's own state kept with each saved workspace, by workspace name. JSON owned by the
     /// shell.
     pub workspace_extras: BTreeMap<String, Value>,
@@ -2519,6 +2801,9 @@ pub struct Preferences {
     /// The Color panel's options (what it shows, its ramp, Web colors, which chip it edits),
     /// kept across restarts as Photoshop keeps them. JSON owned by the shell.
     pub color_panel: Value,
+    /// View › Compare with Original: how it shows the opened image and whether its Zoom tool or its Hand was in use,
+    /// kept for the next use. JSON owned by the shell; null before the first change.
+    pub compare_view: Value,
     /// The Actions panel's set folders by name: `true` collapsed, `false` opened. Kept across restarts,
     /// one key per set so saves of two running instances merge set by set.
     pub collapsed_action_sets: BTreeMap<String, bool>,
@@ -2712,6 +2997,18 @@ impl Preferences {
         if page || matches!(path, "interface" | "interface.showTooltips" | "tools" | "tools.showTooltips") {
             next.sync_tooltips(page);
         }
+        // A limit in MB from an older client: the percent is the one limit where the machine's memory is known. The
+        // default is no limit, and what the key reads back as, so writing it back changes nothing.
+        if path == "performance.memoryUsageMb"
+            && next.performance.memory_usage_mb != DEFAULT_MEMORY_USAGE_MB
+            && let Some(ram) = crate::memory::reachable_memory()
+        {
+            next.performance.memory_usage_percent = Some(nearest_memory_percent(next.performance.memory_usage_mb, ram));
+            next.performance.memory_usage_mb = DEFAULT_MEMORY_USAGE_MB;
+        } else if path == "performance" {
+            // The whole section can hold both limits, as a file can.
+            next.performance.adopt_memory_percent(crate::memory::reachable_memory());
+        }
         if !defer_gridline_range
             && (matches!(path, validate::GRIDLINE_EVERY | "guidesGridAndSlices")
                 || self.guides_grid_and_slices.grid_unit != next.guides_grid_and_slices.grid_unit)
@@ -2732,6 +3029,7 @@ impl Preferences {
             *self = Self {
                 workspaces: std::mem::take(&mut self.workspaces),
                 workspace_set: std::mem::take(&mut self.workspace_set),
+                deleted_workspaces: std::mem::take(&mut self.deleted_workspaces),
                 workspace_extras: std::mem::take(&mut self.workspace_extras),
                 ..Self::default()
             };
@@ -2779,6 +3077,11 @@ impl Preferences {
             self.sync_tooltips(true);
         } else {
             self.notifications.show_tooltips = page_tooltips;
+        }
+        // Where the machine's memory is known, a limit set in MB is held as the percent, so resetting the MB key has
+        // to reset that too, or the limit would stay.
+        if path == "performance.memoryUsageMb" && crate::memory::reachable_memory().is_some() {
+            self.performance.memory_usage_percent = Some(DEFAULT_MEMORY_USAGE_PERCENT);
         }
         if matches!(path, validate::GRIDLINE_EVERY | validate::GRID_UNIT) {
             // Resetting just one field can pair its default with a unit or spacing outside that unit's range.
@@ -2935,6 +3238,10 @@ impl Session {
 }
 
 #[cfg(test)]
+#[path = "prefs/history_log_default_tests.rs"]
+mod history_log_default_tests;
+
+#[cfg(test)]
 #[path = "prefs/artboard_guides_prefs_tests.rs"]
 mod artboard_guides_prefs_tests;
 
@@ -2947,6 +3254,10 @@ mod maximize_default_tests;
 mod gamut_warning_default_tests;
 
 #[cfg(test)]
+#[path = "prefs/memory_usage_field_tests.rs"]
+mod memory_usage_field_tests;
+
+#[cfg(test)]
 #[path = "prefs/raw_defaults_resolution_tests.rs"]
 mod raw_defaults_resolution_tests;
 
@@ -2954,6 +3265,9 @@ mod raw_defaults_resolution_tests;
 #[path = "prefs/raw_defaults_space_default_tests.rs"]
 mod raw_defaults_space_default_tests;
 
+#[cfg(test)]
+#[path = "prefs/content_credentials_document_tests.rs"]
+mod content_credentials_document_tests;
 #[cfg(test)]
 #[path = "prefs/reset_keeps_workspaces_tests.rs"]
 mod reset_keeps_workspaces_tests;
@@ -2973,6 +3287,10 @@ mod type_units_order_tests;
 #[cfg(test)]
 #[path = "prefs/units_rulers_ranges_tests.rs"]
 mod units_rulers_ranges_tests;
+
+#[cfg(test)]
+#[path = "prefs/workspace_large_tabs_default_tests.rs"]
+mod workspace_large_tabs_default_tests;
 
 #[cfg(test)]
 #[path = "prefs/tests.rs"]
