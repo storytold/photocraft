@@ -445,6 +445,35 @@ fn framework_dialogs_are_set_confirmed_and_cancelled_by_id() {
 /// #34294: the same filter on another document reuses the host id. A delayed request for the
 /// first document must neither edit the second preview nor answer it.
 #[test]
+fn engine_trash_reply_targets_the_current_prompt_after_cancelling() {
+    let (mut app, ctx) = app_with_document();
+    app.session.execute("layer.new.layer", json!({"name":"Ink"})).unwrap();
+    let target = app.session.active().unwrap().active_layer.unwrap();
+    let trash = |app: &mut PhotocraftApp| {
+        let request = json!({"command":"layer.delete","params":{"__trash":true},"wait":false});
+        let reply = call(app, &ctx, "engine.execute", request);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["confirmationPending"], true, "{reply}");
+        let id = reply["result"]["dialog"].as_u64().expect("numeric prompt id");
+        assert_eq!(top_dialog(app, &ctx)["id"], id.to_string());
+        let raw = app.framework.dialogs.stack().top().expect("the trash prompt is open");
+        (raw, id)
+    };
+    let (first_raw, first) = trash(&mut app);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":first}))["ok"], true);
+    assert!(app.framework.dialogs.is_empty());
+
+    let (second_raw, second) = trash(&mut app);
+    assert_eq!(first_raw, second_raw, "the SDK reused the ConfirmDelete prompt id");
+    assert_ne!(first, second);
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":first}))["ok"], false);
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], second.to_string());
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":second}))["ok"], true);
+    assert!(app.framework.dialogs.is_empty());
+    assert!(app.session.active().unwrap().doc.layer(target).is_some());
+}
+
+#[test]
 fn a_closed_dialog_id_cannot_control_the_next_opening_on_another_document() {
     let (mut app, ctx) = app_with_document();
     let command = "filter.blur.gaussianBlur";
@@ -488,6 +517,33 @@ fn a_closed_dialog_id_cannot_control_the_next_opening_on_another_document() {
     assert_eq!(top_dialog(&mut app, &ctx)["id"], third);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog":third}))["ok"], true);
     assert!(dialogs(&mut app, &ctx).is_empty());
+}
+
+/// OK on a vector mask's Trash prompt over a layer with Lock All is refused like the command it runs: the reply is
+/// an error, the prompt stays open, the mask stays, and Cancel (or OK once unlocked) still answers it (#30653).
+#[test]
+fn confirming_a_vector_mask_trash_prompt_on_a_locked_layer_is_refused_and_keeps_the_prompt() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("layer.vectorMask.revealAll", json!({})).unwrap();
+    let layer = app.session.active().and_then(|state| state.active_layer).expect("an active layer");
+    let has_mask = |app: &PhotocraftApp| app.session.active().and_then(|s| s.doc.layer(layer)).is_some_and(|l| l.vector_mask.is_some());
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    let (command, mark) = crate::mask_trash_prompt::drop_action(layer.0, crate::mask_thumbs_ui::MaskKind::Vector, false);
+    crate::mask_trash_prompt::intercept(&mut app, &command, &mark).expect("the drop opens the prompt").unwrap();
+    let prompt = top_dialog(&mut app, &ctx)["id"].clone();
+    let refused = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}));
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("is locked")), "{refused}");
+    assert!(has_mask(&app), "the mask stays");
+    assert_eq!(top_dialog(&mut app, &ctx)["id"], prompt, "the prompt stays open");
+
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    assert_eq!(call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": prompt}))["ok"], true);
+    assert!(!has_mask(&app), "unlocked, the same prompt deletes the mask");
+    assert!(top_dialog(&mut app, &ctx).is_null(), "and closes");
 }
 
 /// `"top"` names the topmost hosted dialog in `ui.dialog.*` (dl.K9), and a field keyed as the
@@ -1382,6 +1438,52 @@ fn preferences_apply_respects_the_automation_command_policy() {
     assert_eq!(r["error"], "preference changes denied");
     assert_eq!(app.session.prefs().to_json(), before);
     assert_eq!(call(&mut app, &ctx, "ui.dialog.cancel", json!({"dialog": id}))["ok"], true, "the window stays open after the refusal");
+}
+
+#[test]
+fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let id = app.session.active().unwrap().doc.text_styles.paragraph[0].id;
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    // The highest id is free again, and the same name is taken by another style.
+    app.session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    app.session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[0].id, id, "the replacement has the id the question asked about");
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The document changed. Please request deletion again.");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, replaced, "the replacement is kept");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(!crate::dialogs::alerts::dismissed(&app, "type.paragraphStyle.delete.confirmation"));
+}
+
+#[test]
+fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let services = crate::Services {
+        automation_command: Some(Box::new(|id, _| {
+            if id == "type.paragraphStyle.delete" { Err(photocraft_engine::EngineError::Other("style deletion denied".into())) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let styles = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(styles[0].id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "style deletion denied");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, styles, "nothing is deleted");
+    assert!(app.dialog_open(), "the question stays open");
 }
 
 #[test]
@@ -3136,6 +3238,41 @@ fn preferences_replies_with_the_id_it_is_listed_under() {
     crate::canvas::testing::frame(&mut app);
     assert!(dialogs(&mut app, &ctx).is_empty());
     assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], true);
+}
+
+/// #29115: invoking the menu item without parameters must respect the same mode check as the command.
+#[test]
+fn color_range_menu_checks_the_document_mode_before_opening() {
+    for (mode, depth) in [("bitmap", 1), ("rgb", 8), ("grayscale", 8)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        if mode == "bitmap" {
+            let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.colorRange"}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|why| why.contains("Bitmap mode")), "{reply}");
+            assert!(dialogs(&mut app, &ctx).is_empty());
+        } else {
+            let id = invoked_dialog(&mut app, &ctx, "select.colorRange");
+            let dialog = top_dialog(&mut app, &ctx);
+            assert_eq!(dialog["key"], "select.colorRange", "{mode}");
+            assert_eq!(dialog["id"], id, "{mode}");
+        }
+    }
+}
+
+/// #29115: the menu handler itself, reached without the control dispatcher's availability check (a shortcut, the palette
+/// or the Mask properties button), refuses Color Range… on a Bitmap document and opens no dialog.
+#[test]
+fn color_range_menu_handler_refuses_bitmap_mode_itself() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "select.colorRange", json!({})).unwrap_err();
+    assert!(error.contains("Bitmap mode"), "{error}");
+    assert!(app.framework.dialogs.stack().top().is_none(), "no dialog opened");
 }
 
 /// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.

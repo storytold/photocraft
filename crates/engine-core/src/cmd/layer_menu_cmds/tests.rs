@@ -103,9 +103,12 @@ fn matting_commands_fix_dark_fringes() {
         let d = active(&s).surface().unwrap().rgba(ex, 17);
         assert!(d[0] > 0.8, "{depth}: defringed edge takes the core red: {d:?}");
         s.execute("edit.undo", json!({})).unwrap();
+        // Color Decontaminate needs an enabled layer mask (#27198).
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
         s.execute("layer.matting.colorDecontaminate", json!({"amount": 100})).unwrap();
         let c = active(&s).surface().unwrap().rgba(ex, 17);
         assert!(c[0] > before[0], "{depth}: {before:?} → {c:?}");
+        s.execute("edit.undo", json!({})).unwrap();
         s.execute("edit.undo", json!({})).unwrap();
         s.execute("layer.matting.removeWhiteMatte", json!({})).unwrap();
     }
@@ -1029,8 +1032,9 @@ fn applying_a_feathered_mask_preserves_its_soft_composite() {
     }
 }
 
+/// #30521: the reference cuts by a disabled mask with Feather as by the same mask enabled.
 #[test]
-fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
+fn applying_a_disabled_feathered_mask_cuts_the_pixels() {
     let mut s = session(8, "rgb");
     paint(&mut s, |_, _| [0.7, 0.2, 0.1, 1.0]);
     s.edit("disabled mask", |doc, active| {
@@ -1042,7 +1046,7 @@ fn applying_a_disabled_feathered_mask_does_not_hide_pixels() {
     })
     .unwrap();
     s.execute("layer.layerMask.apply", json!({})).unwrap();
-    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 1.0);
+    assert_eq!(active(&s).surface().unwrap().rgba(20, 15)[3], 0.0);
 }
 
 #[test]

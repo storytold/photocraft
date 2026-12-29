@@ -21,7 +21,7 @@ use crate::dynamics::{DabGenerator, grid_cell, pencil_pressure_floor_applies, pe
 use crate::reduced_tip::ReducedTip;
 use crate::retouch::{Footprint, alpha_index, over_native};
 use crate::rng::hash2;
-use crate::tile::{Mips, PatternImage};
+use crate::tile::{Mips, PatternImage, bilinear_zero};
 use crate::{Dab, StrokePoint, TipProfile};
 
 mod pencil_rim;
@@ -45,6 +45,27 @@ fn dither8(px: &mut [f32], x: i32, y: i32, seed: u64) {
     let d = (hash2(x, y, DITHER_SALT ^ seed) - 0.5) / 255.0;
     for v in px.iter_mut() {
         *v += d;
+    }
+}
+
+/// A row of a plain stroke in the brush colour `src` over the pixels `row` at `(x, y)`, three colours and alpha: Normal
+/// mode, coverage `cov` times `opacity`. The same bits as the general loop in [`StrokeRenderer::composite`], but without
+/// its tests per pixel, so that a pixel's channels are computed together.
+fn over_rgba_row(row: &mut [f32], cov: &[f32], src: [f32; 4], opacity: f32, (x, y): (i32, i32), dither: Option<u64>) {
+    for ((px, &c), x) in row.as_chunks_mut::<4>().0.iter_mut().zip(cov).zip(x..) {
+        let k = (c * opacity).min(1.0);
+        if k <= 0.0 {
+            continue;
+        }
+        let d = dither.map_or(0.0, |seed| (hash2(x, y, DITHER_SALT ^ seed) - 0.5) / 255.0);
+        let (da, rest) = (px[3], 1.0 - k);
+        let oa = k + da * rest;
+        let mut out = [0.0; 4];
+        for (out, (dst, src)) in out.iter_mut().zip(px.iter().zip(src)) {
+            *out = (src * k + *dst * da * rest) / oa + d;
+        }
+        out[3] = oa + d;
+        *px = out;
     }
 }
 
@@ -141,6 +162,9 @@ pub(crate) fn one_pixel_tip(b: &BrushSettings) -> bool {
 }
 
 const NOISE_SALT: u64 = 0x006E_6F69_7365;
+/// How far below a pixel edge a pointer may be and still count as on it, in pixels: a thousandth, well over the `f32`
+/// error of a window's pointer position (see [`pointer_on_grid`]).
+const POINTER_EDGE_SLACK: f64 = 1e-3;
 
 #[inline]
 /// Where an aliased (Pencil) dab of `diameter` pixels centred near (`x`, `y`) lands on the pixel
@@ -151,6 +175,21 @@ pub fn grid_center(x: f64, y: f64, diameter: f32) -> (f32, f32) {
     let n = if diameter.is_finite() { diameter.round().max(1.0) as i64 } else { 1 };
     let snap = |v: f64| if n % 2 == 1 { grid_cell(v, 0.5) } else { v.round() };
     (snap(x) as f32, snap(y) as f32)
+}
+
+/// The pointer at (`x`, `y`) as the point an aliased (Pencil) stroke of `diameter` pixels goes through, for
+/// [`grid_center`] and [`grid_square`]. An even size sits on a pixel corner, for the pointer always the top-left one of
+/// the pixel under it, as in the reference application: half a pixel less makes that the nearest corner everywhere
+/// inside the pixel. A whole stroke moves by the same amount, so a drag keeps the line it was drawn on.
+///
+/// A pointer within [`POINTER_EDGE_SLACK`] below a pixel edge counts as on that edge, so as in the pixel after it: at
+/// 100 % zoom a window's pointer lies on pixel edges, and its position (physical pixels over the display scale, in
+/// `f32`) can come out a little short of the edge at 125 %, 150 % or 175 %.
+pub fn pointer_on_grid(x: f64, y: f64, diameter: f32) -> (f64, f64) {
+    // Just under half, so a pointer on a pixel edge is no tie (a mirrored one would round to the other side) and one
+    // that fell short of the edge by the position's rounding error is on it.
+    let shift = if grid_center(0.0, 0.0, diameter).0 == 0.0 { 0.5 - POINTER_EDGE_SLACK } else { 0.0 };
+    (x - shift, y - shift)
 }
 
 /// An enlarged thin ellipse can have an even major diameter but an odd minor one. Snap each
@@ -1299,8 +1338,10 @@ fn admit(clip: Option<Rect>, area_left: &mut u64, refused: &mut bool, rect: Rect
 /// The tile buffers [`StrokeRenderer::composite`] works in, kept from one composite to the next:
 /// a small stroke's few tiles reuse theirs instead of growing and trimming the heap every frame
 /// (that cost a 50 px stroke a third of its time). A clone starts with none.
+///
+/// In tests it also counts the tiles that took the short loop ([`StrokeRenderer::composite_plain_tile`]).
 #[derive(Debug, Default)]
-struct RegionPool(Vec<Vec<f32>>);
+struct RegionPool(Vec<Vec<f32>>, #[cfg(test)] std::sync::atomic::AtomicUsize);
 
 impl Clone for RegionPool {
     fn clone(&self) -> Self {
@@ -1309,15 +1350,16 @@ impl Clone for RegionPool {
 }
 
 /// Multiply `src` into `px` on the stored values of a CMYK or Lab pixel (#28564) with coverage `k`. A format
-/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does.
-fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool) {
+/// without alpha (`a_idx` is `None`) ignores the colour's alpha, as `over_native` does. `one_channel` is a stroke
+/// on one targeted colour component (#32735).
+fn multiply_native(fmt: &PixelFormat, px: &mut [f32], src: &[f32; 8], a_idx: Option<usize>, k: f32, atop: bool, one_channel: bool) {
     let (da, sa) = a_idx.map_or((1.0, k), |a| (px[a], src[a] * k));
     let alpha = if fmt.mode == ColorMode::Cmyk {
         let (out, alpha) = blend::composite_inks(BlendMode::Multiply, [px[0], px[1], px[2], px[3]], da, [src[0], src[1], src[2], src[3]], sa, atop);
         px[..4].copy_from_slice(&out);
         alpha
     } else {
-        let (out, alpha) = blend::composite_lab_multiply([px[0], px[1], px[2]], da, [src[0], src[1], src[2]], sa, atop);
+        let (out, alpha) = blend::composite_lab_multiply([px[0], px[1], px[2]], da, [src[0], src[1], src[2]], sa, atop, one_channel);
         px[..3].copy_from_slice(&out);
         alpha
     };
@@ -1683,6 +1725,28 @@ impl StrokeRenderer {
         dabs
     }
 
+    /// Every pixel the next live composite can read or write, for a caller that prepares the surface as the stroke gets
+    /// there: the coverage tiles changed since the last one (all of them with `all`, as for a whole stroke or a pass that
+    /// joins a symmetric preview) and the dabs of the smoothing tail, inside the [clip](Self::with_clip). What earlier
+    /// composites touched is not repeated.
+    pub fn next_reach(&self, all: bool) -> Vec<Rect> {
+        let mut keys = self.cov.dirty.clone();
+        keys.extend(self.dual.iter().flat_map(|d| d.dirty.iter().copied()));
+        if all {
+            self.keys_into(&mut keys);
+        }
+        let mut generator = self.generator.clone();
+        let (mut dabs, mut duals) = (Vec::new(), Vec::new());
+        generator.finish(&mut dabs, &mut duals);
+        let tail = dabs.iter().map(|d| self.ctx.dab_rect(d, false)).chain(duals.iter().map(|d| self.ctx.dab_rect(d, true)));
+        keys.into_iter()
+            .map(|(tx, ty)| Rect::new(tx * COV_TILE, ty * COV_TILE, (tx + 1) * COV_TILE, (ty + 1) * COV_TILE))
+            .chain(tail)
+            .map(|r| self.clip.map_or(r, |c| r.intersect(&c)))
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
     /// What finishing the stroke now would add (the smoothing catch-up tail to the last point, or
     /// a lone first dab), for live previews: a renderer holding copies of the coverage tiles the
     /// tail touches with the tail rendered in, so its `composite` draws exactly those tiles as
@@ -1874,6 +1938,26 @@ impl StrokeRenderer {
         (b, out)
     }
 
+    /// A tile of [`composite`](Self::composite) for an ordinary stroke in the colour `src`: four channels, alpha last.
+    fn composite_plain_tile(&self, item: &mut ((i32, i32), Rect, Vec<f32>), pre: &Surface, src: [f32; 4], bounds: Rect, dither: Option<u64>) {
+        let ((tx, ty), done, region) = item;
+        let Some(tile) = self.cov.tiles.get(&tile_key((*tx, *ty))) else { return };
+        let (x0, y0) = (*tx * COV_TILE, *ty * COV_TILE);
+        let tr = Rect::new(x0, y0, x0 + COV_TILE, y0 + COV_TILE).intersect(&bounds);
+        if tr.is_empty() {
+            return;
+        }
+        #[cfg(test)]
+        self.regions.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let opacity = self.ctx.brush.opacity.clamp(0.0, 1.0);
+        pre.read_region_into(tr, region);
+        for (row, y) in region.chunks_exact_mut(tr.width() as usize * 4).zip(tr.y0..) {
+            let start = ((y - y0) * COV_TILE + (tr.x0 - x0)) as usize;
+            over_rgba_row(row, &tile.cov[start..], src, opacity, (tr.x0, y), dither);
+        }
+        *done = tr;
+    }
+
     /// Composite the stroke buffer onto `target`, reading original pixels from `pre` (the
     /// pre-stroke surface; pass a clone of the target taken before the first `push`). With
     /// `all = false` only tiles changed since the last composite are processed (interactive use);
@@ -1935,6 +2019,20 @@ impl StrokeRenderer {
         // gradient to band and are not dithered: a Pencil line at partial opacity is one flat
         // colour, as in Photoshop, not grain that a tolerance-0 Magic Wand or Paint Bucket trips on.
         let dither = fmt.sample == SampleType::U8 && !b.aliased;
+        // The colour of an ordinary stroke on 8 or 16-bit RGB or Lab pixels with alpha, where coverage and opacity
+        // alone decide each pixel.
+        let plain = (a_idx == Some(3)
+            && n == 4
+            && fmt.sample != SampleType::F32
+            && b.color[3] == 1.0
+            && b.mode == BlendMode::Normal
+            && selection.is_none()
+            && self.dual.is_none()
+            && (self.ctx.texture.is_none() || b.texture.each_tip)
+            && covered.is_none()
+            && b.threshold_selection.is_none()
+            && !(lock_transparency || b.erase || b.behind || b.wet_edges || b.threshold_opacity || self.bitmap_threshold || self.per_dab_color))
+            .then(|| [src[0], src[1], src[2], src[3]]);
         let mut dmg = Rect::EMPTY;
         // Each tile composites into a buffer of its own (a large stroke's tiles in parallel, to
         // the same pixels); the writes to the target go one by one, in order. Batches keep the
@@ -2047,14 +2145,16 @@ impl StrokeRenderer {
                             let src = covered.as_ref().filter(|_| k >= 1.0).unwrap_or(&src);
                             over_native(&fmt, px, &src[..n], k, lock_transparency);
                         } else if b.native_multiply && b.mode == BlendMode::Multiply && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab) {
-                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency);
+                            multiply_native(&fmt, px, &src, a_idx, k, lock_transparency, b.component_level.is_some());
                         } else {
                             let d = to_rgba(&fmt, px);
                             let sr = to_rgba(&fmt, &src[..n]);
                             // Below full strength the special eight scale the brush colour before
-                            // the blend, as a layer's Fill (#31888). A 32-bit target fades the
-                            // finished blend in these modes too, as measured.
-                            let o = match (fmt.sample == SampleType::F32, lock_transparency) {
+                            // the blend, as a layer's Fill (#31888). A 32-bit target, and
+                            // Difference on a 16-bit target (#34331), fade the finished blend
+                            // instead, as measured.
+                            let fade_blend = fmt.sample == SampleType::F32 || (fmt.sample == SampleType::U16 && b.mode == BlendMode::Difference);
+                            let o = match (fade_blend, lock_transparency) {
                                 (false, false) => blend::composite_fill(b.mode, d, sr, k),
                                 (false, true) => blend::composite_fill_atop(b.mode, d, sr, k),
                                 (true, false) => blend::composite(b.mode, d, sr, k),
@@ -2071,8 +2171,9 @@ impl StrokeRenderer {
                 }
                 *done = tr;
             };
-            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| {
-                photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item))
+            for_each_item(&mut items, batch.len() * (COV_TILE * COV_TILE) as usize, |item| match plain {
+                Some(src) => self.composite_plain_tile(item, pre, src, bounds, dither.then_some(b.seed)),
+                None => photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || composite_tile(item)),
             });
             // The tiles' rectangles are disjoint, so their writes go to the target in parallel
             // too: one thread converting a big dab's pixels back took as long as compositing
@@ -2467,6 +2568,31 @@ impl GeneralTip<'_> {
         }
     }
 
+    /// The pixels from `first` on of a [`row`](Self::row) of a plain sampled tip, the same bits (but 0 for a NaN): where the
+    /// pixels lie in the tip first, several at a time, then their samples.
+    fn sampled_row(self, m: &Mips, dy: f32, first: usize, row: &mut [f32]) {
+        const LANES: usize = 16;
+        let Self { d, x0, cx, ro, level, inv_scale, tw, th, hot_x, hot_y, .. } = self;
+        let Some((w, h, texels)) = m.levels.get(level) else { return };
+        let (lw, lh) = (*w as f32, *h as f32);
+        for (i, out) in row.chunks_mut(LANES).enumerate() {
+            let start = x0 + (first + i * LANES) as i32;
+            let (mut us, mut vs) = ([0.0f32; LANES], [0.0f32; LANES]);
+            // Only the lanes of the row: the last chunk may be partial, and its other lanes stay 0 and are not read.
+            for (k, (su, sv)) in us.iter_mut().zip(&mut vs).enumerate().take(out.len()) {
+                let (u, v) = self.to_tip((start + k as i32) as f32 + 0.5 - cx, dy);
+                let (px, py) = (u * inv_scale + hot_x, -(v / ro) * inv_scale + hot_y);
+                let outside = (px < -1.0) | (py < -1.0) | (px > tw + 1.0) | (py > th + 1.0);
+                // Two texels before the first one the sample is 0, as it is outside.
+                *su = if outside { -2.0 } else { px / tw * lw - 0.5 };
+                *sv = if outside { -2.0 } else { py / th * lh - 0.5 };
+            }
+            for (dst, (u, v)) in out.iter_mut().zip(us.into_iter().zip(vs)) {
+                *dst = bilinear_zero(*w, *h, texels, u, v).max(0.0) * d.alpha;
+            }
+        }
+    }
+
     /// Row `yy` of the dab's rectangle into `row` (and its depth into `depth_row`).
     #[inline(always)]
     fn row(self, yy: usize, row: &mut [f32], mut depth_row: Option<&mut [f32]>) {
@@ -2513,6 +2639,12 @@ impl GeneralTip<'_> {
             return;
         }
         let (first, end) = self.sampled_run(dy, row.len());
+        if let Some(m) = mips.filter(|_| !(aliased || noise || tex_tip || wet) && reduced.is_none() && depth_row.is_none()) {
+            if let Some(run) = row.get_mut(first..end) {
+                self.sampled_row(m, dy, first, run);
+            }
+            return;
+        }
         for (xx, dst) in row.iter_mut().enumerate().take(end).skip(first) {
             let x = x0 + xx as i32;
             let dx = x as f32 + 0.5 - cx;

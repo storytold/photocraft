@@ -23,17 +23,16 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         Some(d) => (d.doc.notes.len(), Some(&d.doc.notes)),
         None => (0, None),
     };
-    let shown = app.ui.analysis.note_selected.filter(|i| *i < n);
+    let shown = super::selected_note(app);
     // The shown note's author and text, owned so the edits below may run commands.
     let current = shown.and_then(|i| note.and_then(|notes| notes.get(i)).map(|note| (i, note.author.clone(), note.text.clone())));
     let (author, text) = current.as_ref().map_or((String::new(), String::new()), |(_, author, text)| (author.clone(), text.clone()));
     Text::new(Label::from(author)).show(ui);
-    let field = TextField::new(Label::from(tl!("Notes")), Bind::given(text))
-        .lines(6)
-        .placeholder(Label::from(tl!("Click a note to view or edit")))
-        .doc_key(NOTE_TEXT)
-        .escape_keeps()
-        .enabled(current.is_some());
+    let mut field = TextField::new(Label::from(tl!("Notes")), Bind::given(text)).lines(6).doc_key(NOTE_TEXT).escape_keeps().enabled(current.is_some());
+    if current.is_none() {
+        let hint = if note.is_some() && n == 0 { tl!("Use the Note tool to add a note") } else { tl!("Click a note to view or edit") };
+        field = field.placeholder(Label::from(hint));
+    }
     let events = field.show(ui).events;
     if current.is_some() && app.ui.analysis.focus_note_text && crate::panel_docking::focus_panel_body(app, ui, NOTES, NOTE_TEXT) {
         app.ui.analysis.focus_note_text = false;
@@ -64,7 +63,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         delete = IconButton::new(IconId::new("trash")).label(Label::from(tl!("Delete note"))).enabled(shown.is_some()).show(ui).clicked();
     });
     if let Some(i) = moved {
-        app.ui.analysis.note_selected = Some(i);
+        super::select_note(app, Some(i));
+        app.ui.analysis.restored_note = None;
         show_note_options(app, i);
     }
     if delete && let Some(i) = shown {

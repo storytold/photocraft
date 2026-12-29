@@ -3,24 +3,28 @@
 //! change is an engine command (`slice.new`, `slice.set`, `slice.promote`, `slice.divide`,
 //! `slice.delete`); this module only turns the framework's slice events into them.
 
-use craft::behavior::EditEvent;
 use craft::behavior::geometry::Constraint;
 use craft::behavior::kurbo::Rect as DocRect;
+use craft::behavior::{CancelReason, Cursor, EditEvent, PointerButton, Wheel};
 use craft::draw::ui::slice::{
     DivideBy, DivideSlices, DivideSlicesDialog, SliceBackground, SliceBar, SliceCommand, SliceEvent, SliceItem, SliceKind, SliceMode, SliceOptions,
-    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRules, SliceTool, SliceToolSettings,
+    SliceOptionsDialog, SliceOrigin as ItemOrigin, SliceOverlay, SliceRefusal, SliceRules, SliceTool, SliceToolSettings,
 };
+use craft::keymap::Mods;
 use craft::theme::Srgba;
-use craft::ui::canvas::ToolHostResponse;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolHostResponse, ToolKey, ToolPath, ToolPointer, ToolRegion};
 use craft::ui::contract::Show as _;
 use craft::ui::dialog::{DialogId, DialogResult, StackDialog as _};
+use craft::ui::primitives::Draw;
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
+use craft::ui::runtime::env::Env;
 use photocraft_doc::SliceOrigin;
 use photocraft_doc::slices::{self, ResolvedSlice};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::canvas::cursor_policy::{slice_knife_layer_locked, slice_tool_cursor};
 use crate::canvas::document_display::CanvasHost;
 use crate::canvas::tools::{FamilyTool, ToolScope};
 use crate::state::Tool;
@@ -154,27 +158,291 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 
 // ---------- the tool ----------
 
-/// The framework's `SliceTool` for this pass, with the app's snapshot set on it.
-pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, _host: CanvasHost) -> FamilyTool<'a> {
-    scope.with_app(|app| {
+/// The framework's `SliceTool` for this pass, with the app's snapshot set on it, under the app's pointer
+/// ([`SlicePass`]) and arrow keys.
+pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, host: CanvasHost) -> FamilyTool<'a> {
+    let knife = scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
+        let locked = app.session.file_menu.slices_locked;
         state
             .mode(mode)
             .items(&items(app))
             .selected(app.ui.slices.selected)
-            .locked(app.session.file_menu.slices_locked)
+            .locked(locked)
             .settings(settings(app))
             .rules(SliceRules::PHOTOSHOP)
             .color(Some(slice_color(app)));
+        mode == SliceMode::Slice && !locked && !slice_knife_layer_locked(app)
     });
-    Box::new(state)
+    Box::new(SlicePass { inner: state, knife, scope, host })
 }
 
-/// Takes the events the tool reported in the pass.
+/// The pixels an arrow key moves the selected slice, and with Shift held.
+const NUDGE: f64 = 1.0;
+const NUDGE_FAR: f64 = 10.0;
+
+const ARROWS: [egui::Key; 4] = [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown];
+
+#[derive(Clone, Copy, Default)]
+struct Arrow {
+    down: bool,
+    /// The framework's name for the physical key that put it down, when the platform reports one.
+    physical: Option<craft::keymap::Key>,
+    /// Pressed in the pass, and only while already down.
+    repeated: bool,
+}
+
+/// The arrow keys of one window after a pass, in the order of [`ARROWS`].
+#[derive(Clone, Copy, Default)]
+struct Arrows {
+    pass: Option<u64>,
+    keys: [Arrow; 4],
+}
+
+impl Arrows {
+    /// Whether the arrow toward `(x, y)` on screen was only repeated in the pass.
+    fn repeats(&self, x: f32, y: f32) -> bool {
+        let toward = if x < 0.0 {
+            egui::Key::ArrowLeft
+        } else if x > 0.0 {
+            egui::Key::ArrowRight
+        } else if y < 0.0 {
+            egui::Key::ArrowUp
+        } else {
+            egui::Key::ArrowDown
+        };
+        ARROWS.into_iter().zip(self.keys).any(|(key, arrow)| key == toward && arrow.repeated)
+    }
+}
+
+/// Follows the arrow keys of this window through the pass, once a pass however often it is asked. A tool key says
+/// nothing of auto-repeat, and the window reports a repeat as a plain press, so a press of an arrow that is already
+/// down is what tells one.
+fn follow_arrows(ctx: &egui::Context) -> Arrows {
+    use craft::keymap::Key;
+    use craft::ui::runtime::keys;
+    let id = egui::Id::unique(("photocraft.slice_arrows", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    let mut arrows: Arrows = ctx.data(|data| data.get_temp(id)).unwrap_or_default();
+    if arrows.pass == Some(pass) {
+        return arrows;
+    }
+    arrows.pass = Some(pass);
+    let events = keys::pass_events(ctx);
+    for (key, arrow) in ARROWS.into_iter().zip(&mut arrows.keys) {
+        let (mut seen, mut fresh, mut again) = (false, false, false);
+        for (_, event) in &events {
+            let egui::Event::Key { key: of, physical_key, pressed, .. } = event else { continue };
+            if *of != key {
+                continue;
+            }
+            if *pressed && arrow.down {
+                again = true;
+            } else if *pressed {
+                fresh = true;
+                arrow.physical = physical_key.and_then(Key::from_egui);
+            }
+            arrow.down = *pressed;
+            seen = true;
+        }
+        arrow.repeated = again && !fresh;
+        // With no event of its own, as the framework holds it: a release can go to another window, and a press can
+        // come while no canvas is shown.
+        if !seen {
+            arrow.down = arrow.physical.or_else(|| Key::from_egui(key)).is_some_and(|name| keys::key_down(ctx, name));
+        }
+    }
+    ctx.data_mut(|data| data.insert_temp(id, arrows));
+    arrows
+}
+
+/// An arrow key of the Slice tool: moves the selected user slice by `(dx, dy)` document pixels through `slice.set`,
+/// one history step a press. Whether the key was used: with no slice selected, an auto or layer-based slice selected
+/// (not measured) or Lock Slices on, the arrows stay what they were.
+fn nudge(app: &mut PhotocraftApp, dx: f64, dy: f64) -> bool {
+    if app.ui.tool != Tool::Slice || app.session.file_menu.slices_locked {
+        return false;
+    }
+    let Some(number) = app.ui.slices.selected else { return false };
+    let Some(piece) = resolved(app, number).filter(|piece| piece.origin == SliceOrigin::User) else { return false };
+    // A move that an edge cannot follow (the slice ends at the last representable pixel) would change the slice's
+    // size, so it moves nothing; the key is still the slice's.
+    let stored = piece.id.and_then(|id| app.session.active()?.doc.slices.get(id)).map(|slice| slice.rect);
+    let fits = |edge: i32, by: f64| edge.checked_add(by as i32).is_some();
+    if stored.is_none_or(|r| !(fits(r.x0, dx) && fits(r.x1, dx) && fits(r.y0, dy) && fits(r.y1, dy))) {
+        return true;
+    }
+    let before = to_doc_rect(piece.rect);
+    commit_slice(app, number, Some(before), before + craft::behavior::kurbo::Vec2::new(dx, dy));
+    true
+}
+
+/// The framework's slice tool with PhotoCraft's pointer: the Slice tool's knife (#26608). Everything else is the
+/// framework tool's own, but for the Slice tool's arrow keys (#26605): the framework moves a slice by the arrows only
+/// where the overlay gives it the keyboard focus, which is Slice Select. A held arrow moves the slice once.
+struct SlicePass<'a> {
+    scope: &'a ToolScope<'a>,
+    /// The canvas this pass is for: the arrows move the active document's slice, so only its canvas takes them.
+    host: CanvasHost,
+    inner: &'a mut SliceTool,
+    /// The Slice tool with slices unlocked and no Lock All on the active layer: the cases whose pointer is the knife.
+    /// Slice Select, View › Lock Slices and a locked layer keep the framework's pointer.
+    knife: bool,
+}
+
+impl CanvasTool for SlicePass<'_> {
+    fn each_pass(&mut self, cx: &mut ToolContext<'_>) {
+        self.inner.each_pass(cx);
+    }
+
+    fn each_pass_lent(&mut self, cx: &mut ToolContext<'_>) {
+        self.inner.each_pass_lent(cx);
+    }
+
+    fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
+        self.inner.press(pointer, cx)
+    }
+
+    fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.drag(pointer, cx);
+    }
+
+    fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.release(pointer, cx);
+    }
+
+    fn hover(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        self.inner.hover(pointer, cx);
+    }
+
+    fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.inner.cancel(reason, cx);
+    }
+
+    fn claims(&self) -> ToolClaims {
+        self.inner.claims()
+    }
+
+    fn regions(&self) -> Vec<ToolRegion> {
+        self.inner.regions()
+    }
+
+    fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        if self.inner.key(key, cx) {
+            return true;
+        }
+        let ToolKey::Nudge { direction, mods, .. } = key else { return false };
+        // Only the plain and the Shift arrow were measured: a chord with Alt, Ctrl or Cmd stays what it was.
+        if mods.alt || mods.cmd || mods.ctrl {
+            return false;
+        }
+        // A drag in progress keeps the arrows as they were (not measured).
+        if cx.gesture_id().is_some() {
+            return false;
+        }
+        // So do the repeats of a held arrow (not measured).
+        if follow_arrows(self.scope.ctx()).repeats(direction.x, direction.y) {
+            return false;
+        }
+        // Another document on screen (a tiled pane, a floating window) leaves the arrow to the active document's
+        // canvas, which has the view and the gesture the move goes by. With nothing focused every canvas is offered
+        // the arrow, so of the active document's views only its own canvas (the front view) takes it; another view
+        // takes the arrow routed to it, which is while it has the focus.
+        let focused = craft::ui::runtime::focus::has(self.scope.ctx(), self.host.canvas_id());
+        if self.scope.with_app(|app| app.session.active_index() != Some(self.host.idx) || !(focused || self.host.is_primary(app))) {
+            return false;
+        }
+        let Some(space) = cx.space() else { return false };
+        let doc = space.view.unmap_vec(*direction);
+        let step = if mods.shift { NUDGE_FAR } else { NUDGE } / doc.hypot().max(f64::EPSILON);
+        self.scope.with_app(|app| nudge(app, (doc.x * step).round(), (doc.y * step).round()))
+    }
+
+    fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        self.inner.paint(draw, cx);
+    }
+
+    /// The knife while the button is up. From press to release, also on a click that does not move, the tool holds a
+    /// drag (it reports it through `access`); its pointer was not measured and keeps the framework's.
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        let knife = if self.knife && self.inner.access(cx).is_none() { slice_tool_cursor(cx.mods, cx.precise()) } else { None };
+        knife.unwrap_or_else(|| self.inner.cursor(cx))
+    }
+
+    fn wheel(&mut self, wheel: &Wheel, pointer: egui::Pos2, cx: &mut ToolContext<'_>) -> bool {
+        self.inner.wheel(wheel, pointer, cx)
+    }
+
+    fn takes(&self, button: PointerButton, mods: Mods) -> bool {
+        self.inner.takes(button, mods)
+    }
+
+    fn takes_over(&self, button: PointerButton, mods: Mods) -> bool {
+        self.inner.takes_over(button, mods)
+    }
+
+    fn secondary_navigates(&self, mods: Mods) -> bool {
+        self.inner.secondary_navigates(mods)
+    }
+
+    fn lends(&self, cx: &ToolContext<'_>) -> bool {
+        self.inner.lends(cx)
+    }
+
+    fn autoscrolls(&self) -> bool {
+        self.inner.autoscrolls()
+    }
+
+    fn pointer_autoscroll_area(&self, view: egui::Rect, env: &Env) -> Option<egui::Rect> {
+        self.inner.pointer_autoscroll_area(view, env)
+    }
+
+    fn autoscrolls_on_hover(&self) -> bool {
+        self.inner.autoscrolls_on_hover()
+    }
+
+    fn view_only(&self) -> bool {
+        self.inner.view_only()
+    }
+
+    fn takes_every_move(&self) -> bool {
+        self.inner.takes_every_move()
+    }
+
+    fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        self.inner.access(cx)
+    }
+
+    fn command_form(&self) -> ToolPath {
+        self.inner.command_form()
+    }
+}
+
+/// Takes the events the tool reported in the pass. A Slice Select press while View › Lock Slices is on (a click, or the
+/// start of a drag: the shared tool refuses at the press, before a drag can be told from a click) reports
+/// `Select { number: None }` then `Refused(Locked)`: as in the reference, it opens the locked alert and keeps the
+/// selection (#26589). Only that pair is skipped; the Delete key's refusal and the Slice tool's locked press keep the
+/// status message.
 pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &ToolHostResponse) {
-    for event in state.take_events() {
+    let events = state.take_events();
+    let locked_press = (app.ui.tool == Tool::SliceSelect)
+        .then(|| events.windows(2).position(|pair| matches!(pair, [SliceEvent::Select { number: None, .. }, SliceEvent::Refused(SliceRefusal::Locked)])))
+        .flatten();
+    for (i, event) in events.into_iter().enumerate() {
+        if locked_press.is_some_and(|at| i == at || i == at + 1) {
+            continue;
+        }
         apply(app, event);
     }
+    if locked_press.is_some() {
+        locked_alert(app);
+    }
+}
+
+/// The alert a press on the slices opens while View › Lock Slices is on: OK only, and nothing changes (#26589). One
+/// alert is open at a time, so each press after OK opens it again.
+pub(crate) fn locked_alert(app: &mut PhotocraftApp) {
+    let _ = crate::dialogs::alerts::alert(app, tl!("Slices are locked. To unlock them, turn off View › Lock Slices."));
 }
 
 // ---------- the overlay ----------
@@ -185,6 +453,8 @@ pub(crate) fn drain(app: &mut PhotocraftApp, state: &mut SliceTool, _response: &
 /// its canvas takes them. Another document on screen (a tiled pane, a floating window) shows its own
 /// slices, passively.
 pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rect, idx: usize) {
+    // Every pass whatever the tool, so an arrow already held when the Slice tool takes over is known to be held.
+    follow_arrows(ui.ctx());
     let Some(id) = app.session.documents().get(idx).map(|st| st.doc.id) else { return };
     if !(is_slice_tool(app.ui.tool) || app.ui.view.shows(app.document_show(Some(id)).slices)) {
         return;
@@ -211,12 +481,65 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
     if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
         overlay = overlay.selected_slice(n);
     }
-    let events = overlay.show_at(ui, at).events;
+    let shown = overlay.show_at(ui, at);
     if !own {
         return;
     }
-    for event in events {
+    if tool_on && tool == Tool::SliceSelect && !app.session.file_menu.slices_locked {
+        let precise_preference = app.session.prefs().cursors.other == photocraft_engine::prefs::OtherCursor::Precise;
+        select_cursor(ui, shown.response.id, app.ui.slices.selected, precise_preference);
+    }
+    for event in shown.events {
         apply(app, event);
+    }
+}
+
+/// Slice Select's arrow and knife (#26587), asked for after the overlay so it wins over the overlay's own pointer on a
+/// slice (the same part priority, asked later) and over the tool's arrow elsewhere on the canvas (hover priority, which
+/// a part's pointer still beats). A handle of the selected user slice keeps its resize arrows: the pointer follows the
+/// part a press would grab there, and while a press that went down on a handle is held. Only the canvas itself (its
+/// background part, or nothing) takes the hover-priority arrow and knife; the scroll bars and other canvas controls
+/// keep their own pointers. Alt over the selected slice adds the "+". Space (the Hand), Ctrl and Precise Other
+/// Cursors or Caps Lock keep today's pointers: the reference was not measured with them here, and Ctrl is the Slice
+/// tool's (#26586).
+fn select_cursor(ui: &egui::Ui, overlay: egui::Id, selected: Option<usize>, precise_preference: bool) {
+    use craft::behavior::CursorPriority;
+    use craft::ui::canvas::canvas_space;
+    use craft::ui::runtime::{cursor, env::Env, pointer};
+
+    let env = Env::of(ui);
+    let Some(space) = canvas_space(&env.view()) else { return };
+    // The space's precise flag is the preference toggled by Caps Lock, so it is off when both are on: the preference
+    // itself keeps today's pointers too.
+    if space.space_held() || space.precise() || precise_preference {
+        return;
+    }
+    let mods = pointer::mods(ui.ctx());
+    if mods.cmd || mods.ctrl {
+        return;
+    }
+    // A handle drag keeps the overlay's resize arrow, wherever the pointer runs ahead of the handle.
+    if pointer::held_press_in(ui.ctx(), overlay).and_then(|held| held.part).is_some_and(|part| part.key.name() == "handle") {
+        return;
+    }
+    let Some(at) = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| space.view.rect.contains(*at) && ui.ctx().layer_id_at(*at).is_none_or(|layer| layer == ui.layer_id()))
+    else {
+        return;
+    };
+    // The overlay's parts: `slice` (one per shown slice, indexed by its number) and `handle`; the canvas's own surface
+    // is its `background` part.
+    let part = pointer::press_winner_at(ui.ctx(), at).and_then(|(_, part)| part);
+    match part.map(|part| (part.key.name(), part.index)) {
+        Some(("slice", index)) => {
+            let plus = mods.alt && index.is_some() && index == selected.map(|number| number as u64);
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(plus), CursorPriority::Part);
+        }
+        None | Some(("background", _)) => {
+            cursor::request(ui.ctx(), crate::canvas::cursor_policy::slice_select_cursor(false), CursorPriority::Hover);
+        }
+        Some(_) => {}
     }
 }
 
@@ -518,7 +841,10 @@ pub(crate) fn open_options(app: &mut PhotocraftApp) -> Result<DialogId, String> 
     options.message = text("message");
     options.alt = text("alt");
     options.cell_text = text("cellText");
-    options.background = v["background"].as_str().and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color);
+    options.background = match v["background"].as_str() {
+        Some("matte") => SliceBackground::Matte,
+        color => color.and_then(Srgba::from_hex).map_or(SliceBackground::None, SliceBackground::Color),
+    };
     let target = r.id.map_or(SliceTarget::Auto(n), SliceTarget::Stored);
     // HTML Text is offered only for a Table slice, so its value shows.
     let mut kinds = vec![SliceKind::Image, SliceKind::NoImage];
@@ -574,13 +900,13 @@ fn take_options(app: &mut PhotocraftApp) {
             ] {
                 params[k] = json!(v);
             }
-            // The engine stores no colour or a colour: Matte (the export's matte) leaves the stored background as it was.
             match options.background {
                 SliceBackground::Color(c) => {
                     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
                     params["background"] = json!(format!("#{:02x}{:02x}{:02x}", byte(c.r), byte(c.g), byte(c.b)));
                 }
                 SliceBackground::None => params["background"] = json!("none"),
+                SliceBackground::Matte => params["background"] = json!("matte"),
                 _ => {}
             }
             match app.run("slice.set", params) {
@@ -637,6 +963,19 @@ fn take_divide(app: &mut PhotocraftApp) {
     }
 }
 
+impl PhotocraftApp {
+    /// Turns hidden slices back on in the active document after a command made one (#30830): with only one of View ›
+    /// Show › Slices and View › Extras off, both are on. With both off nothing changes (not measured).
+    pub(crate) fn reveal_slices(&mut self) {
+        self.sync_document_show();
+        let view = &mut self.ui.view;
+        if view.extras != view.show.slices {
+            view.extras = true;
+            view.show.slices = true;
+        }
+    }
+}
+
 #[cfg(test)]
 mod divide_selection_tests;
 
@@ -655,3 +994,13 @@ mod slice_auto_slice_overlay_tests;
 
 #[cfg(test)]
 mod options_unchanged_tests;
+
+#[cfg(test)]
+mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+#[path = "slice_ui/select_locked_alert_tests.rs"]
+mod select_locked_alert_tests;
+
+#[cfg(test)]
+mod nudge_tests;

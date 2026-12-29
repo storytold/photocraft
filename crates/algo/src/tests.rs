@@ -4,6 +4,7 @@ mod adversarial_native;
 mod ext;
 mod mosaic;
 mod selection_mix;
+mod trace_contour_edge_sides;
 
 #[test]
 fn relight_admission_tracks_the_document_dependent_working_set() {
@@ -41,6 +42,22 @@ fn shape_blur_admission_counts_prefix_sums_and_the_retained_kernel() {
     assert_eq!(working_bytes(&custom, area, area, 4), working_bytes(&plain, area, area, 4) + kernel);
     // Unresolved, it holds no kernel yet.
     assert_eq!(working_bytes(&FilterParams::CustomShapeBlur { radius, kernel: None }, area, area, 4), working_bytes(&plain, area, area, 4));
+}
+
+/// Lens Flare holds four RGB light buffers of its tile beside the windows, even on a one-channel surface.
+#[test]
+fn lens_flare_admission_counts_its_four_light_buffers() {
+    let area = Rect::new(0, 0, 256, 256);
+    let flare = FilterParams::LensFlare { brightness: 230.0, center_x: 0.3, center_y: 0.3, lens: LensType::Zoom };
+    // Another filter with the same halo, for the windows alone.
+    let plain = FilterParams::Fibers { variance: 16.0, strength: 4.0, seed: 1, foreground: [0.0, 0.0, 0.0, 1.0], background: [1.0; 4] };
+    assert!(matches!((plain.halo_for(area), flare.halo_for(area)), (Halo::Radius(0), Halo::Radius(0))));
+    assert_eq!(working_bytes(&flare, area, area, 1), working_bytes(&plain, area, area, 1) + 256 * 256 * 48);
+    // Four tiles on two workers: each worker holds its own four buffers.
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().expect("thread pool");
+    let wide = Rect::new(0, 0, 512, 512);
+    let (with, without) = pool.install(|| (working_bytes(&flare, wide, wide, 1), working_bytes(&plain, wide, wide, 1)));
+    assert_eq!(with, without + 2 * 256 * 256 * 48);
 }
 
 /// Only as many workers as there are tiles hold a tile's windows at once: a 24 MP Shape Blur
@@ -553,8 +570,8 @@ fn minimum_maximum_spread() {
 }
 
 /// CMYK samples are ink, so Maximum spreads paper white and Minimum spreads ink, as Photoshop
-/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha keeps
-/// the usual polarity (Maximum grows opaque areas, Minimum grows transparent ones).
+/// does: Maximum r 1 removes a 1-px C 100% line on white, Minimum widens it to 3 px. Alpha goes the
+/// other way in every mode (Maximum shrinks opaque areas, Minimum grows them).
 #[test]
 fn minimum_maximum_treat_cmyk_as_ink() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -567,13 +584,13 @@ fn minimum_maximum_treat_cmyk_as_ink() {
             for x in 17..24 {
                 assert!(mx.pixel(x, 15)[0].abs() < 1e-6, "{depth:?} {preserve:?} Maximum C at x {x}: {:?}", mx.pixel(x, 15));
             }
-            assert!((mx.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Maximum grows alpha");
+            assert!(mx.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Maximum shrinks alpha");
             let mn = run(&s, &FilterParams::Minimum { radius: 1.0, preserve });
             for x in 17..24 {
                 let want = if (19..=21).contains(&x) { 1.0 } else { 0.0 };
                 assert!((mn.pixel(x, 15)[0] - want).abs() < 1e-6, "{depth:?} {preserve:?} Minimum C at x {x}: {:?}", mn.pixel(x, 15));
             }
-            assert!(mn.pixel(6, 5)[4].abs() < 1e-6, "{depth:?} {preserve:?} Minimum shrinks alpha");
+            assert!((mn.pixel(5, 5)[4] - 1.0).abs() < 1e-6, "{depth:?} {preserve:?} Minimum grows alpha");
         }
     }
 }
@@ -1002,4 +1019,34 @@ fn displace_admission_prices_its_source_not_a_frame_to_a_far_pixel() {
     assert!(bytes < 64 << 20, "{bytes} bytes");
     let source = distort2::displace_source(&layer, canvas, frame, (10.0, 10.0), UndefinedAreas::Wrap);
     assert!(bytes >= source.data.len() as u64 * 4, "at least the source it reads");
+}
+
+/// A Filter Gallery worker holds its working copy over the whole window its stack reaches, and a
+/// stack with a Cutout also works over the whole image before the tiles and over each worker's
+/// window after it.
+#[test]
+fn gallery_admission_counts_the_working_copies() {
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().expect("thread pool");
+    let canvas = Rect::new(0, 0, 4096, 4096);
+    let glow = GalleryEffect::new(GalleryFilter::DiffuseGlow);
+    let cutout = GalleryEffect::new(GalleryFilter::Cutout);
+    let stack = |effects: &[&GalleryEffect]| FilterParams::FilterGallery { effects: effects.iter().map(|e| (*e).clone()).collect() };
+    let bytes = |p: &FilterParams| pool.install(|| working_bytes(p, canvas, canvas, 4));
+
+    let alone = stack(&[&glow]);
+    let Halo::Radius(reach) = alone.halo_for(canvas) else { panic!("Diffuse Glow has a radius halo") };
+    let tile = auto_tile(&alone, canvas) as u64;
+    let window = (tile + 2 * reach as u64).pow(2);
+    // The whole estimate, as for the other radius filters above: the result buffers (alone more
+    // than the workers' windows, so a lower bound would not notice a missing working copy), then
+    // per worker the source window and three tile buffers (4 samples of f32 per pixel) and the
+    // working copy (12 samples of f32 per pixel of the window).
+    let workers = 4.min(canvas.size().area().div_ceil(tile * tile));
+    let results = (canvas.size().area() * 16).min(RESULT_BUDGET as u64) * 3;
+    let worker = (window + 3 * tile * tile) * 16 + window * 12 * 4;
+    assert_eq!(bytes(&alone), results + worker * workers);
+
+    let lone = bytes(&stack(&[&cutout]));
+    assert!(bytes(&stack(&[&glow, &cutout])) >= lone + canvas.size().area() * 12 * 4);
+    assert!(bytes(&stack(&[&cutout, &glow])) >= lone + window * 12 * 4 * 4);
 }

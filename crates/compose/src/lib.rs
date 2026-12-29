@@ -73,8 +73,8 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
-    stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_bands,
+    render_fill_content_in, stroke_frame, surface_to_buffer, try_render_fill_content_over,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
@@ -245,6 +245,7 @@ pub(crate) trait BufferAlloc {
     }
     /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
     /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    /// A fill with a valid cache keeps the pixels the cache gives it.
     fn fills_end_at(&self) -> Option<Rect> {
         None
     }

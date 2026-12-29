@@ -421,6 +421,7 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
     // Gradient tool: bare Enter opens or closes the preset picker at the pointer (#17545).
     super::gradient_enter::handle(app, ctx);
+    crate::canvas::compare_split::enter_key(app, ctx);
     // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
     crate::object_finder::show_all_ends_with_tool(app);
 }
@@ -472,8 +473,12 @@ pub(crate) fn around_document_window<R>(
         super::gradient_enter::handle(app, ctx);
     }
     let out = canvas(app);
-    if !front && crate::canvas::document_windows::active_key(app) == Some(key) {
+    let now_front = crate::canvas::document_windows::active_key(app) == Some(key);
+    if !front && now_front {
         super::gradient_enter::handle(app, ctx);
+    }
+    if now_front {
+        crate::canvas::compare_split::enter_key(app, ctx);
     }
     if !palette_escape(app, ctx) {
         escape_keys_on(app, ctx, Some(key));
@@ -511,8 +516,8 @@ fn escape_keys_on(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<cra
     handle_escape_and_view_keys(app, ctx, view);
 }
 
-/// Esc (reset a rotated view, else leave full screen, else deselect), the Add and Delete Anchor Point and Path
-/// Selection Esc stages, and the `+` / `−` path operations.
+/// Esc (reset a rotated view, else leave Full Screen Mode, else deselect unless the tool keeps the selection), the
+/// Freeform Pen, Add, Delete and Convert Point and Path Selection Esc stages, and the `+` / `−` path operations.
 /// Runs last, so every state that owns Esc has already had its chance.
 fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, view: Option<crate::state::ViewKey>) {
     // A Properties Levels/Curves eyedropper: Esc disarms it.
@@ -520,7 +525,11 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         crate::layer_picker::cancel(app);
         return;
     }
-    // Esc with no active operation leaves Full Screen Mode, else deselects (#2674), like ⌘D.
+    if crate::canvas::compare_split::escape_key(app, ctx) {
+        return;
+    }
+    // Esc with no active operation resets a rotated view, else leaves Full Screen Mode, else deselects (#2674), like
+    // ⌘D, except with the tools that keep the selection (`keeps_selection` below).
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
     // marquee being drawn, a Direct Selection drag on an anchor, whose release is still to come,
     // #13072), inline type, the Search panel's field, the canvas menu, the brush picker, Rotate View, any dialog
@@ -551,8 +560,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move and Content-Aware Move tools and the marquees leave the
-    // selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341, #28387, #33338, #33060).
+    // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move, the Dodge and the Blur tool, the
+    // marquees and the Lasso leave the selection alone on an idle Esc, as the reference application does (#17609,
+    // #33022, #20341, #28387, #33338, #33060, #34073, #33502, #33404).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -560,16 +570,24 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::SelectionBrush
             | Tool::Move
             | Tool::ContentAwareMove
+            | Tool::Dodge
+            | Tool::Blur
             | Tool::RectMarquee
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee
             | Tool::SingleColumnMarquee
+            | Tool::Lasso
     );
     if !esc_taken && !keeps_selection && app.session.active().is_some_and(|st| st.doc.selection.is_some()) && crate::window_keys::take_escape(ctx) {
         if let Err(e) = app.run("select.deselect", json!({})) {
             app.ui.status = e;
             app.ui.status_error = true;
         }
+        return;
+    }
+    // Freeform Pen on the Work Path (#33955): Esc hides its anchors, then deselects it. Only a bare Esc was measured.
+    if !esc_taken && ctx.input(|i| i.modifiers.is_none()) && crate::vector_ui::freeform_escapes_work_path(app) && crate::window_keys::take_escape(ctx) {
+        crate::vector_ui::freeform_escape(app);
         return;
     }
     // Add (#12728), Delete (#12773) and Convert Point (#12745): Esc first hides the targeted saved
@@ -601,14 +619,14 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             return;
         }
     }
-    // Add Anchor Point on the active shape layer's own path (#33102): Esc deselects its anchors, then puts the path away.
-    // Only a bare Esc was measured.
+    // Add Anchor Point (#33102) and Convert Point (#12745) on the active shape layer's own path, and Convert Point on the
+    // Work Path: Esc deselects the anchors, then puts the path away. Only a bare Esc was measured.
     if !esc_taken
         && ctx.input(|i| i.modifiers.is_none())
-        && let Some(id) = crate::direct_select::escape_shape_target(app)
+        && let Some(target) = crate::direct_select::escape_put_away_target(app)
         && crate::window_keys::take_escape(ctx)
     {
-        crate::direct_select::escape_shape(app, id);
+        crate::direct_select::escape_put_away(app, target);
         return;
     }
     // Path Selection (#13287): with components of the saved path targeted in the Paths panel

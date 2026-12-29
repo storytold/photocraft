@@ -59,7 +59,7 @@ pub(crate) fn press_inside_selection(app: &PhotocraftApp, p: [f64; 2]) -> bool {
 
 /// Floats the selected pixels and moves them by (dx, dy) (`select.float`): cuts them the first
 /// time, or with `copy` (⌥) floats a duplicate and leaves them; `copy` on a piece already floating
-/// drops it where it is and floats a copy of it. False when it failed (reported in the status bar).
+/// drops it where it is and floats a copy of it. False when it failed ([`report_float_error`]).
 pub(crate) fn float_selected(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64) -> bool {
     float_selected_as(app, copy, dx, dy, None)
 }
@@ -76,10 +76,24 @@ fn float_selected_as(app: &mut PhotocraftApp, copy: bool, dx: f64, dy: f64, step
     match dropped.and_then(|_| app.run("select.float", json!({"dx": dx, "dy": dy, "copy": copy, "stepName": step_name}))) {
         Ok(_) => true,
         Err(e) => {
-            app.ui.status = e;
-            app.ui.status_error = true;
+            report_float_error(app, e);
             false
         }
+    }
+}
+
+/// Says why selected pixels could not float: an alert when the selected area is empty (#27188), at the press or the
+/// arrow key as in the reference application; the status bar for anything else.
+pub(crate) fn report_float_error(app: &mut PhotocraftApp, error: String) {
+    use photocraft_engine::float_cmds::EMPTY_AREA_ERROR;
+    if error == EMPTY_AREA_ERROR {
+        // The failed run put the error in the status bar; the alert that says it takes its place.
+        app.ui.status.clear();
+        app.ui.status_error = false;
+        crate::dialogs::alerts::alert(app, tl!(EMPTY_AREA_ERROR));
+    } else {
+        app.ui.status = error;
+        app.ui.status_error = true;
     }
 }
 
@@ -499,7 +513,7 @@ impl MovePreview {
 
 /// `layer.translate` params, plus `"wrap": true` while View › Pattern Preview is on.
 pub(crate) fn pattern_wrap(app: &PhotocraftApp, mut args: serde_json::Value) -> serde_json::Value {
-    if app.ui.view.pattern_preview
+    if crate::view_cmds::pattern_preview_on(app)
         && let Some(obj) = args.as_object_mut()
     {
         obj.insert("wrap".into(), json!(true));
@@ -545,7 +559,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     };
     let st = app.session.documents().get(idx)?;
     let (doc_id, revision, doc) = (st.doc.id, st.revision, st.doc.clone());
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc_id));
     // A toggle of Pattern Preview (or of the targeted mask) mid-drag drops the old keys; `damage` is then `None` and the
     // canvas recomposites, so preview pixels and the release share the live mode.
     if app.move_preview.as_ref().is_some_and(|p| p.doc == doc_id && p.revision == revision && (p.pattern != pattern || p.aim != aim)) {
@@ -668,7 +682,7 @@ pub(crate) fn display_doc(app: &mut PhotocraftApp, idx: usize) -> Option<(Arc<Do
     }
     if p.offsets.last() != Some(&offset) {
         let t0 = crate::gpu_canvas::now_ms();
-        let wrap = app.ui.view.pattern_preview.then_some(doc.bounds());
+        let wrap = app.ui.view.pattern_preview_of(Some(doc_id)).then_some(doc.bounds());
         use photocraft_engine::layer_multi_cmds::moved_wrapping;
         let (whole, alone) = (&p.whole, &p.alone);
         let shift = || {
@@ -730,8 +744,10 @@ fn costly_to_redraw(doc: &Document, bounds: Option<Rect>) -> bool {
 /// (#16770). Not when a target, a group holding it or a layer blending through a pass-through
 /// target blends other than Normal (Multiply over grey darkens the grey; the snapshot can't); when
 /// a target or a group holding it is clipped to a base that stays put, or is the base of visible
-/// clipped layers that stay put; or when a visible adjustment layer, or a layer blending other
-/// than Normal, that stays put applies to a target from above.
+/// clipped layers that stay put; when a visible adjustment layer, or a layer blending other than
+/// Normal, that stays put applies to a target from above; or when a mask that stays put cuts
+/// them: that of a group holding a target (the group stays, so its mask does, linked or not), or
+/// a moving layer's unlinked mask.
 fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]) -> bool {
     use photocraft_doc::BlendMode;
     fn blends_normally(l: &photocraft_doc::Layer) -> bool {
@@ -747,8 +763,18 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
                 _ => false,
             }
     }
+    /// Whether `l` has an enabled mask, of pixels or a vector one, that stays put while the layers
+    /// in it move (`holder`: any) or while it moves itself (an unlinked one).
+    fn mask_stays(l: &photocraft_doc::Layer, holder: bool) -> bool {
+        l.mask.as_ref().is_some_and(|m| m.enabled && (holder || !m.linked)) || l.vector_mask.as_ref().is_some_and(|v| v.enabled && (holder || !v.linked))
+    }
     let walk = doc.walk();
     let moving: std::collections::HashSet<LayerId> = moving.iter().copied().collect();
+    // The drop leaves such a mask cutting the layers where it is; the snapshot, cut by it, would
+    // carry it along.
+    if walk.iter().any(|(_, _, l)| l.visible && moving.contains(&l.id) && mask_stays(l, false)) {
+        return false;
+    }
     let index: std::collections::HashMap<&[usize], usize> = walk.iter().enumerate().map(|(i, (p, _, _))| (p.as_slice(), i)).collect();
     let at = |path: &[usize]| index.get(path).map(|&i| walk[i].2);
     // Each clipped layer's clipping base (the nearest unclipped sibling below it), and whether a
@@ -773,6 +799,10 @@ fn snapshot_composites_alike(doc: &Document, ids: &[LayerId], moving: &[LayerId]
         }
         // The groups holding it: one blending other than Normal blends the picture against nothing.
         if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !matches!(g.blend, BlendMode::Normal | BlendMode::PassThrough)) {
+            return false;
+        }
+        // The groups holding it that stay put keep their masks where they are.
+        if (1..path.len()).filter_map(|n| at(&path[..n])).any(|g| !moving.contains(&g.id) && mask_stays(g, true)) {
             return false;
         }
         // It and the groups holding it: clipped to a base that stays put (the snapshot hides the
@@ -1027,7 +1057,7 @@ pub(crate) fn finish(app: &mut PhotocraftApp, dx: f64, dy: f64) {
     // The raw drag, including a whole number of canvases. `layer.translate` drops that only
     // when every target is raster samples folding back onto themselves.
     let at = (dx as i32, dy as i32);
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = crate::view_cmds::pattern_preview_on(app);
     let preview = app.move_preview.take();
     // A snapshot drag's canvas shows the layers hidden, drawn where they were: after the move it
     // differs only where they land, so that is all the drop redraws (not one rectangle around
