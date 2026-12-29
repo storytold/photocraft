@@ -920,9 +920,14 @@ pub fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Re
         crate::discard_ui::authorize_save(app, false).map_err(|error| error.to_string())?;
     }
     if !app.framework.dialogs.confirm_by_id(ctx, id) {
-        if app.framework.dialogs.held_state(id) != Some(HeldOk::Waiting) {
+        let held = app.framework.dialogs.held_state(id);
+        if held != Some(HeldOk::Waiting) {
             take_results(app, ctx);
-            return Err(format!("dialog {} cannot be confirmed now", id.value()));
+            // A dialog that refuses its OK itself says why.
+            return Err(match held {
+                Some(HeldOk::Refused(reason)) => reason.as_str().to_owned(),
+                _ => format!("dialog {} cannot be confirmed now", id.value()),
+            });
         }
         // The family that holds the OK answers it among the results.
         take_results(app, ctx);

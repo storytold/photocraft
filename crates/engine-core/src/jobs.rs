@@ -2128,6 +2128,9 @@ impl Session {
             || requires_pixels
             || adjustment
             || id == "filter.distort.displace"
+            // Data Sets refuses a name that is empty or in use after a floating piece dropped, and Define refuses
+            // names only the cut makes equal (#26699).
+            || matches!(id, "image.variables.dataSets" | "image.variables.define")
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
         {
             self.active.and_then(|index| {

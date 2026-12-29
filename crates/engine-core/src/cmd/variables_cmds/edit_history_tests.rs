@@ -37,7 +37,9 @@ fn an_edit_of_variables_or_data_sets_is_one_step_even_without_a_change() {
     assert_eq!((vars.defs.len(), vars.data_sets.len()), (1, 1));
     one_step(&mut s, "image.variables.define", both);
     assert_eq!(s.active().unwrap().doc.variables, vars);
-    one_step(&mut s, "image.variables.dataSets", json!({"dataSets": [set], "append": true}));
+    // An appended set needs a name of its own (#26699).
+    let more = json!({"name": "Shown", "values": [{"variable": "show", "kind": "visibility", "value": true}]});
+    one_step(&mut s, "image.variables.dataSets", json!({"dataSets": [more], "append": true}));
 
     // Without `dataSets`, define leaves the sets alone.
     one_step(&mut s, "image.variables.define", json!({"defs": []}));

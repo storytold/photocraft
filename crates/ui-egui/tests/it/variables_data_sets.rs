@@ -131,11 +131,12 @@ fn apply_replaces_pixels_before_ok_and_keeps_the_dialog_open() {
     assert_eq!(read_pixel(&mut h), json!([1.0, 1.0, 1.0, 1.0]), "one Apply Data Set entry");
 }
 
-/// Duplicate labels must not change which row the Data Sets page's Apply sends to the engine.
+/// Labels that look alike must not change which row the Data Sets page's Apply sends to the engine. Names that are
+/// the same are refused (#26699); a space at the end makes a name of its own.
 #[test]
 fn duplicate_names_apply_the_selected_row() {
     let (dir, mut h, id) = pixel_replacement_harness();
-    set(&mut h, &id, "dataSets", json!([{"name": "Blue", "values": []}, blue_row(&dir, "Blue")]));
+    set(&mut h, &id, "dataSets", json!([{"name": "Blue ", "values": []}, blue_row(&dir, "Blue")]));
     h.get_by_label("Next Data Set").click();
     h.run_steps(2);
     assert_eq!(inspect(&mut h, &id)["cur"], 1);

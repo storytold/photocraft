@@ -203,6 +203,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
     let stale: HashSet<String> = doc.variables.defs.iter().filter(|d| doc.layer(d.layer).is_none()).map(|d| d.name.clone()).collect();
     // The dialog edits both pages at once: its OK is one command, so one history state.
     let sets = p.get("dataSets").map(|_| parse_data_sets(p, "image.variables.define")).transpose()?;
+    // A name given twice is stored twice, as before; two different names are not stored as one (#26699).
+    let given = p.get("dataSets").and_then(Value::as_array).into_iter().flatten().filter_map(|r| r.get("name").and_then(Value::as_str));
+    if let Some(problem) = data_set_cut_problem(given) {
+        return Err(bad("image.variables.define", problem.to_string()));
+    }
     edit_vars(s, |v| {
         v.defs = defs;
         if let Some(sets) = sets {
@@ -228,14 +233,96 @@ fn parse_data_sets(p: &Value, cmd: &str) -> Result<Vec<DataSet>> {
             let value = parse_value(v).ok_or_else(|| bad(cmd, "a value needs `kind` and `value`"))?;
             values.push(DataValue { variable: variable.to_string(), value });
         }
-        sets.push(DataSet { name: name.to_string(), values });
+        sets.push(DataSet { name: data_set_name(name).to_string(), values });
     }
     Ok(sets)
 }
 
+/// The most characters a data set's name keeps (#26699).
+pub const DATA_SET_NAME_MAX: usize = 255;
+
+/// `name` as a data set stores it: its first [`DATA_SET_NAME_MAX`] characters, spaces included.
+pub fn data_set_name(name: &str) -> &str {
+    name.char_indices().nth(DATA_SET_NAME_MAX).map_or(name, |(end, _)| &name[..end])
+}
+
+/// Why a list of data set names cannot be stored (#26699).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataSetNameProblem {
+    /// The set at `index` has no name. A name of spaces is a name.
+    Empty {
+        /// The set's place in the list, from 0.
+        index: usize,
+    },
+    /// The set at `index` has the name of a set before it; the comparison is exact, so case and spaces count.
+    InUse {
+        /// The set's place in the list, from 0.
+        index: usize,
+        /// The name both sets have.
+        name: String,
+    },
+}
+
+impl DataSetNameProblem {
+    /// The place in the list of the set to rename, from 0.
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Empty { index } | Self::InUse { index, .. } => *index,
+        }
+    }
+}
+
+impl std::fmt::Display for DataSetNameProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty { index } => write!(f, "data set {} has no name: data set names cannot be empty", index + 1),
+            Self::InUse { index, name } => write!(f, "the name \u{201c}{name}\u{201d} of data set {} is already in use: choose a different name", index + 1),
+        }
+    }
+}
+
+/// The first of `names`, a document's data set names in list order, that is empty or repeats an earlier one.
+pub fn data_set_name_problem<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<DataSetNameProblem> {
+    name_problem(HashSet::new(), 0, names)
+}
+
+/// [`data_set_name_problem`] for names that follow `before` sets whose names are `taken`.
+fn name_problem<'a>(mut taken: HashSet<&'a str>, before: usize, names: impl IntoIterator<Item = &'a str>) -> Option<DataSetNameProblem> {
+    names.into_iter().enumerate().find_map(|(at, name)| {
+        let index = before + at;
+        if name.is_empty() {
+            Some(DataSetNameProblem::Empty { index })
+        } else if !taken.insert(name) {
+            Some(DataSetNameProblem::InUse { index, name: name.to_string() })
+        } else {
+            None
+        }
+    })
+}
+
+/// The first of the `given` names that only the cut to [`DATA_SET_NAME_MAX`] characters makes equal to an earlier,
+/// different one: what `image.variables.define` refuses.
+pub fn data_set_cut_problem<'a>(given: impl IntoIterator<Item = &'a str>) -> Option<DataSetNameProblem> {
+    let mut first: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    given.into_iter().enumerate().find_map(|(index, name)| {
+        let stored = data_set_name(name);
+        (*first.entry(stored).or_insert(name) != name).then(|| DataSetNameProblem::InUse { index, name: stored.to_string() })
+    })
+}
+
 fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
-    let sets = parse_data_sets(p, "image.variables.dataSets")?;
+    const CMD: &str = "image.variables.dataSets";
+    let sets = parse_data_sets(p, CMD)?;
     let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
+    // The given names are checked against each other and, appended, against the document's. Sets the document
+    // already holds under one name (an imported file may repeat names) are not this command's to refuse.
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let kept: &[DataSet] = if append { &st.doc.variables.data_sets } else { &[] };
+    // A set stored before names were cut is compared as this command would store it.
+    let taken = kept.iter().map(|d| data_set_name(&d.name)).collect();
+    if let Some(problem) = name_problem(taken, kept.len(), sets.iter().map(|d| d.name.as_str())) {
+        return Err(bad(CMD, problem.to_string()));
+    }
     edit_vars(s, |v| {
         if append {
             v.data_sets.extend(sets);
@@ -474,7 +561,8 @@ fn replaces_locked_text(doc: &Document, vars: &Variables, set: &DataSet) -> bool
 fn resolve_set(s: &Session, p: &Value, cmd: &str) -> Result<(DataSet, usize)> {
     let vars = &s.active().ok_or(EngineError::NoDocument)?.doc.variables;
     if let Some(name) = p.get("name").and_then(Value::as_str) {
-        let i = vars.data_set_index(name).ok_or_else(|| bad(cmd, format!("no data set `{name}`")))?;
+        // A name longer than a set stores finds the set stored under its first characters (#26699).
+        let i = vars.data_set_index(name).or_else(|| vars.data_set_index(data_set_name(name))).ok_or_else(|| bad(cmd, format!("no data set `{name}`")))?;
         Ok((vars.data_sets[i].clone(), i))
     } else if let Some(i) = p.get("index").and_then(Value::as_u64) {
         let i = i as usize;
@@ -663,9 +751,12 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         return Err(ImportProblem::DuplicateName(name.clone()).into());
     }
     let kept: &[DataSet] = if replace { &[] } else { &vars.data_sets };
-    // The names an appended set cannot reuse are the document's own; a repeat within the file stays as it is.
-    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| d.name.as_str()).collect();
-    let mut sets = Vec::new();
+    // The names an appended set cannot reuse are the document's own, compared as this import would store them
+    // (a set stored before names were cut may hold a longer one); a repeat within the file stays as it is.
+    let taken: std::collections::HashSet<&str> = kept.iter().map(|d| data_set_name(&d.name)).collect();
+    // Each row is checked as it is read, so a file that does not fit is refused at its first bad row and nothing of
+    // the rest is kept. The names wait for the whole file: a name made up for a row must be one no other row has.
+    let mut read: Vec<(Option<String>, Vec<DataValue>)> = Vec::new();
     for (row, record) in records.enumerate() {
         let cells = split_csv(record, delim);
         let place = row + 1;
@@ -675,13 +766,6 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
         if cells.len() < header.len() || cells.iter().skip(start).any(String::is_empty) {
             return Err(ImportProblem::MissingValue(place).into());
         }
-        // "Data Set N" counts places in the list after the import, so appended sets continue it.
-        let numbered = || format!("Data Set {}", kept.len() + row + 1);
-        let name = if first_column_names {
-            cells.first().filter(|c| !c.trim().is_empty() && !taken.contains(c.as_str())).cloned().unwrap_or_else(numbered)
-        } else {
-            numbered()
-        };
         let mut values = Vec::new();
         for (var, cell) in named.iter().zip(cells.iter().skip(start)) {
             let Some(def) = vars.def(var) else { continue };
@@ -692,9 +776,39 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
             };
             values.push(DataValue { variable: var.clone(), value });
         }
-        sets.push(DataSet { name, values });
+        read.push((cells.into_iter().next().filter(|_| first_column_names), values));
     }
-    Ok(sets)
+    // The file's name behind each stored name: two names the cut alone makes equal are not a repeat to keep. The
+    // later one gets a name no set of the document or the file has, and keeps it each time the file repeats it.
+    let mut cut_from: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    let mut renamed: std::collections::HashMap<&str, String> = std::collections::HashMap::new();
+    let in_file: std::collections::HashSet<&str> = read.iter().filter_map(|(given, _)| given.as_deref()).map(data_set_name).collect();
+    // Past every "Data Set N" a row of this import can be given for its place.
+    let mut spare = kept.len() + read.len();
+    // `name` when no set of the document and no row of the file has it, else the next "Data Set N" that is free.
+    let mut free = |mut name: String| {
+        while taken.contains(name.as_str()) || in_file.contains(name.as_str()) {
+            spare += 1;
+            name = format!("Data Set {spare}");
+        }
+        name
+    };
+    let mut names = Vec::with_capacity(read.len());
+    for (row, (given, _)) in read.iter().enumerate() {
+        // "Data Set N" counts places in the list after the import, so appended sets continue it.
+        let numbered = format!("Data Set {}", kept.len() + row + 1);
+        // A first-column name of only spaces is no name, as before; the name is stored as the commands store one:
+        // its first 255 characters, which may all be spaces (#26699).
+        let name = match given.as_deref().filter(|given| !given.trim().is_empty()).map(|given| (given, data_set_name(given))) {
+            None => numbered,
+            // The document has the name: the row's number, unless a set has that too.
+            Some((_, stored)) if taken.contains(stored) => free(numbered),
+            Some((given, stored)) if *cut_from.entry(stored).or_insert(given) == given => stored.to_string(),
+            Some((given, _)) => renamed.entry(given).or_insert_with(|| free(numbered)).clone(),
+        };
+        names.push(name);
+    }
+    Ok(read.into_iter().zip(names).map(|((_, values), name)| DataSet { name, values }).collect())
 }
 
 /// What every refusal of a data file starts with; the rest says what is wrong (#13923). The UI
@@ -1246,14 +1360,14 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.variables.define",
             "Define…",
             &["Image", "Variables"],
-            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step",
+            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step; a data set name keeps its first 255 characters, and two different names alike in them are refused with no change",
             |s, p| define(s, p)
         ),
         spec!(
             "image.variables.dataSets",
             "Data Sets…",
             &["Image", "Variables"],
-            "{dataSets:[{name, values:[{variable, kind:visibility|text|pixels, value}]}], append?} → {defs,dataSets,active}: one history step",
+            "{dataSets:[{name, values:[{variable, kind:visibility|text|pixels, value}]}], append?} → {defs,dataSets,active}: one history step; a name keeps its first 255 characters; an empty name, a name given twice or, with append, a name the document has is refused with no change",
             |s, p| data_sets(s, p)
         ),
         spec!(
@@ -1293,6 +1407,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+#[cfg(test)]
+mod data_set_name_tests;
 #[cfg(test)]
 mod edit_history_tests;
 #[cfg(test)]
