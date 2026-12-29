@@ -2686,6 +2686,8 @@ fn validate_match_color_source_layer(app: &PhotocraftApp, command: &str, fields:
 /// A filter dialog was cancelled: its preview goes, and the playing action it paused ends.
 pub(crate) fn cancel(app: &mut PhotocraftApp, _ctx: &egui::Context, dialog: DialogId) {
     app.filter_preview = None;
+    // Indexed Color or Bitmap opened on layers flattened to be shown gets the layers back (#30423).
+    super::flatten_layers_question::dialog_closes(app, dialog);
     if let Some(token) = crate::actions::token_of(app, dialog) {
         crate::actions::stopped(app, token);
     }
@@ -3027,6 +3029,9 @@ pub(crate) fn run_command(app: &mut PhotocraftApp, ctx: &egui::Context, command:
         let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, key, params);
         return crate::actions::record_again::confirm(app, dialog, key, params);
     }
+    // Indexed Color or Bitmap opened on layers flattened to be shown converts the layered document, which it flattens
+    // itself, as one history state (#30423).
+    super::flatten_layers_question::dialog_closes(app, dialog);
     // PLAN: `token_of`, `abandoned`, `resume`, `run_step_dialog` and `authorize_panel_preview` are assumed re-exported at `crate::actions` (panels-w32).
     let token = crate::actions::token_of(app, dialog);
     if command == MATCH_COLOR && result.fields.contains(MATCH_COLOR_SELECTIONS) {
