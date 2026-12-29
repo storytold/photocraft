@@ -95,6 +95,7 @@ pub(crate) mod params {
     };
     use crate::canvas::document_display::CanvasHost;
     use crate::type_tool::hyphenation_dialog;
+    use crate::type_tool::justification_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -194,6 +195,11 @@ pub(crate) mod params {
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
         ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
+        ParamFamily {
+            check: Some(justification_dialog::check),
+            document: Some(justification_dialog::document),
+            ..ParamFamily::new(justification_dialog::owns, justification_dialog::run)
+        },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -505,6 +511,15 @@ pub(crate) mod params {
                     }
                 }
             });
+            // An adjustment's OK runs as a background job that keeps the stored preview on screen. With Preview
+            // unticked that preview is an old one the canvas no longer shows, so it goes.
+            if answer.is_ok()
+                && result.key.starts_with("image.adjustments.")
+                && dialog_mut(app, id).is_some_and(|dialog| !dialog.is_previewing())
+                && app.filter_preview.as_ref().is_some_and(|p| p.key.dialog == id)
+            {
+                app.filter_preview = None;
+            }
             if let Some(dialog) = dialog_mut(app, id) {
                 dialog.answer_ok(answer);
             }
@@ -716,11 +731,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
-    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
+    delete_text_styles_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -870,8 +885,22 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
-    // The Hyphenation dialog's Preview follows its values and ends with it (#29152).
-    crate::type_tool::hyphenation_dialog::follow(app);
+    // The Justification dialog's alerts, and its Preview, which follows its values and ends with it (#29164), and the
+    // Hyphenation dialog's Preview (#29152). Both previews are one canvas state: with one of the dialogs open only its
+    // follow runs, so the other's ending does not clear the preview it shows.
+    let open_key = app
+        .framework
+        .dialogs
+        .get::<craft::ui::patterns::form_dialogs::HostedParamDialog>()
+        .and_then(|dialog| craft::ui::dialog::StackDialog::key(dialog).map(str::to_owned));
+    let hyphenating = open_key.as_deref().is_some_and(crate::type_tool::hyphenation_dialog::owns);
+    let justifying = open_key.as_deref().is_some_and(crate::type_tool::justification_dialog::owns);
+    if !hyphenating {
+        crate::type_tool::justification_dialog::follow(app, ctx);
+    }
+    if !justifying {
+        crate::type_tool::hyphenation_dialog::follow(app);
+    }
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
@@ -1246,10 +1275,10 @@ mod define_pattern_empty_name_tests;
 #[cfg(test)]
 mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
-pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
+pub(crate) mod delete_text_styles_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
 #[cfg(test)]
