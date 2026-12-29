@@ -165,6 +165,12 @@ pub(crate) fn portable(s: &Session, id: &str, mut params: Value, before: &Before
     {
         object.remove("center");
     }
+    // The part of the canvas in view belongs to this document too (#30959).
+    if id == "file.placeEmbedded"
+        && let Some(object) = params.as_object_mut()
+    {
+        object.remove("viewportCenter");
+    }
     let Some(doc) = before.doc.as_deref() else { return params };
     // The tab menu always names the document by its position; on the active document the step follows whichever is
     // active at replay (#27779).

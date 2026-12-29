@@ -869,7 +869,10 @@ impl PhotocraftApp {
                 DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
             };
-            let params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
+            let mut params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
+            if let Some(centre) = drop_centre(self, &next, target) {
+                params["viewportCenter"] = serde_json::json!(centre);
+            }
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
@@ -1150,15 +1153,40 @@ impl PhotocraftApp {
 /// rotated view, or one that shows the canvas whole on one axis. `None` too when the place fills
 /// the active layer's frame, whose `center` is in the frame's own space.
 fn visible_canvas_centre(app: &PhotocraftApp) -> Option<[f64; 2]> {
-    let view = crate::canvas::document_display::active_view(app)?;
-    if view.rotation.abs() > 1e-6 {
-        return None;
-    }
     let st = app.session.active()?;
     if st.active_layer.is_some_and(|id| photocraft_engine::frame_cmds::frame_of(&st.doc, id).is_some()) {
         return None;
     }
-    let size = st.doc.size;
+    shown_part_centre(app)
+}
+
+/// Where the file `source`, dropped with `target`, lands when only part of the canvas is in view (#30959), as
+/// [`visible_canvas_centre`]. `None` for a file chosen in Place Embedded's dialog, and in the cases that keep the centre of
+/// the document, the selection's or the artboard's: a selection, a document with artboards, a frame that takes the file.
+fn drop_centre(app: &PhotocraftApp, source: &DropPlace, target: Option<CanvasDropTarget>) -> Option<[f64; 2]> {
+    let dropped = match source {
+        DropPlace::File(_) | DropPlace::Pages { .. } => true,
+        DropPlace::Bytes(..) => target.is_none(),
+        DropPlace::Path(_) | DropPlace::At { .. } => false,
+    };
+    let doc = &app.session.active()?.doc;
+    if !dropped || doc.selection.is_some() || doc.has_artboards() {
+        return None;
+    }
+    match target {
+        Some(CanvasDropTarget::Canvas) => shown_part_centre(app),
+        None => visible_canvas_centre(app),
+        Some(CanvasDropTarget::Frame(_) | CanvasDropTarget::Artboard(_)) => None,
+    }
+}
+
+/// The centre of the part of the canvas the active view shows; `None` where [`visible_canvas_centre`] has none for the view.
+fn shown_part_centre(app: &PhotocraftApp) -> Option<[f64; 2]> {
+    let view = crate::canvas::document_display::active_view(app)?;
+    if view.rotation.abs() > 1e-6 {
+        return None;
+    }
+    let size = app.session.active()?.doc.size;
     let shown = view.visible();
     // The shown span of the canvas on one axis, if the view cuts it there.
     let cut = |(lo, hi): (f64, f64), len: u32| {
@@ -1245,6 +1273,9 @@ fn same_file(p: &str, path: &str, canon: Option<&std::path::Path>) -> bool {
 mod auto_update_tests;
 #[cfg(test)]
 mod dialog_order_tests;
+#[cfg(test)]
+#[path = "file_drop_visible_centre_tests.rs"]
+mod file_drop_visible_centre_tests;
 #[cfg(test)]
 #[path = "place_multiple_files_tests.rs"]
 mod place_multiple_files_tests;
