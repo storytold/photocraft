@@ -724,6 +724,8 @@ pub struct PhotocraftApp {
     pub(crate) tone_hist: Option<tone::ToneHist>,
     /// The Levels/Curves histogram being counted on a worker thread.
     pub(crate) tone_hist_job: Option<tone::ToneJob>,
+    /// Document, layer, revision and earliest retry time after a failed feathered histogram worker.
+    pub(crate) tone_hist_retry: Option<(DocId, photocraft_doc::LayerId, u64, f64)>,
     /// Histogram panel: the document's histogram (`histogram_panel`).
     pub(crate) doc_hist: Option<histogram_panel::PanelHist>,
     /// Histogram panel: the histogram of the adjustment previewing on the canvas.

@@ -261,6 +261,7 @@ impl PhotocraftApp {
             raw_options_check: None,
             tone_hist: None,
             tone_hist_job: None,
+            tone_hist_retry: None,
             doc_hist: None,
             doc_hist_preview: None,
             hist_job: None,

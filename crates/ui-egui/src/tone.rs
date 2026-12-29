@@ -836,6 +836,21 @@ fn cached(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: 
 /// milliseconds they took.
 pub(crate) type ToneJob = (DocId, LayerId, u64, std::sync::mpsc::Receiver<(Option<ToneHist>, f64)>);
 
+// A lost worker must not move a cold canvas-wide blur onto the window thread. Retry
+// only after a delay, while letting a different document, layer or revision start at once.
+fn worker_unavailable(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, space: ToneSpace) -> (Arc<Histograms>, bool) {
+    if app.background_jobs
+        && let Some(st) = app.session.active()
+        && st.doc.layer(layer).is_some_and(photocraft_compose::masks::has_feather)
+    {
+        let delay = 1.0;
+        app.tone_hist_retry = Some((st.doc.id, layer, st.revision, ctx.input(|i| i.time) + delay));
+        craft::ui::runtime::frame::request_repaint_after(ctx, delay);
+        return (Arc::default(), false);
+    }
+    (histograms(app, HistSource::BelowLayer(layer), space), true)
+}
+
 /// [`histograms`] of what `layer` receives, for a panel that is drawn all the time: counted on a
 /// worker thread, so a large document doesn't stop the window (#11559). Also returns whether they
 /// are current: until the count lands they are the last ones of this layer, or empty.
@@ -852,10 +867,13 @@ pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: Lay
                 })
             });
         }
-        // The worker died: count here, so that its failure shows as it would without a worker.
         Some(Err(TryRecvError::Disconnected)) => {
-            app.tone_hist_job = None;
-            return (histograms(app, source, space), true);
+            if let Some((doc, target, rev, _)) = app.tone_hist_job.take()
+                && target == layer
+                && app.session.active().is_some_and(|st| st.doc.id == doc && st.revision == rev)
+            {
+                return worker_unavailable(app, ctx, layer, space);
+            }
         }
         _ => {}
     }
@@ -864,6 +882,18 @@ pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: Lay
     }
     // One count at a time, whichever layer it is for: quick changes don't pile up.
     if app.tone_hist_job.is_none() {
+        if let Some((doc, target, rev, deadline)) = app.tone_hist_retry
+            && app.background_jobs
+            && target == layer
+            && app.session.active().is_some_and(|st| st.doc.id == doc && st.revision == rev)
+        {
+            let remaining = deadline - ctx.input(|i| i.time);
+            if remaining > 0.0 {
+                craft::ui::runtime::frame::request_repaint_after(ctx, remaining);
+                return (Arc::default(), false);
+            }
+        }
+        app.tone_hist_retry = None;
         let job = app.session.active().filter(|_| app.background_jobs).and_then(|st| {
             let (tx, rx) = std::sync::mpsc::channel();
             let doc = st.doc.clone();
@@ -889,7 +919,7 @@ pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: Lay
             Some((st.doc.id, layer, st.revision, rx))
         });
         if job.is_none() {
-            return (histograms(app, source, space), true);
+            return worker_unavailable(app, ctx, layer, space);
         }
         app.tone_hist_job = job;
     }
@@ -1470,6 +1500,42 @@ mod tests {
         // edge on the black side, which the compositor faintly adjusts too.
         assert!(hist[0][0] <= 429, "only the edge column of the black half: {}", hist[0][0]);
         assert!(hist[0][255] >= 429 * 429, "the whole white half: {}", hist[0][255]);
+    }
+
+    #[test]
+    fn a_lost_worker_retries_a_cold_feather_off_the_ui_thread() {
+        let (mut s, id) = masked_adjustment(64, 64, 32, true);
+        s.edit("feather", |doc, _| {
+            doc.layer_mut(id).unwrap().mask.as_mut().unwrap().feather = 2.0;
+            Ok(())
+        })
+        .unwrap();
+        let mut app = PhotocraftApp::new(s, crate::Services::default());
+        app.background_jobs = true;
+        let ctx = egui::Context::default();
+        let st = app.session.active().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.tone_hist_job = Some((st.doc.id, id, st.revision, rx));
+        drop(tx);
+        for time in [0.0, 0.01, 0.02] {
+            ctx.begin_pass(egui::RawInput { time: Some(time), ..Default::default() });
+            let (hist, current) = input_histograms(&mut app, &ctx, id, ToneSpace::Rgb);
+            assert!(!current && hist.ch.is_empty(), "Auto must wait for a worker");
+            assert!(app.tone_hist_job.is_none(), "do not spawn on every frame");
+            ctx.end_pass().textures_delta.clear();
+        }
+        ctx.begin_pass(egui::RawInput { time: Some(60.0), ..Default::default() });
+        assert!(!input_histograms(&mut app, &ctx, id, ToneSpace::Rgb).1);
+        assert!(app.tone_hist_job.is_some(), "resume on a worker after backoff");
+        ctx.end_pass().textures_delta.clear();
+        for _ in 0..2000 {
+            if let (h, true) = input_histograms(&mut app, &ctx, id, ToneSpace::Rgb) {
+                assert!(h[0][0] > 0 && h[0][0] < h[0][255], "the feather reveals only the black edge");
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the retry never landed");
     }
 
     #[test]
