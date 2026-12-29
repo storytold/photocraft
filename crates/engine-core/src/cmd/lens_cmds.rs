@@ -1638,3 +1638,7 @@ mod lens_selection_tests;
 #[cfg(test)]
 #[path = "lens_last_filter_tests.rs"]
 mod lens_last_filter_tests;
+
+#[cfg(test)]
+#[path = "wide_angle_last_filter_tests.rs"]
+mod wide_angle_last_filter_tests;
