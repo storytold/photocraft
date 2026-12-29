@@ -11,7 +11,8 @@
 //! the lock decides the race, so they all end up as tabs in one window.
 //!
 //! The primary answers `ok` once the UI has taken the paths. A launch can retry if no files
-//! were sent or the primary explicitly withdrew them. When both versions support admission,
+//! were sent or the primary explicitly withdrew them. The primary takes only a whole request
+//! line, so a request whose write failed counts as not sent. When both versions support admission,
 //! losing the receipt after sending files stops the launch to avoid opening them twice.
 //! [`Primary::shutdown`] runs when the event loop ends (and before the CPU-compatibility relaunch),
 //! so a closing PhotoCraft refuses new files and frees the lock.
@@ -109,6 +110,8 @@ struct Contact {
     endpoint: Endpoint,
     token: String,
     prepares_open: bool,
+    /// The primary ignores a request line that was cut off before its newline.
+    whole_requests: bool,
 }
 
 /// Outcome of [`claim`].
@@ -633,8 +636,14 @@ impl Read for Deadline<'_> {
     }
 }
 
-/// The request line, if it arrives complete within `total`.
+/// A request line, only if its newline arrives too: a sender whose write failed part-way keeps
+/// its files, so the primary must not take them as well.
 fn read_request(stream: &Stream, until: Instant) -> Option<String> {
+    read_line(stream, until).filter(|line| line.ends_with('\n'))
+}
+
+/// The next line, if it arrives within the length limit before `until`.
+fn read_line(stream: &Stream, until: Instant) -> Option<String> {
     let mut reader = BufReader::new(Deadline { stream, until });
     let mut line = String::new();
     matches!(read_bounded_line(&mut reader, &mut line), Ok(LineRead::Line)).then_some(line)
@@ -656,7 +665,7 @@ fn write_message(stream: &mut Stream, message: &Value, deadline: Instant) -> std
 fn write_info(dir: &Path, endpoint: &Endpoint, token: &str) -> Result<(), String> {
     let path = dir.join(INFO_FILE);
     let tmp = dir.join(format!("{INFO_FILE}.{}.tmp", std::process::id()));
-    let mut body = json!({"token": token, "pid": std::process::id(), "prepares_open": true});
+    let mut body = json!({"token": token, "pid": std::process::id(), "prepares_open": true, "whole_requests": true});
     match endpoint {
         Endpoint::Port(port) => body["port"] = json!(port),
         #[cfg(unix)]
@@ -696,12 +705,13 @@ fn read_info(dir: &Path) -> Option<Contact> {
     let v: Value = serde_json::from_slice(&std::fs::read(dir.join(INFO_FILE)).ok()?).ok()?;
     let token = v.get("token")?.as_str()?.to_string();
     let prepares_open = v.get("prepares_open").and_then(Value::as_bool) == Some(true);
+    let whole_requests = v.get("whole_requests").and_then(Value::as_bool) == Some(true);
     #[cfg(unix)]
     if let Some(socket) = v.get("socket").and_then(Value::as_str) {
-        return Some(Contact { endpoint: Endpoint::Socket(PathBuf::from(socket)), token, prepares_open });
+        return Some(Contact { endpoint: Endpoint::Socket(PathBuf::from(socket)), token, prepares_open, whole_requests });
     }
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
-    Some(Contact { endpoint: Endpoint::Port(port), token, prepares_open })
+    Some(Contact { endpoint: Endpoint::Port(port), token, prepares_open, whole_requests })
 }
 
 /// `{"token":…,"open":[…],"wait_ms":…}`: the paths, and how long the sender will wait for the UI.
@@ -760,7 +770,9 @@ fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), Se
     let wait_ms = u64::try_from(left.saturating_sub(REPLY_MARGIN).as_millis()).unwrap_or(u64::MAX);
     let request = open_request(&contact.token, paths, wait_ms);
     let unresolved = |reason| if prepare { SendError::Unconfirmed(reason) } else { SendError::Retry(reason) };
-    write_message(&mut stream, &request, deadline).map_err(|error| unresolved(error.to_string()))?;
+    // The newline goes last, so after a failed write a primary that waits for it has no request.
+    // An earlier one may still read the whole JSON at the end of the stream.
+    write_message(&mut stream, &request, deadline).map_err(|error| if contact.whole_requests { retry(error) } else { unresolved(error.to_string()) })?;
     match read_flag(&stream, deadline, "ok") {
         Some(true) => Ok(()),
         Some(false) => Err(SendError::Retry("the running PhotoCraft did not take the files".into())),
@@ -769,7 +781,7 @@ fn send(contact: &Contact, paths: &[String], deadline: Instant) -> Result<(), Se
 }
 
 fn read_flag(stream: &Stream, deadline: Instant, field: &str) -> Option<bool> {
-    let line = read_request(stream, deadline)?;
+    let line = read_line(stream, deadline)?;
     serde_json::from_str::<Value>(&line).ok()?.get(field)?.as_bool()
 }
 

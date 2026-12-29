@@ -1969,13 +1969,21 @@ impl DabGenerator {
                 p = resolve_no_pen(&self.builder.brush, p);
             }
             let before = sm.len();
+            let resting = self.last_input == Some((p.x, p.y));
             self.smooth_point(p, pen, &mut sm);
             // Smoothing that holds the brush still (a paused pointer without Stroke Catch-Up, a slack
             // string) gives the walker nothing, so Build-up would see no time pass. The brush stays where
             // it is, and the time still elapses there. The stationary airbrush clock (Erase to History)
             // lays its own held dabs in `smooth_point`.
+            let time_is_due = match &self.curve {
+                None => sm.len() == before,
+                // A waiting arc carries the time once the next point draws it: a hold here would cut
+                // it to a chord. A resting pointer's arc is drawn already, with the older sample's
+                // time, so the hold still has to follow it.
+                Some(curve) => !curve.pending && (sm.len() == before || (resting && sm.last().is_some_and(|q| q.time < p.time))),
+            };
             if self.stationary_airbrush.is_none()
-                && sm.len() == before
+                && time_is_due
                 && self.walker.interval.is_some()
                 && p.time.is_finite()
                 && p.x.is_finite()
@@ -1984,9 +1992,7 @@ impl DabGenerator {
             {
                 let held = StrokePoint { time: p.time, ..held };
                 if let Some(curve) = self.curve.as_mut() {
-                    // The curve still holds the arc to the brush back, so the walker would be given
-                    // the arc's end and then walk back along it: draw the arc first, then the hold.
-                    curve.finish(&mut sm);
+                    // Through the curve, so it knows the brush rested here.
                     curve.push(held, &mut sm);
                     curve.finish(&mut sm);
                 } else {

@@ -396,7 +396,12 @@ fn a_lost_receipt_stops_the_launch_after_the_other_instance_received_the_paths()
 #[test]
 fn a_launch_out_of_time_keeps_its_files_and_retries() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let contact = Contact {
+        endpoint: Endpoint::Port(listener.local_addr().unwrap().port()),
+        token: generate_token().unwrap(),
+        prepares_open: true,
+        whole_requests: true,
+    };
     let sender = std::thread::spawn(move || send(&contact, &["a.psd".into()], Instant::now() + REPLY_MARGIN));
     let (stream, _) = listener.accept().unwrap();
     let mut stream = Stream::Tcp(stream);
@@ -407,12 +412,37 @@ fn a_launch_out_of_time_keeps_its_files_and_retries() {
     assert!(read_request(&stream, deadline).is_none(), "no files were sent");
 }
 
+/// A request cut off before its newline is one whose write failed: that launch keeps its files, so
+/// the primary must not take them too, even when what arrived is complete JSON.
+#[test]
+fn a_request_without_its_newline_is_not_taken() {
+    let dir = temp_dir("cut-off");
+    let primary = primary(&dir);
+    let mut ui = primary.connect(&egui::Context::default());
+    let token = read_info(&dir).unwrap().token;
+    let mut sender = TcpStream::connect((Ipv4Addr::LOCALHOST, port_of(&dir))).unwrap();
+    write!(sender, "{}", open_request(&token, &["a.psd".into()], 100)).unwrap();
+    sender.shutdown(std::net::Shutdown::Write).unwrap();
+    sender.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut reply = String::new();
+    sender.read_to_string(&mut reply).unwrap();
+    assert!(reply.is_empty(), "{reply}");
+    assert!(ui().is_empty());
+    drop(primary);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file list the primary would drop unanswered (over one request line) must not read as a lost
 /// receipt: the launch keeps its files and opens them itself.
 #[test]
 fn a_file_list_over_the_request_limit_is_not_sent_and_falls_back_to_standalone() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let contact = Contact { endpoint: Endpoint::Port(listener.local_addr().unwrap().port()), token: generate_token().unwrap(), prepares_open: true };
+    let contact = Contact {
+        endpoint: Endpoint::Port(listener.local_addr().unwrap().port()),
+        token: generate_token().unwrap(),
+        prepares_open: true,
+        whole_requests: true,
+    };
     let paths: Vec<String> = (0..MAX_PATHS).map(|i| format!("/{i}/{}", "x".repeat(300))).collect();
     assert!(matches!(send(&contact, &paths, Instant::now() + Duration::from_secs(5)), Err(SendError::TooLarge(_))));
     listener.set_nonblocking(true).unwrap();
