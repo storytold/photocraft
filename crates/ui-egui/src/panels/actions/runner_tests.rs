@@ -1668,7 +1668,11 @@ fn a_failing_step_dialog_command_ends_the_recorded_call_once() {
     let id = pause_child(&mut app);
     assert!(app.session.recording.target.is_none(), "recording stays suspended while the step dialog is open");
     // The dialog takes only values its row accepts, so the command fails on the document: the layer it filters is locked.
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    {
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.all);
+    }
     assert!(answer_ok(&mut app, id).is_err(), "the dialog command fails");
     assert!(app.session.recording.target.is_some(), "recording comes back when the dialog command fails");
     assert_eq!(suffixes(&app), 0, "the action stops at the failed step");
@@ -1681,7 +1685,11 @@ fn an_abandoned_step_dialog_leaves_no_paused_playback() {
     let mut app = recording_with_dialog_child();
     let id = pause_child(&mut app);
     // The dialog takes only values its row accepts, so the command fails on the document: the layer it filters is locked.
-    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.setProps", json!({"locks": {"all": true}})).unwrap();
+    {
+        let st = app.session.active().unwrap();
+        assert!(st.doc.layer(st.active_layer.unwrap()).unwrap().locks.all);
+    }
     assert!(answer_ok(&mut app, id).is_err(), "the dialog command fails");
     assert!(app.paused_playbacks.paused.is_empty(), "the failed dialog ends its pause");
     app.run("actions.stop", json!({})).unwrap();
