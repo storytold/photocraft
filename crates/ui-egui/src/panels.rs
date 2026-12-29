@@ -361,6 +361,8 @@ mod histogram_compact_source_tests;
 #[cfg(test)]
 mod histogram_float_levels_tests;
 #[cfg(test)]
+mod histogram_lab_channels_tests;
+#[cfg(test)]
 mod histogram_readout_clear_tests;
 #[cfg(test)]
 mod histogram_source_fallback_tests;
