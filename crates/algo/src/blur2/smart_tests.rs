@@ -51,10 +51,9 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
             })
             .collect();
         offs.push((0, 0));
-        for i in 0..count {
-            let j = i % target * target + i / target;
-            for x in [-coordinates[i as usize], coordinates[i as usize]] {
-                for y in [-coordinates[j as usize], coordinates[j as usize]] {
+        for (i, j) in [0, 12, 1, 6, 2, 13, 4, 11, 14, 7, 3, 5, 15, 8, 10, 9].into_iter().enumerate() {
+            for x in [-coordinates[i], coordinates[i]] {
+                for y in [-coordinates[j], coordinates[j]] {
                     if (x * x + y * y) as f32 <= r * r + 0.5 {
                         offs.push((x, y));
                     }
