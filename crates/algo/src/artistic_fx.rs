@@ -1365,9 +1365,10 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
     true
 }
 
-/// How far Photocopy looks around a pixel: Detail sets the width of its bands.
+/// How far Photocopy looks around a pixel: Detail sets the width of its bands, from a thin
+/// outline at 1 to bands that meet across a 64 px area at 24 (about 7.5 px at the default 7).
 fn photocopy_sigma(detail: f32) -> f32 {
-    detail * 0.6
+    detail * (1.13 - 0.0095 * detail)
 }
 /// Photocopy's gray: the plain average, so colors of equal average make no edge.
 fn photocopy_tone(p: &Px) -> f32 {
@@ -1525,14 +1526,16 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
         F::Photocopy => {
             // Ink only along edges, on their darker side: how far a pixel lies below its blurred
             // surroundings. Flat areas stay paper whatever their tone.
+            // Darkness is the gain: at the default 8 the band beside a mid tone (average 100
+            // next to black) is solid; at 1 the bands stay light and never reach the Foreground.
             let dk = g("darkness");
-            let (gain, most) = (1.0 + dk * 0.4, (0.66 + dk * 0.05).min(1.0));
+            let (gain, most) = (dk, (0.66 + dk * 0.05).min(1.0));
             let tone: Vec<f32> = win.c.iter().map(photocopy_tone).collect();
             let mut blurred = tone.clone();
             blur1(&mut blurred, w, h, photocopy_sigma(g("detail")));
             for i in 0..win.c.len() {
-                // The small floor drops the blur's rounding noise.
-                let edge = (blurred[i] - tone[i] - 0.002).max(0.0);
+                // The floor ends each band softly and drops the blur's rounding noise.
+                let edge = (blurred[i] - tone[i] - 0.015).max(0.0);
                 win.c[i] = mix(bg, fg, (edge * gain).min(most));
             }
         }
