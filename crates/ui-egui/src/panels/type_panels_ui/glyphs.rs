@@ -118,23 +118,31 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         type_tool::finish_font_state(app, fonts);
         app.ui.type_panels.glyph_face = Some((family, style));
     }
+    // A recent glyph keeps the font it was picked from, as its cell shows it, whatever font the text is in.
+    let own_font = out.font.as_ref().filter(|_| out.recent).map(|f| (f.family.as_str(), f.style.as_str()));
     if let Some(GlyphCell::Char(c)) = out.activated
-        && !insert(app, &c.to_string())
+        && !insert(app, &c.to_string(), own_font)
     {
         app.ui.status = tl!("Select a type layer or click into text to insert glyphs").into();
     }
 }
 
-/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer.
-/// Returns whether it was inserted.
-pub(crate) fn insert(app: &mut PhotocraftApp, g: &str) -> bool {
-    let p = if let Some(ed) = app.ui.text_edit.clone() {
+/// Inserts `g` into the type being edited (replacing the selection), else at the end of the active type layer, in `font`
+/// (family and style) when given; the text around it keeps its own font. Returns whether it was inserted.
+pub(crate) fn insert(app: &mut PhotocraftApp, g: &str, font: Option<(&str, &str)>) -> bool {
+    let mut p = if let Some(ed) = app.ui.text_edit.clone() {
         let (a, b) = (ed.caret.min(ed.anchor), ed.caret.max(ed.anchor));
         // A glyph in a text edit is part of the edit's one state, named like typing (#30295).
         json!({ "layer": ed.layer, "text": g, "range": [a, b], "coalesce": ed.session, "label": "Edit Type Layer" })
     } else {
         json!({ "text": g })
     };
+    if let Some((family, style)) = font.filter(|(family, _)| !family.is_empty()) {
+        p["font"] = json!(family);
+        if !style.is_empty() {
+            p["fontStyle"] = json!(style);
+        }
+    }
     let Some(r) = run(app, "type.insertText", p) else { return false };
     if let (Some(e), Some(c)) = (app.ui.text_edit.as_mut(), r["caret"].as_u64()) {
         e.caret = c as usize;
@@ -170,13 +178,28 @@ mod tests {
             mask: false,
             mask_start_mode: None,
         });
-        assert!(insert(&mut app, "→"));
-        assert!(insert(&mut app, "€"));
+        assert!(insert(&mut app, "→", None));
+        assert!(insert(&mut app, "€", None));
         assert_eq!(text_of_active(&app), "ab→€");
         assert_eq!(app.ui.text_edit.as_ref().map(|e| (e.caret, e.anchor)), Some((4, 4)));
         app.ui.text_edit = None;
-        assert!(insert(&mut app, "!"));
+        assert!(insert(&mut app, "!", None));
         assert_eq!(text_of_active(&app), "ab→€!");
+    }
+
+    /// A glyph inserted in a font of its own (a recent glyph's) is a run in that font; the text around it keeps its font.
+    #[test]
+    fn a_glyph_with_its_own_font_is_a_run_in_that_font() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.run("file.new", json!({"width": 300, "height": 120, "background": "white"})).unwrap();
+        app.run("type.create", json!({"x": 10, "y": 60, "text": "ab"})).unwrap();
+        assert!(insert(&mut app, "→", Some(("Glyph Family", ""))));
+        let st = app.session.active().unwrap();
+        let Some(photocraft_doc::LayerContent::Text(t)) = st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| &l.content) else { panic!("not text") };
+        let runs: Vec<(usize, String)> = t.char_runs().into_iter().map(|r| (r.len, r.style.font_family)).collect();
+        assert_eq!(runs.len(), 2, "{runs:?}");
+        assert_ne!(runs[0].1, "Glyph Family", "the text keeps its font");
+        assert_eq!(runs[1], ("→".len(), "Glyph Family".to_string()));
     }
 }
 
