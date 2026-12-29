@@ -10,13 +10,13 @@
 //! `ui.dialog.set` and `ui.dialog.confirm` drive it.
 //!
 //! OK opens only the version of the file whose size was read: a file that changed meanwhile is
-//! read again and asks again. A dropped file's tab stays by the tabs it was dropped between when
-//! others close before it opens ([`DropSlot`]).
+//! read again and asks again. Other files in a tab drop can open while the SVG waits. Once
+//! confirmed, it joins them in drop order by the surviving neighbours ([`DropSlot`]).
 
-use photocraft_doc::DocId;
+#[cfg(not(target_arch = "wasm32"))]
 use photocraft_engine::Session;
 use photocraft_engine::jobs::{OpenSource, SourceFingerprint};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -25,40 +25,15 @@ use crate::state::DialogKind;
 const MARK: &str = "__svgOpen";
 /// The drawing's own size in px.
 const NATURAL: &str = "__natural";
-/// The tab slot a dropped file goes to (a [`DropSlot`]).
+/// Where the file goes in a set dropped on the tabs (a [`DropSlot`]).
 const SLOT: &str = "__slot";
 /// The version of the file whose size was read ([`stamp`]).
 const SOURCE: &str = "__source";
 /// The job that reads a drawing's size before the dialog opens.
 pub const MEASURE_JOB: &str = "file.open.svgSize";
 
-/// Where a dropped SVG's tab goes: the slot it was dropped on and the documents around it, so
-/// tabs closed before it opens don't move it off its neighbour.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DropSlot {
-    slot: usize,
-    /// The documents left of the slot.
-    left: Vec<DocId>,
-    /// The document right of the drop, when there was one.
-    right: Option<DocId>,
-}
-
-impl DropSlot {
-    /// `slot` among `session`'s documents, `right` being the one right of the drop.
-    pub(crate) fn new(session: &Session, slot: usize, right: Option<DocId>) -> Self {
-        let left = session.documents().iter().map(|d| d.doc.id).take_while(|id| Some(*id) != right).collect();
-        Self { slot, left, right }
-    }
-
-    /// The slot among the documents open now.
-    pub(crate) fn now(&self, session: &Session) -> usize {
-        let at = |id: DocId| session.documents().iter().position(|d| d.doc.id == id);
-        let closed = self.left.iter().filter(|id| at(**id).is_none()).count();
-        let slot = self.slot.saturating_sub(closed);
-        // Never past the right neighbour (a file dropped with this one may have closed too).
-        self.right.and_then(at).map_or(slot, |right| slot.min(right))
-    }
-}
+/// A dropped SVG's place in its set, kept through the size read and dialog until it opens.
+pub type DropSlot = crate::jobs_ui::OpenOrder;
 
 /// An SVG whose size is being read: the job, the file, the tab slot it was dropped on, and
 /// whether it is read again because the file changed while the dialog was open.
@@ -85,6 +60,10 @@ fn changed_message() -> String {
 
 pub fn owns(fields: &Map<String, Value>) -> bool {
     fields.contains_key(MARK)
+}
+
+pub(crate) fn drop_slot(fields: &Map<String, Value>) -> Option<DropSlot> {
+    owns(fields).then(|| fields.get(SLOT).and_then(|v| DropSlot::deserialize(v).ok())).flatten()
 }
 
 /// Does opening the file at `path` from File › Open or a drop ask for its size?
@@ -120,7 +99,7 @@ fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, changed:
                 Ok(())
             }
             // The usual open reports why the file can't be read.
-            Err(_) => app.open_svg_placed(path, slot).map(|_| ()),
+            Err(_) => app.open_path_placed(path, None, slot).map(|_| ()),
         };
     }
     let p = path.to_string();
@@ -142,7 +121,7 @@ pub fn ask(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>) -> Resul
 
 #[cfg(target_arch = "wasm32")]
 fn measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, _changed: bool) -> Result<(), String> {
-    app.open_svg_placed(path, slot).map(|_| ())
+    app.open_path_placed(path, None, slot).map(|_| ())
 }
 
 /// A finished [`MEASURE_JOB`]: opens the dialog, or (when the file can't be read as an SVG) the
@@ -157,6 +136,7 @@ pub fn on_measure_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::Jo
         JobOutcome::Failed(_) => finish_measure(app, &m.path, m.slot, m.changed, Err(())),
         JobOutcome::Cancelled => {}
     }
+    crate::jobs_ui::end_batch(app);
     true
 }
 
@@ -166,7 +146,7 @@ fn finish_measure(app: &mut PhotocraftApp, path: &str, slot: Option<DropSlot>, c
     match read {
         Some((w, h, source)) => open_dialog(app, path, slot, (w, h), source, changed),
         None => {
-            if let Err(e) = app.open_svg_placed(path, slot) {
+            if let Err(e) = app.open_path_placed(path, None, slot) {
                 app.open_failed(&crate::file_open::display_name(path), &e);
             }
         }
@@ -253,7 +233,7 @@ pub fn body(ui: &mut egui::Ui, f: &mut Map<String, Value>) {
 
 pub fn confirm(app: &mut PhotocraftApp, f: &Map<String, Value>) -> Result<Value, String> {
     let path = f.get("path").and_then(Value::as_str).ok_or("no file to open")?.to_string();
-    let slot: Option<DropSlot> = f.get(SLOT).and_then(|v| DropSlot::deserialize(v).ok());
+    let slot = drop_slot(f);
     let k = match scale(f) {
         Ok(k) => k,
         Err(e) => {

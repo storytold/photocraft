@@ -1828,6 +1828,63 @@ fn a_dropped_svg_that_is_already_open_does_not_use_up_a_tab_slot() {
     assert_eq!(doc_names(&app), ["a.svg", "c.svg", "b.svg"]);
 }
 
+#[test]
+fn a_png_dropped_with_an_svg_stays_before_the_right_tab() {
+    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="10" height="6" fill="#f00"/></svg>"##;
+    let (dir, paths) = files("svg-mixed-drop", &["first.svg", "second.svg"], svg);
+    let png = png_bytes(4, 3);
+    let png_path = dir.join("photo.png");
+    std::fs::write(&png_path, &png).unwrap();
+    let ctx = egui::Context::default();
+    // Answer the dialogs in either order. The PNG can finish while both are waiting.
+    for background in [false, true] {
+        for (answers, want) in [
+            (vec![(0, true)], vec!["a", "first.svg", "photo.png", "b"]),
+            (vec![(0, false)], vec!["a", "photo.png", "b"]),
+            (vec![(0, true), (1, true)], vec!["a", "first.svg", "photo.png", "second.svg", "b"]),
+            (vec![(1, true), (0, true)], vec!["a", "first.svg", "photo.png", "second.svg", "b"]),
+        ] {
+            let services = Services {
+                import: Some(Box::new(|name, bytes, opts| {
+                    photocraft_io::import_with_options(name, bytes, opts).map(|r| (r.document, r.warnings)).map_err(|e| e.to_string())
+                })),
+                ..Default::default()
+            };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.background_jobs = false;
+            app.open_bytes("a", &png).unwrap();
+            app.open_bytes("b", &png).unwrap();
+            app.background_jobs = background;
+            app.tab_strip = Some(crate::canvas::TabStrip {
+                rect: egui::Rect::from_min_max(egui::pos2(92.0, 14.0), egui::pos2(700.0, 50.0)),
+                tabs: vec![
+                    (0, egui::Rect::from_min_max(egui::pos2(100.0, 20.0), egui::pos2(200.0, 46.0))),
+                    (1, egui::Rect::from_min_max(egui::pos2(204.0, 20.0), egui::pos2(304.0, 46.0))),
+                ],
+            });
+            let mut drop = vec![dropped(paths[0].as_str(), Ok(svg.to_vec())), dropped(&png_path, Ok(png.clone()))];
+            if answers.len() == 2 {
+                drop.push(dropped(paths[1].as_str(), Ok(svg.to_vec())));
+            }
+            app.open_dropped(&ctx, drop, Some(egui::pos2(210.0, 30.0)));
+            tick_until(&mut app, &ctx, |app| app.ui.dialogs.len() == answers.len() && app.jobs.opens.is_empty());
+            assert_eq!(doc_names(&app), ["a", "photo.png", "b"], "background {background}, before answering {answers:?}");
+            for (file, accept) in answers {
+                let dialog = app.ui.dialogs.iter().find(|dialog| dialog.fields["path"] == paths[file]).expect("Open SVG dialog").id;
+                if accept {
+                    crate::dialogs::confirm(&mut app, dialog).unwrap();
+                } else {
+                    crate::dialogs::cancel(&mut app, dialog).unwrap();
+                }
+                tick_until(&mut app, &ctx, |app| app.jobs.opens.is_empty());
+            }
+            assert_eq!(doc_names(&app), want, "background {background}");
+            assert!(app.jobs.batches.is_empty(), "the drop has finished");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #8910 review: a dropped SVG stays between the tabs it was dropped on when others close while
 /// its dialog waits, or while the open itself runs.
 #[test]
@@ -1865,7 +1922,7 @@ fn a_dropped_svg_stays_by_its_neighbours_when_tabs_close_before_it_opens() {
         tick_until(&mut app, &ctx, |app| app.session.documents().iter().any(|d| d.doc.name == "new.svg"));
         let want: &[&str] = if background { &["new.svg", "c.svg", "d.svg"] } else { &["b.svg", "new.svg", "c.svg", "d.svg"] };
         assert_eq!(doc_names(&app), want, "background {background}");
-        assert!(app.svg_open_slots.is_empty());
+        assert!(app.jobs.batches.is_empty());
     }
 }
 

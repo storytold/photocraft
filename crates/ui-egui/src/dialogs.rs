@@ -1111,7 +1111,11 @@ fn confirm_command_more(app: &mut PhotocraftApp, d: Dialog) -> Result<Value, Str
         _ if crate::analysis_ui::owns_delete_note(&d.fields) => crate::analysis_ui::confirm_delete_note(app, &d.fields),
         _ if crate::file_ui::owns(&d.fields) => crate::file_ui::confirm(app, &d.fields),
         _ if crate::new_guide_ui::owns(&d.fields) => crate::new_guide_ui::confirm(app, &d.fields),
-        _ if crate::svg_open_ui::owns(&d.fields) => crate::svg_open_ui::confirm(app, &d.fields),
+        _ if crate::svg_open_ui::owns(&d.fields) => {
+            let result = crate::svg_open_ui::confirm(app, &d.fields);
+            crate::jobs_ui::end_batch(app);
+            result
+        }
         _ if crate::color_picker_ui::owns(&d.fields) => {
             // OK sets the target as it was before the live preview showed the colour in it.
             crate::color_picker_ui::live_preview::end(app, d.id);
@@ -1179,6 +1183,9 @@ pub fn cancel(app: &mut PhotocraftApp, id: u64) -> Result<Value, String> {
         crate::open_prompt::answer_damage(app, false)?;
     } else if crate::open_prompt::owns(&closed.fields) {
         crate::open_prompt::answer(app, None)?;
+    }
+    if crate::svg_open_ui::owns(&closed.fields) {
+        crate::jobs_ui::end_batch(app);
     }
     // Cancel on the question whether to replace a file writes nothing.
     if crate::replace_prompt::owns(&closed.fields) {

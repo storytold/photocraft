@@ -193,23 +193,9 @@ impl PhotocraftApp {
             return Err(format!("{scale} is not a size an SVG can open at"));
         }
         self.session.svg_open_scale = Some(scale);
-        let r = self.open_svg_placed(path, slot);
+        let r = self.open_path_placed(path, None, slot);
         self.session.svg_open_scale = None;
         r
-    }
-
-    /// Open the file at `path` where a dropped SVG's `slot` is now. Tabs can still close while a
-    /// worker opens it, so the slot goes on following them until it lands.
-    pub(crate) fn open_svg_placed(&mut self, path: &str, slot: Option<DropSlot>) -> Result<Vec<String>, String> {
-        let opens = self.jobs.opens.len();
-        let at = slot.as_ref().map(|s| s.now(&self.session));
-        let warnings = self.open_path_placed(path, at, None)?;
-        if self.jobs.opens.len() > opens
-            && let Some((tab, slot)) = self.jobs.opens.last().zip(slot)
-        {
-            self.svg_open_slots.push((tab.job, slot));
-        }
-        Ok(warnings)
     }
 
     /// Read and open the file at `path` (see [`open_file`](Self::open_file)).
@@ -346,15 +332,21 @@ impl PhotocraftApp {
             DropTarget::Tabs(slot) => Some(slot),
             DropTarget::Canvas | DropTarget::Elsewhere => None,
         };
-        // The tab right of the drop: a waiting SVG stays by it when tabs close.
-        let right = slot.and_then(|s| self.session.documents().get(s)).map(|d| d.doc.id);
+        // A waiting SVG has no tab yet. Place each member of this drop as it opens, using its
+        // order in the set and the tabs still open then.
+        let batch = slot
+            .filter(|_| files.iter().any(|f| f.path().is_absolute() && f.path().to_str().is_some_and(crate::svg_open_ui::asks)))
+            .map(|s| crate::jobs_ui::begin_drop_batch(self, s));
+        if batch.is_some() {
+            slot = None;
+        }
         // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
         // the queue below places the next file only once no box is open, so a separate drop
         // would otherwise wait unseen for ↩. Files dropped together still go one by one.
         if target == DropTarget::Canvas && self.ui.transform.is_some() && files.iter().any(|f| !crate::preset_files_ui::is_preset_file(&dropped_name(f))) {
             crate::transform_tool::commit(self);
         }
-        for f in files {
+        for (seq, f) in files.into_iter().enumerate() {
             let name = dropped_name(&f);
             if target == DropTarget::Canvas && !crate::preset_files_ui::is_preset_file(&name) {
                 if let Some(doc) = self.session.active().map(|st| st.doc.id) {
@@ -362,11 +354,15 @@ impl PhotocraftApp {
                 }
                 continue;
             }
-            match self.open_dropped_file(&f, &name, slot, right) {
+            let order = batch.map(|batch| crate::jobs_ui::OpenOrder { batch, seq });
+            match self.open_dropped_file(&f, &name, slot, order) {
                 Ok(true) => slot = slot.map(|s| s + 1),
                 Ok(false) => {}
                 Err(e) => self.open_failed(&name, &e),
             }
+        }
+        if batch.is_some() {
+            crate::jobs_ui::end_batch(self);
         }
     }
 
@@ -407,28 +403,23 @@ impl PhotocraftApp {
         DropTarget::Elsewhere
     }
 
-    /// Open one dropped file; with `slot`, its tab goes there (at once, or when a held prompt is
-    /// answered). `right` is the document right of the drop. True when it took the slot.
-    fn open_dropped_file(&mut self, f: &egui::DroppedFileHandle, name: &str, slot: Option<usize>, right: Option<DocId>) -> Result<bool, String> {
+    /// Open one dropped file at a fixed `slot` or in its batch `order`. True when it took a
+    /// fixed slot and the next file should use the following one.
+    fn open_dropped_file(&mut self, f: &egui::DroppedFileHandle, name: &str, slot: Option<usize>, order: Option<DropSlot>) -> Result<bool, String> {
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
         if f.path().is_absolute() {
             let path = path_text(f.path(), false)?;
-            // A dropped SVG asks for its size first (#8910), keeping its tab slot for the open.
+            // A dropped SVG asks for its size first (#8910), carrying its order to the open.
             if crate::svg_open_ui::asks(&path) {
-                // One already open is only shown: it takes no slot, so the next file keeps it.
-                if self.show_if_open(&path) {
-                    return Ok(false);
-                }
-                let drop = slot.map(|s| DropSlot::new(&self.session, s, right));
-                crate::svg_open_ui::ask(self, &path, drop)?;
-                return Ok(slot.is_some());
+                crate::svg_open_ui::ask(self, &path, order)?;
+                return Ok(false);
             }
-            self.open_path_placed(&path, slot, None)?;
+            self.open_path_placed(&path, slot, order)?;
         } else {
-            self.open_bytes_placed(name, &crate::read_dropped(&**f)?, None, slot, None)?;
+            self.open_bytes_placed(name, &crate::read_dropped(&**f)?, None, slot, order)?;
         }
         if slot.is_none() {
             return Ok(false);

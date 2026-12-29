@@ -19,6 +19,8 @@
 //!
 //! The canvas keeps showing the pre-job state: workers never touch the session's documents.
 
+use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -48,12 +50,11 @@ pub struct OpenTab {
     pub order: Option<OpenOrder>,
 }
 
-/// A file's place in a set opened together (File › Open with several files, paths on the command
-/// line, the OS's "open these documents"): the set's tabs end up in its order whatever order the
-/// background opens finish in (#3248), small files first otherwise.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A file's place in a set opened together. The tabs follow the set's order even if the files
+/// finish in a different order or wait for an Open SVG dialog (#3248, #8910).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OpenOrder {
-    /// The set, from [`begin_batch`].
+    /// The set, from [`begin_batch`] or [`begin_drop_batch`].
     pub batch: u64,
     /// The file's position in the set.
     pub seq: usize,
@@ -63,11 +64,16 @@ pub struct OpenOrder {
 #[derive(Clone, Debug)]
 pub(crate) struct OpenBatch {
     id: u64,
-    /// The tab position of the set's first document: after the documents and opens there when it
-    /// started.
-    base: usize,
-    /// The `seq` of every member whose document is in place.
-    opened: Vec<usize>,
+    placement: BatchPlacement,
+}
+
+#[derive(Clone, Debug)]
+enum BatchPlacement {
+    /// Start after the documents and opens already there.
+    Append { base: usize, opened: Vec<usize> },
+    /// An SVG can keep the set pending while other files land and tabs close. Follow the surviving
+    /// neighbours of the drop and the tabs that this set has actually opened.
+    Drop { left: Vec<DocId>, right: Option<DocId>, opened: BTreeMap<usize, DocId> },
 }
 
 /// A file being placed in the background (File › Place, or a file dropped on the canvas): Free
@@ -299,10 +305,22 @@ pub fn start_open(
 /// Start a set of files opened together: the `batch` of their [`OpenOrder`]s. Its tabs follow the
 /// documents and opens already there. Call [`end_batch`] once every member has been started.
 pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
-    let id = app.jobs.next_batch;
-    app.jobs.next_batch = app.jobs.next_batch.wrapping_add(1);
     let base = app.session.documents().len() + app.jobs.opens.len();
-    app.jobs.batches.push(OpenBatch { id, base, opened: Vec::new() });
+    push_batch(&mut app.jobs, BatchPlacement::Append { base, opened: Vec::new() })
+}
+
+/// Start a set dropped at a tab slot that may wait for one or more SVG size dialogs.
+pub(crate) fn begin_drop_batch(app: &mut PhotocraftApp, slot: usize) -> u64 {
+    let docs = app.session.documents();
+    let left = docs.iter().take(slot).map(|d| d.doc.id).collect();
+    let right = docs.get(slot).map(|d| d.doc.id);
+    push_batch(&mut app.jobs, BatchPlacement::Drop { left, right, opened: BTreeMap::new() })
+}
+
+fn push_batch(jobs: &mut JobsUi, placement: BatchPlacement) -> u64 {
+    let id = jobs.next_batch;
+    jobs.next_batch = jobs.next_batch.wrapping_add(1);
+    jobs.batches.push(OpenBatch { id, placement });
     id
 }
 
@@ -310,33 +328,52 @@ pub(crate) fn begin_batch(app: &mut PhotocraftApp) -> u64 {
 /// end, so later members go after it.
 #[cfg(test)]
 pub(crate) fn opened_in_order(jobs: &mut JobsUi, order: OpenOrder) {
-    if let Some(batch) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
-        batch.opened.push(order.seq);
+    if let Some(OpenBatch { placement: BatchPlacement::Append { opened, .. }, .. }) = jobs.batches.iter_mut().find(|b| b.id == order.batch) {
+        opened.push(order.seq);
     }
 }
 
-/// Every member of the set has been started: forget it unless some are still opening, waiting on
-/// their prompt (memory, profile or damage), or waiting for a prompt to clear.
+/// Every member of the set has been started: forget it once there are no jobs or prompts left
+/// for the set (including the SVG size read and its dialog).
 pub(crate) fn end_batch(app: &mut PhotocraftApp) {
-    let waiting: Vec<u64> =
-        app.held_memory_prompts.iter().filter_map(|m| m.order.map(|o| o.batch)).chain(app.held_opens.iter().filter_map(|h| h.order.map(|o| o.batch))).collect();
     let JobsUi { opens, batches, .. } = &mut app.jobs;
+    if batches.is_empty() {
+        return;
+    }
+    let waiting: Vec<u64> = app
+        .held_memory_prompts
+        .iter()
+        .filter_map(|m| m.order)
+        .chain(app.held_opens.iter().filter_map(|h| h.order))
+        .chain(app.svg_measures.iter().filter_map(|m| m.slot))
+        .chain(app.ui.dialogs.iter().filter_map(|d| crate::svg_open_ui::drop_slot(&d.fields)))
+        .map(|o| o.batch)
+        .collect();
     batches.retain(|b| opens.iter().any(|o| o.order.is_some_and(|x| x.batch == b.id)) || waiting.contains(&b.id));
 }
 
-/// The tab position for a member of a set that just opened: after the members before it that
-/// have opened, so the set reads in order whichever order the opens finish in.
-fn batch_slot(jobs: &mut JobsUi, order: OpenOrder) -> Option<usize> {
-    let batch = jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
-    let slot = batch.base + batch.opened.iter().filter(|s| **s < order.seq).count();
-    batch.opened.push(order.seq);
-    Some(slot)
-}
-
-/// Where a finished open puts its tab: an explicit slot (a file dropped on the tabs) wins;
-/// otherwise its place in a set opened together, if that set is still tracked.
-pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Option<OpenOrder>) -> Option<usize> {
-    let in_set = order.and_then(|o| batch_slot(&mut app.jobs, o));
+/// Where a finished open puts its tab: an explicit slot wins, otherwise its place in a tracked
+/// set. A tab drop uses only neighbours and members whose documents are still open.
+pub(crate) fn tab_slot(app: &mut PhotocraftApp, slot: Option<usize>, order: Option<OpenOrder>, document: DocId) -> Option<usize> {
+    let in_set = order.and_then(|order| {
+        let batch = app.jobs.batches.iter_mut().find(|b| b.id == order.batch)?;
+        match &mut batch.placement {
+            BatchPlacement::Append { base, opened } => {
+                let slot = *base + opened.iter().filter(|s| **s < order.seq).count();
+                opened.push(order.seq);
+                Some(slot)
+            }
+            BatchPlacement::Drop { left, right, opened } => {
+                // The caller moves `document` to this index after removing it from its old slot.
+                let at = |id| app.session.documents().iter().filter(|d| d.doc.id != document).position(|d| d.doc.id == id);
+                let before = opened.range(..order.seq).rev().find_map(|(_, id)| at(*id));
+                let after = opened.range((Excluded(order.seq), Unbounded)).find_map(|(_, id)| at(*id));
+                let slot = after.or_else(|| before.map(|i| i + 1)).unwrap_or_else(|| left.iter().rev().find_map(|id| at(*id)).map_or(0, |i| i + 1));
+                opened.insert(order.seq, document);
+                Some(right.and_then(at).map_or(slot, |i| slot.min(i)))
+            }
+        }
+    });
     slot.or(in_set)
 }
 
@@ -614,12 +651,7 @@ fn on_event(app: &mut PhotocraftApp, ctx: &egui::Context, e: JobEvent) {
     }
     if e.command == OPEN_JOB {
         let Some(i) = app.jobs.opens.iter().position(|o| o.job == e.id) else { return };
-        let mut tab = app.jobs.opens.remove(i);
-        // A dropped SVG's slot follows the tabs closed while it was opening.
-        if let Some(at) = app.svg_open_slots.iter().position(|(job, _)| *job == e.id) {
-            let (_, slot) = app.svg_open_slots.remove(at);
-            tab.slot = Some(slot.now(&app.session));
-        }
+        let tab = app.jobs.opens.remove(i);
         match e.outcome {
             JobOutcome::Done(v) => {
                 if let Err(err) = finish_open_tab(app, &tab, &v) {
@@ -732,7 +764,7 @@ fn finish_open(app: &mut PhotocraftApp, name: &str, path: Option<&str>, v: &Valu
         crate::open_prompt::arrive(app, held(doc, read_only, None, true));
         return Ok(());
     }
-    if let Some(slot) = tab_slot(app, slot, order) {
+    if let Some(slot) = tab_slot(app, slot, order, document) {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, None)

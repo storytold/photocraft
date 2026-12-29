@@ -205,8 +205,9 @@ pub fn answer(app: &mut PhotocraftApp, action: Option<&str>) -> Result<Value, St
             app.session.cancel_job(job);
         }
         app.jobs.opens.clear();
-        app.jobs.batches.clear();
         app.ui.dialogs.retain(|d| !owns(&d.fields) && !owns_damage(&d.fields) && !owns_memory(&d.fields));
+        // An SVG in the drop can still be waiting on its own size read or dialog.
+        crate::jobs_ui::end_batch(app);
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &name)]);
         app.ui.status_error = false;
         return Ok(json!({"cancelled": dropped}));
@@ -340,7 +341,7 @@ fn open(app: &mut PhotocraftApp, held: Held, action: Option<&str>) -> Result<Val
     if let Some(st) = app.session.active_mut() {
         st.source_read_only = read_only;
     }
-    let slot = crate::jobs_ui::tab_slot(app, slot, order);
+    let slot = crate::jobs_ui::tab_slot(app, slot, order, document);
     let index = match slot {
         Some(slot) => app
             .run("document.move", json!({"document": index, "to": slot}))
