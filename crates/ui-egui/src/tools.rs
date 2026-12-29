@@ -1,5 +1,7 @@
 pub mod adjustment_brush;
 pub(super) mod align_bar;
+#[cfg(test)]
+mod align_panel_tests;
 pub mod analysis;
 pub mod artboard_tool;
 pub mod bg_eraser_popup;
@@ -10,6 +12,7 @@ pub mod brush_refusal;
 pub mod brush_resize;
 pub(super) mod cam_transform;
 pub mod cas_transform;
+pub(crate) mod compare_task_bar;
 pub mod crop_presets;
 pub mod crop_task_bar;
 pub mod crop_ui;
@@ -63,6 +66,9 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod ellipse_default_stroke_tests;
+
+#[cfg(test)]
 mod art_history_angle_degree_sign_tests;
 #[cfg(test)]
 mod art_history_angle_scrub_icon_tests;
@@ -97,11 +103,19 @@ mod crop_mode_tests;
 #[cfg(test)]
 mod crop_ratio_field_range_tests;
 #[cfg(test)]
+mod crop_selection_frame_tests;
+#[cfg(test)]
 mod crop_size_field_range_tests;
+#[cfg(test)]
+mod crop_size_limits_resolution_tests;
+#[cfg(test)]
+mod crop_ui_fill_multi_layer_tests;
 #[cfg(test)]
 mod freeform_shift_tests;
 #[cfg(test)]
 mod gradient_enter_picker_tests;
+#[cfg(test)]
+mod gradient_enter_second_press_tests;
 #[cfg(test)]
 mod gradient_options_bar_mode_tests;
 #[cfg(test)]
@@ -125,17 +139,29 @@ mod note_import_show_tests;
 #[cfg(test)]
 mod object_finder_overlay_tests;
 #[cfg(test)]
+mod object_selection_gear_heading_tests;
+#[cfg(test)]
 mod object_selection_gear_tests;
 #[cfg(test)]
 mod object_selection_mode_tests;
 #[cfg(test)]
 mod object_selection_show_all_tests;
 #[cfg(test)]
+mod path_options_color_tests;
+#[cfg(test)]
+mod path_selection_bar_order_tests;
+#[cfg(test)]
 mod path_selection_ctrl_direct_tests;
+#[cfg(test)]
+mod path_selection_options_checkboxes_tests;
 #[cfg(test)]
 mod path_selection_select_mode_tests;
 #[cfg(test)]
 mod path_selection_shape_over_saved_path_tests;
+#[cfg(test)]
+mod pen_ctrl_alt_path_selection_tests;
+#[cfg(test)]
+mod pen_ctrl_cursor_tests;
 #[cfg(test)]
 mod symmetry_unsupported_alert_tests;
 
@@ -152,3 +178,5 @@ mod object_selection_not_found_tests;
 mod options_bar_field_labels_tests;
 #[cfg(test)]
 mod remove_overlay_options_tests;
+#[cfg(test)]
+mod retouch_angle_scrub_icon_tests;
