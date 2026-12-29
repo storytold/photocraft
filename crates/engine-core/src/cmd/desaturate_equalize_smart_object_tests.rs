@@ -120,3 +120,17 @@ fn stored_desaturate_and_equalize_filters_still_render_and_round_trip() {
     assert_eq!(smart_filters(&s, smart), filters, "the filters reopen unchanged");
     assert_eq!(composite(&s), shown, "and render the same");
 }
+
+#[test]
+fn a_layer_mask_the_call_names_on_a_smart_object_is_still_adjusted() {
+    for id in [DESATURATE, EQUALIZE] {
+        let (mut s, smart, _) = smart_session();
+        s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.layer(smart).unwrap().mask.is_some());
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        let past = s.active().unwrap().history.past_len();
+        s.execute(id, json!({"target": "mask"})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{id}");
+        assert!(smart_filters(&s, smart).is_empty(), "{id}: the mask was adjusted, no smart filter added");
+    }
+}
