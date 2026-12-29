@@ -25,7 +25,7 @@ fn default_workspace_puts_brush_settings_with_brushes() {
     assert!(!is_shown(&app, "brushSettings"), "Brush Settings starts closed");
 
     show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "they share one tab group");
+    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "they share one tab group");
     assert!(is_front(&app, "brushSettings") && !is_front(&app, "brushes"), "opening Settings brings it to the front");
 }
 
@@ -50,7 +50,7 @@ fn open_settings_pick_switches_to_brush_settings() {
 
     super::run_picks(&mut app, vec![BrushPick::OpenSettings], &[]);
     assert!(is_shown(&app, "brushSettings") && is_front(&app, "brushSettings"), "OpenSettings opens Brush Settings in front");
-    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()]);
+    assert_eq!(probe::group_of(&app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()]);
 
     invoke(&mut app, "window.panel.brushes", json!({}));
     assert!(is_front(&app, "brushes"));
@@ -97,45 +97,25 @@ fn the_button_right_of_size_switches_to_brush_settings() {
     button.click();
     h.run_steps(4);
     let app = h.state();
-    assert_eq!(probe::group_of(app, "brushes"), vec!["brushes".to_owned(), "brushSettings".to_owned()], "in the Brushes group");
+    assert_eq!(probe::group_of(app, "brushes"), vec!["brushSettings".to_owned(), "brushes".to_owned()], "in the Brushes group");
     assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout switches to Brush Settings");
     assert!(is_front(app, "brushSettings") && !is_front(app, "brushes"), "Brush Settings is in front");
 }
 
-/// F5 on Brush Settings in its flyout closes the panel; a locked workspace refuses the close, so the toggle then closes
-/// only the flyout and keeps the panel in the Brushes group.
+/// F5 on Brush Settings closes the panel under Lock Workspace as it does without the lock (#28310), from the flyout of
+/// a column of icons and from an expanded column.
 #[test]
-fn f5_under_a_locked_workspace_closes_only_the_flyout() {
-    let mut app = app();
-    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-    assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "Brush Settings opens in the icon column's flyout");
+fn f5_closes_brush_settings_under_a_locked_workspace() {
+    for iconic in [true, false] {
+        let mut app = app();
+        show_panel(&mut app, "brushSettings", Some(true)).unwrap();
+        invoke(&mut app, "window.panel.iconic", json!({"panel": "brushSettings", "iconic": iconic}));
+        assert!(is_front(&app, "brushSettings"), "iconic {iconic}: Brush Settings is in front");
 
-    app.workspaces.set.locked = true;
-    invoke(&mut app, "window.panel.brushSettings", json!({}));
-    assert_eq!(app.ui.flyout, None, "the flyout closes");
-    assert!(is_shown(&app, "brushSettings"), "the locked workspace keeps the panel");
-
-    app.workspaces.set.locked = false;
-    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-    invoke(&mut app, "window.panel.brushSettings", json!({}));
-    assert!(app.ui.flyout.is_none() && !is_shown(&app, "brushSettings"), "unlocked, F5 closes the panel");
-}
-
-/// A flyout id left over after the column expanded does not make F5 under a lock look like a flyout toggle: Brush
-/// Settings is an expanded tab, so the refused close is reported and the panel stays shown.
-#[test]
-fn f5_under_a_lock_reports_the_refused_close_of_an_expanded_tab() {
-    let mut app = app();
-    show_panel(&mut app, "brushSettings", Some(true)).unwrap();
-    invoke(&mut app, "window.panel.iconic", json!({"panel": "brushSettings", "iconic": false}));
-    assert_eq!(app.ui.flyout.as_deref(), Some("brushSettings"), "the flyout id waits for the next dock pass");
-    assert!(is_front(&app, "brushSettings"), "Brush Settings is the expanded column's front tab");
-
-    app.workspaces.set.locked = true;
-    let ctx = app.ctx().clone();
-    let toggled = crate::menus::invoke(&mut app, &ctx, "window.panel.brushSettings", json!({}));
-    assert!(toggled.is_err(), "the locked workspace refuses the close: {toggled:?}");
-    assert!(is_front(&app, "brushSettings"), "Brush Settings still shows");
+        app.workspaces.set.locked = true;
+        invoke(&mut app, "window.panel.brushSettings", json!({}));
+        assert!(!is_shown(&app, "brushSettings"), "iconic {iconic}: F5 closes the panel");
+    }
 }
 
 /// Docked in a short group, Brush Settings keeps its New, Reset and Update buttons inside the group's room: the pane

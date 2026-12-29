@@ -76,7 +76,7 @@ fn pencil_options_bar_shows_normal_without_overwriting_the_stored_mode() {
 }
 
 #[test]
-fn pencil_keeps_the_mode_in_quick_mask_alpha_and_rgb32() {
+fn pencil_keeps_the_mode_in_quick_mask_alpha_and_on_the_rgb32_background() {
     let mut a = app(8);
     key(&mut a, BlendShortcut::Behind);
     a.run("select.editInQuickMaskMode", json!({"on": true})).unwrap();
@@ -96,9 +96,22 @@ fn pencil_keeps_the_mode_in_quick_mask_alpha_and_rgb32() {
 
     let mut thirty_two = app(32);
     thirty_two.run("tools.setBrush", json!({"brush": {"behind": true}})).unwrap();
+    // #28568: a pixel layer takes both modes in 32-bit RGB as well, by key and in the lists.
+    assert_eq!(brush_mode_menu::current(&thirty_two, Tool::Pencil), Some(Item::Behind));
+    key(&mut thirty_two, BlendShortcut::Clear);
+    assert_eq!(brush_mode_menu::current(&thirty_two, Tool::Pencil), Some(Item::Clear));
+    let disabled = PaintModes::of(&thirty_two).disabled;
+    assert!(disabled.iter().all(|(mode, _)| mode.is_some()), "Behind and Clear are enabled: {disabled:?}");
+    assert!(disabled.contains(&(Some(BlendMode::Screen), false)), "the other greyed modes stay grey");
+    // A single channel and the Background keep them grey.
+    thirty_two.run("channel.target", json!({"colors": [0]})).unwrap();
+    both_unavailable(&thirty_two);
+    thirty_two.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let background = thirty_two.session.active().unwrap().doc.background().unwrap().id.0;
+    thirty_two.run("layer.select", json!({"layer": background})).unwrap();
     both_unavailable(&thirty_two);
     assert_eq!(brush_mode_menu::current(&thirty_two, Tool::Pencil), Some(Item::Blend(BlendMode::Normal)));
-    assert_eq!(brush_mode_menu::stored(&thirty_two, Tool::Pencil), Some(Item::Behind));
+    assert_eq!(brush_mode_menu::stored(&thirty_two, Tool::Pencil), Some(Item::Clear));
 }
 
 #[test]

@@ -102,6 +102,20 @@ fn an_addition_can_carry_the_polygon_tools_history_name() {
     assert_eq!(session.active().unwrap().history.undo_label(), Some("New Shape Layer"));
 }
 
+#[test]
+fn a_rectangle_addition_rejects_an_unknown_history_name_without_changing_the_layer() {
+    let mut session = document();
+    let response = session.execute("shape.create", json!({"kind": "rect", "rect": [10, 10, 40, 40]})).unwrap();
+    let layer = &response["layer"];
+    let before = session.active().unwrap().doc.clone();
+    let steps = session.active().unwrap().history.past_len();
+    let params = json!({"kind": "rect", "rect": [20, 20, 40, 40], "addTo": layer, "op": "subtract", "addHistoryName": "Unknown Tool"});
+    let err = session.execute("shape.create", params).unwrap_err();
+    assert!(err.to_string().contains("addHistoryName"), "{err}");
+    let state = session.active().unwrap();
+    assert_eq!((&state.doc, state.history.past_len()), (&before, steps));
+}
+
 /// #26360: an Ellipse addition made by press modifiers is one step named Ellipse Tool; without
 /// `addHistoryName` (an options-bar addition) it stays Add Shape.
 #[test]
