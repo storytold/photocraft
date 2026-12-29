@@ -299,7 +299,7 @@ fn saved_defaults_outlive_a_restart() {
         let app = restarted.state_mut();
         app.session.edit_prefs(|p| *p = prefs);
         app.framework.move_memories(&mut app.session);
-        assert!(app.session.prefs().dialogs.contains_key(dialogs::auto_color_options::DEFAULTS), "the entry stays in the preferences");
+        assert_eq!(app.session.prefs().auto_color_options.algorithm, photocraft_engine::prefs::AutoAlgorithm::PerChannel, "the preference outlives it");
     }
     open_options(&mut restarted);
     let opened = restarted.state().framework.dialogs.get::<AutoOptionsDialog>().unwrap().json_fields().unwrap();

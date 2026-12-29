@@ -1542,10 +1542,10 @@ const CLIP_KEYS: [&str; 2] = ["clipShadows", "clipHighlights"];
 const CLIP_MAX: f64 = 9.99;
 
 /// The shares an Auto item `id` leaves out at the dark and at the light end: `clipShadows` and `clipHighlights` of `p`
-/// in percent, rounded to two decimals, 0.10 % when absent. A value that is no number or is outside 0.00..=9.99 is
-/// refused, never clamped silently.
-fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
-    let mut clip = AUTO_CLIP;
+/// in percent, rounded to two decimals, `fallback` for each one absent. A value that is no number or is outside
+/// 0.00..=9.99 is refused, never clamped silently.
+fn auto_clip(id: &str, p: &Value, fallback: [f64; 2]) -> Result<[f64; 2]> {
+    let mut clip = fallback;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
         let percent = value
@@ -1556,6 +1556,19 @@ fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
         *share = percent / 100.0;
     }
     Ok(clip)
+}
+
+/// The shares Auto Tone and Auto Contrast leave out when their call names no clip: the Clip values saved with Auto
+/// Color Correction Options › Save as defaults (#28047), 0.10 % at each end as delivered. Auto Color keeps 0.10 %: whether
+/// the reference's Auto Color follows the saved defaults was not measured.
+fn saved_auto_clip(s: &Session, id: &str) -> [f64; 2] {
+    if id == AUTO_COLOR {
+        return AUTO_CLIP;
+    }
+    let saved = &s.prefs().auto_color_options;
+    let (lo, hi) = crate::prefs::AUTO_CLIP_RANGE;
+    // The preference refuses values outside the range on the way in; a value that is still past it falls back.
+    [saved.clip_shadows, saved.clip_highlights].map(|percent| if (lo..=hi).contains(&percent) { percent / 100.0 } else { AUTO_CLIP[0] })
 }
 
 /// Image › Auto Color's id.
@@ -1590,8 +1603,11 @@ fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
     auto_layer_enabled(s)
 }
 
-/// The parameters of Image › Auto Contrast and Auto Color (#28045).
+/// The parameters of Image › Auto Color (#28045).
 const AUTO_CLIP_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused)"##;
+
+/// The parameters of Image › Auto Contrast (#28045, #28047).
+const AUTO_CONTRAST_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. A clip left out is the one saved with Auto Color Correction Options › Save as defaults, the preferences autoColorOptions.clipShadows and autoColorOptions.clipHighlights, 0.1 as delivered)"##;
 
 /// Whether the Auto item `id` refuses `p` before it looks at the pixels: an algorithm Auto Tone doesn't know or the
 /// document's mode can't use ([`auto_tone_kind`]), or a clip outside its range ([`auto_clip`]). Run before a floating
@@ -1600,7 +1616,7 @@ pub(crate) fn auto_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "image.autoTone" {
         auto_tone_kind(s, p)?;
     }
-    auto_clip(id, p).map(|_| ())
+    auto_clip(id, p, AUTO_CLIP).map(|_| ())
 }
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
@@ -1756,15 +1772,15 @@ fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
     has_pixels(s)
 }
 
-/// Image › Auto Tone / Auto Contrast / Auto Color, on the target of `p`, with the clip of [`auto_clip`] (0.1 % at each
-/// end unless `p` names another).
+/// Image › Auto Tone / Auto Contrast / Auto Color, on the target of `p`, with the clip of [`auto_clip`]: what `p` names,
+/// else the saved defaults for Auto Tone and Auto Contrast ([`saved_auto_clip`]), else 0.1 % at each end.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let (label, command) = match kind {
         "contrast" => ("Auto Contrast", "image.autoContrast"),
         "color" => ("Auto Color", AUTO_COLOR),
         _ => ("Auto Tone", "image.autoTone"),
     };
-    let clip = auto_clip(command, p)?;
+    let clip = auto_clip(command, p, saved_auto_clip(s, command))?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if kind != "color" && d.doc.is_multichannel_inks_only() {
         use crate::channel_cmds::Target;
@@ -2498,11 +2514,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel","clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks. clipShadows and clipHighlights are the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel","clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks. clipShadows and clipHighlights are the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. A clip left out is the one saved with Auto Color Correction Options › Save as defaults, the preferences autoColorOptions.clipShadows and autoColorOptions.clipHighlights, 0.1 as delivered)"##,
             auto_layer_enabled,
             auto_tone
         ),
-        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), AUTO_CLIP_PARAMS, auto_layer_enabled, |s, p| auto_adjust(
+        spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), AUTO_CONTRAST_PARAMS, auto_layer_enabled, |s, p| auto_adjust(
             s, "contrast", p
         )),
         spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), AUTO_CLIP_PARAMS, auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
@@ -2679,3 +2695,7 @@ mod layer_via_cut_multi_tests;
 #[cfg(test)]
 #[path = "auto_clip_percent_tests.rs"]
 mod auto_clip_percent_tests;
+
+#[cfg(test)]
+#[path = "auto_defaults_tests.rs"]
+mod auto_defaults_tests;

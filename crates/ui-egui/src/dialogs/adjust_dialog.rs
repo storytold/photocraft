@@ -1256,7 +1256,15 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             }
             // The dialog shows no White balance button.
             AdjustAsk::WhiteBalance(_) => {}
-            AdjustAsk::AutoRan => clear_auto_error(app),
+            AdjustAsk::AutoRan => {
+                // Auto Color Correction Options › Save as defaults (#28047): Auto runs with the saved algorithm and
+                // Clip values in place of the button's own analysis.
+                let saved = levels_setup(app, id).and_then(|setup| super::auto_color_options::auto_button_options(app, &setup));
+                match saved {
+                    Some(options) => levels_auto_with(app, id, &options),
+                    None => clear_auto_error(app),
+                }
+            }
             AdjustAsk::AutoOptions => {
                 // The request can come in the pass right after a conversion, before the dialog followed it: the
                 // options dialog keeps what it opens with.
@@ -1676,3 +1684,7 @@ mod threshold_histogram_selection_tests;
 #[cfg(test)]
 #[path = "adjust_editors/levels_auto_options_tests.rs"]
 mod levels_auto_options_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/levels_auto_defaults_tests.rs"]
+mod levels_auto_defaults_tests;

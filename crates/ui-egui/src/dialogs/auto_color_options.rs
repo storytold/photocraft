@@ -20,14 +20,16 @@ use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, RangeAlert};
 use photocraft_algo::tone::auto_levels;
 use photocraft_doc::SampleType;
+use photocraft_engine::prefs::{AutoAlgorithm as PrefAlgorithm, AutoColorOptions, Preferences};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::adjust_editors::EditorSetup;
 
-/// The key the saved defaults are kept under in the preferences' dialog values. The entry stays there at the start of
-/// the app (`dialogs::move_memories` skips it), because only [`saved`] reads it.
+/// The key earlier versions kept the saved defaults under in the preferences' dialog values. `dialogs::move_memories`
+/// moves such an entry into the preference `autoColorOptions` ([`move_saved`]), which is where the defaults live now
+/// (#28047): the engine's Auto Tone and Auto Contrast read its clips too.
 pub(crate) const DEFAULTS: &str = "ui.autoColorOptions";
 /// The share of the samples each end leaves out, in percent, when nothing else is saved (measured, #25743).
 const DEFAULT_CLIP: f64 = 0.1;
@@ -64,6 +66,25 @@ impl AutoAlgorithm {
             Self::PerChannel => tl!("Enhance Per Channel Contrast"),
             Self::DarkLight => tl!("Find Dark & Light Colors"),
             Self::BrightnessContrast => tl!("Enhance Brightness and Contrast"),
+        }
+    }
+
+    /// The preference's name for the algorithm.
+    fn to_pref(self) -> PrefAlgorithm {
+        match self {
+            Self::Monochromatic => PrefAlgorithm::Monochromatic,
+            Self::PerChannel => PrefAlgorithm::PerChannel,
+            Self::DarkLight => PrefAlgorithm::DarkLight,
+            Self::BrightnessContrast => PrefAlgorithm::BrightnessContrast,
+        }
+    }
+
+    fn from_pref(algorithm: PrefAlgorithm) -> Self {
+        match algorithm {
+            PrefAlgorithm::Monochromatic => Self::Monochromatic,
+            PrefAlgorithm::PerChannel => Self::PerChannel,
+            PrefAlgorithm::DarkLight => Self::DarkLight,
+            PrefAlgorithm::BrightnessContrast => Self::BrightnessContrast,
         }
     }
 
@@ -194,18 +215,53 @@ pub(crate) fn levels_auto(setup: &EditorSetup, options: &AutoOptions, levels: &[
     Ok(rows)
 }
 
-/// The options the dialog opens with: the saved defaults, or the reference application's.
+/// The options the dialog opens with and Levels › Auto runs with: the saved defaults (the preference
+/// `autoColorOptions`), which are the reference application's until Save as defaults keeps others.
 pub(crate) fn saved(app: &PhotocraftApp) -> AutoOptions {
-    let saved = app.session.prefs().dialogs.get(DEFAULTS).cloned().and_then(|value| serde_json::from_value::<AutoOptions>(value).ok());
-    AutoOptions { save_as_defaults: false, ..saved.unwrap_or_default().normalized() }
+    let saved = &app.session.prefs().auto_color_options;
+    let options = AutoOptions {
+        algorithm: AutoAlgorithm::from_pref(saved.algorithm),
+        clip_shadows: saved.clip_shadows,
+        clip_highlights: saved.clip_highlights,
+        save_as_defaults: false,
+    };
+    options.normalized()
 }
 
-/// Keeps `options` as the defaults of the next opening (Save as defaults).
+/// The preference that keeps `options` (Save as defaults), the Clip values rounded to two decimals as the fields show
+/// them.
+fn to_pref(options: &AutoOptions) -> AutoColorOptions {
+    let options = options.clone().normalized();
+    let two_decimals = |clip: f64| ((clip * 100.0).round() / 100.0).clamp(*CLIP_RANGE.start(), *CLIP_RANGE.end());
+    AutoColorOptions {
+        algorithm: options.algorithm.to_pref(),
+        clip_shadows: two_decimals(options.clip_shadows),
+        clip_highlights: two_decimals(options.clip_highlights),
+    }
+}
+
+/// Keeps `options` as the defaults (Save as defaults): the next opening, the next Levels › Auto, and Image › Auto Tone
+/// and Auto Contrast use them.
 fn save(app: &mut PhotocraftApp, options: &AutoOptions) {
-    let kept = json!({"algorithm": options.algorithm, "clipShadows": options.clip_shadows, "clipHighlights": options.clip_highlights});
-    app.session.prefs.edit(|prefs| {
-        prefs.dialogs.insert(DEFAULTS.into(), kept);
-    });
+    let kept = to_pref(options);
+    app.session.prefs.edit(|prefs| prefs.auto_color_options = kept);
+}
+
+/// Moves the defaults an earlier version saved as a dialog memory ([`DEFAULTS`]) into the preference, once, at the
+/// start of the app. An entry that does not read leaves the preference as it is; either way the old entry goes.
+pub(crate) fn move_saved(prefs: &mut Preferences) {
+    let Some(old) = prefs.dialogs.remove(DEFAULTS) else { return };
+    if let Ok(options) = serde_json::from_value::<AutoOptions>(old) {
+        prefs.auto_color_options = to_pref(&options);
+    }
+}
+
+/// The saved options Levels › Auto runs with in place of its own analysis (#28047): only an algorithm with Clip values
+/// that Auto can run over what `setup` shows. Enhance Brightness and Contrast is what the button runs anyway, and an
+/// algorithm that cannot run here leaves the button's result.
+pub(crate) fn auto_button_options(app: &PhotocraftApp, setup: &EditorSetup) -> Option<AutoOptions> {
+    let options = saved(app);
+    (options.algorithm.clips() && supported(setup, options.algorithm)).then_some(options)
 }
 
 /// The Auto Color Correction Options dialog.
