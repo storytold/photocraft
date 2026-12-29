@@ -12,8 +12,12 @@ photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
+# The RAW Develop pipeline a RAW Develop adjustment layer runs (#1755).
+photocraft-algo = { workspace = true }
 photocraft-vector = { workspace = true }
 craft-cms = { workspace = true }
+# The Light adjustment's tone (#6543).
+craft-develop = { workspace = true }
 flate2 = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

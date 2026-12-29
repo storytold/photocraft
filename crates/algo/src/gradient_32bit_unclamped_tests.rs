@@ -158,3 +158,38 @@ fn a_locked_transparent_backdrop_keeps_a_finite_hidden_colour() {
         assert_eq!(p[3], 0.0, "x {x}: the locked alpha stays");
     }
 }
+
+/// Paints `mode` across the whole of `surface` with the gradient `gradient`, fully opaque.
+fn paint_over(surface: &mut Surface, mode: BlendMode, gradient: [[f32; 4]; 2]) {
+    let stops = [(0.0, gradient[0]), (1.0, gradient[1])];
+    paint_gradient(
+        surface,
+        Rect::new(0, 0, 800, 2),
+        (100.0, 0.0),
+        (700.0, 0.0),
+        GradientShape::Linear,
+        &stops,
+        false,
+        1.0,
+        FillMode::Blend(mode),
+        false,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn repeated_divide_by_black_stays_finite_and_later_draws_do_not_make_nan() {
+    let mut surface = Surface::new(PixelFormat::RGBA32F);
+    surface.fill_rect(Rect::new(0, 0, 800, 2), &[1.0, 1.0, 1.0, 1.0]);
+    // x 50 lies before the gradient's start, where its black is a source of exactly 0.
+    for _ in 0..6 {
+        paint_over(&mut surface, BlendMode::Divide, G1);
+    }
+    let after_divides = surface.pixel(50, 0);
+    assert!(after_divides.iter().all(|v| v.is_finite()), "{after_divides:?}");
+    assert!(after_divides[0] > 1.0e30, "the pixel still shows a huge value: {after_divides:?}");
+    paint_over(&mut surface, BlendMode::Normal, G2);
+    let after_normal = surface.pixel(50, 0);
+    assert!(after_normal.iter().all(|v| v.is_finite()), "{after_normal:?}");
+}

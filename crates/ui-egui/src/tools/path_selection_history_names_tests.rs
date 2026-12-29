@@ -166,11 +166,13 @@ fn a_path_operation_for_selected_components_keeps_the_tools_operation() {
     let mut app = app();
     with_path_1(&mut app, "Path 1");
     app.ui.tool_options.pen_path_op = "combine".into();
+    app.ui.tool_options.pen_path_mode_op = Some("combine".into());
     click(&mut app, [500.0, 350.0]);
     let (_, h) = pick(app, Tool::PathSelection, "Subtract Front Shape");
     let app = h.state();
     assert_eq!(saved(app).subpaths.iter().map(|s| s.op).collect::<Vec<_>>(), [PathOp::Combine, PathOp::Subtract], "{}", app.ui.status);
     assert_eq!(app.ui.tool_options.pen_path_op, "combine", "the tool's operation stays");
+    assert_eq!(app.ui.tool_options.pen_path_mode_op.as_deref(), Some("combine"), "and so does the Path-mode value the path tools share (#12905)");
 }
 
 #[test]

@@ -98,6 +98,9 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
         let (steps, set) = load_actions(text, name)?;
         return Ok((steps, set, Vec::new()));
     }
+    // The import admits a PhotoCraft command step only after checking it against the installed
+    // command registry; a conflicting install shows at the first command run.
+    let _ = photocraft_engine::install();
     let imp = photocraft_engine::atn_cmds::import(&bytes).map_err(|message| ActionsError::Atn { path: path.to_path_buf(), message })?;
     let action = match (name, imp.actions.as_slice()) {
         (Some(n), _) => imp.actions.iter().find(|a| a.name == n).ok_or_else(|| ActionsError::NoSuchAtnAction {
@@ -123,6 +126,34 @@ pub fn load_actions_file(path: &Path, name: Option<&str>) -> Result<(Steps, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An untrusted ATN file can carry a PhotoCraft command event for any command id. Loading it
+    /// must not turn a command that changes the installation into a step Batch would play.
+    #[test]
+    fn an_atn_command_event_for_plugin_install_is_not_loaded_as_a_step() {
+        use craft_psd::atn::{self, AtnAction, AtnEvent, AtnFile, AtnItem};
+        use craft_psd::descriptor::{Descriptor, UnicodeString, Value as D};
+        let descriptor = Descriptor::new("null")
+            .with("command", D::Text(UnicodeString::new_nul("plugin.install")))
+            .with("params", D::Text(UnicodeString::new_nul(r#"{"name":"x","data":"AAAA"}"#)));
+        let item = AtnItem {
+            event: AtnEvent::name("photocraftCommand"),
+            dictionary: b"PhotoCraft Command".to_vec(),
+            descriptor: Some(descriptor),
+            ..Default::default()
+        };
+        let file = AtnFile {
+            name: UnicodeString::new_nul("S"),
+            actions: vec![AtnAction { name: UnicodeString::new_nul("A"), items: vec![item], ..Default::default() }],
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evil.atn");
+        std::fs::write(&path, atn::write(&file).unwrap()).unwrap();
+        let (steps, set, _) = load_actions_file(&path, None).unwrap();
+        assert!(steps.iter().all(|(id, _)| id != "plugin.install"), "{steps:?}");
+        assert!(set.iter().flat_map(|a| &a.steps).all(|s| s.command != "plugin.install"));
+    }
 
     #[test]
     fn batch_validates_called_actions_only_for_a_droplet() {

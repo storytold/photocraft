@@ -87,7 +87,9 @@ fn a_missing_raster_mask_is_reported_before_erasing() {
             s.execute(&format!("image.mode.{mode}"), json!({})).unwrap();
         }
         assert!(target(&s).mask.is_none());
-        assert_refused(&mut s, stroke(&DRAG, json!("mask")), "the target layer has no layer mask", &format!("{mode} {depth}-bit"));
+        // A 32-bit document is refused first, whatever the target (#11912).
+        let text = if depth == 32 { super::BACKGROUND_ERASER_32BIT_ERROR } else { "the target layer has no layer mask" };
+        assert_refused(&mut s, stroke(&DRAG, json!("mask")), text, &format!("{mode} {depth}-bit"));
     }
 
     let mut s = session(8);

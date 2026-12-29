@@ -64,3 +64,23 @@ fn the_fringe_guard_keeps_existing_faint_input_coverage() {
     assert!(result[center] > 0.0);
     assert_eq!(result[center + 1], 0.0);
 }
+
+#[test]
+fn feathered_bounds_grow_with_the_radius_below_the_measured_range() {
+    // Trimming only from 2 px made 1.99 px reach a pixel further than 2 px (#19417).
+    let canvas = Rect::new(0, 0, 120, 100);
+    let ellipse = Rect::new(30, 30, 90, 70);
+    let mask = mask_from_surface(Some(&ellipse_surface(ellipse, canvas, true)), canvas);
+    let mut radii: Vec<f32> = (2..=44).map(|t| t as f32 * 0.05).chain([1.99]).collect();
+    radii.sort_by(f32::total_cmp);
+    let mut previous: Option<(f32, Rect)> = None;
+    for radius in radii {
+        let feathered = feather(&mask, canvas.width() as usize, canvas.height() as usize, radius);
+        let Some(selection) = combine(None, &feathered, canvas, SelectionMode::Replace) else { panic!("radius {radius} lost the selection") };
+        let bounds = selection.content_bounds();
+        if let Some((smaller, before)) = previous {
+            assert!(bounds.contains_rect(&before), "radius {radius} bounds {bounds:?} are inside {smaller}'s {before:?}");
+        }
+        previous = Some((radius, bounds));
+    }
+}

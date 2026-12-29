@@ -54,9 +54,10 @@ fn edit_dialog(app: &PhotocraftApp, guide: Guide) -> HostedNewGuideDialog {
 }
 
 /// Opens New Guide: the last guide's orientation, position and colour (in the current ruler unit), else horizontal at
-/// 0 in Cyan.
+/// 0 with the current guide preference.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
-    let dialog = new_dialog(app, NewGuideValues::new(Axis::X, 0.0, GuideColor::default()));
+    let color = GuideColor::from_rgba(preference_rgba(app));
+    let dialog = new_dialog(app, NewGuideValues::new(Axis::X, 0.0, color));
     app.framework.dialogs.open(dialog)
 }
 
@@ -138,7 +139,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
 /// New Guide's OK: a refused position opens the dialog again with what was typed and the engine's message.
 fn confirm_new(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     let values = values_of(guide, GuideColor::default());
-    match app.run(COMMAND, params(&values, None)) {
+    match crate::canvas::rulers::run_adding_guides(app, COMMAND, params(&values, None)).map_err(|error| error.to_string()) {
         Ok(_) => Ok(()),
         Err(error) => {
             let mut again = new_dialog(app, values);
@@ -185,6 +186,10 @@ fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
     };
     if let Some(i) = index {
         crate::guide_select::select(app, to, i);
+        // A guide moved onto or off a board stays shown.
+        if let Some(guide) = app.ui.selected_guide {
+            crate::rulers::reveal_kind_at(app, guide.vertical, guide.position);
+        }
     }
     Ok(())
 }
@@ -192,6 +197,12 @@ fn confirm_edit(app: &mut PhotocraftApp, guide: &Guide) -> Result<(), String> {
 /// The validated draft shown on the canvas, without changing the document or its history.
 pub fn edit_preview<'a>(app: &'a PhotocraftApp, doc: &photocraft_doc::Document) -> Option<&'a photocraft_doc::Guides> {
     crate::guide_edit::preview(app, doc)
+}
+
+/// What the canvas shows of the draft, for its version (`region_versions::canvas`): the draft's guides.
+pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<String> {
+    let doc = &app.session.active()?.doc;
+    edit_preview(app, doc).map(|guides| format!("{guides:?}"))
 }
 
 /// The open New Guide dialog's id (also while Edit Selected Guides is open), for drivers outside the crate.

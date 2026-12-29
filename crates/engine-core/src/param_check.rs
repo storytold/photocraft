@@ -20,39 +20,30 @@ use crate::{EngineError, Result};
 /// crate lists its own commands and hands the list to the install ([`crate::registry::Install::incomplete`]).
 pub(crate) const INCOMPLETE: &[&str] = &[
     "actions.photoshopStep",
-    "actions.play",
-    "actions.record",
-    "brush.presets.move",
-    "brush.presets.moveGroup",
-    "edit.transform.flipVertical",
     "file.automate.batch",
     "file.automate.createDroplet",
     "file.export.renderVideo",
-    "file.import.videoFramesToLayers",
     "file.printOneCopy",
-    "file.printers",
     "file.scripts.browse",
-    "image.adjustments.colorLookup",
     "image.adjustments.curves",
-    "image.adjustments.levels",
-    "layer.groupLayers",
     "layer.layerStyle.innerShadow",
     "layer.layerStyle.stroke",
     "layer.new.artboard",
-    "layer.select",
     "layer.videoLayers.newVideoLayerFromFile",
-    "layer.videoLayers.replaceFootage",
     "path.stroke",
     "path.transform",
     "plugin.run",
-    "prefs.reset",
     "prefs.set",
-    "select.object",
     "shape.create",
     "shape.edit",
     "type.edit",
     "type.setStyle",
 ];
+
+/// Check documented parameter keys before a caller handles a registered command itself.
+pub fn check_command_parameter_keys(id: &str, params: &Value) -> Result<()> {
+    check(crate::registry::spec(id)?, params)
+}
 
 /// Err when `params` has a key the command's schema does not document.
 pub(crate) fn check(spec: &CommandSpec, params: &Value) -> Result<()> {
@@ -89,6 +80,13 @@ fn implied(id: &str, key: &str) -> bool {
         || (id == "select.modify.border" && key == "applyAtCanvasBounds")
         // Older Replace Color dialogs could put these UI-only values in Actions and saved filters.
         || (id == "image.adjustments.replaceColor" && matches!(key, "sampleTool" | "resultPicked"))
+        // Older Color Lookup dialogs could put these UI-only values in Actions and saved filters.
+        || (id == "image.adjustments.colorLookup" && matches!(key, "lutCube" | "lutSize" | "lutPicked" | "lutError"))
+        // Desktop preflight supplies this typed brush transiently; it is stripped from the action journal.
+        || (id == "tool.presets.select" && key == "brushBase")
+        // A new filter layer takes the filter's parameters and, as a new adjustment layer does,
+        // the path that masks it (`filter_layer::new_filter_layer`).
+        || (id.starts_with(crate::filter_layer::NEW_PREFIX) && key == "path")
         || key.starts_with('_')
 }
 

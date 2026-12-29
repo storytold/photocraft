@@ -12,6 +12,13 @@ use egui::ColorImage;
 /// How many writes the picture can still tell the damage of: a display's textures may lag a few passes behind.
 const DAMAGE_RING: usize = 8;
 
+/// A revision no picture has had yet. A display keeps its textures from one session to the next, keyed by revision and
+/// size, so a new picture that started its count again would show the last session's pixels (photocraft#26181).
+pub(crate) fn fresh_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// A picture a background job writes and a display reads. The picture's revision moves on every write, so the
 /// display re-reads without the app replacing its source.
 pub(crate) struct SharedPicture {
@@ -27,8 +34,9 @@ struct State {
     origin: [i32; 2],
     /// Document pixels per texel of the image.
     k: u32,
-    /// The writes still remembered: the revision each made and the region it changed (`None`: everything).
-    damage: VecDeque<(u64, Option<PixelRect>)>,
+    /// The writes still remembered: the revision each started from, the one it made and the region it changed
+    /// (`None`: everything).
+    damage: VecDeque<(u64, u64, Option<PixelRect>)>,
 }
 
 impl SharedPicture {
@@ -42,11 +50,12 @@ impl SharedPicture {
     }
 
     fn record(&self, state: &mut State, rect: Option<PixelRect>) {
-        let revision = self.revision.load(Ordering::Acquire) + 1;
+        let from = self.revision.load(Ordering::Acquire);
+        let revision = fresh_revision();
         if state.damage.len() == DAMAGE_RING {
             state.damage.pop_front();
         }
-        state.damage.push_back((revision, rect));
+        state.damage.push_back((from, revision, rect));
         // The data is in place before the revision shows it.
         self.revision.store(revision, Ordering::Release);
     }
@@ -88,12 +97,10 @@ impl RasterSource for SharedPicture {
             return Some(PixelRect::default());
         }
         let state = self.lock();
-        // Every write after `since` must still be remembered.
-        if state.damage.front()?.0 > since + 1 {
-            return None;
-        }
+        // Every write after `since` must still be remembered, and `since` must be a revision of this picture.
+        let first = state.damage.iter().position(|(from, _, _)| *from == since)?;
         let mut region: Option<PixelRect> = None;
-        for (_, rect) in state.damage.iter().filter(|(revision, _)| *revision > since) {
+        for (_, _, rect) in state.damage.iter().skip(first) {
             let rect = (*rect)?;
             region = Some(region.map_or(rect, |so_far| so_far.union(&rect)));
         }
@@ -120,5 +127,28 @@ impl RasterSource for SharedPicture {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(color: egui::Color32) -> ColorImage {
+        ColorImage::filled([4, 4], color)
+    }
+
+    #[test]
+    fn a_new_picture_never_repeats_an_earlier_ones_revision() {
+        // A display keeps its textures between sessions: the next session's first write read as already shown
+        // (photocraft#26181).
+        let size = PixelSize::new(4, 4);
+        let a = SharedPicture::new(size);
+        a.replace(filled(egui::Color32::BLACK), 1);
+        let b = SharedPicture::new(size);
+        b.replace(filled(egui::Color32::RED), 1);
+        assert_ne!(a.revision(), b.revision());
+        assert!(b.damage(a.revision()).is_none(), "a display of the other picture reads this one whole");
+        assert_eq!(b.damage(b.revision()), Some(PixelRect::default()), "its own revision is still current");
     }
 }
