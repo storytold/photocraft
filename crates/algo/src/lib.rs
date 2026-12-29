@@ -2273,6 +2273,9 @@ mod spherize_edge_tests;
 mod tiles_grid_tests;
 
 #[cfg(test)]
+mod artistic_watercolor_tests;
+
+#[cfg(test)]
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
