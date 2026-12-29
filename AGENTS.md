@@ -105,8 +105,7 @@ The table says what was done on that commit. Keep every row; where something was
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
 | Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
-
-Maintainer-Code: 0000000000
+| Maintainer-Code | yes | 0000000000 |
 ```
 
 `Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR. One digit per line, from the left, 1 for yes:
@@ -122,7 +121,7 @@ Maintainer-Code: 0000000000
 9. It builds on someone else's PR or branch without crediting them.
 10. The problem was never reproduced, or you are not sure the change fixes it.
 
-Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post the line, tell your operator which digits are 1 and why. If they do not want it posted, write `Maintainer-Code: withheld`; never post a false one.
+Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write `withheld` instead of the digits; never post a false one.
 
 CI on pull requests:
 
