@@ -65,6 +65,21 @@ fn any_other_command_drops_it_and_undo_puts_it_back() {
     assert!(alpha(&st.doc, id, 12, 12) == 0.0 && alpha(&st.doc, id, 35, 20) == 1.0);
 }
 
+/// Migrate Presets without a file is refused (the automation rule lets it through for the menu item's message box,
+/// #30854), and the refusal leaves a floating piece where it is: no drop, no History step.
+#[test]
+fn migrate_presets_without_a_file_keeps_a_floating_piece() {
+    let (mut s, id) = session();
+    s.execute("select.float", json!({"dx": 15, "dy": 0})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    for params in [json!({}), json!(null), json!({"path": 7})] {
+        assert!(s.execute("edit.presets.migratePresets", params.clone()).is_err(), "{params}");
+        let st = s.active().unwrap();
+        assert_eq!(floating(st).map(|f| (f.layer, f.offset)), Some((id, (15, 0))), "{params}: the piece floats on");
+        assert_eq!((st.history.past_len(), alpha(&st.doc, id, 12, 12)), (steps, 1.0), "{params}: drops nothing");
+    }
+}
+
 /// Copy Fill and Paste Fill act on a shape layer's fill. Refused (on the pixel layer, as from the
 /// shape tools' canvas menu, #13705), they leave a floating piece where it is. Paste Fill on a
 /// shape layer it names goes through: the piece drops first, as before any other command, so the
@@ -415,7 +430,7 @@ fn the_outline_is_what_the_moved_pixels_took() {
 }
 
 /// Where the selection is the moved piece already (the Background, which has no transparency)
-/// or the piece has no outline (a mask, or only transparent pixels), the selection just moves.
+/// or the piece has no outline (a mask), the selection just moves. Only transparent pixels do not float (#27188).
 #[test]
 fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // The Background.
@@ -428,10 +443,15 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     // Only transparent pixels selected.
     let (mut s, _) = session();
     s.execute("select.rect", json!({"x": 40, "y": 5, "width": 10, "height": 10})).unwrap();
-    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
-    assert!(floating(s.active().unwrap()).unwrap().parts.outline().is_none());
+    let steps = s.active().unwrap().history.past_len();
+    for copy in [false, true] {
+        let err = s.execute("select.float", json!({"dx": 5, "dy": 0, "copy": copy})).unwrap_err();
+        assert_eq!(err.to_string(), super::EMPTY_AREA_ERROR);
+        assert!(floating(s.active().unwrap()).is_none());
+    }
     s.execute("select.drop", json!({})).unwrap();
-    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(45, 5, 55, 15), "an empty piece");
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(40, 5, 50, 15), "an empty area stays");
+    assert_eq!(s.active().unwrap().history.past_len(), steps, "no history step");
     // The mask: it has no transparency of its own.
     let (mut s, id) = session();
     s.edit("mask", |doc, _| {
@@ -443,6 +463,53 @@ fn the_selection_just_moves_without_transparency_to_shrink_to() {
     s.execute("select.float", json!({"dx": 5, "dy": 0, "target": "mask"})).unwrap();
     s.execute("select.drop", json!({})).unwrap();
     assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 5, 50, 45), "the mask");
+}
+
+/// A layer whose default pixel is opaque has pixels where it stores no tile, so its selected area is not empty (#27188).
+#[test]
+fn an_opaque_layer_without_stored_tiles_is_not_an_empty_area() {
+    let (mut s, id) = session();
+    s.edit("opaque default", |doc, _| {
+        let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+        *surface = photocraft_raster::Surface::with_default(surface.format(), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
+    assert!(floating(s.active().unwrap()).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    // A hole cleared in it holds no pixels.
+    s.execute("edit.clear", json!({})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// A 32-bit alpha of -0.0 is transparent, though its bytes are not all zero (#27188).
+#[test]
+fn a_negative_zero_alpha_is_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 32, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, -0.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    assert_eq!(s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap_err().to_string(), super::EMPTY_AREA_ERROR);
+}
+
+/// The faintest pixel of a 16-bit layer is a pixel, though its alpha rounds to nothing in an 8-bit selection (#27188).
+#[test]
+fn the_faintest_pixel_is_not_an_empty_area() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40, "height": 40, "depth": 16, "background": "transparent"})).unwrap();
+    s.edit("paint", |doc, id| {
+        doc.layer_mut(id.unwrap()).unwrap().surface_mut().unwrap().write_pixel(8, 8, &[1.0, 0.0, 0.0, 1.0 / 65535.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 5, "y": 5, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 5, "dy": 0})).unwrap();
 }
 
 /// #7538, measured in Photoshop 2025: after moving a soft-edged shape from a loose marquee, the

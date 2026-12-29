@@ -1,7 +1,7 @@
 use super::composite::texture_ctx;
 use super::ctx::{Ctx, PREPARE_DEPTH};
 use super::extents::{effect_outline, effect_shape_with, effect_source_bounds};
-use super::{BufferAlloc, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, effects};
+use super::{BufferAlloc, Document, InfallibleBufferAlloc, Layer, LayerContent, Rect, Surface, advanced, effects};
 
 // ---------------------------------------------------------------------------------------------
 // Layer-effect map cache
@@ -766,15 +766,31 @@ pub(crate) fn local_effect_maps_with<A: BufferAlloc>(layer: &Layer, rect: Rect, 
 /// The frame a gradient stroke of `layer` spans when `layer` is a plain group: the document
 /// canvas, not its children's bounds. The reference application lays it out so (#24131, measured
 /// by the reporter: moving the group or cropping the canvas changes the stroke's colours). An
-/// artboard, or a group inside one, keeps the stroke's own frame (not measured).
-pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+/// artboard, or a group inside one, keeps the stroke's own frame (not measured). `layer` is one of
+/// `doc`'s own; the Free Transform preview asks for the group whose pixels it carries (#27074).
+pub fn group_gradient_stroke_frame(doc: &Document, layer: &Layer) -> Option<Rect> {
+    group_stroke_frame(layer, Some(doc), doc.bounds())
+}
+
+fn group_stroke_frame(layer: &Layer, doc: Option<&Document>, canvas: Rect) -> Option<Rect> {
     let LayerContent::Group(group) = &layer.content else { return None };
     let gradient =
         layer.effects.items.iter().any(|e| matches!(e, photocraft_doc::Effect::Stroke(st) if matches!(st.paint, photocraft_doc::FxPaint::Gradient(_))));
-    if !gradient || group.artboard.is_some() || cx.doc.is_some_and(|d| d.in_artboard(layer.id)) {
+    if !gradient || group.artboard.is_some() || doc.is_some_and(|d| d.in_artboard(layer.id)) {
         return None;
     }
-    Some(cx.canvas)
+    Some(canvas)
+}
+
+/// [`group_gradient_stroke_frame`] in this render, where a plain group may be a raster proxy
+/// ([`Ctx::proxy_group_stroke_frame`]).
+pub(crate) fn group_stroke_canvas(layer: &Layer, cx: &Ctx) -> Option<Rect> {
+    if let Some((ids, canvas)) = cx.proxy_group_stroke_frame
+        && ids.contains(&layer.id)
+    {
+        return Some(canvas);
+    }
+    group_stroke_frame(layer, cx.doc, cx.canvas)
 }
 
 /// The canvas when `layer` or a group below it has a gradient stroke framed by it ([`group_stroke_canvas`]).
@@ -938,10 +954,13 @@ fn bevel_textures(layer: &Layer) -> impl Iterator<Item = &photocraft_doc::BevelT
 
 /// Whether every linked bevel texture tiles from an origin that moved by exactly `d`, so each
 /// map pixel samples the texture at the same tile coordinates as before. The texture places
-/// pixel `x` at `x + 0.5 − (anchor + phase)` (`Placement::anchored`). Both `x` and the origin
-/// moved by `d` without rounding, so each difference rounds from the same real number to the
-/// same float: that holds only when `old + d` is exact and equals `new`, which the error term of
-/// a two-sum checks.
+/// pixel `x` at `x + 0.5 − origin`, where the origin is the placement's own
+/// ([`effects::bevel_texture_placement`]): `anchor + phase`, less the half-texel shift of a
+/// measured bevel at a scale above 100 %. At some scales (148 %, say) the shift has so many
+/// fraction bits that the shifted origin rounds when moved even where `anchor + phase` would not.
+/// Both `x` and the origin moved by `d` without rounding, so each difference rounds from the same
+/// real number to the same float: that holds only when `old + d` is exact and equals `new`, which
+/// the error term of a two-sum checks. The origins compared are the shifted ones.
 fn anchor_follows(layer: &Layer, old: (f64, f64), new: (f64, f64), d: (i32, i32)) -> bool {
     fn exact_sum(a: f64, b: f64) -> Option<f64> {
         let s = a + b;
@@ -949,12 +968,14 @@ fn anchor_follows(layer: &Layer, old: (f64, f64), new: (f64, f64), d: (i32, i32)
         let err = (a - (s - bb)) + (b - bb);
         (s.is_finite() && err == 0.0).then_some(s)
     }
-    bevel_textures(layer).all(|t| {
-        let axis = |old: f64, new: f64, phase: f32, d: i32| {
-            let (o_old, o_new) = (old + f64::from(phase), new + f64::from(phase));
-            exact_sum(o_old, f64::from(d)).is_some_and(|s| s.to_bits() == o_new.to_bits())
-        };
-        t.link && axis(old.0, new.0, t.phase.0, d.0) && axis(old.1, new.1, t.phase.1, d.1)
+    layer.effects.items.iter().filter(|e| e.enabled()).all(|e| {
+        let photocraft_doc::Effect::BevelEmboss(b) = e else { return true };
+        let Some(t) = &b.texture else { return true };
+        let g = effects::bevel_geom(b);
+        let origin = |anchor: (f64, f64)| effects::bevel_texture_placement(b, &g, anchor, t).parts().0;
+        let (o_old, o_new) = (origin(old), origin(new));
+        let axis = |o_old: f64, o_new: f64, d: i32| exact_sum(o_old, f64::from(d)).is_some_and(|s| s.to_bits() == o_new.to_bits());
+        t.link && axis(o_old.0, o_new.0, d.0) && axis(o_old.1, o_new.1, d.1)
     })
 }
 

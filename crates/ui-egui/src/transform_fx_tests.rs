@@ -64,6 +64,102 @@ fn edit_layer(app: &mut PhotocraftApp, f: impl FnOnce(&mut Layer)) {
         .unwrap();
 }
 
+fn gradient_group_app(inside_artboard: bool, clipping_base: bool) -> Box<PhotocraftApp> {
+    use photocraft_color::Color;
+    use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, LayerContent, StrokeFx, StrokePosition};
+    use photocraft_geom::Rect;
+
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 40, "height": 200, "background": "transparent"})).unwrap();
+    let id = app
+        .session
+        .edit("setup", |doc, active| {
+            let mut rectangle = Layer::raster("rectangle", doc.pixel_format());
+            rectangle.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0; 4]);
+            let mut group = Layer::group("gradient group", vec![rectangle]);
+            group.effects.items = vec![Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 1.0),
+                size: 5.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Gradient(Gradient {
+                    stops: vec![(0.0, Color::BLACK), (1.0, Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+                    angle: 90.0,
+                    align: true,
+                    ..Gradient::default()
+                }),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            let id = group.id;
+            let mut layers = vec![group];
+            if clipping_base {
+                let mut member = Layer::raster("clipped member", doc.pixel_format());
+                member.surface_mut().unwrap().fill_rect(Rect::new(15, 178, 25, 182), &[0.0, 1.0, 0.0, 1.0]);
+                member.clipped = true;
+                layers.push(member);
+            }
+            if inside_artboard {
+                let mut board = Layer::group("board", layers);
+                if let LayerContent::Group(g) = &mut board.content {
+                    g.artboard = Some(Artboard::new(doc.bounds()));
+                }
+                layers = vec![board];
+            }
+            doc.layers = layers.into();
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap();
+    app.run("layer.select", json!({"layer": id.0})).unwrap();
+    app.sync_views();
+    app
+}
+
+/// A group's gradient stroke keeps the canvas frame through the ordinary and clipping-group
+/// styled preview paths, including reduced work pixels. An artboard group's frame stays local.
+#[test]
+fn group_gradient_stroke_preview_matches_commit_with_and_without_clipping() {
+    use photocraft_geom::Rect;
+    let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 0.03);
+    for inside_artboard in [false, true] {
+        for clipping_base in [false, true] {
+            let mut app = gradient_group_app(inside_artboard, clipping_base);
+            let original = app.session.active().unwrap().doc.clone();
+            let before = photocraft_compose::render(&original, Rect::from_xywh(20, 170, 1, 1)).px[0];
+            if !inside_artboard {
+                assert!(before[0] < 0.2, "fixture: a plain group's stroke spans the canvas: {before:?}");
+            }
+            begin(&mut app);
+            for zoom in [1.0, 0.5] {
+                let c = composite(&app, zoom).expect("styled group preview");
+                let source = |v: f64| (((v * c.1.scale).floor() + 0.5) / c.1.scale).floor() as i32;
+                let expected = photocraft_compose::render(&original, Rect::from_xywh(source(20.0), source(170.0), 1, 1)).px[0];
+                let preview = at(&c, 20.0, 170.0);
+                assert!(close(preview, expected), "artboard={inside_artboard} clip={clipping_base} zoom={zoom}: {preview:?} vs {expected:?}");
+                if clipping_base && zoom == 1.0 {
+                    let member = at(&c, 20.0, 180.0);
+                    assert!(member[1] > 0.9 && member[0] < 0.1, "the clipping-group preview includes its still member: {member:?}");
+                }
+            }
+            // Moved up, then scaled to three times the height.
+            for bottom in [100.0, 140.0] {
+                let mut app = gradient_group_app(inside_artboard, clipping_base);
+                begin(&mut app);
+                set_quad(&mut app, [[5.0, 80.0], [35.0, 80.0], [35.0, bottom], [5.0, bottom]]);
+                let c = composite(&app, 1.0).unwrap();
+                crate::transform_tool::commit(&mut app);
+                assert!(app.ui.transform.is_none());
+                // Inside the stroke's top and bottom sides, off the edge rows the resampling softens.
+                for y in [82, bottom as i32 - 3] {
+                    let preview = at(&c, 20.0, f64::from(y));
+                    let committed = photocraft_compose::render(&app.session.active().unwrap().doc, Rect::from_xywh(20, y, 1, 1)).px[0];
+                    assert!(close(preview, committed), "artboard={inside_artboard} clip={clipping_base} bottom={bottom} y={y}: {preview:?} vs {committed:?}");
+                }
+            }
+        }
+    }
+}
+
 /// The effects compose document colours: a monitor change alters the shown texture (the preview cache's rule) but
 /// never the composite the effects read.
 #[test]
@@ -491,4 +587,32 @@ fn warp_keeps_the_feather_of_an_unlinked_mask_at_the_texels_edge() {
     let [w, h] = texels.size;
     let edge = f32::from(texels.pixels[(h / 2) * w].a()) / 255.0;
     assert!((edge - shown).abs() < 0.1, "Warp's left edge as the document shows it: {edge}, not {shown}");
+}
+
+/// View › Show Active Layer Only (#9705): a Multiply layer's box blends with what the view draws under it, not with
+/// the layers it hides. Over the hidden blue Background it shows its own red, as the canvas does without the box.
+#[test]
+fn a_blending_layer_meets_only_what_show_active_layer_only_draws() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 200, "height": 160})).unwrap();
+    app.run("edit.fill", json!({"color": "#0000ff"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 60, "y": 60, "width": 40, "height": 20})).unwrap();
+    app.run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    edit_layer(&mut app, |l| l.blend = photocraft_color::BlendMode::Multiply);
+    app.sync_views();
+    begin(&mut app);
+    let blended = composite(&app, 1.0).expect("the box blends the layer with the Background");
+    let [r, g, b, _] = at(&blended, 80.0, 70.0);
+    assert!(r < 0.05 && g < 0.05 && b < 0.05, "red times blue is black: {:?}", [r, g, b]);
+    crate::transform_tool::cancel(&mut app);
+
+    app.run("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    app.sync_views();
+    begin(&mut app);
+    let alone = composite(&app, 1.0).expect("the box still composites the blend");
+    let [r, g, b, a] = at(&alone, 80.0, 70.0);
+    assert!(r > 0.95 && g < 0.05 && b < 0.05 && a > 0.95, "the view hides the Background: red as it is {:?}", [r, g, b, a]);
+    crate::transform_tool::cancel(&mut app);
 }

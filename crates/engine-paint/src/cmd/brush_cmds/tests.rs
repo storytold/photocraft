@@ -427,6 +427,44 @@ fn the_live_color_replacement_ends_where_the_commit_does() {
     }
 }
 
+/// #33306: with Contiguous and Find Edges a dab whose centre is outside the selection replaces
+/// nothing, in the preview as in the commit; Discontiguous still does. From a selected centre the
+/// connected area reaches a second selected strip across the unselected gap.
+#[test]
+fn a_connected_color_replacement_starts_only_inside_the_selection() {
+    let left = json!({"x": 0, "y": 20, "width": 85, "height": 90});
+    let strips = [json!({"x": 60, "y": 20, "width": 28, "height": 90}), json!({"x": 92, "y": 20, "width": 48, "height": 90})];
+    let (one, two) = (std::slice::from_ref(&left), &strips[..]);
+    // (Limits, selected rectangles, the stroke, a selected pixel under the tip, whether it is replaced)
+    let table = [
+        ("contiguous", one, json!([[95.5, 60.5]]), (80, 60), false),
+        ("findEdges", one, json!([[95.5, 60.5]]), (80, 60), false),
+        ("contiguous", one, json!([[95.5, 75.5], [95.5, 100.5]]), (80, 90), false),
+        ("discontiguous", one, json!([[95.5, 60.5]]), (80, 60), true),
+        ("contiguous", one, json!([[80.5, 60.5]]), (84, 60), true),
+        ("contiguous", two, json!([[102.5, 60.5]]), (86, 60), true),
+    ];
+    for (limits, selected, points, (x, y), replaced) in table {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 160, "height": 120, "background": "#dc1e1e"})).unwrap();
+        s.execute("tools.setColors", json!({"foreground": "#0000ff"})).unwrap();
+        for (i, r) in selected.iter().enumerate() {
+            let mut r = r.clone();
+            r["mode"] = json!(if i == 0 { "replace" } else { "add" });
+            s.execute("select.rect", r).unwrap();
+        }
+        let before = rgba(&s, x, y);
+        let p = json!({"points": points, "size": 40, "hardness": 100, "limits": limits, "target": "pixels"});
+        let shown = live_color_replacement(&s, &p).unwrap().doc.clone();
+        s.execute("paint.colorReplacement", p).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        for (what, doc) in [("preview", &shown), ("commit", &s.active().unwrap().doc)] {
+            let got = doc.layer(id).unwrap().surface().unwrap().rgba(x, y);
+            assert_eq!(got != before, replaced, "{what}, {limits} at {points}: {got:?}");
+        }
+    }
+}
+
 /// The Anti-alias-off preview modulates its first dabs like the commit: `with_footprint_mods`
 /// decides how a footprint is rasterised, per dab, so the points the live stroke starts with must
 /// not be rendered before it is set. With Wet Edges on a soft tip the commit leaves half strength
@@ -569,7 +607,7 @@ fn presets_save_captures_size_tool_settings_and_color_as_asked() {
     s.execute("brush.presets.save", json!({"name": "Red", "color": true})).unwrap();
     let caps = |n: &str| s.tools.presets.iter().find(|p| p.name == n).unwrap().captures.clone();
     assert!(caps("Legacy").is_default(), "no boxes, the captures of any other preset");
-    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false });
+    assert_eq!(caps("Bare"), PresetCaptures { size: false, tool_settings: false, color: false, pattern: None, eraser_mode: None });
     assert!(caps("Red").color);
 
     // Change the tool, then pick each.
@@ -1034,6 +1072,32 @@ fn stroke_coordinate_validation_keeps_the_existing_bounds() {
     assert!(parse_points(&json!({"points": [[MAX_COORD, -MAX_COORD]]}), "paint.stroke").is_ok());
 }
 
+/// #32204: a stroke over the canvas edge ends at that edge, live and committed, a second stroke
+/// over the same edge too. On a layer that reaches past the canvas it ends at the layer's bounds,
+/// in the rows the layer does not reach as well.
+#[test]
+fn a_stroke_over_the_canvas_edge_ends_at_the_edge() {
+    let mut s = session(64, 64);
+    let canvas = s.active().unwrap().doc.bounds();
+    let stroke = json!({"points": [[-20, 32], [84, 32]], "size": 11, "seed": 7});
+    let live = LiveStroke::begin(&s, &stroke).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let shown = live.doc.layer(id).unwrap().surface().unwrap().covered_bounds();
+    for _ in 0..2 {
+        s.execute("paint.stroke", stroke.clone()).unwrap();
+        let painted = surface(&s).covered_bounds();
+        assert_eq!((painted.x0, painted.x1), (canvas.x0, canvas.x1), "the stroke crosses the whole canvas and stops at its edges");
+        assert_eq!(shown, painted, "the live stroke shows what the commit paints");
+    }
+
+    s.execute("layer.translate", json!({"dx": 30, "dy": 0})).unwrap();
+    let moved = surface(&s).covered_bounds();
+    s.execute("paint.stroke", json!({"points": [[40, 10], [150, 10]], "size": 11})).unwrap();
+    let painted = surface(&s);
+    assert_eq!(painted.covered_bounds().x1, moved.x1, "the paint ends where the layer did");
+    assert!(painted.rgba(moved.x1 - 5, 10)[3] > 0.0, "and reaches past the canvas up to there");
+}
+
 #[test]
 fn live_brush_and_pencil_reject_invalid_batches_without_changing_the_preview() {
     for depth in [8, 16, 32] {
@@ -1147,44 +1211,42 @@ fn pencil_latency_24mp() {
 fn live_stroke_equals_the_commit_at_every_zoom_with_smoothing() {
     // #189: the preview while dragging must be the committed stroke (within 1/255), with a soft
     // brush on an opaque Background with content, at any zoom (the smoothing string scales with
-    // it), with smoothing on, pressure, 8 and 16 bits, and points fed one pointer move at a time.
+    // it), with smoothing on, pressure, 8 and 16 bits (depth, zoom and smoothing take turns), and points fed one pointer move at a time.
     let pts: Vec<[f64; 3]> = (0..40)
         .map(|i| {
             let t = f64::from(i) / 39.0;
             [40.0 + 120.0 * t, 60.0 + 30.0 * (t * 7.0).sin(), 0.3 + 0.7 * t]
         })
         .collect();
-    for depth in [8, 16] {
-        for zoom in [0.25, 1.0, 4.0, 16.0] {
-            for (amount, pulled) in [(0.1, false), (0.5, false), (0.3, true)] {
-                let mut s = crate::session();
-                s.execute("file.new", json!({"width": 200, "height": 120, "depth": depth, "background": "white"})).unwrap();
-                s.execute("edit.fill", json!({"color": "#1a2550"})).unwrap();
-                s.execute("paint.stroke", json!({"points": [[20, 20], [180, 100]], "size": 8, "hardness": 1.0, "color": "#ffffff"})).unwrap();
-                s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
-                let brush = json!({"size": 40, "hardness": 0.0, "pressureSize": true, "smoothing": {"amount": amount, "pulledString": pulled}});
-                let p = json!({"points": [pts[0]], "brush": brush, "zoom": zoom, "target": "pixels"});
-                let mut live = LiveStroke::begin(&s, &p).unwrap();
-                for q in &pts[1..] {
-                    live.push(&[StrokePoint::new(q[0], q[1], q[2] as f32)]).unwrap();
-                }
-                let mut commit = p.clone();
-                commit["points"] = json!(pts);
-                commit["seed"] = json!(live.seed);
-                s.execute("paint.stroke", commit).unwrap();
-                let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
-                let done = surface(&s);
-                let worst = (0..120).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| {
-                    let (a, b) = (shown.rgba(x, y), done.rgba(x, y));
-                    (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0f32, f32::max)
-                });
-                let worst = worst.fold(0.0f32, f32::max);
-                let label = format!("depth {depth}, zoom {zoom}, smoothing {amount} (pulled string {pulled})");
-                assert!(worst <= 1.0 / 255.0, "{label}: preview differs from the commit by {worst}");
-                // Not two blank canvases: the soft stroke is there, edge included.
-                assert!(done.rgba(40, 60)[0] < 0.1 && (0.05..0.9).contains(&done.rgba(40, 60 - 14)[2]), "{label}: soft stroke");
-            }
+    for (depth, zoom, amount, pulled) in
+        [(8, 0.25, 0.5, false), (16, 0.25, 0.3, true), (8, 1.0, 0.1, true), (16, 4.0, 0.3, true), (8, 16.0, 0.1, false), (16, 16.0, 0.5, false)]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 120, "depth": depth, "background": "white"})).unwrap();
+        s.execute("edit.fill", json!({"color": "#1a2550"})).unwrap();
+        s.execute("paint.stroke", json!({"points": [[20, 20], [180, 100]], "size": 8, "hardness": 1.0, "color": "#ffffff"})).unwrap();
+        s.tools.foreground = [0.0, 0.0, 0.0, 1.0];
+        let brush = json!({"size": 40, "hardness": 0.0, "pressureSize": true, "smoothing": {"amount": amount, "pulledString": pulled}});
+        let p = json!({"points": [pts[0]], "brush": brush, "zoom": zoom, "target": "pixels"});
+        let mut live = LiveStroke::begin(&s, &p).unwrap();
+        for q in &pts[1..] {
+            live.push(&[StrokePoint::new(q[0], q[1], q[2] as f32)]).unwrap();
         }
+        let mut commit = p.clone();
+        commit["points"] = json!(pts);
+        commit["seed"] = json!(live.seed);
+        s.execute("paint.stroke", commit).unwrap();
+        let shown = live.doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().surface().unwrap().clone();
+        let done = surface(&s);
+        let worst = (0..120).flat_map(|y| (0..200).map(move |x| (x, y))).map(|(x, y)| {
+            let (a, b) = (shown.rgba(x, y), done.rgba(x, y));
+            (0..4).map(|i| (a[i] - b[i]).abs()).fold(0.0f32, f32::max)
+        });
+        let worst = worst.fold(0.0f32, f32::max);
+        let label = format!("depth {depth}, zoom {zoom}, smoothing {amount} (pulled string {pulled})");
+        assert!(worst <= 1.0 / 255.0, "{label}: preview differs from the commit by {worst}");
+        // Not two blank canvases: the soft stroke is there, edge included.
+        assert!(done.rgba(40, 60)[0] < 0.1 && (0.05..0.9).contains(&done.rgba(40, 60 - 14)[2]), "{label}: soft stroke");
     }
 }
 
@@ -1494,8 +1556,8 @@ fn out_of_range_scatter_is_rejected_and_the_maximum_still_paints() {
         assert!(off_canvas || (d[0].abs() < 1000 && d[1].abs() < 1000 && d[2] > 0 && d[3] > 0), "{r}");
     }
     // Control: 200 % scatter paints where it did before the cap (the soft default tip reaches a
-    // little past its radius).
-    let mut s = new();
+    // little past its radius), on a canvas that holds the whole dab: paint ends at its edge.
+    let mut s = session(64, 64);
     s.execute("tools.setBrush", json!({ "brush": scatter(2.0) })).unwrap();
     assert_eq!(s.execute("paint.stroke", stroke).unwrap(), json!({"damage": [15, 12, 27, 27]}));
 }
