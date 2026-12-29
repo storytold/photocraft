@@ -2526,8 +2526,6 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     if command == "image.mode.indexedColor" {
         // The matte colour row belongs to the "custom" choice, which the command takes as the colour itself.
         let color = map.remove(rows::MATTE_COLOR);
-        map.remove(rows::MATTE_BEFORE);
-        map.remove(rows::MATTE_SHOWN);
         if map.get("matte").and_then(Value::as_str) == Some("custom")
             && let Some(color) = color
         {

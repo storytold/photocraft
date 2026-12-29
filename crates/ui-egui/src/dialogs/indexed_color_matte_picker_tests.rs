@@ -167,3 +167,16 @@ fn cancel_puts_back_a_remembered_matte() {
     h.run_steps(4);
     assert_eq!(fields(&h, id).text("matte"), Some("gray"));
 }
+
+#[test]
+fn the_dialog_keeps_no_extra_values_for_a_cancel() {
+    // The dialog's own Undo steps its values: what it keeps to put a Matte back stays out of them.
+    let mut h = harness();
+    let id = open_indexed(&mut h);
+    assert!(choose_matte(&mut h, "None", "50% Gray").is_none());
+    let picker_id = choose_matte(&mut h, "50% Gray", "Custom…").expect("the picker opens");
+    cancel(h.state_mut(), picker_id).unwrap();
+    h.run_steps(4);
+    let keys: Vec<String> = fields(&h, id).iter().map(|(key, _)| key.to_owned()).filter(|key| key.starts_with("matte")).collect();
+    assert!(keys.iter().all(|key| key == "matte" || key == "matteColor"), "{keys:?}");
+}
