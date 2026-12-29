@@ -187,5 +187,10 @@ fn save_settings_name_handles_extensions_dotfiles_and_missing_names() {
         assert_eq!(last.kind, PickKind::Save);
         assert_eq!(last.file_name.as_deref(), Some(expected), "name={name:?}, path={path:?}");
         assert_eq!(last.suggested_extension.as_deref(), Some("xmp"));
+        if path.is_none() && expected != DEFAULT_NAME {
+            assert_eq!(sidecar_path(name), expected);
+            assert_eq!(sidecar_path(&format!("/photos/{name}")), format!("/photos/{expected}"));
+            assert_eq!(sidecar_path(&format!("C:\\photos\\{name}")), format!("C:\\photos\\{expected}"));
+        }
     }
 }
