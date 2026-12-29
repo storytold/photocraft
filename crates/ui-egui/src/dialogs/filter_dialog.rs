@@ -925,6 +925,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
                 p = p.decimals(0);
             }
+            p = unsharp_mask_whole_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -2139,6 +2140,7 @@ fn open_as(
         }
         _ => Value::Null,
     };
+    round_saved_unsharp_mask(app, command);
     // Replace Color resets Fuzziness to the last confirmed value it opens with.
     // Localized Color Clusters also reopens as saved, but Reset turns it off.
     if command == rows::REPLACE_COLOR
@@ -2410,6 +2412,9 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
             opening.set(key, field);
         }
     }
+    if command == "filter.sharpen.unsharpMask" {
+        round_unsharp_mask_fields(&mut opening);
+    }
     // The rows show Color and Midtone as whole numbers, so OK sends what they show.
     if command == super::shadows_highlights_dialog::COMMAND {
         super::shadows_highlights_dialog::whole_signed(&mut opening);
@@ -2487,6 +2492,49 @@ fn crystallize_size_row(command: &str, p: Param) -> Param {
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
 fn radial_blur_amount_row(command: &str, p: Param) -> Param {
     if command == rows::RADIAL_BLUR && p.key == "amount" { p.decimals(0) } else { p }
+}
+
+/// Unsharp Mask's Amount and Threshold are whole numbers, whichever way they are set (#32357).
+fn unsharp_mask_whole_row(command: &str, p: Param) -> Param {
+    if command == "filter.sharpen.unsharpMask" && matches!(p.key.as_str(), "amount" | "threshold") { p.decimals(0) } else { p }
+}
+
+/// Rounds any fractional Amount or Threshold remembered from an older build so the field opens whole (#32357).
+fn round_saved_unsharp_mask(app: &PhotocraftApp, command: &str) {
+    if filter_of(command) != "filter.sharpen.unsharpMask" {
+        return;
+    }
+    let key = SaveKey::named(super::params::memory_scope(command));
+    if let Some(mut saved) = craft::ui::runtime::memory::saved_value::<Option<DialogFields>>(app.ctx(), &key)
+        && round_unsharp_mask_fields(&mut saved)
+    {
+        craft::ui::runtime::memory::set_saved_value::<Option<DialogFields>>(app.ctx(), &key, Some(saved));
+    }
+}
+
+/// An Amount or Threshold remembered with a fraction runs as the whole number Unsharp Mask's field shows (#32357).
+fn round_unsharp_mask_fields(fields: &mut DialogFields) -> bool {
+    let mut changed = false;
+    for key in ["amount", "threshold"] {
+        if let Some(value) = fields.number(key)
+            && value.fract() != 0.0
+        {
+            fields.set(key, FieldValue::Int(value.round_ties_even() as i64));
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// An Amount or Threshold remembered with a fraction runs as the whole number Unsharp Mask's field shows (#32357).
+fn apply_whole_unsharp_mask(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if filter_of(command) == "filter.sharpen.unsharpMask" {
+        for key in ["amount", "threshold"] {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
 }
 
 /// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
@@ -2628,6 +2676,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
     }
     apply_whole_crystallize_size(command, fields, &mut map);
     apply_whole_tiles_values(command, fields, &mut map);
+    apply_whole_unsharp_mask(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {

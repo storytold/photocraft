@@ -22,6 +22,9 @@ pub(crate) use validation::{validate_params, validate_stored_params};
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
+fn f_round(p: &Value, k: &str, d: f64, min: f64, max: f64) -> f32 {
+    p.get(k).and_then(Value::as_f64).unwrap_or(d).round().clamp(min, max) as f32
+}
 /// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
 /// as the reference application draws them (#29756).
 /// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
@@ -182,9 +185,9 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
             FilterParams::SurfaceBlur { radius: f(p, "radius", 5.0).clamp(1.0, 100.0), threshold: f(p, "threshold", 15.0).clamp(2.0, 255.0) }
         }
         "filter.sharpen.unsharpMask" => FilterParams::UnsharpMask {
-            amount: f(p, "amount", 50.0).clamp(1.0, 500.0),
+            amount: f_round(p, "amount", 50.0, 1.0, 500.0),
             radius: f(p, "radius", 1.0).clamp(0.1, 1000.0),
-            threshold: f(p, "threshold", 0.0).clamp(0.0, 255.0),
+            threshold: f_round(p, "threshold", 0.0, 0.0, 255.0),
         },
         "filter.sharpen.smartSharpen" => FilterParams::SmartSharpen {
             amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
