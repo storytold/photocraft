@@ -29,6 +29,7 @@ const FILTERS: &[&str] = &[
     "filter.sharpen.unsharpMask",
     "filter.stylize.tiles",
     "filter.stylize.wind",
+    "filter.stylize.extrude",
     "filter.video.ntscColors",
 ];
 
@@ -98,4 +99,11 @@ fn filters_that_need_pixels_still_run_as_smart_filters() {
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         runs(&mut s, id, json!({}));
     }
+}
+
+#[test]
+fn extrude_pyramids_also_stops_on_an_empty_layer() {
+    let (mut s, _, _) = session();
+    let id = "filter.stylize.extrude";
+    refused(&mut s, id, id, json!({"type": "pyramids"}));
 }
