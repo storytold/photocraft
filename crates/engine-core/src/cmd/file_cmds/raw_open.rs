@@ -6,8 +6,9 @@ use photocraft_io::{ImportResult, raw::RawTuning};
 use super::{Document, EngineError, Result, Session, Value, json};
 use crate::prefs::{RawColorSpace, RawDefaults, RawIntent};
 
-/// The prior settings of a sidecar, and its crop (in the raw's stored orientation).
-type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>);
+/// The prior settings of a sidecar, its crop (in the raw's stored orientation), and any warning
+/// to surface in the command result.
+type Prior = (CameraRaw, Option<photocraft_io::camera_raw_xmp::Crop>, Option<String>);
 
 /// Read only a bounded regular XMP file. No ambient sidecar reads are granted to gated sessions.
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +36,8 @@ fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
     if !report.ignored.is_empty() {
         return Err(EngineError::Other(format!("{sidecar}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
     }
-    Ok(Some((settings, report.crop)))
+    let warning = report.older_process_version.map(|version| format!("{sidecar}: made for an older RAW process version ({version}) and may look different"));
+    Ok(Some((settings, report.crop, warning)))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -96,14 +98,15 @@ pub(super) fn prepare_with_settings(
         return Err(EngineError::Other("RAW sidecar opening requires a trusted session; no implicit read capability is available".into()));
     }
     let prior = if let Some((settings, crop)) = explicit {
-        Some((settings.clone(), crop))
+        Some((settings.clone(), crop, None))
     } else if defaults.ignore_xmp_sidecars {
         None
     } else {
         prior_settings(path)?
     };
-    let crop = prior.as_ref().and_then(|(_, crop)| *crop);
-    let prior = prior.map(|(settings, _)| settings);
+    let crop = prior.as_ref().and_then(|(_, crop, _)| *crop);
+    let sidecar_warning = prior.as_ref().and_then(|(_, _, warning)| warning.clone());
+    let prior = prior.map(|(settings, _, _)| settings);
     let mut opts = crate::jobs::import_options(s.prefs());
     opts.camera_matching = defaults.camera_matching();
     let mut imported = photocraft_io::import_with_options(name, bytes, &opts).map_err(fail)?;
@@ -125,6 +128,9 @@ pub(super) fn prepare_with_settings(
     develop_settings(name, bytes, &mut imported.document, &mut imported.warnings, &mut settings, &tuning).map_err(fail)?;
     if let Some(warning) = warning {
         imported.warnings.push(warning.into());
+    }
+    if let Some(warning) = sidecar_warning {
+        imported.warnings.push(warning);
     }
     defaults.apply_output_sharpening(&mut settings);
     Ok(Some((imported, settings)))

@@ -161,6 +161,12 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             )
         };
         app.ui.status_error = false;
+        if let Some(version) = &report.older_process_version {
+            let note = super::sidecar::older_process_version_note(version);
+            app.ui.status = format!("{}; {note}", app.ui.status);
+            let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &file), ("note", &note)]);
+            crate::notices::post(app, title, Vec::new(), craft::theme::variant::Tone::Warn, None);
+        }
         (loaded, false)
     } else {
         default_adjustments(app, raw.document, &raw.name)
@@ -538,11 +544,16 @@ pub fn opened_without_dialog(
         trash: false,
         original_from_sidecar: false,
     };
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
+    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, file)| {
         raw.crop = report.crop;
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
+        if let Some(version) = &report.older_process_version {
+            let note = super::sidecar::older_process_version_note(version);
+            let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &file), ("note", &note)]);
+            crate::notices::post(app, title, Vec::new(), craft::theme::variant::Tone::Warn, None);
+        }
         loaded
     });
     let (mut params, auto_tone) = sidecar.as_ref().map_or_else(|| default_adjustments(app, document, name), |settings| (settings.clone(), false));

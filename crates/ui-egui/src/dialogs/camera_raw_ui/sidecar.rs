@@ -166,6 +166,11 @@ pub(super) fn save_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
     })
 }
 
+/// Status/notice note when a settings file names an older `ProcessVersion`.
+pub(super) fn older_process_version_note(version: &str) -> String {
+    crate::i18n::fmt(tl!("made for an older version ({version}) and may look different"), &[("version", version)])
+}
+
 /// Load Settings…: applies a Camera Raw `.xmp` settings file's supported settings over the
 /// dialog's; the status bar names how many were not supported.
 pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
@@ -192,7 +197,18 @@ pub(super) fn load_settings(app: &mut PhotocraftApp) -> Result<Value, String> {
             let template = "Loaded RAW Develop settings from {file} ({n} not supported)";
             crate::i18n::fmt(tl!(template), &[("file", &file), ("n", &report.ignored.len().to_string())])
         };
-        Ok(json!({"applied": report.applied, "ignored": report.ignored}))
+        let mut result = json!({"applied": report.applied, "ignored": report.ignored});
+        if let Some(version) = &report.older_process_version {
+            let note = older_process_version_note(version);
+            app.ui.status = format!("{}; {note}", app.ui.status);
+            let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &file), ("note", &note)]);
+            crate::notices::post(app, title.clone(), Vec::new(), craft::theme::variant::Tone::Warn, None);
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("olderProcessVersion".into(), Value::String(version.clone()));
+                obj.insert("warning".into(), Value::String(title));
+            }
+        }
+        Ok(result)
     })
 }
 
