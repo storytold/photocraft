@@ -198,8 +198,13 @@ fn x_typed_on_two_type_layers_wraps_a_linked_raster_layer_with_pattern_preview_o
     h.state_mut().ui.view.pattern_preview = true;
     assert!(crate::view_cmds::pattern_preview_on(h.state()));
     h.run_steps(2);
+    let before = frames(&mut h, &[a, b]);
     let [_, _, x, _] = values(&h);
     type_into(&mut h, "X position", &format!("{}", x + 50.0));
+    let after = frames(&mut h, &[a, b]);
+    for i in 0..2 {
+        assert_eq!(after[i][0] - before[i][0], 50.0, "type layer {i} moves by 50");
+    }
     let moved = pixel_bounds(&h, c);
     assert!(moved[2] <= 900 && moved[0] < 100, "the linked pixels wrap to the left edge: {moved:?}");
 }
