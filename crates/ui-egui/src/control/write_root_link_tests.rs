@@ -253,3 +253,94 @@ fn a_save_as_to_the_recorded_path_after_the_link_moves_ends_the_pin() {
     assert_eq!(user, [roots.at("t.psd"), roots.at("t.psd")]);
     assert!(!app.session.active().unwrap().is_dirty());
 }
+
+/// A File › Save whose format prompt (here JPEG Options) is answered after the link moved is refused too: the check
+/// runs again when the answered save writes, and nothing goes into Y.
+#[test]
+fn a_file_save_answered_in_a_format_prompt_after_the_link_moves_is_refused() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    let doc = app.session.active().unwrap().doc.id;
+    roots.retarget();
+    let settings = app.save_settings();
+    app.write_answered_save(&ctx, doc, roots.at("t.psd"), &settings, false, ("file.save", json!({})));
+    assert!(app.ui.status_error && app.ui.status.contains("now leads somewhere else"), "{}", app.ui.status);
+    assert!(writes.user.lock().unwrap().is_empty(), "no write by path");
+    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
+}
+
+/// A plain File › Save that wrote X and is recorded only after the link moved (a background save) keeps the pin: the
+/// next File › Save is refused. Only a Save As the user points at the recorded path ends it.
+#[test]
+fn a_plain_save_recorded_after_the_link_moves_keeps_the_pin() {
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let mut app = app_for(&roots, &writes);
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    app.save_automation(Some("t.psd".into())).unwrap();
+    let (doc, revision) = {
+        let st = app.session.active().unwrap();
+        (st.doc.id, st.revision)
+    };
+    roots.retarget();
+    // What the background File › Save's completion records.
+    app.saved(doc, revision, &roots.at("t.psd"), &[], false);
+    app.session.execute("layer.new.layer", json!({})).unwrap();
+    let menu = crate::menus::invoke(&mut app, &ctx, "file.save", json!({}));
+    assert!(menu.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "File › Save: {menu:?}");
+    assert!(!roots.y.join("t.psd").exists(), "nothing went into Y");
+}
+
+/// A second save of the same document, refused because the first one still runs, leaves the first one's pin: once the
+/// first save is recorded, the replaced folder still counts as moved.
+#[test]
+fn a_refused_second_save_leaves_the_running_saves_pin() {
+    use std::sync::Condvar;
+    use std::time::Duration;
+    let roots = Roots::new();
+    let writes = Writes::default();
+    let gate: Arc<(Mutex<bool>, Condvar)> = Arc::default();
+    let held = gate.clone();
+    let mut app = app_for(&roots, &writes);
+    app.services.automation_save = Some(Arc::new(move |_: &photocraft_doc::Document, _: &str, _: &crate::ExportSettings, _: &crate::jobs_ui::SaveCtl| {
+        let (open, wake) = &*held;
+        let mut open = open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waited = 0;
+        while !*open && waited < 200 {
+            open = wake.wait_timeout(open, Duration::from_millis(50)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
+            waited += 1;
+        }
+        Ok(Vec::new())
+    }));
+    app.background_jobs = true;
+    let ctx = app.ctx().clone();
+    app.session.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let first = app.save_automation(Some("a.psd".into())).unwrap();
+    assert_eq!(first["pending"], true, "{first}");
+    // X moves away and another folder takes its path: the link leads there.
+    std::fs::rename(&roots.x, roots.y.join("x-old")).unwrap();
+    std::fs::create_dir(&roots.x).unwrap();
+    let second = app.save_automation(Some("a.psd".into()));
+    assert!(second.is_err(), "the second save waits for the first: {second:?}");
+    {
+        let (open, wake) = &*gate;
+        *open.lock().unwrap() = true;
+        wake.notify_all();
+    }
+    for _ in 0..400 {
+        if !app.saving() {
+            break;
+        }
+        crate::jobs_ui::tick(&mut app, &ctx);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!app.saving(), "the first save finished");
+    assert_eq!(app.session.active().unwrap().path.as_deref(), Some(roots.at("a.psd").as_str()));
+    let refused = app.save_automation(None);
+    assert!(refused.as_ref().is_err_and(|e| e.contains("now leads somewhere else")), "the folder the first save pinned moved: {refused:?}");
+}

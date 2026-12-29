@@ -418,6 +418,7 @@ impl PhotocraftApp {
         if self.smart_svg.modal_open() {
             return Err("Answer Edit SVG Contents before starting a save".into());
         }
+        self.end_write_pin_for_save_as(&path);
         // The file holds the path being drawn too (#33131).
         crate::vector_ui::save_draft(self)?;
         // An RGB Targa asks for its bits per pixel, a DDS texture for its compression, and a JPEG
@@ -994,6 +995,17 @@ impl PhotocraftApp {
         }
     }
 
+    /// A Save As (or a file chosen in the save dialog) the user points at the active document's recorded file after
+    /// its folder moved writes there on purpose: it ends the pin as it starts (#26102). A File › Save is refused then
+    /// instead.
+    fn end_write_pin_for_save_as(&mut self, path: &str) {
+        let Some(st) = self.session.active() else { return };
+        let doc = st.doc.id;
+        if self.write_pin(st).is_some_and(|pin| pin.file() == path && pin.moved()) {
+            self.write_pins.remove(&doc);
+        }
+    }
+
     /// Pins the folder of `file`, which an automation open just recorded as the document's file (#26102).
     pub(crate) fn pin_opened_file(&mut self, doc: DocId, file: &str) {
         match write_pin::WritePin::new(file) {
@@ -1022,10 +1034,11 @@ impl PhotocraftApp {
                     self.write_pins.remove(&doc);
                 }
             },
-            // A user's save to another file leaves no pin; one back to the pinned file keeps it while its folder
-            // hasn't moved (File › Save is refused once it has, so a save there then was an explicit Save As).
+            // A user's save to another file leaves no pin; one back to the pinned file keeps it, also when the folder
+            // moved before the save was recorded (a background File › Save that wrote the pinned folder). A Save As
+            // to it ends the pin as it starts ([`Self::end_write_pin_for_save_as`]).
             SaveKind::User => {
-                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path || pin.moved()) {
+                if self.write_pins.get(&doc).is_some_and(|pin| pin.file() != path) {
                     self.write_pins.remove(&doc);
                 }
             }
@@ -1243,6 +1256,10 @@ impl PhotocraftApp {
             if record == "file.saveACopy" {
                 app.record_copy_overwrite(doc, &path, &mut step);
             }
+            // The folder can move while the prompt is open: a File › Save is checked again as it writes (#26102).
+            if record == "file.save" {
+                app.check_write_pin(&path)?;
+            }
             app.write_document(path, settings, copy)
         });
         if written.is_ok() {
@@ -1359,8 +1376,10 @@ impl PhotocraftApp {
             settings.webp_quality = Some(quality);
             settings.webp_lossless = false;
         }
-        // The folder of the location is pinned as the save starts, for the file it records (#26102).
-        if let Some(location) = &location {
+        // The folder of the location is pinned as the save starts, for the file it records (#26102). A save refused
+        // because another one runs on the document or writes its file leaves that save's pin alone.
+        let admitted = self.session.job_on(state.doc.id).is_none() && jobs_ui::save_running_to(self, &target, location.as_deref(), true).is_none();
+        if admitted && let Some(location) = &location {
             let doc = state.doc.id;
             self.pending_write_pins.retain(|(d, pin)| !(*d == doc && pin.file() == location));
             if let Some(pin) = write_pin::WritePin::new(location) {
