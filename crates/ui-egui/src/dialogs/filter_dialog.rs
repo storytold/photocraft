@@ -22,6 +22,7 @@ use craft::ui::runtime::requests::PathKind;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
 use photocraft_doc::Document;
+use photocraft_engine::installed_profiles::InstalledProfile;
 use photocraft_engine::color_cmds::ColorSettings;
 
 use serde_json::{Map, Value, json};
@@ -631,7 +632,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         && let Some(p) = list.iter_mut().find(|p| p.key == "profile")
     {
         let kept = proof_setup_profile(app).and_then(|id| rows::proof_kept_entry(&id, &installed));
-        *p = rows::proof_profile_row(p.clone(), proof_leading(app), kept, &installed);
+        *p = rows::proof_profile_row(p.clone(), proof_leading(app, &installed), kept, &installed);
     }
     if command == crate::bitmap_dialog::COMMAND {
         list = crate::bitmap_dialog::params(app);
@@ -1932,17 +1933,30 @@ fn proof_setup_profile(app: &PhotocraftApp) -> Option<String> {
 
 /// Proof Setup's first entries, Working CMYK, Working Gray and Document Profile, each followed by
 /// the name of the profile it stands for now: the one the command resolves it to (#27936).
-fn proof_leading(app: &PhotocraftApp) -> Vec<(String, Label)> {
+fn proof_leading(app: &PhotocraftApp, installed: &[InstalledProfile]) -> Vec<(String, Label)> {
     let doc = app.session.active().map(|st| &*st.doc);
     let captions = [tl!("Working CMYK - {profile}"), tl!("Working Gray - {profile}"), tl!("Document Profile - {profile}")];
     rows::PROOF_LEADING
         .into_iter()
         .zip(captions)
-        .map(|(id, caption)| {
-            let name = app.session.color().resolve(id, doc, Some(photocraft_color::ColorMode::Cmyk)).map(|p| p.description.clone()).unwrap_or_default();
-            (id.to_owned(), Label::from(crate::i18n::fmt(caption, &[("profile", &name)])))
-        })
+        .map(|(id, caption)| (id.to_owned(), Label::from(crate::i18n::fmt(caption, &[("profile", &proof_leading_name(app, id, doc, installed))]))))
         .collect()
+}
+
+/// The name of the profile Proof Setup's leading entry `id` stands for. A working space set to a file is named by its
+/// installed entry, or else by its file name, without reading the file: opening the dialog reads no profile, and the
+/// command reads it at OK under the caller's file access.
+fn proof_leading_name(app: &PhotocraftApp, id: &str, doc: Option<&Document>, installed: &[InstalledProfile]) -> String {
+    let color = app.session.color();
+    if color.working_reads_file(Some(id), photocraft_color::ColorMode::Cmyk) {
+        let mode = if id == "working-gray" { photocraft_color::ColorMode::Grayscale } else { photocraft_color::ColorMode::Cmyk };
+        let spec = color.working_space_spec(mode).unwrap_or_default();
+        return installed.iter().find(|i| i.path == spec).map_or_else(
+            || std::path::Path::new(spec).file_stem().map_or_else(|| spec.to_owned(), |s| s.to_string_lossy().into_owned()),
+            |i| i.description.clone(),
+        );
+    }
+    color.resolve(id, doc, Some(photocraft_color::ColorMode::Cmyk)).map(|p| p.description.clone()).unwrap_or_default()
 }
 
 /// Commands whose `angle` is a direction in document angles (counter-clockwise from three

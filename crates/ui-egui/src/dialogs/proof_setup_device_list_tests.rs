@@ -4,7 +4,7 @@
 
 use craft::cms::{Builtin, ColorSpace, ProfileClass};
 use craft::ui::dialog::DialogId;
-use craft::ui::patterns::form_dialogs::{HostedParamDialog, Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, HostedParamDialog, Param, ParamKind};
 use craft::ui::runtime::env::Label;
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::installed_profiles::InstalledProfile;
@@ -70,6 +70,21 @@ fn the_first_entries_name_what_they_proof_to_and_follow_color_settings_and_the_d
 
     let mut cmyk = self::app("cmyk");
     assert_ne!(leading(&mut cmyk)[2], before[2], "a CMYK document names its own profile");
+}
+
+#[test]
+fn a_working_space_set_to_a_file_is_named_without_reading_it() {
+    let mut app = app("rgb");
+    let dir = std::env::temp_dir().join(format!("photocraft-proof-working-file-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Studio Press.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    app.run("edit.colorSettings", json!({"workingCmyk": file.to_str().unwrap()})).unwrap();
+    // The file is outside every profile folder, so only reading it would give its description.
+    let first = leading(&mut app).remove(0);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(first.ends_with("Studio Press"), "{first}");
+    assert!(!first.contains(Builtin::CoatedFogra39.description()), "{first}");
 }
 
 #[test]
@@ -232,15 +247,26 @@ fn ok_after_another_document_became_active_is_refused_and_changes_neither() {
 fn a_reopened_dialog_keeps_its_opening_document() {
     let mut app = app("rgb");
     let ctx = app.ctx().clone();
+    let first = app.session.active().unwrap().doc.id;
     let (_, _) = open(&mut app);
-    // Opening it again replaces the first; the first's cancellation is drained afterwards.
+    // Opened again on another document, it replaces the first; the first's cancellation is drained afterwards.
+    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
+    let second = app.session.active().unwrap().doc.id;
     let (id, _) = open(&mut app);
     crate::dialogs::take_results(&mut app, &ctx);
-    app.run("file.new", json!({"width": 8, "height": 8, "mode": "rgb"})).unwrap();
-    let other = app.session.active().unwrap().doc.id;
-    let other_before = app.session.color().proof(other).setup.name;
-    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK on another document is refused");
-    assert_eq!(app.session.color().proof(other).setup.name, other_before, "the other document's setup is untouched");
+    let dialog = app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(id).unwrap();
+    dialog.set_field("profile", FieldValue::Text("lab-d50".into()));
+
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().doc.id, first);
+    let first_before = app.session.color().proof(first).setup.name;
+    assert!(crate::dialogs::confirm(&mut app, &ctx, id).is_err(), "OK on the first dialog's document is refused");
+    assert_eq!(app.session.color().proof(first).setup.name, first_before, "the first document's setup is untouched");
+
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().doc.id, second);
+    crate::dialogs::confirm(&mut app, &ctx, id).expect("OK on the replacement's document");
+    assert_eq!(app.session.color().proof(second).setup.name, "lab-d50");
 }
 
 #[test]
