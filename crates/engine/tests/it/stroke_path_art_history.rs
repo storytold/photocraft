@@ -1,0 +1,99 @@
+//! #29342: Stroke Path supports the Art History Brush (`"tool":"artHistoryBrush"`), including multi-subpath one-step
+//! history, Simulate Pressure tapering, long simulated paths within the 4096-point cap, and layer/source refusals.
+
+use photocraft_doc::Document;
+use photocraft_engine::Session;
+use serde_json::json;
+
+fn doc(s: &Session) -> &Document {
+    &s.active().unwrap().doc
+}
+
+fn setup_session(depth: u32) -> Session {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 400, "height": 300, "background": "white", "depth": depth})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 400, "height": 200})).unwrap();
+    s.execute("edit.fill", json!({"color": "#c83228"})).unwrap();
+    s.execute("select.deselect", json!({})).unwrap();
+    // History source defaults to state 1 (white), so stroking restores white strokes onto the red band.
+    s
+}
+
+/// Vertical span `(y_min, y_max, height)` inside the red `0..200` band where strokes painted toward white.
+fn changed_span(d: &Document, x: i32) -> Option<(i32, i32, usize)> {
+    let surf = d.layers[0].surface().unwrap();
+    let ys: Vec<i32> = (0..200).filter(|&y| surf.rgba(x, y)[2] > 0.2).collect();
+    match (ys.first().copied(), ys.last().copied()) {
+        (Some(lo), Some(hi)) => Some((lo, hi, (hi - lo + 1) as usize)),
+        _ => None,
+    }
+}
+
+#[test]
+fn stroke_path_art_history_paints_loose_band_in_one_step_and_tapers_with_simulate_pressure() {
+    let mut plain = setup_session(8);
+    plain.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    let steps = plain.active().unwrap().history.past_len();
+    plain
+        .execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "area": 50, "tolerance": 0, "style": "tightShort", "seed": 7}))
+        .unwrap();
+    assert_eq!(plain.active().unwrap().history.past_len(), steps + 1, "one history state");
+    assert_eq!(plain.active().unwrap().history.undo_label(), Some("Stroke Path"));
+
+    // Loose band extends well past the 20 px brush tip and covers the whole path without gaps.
+    let mut total_height = 0usize;
+    for x in (50..=350).step_by(25) {
+        let span = changed_span(doc(&plain), x).unwrap_or_else(|| panic!("gap in band at x={x}"));
+        total_height = total_height.max(span.2);
+    }
+    assert!(total_height > 40, "expected Art History band wider than 20px tip, got max span {total_height}");
+
+    // Several subpaths still record one "Stroke Path" history step.
+    let mut multi = setup_session(8);
+    multi
+        .execute(
+            "path.set",
+            json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [200, 100]]}, {"closed": false, "knots": [[200, 100], [350, 100]]}]}}),
+        )
+        .unwrap();
+    let steps_multi = multi.active().unwrap().history.past_len();
+    multi
+        .execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "area": 50, "tolerance": 0, "style": "tightShort", "seed": 7}))
+        .unwrap();
+    assert_eq!(multi.active().unwrap().history.past_len(), steps_multi + 1);
+    assert_eq!(multi.active().unwrap().history.undo_label(), Some("Stroke Path"));
+
+    // Simulate Pressure tapers both ends compared to the middle even with pressureSize omitted/false on starting brush.
+    let mut sim = setup_session(8);
+    sim.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    sim.execute(
+        "path.stroke",
+        json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "area": 50, "tolerance": 0, "style": "tightShort", "seed": 7, "simulatePressure": true}),
+    )
+    .unwrap();
+    let mid = changed_span(doc(&sim), 200).expect("middle stroked").2;
+    let start = changed_span(doc(&sim), 50).map_or(0, |s| s.2);
+    let end = changed_span(doc(&sim), 350).map_or(0, |s| s.2);
+    assert!(start < mid && end < mid, "expected Simulate Pressure to taper ends: start={start}, mid={mid}, end={end}");
+}
+
+#[test]
+fn stroke_path_art_history_caps_long_simulated_paths_and_propagates_refusals() {
+    // A long path (> 4096 px) with simulatePressure must not hit paint.artHistoryBrush's 4096-point limit.
+    let mut long = Session::new();
+    long.execute("file.new", json!({"width": 5000, "height": 60, "background": "white", "depth": 8})).unwrap();
+    long.execute("edit.fill", json!({"color": "#c83228"})).unwrap();
+    long.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[10, 30], [4990, 30]]}]}})).unwrap();
+    long.execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 10, "area": 20, "simulatePressure": true, "seed": 1})).unwrap();
+
+    // 32-bit RGB refuses Art History Brush and adds no history state.
+    let mut f32_doc = setup_session(32);
+    f32_doc.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    let before = f32_doc.active().unwrap().history.past_len();
+    assert!(f32_doc.execute("path.stroke", json!({"tool": "artHistoryBrush"})).is_err());
+    assert_eq!(f32_doc.active().unwrap().history.past_len(), before);
+
+    // Parameter spec lists artHistoryBrush.
+    let schema = photocraft_engine::commands::find("path.stroke").unwrap().params;
+    assert!(schema.contains("artHistoryBrush"), "path.stroke schema should list artHistoryBrush: {schema}");
+}

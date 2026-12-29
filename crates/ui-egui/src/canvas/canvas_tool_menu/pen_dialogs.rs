@@ -27,7 +27,7 @@ const COMMANDS: [&str; 7] =
 
 /// The brush-based tools Stroke Path can stroke with: `path.stroke`'s `tool`, its label and the tool
 /// whose brush it paints with.
-const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
+const STROKE_TOOLS: [(&str, &str, Tool); 18] = [
     ("pencil", "Pencil", Tool::Pencil),
     ("brush", "Brush", Tool::Brush),
     ("eraser", "Eraser", Tool::Eraser),
@@ -38,6 +38,7 @@ const STROKE_TOOLS: [(&str, &str, Tool); 17] = [
     ("healingBrush", "Healing Brush", Tool::Healing),
     ("spotHealingBrush", "Spot Healing Brush", Tool::SpotHealing),
     ("historyBrush", "History Brush", Tool::HistoryBrush),
+    ("artHistoryBrush", "Art History Brush", Tool::ArtHistoryBrush),
     ("smudge", "Smudge", Tool::Smudge),
     ("blur", "Blur", Tool::Blur),
     ("sharpen", "Sharpen", Tool::Sharpen),
@@ -377,6 +378,14 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
     }
     let brush = crate::paint_mouse::tool_brush(app, tool);
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
+    if tool == Tool::ArtHistoryBrush
+        && let Some(fields) = params.as_object_mut()
+        && let Some(extra) = crate::retouch_ui::art_history_params(app).as_object()
+    {
+        for (k, v) in extra {
+            fields.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+    }
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;
     result.map(drop)

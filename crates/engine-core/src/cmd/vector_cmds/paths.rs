@@ -1412,6 +1412,7 @@ pub const STROKE_PATH_TOOLS: &[(&str, &str)] = &[
     ("healingBrush", "paint.healingBrush"),
     ("spotHealingBrush", "paint.spotHealing"),
     ("historyBrush", "paint.historyBrush"),
+    ("artHistoryBrush", "paint.artHistoryBrush"),
     ("blur", "paint.blur"),
     ("sharpen", "paint.sharpen"),
     ("smudge", "paint.smudge"),
@@ -1475,15 +1476,24 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
     // path and stops before its end (#29314). This switches it off for these strokes only.
     params.insert("smoothing".into(), Value::Bool(false));
+    // `paint.artHistoryBrush` ignores pressure unless `pressureSize` is enabled (#29342).
+    if cmd == "paint.artHistoryBrush" && simulate {
+        params.insert("pressureSize".into(), Value::Bool(true));
+    }
+    const ART_HISTORY_MAX_POINTS: usize = 4096;
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
         for pl in lines {
-            let pts = stroke_points(&pl.pts, pl.closed, simulate);
+            let mut pts = stroke_points(&pl.pts, pl.closed, simulate);
             if pts.is_empty() {
                 continue;
+            }
+            if cmd == "paint.artHistoryBrush" && pts.len() > ART_HISTORY_MAX_POINTS {
+                let last = pts.len() - 1;
+                pts = (0..ART_HISTORY_MAX_POINTS).map(|k| pts[k * last / (ART_HISTORY_MAX_POINTS - 1)]).collect();
             }
             let mut call = params.clone();
             call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
