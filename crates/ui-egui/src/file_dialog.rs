@@ -448,7 +448,9 @@ impl PhotocraftApp {
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
                 SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
-                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => (last_used_dir(&self.ui.recent_files), None),
+                SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => {
+                    (self.smart_object_source_folder().or_else(|| last_used_dir(&self.ui.recent_files)), None)
+                }
                 _ => (None, document_dir),
             };
             if let Some(dir) = export_start_dir(remembered.as_deref(), fallback, folder_exists) {
@@ -758,13 +760,18 @@ impl PhotocraftApp {
     /// chosen file opens as its own document holding one embedded smart object, in name order,
     /// reporting each failure as File › Open does.
     pub fn open_dialog_as_smart_object(&mut self) -> Result<Value, String> {
-        let request = self.open_many_request();
+        let mut request = self.open_many_request();
+        if let Some(dir) = self.smart_object_opens.last_folder(self.newest_recent().as_ref()).filter(|dir| folder_exists(dir)) {
+            request = request.directory(dir);
+        }
         self.ask_file(request, |app, picked| {
             let Picked::Paths(_) = picked else { return Err(UNEXPECTED.into()) };
             // Each file is a tracked open job like File › Open's, in name order. No `show_if_open`:
             // the file opens as another document even when it is already open.
             let mut paths: Vec<String> = path_strings(&picked).iter().map(|p| crate::file_open::absolute(p)).collect();
             paths.sort_by(|a, b| crate::file_open::natural_cmp(a, b));
+            let newest = app.newest_recent();
+            app.smart_object_opens.remember(&paths, newest);
             let batch = crate::jobs_ui::begin_batch(app);
             for (seq, path) in paths.iter().enumerate() {
                 let order = crate::jobs_ui::OpenOrder { batch, seq };
@@ -776,6 +783,22 @@ impl PhotocraftApp {
             app.sync_views();
             Ok(Value::Null)
         })
+    }
+
+    fn newest_recent(&self) -> Option<NewestRecent> {
+        let path = self.ui.recent_files.first()?.clone();
+        let opened = self.session.prefs().file_handling.recent_opened.get(&path).copied().unwrap_or_default();
+        Some(NewestRecent { path, opened })
+    }
+
+    /// The folder of the file the active document was opened from as a smart object, while that is newer than the
+    /// newest Open Recent entry and the folder is still there.
+    fn smart_object_source_folder(&self) -> Option<String> {
+        let doc = self.session.active()?.doc.id;
+        let files = self.smart_object_opens.files(self.newest_recent().as_ref())?;
+        let origin = self.session.smart_origins.iter().find(|(d, _, origin, _)| *d == doc && files.contains(origin))?;
+        let dir = Path::new(&origin.2).parent().filter(|dir| folder_exists(dir))?;
+        Some(dir.to_string_lossy().into_owned())
     }
 
     /// The File › Open picker: every supported type, several files, starting in the folder of the
@@ -966,6 +989,49 @@ pub(crate) fn export_start_dir(remembered: Option<&str>, document_dir: Option<Pa
     remembered.filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| exists(d)).or(document_dir)
 }
 
+/// The newest Open Recent entry and the time of its last open or save.
+struct NewestRecent {
+    path: String,
+    opened: i64,
+}
+
+/// The files chosen in Open as Smart Object's dialog since a file was last opened or saved another way: the command adds
+/// no Open Recent entry itself (#28407).
+#[derive(Default)]
+pub(crate) struct SmartObjectOpens {
+    files: Vec<String>,
+    newest_recent: Option<NewestRecent>,
+}
+
+impl SmartObjectOpens {
+    fn remember(&mut self, chosen: &[String], newest: Option<NewestRecent>) {
+        if self.followed_by(newest.as_ref()) {
+            self.files.clear();
+        }
+        if self.files.is_empty() {
+            self.newest_recent = newest;
+        }
+        self.files.extend_from_slice(chosen);
+    }
+
+    /// Whether a file was opened or saved after the files. An entry taken off the list, or a cleared list, is no such file.
+    fn followed_by(&self, newest: Option<&NewestRecent>) -> bool {
+        match (newest, &self.newest_recent) {
+            (Some(now), Some(then)) => now.opened > then.opened || (now.opened == then.opened && now.path != then.path),
+            (now, _) => now.is_some(),
+        }
+    }
+
+    /// The files, or `None` once another file was opened or saved after them.
+    fn files(&self, newest: Option<&NewestRecent>) -> Option<&[String]> {
+        (!self.followed_by(newest)).then_some(self.files.as_slice())
+    }
+
+    fn last_folder(&self, newest: Option<&NewestRecent>) -> Option<PathBuf> {
+        self.files(newest)?.last().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
+    }
+}
+
 /// The folder an open dialog starts in: the directory of the most recent file (UI-217-3).
 pub(crate) fn last_used_dir(recent: &[String]) -> Option<String> {
     let dir = Path::new(recent.first()?).parent()?;
@@ -1023,6 +1089,10 @@ fn picked_files(picked: Picked) -> Result<Vec<PickedFile>, String> {
 #[cfg(test)]
 #[path = "file_dialog/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "file_dialog/open_as_smart_object_folder_tests.rs"]
+mod open_as_smart_object_folder_tests;
 
 #[cfg(test)]
 #[path = "file_dialog/open_as_single_file_tests.rs"]
