@@ -252,6 +252,35 @@ fn text_that_is_no_size_keeps_the_previous_value() {
     }
 }
 
+/// `ui.dialog.set` of a size outside 4 to 32000 is held to the nearest end like typed text, not refused; a
+/// size inside the range, or text that is no size, is handled as before.
+#[test]
+fn dialog_automation_clamps_a_size_instead_of_refusing_it() {
+    let (mut h, id) = dialog();
+    let dialog_id = id.value().to_string();
+    for (field, value, kept) in [
+        ("width", 0.0, 4.0),
+        ("width", 99999.0, 32_000.0),
+        ("height", -5.0, 4.0),
+        ("height", 99999.0, 32_000.0),
+        ("width", 120.0, 120.0),
+        ("height", 120.6, 121.0),
+    ] {
+        let ctx = h.ctx.clone();
+        let (request, _rx) = crate::control::ControlRequest::new("ui.dialog.set", json!({"dialog": dialog_id, "field": field, "value": value}));
+        let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.dialog.set replies at once") };
+        assert_eq!(reply["ok"], true, "{field} {value}: {reply}");
+        h.run_steps(3);
+        assert_eq!(number(&h, id, field), Some(kept), "{field} {value}");
+    }
+    let ctx = h.ctx.clone();
+    let (request, _rx) = crate::control::ControlRequest::new("ui.dialog.set", json!({"dialog": dialog_id, "field": "width", "value": "abc"}));
+    let crate::control::Reply::Done(reply) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("ui.dialog.set replies at once") };
+    assert_eq!(reply["ok"], false, "text that is no size is still refused: {reply}");
+    assert_eq!(number(&h, id, "width"), Some(120.0));
+    assert_eq!(ok_board_size(&mut h, id), (120, 121));
+}
+
 /// Only the dialog clamps: the command called with a size of 0 or less still refuses it.
 #[test]
 fn the_command_called_directly_still_refuses_a_size_of_0_or_less() {

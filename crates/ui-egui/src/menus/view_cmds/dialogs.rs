@@ -844,6 +844,19 @@ fn new_artboard_side(side: i64) -> f64 {
     side.clamp(FROM_LAYERS_MIN, FROM_LAYERS_MAX) as f64
 }
 
+/// A number automation writes to New Artboard's `width` or `height` (`ui.dialog.set`), held to the whole pixels from 4
+/// to 32000 before the hosted dialog checks it against the row's bounds, which would refuse it: 0 sets 4 and 99999 sets
+/// 32000, as typed text does. Any other field or value (text, null, the unit) is returned as it is.
+pub(crate) fn new_artboard_size_write(field: &str, value: Value) -> Value {
+    if !matches!(field, "width" | "height") {
+        return value;
+    }
+    match value.as_f64().filter(|size| size.is_finite()) {
+        Some(size) if new_artboard_side(size.round() as i64) != size => json!(new_artboard_side(size.round() as i64)),
+        _ => value,
+    }
+}
+
 /// New Artboard's Width or Height row (#25783), as in the reference application: a px suffix; px, cm,
 /// mm and in read at the document's `ppi`, pt and pica at the app's points per inch. Text that is no
 /// size is refused and the field keeps its value. The row's bounds are 4 to 32000 px and it clamps
@@ -851,9 +864,9 @@ fn new_artboard_side(side: i64) -> f64 {
 /// is in range on every keystroke while the typed text stays until the field is left. A change rule
 /// that rewrote the value instead would replace the text being typed (`1080` became 4080). The row
 /// keeps the standard reading with the edit's start value, so `*2`, `/2` and `+10` apply to the
-/// current size. [`whole_artboard_size`] holds every other edit of the dialog (automation) to the
-/// same sizes, also without a word; only the engine command called directly refuses a size of 0 or
-/// less.
+/// current size. [`whole_artboard_size`] holds arrow steps to the same sizes and
+/// [`new_artboard_size_write`] holds automation writes to them, also without a word; only the engine
+/// command called directly refuses a size of 0 or less.
 fn new_artboard_size_row(units: &craft::ui::runtime::env::Units, key: &'static str, label: &'static str, default: f64, ppi: f64) -> Param {
     use craft::behavior::NumberCodec;
     use craft::ui::runtime::env::LengthUnits;
