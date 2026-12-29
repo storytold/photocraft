@@ -93,13 +93,39 @@ fn latin_stands_upright_one_per_em_by_default() {
     // One em (36 px) per character down a single column.
     let steps: Vec<f32> = l.glyphs.windows(2).map(|w| w[1].y - w[0].y).collect();
     assert!(steps.iter().all(|d| (d - 36.0).abs() < 0.5), "{steps:?}");
-    assert!(l.glyphs.windows(2).all(|w| (w[1].x - w[0].x).abs() < 6.0), "one column: {:?}", l.glyphs);
+    // Each letter is centred on the column (x = 0) by its own width, so a narrow "I" starts
+    // further right than a "V", and none leaves the column's em.
+    assert!(l.glyphs.iter().all(|g| g.x < 0.0 && g.x > -18.0), "one column: {:?}", l.glyphs);
     // Rendered: a narrow stack about 8 em tall, much taller than the rotated word.
     let at = Affine::translate(200.0, 40.0);
     let (_, up) = e.render(&TextLayer { transform: at, ..vertical("VERTICAL", "Inter", 36.0) }, 72.0, PixelFormat::RGBA8);
     let (_, turned) = e.render(&TextLayer { transform: at, ..rotated("VERTICAL", "Inter", 36.0) }, 72.0, PixelFormat::RGBA8);
     assert!(up.rect.width() < 40 && up.rect.height() > 7 * 36, "{:?}", up.rect);
     assert!(up.rect.height() > turned.rect.height() + 50, "{:?} vs {:?}", up.rect, turned.rect);
+}
+
+/// Tracking spaces upright letters down the column and leaves them centred on it; so does the
+/// padding that gives a narrow letter a whole em.
+#[test]
+fn upright_letters_stay_centred_on_the_column_whatever_the_tracking() {
+    let mut e = TextEngine::new();
+    let mut lay = |text: &str, tracking: f32| {
+        let mut t = vertical(text, "Inter", 100.0);
+        for r in &mut t.runs {
+            r.style.tracking = tracking;
+        }
+        let steps: Vec<f32> = e.layout(&t, 72.0).glyphs.windows(2).map(|w| w[1].y - w[0].y).collect();
+        let (_, ink) = e.render(&TextLayer { transform: Affine::translate(200.0, 40.0), ..t }, 72.0, PixelFormat::RGBA8);
+        (steps, f64::from(ink.rect.x0 + ink.rect.x1) / 2.0)
+    };
+    // Letters whose ink is symmetric within their width.
+    for text in ["H", "I", "O", "HH"] {
+        for tracking in [-200.0, 0.0, 200.0, 1000.0] {
+            let (steps, centre) = lay(text, tracking);
+            assert!((centre - 200.0).abs() <= 2.0, "{text} at tracking {tracking}: ink centred at {centre}");
+            assert!(steps.iter().all(|d| (d - (100.0 + tracking / 10.0)).abs() < 0.5), "{text} at tracking {tracking}: {steps:?}");
+        }
+    }
 }
 
 /// An engine with an installed font that joins "fi" into one ligature glyph, and its family.
