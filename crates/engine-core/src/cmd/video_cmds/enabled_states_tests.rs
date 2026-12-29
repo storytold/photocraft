@@ -148,7 +148,7 @@ fn a_frame_erased_with_the_eraser_is_no_longer_painted() {
 #[test]
 fn delete_frame_past_the_last_frame_removes_the_one_shown() {
     let mut s = session();
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    super::tests::short_blank(&mut s, 1);
     paint(&mut s);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     s.execute("timeline.setProps", json!({"duration": 5})).unwrap();
@@ -164,7 +164,7 @@ fn delete_frame_past_the_last_frame_removes_the_one_shown() {
 #[test]
 fn past_the_last_frame_the_commands_act_on_the_one_shown() {
     let mut s = session();
-    s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    super::tests::short_blank(&mut s, 1);
     s.execute("timeline.setProps", json!({"duration": 3})).unwrap();
     set_frame(&mut s, 2);
     paint(&mut s);
