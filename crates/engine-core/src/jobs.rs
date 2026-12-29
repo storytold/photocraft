@@ -2438,11 +2438,24 @@ impl Session {
         out
     }
 
+    /// Pointillize fills the gaps as when one ink is targeted. Capture that swatch before
+    /// dispatching the plates or handing the preview to a session with its own swatches.
+    pub fn supply_ink_filter_colours(&self, id: &str, params: &mut Value) {
+        if id == "filter.pixelate.pointillize" && params.get("background").is_none() {
+            let pair = if self.tools.mask_swatches_active() { self.tools.outer_pair().0 } else { self.tools.other_colors };
+            if !params.is_object() {
+                *params = json!({});
+            }
+            params["background"] = json!(pair[1]);
+        }
+    }
+
     /// Every ink of a Multichannel document is the target (#19850): run `id` on each ink plate in
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+        self.supply_ink_filter_colours(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2996,6 +3009,10 @@ mod mosaic_multichannel_tests;
 #[cfg(test)]
 #[path = "pixelate_multichannel_tests.rs"]
 mod pixelate_multichannel_tests;
+
+#[cfg(test)]
+#[path = "pointillize_multichannel_tests.rs"]
+mod pointillize_multichannel_tests;
 
 #[cfg(test)]
 #[path = "minimum_multichannel_tests.rs"]

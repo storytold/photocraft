@@ -11,11 +11,30 @@ fn channels(doc: &Document) -> Vec<Vec<f32>> {
     doc.channels.iter().map(|c| c.surface.read_region(doc.bounds())).collect()
 }
 
-/// The channels of the Box Blur dialog's preview.
+/// The channels of the dialog's preview.
 fn previewed(app: &mut PhotocraftApp) -> Vec<Vec<f32>> {
     let ctx = app.ctx().clone();
     ensure_filter_preview(app, 0, &ctx).expect("a preview");
     channels(app.filter_preview.as_ref().and_then(|p| p.result.as_deref()).expect("a preview result"))
+}
+
+#[test]
+fn pointillize_previews_the_single_ink_background_in_every_channel() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    app.session.execute("channel.target", json!({"channel": 0})).unwrap();
+    app.session.tools.background = [0.45, 0.45, 0.45, 1.0];
+    app.session.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let command = "filter.pixelate.pointillize";
+    let before = channels(&app.session.active().unwrap().doc);
+    crate::filter_dialog::open(&mut app, command).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let preview = previewed(&mut app);
+    assert!(preview.iter().zip(&before).all(|(p, b)| p != b));
+    app.run(command, json!({})).unwrap();
+    assert_eq!(channels(&app.session.active().unwrap().doc), preview);
 }
 
 #[test]
