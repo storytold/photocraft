@@ -841,7 +841,8 @@ fn invoke_document_command(app: &mut PhotocraftApp, id: &str, params: &Value) ->
         "window.newWindowForDocument" => Some((|| {
             let doc = app.session.active_index().ok_or_else(|| no_document("no document"))?;
             let wid = app.ui.alloc_id();
-            let view = app.ui.views[doc].clone();
+            // As in Arrange › New Window, a new window starts unmirrored.
+            let view = crate::state::View { flip_horizontal: false, ..app.ui.views[doc].clone() };
             app.ui.windows.push(crate::state::DocWindow { id: wid, document: doc, view, open: true, floating: false, focused: false, position: None });
             Ok(json!({"window": wid}))
         })()),
@@ -1572,7 +1573,7 @@ fn paste_from_menu(app: &mut PhotocraftApp) -> EngineResult<Value> {
 fn drawn_view(app: &PhotocraftApp) -> Option<craft::behavior::CanvasView> {
     crate::canvas::active_view(app).or_else(|| {
         let view = app.session.active_index().and_then(|i| app.ui.views.get(i))?;
-        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), app.ui.view.flip_horizontal, app.ui.view.display_aspect()))
+        Some(view.canvas_view(app.last_canvas_rect, app.canvas_ppp(), view.flip_horizontal, app.ui.view.display_aspect()))
     })
 }
 
