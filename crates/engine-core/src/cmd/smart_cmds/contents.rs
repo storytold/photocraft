@@ -701,12 +701,35 @@ pub fn contents_of(doc: &Document, id: LayerId) -> Result<(String, Arc<Vec<u8>>)
     source_bytes(&doc.metadata, &smart(doc, id)?.source).ok_or_else(|| other("the smart object's contents are unavailable"))
 }
 
-/// Writes the smart object's file as it is. To a path with another extension (a `.png` for
-/// `.psb` or `.pcraft` contents) the contents are opened and exported in that format instead.
-pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = path_param("layer.smartObjects.exportContents", p)?;
-    let id = layer_param(s, p)?;
-    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+/// Whether the contents are a document PhotoCraft stored itself (converted layers, or contents saved from Edit
+/// Contents) instead of a file that was placed. Both are held under a `.pcraft` name; a `.pcraft` file saved by
+/// File › Save carries a preview, and stored contents never do ([`encode_source`]).
+fn stored_by_photocraft(file_name: &str, bytes: &[u8]) -> bool {
+    let native = std::path::Path::new(file_name).extension().is_some_and(|e| e.eq_ignore_ascii_case(photocraft_format::EXTENSION));
+    native && photocraft_format::is_pcraft(bytes) && matches!(photocraft_format::read_thumbnail(bytes), Ok(None))
+}
+
+/// The file name Export Contents suggests for the contents `file_name` (#26913): a placed file's own name, and
+/// `<name>.psb` for contents PhotoCraft stored itself ([`stored_by_photocraft`]), which [`contents_for_path`] then
+/// writes as a PSB that other applications open.
+pub fn export_contents_name(file_name: &str, bytes: &[u8]) -> String {
+    match file_name.rsplit_once('.') {
+        Some((stem, _)) if stored_by_photocraft(file_name, bytes) => format!("{stem}.psb"),
+        _ => file_name.to_string(),
+    }
+}
+
+/// What Export Contents writes to a path ([`contents_for_path`]).
+pub struct ExportedContents {
+    pub bytes: Arc<Vec<u8>>,
+    /// `None`: the file as it is. Else it was converted, and this is what the format could not keep.
+    pub warnings: Option<Vec<String>>,
+}
+
+/// The bytes Export Contents writes to `path` for the contents `file_name`: the file as it is when `path` has its
+/// extension or none. To a path with another extension (a `.png` or `.psb` for `.pcraft` contents) the contents are
+/// opened and exported in that format instead.
+pub fn contents_for_path(s: &Session, file_name: &str, bytes: &Arc<Vec<u8>>, path: &str) -> Result<ExportedContents> {
     let ext = |f: &str| {
         let e = std::path::Path::new(f).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
         e.map(|e| match e.as_str() {
@@ -715,16 +738,27 @@ pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
             _ => e,
         })
     };
-    if ext(path).is_none() || ext(path) == ext(&name) {
-        crate::file_cmds::write_file(path, &bytes)?;
-        return Ok(json!({"path": path, "fileName": name, "bytes": bytes.len(), "converted": false}));
+    if ext(path).is_none() || ext(path) == ext(file_name) {
+        return Ok(ExportedContents { bytes: bytes.clone(), warnings: None });
     }
-    let (contents, mut warnings) = decode_source_with_warnings(&name, &bytes)?;
+    let (contents, mut warnings) = decode_source_with_warnings(file_name, bytes)?;
     let r = photocraft_io::export(&contents, path, &photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() })
         .map_err(|e| other(format!("can't export the contents as {}: {e}", base_name(path))))?;
-    crate::file_cmds::write_file(path, &r.bytes)?;
     warnings.extend(r.warnings);
-    Ok(json!({"path": path, "fileName": name, "bytes": r.bytes.len(), "converted": true, "warnings": warnings}))
+    Ok(ExportedContents { bytes: Arc::new(r.bytes), warnings: Some(warnings) })
+}
+
+/// Writes the smart object's file as it is, or converted by the path's extension ([`contents_for_path`]).
+pub(super) fn export_contents(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = path_param("layer.smartObjects.exportContents", p)?;
+    let id = layer_param(s, p)?;
+    let (name, bytes) = contents_of(&s.active().ok_or(EngineError::NoDocument)?.doc, id)?;
+    let ExportedContents { bytes: written, warnings } = contents_for_path(s, &name, &bytes, path)?;
+    crate::file_cmds::write_file(path, &written)?;
+    Ok(match warnings {
+        None => json!({"path": path, "fileName": name, "bytes": written.len(), "converted": false}),
+        Some(warnings) => json!({"path": path, "fileName": name, "bytes": written.len(), "converted": true, "warnings": warnings}),
+    })
 }
 
 /// The smart object Edit Contents opens: `layer`, else the top-most selected smart object.
@@ -995,3 +1029,7 @@ mod embed_linked_same_file_tests;
 #[cfg(test)]
 #[path = "replace_layer_name_tests.rs"]
 mod replace_layer_name_tests;
+
+#[cfg(test)]
+#[path = "export_contents_converted_layer_tests.rs"]
+mod export_contents_converted_layer_tests;
