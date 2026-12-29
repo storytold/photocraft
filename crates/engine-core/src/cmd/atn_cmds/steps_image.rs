@@ -1,5 +1,5 @@
 use super::descriptors::{
-    PX, Target, ang, boolean, class, code, desc, enm, enumerated, get_bool, get_enum, get_list, get_num, get_obj, get_ref, jbool, jnum, jstr, layer_ref,
+    PCT, PX, Target, ang, boolean, class, code, desc, enm, enumerated, get_bool, get_enum, get_list, get_num, get_obj, get_ref, jbool, jnum, jstr, layer_ref,
     layer_target, long, num, pct, px, ref_class, target, trimmed,
 };
 use super::events::pixel_target;
@@ -62,6 +62,23 @@ pub(super) fn transform_from(d: &Descriptor) -> Mapped {
             p.insert("reference".into(), reference.into());
         }
     }
+    // A content-aware scale uses the same frame and offsets but a different operation.
+    // Keep a step with unknown geometry intact instead of replaying an ordinary transform.
+    // With only an offset, keep the translation path (including fractional moves).
+    let move_only = ref_class(r).as_deref() == Some("Lyr")
+        && (d.get("null").is_none() || get_ref(d, "null").is_some())
+        && get_obj(d, "Ofst").is_some_and(|offset| only_keys(offset, &["Hrzn", "Vrtc"]))
+        && p.contains_key("dx")
+        && p.contains_key("dy")
+        && only_keys(d, &["null", "contentAware", "Ofst", "FTcs", "Intr", "Amnt", "amount", "skinTone"]);
+    match setting(d, "contentAware", boolean, false) {
+        Some(true) if move_only => {}
+        Some(true) => {
+            return content_aware_scale_from(d, r, p).map_or(unsupported, |params| step("edit.contentAwareScale", params));
+        }
+        None => return unsupported,
+        Some(false) => {}
+    }
     // The resampling applies to a selection as much as to a layer (#7515).
     // Photoshop's bicubic variants are kept (the transforms render them as Bicubic, and they export
     // back unchanged); Automatic and Preserve Details become the nearest bicubic choice. Dropping
@@ -96,8 +113,58 @@ pub(super) fn transform_from(d: &Descriptor) -> Mapped {
     }
 }
 
+fn content_aware_scale_from(d: &Descriptor, r: &[ReferenceItem], mut p: Map<String, Value>) -> Option<Value> {
+    if !only_keys(d, &["null", "contentAware", "Wdth", "Hght", "Ofst", "FTcs", "Amnt", "amount", "skinTone"])
+        || ref_class(r).as_deref() != Some("Lyr")
+        || (d.get("null").is_some() && get_ref(d, "null").is_none())
+        || (d.get("Wdth").is_none() && d.get("Hght").is_none())
+        || (d.get("Amnt").is_some() && d.get("amount").is_some())
+    {
+        return None;
+    }
+    if d.get("Ofst").is_some() && (!only_keys(get_obj(d, "Ofst")?, &["Hrzn", "Vrtc"]) || !p.contains_key("dx") || !p.contains_key("dy")) {
+        return None;
+    }
+    let percent = |v: &D| match v {
+        D::UnitFloat { unit: PCT, .. } | D::Double(_) | D::Integer(_) => num(v),
+        _ => None,
+    };
+    for key in ["Wdth", "Hght"] {
+        if setting(d, key, percent, 100.0)? <= 0.0 {
+            return None;
+        }
+    }
+    let amount = setting(d, if d.get("amount").is_some() { "amount" } else { "Amnt" }, percent, 100.0)?;
+    if !(0.0..=100.0).contains(&amount) {
+        return None;
+    }
+    p.extend(layer_target(r)?);
+    p.entry("reference").or_insert_with(|| "center".into());
+    p.insert("amount".into(), amount.into());
+    p.insert("protectSkinTones".into(), setting(d, "skinTone", boolean, false)?.into());
+    Some(Value::Object(p))
+}
+
 /// Export relative transforms with frame anchors, refusing unsupported geometry and targets.
 pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
+    let content_aware = id == "edit.contentAwareScale";
+    if content_aware {
+        // Absolute placement, explicit dimensions and a protection channel cannot
+        // be represented by the relative transform that we import.
+        // A layer reference cannot preserve an explicit pixel target. Keep those steps native.
+        let allowed = ["layer", "reference", "dx", "dy", "scaleX", "scaleY", "amount", "protectSkinTones"];
+        if !p.as_object()?.keys().all(|k| allowed.contains(&k.as_str()))
+            // Adding an anchor to a native scale would change its lock and selection policy on reload.
+            || !crate::edit_menu_cmds::relative_content_aware_scale(p)
+            || !["scaleX", "scaleY"].iter().any(|k| p.get(*k).is_some())
+            || ["dx", "dy", "scaleX", "scaleY", "amount"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_number()))
+            || p.get("protectSkinTones").is_some_and(|v| !v.is_boolean())
+            || ["scaleX", "scaleY"].iter().any(|k| jnum(p, k).is_some_and(|v| v <= 0.0))
+            || jnum(p, "amount").is_some_and(|v| !(0.0..=100.0).contains(&v))
+        {
+            return None;
+        }
+    }
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     if ["quad", "corners", "matrix", "rect"].iter().any(|k| given(k)) {
         return None;
@@ -115,16 +182,22 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
     let target = match id {
         // The `Trnf` descriptor has no field for a mask, Quick Mask or alpha channel target; a
         // layer reference would transform the layer's pixels instead.
-        "edit.transform" if !pixel_target(p) => return None,
-        "edit.transform" => layer_ref(p)?,
+        "edit.transform" | "edit.contentAwareScale" if pixel_target(p) => layer_ref(p)?,
         "select.transformSelection" => D::Reference(vec![ReferenceItem::Property { class: class("Chnl"), key: code("fsel") }]),
         _ => return None,
     };
     let reference = match p.get("reference").filter(|v| !v.is_null()) {
         Some(v) => lookup_back(TRANSFORM_REFERENCE, v.as_str()?)?,
+        None if content_aware => "Qcs0",
         None => "Qcsa",
     };
     let mut d = desc("null").with("null", target).with("FTcs", enm("QCSt", reference));
+    if content_aware {
+        d = d
+            .with("contentAware", D::Boolean(true))
+            .with("Amnt", pct(jnum(p, "amount").unwrap_or(100.0)))
+            .with("skinTone", D::Boolean(jbool(p, "protectSkinTones").unwrap_or(false)));
+    }
     d = d.with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(jnum(p, "dx").unwrap_or(0.0))).with("Vrtc", px(jnum(p, "dy").unwrap_or(0.0)))));
     for (key, param) in [("Wdth", "scaleX"), ("Hght", "scaleY")] {
         if let Some(v) = jnum(p, param) {

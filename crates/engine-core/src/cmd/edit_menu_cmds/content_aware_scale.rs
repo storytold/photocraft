@@ -23,6 +23,59 @@ struct CasPlan {
     skin_tones: bool,
 }
 
+/// A recorded transform uses a relative placement. The native command can also
+/// supply scale percentages without opting into transform playback.
+pub(crate) fn relative_content_aware_scale(p: &Value) -> bool {
+    ["reference", "dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
+}
+
+/// A reopened selection can lose the rectangle recorded by a solid fill.
+/// Prove solidity a tile at a time before using its bounding box as the edit boundary.
+fn solid_selection(mask: &Surface) -> Result<bool> {
+    if mask.readable_solid_selection().is_some() {
+        return Ok(true);
+    }
+    let bounds = mask.content_bounds();
+    mask.scratch_health().map_err(EngineError::Other)?;
+    if bounds.is_empty() || bounds.tile_count() > mask.tile_count() as u64 || mask.default_pixel().first() != Some(&0.0) {
+        return Ok(false);
+    }
+    for tile in bounds.tiles() {
+        if !mask.try_read_region(tile.rect().intersect(&bounds))?.iter().all(|&v| v == 1.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn check_relative_target(s: &Session, p: &Value, doc: &Document, id: LayerId) -> Result<()> {
+    if p.get("target").and_then(Value::as_str).is_some_and(|name| name != "pixels")
+        || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels
+        || (p.get("target").is_none() && !crate::distort_cmds::names_layer(p) && crate::channel_cmds::targeted_channel(s).is_some())
+    {
+        return Err(EngineError::Other("Relative Content-Aware Scale requires a pixel layer target.".into()));
+    }
+    if doc.mode == photocraft_color::ColorMode::Indexed {
+        return Err(EngineError::Other("Relative Content-Aware Scale cannot preserve the indexed colour table.".into()));
+    }
+    if crate::layer_multi_cmds::move_targets(doc, &[id]).iter().any(|&other| other != id) {
+        return Err(EngineError::Other("Relative Content-Aware Scale cannot transform linked layers together.".into()));
+    }
+    Ok(())
+}
+
+// Refuse while dispatch can still restore a floating selection. Read at most
+// one tile at a time and stop as soon as the first visible pixel is found.
+fn check_selected_pixels(surf: &Surface, region: Rect) -> Result<()> {
+    for tile in region.tiles() {
+        let pixels = surf.try_read_region(tile.rect().intersect(&region))?;
+        if pixels.chunks_exact(surf.format().channels()).any(|px| px.last().is_some_and(|a| *a > 0.0)) {
+            return Ok(());
+        }
+    }
+    Err(EngineError::Other("There are no layer pixels in the selection to scale.".into()))
+}
+
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
@@ -35,13 +88,31 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let id = content_aware_scale_layer(s, id).map_err(EngineError::Other)?;
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Relative action playback used to go through Free Transform. Preserve its position lock
+    // and refuse a mask that the rectangular scale operation would erase outside the selection.
+    let relative = relative_content_aware_scale(p);
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if relative {
+        check_relative_target(s, p, &doc, id)?;
+        if layer.mask.as_ref().is_some_and(|mask| mask.linked) || layer.vector_mask.as_ref().is_some_and(|mask| mask.linked) {
+            return Err(EngineError::Other("Relative Content-Aware Scale cannot transform a linked mask.".into()));
+        }
+        match &doc.selection {
+            None if doc.effective_locks(id).position => return Err(EngineError::Other("The layer position is locked.".into())),
+            Some(mask) if !solid_selection(mask)? => {
+                return Err(EngineError::Other("Relative Content-Aware Scale requires a solid rectangular selection or no selection.".into()));
+            }
+            _ => {}
+        }
+    }
     // Only the shown pixels would be scaled, and they must stay one of the layer's variations.
-    if doc.layer(id).is_some_and(|l| l.generative.is_some()) {
+    if layer.generative.is_some() {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
+    let surf = layer.surface().ok_or(EngineError::NoLayer(id))?;
     let region = match &doc.selection {
         Some(sel) => sel.content_bounds().intersect(&doc.bounds()),
+        None if relative => crate::transform_cmds::whole_layer_bounds(&doc, layer),
         None => surf.content_bounds(),
     };
     if region.is_empty() {
@@ -60,16 +131,44 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         Ok(v.round() as u32)
     };
     let (nw, nh) = (dim("width", "scaleX", w)?, dim("height", "scaleY", h)?);
-    let at = |k: &str, cur: i32| -> Result<i32> {
-        match p.get(k).filter(|v| !v.is_null()) {
-            None => Ok(cur),
-            Some(v) => match v.as_f64() {
-                Some(x) if (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(&x) => Ok(x.round() as i32),
-                _ => Err(bad(cmd, format!("`{k}` must be a number of px within ±300000"))),
-            },
-        }
+    // Recorded transforms keep a point of the old box fixed, then translate it (#30955).
+    // The ordinary command keeps its top-left default and absolute placement.
+    let (ax, ay) = match p.get("reference") {
+        None | Some(Value::Null) => (0.0, 0.0),
+        Some(Value::String(name)) => crate::image_cmds::anchor_factors(cmd, name).map_err(|_| bad(cmd, "`reference` must name a point on the box"))?,
+        _ => return Err(bad(cmd, "`reference` must name a point on the box")),
     };
-    let dst = Rect::from_xywh(at("x", region.x0)?, at("y", region.y0)?, nw, nh);
+    let at = |key: &str, delta: &str, cur: i32, shift: f64| -> Result<i32> {
+        let absolute = p.get(key).filter(|v| !v.is_null());
+        let offset = p.get(delta).filter(|v| !v.is_null());
+        let pos = match (absolute, offset) {
+            (Some(_), Some(_)) => return Err(bad(cmd, format!("use either `{key}` or `{delta}`"))),
+            (Some(v), None) => v.as_f64(),
+            (None, Some(v)) => v.as_f64().map(|d| f64::from(cur) + shift + d),
+            (None, None) if !relative && shift == 0.0 => return Ok(cur),
+            (None, None) => Some(f64::from(cur) + shift),
+        };
+        // An absolute coordinate on one axis keeps native rounding even when the
+        // other axis is an offset from a recorded reference point.
+        let relative_axis = relative && absolute.is_none();
+        let parameter = if relative_axis { delta } else { key };
+        pos.filter(|x| (-CAS_POSITION_LIMIT..=CAS_POSITION_LIMIT).contains(x))
+            .map(|x| if relative_axis { (x + 0.5).floor() as i32 } else { x.round() as i32 })
+            .ok_or_else(|| bad(cmd, format!("`{parameter}` must place the box within ±300000 px")))
+    };
+    let x = at("x", "dx", region.x0, (w as f64 - f64::from(nw)) * ax)?;
+    let y = at("y", "dy", region.y0, (h as f64 - f64::from(nh)) * ay)?;
+    let dst = Rect::from_xywh(x, y, nw, nh);
+    if relative {
+        // Both rectangles become dense float buffers, even when the stored layer is sparse.
+        let format = PixelFormat::new(surf.format().mode, photocraft_color::SampleType::F32, true);
+        let identity = crate::smart_cmds::affine_homography(&photocraft_geom::Affine::IDENTITY);
+        crate::transform_cmds::check_budget(region, &identity, "scale source", format)?;
+        crate::transform_cmds::check_budget(dst, &identity, "scale result", format)?;
+        if doc.selection.is_some() && surf.format().alpha {
+            check_selected_pixels(surf, region)?;
+        }
+    }
     let amount = f32_or(p, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
     // Protection: an alpha channel and/or skin tones.
     let protect = match p.get("protect").filter(|v| !v.is_null() && v.as_str() != Some("none")) {
@@ -125,6 +224,7 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let (nw, nh) = (dst.width() as usize, dst.height() as usize);
     let label = "Content-Aware Scale";
     let background = s.tools.background;
+    let selected_transform = doc.selection.is_some() && relative_content_aware_scale(p);
     // A background job when started with `Session::start` (#210): seam carving runs on a worker
     // against the document snapshot and checks for cancellation before every seam.
     crate::jobs::run(
@@ -134,7 +234,7 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
         move |ctx| {
             ctx.progress(0.0, label);
             let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
-            let img = surf.read_region(region);
+            let img = surf.try_read_region(region)?;
             let protect: Option<Vec<f32>> =
                 protect_mask.map(|m| (0..w * h).map(|i| m.sample_channel(region.x0 + (i % w) as i32, region.y0 + (i / w) as i32, 0)).collect());
             cas_pixels(ctx, label, &img, (w, h), surf.format(), protect, skin_tones, (nw, nh), amount)
@@ -146,12 +246,19 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 writable_surface(doc, id)?;
                 crate::edit_cmds::clear_area(doc, id, region, None, background)?;
                 let surf = writable_surface(doc, id)?;
-                surf.write_region(dst, &out);
+                if selected_transform && surf.format().alpha {
+                    // A transformed selection floats over the remaining layer pixels.
+                    let mut moved = Surface::new(surf.format());
+                    moved.try_write_region(dst, &out)?;
+                    crate::transform_cmds::composite_over_checked(surf, &moved, &Default::default())?;
+                } else {
+                    surf.try_write_region(dst, &out)?;
+                }
                 surf.prune();
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
                 // solid rectangle does; any other selection stays as it was. An unreadable scratch
                 // tile in another document neither hides this proof nor stops the new one.
-                if doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
+                if selected_transform || doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
                     let moved = dst.intersect(&doc.bounds());
                     // A box wholly off the canvas leaves no selection, never an empty one.
                     doc.selection = if moved.is_empty() {

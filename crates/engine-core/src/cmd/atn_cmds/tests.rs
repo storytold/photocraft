@@ -1322,6 +1322,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("select.editInQuickMaskMode", json!({"on": false})),
         ("edit.transform", json!({"dx": 10, "dy": -5, "scaleX": 50, "scaleY": 75, "rotate": 12.5, "interpolation": "bicubic"})),
         ("edit.transform", json!({"layer": "Shadow", "dx": 0, "dy": 0, "scaleX": 200})),
+        ("edit.contentAwareScale", json!({"dx": 5, "dy": -2, "scaleX": 50, "scaleY": 75, "reference": "topLeft", "amount": 75, "protectSkinTones": true})),
         ("select.transformSelection", json!({"dx": 3, "dy": 4, "scaleX": 110, "scaleY": 110, "rotate": -30})),
         (
             "image.applyImage",
@@ -5237,6 +5238,332 @@ fn make_document_duplicate_stops_the_action() {
     let st = s.active().unwrap();
     assert_eq!(st.doc.mode, photocraft_color::ColorMode::Rgb, "Convert Mode never ran after the stopped step");
     assert_eq!(st.doc.layers.len(), 2, "Flatten Image never ran after the stopped step");
+}
+
+/// Content-aware transforms use the layer bounds at playback, including when the
+/// recorded reference is the centre (#30955).
+#[test]
+fn content_aware_transform_plays_about_its_reference_with_its_offset() {
+    use photocraft_geom::Rect;
+    for (anchor, height, dx, dy, expected) in [("Qcsa", 100.0, 0.0, 0.0, Rect::new(60, 20, 140, 80)), ("Qcs2", 50.0, -5.0, 7.0, Rect::new(95, 57, 175, 87))] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let layer = s
+            .edit("paint", |doc, active| {
+                let id = active.unwrap();
+                doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(20, 20, 180, 80), &[0.8, 0.6, 0.5, 1.0]);
+                Ok(id)
+            })
+            .unwrap();
+        let d = desc("null")
+            .with("null", target_ref("Lyr "))
+            .with("contentAware", D::Boolean(true))
+            .with("Wdth", pct(50.0))
+            .with("Hght", pct(height))
+            .with("FTcs", enm("QCSt", anchor))
+            .with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(dx)).with("Vrtc", px(dy))))
+            .with("Amnt", pct(75.0))
+            .with("skinTone", D::Boolean(true));
+        let action = mapped_recording("Trnf", d).actions.remove(0);
+        let step = &action.steps[0];
+        assert_eq!(step.command, "edit.contentAwareScale");
+        assert_eq!(step.params["amount"], 75.0);
+        assert_eq!(step.params["protectSkinTones"], true);
+        let (bytes, _) = export("Scale", &[&action], &[], true).unwrap();
+        let saved = atn::parse(&bytes).unwrap();
+        let item = &saved.actions[0].items[0];
+        assert!(item.event.is("Trnf") || item.event.is("transform"));
+        assert_eq!(get_bool(item.descriptor.as_ref().unwrap(), "contentAware"), Some(true));
+        assert_eq!(import(&bytes).unwrap().actions[0].steps, action.steps);
+        s.actions_mut().list.push(action).unwrap();
+        let r = s.execute("actions.play", json!({"action": "A"})).unwrap();
+        assert_eq!(r["ran"], 1, "{r}");
+        assert_eq!(s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().content_bounds(), expected);
+    }
+}
+
+#[test]
+fn content_aware_move_only_keeps_the_translation() {
+    let d = desc("null").with("contentAware", D::Boolean(true)).with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(10.0)).with("Vrtc", px(5.0))));
+    let action = mapped_recording("Trnf", d).actions.remove(0);
+    assert_eq!(action.steps[0], ActionStep::new("layer.translate", json!({"dx": 10, "dy": 5})));
+}
+
+#[test]
+fn content_aware_transform_refuses_a_locked_layer_or_a_hole_in_the_selection_before_editing() {
+    use photocraft_geom::Rect;
+    use photocraft_raster::Surface;
+    for locked in [true, false] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 11, 7), &[0.8, 0.6, 0.5, 1.0]);
+            layer.locks.position = locked;
+            if !locked {
+                let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+                sel.fill_rect(Rect::new(1, 1, 11, 7), &[1.0]);
+                sel.fill_rect(Rect::new(2, 2, 3, 3), &[0.0]);
+                doc.selection = Some(sel);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let d = desc("null").with("contentAware", D::Boolean(true)).with("Wdth", pct(50.0));
+        let action = mapped_recording("Trnf", d).actions.remove(0);
+        let step = &action.steps[0];
+        let revision = s.active().unwrap().revision;
+        assert!(s.execute(&step.command, step.params.clone()).is_err());
+        assert_eq!(s.active().unwrap().revision, revision);
+    }
+}
+
+#[test]
+fn content_aware_scale_keeps_native_placement_and_lock_semantics_across_reload() {
+    let scale = ActionStep::new("edit.contentAwareScale", json!({"scaleX": 50}));
+    let placed = ActionStep::new("edit.contentAwareScale", json!({"width": 5, "height": 8, "x": 1, "y": 2, "protect": "none"}));
+    let explicit = ActionStep::new("edit.contentAwareScale", json!({"scaleX": 50, "target": "pixels", "reference": "center"}));
+    let action = Action::new("Native", vec![scale, placed, explicit]);
+    let (bytes, _) = export("Native", &[&action], &[], false).unwrap();
+    let restored = import(&bytes).unwrap().actions.remove(0);
+    assert_eq!(restored.steps, action.steps);
+    for step in [&action.steps[0], &restored.steps[0]] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(1, 1, 11, 7), &[0.8, 0.6, 0.5, 1.0]);
+            layer.locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute(&step.command, step.params.clone()).unwrap();
+    }
+}
+
+#[test]
+fn content_aware_transform_uses_visible_extent_only_for_relative_placement() {
+    use photocraft_geom::Rect;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(20, 20, 100, 80), &[0.8, 0.6, 0.5, 1.0]);
+        surf.write_pixel(179, 40, &[1.0, 0.0, 0.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    let cmd = "edit.contentAwareScale";
+    let native = s.execute(cmd, json!({"scaleX":50})).unwrap();
+    assert_eq!(native["bounds"], json!([20, 20, 80, 60]));
+    s.undo();
+    let recorded = s.execute(cmd, json!({"scaleX":50,"reference":"center"})).unwrap();
+    assert_eq!(recorded["bounds"], json!([40, 20, 40, 60]));
+}
+
+#[test]
+fn content_aware_transform_keeps_destination_pixels_under_transparency_and_refuses_linked_masks() {
+    use photocraft_geom::Rect;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s
+        .edit("paint", |doc, active| {
+            let id = active.unwrap();
+            let pixels = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            pixels.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            pixels.fill_rect(Rect::new(2, 0, 3, 1), &[1.0, 0.0, 0.0, 0.5]);
+            pixels.fill_rect(Rect::new(11, 0, 13, 1), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(id)
+        })
+        .unwrap();
+    let d = desc("null")
+        .with("contentAware", D::Boolean(true))
+        .with("Wdth", pct(100.0))
+        .with("Hght", pct(100.0))
+        .with("Amnt", pct(0.0))
+        .with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(10.0)).with("Vrtc", px(0.0))));
+    let action = mapped_recording("Trnf", d).actions.remove(0);
+    let step = &action.steps[0];
+    s.execute("select.rect", json!({"x":0,"y":0,"width":3,"height":1})).unwrap();
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let mut s = crate::session();
+    s.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
+    s.execute(&step.command, step.params.clone()).unwrap();
+    let pixels = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(pixels.pixel(0, 0)[3], 0.0);
+    assert_eq!(pixels.pixel(1, 0)[3], 0.0);
+    assert_eq!(pixels.pixel(2, 0)[3], 0.0);
+    assert_eq!(pixels.pixel(10, 0), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(pixels.pixel(11, 0), [0.0, 0.0, 1.0, 1.0]);
+    let mixed = pixels.pixel(12, 0);
+    for (actual, expected) in mixed.iter().zip([0.5, 0.0, 0.5, 1.0]) {
+        assert!((actual - expected).abs() <= 1.0 / 255.0, "{mixed:?}");
+    }
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 0, 13, 1));
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute(&step.command, step.params.clone()).is_err());
+    assert_eq!(s.active().unwrap().revision, revision);
+}
+
+#[test]
+fn content_aware_transform_preserves_the_requested_target_or_refuses_before_editing() {
+    let cmd = "edit.contentAwareScale";
+    for case in ["alpha", "quick mask", "linked", "empty", "indexed"] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 8, "background": "white"})).unwrap();
+        let mut params = json!({"scaleX": 50, "reference": "center", "amount": 0});
+        if case == "indexed" {
+            s.execute("image.mode.indexedColor", json!({})).unwrap();
+            s.execute("select.rect", json!({"x": 1, "y": 1, "width": 6, "height": 4})).unwrap();
+        } else {
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.execute("layer.new.layer", json!({})).unwrap();
+            s.edit("paint", |doc, active| {
+                let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+                for x in [0, 11] {
+                    surface.fill_rect(photocraft_geom::Rect::new(x, 0, x + 1, 8), &[0.9, 0.2, 0.1, 1.0]);
+                }
+                Ok(())
+            })
+            .unwrap();
+            match case {
+                "linked" => {
+                    let id = s.active().unwrap().active_layer.unwrap();
+                    s.edit("link", |doc, _| {
+                        for layer in doc.layers.iter_mut().rev().take(2) {
+                            layer.link_group = Some(1);
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                    params["layer"] = json!(id.0);
+                }
+                "alpha" => {
+                    s.execute("channel.new", json!({"name": "Alpha", "fill": "black"})).unwrap();
+                    s.execute("channel.target", json!({"channel": 0})).unwrap();
+                }
+                "quick mask" => {
+                    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+                }
+                _ => {
+                    s.execute("select.rect", json!({"x": 2, "y": 1, "width": 6, "height": 4})).unwrap();
+                }
+            }
+        }
+        let revision = s.active().unwrap().revision;
+        assert!(s.execute(cmd, params).is_err(), "{case}");
+        assert_eq!(s.active().unwrap().revision, revision, "{case}");
+    }
+}
+
+#[test]
+fn content_aware_transform_refusal_keeps_the_moved_piece_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    for _ in 0..2 {
+        s.execute("layer.new.layer", json!({})).unwrap();
+    }
+    s.edit("link", |doc, active| {
+        for layer in doc.layers.iter_mut().rev().take(2) {
+            layer.link_group = Some(3);
+        }
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(1, 1, 8, 6), &[0.3, 0.7, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx":2, "dy":1})).unwrap();
+    let history = s.active().unwrap().history.past_len();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let error = s.execute("edit.contentAwareScale", json!({"layer":layer.0,"scaleX":50,"reference":"center"})).unwrap_err();
+    assert!(error.to_string().contains("linked"), "{error}");
+    assert!(matches!(s.start("edit.contentAwareScale",json!({"layer":layer.0,"scaleX":50,"reference":"center"})), Err(e) if e.to_string().contains("linked")));
+    let st = s.active().unwrap();
+    assert_eq!(st.history.past_len(), history);
+    assert_eq!(crate::float_cmds::floating(st).unwrap().offset, (2, 1));
+}
+
+#[test]
+fn content_aware_transform_of_an_empty_area_keeps_another_layers_float() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        for (id, rect) in [(target, photocraft_geom::Rect::new(10, 1, 12, 6)), (active.unwrap(), photocraft_geom::Rect::new(1, 1, 8, 6))] {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(rect, &[0.3, 0.7, 0.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx":2, "dy":1})).unwrap();
+    let snapshot = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        (st.revision, st.history.past_len(), crate::float_cmds::floating(st).map(|f| (f.layer, f.offset)))
+    };
+    let before = snapshot(&s);
+    assert!(before.2.is_some());
+    let error = match s.start("edit.contentAwareScale", json!({"layer":target.0,"scaleX":50,"reference":"center"})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id).unwrap_err(),
+        Err(e) => e,
+        Ok(_) => panic!("scaled an empty area"),
+    };
+    assert!(error.to_string().contains("no layer pixels"), "{error}");
+    assert_eq!(snapshot(&s), before);
+}
+
+#[test]
+fn content_aware_transform_rounds_moves_up_and_names_invalid_params() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let bounds = doc.bounds();
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let cmd = "edit.contentAwareScale";
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute(cmd, json!({"target":"vectorMask","dx":1})).is_err());
+    assert_eq!(s.active().unwrap().revision, revision);
+    for key in ["reference", "dx", "dy"] {
+        let mut p = json!({"scaleX": 100});
+        p[key] = json!("invalid");
+        let error = s.execute(cmd, p).unwrap_err().to_string();
+        assert!(error.contains(key), "{error}");
+    }
+    let revision = s.active().unwrap().revision;
+    let error = s.execute(cmd, json!({"scaleX": 15000, "scaleY": 20000, "amount": 0, "reference": "center"})).unwrap_err();
+    assert!(error.to_string().contains("too large"), "{error}");
+    assert_eq!(s.active().unwrap().revision, revision);
+    let moved = s.execute(cmd, json!({"scaleX": 100, "dx": -0.5, "dy": -1.5})).unwrap();
+    assert_eq!(moved["bounds"], json!([0, -1, 12, 8]));
+    s.undo();
+    let placed = s.execute(cmd, json!({"reference":"center","scaleY":50,"x":-1.5,"dy":-2.5})).unwrap();
+    assert_eq!(placed["bounds"], json!([-2, 0, 12, 4]));
+    s.undo();
+    let placed = s.execute(cmd, json!({"reference":"topLeft","scaleX":50,"y":-1.5,"dx":-0.5})).unwrap();
+    assert_eq!(placed["bounds"], json!([0, -2, 6, 8]));
+}
+
+#[test]
+fn content_aware_transform_never_falls_back_to_plain_transform() {
+    let d = desc("null").with("Wdth", pct(50.0)).with("Angl", ang(15.0));
+    let plain = mapped_recording("Trnf", d.clone().with("contentAware", D::Boolean(false)));
+    assert_eq!(plain.actions[0].steps[0].command, "edit.transform");
+    let kept = mapped_recording("Trnf", d.with("contentAware", D::Boolean(true)));
+    assert!(!kept.unsupported.is_empty());
+    assert_eq!(kept.actions[0].steps[0].command, PHOTOSHOP_STEP);
 }
 
 /// Every frame anchor survives import/export; unknown anchors stay available verbatim.

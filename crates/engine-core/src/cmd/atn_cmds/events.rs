@@ -1065,7 +1065,7 @@ pub(super) const EVENTS: &[Event] = &[
         code: "Trnf",
         name: "transform",
         label: "Transform",
-        ids: &["edit.transform", "select.transformSelection"],
+        ids: &["edit.transform", "select.transformSelection", "edit.contentAwareScale"],
         from: transform_from,
         to: transform_to,
     },
