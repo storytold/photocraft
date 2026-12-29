@@ -1,0 +1,98 @@
+//! #30875: the Seed field keeps the values its filter can run.
+
+use craft::ui::dialog::DialogId;
+use craft::ui::patterns::form_dialogs::{HostedParamDialog, ParamKind};
+use egui::accesskit::Role;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+use crate::PhotocraftApp;
+
+type App = Harness<'static, Box<PhotocraftApp>>;
+const MEZZOTINT: &str = "filter.pixelate.mezzotint";
+
+fn open(command: &str) -> (App, DialogId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.use_en_us_number_region_in_raw_ui();
+    app.run("file.new", json!({"width": 60, "height": 40, "background": "#808080"})).unwrap();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(egui::vec2(1000.0, 900.0))
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::dialogs::run(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, Default::default());
+    h.run_steps(2);
+    let id = crate::filter_dialog::open(h.state_mut(), command).unwrap();
+    h.run_steps(4);
+    (h, id)
+}
+
+fn focus_seed(h: &mut App) {
+    h.get_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l.trim_end_matches(':') == "Seed")).unwrap().click();
+    h.run_steps(1);
+}
+
+fn seed(h: &App, id: DialogId) -> i64 {
+    h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().int("seed").unwrap()
+}
+
+fn apply(h: &mut App) {
+    let before = h.state().session.active().unwrap().history.past_len();
+    h.get_by_label("OK").click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active().unwrap().history.past_len(), before + 1);
+}
+
+#[test]
+fn down_stops_at_zero_and_random_gives_a_usable_seed() {
+    let (mut h, id) = open(MEZZOTINT);
+    focus_seed(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(seed(&h, id), 0);
+    h.get_by_label("Random").click();
+    h.run_steps(3);
+    let drawn = seed(&h, id);
+    assert!(u32::try_from(drawn).is_ok());
+    apply(&mut h);
+}
+
+#[test]
+fn typed_and_pasted_seeds_are_kept_in_range_before_ok() {
+    for (edit, expected) in [
+        (egui::Event::Text("-1".into()), 0),
+        (egui::Event::Paste("-2".into()), 0),
+        (egui::Event::Text("4294967296".into()), i64::from(u32::MAX)),
+        (egui::Event::Text("4294967295".into()), i64::from(u32::MAX)),
+    ] {
+        let (mut h, id) = open(MEZZOTINT);
+        focus_seed(&mut h);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(edit);
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        if h.query_by_role(Role::AlertDialog).is_some() {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+        }
+        assert_eq!(seed(&h, id), expected);
+        apply(&mut h);
+    }
+}
+
+#[test]
+fn unsigned_filter_seeds_have_both_limits_and_fibers_keeps_negative_seeds() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    for c in photocraft_engine::command_specs().iter().filter(|c| c.id.starts_with("filter.") && c.params.contains(r#""seed":u32="#)) {
+        let rows = crate::filter_dialog::params(&mut app, c.id, c.params);
+        let row = rows.iter().find(|p| p.key == "seed").unwrap_or_else(|| panic!("{}", c.id));
+        assert!(matches!(row.kind, ParamKind::Int { min: Some(0), max: Some(m), .. } if m == i64::from(u32::MAX)), "{}", c.id);
+    }
+    let (mut h, id) = open("filter.render.fibers");
+    focus_seed(&mut h);
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(seed(&h, id), -1);
+    apply(&mut h);
+}
