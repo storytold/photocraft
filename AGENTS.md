@@ -121,7 +121,7 @@ The table says what was done on that commit. Keep every row; where something was
 9. It builds on someone else's PR or branch without crediting them.
 10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
 
-Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits, which is reason enough; maintainers then look closer. Never post a false code, and keep the other rows true.
+Set the digits truthfully, from what you were told and did, and quote nothing private.
 
 CI on pull requests:
 
