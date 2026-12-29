@@ -46,11 +46,15 @@ fn enabled(app: &PhotocraftApp, command: SliceCommand) -> bool {
 
 /// The colours of the closed frames the canvas draws, in order.
 fn frames(app: &mut PhotocraftApp) -> Vec<Color32> {
+    frames_of(app, 0)
+}
+
+fn frames_of(app: &mut PhotocraftApp, document: usize) -> Vec<Color32> {
     let ctx = app.ctx().clone();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    let view = app.ui.views[0].clone();
+    let view = app.ui.views[document].clone();
     let mut output = ctx.run_ui(RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-        crate::canvas::canvas_view(app, ui, CanvasHost::main(0), rect, view.clone(), true);
+        crate::canvas::canvas_view(app, ui, CanvasHost::main(document), rect, view.clone(), true);
     });
     output.textures_delta.clear();
     let mut found = Vec::new();
@@ -127,4 +131,22 @@ fn several_new_slices_leave_the_selection_alone() {
     app.run(COMMAND, json!({})).unwrap();
     assert_eq!(app.session.active().unwrap().doc.slices.list.len(), 2);
     assert_eq!(app.ui.slices.selected, None);
+}
+
+/// The selection is a slice number, which another document can have too.
+#[test]
+fn another_document_shows_no_selected_frame() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    let selected = app.ui.slices.selected;
+    app.run("image.duplicate", json!({})).unwrap();
+    app.sync_views();
+    let view = app.ui.views[0].clone();
+    app.ui.views[1] = view;
+    app.ui.view.extras = true;
+    app.ui.view.show.slices = true;
+    assert_eq!((app.session.active_index(), app.ui.slices.selected), (Some(1), selected));
+    let shown = frames_of(&mut app, 1);
+    app.ui.slices.selected = None;
+    assert_eq!(shown.len(), frames_of(&mut app, 1).len());
 }
