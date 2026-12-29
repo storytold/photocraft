@@ -329,6 +329,8 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
             }
         }
     }
+    // Reduce Noise on a Grayscale document holds its colour amount in a disabled row that refused the step's own.
+    crate::filter_dialog::seed_recorded_color_noise(app, dialog, id, &values);
     // A saved center belongs to the action even when the current method hides its row.
     if id == crate::filter_dialog::rows::RADIAL_BLUR
         && let Some(center) = values.as_object().and_then(crate::filter_dialog::radial_center_percent)
