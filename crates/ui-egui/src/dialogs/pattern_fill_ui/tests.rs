@@ -50,6 +50,8 @@ fn new_pattern_fill_opens_the_dialog_previews_and_ok_is_one_step() {
     let before = app.session.active().unwrap().doc.clone();
     let count = steps(&app);
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let first = app.framework.dialogs.open_dialogs()[0].id;
+    confirm(&mut app, first);
     let open = app.framework.dialogs.open_dialogs();
     assert_eq!(open[0].key.as_deref(), Some("patternFill"));
     let dialog = open[0].id;
@@ -342,6 +344,8 @@ fn the_open_dialog_keeps_its_swatch_textures_when_the_texture_cache_lets_go() {
     let patterns = app.session.patterns.items.len();
     assert!(patterns > 0, "the library has patterns");
     crate::menus::invoke(&mut app, &ctx, cmds::CREATE, json!({})).unwrap();
+    let first = app.framework.dialogs.open_dialogs()[0].id;
+    confirm(&mut app, first);
     let dialog = app.framework.dialogs.open_dialogs()[0].id;
     TextureCache::clear(&ctx);
     assert!(allocated(&ctx) >= before + patterns, "the {patterns} swatches outlive the cache");

@@ -7,11 +7,22 @@ use serde_json::json;
 use super::tests::{EffectKind, EffectSpec, app_with_layer, draft, edit, ok};
 use super::*;
 
-/// An app whose layer has `n` Drop Shadows, added through the engine.
+/// An app whose layer has `n` Drop Shadows: up to ten added through the engine, which adds no more (#26504), and the
+/// rest put on the layer as a file or an older script can carry them.
 fn app_with_shadows(n: usize) -> Box<PhotocraftApp> {
     let mut app = app_with_layer(64);
-    for i in 0..n {
+    for i in 0..n.min(10) {
         app.run("layer.layerStyle.dropShadow", json!({"distance": i + 1, "add": i > 0})).unwrap();
+    }
+    if n > 10 {
+        app.session
+            .edit("Load", |doc, active| {
+                let layer = doc.layer_mut(active.unwrap()).unwrap();
+                let shadow = layer.effects.items.iter().find(|e| matches!(e, Effect::DropShadow(_))).unwrap().clone();
+                layer.effects.items.extend(std::iter::repeat_n(shadow, n - 10));
+                Ok(())
+            })
+            .unwrap();
     }
     app
 }

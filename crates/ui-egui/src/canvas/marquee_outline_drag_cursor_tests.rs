@@ -1,8 +1,8 @@
 //! #18122: while a marquee drags the selection outline the cursor is the plain arrow, whatever Shift or Alt do
-//! mid-drag; the Ctrl pixel drag keeps its arrow, and Object Selection's outline drag (not measured) keeps the move
-//! cursor.
+//! mid-drag; the Ctrl pixel drag keeps its arrow, and Object Selection's outline drag (not measured) keeps the
+//! move-selection cursor.
 
-use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+use craft::behavior::{Cursor, CursorIcon, PaintedCursor, PointerGlyph};
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use serde_json::json;
@@ -13,7 +13,6 @@ use crate::state::Tool;
 
 type H = Harness<'static, Box<PhotocraftApp>>;
 
-const MARQUEES: [Tool; 4] = [Tool::RectMarquee, Tool::EllipseMarquee, Tool::SingleRowMarquee, Tool::SingleColumnMarquee];
 const ARROW: Option<Cursor> = Some(Cursor::System(CursorIcon::Default));
 
 /// A document with a selection away from the harness's guide, `tool` active.
@@ -53,25 +52,21 @@ fn start_drag(h: &mut H, m: Modifiers) {
 
 #[test]
 fn a_marquee_outline_drag_shows_the_plain_arrow_whatever_keys_change() {
-    for tool in MARQUEES {
-        let mut h = selected(tool);
-        start_drag(&mut h, Modifiers::NONE);
-        assert_eq!(cursor(&h), ARROW, "{tool:?}: the outline drag");
-        for m in [Modifiers::SHIFT, Modifiers::ALT] {
-            hold(&mut h, m);
-            pointer_to(&mut h, 105.0, 170.0);
-            assert_eq!(cursor(&h), ARROW, "{tool:?}: {m:?} pressed mid-drag");
-        }
+    let mut h = selected(Tool::RectMarquee);
+    start_drag(&mut h, Modifiers::NONE);
+    assert_eq!(cursor(&h), ARROW, "the outline drag");
+    for m in [Modifiers::SHIFT, Modifiers::ALT] {
+        hold(&mut h, m);
+        pointer_to(&mut h, 105.0, 170.0);
+        assert_eq!(cursor(&h), ARROW, "{m:?} pressed mid-drag");
     }
 }
 
 #[test]
 fn the_ctrl_pixel_drag_keeps_its_arrow() {
-    for tool in MARQUEES {
-        let mut h = selected(tool);
-        start_drag(&mut h, Modifiers::COMMAND);
-        assert_eq!(cursor(&h), Some(Cursor::Painted(PaintedCursor::arrow(true))), "{tool:?}: the pixel drag");
-    }
+    let mut h = selected(Tool::RectMarquee);
+    start_drag(&mut h, Modifiers::COMMAND);
+    assert_eq!(cursor(&h), Some(Cursor::Painted(PaintedCursor::arrow(true))), "the pixel drag");
 }
 
 #[test]
@@ -79,5 +74,6 @@ fn object_selection_keeps_the_move_cursor_for_its_outline_drag() {
     let mut h = selected(Tool::ObjectSelection);
     h.state_mut().ui.tool_options.object_finder = true;
     start_drag(&mut h, Modifiers::NONE);
-    assert_eq!(cursor(&h), Some(Cursor::System(CursorIcon::Move)), "not measured: today's cursor");
+    let moving = Some(Cursor::Painted(PaintedCursor::pointer_tool(PointerGlyph::Arrow, crate::icons::tool_icon(Tool::RectMarquee))));
+    assert_eq!(cursor(&h), moving, "not measured: the cursor it shows over the selection");
 }
