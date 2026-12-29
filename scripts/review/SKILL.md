@@ -51,7 +51,7 @@ so its model calls are paid again too; use it only when preparation did not fini
    - Impossible: name the line that prevents it. "Main does the same", "rare" and "I found no way in" are not such a line.
    - Real, but older than your change or too large for it: leave it, with one line in the PR text.
    - Marked `open`: the program did not see the code that decides it. Look it up; it is then one of the three above.
-3. Store one answer for each of these. The other groups in `result.md` (trivial, small and not proven, refuted) need none:
+3. Store one answer for each of these. The other groups in `result.md` (trivial; not proven and only about a test or words; refuted) need none:
 
    ```sh
    python3 -I scripts/review/rp.py answer <out> - <<'EOF'

@@ -140,16 +140,59 @@ rp.RULES["weak-assert"] = rule
 rp.check(ch)
 check("no rule is named when all ran", ch.broken == [])
 git("checkout", "-qf", "-b", "texts", "main")
+COUNT, FLOOR = "docs/parity-checklist.md", "crates/ui-egui/src/menus/parity.rs"
 put("docs/scorecard.md", "**5 of 9**\n")
-put("docs/parity-checklist.md", "**5 of 9 menu items live (55.6%).**\n")
+put(COUNT, "**5 of 9 menu items live (55.6%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 1;\n")
 git("add", "-A")
 git("commit", "-qm", "counts")
 git("update-ref", "refs/remotes/origin/main", "HEAD")
-put("docs/parity-checklist.md", "**6 of 9 menu items live (66.7%).**\n")
-put("crates/ui-egui/src/x.rs", 'fn a() -> Result<(), String> {\n    Err("the text is in another document".into())\n}\nfn b() -> Result<(), String> {\n    Err(tl!("The text is translated").into())\n}\n')
+put(COUNT, "**6 of 9 menu items live (66.7%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
+put("crates/ui-egui/src/x.rs", """fn a() -> Result<(), String> {
+    Err("the text is in another document".into())
+}
+fn b(ui: &mut Ui) -> Result<(), String> {
+    ui.button(tl!("Apply (now)")).on_hover_text("Apply it");
+    Err(tl!("The text is translated").into())
+}
+fn c() -> Result<(), String> {
+    return Err(
+        format!("{name} is locked"),
+    );
+}
+fn d() {
+    if app.status == "Nothing to undo" {}
+    if let Err(e) = e() { log::warn!("could not read it"); }
+    // Err("a text in a comment")
+    calls_far();
+}
+#[cfg(test)]
+mod tests {
+    fn t() { assert_eq!(a(), Err("no document open".into())); }
+}
+""")
+put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn farther() {}\n")
+
+
+def hits(name):
+    return [(x["path"], x["line"]) for x in rp.check(ch) if x["rule"] == name]
+
+
 ch, pack = prep(os.path.join(d, "o8"))
-hits = [(x["rule"], x["line"]) for x in rp.check(ch) if x["rule"] in ("untranslated", "generated-counts")]
-check("a text without tl! and counts left behind are named", hits == [("untranslated", 2), ("generated-counts", 0), ("generated-counts", 0)])
+check("texts without tl! are named, also on a line of their own, and nothing else is", hits("untranslated") == [("crates/ui-egui/src/x.rs", n) for n in (2, 5, 10)])
+check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
+left = []
+got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"], left=left)
+check("the code a change plugs into is found, exact places first and once", got.index("## show") < got.index("## readers far") and got.count("## show") == 1
+      and "far.rs:2 in fn calls_far" in got and not left)
+check("a search for a name does not find longer names", "(2 lines hold it)" in got)
+rp.fetch(ch, ["fn calls_far"], cap=5, left=left)
+check("a search that did not fit is reported", left == ["fn calls_far"])
+put("docs/scorecard.md", "**6 of 9**\n")
+put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
+ch, pack = prep(os.path.join(d, "o9"))
+check("counts that moved together are fine", hits("generated-counts") == [])
 git("add", "-A")
 git("commit", "-qm", "texts")
 git("update-ref", "refs/remotes/origin/main", "main")
