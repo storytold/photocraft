@@ -152,3 +152,23 @@ fn an_unlocked_layer_keeps_scaling() {
     assert_scales(|_| {}, "no lock");
     assert_scales(select, "no lock, selection");
 }
+
+/// The Background keeps its rule, which this issue doesn't touch: Lock image pixels refuses it with or without a
+/// selection, its own position lock doesn't stop a scale of selected pixels.
+#[test]
+fn the_background_keeps_its_lock_rule() {
+    let (mut s, _) = session();
+    let background = s.active().unwrap().doc.layers[0].id;
+    s.execute("layer.select", json!({"layer": background.0})).unwrap();
+    select(&mut s);
+    assert!(s.is_enabled(SCALE), "a selection on the Background: {:?}", s.disabled_reason(SCALE));
+    s.execute(SCALE, json!({"scaleX": 50})).unwrap();
+    s.edit("lock", |doc, _| {
+        doc.layer_mut(background).unwrap().locks.pixels = true;
+        Ok(())
+    })
+    .unwrap();
+    assert_refused(&mut s, background, "locked", "Background, Lock image pixels, selection");
+    s.execute("select.deselect", json!({})).unwrap();
+    assert_refused(&mut s, background, "locked", "Background, Lock image pixels");
+}

@@ -1,7 +1,7 @@
 use super::content_aware::channel_mask;
 use super::{
-    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, content_aware_scale_layer,
-    content_aware_scale_locked, f32_or, json, to_rgba, visible_pixel_layer,
+    Document, EngineError, LayerId, PixelFormat, Rect, Result, Session, Surface, Value, bad, bool_or, content_aware_scale_layer, content_aware_scale_locked,
+    f32_or, json, to_rgba, visible_pixel_layer,
 };
 
 // ------------------------------------------------------------------ Content-Aware Scale

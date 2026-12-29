@@ -293,15 +293,14 @@ pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, S
 /// Content-Aware Scale's lock rule, measured (#30944): Lock all refuses. Without a selection the layer's content is
 /// scaled and moves, so Lock position refuses and Lock image pixels doesn't; with a selection only the selected pixels
 /// change in place, so Lock image pixels refuses and Lock position doesn't, as for Warp and Free Transform (#28136).
-/// Lock transparent pixels doesn't refuse. Locks a group passes down count; the Background's own position lock
-/// doesn't (it takes Content-Aware Scale only with a selection). `Some(reason)` when refused.
+/// Lock transparent pixels doesn't refuse. Locks a group passes down count, as for the other transforms. The
+/// Background, which takes Content-Aware Scale only with a selection, keeps its rule: Lock all and Lock image pixels
+/// refuse, its position lock doesn't. `Some(reason)` when refused.
 pub(crate) fn content_aware_scale_locked(doc: &Document, id: LayerId) -> Option<String> {
     let l = doc.layer(id)?;
-    let mut locks = doc.effective_locks(id);
-    if doc.is_background(id) {
-        locks.position = crate::transform_cmds::group_locks(doc, id).position;
-    }
-    let refused = locks.all || if doc.selection.is_some() { locks.pixels } else { locks.position };
+    let locks = doc.effective_locks(id);
+    let moves = doc.selection.is_none() && !doc.is_background(id);
+    let refused = locks.all || if moves { locks.position } else { locks.pixels };
     refused.then(|| format!("the layer \"{}\" is locked", l.name))
 }
 
