@@ -1,0 +1,90 @@
+//! #31736: an SVG opens at its own size up to 32000 px a side; placed and pasted drawings keep the limit of 16384 px.
+
+use super::*;
+
+/// A small square in the corner of a `width` x `height` drawing.
+fn drawing(width: &str, height: &str) -> Vec<u8> {
+    format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"><rect width="40" height="40" fill="#ff0000"/></svg>"##).into_bytes()
+}
+
+fn opened(width: &str, height: &str, svg_unit_pixels: bool) -> ImportResult {
+    import_svg_with_options("size.svg", &drawing(width, height), &ImportOptions { svg_unit_pixels, ..Default::default() }).unwrap()
+}
+
+fn scaled_down(result: &ImportResult) -> bool {
+    result.warnings.iter().any(|w| w.contains("scaled down"))
+}
+
+#[test]
+fn a_drawing_opens_at_its_own_size_up_to_32000_px() {
+    for (width, height, size, warned) in [
+        ("16384", "100", (16_384, 100), false),
+        ("20000", "12000", (20_000, 12_000), false),
+        ("300", "32000", (300, 32_000), false),
+        ("32001", "100", (32_000, 100), true),
+        ("64000", "32000", (32_000, 16_000), true),
+        ("20000", "80000", (8_000, 32_000), true),
+        // Physical units open at 72 px to the inch.
+        ("300in", "100in", (21_600, 7_200), false),
+        ("500in", "100in", (32_000, 6_400), true),
+    ] {
+        let result = opened(width, height, false);
+        assert_eq!((result.document.size.width, result.document.size.height), size, "{width} x {height}");
+        assert_eq!(scaled_down(&result), warned, "{width} x {height}: {:?}", result.warnings);
+        assert_eq!(result.warnings.iter().any(|w| w.contains("fit 32000 px")), warned);
+    }
+}
+
+#[test]
+fn placed_and_pasted_drawings_keep_their_limit() {
+    let placed = opened("20000", "12000", true);
+    assert_eq!(placed.document.size, Size::new(16_384, 9_830));
+    assert!(scaled_down(&placed));
+    let bytes = drawing("20000", "1000");
+    let pasted = import_svg_bounded("size.svg", &bytes, MAX_RASTER_PIXELS).unwrap().document;
+    assert_eq!(pasted.size, Size::new(16_384, 819));
+    assert_eq!(bounded_canvas_bounds(&bytes, MAX_RASTER_PIXELS).unwrap(), pasted.bounds());
+    let contents = import_svg_bounded_images_strict("size.svg", &bytes, MAX_RASTER_PIXELS).unwrap().document;
+    assert_eq!(contents.size, pasted.size);
+}
+
+/// What does not fit above 16384 px opens as it did before: with every element, at 16384 px.
+#[test]
+fn a_drawing_that_needs_too_much_at_its_own_size_opens_at_16384_px() {
+    let page_sized = r##"<rect width="20000" height="1400" fill="#00ff00"/>"##;
+    let masked = format!(r##"<mask id="m"><rect width="20000" height="1400" fill="#fff"/></mask><g mask="url(#m)">{page_sized}</g>"##);
+    let many = page_sized.repeat(MAX_NODES + 1);
+    let costly = format!(
+        r##"<filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="20000" height="1400"><feTurbulence baseFrequency="0.1" numOctaves="4"/></filter>{page_sized}<g filter="url(#f)"><rect width="1" height="1"/></g>"##
+    );
+    for (name, content) in [("masked", &masked), ("many", &many), ("filter", &costly)] {
+        let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="1400">{content}</svg>"##);
+        let result = import_svg_with_options("size.svg", svg.as_bytes(), &ImportOptions::default()).unwrap();
+        assert_eq!(result.document.size, Size::new(16_384, 1_147), "{name}: {:?}", result.warnings);
+        let pixel = photocraft_compose::render(&result.document, Rect::new(9_000, 700, 9_001, 701)).get(9_000, 700);
+        assert!(pixel[3] > 0.0, "{name}: {:?}", result.warnings);
+        assert!(result.warnings.iter().any(|w| w.contains("16384")), "{name}: {:?}", result.warnings);
+    }
+}
+
+/// A smart object measures its SVG at 16384 px at most, so the document it is opened from keeps that size.
+#[test]
+fn a_smart_objects_document_keeps_its_limit() {
+    let opts = ImportOptions { svg_smart_object: true, ..Default::default() };
+    let result = import_svg_with_options("size.svg", &drawing("20000", "1000"), &opts).unwrap();
+    assert_eq!(result.document.size, Size::new(16_384, 819));
+}
+
+/// A short file that asks for a huge canvas full of shapes stays within the memory limit, and still shows its shapes.
+#[test]
+fn a_huge_canvas_of_full_size_shapes_stays_within_the_limit() {
+    let rects = r##"<rect width="999999" height="999999" fill="#0000ff"/>"##.repeat(400);
+    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="999999" height="999999">{rects}</svg>"##);
+    let parsed = parse(svg.as_bytes()).unwrap();
+    let budget = 128 << 20;
+    let result = import_parsed_with_budget("size.svg", parsed, MAX_GROUP_DEPTH, budget).unwrap();
+    let kept: u64 =
+        result.document.layers.iter().filter_map(Layer::surface).map(|s| photocraft_raster::stored_tiles_bytes(s.tile_count() as u64, &s.format())).sum();
+    assert!(kept > 0 && kept <= budget, "{kept} bytes at {:?}", result.document.size);
+    assert_eq!(result.document.size, Size::new(4_096, 4_096), "{:?}", result.warnings);
+}

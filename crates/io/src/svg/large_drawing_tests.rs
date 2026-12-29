@@ -39,7 +39,7 @@ fn shapes(opened: &ImportResult) -> usize {
 #[test]
 fn a_20000_px_drawing_shows_both_shapes() {
     let opened = open(&drawing(20_000, 12_000), MAX_PIXEL_BYTES);
-    assert_eq!(opened.document.size, Size::new(16_384, 9_830));
+    assert_eq!(opened.document.size, Size::new(20_000, 12_000));
     assert_eq!(shapes(&opened), 2);
     shows_both_shapes(&opened);
     assert!(!opened.warnings.iter().any(|w| w.contains("memory")), "{:?}", opened.warnings);

@@ -393,9 +393,9 @@ fn text_becomes_outline_shapes_or_warns_without_a_font() {
 fn size_comes_from_the_viewbox_and_huge_drawings_shrink_to_fit() {
     let r = open(&format!("<svg {NS} viewBox=\"0 0 300 150\"><rect width=\"300\" height=\"150\"/></svg>"));
     assert_eq!((r.document.size.width, r.document.size.height), (300, 150));
-    let r = open(&format!("<svg {NS} viewBox=\"0 0 100000 50000\"><rect x=\"50000\" width=\"50000\" height=\"50000\" fill=\"black\"/></svg>"));
+    let r = open(&format!("<svg {NS} viewBox=\"0 0 100000 5000\"><rect x=\"50000\" width=\"50000\" height=\"5000\" fill=\"black\"/></svg>"));
     let d = &r.document;
-    assert_eq!((d.size.width, d.size.height), (svg::MAX_SIDE, svg::MAX_SIDE / 2));
+    assert_eq!((d.size.width, d.size.height), (32_000, 1_600));
     assert!(r.warnings.iter().any(|w| w.contains("scaled")), "{:?}", r.warnings);
     // The right half is still the right half.
     let (w, h) = (d.size.width as i32, d.size.height as i32);

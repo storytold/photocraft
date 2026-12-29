@@ -14,7 +14,7 @@ An SVG opens as a document of shape layers, and places (File › Place Embedded 
 | Linear and radial gradient paints | The layer's own gradient fill. Linear gradients keep their start and end, circular radial ones their centre and radius; other radial geometry is approximated (a warning says so). A linear gradient that reflects or repeats inside its shape is rasterised like a pattern. |
 | `clip-path`, `mask`, `filter`, pattern paints, `image` | Rasterised by `resvg` into a pixel layer over the element's bounding box, so the picture looks right while those parts are not editable as shapes (a warning names each kind). |
 
-The canvas is the drawing's size in CSS px (from `width`/`height`, else the `viewBox`), RGB 8-bit, transparent where nothing is drawn. A drawing larger than 16 384 px on a side is scaled down to fit. Past 2 000 elements the drawing opens as a single pixel layer rather than thousands of shapes. Malformed SVG is an error, never a panic; `.svgz` is accepted by its extension and plain SVG is also recognised by content when the extension is missing.
+The canvas is the drawing's size in CSS px (from `width`/`height`, else the `viewBox`), RGB 8-bit, transparent where nothing is drawn. A drawing larger than 32 000 px on a side is scaled down to fit. One whose layers would need too much memory opens smaller, and a warning gives the size. Past 2 000 elements the drawing opens as a single pixel layer rather than thousands of shapes. Malformed SVG is an error, never a panic; `.svgz` is accepted by its extension and plain SVG is also recognised by content when the extension is missing.
 
 ## Placing
 

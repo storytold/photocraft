@@ -42,8 +42,10 @@ mod limits {
     }
 }
 
-/// Largest canvas side an SVG opens at; a larger drawing is scaled down to fit.
+/// Largest canvas side of an SVG that is placed, pasted or in a smart object; a larger drawing is scaled down to fit.
 pub const MAX_SIDE: u32 = 16_384;
+/// Largest canvas side an SVG opens at as a document of its own (#31736).
+const MAX_OPEN_SIDE: u32 = 32_000;
 /// A rasterised fallback layer or a smart-object render never exceeds this many pixels.
 const MAX_RASTER_PIXELS: u64 = 24_000_000;
 
@@ -61,6 +63,17 @@ const MAX_SHAPE_SCAN_PIXELS: u64 = 1 << 37;
 const SHAPE_LEFT_OUT: &str = "shape-pixels";
 const OVER_PIXEL_BUDGET: &str = "pixel-budget";
 const OVER_PIXEL_PEAK: &str = "pixel-peak";
+/// The warning keys of every element left out for its size.
+const TOO_LARGE: [&str; 8] = [
+    SHAPE_LEFT_OUT,
+    OVER_PIXEL_BUDGET,
+    OVER_PIXEL_PEAK,
+    "raster-size",
+    "raster-alloc",
+    "raster-scratch-complex",
+    "raster-scratch-memory",
+    "raster-scratch-limit",
+];
 /// Past this many drawable elements the whole drawing opens as one pixel layer.
 const MAX_NODES: usize = 2_000;
 /// Nesting past which a subtree is rasterised instead of walked (bounded recursion).
@@ -910,7 +923,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-/// The document canvas for a drawing: its size in px, scaled down to [`MAX_SIDE`] when needed.
+/// The document canvas for a drawing: its size in px, scaled down to [`MAX_SIDE`] or [`MAX_OPEN_SIDE`] when needed.
 struct Canvas {
     size: Size,
     /// Drawing units → canvas pixels (1 unless the page has a physical size or the drawing had to shrink).
@@ -923,24 +936,28 @@ impl Canvas {
         Self { size: Size::new(self.size.width.div_ceil(2), self.size.height.div_ceil(2)), scale: self.scale / 2.0 }
     }
 
+    fn above_max_side(&self) -> bool {
+        self.size.width.max(self.size.height) > MAX_SIDE
+    }
+
     fn fits_one_layer(&self) -> bool {
         self.size.area() <= MAX_RASTER_PIXELS
     }
 }
 
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
-    page(tree, 1.0, warnings)
+    page(tree, 1.0, MAX_SIDE, warnings)
 }
 
-/// [`canvas`] with `unit` pixels for each unit of the drawing.
-fn page(tree: &usvg::Tree, unit: f32, warnings: &mut Vec<String>) -> Canvas {
+/// [`canvas`] with `unit` pixels for each unit of the drawing and at most `max_side` pixels a side.
+fn page(tree: &usvg::Tree, unit: f32, max_side: u32, warnings: &mut Vec<String>) -> Canvas {
     let (w, h) = ((tree.size().width() * unit).max(1.0), (tree.size().height() * unit).max(1.0));
-    let limit = MAX_SIDE as f32;
+    let limit = max_side as f32;
     let scale = (limit / w).min(limit / h).min(1.0);
     if scale < 1.0 {
-        warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {MAX_SIDE} px"));
+        warnings.push(format!("SVG: the {w:.0} × {h:.0} px drawing was scaled down to fit {max_side} px"));
     }
-    let side = |v: f32| ((v * scale).round() as u32).clamp(1, MAX_SIDE);
+    let side = |v: f32| ((v * scale).round() as u32).clamp(1, max_side);
     Canvas { size: Size::new(side(w), side(h)), scale: scale * unit }
 }
 
@@ -1169,7 +1186,8 @@ struct Policy {
     /// Keep a linear gradient the shape model can't lay out as an approximated fill, instead of
     /// rasterising the shape, for callers that need its geometry and not its paint.
     editable_gradients: bool,
-    /// Open a drawing smaller when it needs more memory than allowed.
+    /// The drawing opens as a document of its own: up to [`MAX_OPEN_SIDE`], and smaller when it needs more memory than
+    /// allowed.
     resizable: bool,
 }
 
@@ -1199,9 +1217,14 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let mut cv = page(&tree, page_scale, &mut warnings);
-    check_filter_cost(&tree, cv.scale)?;
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
+    // Callers with a pixel limit measured the drawing with [`canvas`].
+    let opens_larger = policy.resizable
+        && max_cached_pixels.is_none()
+        && nodes <= MAX_NODES
+        && check_filter_cost(&tree, page(&tree, page_scale, MAX_OPEN_SIDE, &mut Vec::new()).scale).is_ok();
+    let mut cv = page(&tree, page_scale, if opens_larger { MAX_OPEN_SIDE } else { MAX_SIDE }, &mut warnings);
+    check_filter_cost(&tree, cv.scale)?;
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
         let area = cv.size.area();
         if area > budget.min(MAX_RASTER_PIXELS) {
@@ -1255,7 +1278,9 @@ fn import_parsed_with_limits(
         if reject_cache_overflow {
             return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
         }
-        if cv.fits_one_layer() {
+        if cv.above_max_side() {
+            cv = page(&tree, page_scale, MAX_SIDE, &mut Vec::new());
+        } else if cv.fits_one_layer() {
             one_layer = Some("SVG: the shapes need more memory than allowed; opened as one pixel layer instead of shapes".to_string());
         } else if policy.resizable {
             cv = cv.halved();
@@ -1634,6 +1659,10 @@ impl Conv {
     /// Whether elements were left out that a smaller page, or one pixel layer, has room for. A shape draws only the
     /// pixels it keeps, so one without them is missing from the picture (#31735).
     fn needs_smaller_page(&self, page: &Canvas) -> bool {
+        if page.above_max_side() {
+            // [`MAX_SIDE`] must never show more of the drawing.
+            return self.noted.iter().any(|key| TOO_LARGE.contains(key));
+        }
         let left_out = |key| self.noted.contains(&key);
         left_out(SHAPE_LEFT_OUT) || (!page.fits_one_layer() && (left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)))
     }
@@ -2285,3 +2314,5 @@ mod physical_units_tests;
 mod gradient_spread_tests;
 #[cfg(test)]
 mod large_drawing_tests;
+#[cfg(test)]
+mod size_limit_tests;
