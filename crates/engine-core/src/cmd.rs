@@ -37,6 +37,8 @@ pub mod artboard_cmds;
 #[cfg(test)]
 mod assign_profile_32bit_linear_tests;
 pub mod atn_cmds;
+#[cfg(test)]
+mod auto_color_enabled_tests;
 pub mod automate_cmds;
 pub mod background_cmds;
 pub mod before_image_cmds;
@@ -95,6 +97,8 @@ pub mod group_view_cmds;
 #[cfg(test)]
 mod grow_group_active_tests;
 #[cfg(test)]
+mod grow_transparent_tests;
+#[cfg(test)]
 mod history_brush_default_source_tests;
 #[cfg(test)]
 mod history_brush_future_source_tests;
@@ -145,7 +149,13 @@ pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
+#[cfg(test)]
+mod layer_style_background_enabled_tests;
 pub mod lens_cmds;
+#[cfg(test)]
+mod lock_layers_group_and_layer_tests;
+#[cfg(test)]
+mod lock_layers_toggle_tests;
 pub mod magnetic_cmds;
 #[cfg(test)]
 mod mask_view_backslash_from_gray_tests;
@@ -171,6 +181,8 @@ mod perspective_crop_vector_layers_tests;
 pub mod photo_cmds;
 #[cfg(test)]
 mod picture_frame_history_tests;
+#[cfg(test)]
+mod picture_frame_small_area_tests;
 pub mod plugin_cmds;
 pub mod preset_import_cmds;
 pub mod print_cmds;
@@ -210,6 +222,8 @@ pub mod smart_cmds;
 pub mod smartselect_cmds;
 pub mod solid_fill_cmds;
 pub mod style_asl_cmds;
+#[cfg(test)]
+mod style_import_again_tests;
 pub mod swatch_cmds;
 pub mod symmetry_cmds;
 #[cfg(test)]
@@ -269,12 +283,13 @@ pub use enabled::needs_selection;
 pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
+pub(crate) use enabled::{check_layer_style_target, layer_style_allowed_with, layer_style_background_refusal, layer_style_rejects_background};
 pub use layer_params::explicit_layer;
 pub use layer_params::layer_param;
 pub use layer_params::mask_at_depth;
 pub use layer_params::selection_mask;
 pub(crate) use layer_params::{NEW_LAYER_PATH, layer_listing, layer_panel_option, mask_new_layer};
-pub(crate) use layer_references::{recorded_drop, recorded_layer};
+pub(crate) use layer_references::{recorded_drop, recorded_layer, recorded_layer_in};
 pub use ops::translate_layer;
 use ops::{arrange, merge_down, merge_group, move_mask, set_mask, set_mask_and_deselect};
 pub(crate) use ops::{layer_copy, translate_layer_wrapped};
