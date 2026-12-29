@@ -284,11 +284,13 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         .enabled(has_selection && current.is_some())
         .show(ui)
         .clicked();
-    let picked = ui
-        .add_enabled_ui(has_selection, |ui| crate::panels::preset_browser::pattern_picker(app, ui, current.as_deref().filter(|_| has_selection).unwrap_or("")))
-        .inner;
+    let picked = Row::new()
+        .enabled(has_selection)
+        .show(ui, |ui, _| crate::panels::preset_browser::pattern_picker(app, ui, current.as_deref().filter(|_| has_selection).unwrap_or("")))
+        .inner
+        .flatten();
     if let Some(id) = picked.filter(|_| has_selection) {
-        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id }));
+        let _ = app.run("pattern.presets.select", serde_json::json!({ "pattern": id, "applyToLayer": false }));
     } else if pressed
         && has_selection
         && let Some(id) = current
@@ -296,6 +298,10 @@ fn use_pattern(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
         let _ = app.run("paint.patch", serde_json::json!({ "pattern": id }));
     }
 }
+
+#[cfg(test)]
+#[path = "../../patch_pattern_pick_tests.rs"]
+mod patch_pattern_pick_tests;
 
 /// Content-Aware Move's options; every cell is disabled while the Transform On Drop box is up.
 pub(super) fn content_aware_move(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option<RangeAlert> {
@@ -335,7 +341,12 @@ pub(super) fn spot_healing(ui: &mut egui::Ui, app: &mut PhotocraftApp) -> Option
         check(ui, tl!("Sample All Layers"), Bind::bound(&mut sample_all), false, None);
         return None;
     }
-    let (mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_type, sample_all.spot_healing);
+    let (spot_mode, mut spot_type, sample_all) = bind_tracked!(app.ui.tool_options => spot_mode, spot_type, sample_all.spot_healing);
+    let modes: Vec<_> = crate::brush_mode_menu::items(Tool::Healing)
+        .into_iter()
+        .map(|item| item.label().map_or_else(Entry::separator, |label| Entry::new(label.to_ascii_lowercase(), tl!(label).to_owned())))
+        .collect();
+    choose(ui, tl!("Mode"), spot_mode, &modes, true, None);
     Field::new(tl!("Type")).show(ui, |ui, _| {
         radios(ui, tl!("Type"), spot_type.reborrowed(), &types, |_| true);
     });
@@ -381,7 +392,8 @@ fn healing_source_cells(ui: &mut egui::Ui, app: &mut PhotocraftApp) {
     let shown = if app.session.patterns.items.iter().any(|p| &p.id == own) { own.clone() } else { held.clone() };
     let face = if on_pattern { shown.clone() } else { String::new() };
     let tip = on_pattern.then(|| tl!("Choose the pattern to heal with").to_owned());
-    let picked = ui.add_enabled_ui(on_pattern, |ui| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip)).inner;
+    let picked =
+        Row::new().enabled(on_pattern).show(ui, |ui, _| crate::panels::preset_browser::pattern_picker_with_tip(app, ui, &face, tip.clone())).inner.flatten();
     if !on_pattern {
         return;
     }

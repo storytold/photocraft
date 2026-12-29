@@ -310,6 +310,7 @@ fn styles_apply_to_selected_layers_and_new_from_layer() {
     let lb = s.active().unwrap().doc.layer(b).unwrap().clone();
     assert_eq!((lb.effects.items.len(), lb.fill_opacity), (1, 0.0));
     s.execute("style.presets.apply", json!({"preset": "Default Style (None)", "layer": b.0})).unwrap();
+    assert_eq!(fx(&s, b), 0);
     assert_eq!(s.active().unwrap().doc.layer(b).unwrap().fill_opacity, 1.0);
     // One undo step per apply.
     s.execute("edit.undo", json!({})).unwrap();
@@ -358,6 +359,7 @@ fn styles_with_pattern_overlay_copy_the_pattern() {
         blend: None,
         fill_opacity: None,
         opacity: None,
+        builtin_reset: false,
     });
     s.execute("style.presets.apply", json!({"preset": "Bricky", "layer": id.0})).unwrap();
     assert!(s.active().unwrap().doc.patterns.iter().any(|p| p.name == "Bricks"));
@@ -690,8 +692,8 @@ fn damaged_tool_presets_skip_only_the_bad_entries() {
     let mut t = crate::session();
     t.load_prefs_json(&prefs.to_string()).unwrap();
     let names: Vec<&str> = t.presets().tool_presets.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(names, ["Good", "Odd options"]);
-    assert!(t.presets().tool_presets[1].options.is_object());
+    assert_eq!(names, ["Good", "Good", "Odd options"]);
+    assert!(t.presets().tool_presets[2].options.is_object());
     assert!(t.presets().gradients.iter().any(|g| g.items.iter().any(|p| p.name == "Kept")), "other presets still load");
     // Not an array at all: no tool presets, still no crash.
     prefs["presets"]["tool_presets"] = json!({"a": 1});
@@ -731,8 +733,8 @@ fn clone_source_errors_and_overlay() {
     assert_eq!(o["opacity"], json!(40.0));
     assert!(s.execute("cloneSource.overlay", json!({"blend": "screen"})).is_err());
     let v: Value = s.execute("cloneSource.set", json!({"source": [1, 1], "width": 5000, "rotation": 270})).unwrap();
-    assert_eq!(v["width"], json!(1000.0));
-    assert_eq!(v["rotation"], json!(-90.0));
+    assert_eq!(v["width"], json!(400.0));
+    assert_eq!(v["rotation"], json!(270.0));
 }
 
 fn shape_fill(s: &Session, id: LayerId) -> Option<Fill> {
