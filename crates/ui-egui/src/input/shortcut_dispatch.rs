@@ -927,6 +927,9 @@ pub(crate) fn clip_key_command(app: &PhotocraftApp, id: String) -> String {
     if id == "layer.createClippingMask" && clip_key_releases(app) { "layer.releaseClippingMask".into() } else { id }
 }
 
+/// Why File › Revert is greyed for a document without a change to take back (#29981).
+const REVERT_NOTHING: &str = "the document has no changes since it was opened or saved";
+
 /// Why `id` can't run now (the engine's reason when it has one).
 pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
     if crate::transform_tool::greys_layer_menu(app, id) {
@@ -950,11 +953,16 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         .unwrap_or_else(|| match id {
             _ if locked_filter(app, id) => LAYER_LOCKED.into(),
             "tools.decreaseBrushHardness" | "tools.increaseBrushHardness" => "the current tool has no brush tip".into(),
+            "file.revert" if crate::menus::revert_changes_nothing(app) => REVERT_NOTHING.into(),
             _ if app.session.active().is_none() => "no document open".into(),
             _ if crate::view_cmds::nothing_to_correct(app, id) => "the pixels are square, so there is nothing to correct".into(),
             "file.closeOthers" if app.session.documents().len() == 1 => "only one document is open".into(),
             "file.save" if crate::menus::nothing_to_save(app, || crate::menus::own_file_moved_on(app)) => NOTHING_TO_SAVE.into(),
             _ if crate::enable_rules::layer_mask_menu_blocks(app, id) => "the Layer Mask menu needs one selected layer without Lock All".into(),
+            // Only the menu's rows are greyed then, so this is the reason when nothing else stops the command (#30411).
+            _ if crate::menus::image_menu_greyed_by_type_edit(app, id) && crate::menus::can_run(app, id) => {
+                "the Image menu is unavailable while type is being edited, except Canvas Size".into()
+            }
             _ => "not available in the current state".into(),
         })
 }
@@ -1441,9 +1449,10 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         crate::brush_mode_menu::commit_pencil_switch(app, leaving, picked, recorded);
         crate::dialogs::canvas_input::tool_chosen(app);
     }
-    crate::tool_memory::ended_by_tool(app);
-    // A second letter in the same frame must not bring the comparison back.
+    // Before the highlight is asked about: a comparison this ends hands the held letter the tool from before it, not
+    // its Hand or Zoom. It also keeps a second letter in the same frame from bringing the comparison back.
     crate::canvas::compare_split::settle(app);
+    crate::tool_memory::ended_by_tool(app);
 }
 
 /// Runs the press of a command that is not a tool key: the framework's command sources first, else PhotoCraft's own
@@ -1705,11 +1714,27 @@ fn dispatch_as(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRe
         } else {
             disabled_reason(app, command_id)
         };
+        // Revert greyed for want of a change is quiet only while its file is there: a file that is gone is named, as the
+        // refusal of an enabled Revert names it (#30124). The disk is read only for this key press, and for one that
+        // automation injects only when its policy lets it revert.
+        let may_look = || !app.automation_input || app.services.automation_command.as_ref().is_none_or(|authorize| authorize(command_id, &json!({})).is_ok());
+        let look = command_id == "file.revert" && why == REVERT_NOTHING && may_look();
+        let file_gone = look.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten();
+        let names_file = file_gone.is_some();
+        let why = file_gone.unwrap_or(why);
         // With no document, Paste is quiet. A focused text editor handles its own Paste. With one document, Close
-        // Others has nothing to close and is quiet too (#29985). Save is quiet with nothing to save.
-        let quiet =
-            (command_id == "edit.paste" && app.session.active().is_none()) || (command_id == "file.closeOthers" && app.session.documents().len() == 1) || saved;
-        if !quiet {
+        // Others has nothing to close and is quiet too (#29985). Save is quiet with nothing to save. So is Revert
+        // without a change to take back (#29981).
+        let quiet = match command_id {
+            "edit.paste" => app.session.active().is_none(),
+            "file.closeOthers" => app.session.documents().len() == 1,
+            "file.revert" => why == REVERT_NOTHING,
+            _ => saved,
+        };
+        if names_file {
+            app.ui.status = why.clone();
+            app.ui.status_error = true;
+        } else if !quiet {
             let template = "{label} is not available: {reason}";
             app.ui.status = crate::i18n::fmt(
                 tl!(template),

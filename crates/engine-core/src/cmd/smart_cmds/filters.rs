@@ -111,7 +111,10 @@ pub(crate) fn add_smart_filter_in(
     let by_canvas = super::is_blur_gallery(&sf.command) || crate::filters::params_for(&sf.command, &sf.params).is_some_and(|filter| filter.sizes_by_canvas());
     let bounds = selection.map(Surface::content_bounds).filter(|b| !b.is_empty() && !by_canvas).unwrap_or(canvas);
     let cache = sm.cache.as_ref().ok_or_else(|| other("smart object has no pixels"))?;
-    let out = super::rendering::adjusted(&sf, &sf.params, cache, icc.as_ref())
+    // Desaturate rounds as the next render from the source will: by the filter mask the object has. A selection does not
+    // become one here.
+    let masked = super::rendering::mask_limits(sm.filter_mask.as_ref());
+    let out = super::rendering::adjusted(&sf, &sf.params, cache, masked, icc.as_ref())
         .unwrap_or_else(|| {
             // Custom divides and rounds by the document's colour mode, which the cache's RGB format does not tell.
             photocraft_algo::paint::in_document_mode(Some(doc_mode), || {
@@ -259,10 +262,22 @@ fn filter_index(cmd: &str, p: &Value, sm: &SmartObject) -> Result<usize> {
 
 pub(super) fn set_filter_visible(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "layer.smartFilter.setVisible";
-    edit_filters(s, p, "Smart Filter Visibility", |sm| {
-        let i = filter_index(CMD, p, sm)?;
-        let f = &mut sm.smart_filters[i];
-        f.visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let sm = super::filter_target(s, p)?;
+    let i = filter_index(CMD, p, sm)?;
+    let f = &sm.smart_filters[i];
+    let visible = p.get("visible").and_then(Value::as_bool).unwrap_or(!f.visible);
+    let verb = if visible { "Enable" } else { "Disable" };
+    let name = match f.command.as_str() {
+        _ if f.params["__mockupSurface"] == true => "Mockup Settings",
+        "image.adjustments.vibrance" => "Color and vibrance",
+        command => crate::commands::find(command).map(|spec| spec.label).unwrap_or_else(|| f.params["name"].as_str().unwrap_or(command)),
+    };
+    let name = name.trim_end_matches('…').trim_end_matches("...");
+    // A PSD filter stored without `Nm  ` is imported with an empty name.
+    let name = if name.trim().is_empty() { "Smart filter" } else { name };
+    let label = format!("{verb} Filter Effect ( {name} )");
+    edit_filters(s, p, &label, |sm| {
+        sm.smart_filters[i].visible = visible;
         Ok(())
     })
 }

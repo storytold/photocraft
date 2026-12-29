@@ -92,8 +92,10 @@ pub(super) fn column_tip(key: &str) -> Option<String> {
 pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let log = &app.session.analysis.log;
     // The column keys are the static ones of `COLUMNS`, which the engine's own column list names.
-    let columns: Vec<(&'static str, &'static str)> =
-        analysis_cmds::log_columns(log).into_iter().filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1))).collect();
+    let columns: Vec<(&'static str, &'static str)> = analysis_cmds::log_columns(log, &app.session.analysis.data_points)
+        .into_iter()
+        .filter_map(|c| analysis_cmds::COLUMNS.iter().find(|x| x.0 == c).map(|x| (x.0, x.1)))
+        .collect();
     let rows: Vec<Row> = log
         .iter()
         .map(|r| Row { id: r.id, cells: columns.iter().map(|(key, _)| (ColumnKey::new(key), cell_text(key, r.values.get(*key)))).collect() })
@@ -101,7 +103,8 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let ids: Vec<u64> = rows.iter().map(|r| r.id).collect();
 
     LayoutRow::new().show(ui, |ui, _| {
-        let can_record = crate::menus::is_enabled(app, "image.analysis.recordMeasurements");
+        // The Image menu's greying while type is edited is the menu's alone (#30411).
+        let can_record = crate::menus::is_enabled_outside_the_menu(app, "image.analysis.recordMeasurements");
         if Button::new(Label::from(tl!("Record Measurements"))).enabled(can_record).show(ui).clicked() {
             let ctx = ui.ctx().clone();
             let _ = crate::menus::invoke(app, &ctx, "image.analysis.recordMeasurements", json!({}));

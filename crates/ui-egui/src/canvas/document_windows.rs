@@ -563,11 +563,14 @@ pub(crate) fn make_front(app: &mut PhotocraftApp, key: ViewKey) {
     app.ui.extra_views.set_front(key);
 }
 
-/// Activates the view `key`: its document becomes the active one and the view its front view.
+/// Activates the view `key`: its document becomes the active one and the view its front view. A file opened next in
+/// the same pass, with no frame in between, starts with this document's Snap To targets and Pattern Preview (#19610,
+/// #32397).
 pub(crate) fn activate_view(app: &mut PhotocraftApp, key: ViewKey) {
     let Some(idx) = super::tabs::document_index(app, key.doc) else { return };
     make_front(app, key);
     app.session.set_active(idx);
+    crate::view_cmds::sync_snap_to(app);
 }
 
 /// Activates the view `key` from its tab: as [`activate_view`], and a docked view past the normal scroll range comes
