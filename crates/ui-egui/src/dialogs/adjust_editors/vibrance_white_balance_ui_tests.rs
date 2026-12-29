@@ -23,7 +23,7 @@ fn chroma(px: &[f32]) -> f32 {
 
 #[test]
 fn white_balance_button_toggles_by_keyboard_and_a_click_neutralises_the_point() {
-    let mut h = app_harness("vibrance", "rgb", 8);
+    let mut h = whole_app_harness("vibrance");
     assert_eq!(toggled(&h), Some(Toggled::False), "the button exposes its off state");
 
     // Keyboard: focus moves to the button, Space and Enter flip it.
@@ -67,7 +67,7 @@ fn white_balance_button_toggles_by_keyboard_and_a_click_neutralises_the_point() 
 /// A copy of the document keeps its layer ids: the picker armed in one must not fire in the other.
 #[test]
 fn white_balance_picker_stays_with_its_document() {
-    let mut h = app_harness("vibrance", "rgb", 8);
+    let mut h = whole_app_harness("vibrance");
     h.get_by_label(BUTTON).click();
     h.run_steps(2);
     assert!(crate::layer_picker::white_balance_armed(h.state()).is_some());

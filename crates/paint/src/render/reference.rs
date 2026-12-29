@@ -38,7 +38,7 @@ impl BrushContext {
         let (hardness, mips) = if dual { (b.dual_brush.hardness, self.dual_tip.as_deref()) } else { (b.hardness, self.tip.as_deref()) };
         let aliased = b.aliased && !dual;
         let wet = b.wet_edges && !dual && depth.is_none();
-        let wet_hardness = if wet { self.wet_hardness() } else { None };
+        let wet_measured = wet && self.wet_hardness().is_some();
         let noise = b.noise && !dual;
         let tex_tip = !dual && b.texture.enabled && b.texture.each_tip && self.texture.is_some();
         let (cx, cy) = if aliased { grid_center(d.center.x, d.center.y, 2.0 * d.radius) } else { (d.center.x as f32, d.center.y as f32) };
@@ -143,7 +143,7 @@ impl BrushContext {
                     val = mask_combine(b.texture.mode, val, self.texture_at(x, y), d.depth);
                 }
                 if wet {
-                    val = wet_coverage(val, rn, wet_hardness);
+                    val = wet_coverage(val, rn, wet_measured);
                 }
                 if let Some(slot) = depth.as_deref_mut().and_then(|dp| dp.get_mut(yy * w + xx)) {
                     *slot = (1.0 - rn).clamp(0.0, 1.0);
@@ -356,6 +356,8 @@ fn cached_profiles_match_scalar_for_small_and_transformed_dabs() {
 #[cfg(not(target_arch = "wasm32"))]
 fn general_loop_cases() -> Vec<(&'static str, BrushContext, Dab, bool, bool)> {
     let tip = GrayTile::from_fn(16, 12, |x, y| ((x + 2 * y) % 7) as f32 / 6.0 + 0.1);
+    // Several times the dab, so that a smaller level of the tip is sampled.
+    let large = GrayTile::from_fn(500, 370, |x, y| ((x / 9 + 2 * (y / 7)) % 7) as f32 / 6.0);
     let base = || BrushSettings { hardness: 0.25, ..Default::default() };
     let dab = |angle: f32, roundness: f32, proj_scale: f32| {
         let mut d = Dab::round(Point::new(50.3, 60.7), 40.0, 0.8);
@@ -368,6 +370,7 @@ fn general_loop_cases() -> Vec<(&'static str, BrushContext, Dab, bool, bool)> {
     let ctx = |b: BrushSettings| BrushContext::new(&b);
     vec![
         ("sampled", ctx(BrushSettings { tip: TipShape::Sampled(tip.clone()).into(), ..base() }), dab(0.4, 1.0, 1.0), false, false),
+        ("large sampled tip", ctx(BrushSettings { tip: TipShape::Sampled(large).into(), ..base() }), dab(0.4, 0.7, 1.0), false, false),
         (
             "per-tip texture",
             ctx({
