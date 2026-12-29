@@ -245,15 +245,27 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
 
 /// Tells [`VectorTools::note_hover_lent`](crate::vector_ui::VectorTools::note_hover_lent) what this pane of the active
 /// document says: whether the pointer is on it (not on a floating window over it), and whether it lends Path Selection
-/// (`lent`) to Direct Selection with no press. Returns whether the overlay lends: a hover lend with a floating window
-/// over the pointer does not hold, so the overlay keeps its parts and the focus of its anchor, as ⌘A and the arrows
-/// then need (a press or a drag keeps its lend wherever the pointer goes).
+/// (`lent`) to Direct Selection with no press, unless a direction handle of the overlay has the focus. Returns whether
+/// the overlay lends: a hover lend with a floating window over the pointer does not hold, so the overlay keeps its parts
+/// and the focus of its anchor, as ⌘A and the arrows then need (a press or a drag keeps its lend wherever the pointer
+/// goes).
 fn note_hover_lent(app: &mut PhotocraftApp, ui: &egui::Ui, view: &CanvasView, lent: bool) -> bool {
     let frame = craft::ui::runtime::pointer::frame(ui.ctx());
     let over = frame.pos.is_some_and(|pos| view.rect.contains(pos) && ui.ctx().layer_id_at(pos).is_none_or(|top| top == ui.layer_id()));
     let hover = lent && app.ui.tool == Tool::DirectSelection && app.canvas_tools.vector.path_selection.drag().is_none() && frame.press.is_none();
+    if hover && handle_focused(ui.ctx()) {
+        // A direction handle has the focus: the arrows move it (`PathEdit::MoveHandle`), which the lent nudge, moving the
+        // selected anchors, would not do. The overlay keeps its parts and the key.
+        app.canvas_tools.vector.note_hover_lent(ui.scope_id(), over, false);
+        return false;
+    }
     app.canvas_tools.vector.note_hover_lent(ui.scope_id(), over, hover);
     lent && (over || !hover)
+}
+
+/// Whether the focused part is a direction handle of the path overlay (`in_handle` or `out_handle` among its parts).
+fn handle_focused(ctx: &egui::Context) -> bool {
+    focus::focused_rec(ctx).and_then(|rec| rec.stop.part).is_some_and(|part| matches!(part.key.name(), "in_handle" | "out_handle"))
 }
 
 /// Direct Selection's overlay declares no parts while it lends Path Selection (`lent`), so its focused part is dropped,

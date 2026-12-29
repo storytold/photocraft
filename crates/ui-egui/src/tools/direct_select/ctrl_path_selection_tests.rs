@@ -148,3 +148,25 @@ fn ctrl_held_in_either_of_two_panes_keeps_select_all() {
         assert!(after.iter().zip(&before).all(|(after, before)| after[0] > before[0]), "pane {pane}: the anchors moved: {before:?} -> {after:?}");
     }
 }
+
+/// A focused direction handle keeps ⌘ arrows with the overlay while the pointer rests on the clicked anchor: the
+/// handle moves, not the anchor.
+#[test]
+fn ctrl_held_over_the_clicked_anchor_leaves_the_arrows_to_a_focused_handle() {
+    let mut app = app();
+    let smooth = json!({"anchor": [120, 40], "in": [100, 40], "out": [140, 40], "smooth": true});
+    let square = json!({"closed": true, "knots": [[40, 40], smooth, [120, 120], [40, 120]]});
+    let path = json!({"subpaths": [square, {"closed": false, "knots": LINE}]});
+    app.run("path.set", json!({"name": "Path 1", "path": path})).unwrap();
+    testing::click(&mut app, [120.0, 40.0], Modifiers::NONE);
+    assert_eq!(app.ui.direct_selection.anchors, [[0, 1]]);
+    testing::key(&mut app, egui::Key::PageDown, Modifiers::NONE);
+    testing::modifiers(&mut app, Modifiers::COMMAND);
+    let knot = |app: &PhotocraftApp| app.session.active().unwrap().doc.paths[0].path.subpaths[0].knots[1];
+    let before = knot(&app);
+    testing::key(&mut app, egui::Key::ArrowRight, Modifiers::COMMAND);
+    let after = knot(&app);
+    assert_eq!(after.anchor, before.anchor, "the anchor stayed");
+    let moved = (after.in_ctrl.x - before.in_ctrl.x).abs() + (after.out_ctrl.x - before.out_ctrl.x).abs();
+    assert!(moved > 0.0 && (after.in_ctrl != before.in_ctrl) != (after.out_ctrl != before.out_ctrl), "one handle moved alone: {before:?} -> {after:?}");
+}
