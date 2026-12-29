@@ -58,7 +58,7 @@ fn channels_follow_the_colour_mode() {
     use HistChannel::*;
     assert_eq!(ids(ColorMode::Rgb), [Composite, Red, Green, Blue, Luminosity, Colors]);
     assert_eq!(ids(ColorMode::Cmyk), [Composite, Cyan, Magenta, Yellow, Black, Luminosity, Colors]);
-    assert_eq!(ids(ColorMode::Lab), [Composite, A, B, Luminosity]);
+    assert_eq!(ids(ColorMode::Lab), [Composite, Lightness, A, B]);
     assert_eq!(ids(ColorMode::Grayscale), [Composite]);
     assert_eq!(resolve_channel(ColorMode::Cmyk, Red), Composite, "a channel the mode lacks shows its composite");
     assert_eq!(resolve_channel(ColorMode::Rgb, Red), Red);

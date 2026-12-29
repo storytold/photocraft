@@ -16,8 +16,9 @@ use crate::PhotocraftApp;
 static EMPTY: [u32; 256] = [0; 256];
 
 /// 256-bin histograms: the composite then one per channel of the space (RGB: the channel mean, R, G, B;
-/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). Native partial selections
-/// ([`HistSource::Colors`]) always use combined, then native components, including Lab.
+/// CMYK: composite, C, M, Y, K as channel brightness; Lab: L, a, b). `lab_composite` pools L, a and b for
+/// the Histogram panel's Composite view while keeping `ch` as `[L, a, b]` for tone editors. Native partial
+/// selections ([`HistSource::Colors`]) always use combined, then native components, including Lab.
 /// `tag` identifies what they were computed from (see [`HistSource`]).
 #[derive(Clone, Debug)]
 pub struct Histograms {
@@ -26,6 +27,8 @@ pub struct Histograms {
     /// Luminosity of the composite (0.30 R + 0.59 G + 0.11 B), whatever the space;
     /// empty for a gray plane's.
     pub lum: [u32; 256],
+    /// Pooled Lab histogram (`L + a + b` across all pixels) for the Histogram panel's Composite entry.
+    pub lab_composite: [u32; 256],
     /// Photoshop's histogram cache level of a composite histogram: 1 when every document pixel
     /// was counted, `n` when a proxy 2^(n-1) times smaller stood in; 0 for a gray plane's.
     pub level: u32,
@@ -37,7 +40,7 @@ pub struct Histograms {
 
 impl Default for Histograms {
     fn default() -> Self {
-        Self { tag: 0, ch: Vec::new(), lum: [0; 256], level: 0, pixel_count: 0 }
+        Self { tag: 0, ch: Vec::new(), lum: [0; 256], lab_composite: [0; 256], level: 0, pixel_count: 0 }
     }
 }
 
@@ -180,6 +183,7 @@ pub fn compute_histograms(doc: &Document, source: HistSource, space: ToneSpace, 
 pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpace, scope: HistScope, max_level: u32) -> Histograms {
     let (mut level, mut pixels) = (0, 0u64);
     let mut lum = [0u32; 256];
+    let mut lab_composite = [0u32; 256];
     let mut h = vec![
         [0u32; 256];
         match space {
@@ -240,10 +244,15 @@ pub fn compute_histograms_at(doc: &Document, source: HistSource, space: ToneSpac
             if let Some(l) = h.pop() {
                 lum = l;
             }
+            if space == ToneSpace::Lab && h.len() == 3 {
+                for (dst, ((l, a), b)) in lab_composite.iter_mut().zip(h[0].iter().zip(&h[1]).zip(&h[2])) {
+                    *dst = l.saturating_add(*a).saturating_add(*b);
+                }
+            }
         }
     }
     let sel_tag = if scope == HistScope::Selection { selection_key(doc) } else { 0 };
-    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, level, pixel_count: pixels }
+    Histograms { tag: tag(source, space, scope, sel_tag), ch: h, lum, lab_composite, level, pixel_count: pixels }
 }
 
 /// The largest document counted pixel by pixel at the automatic cache level. The web build counts

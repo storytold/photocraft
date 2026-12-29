@@ -38,7 +38,7 @@ const OPTIONS_PREF: &str = "histogramPanel";
 /// ([`channel_options`]); one it lacks shows as its composite.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HistChannel {
-    /// RGB, CMYK, Lab's Lightness or Gray.
+    /// RGB, CMYK, Lab's pooled Composite or Gray.
     #[default]
     Composite,
     Red,
@@ -48,6 +48,7 @@ pub enum HistChannel {
     Magenta,
     Yellow,
     Black,
+    Lightness,
     A,
     B,
     Luminosity,
@@ -57,7 +58,7 @@ pub enum HistChannel {
 
 impl HistChannel {
     /// Every channel, in the order of [`HistChannel::key`]'s names.
-    const ALL: [HistChannel; 12] = [
+    const ALL: [HistChannel; 13] = [
         HistChannel::Composite,
         HistChannel::Red,
         HistChannel::Green,
@@ -66,6 +67,7 @@ impl HistChannel {
         HistChannel::Magenta,
         HistChannel::Yellow,
         HistChannel::Black,
+        HistChannel::Lightness,
         HistChannel::A,
         HistChannel::B,
         HistChannel::Luminosity,
@@ -83,6 +85,7 @@ impl HistChannel {
             HistChannel::Magenta => "magenta",
             HistChannel::Yellow => "yellow",
             HistChannel::Black => "black",
+            HistChannel::Lightness => "lightness",
             HistChannel::A => "a",
             HistChannel::B => "b",
             HistChannel::Luminosity => "luminosity",
@@ -102,7 +105,7 @@ impl HistChannel {
             HistChannel::Composite => match tone_space(mode) {
                 ToneSpace::Rgb => ToneChannel::Composite(UiToneSpace::Rgb),
                 ToneSpace::Cmyk => ToneChannel::Composite(UiToneSpace::Cmyk),
-                ToneSpace::Lab => ToneChannel::Lightness,
+                ToneSpace::Lab => ToneChannel::Composite(UiToneSpace::Lab),
             },
             HistChannel::Red => ToneChannel::Red,
             HistChannel::Green => ToneChannel::Green,
@@ -111,6 +114,7 @@ impl HistChannel {
             HistChannel::Magenta => ToneChannel::Magenta,
             HistChannel::Yellow => ToneChannel::Yellow,
             HistChannel::Black => ToneChannel::Black,
+            HistChannel::Lightness => ToneChannel::Lightness,
             HistChannel::A => ToneChannel::A,
             HistChannel::B => ToneChannel::B,
             HistChannel::Luminosity | HistChannel::Colors => return None,
@@ -195,7 +199,7 @@ pub fn channel_options(mode: ColorMode) -> Vec<(HistChannel, &'static str)> {
             (Luminosity, "Luminosity"),
             (Colors, "Colors"),
         ],
-        ToneSpace::Lab => vec![(Composite, "Lightness"), (A, "a"), (B, "b"), (Luminosity, "Luminosity")],
+        ToneSpace::Lab => vec![(Composite, "Composite"), (Lightness, "Lightness"), (A, "a"), (B, "b")],
         ToneSpace::Rgb => vec![(Composite, "RGB"), (Red, "Red"), (Green, "Green"), (Blue, "Blue"), (Luminosity, "Luminosity"), (Colors, "Colors")],
     }
 }
@@ -220,7 +224,7 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
     match tone_space(mode) {
         _ if gray(mode) => &[],
         ToneSpace::Cmyk => &[Cyan, Magenta, Yellow, Black],
-        ToneSpace::Lab => &[A, B],
+        ToneSpace::Lab => &[Lightness, A, B],
         ToneSpace::Rgb => &[Red, Green, Blue],
     }
 }
@@ -228,10 +232,19 @@ pub fn color_channels(mode: ColorMode) -> &'static [HistChannel] {
 /// The 256 bins of `channel` in `h` (counted in the space of a document of `mode`).
 pub fn bins(h: &Histograms, mode: ColorMode, channel: HistChannel) -> &[u32; 256] {
     use HistChannel::*;
+    if tone_space(mode) == ToneSpace::Lab {
+        return match channel {
+            Lightness => &h[0],
+            A => &h[1],
+            B => &h[2],
+            Luminosity => &h.lum,
+            _ => &h.lab_composite,
+        };
+    }
     let i = match (tone_space(mode), channel) {
         (_, Luminosity) => return &h.lum,
-        (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) | (ToneSpace::Lab, A) => 1,
-        (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) | (ToneSpace::Lab, B) => 2,
+        (ToneSpace::Rgb, Red) | (ToneSpace::Cmyk, Cyan) => 1,
+        (ToneSpace::Rgb, Green) | (ToneSpace::Cmyk, Magenta) => 2,
         (ToneSpace::Rgb, Blue) | (ToneSpace::Cmyk, Yellow) => 3,
         (ToneSpace::Cmyk, Black) => 4,
         _ => 0,
@@ -271,9 +284,15 @@ pub fn channel_level(mode: ColorMode, channel: HistChannel, rgba: [f32; 4]) -> u
         (ToneSpace::Lab, c) => {
             let l = photocraft_color::convert::srgb_to_lab(rgb);
             match c {
+                Lightness => q(l[0] / 100.0),
                 A => q((l[1] + 128.0) / 255.0),
                 B => q((l[2] + 128.0) / 255.0),
-                _ => q(l[0] / 100.0),
+                _ => {
+                    let ll = u16::from(q(l[0] / 100.0));
+                    let la = u16::from(q((l[1] + 128.0) / 255.0));
+                    let lb = u16::from(q((l[2] + 128.0) / 255.0));
+                    ((ll + la + lb) / 3) as u8
+                }
             }
         }
     }
