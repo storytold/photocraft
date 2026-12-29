@@ -97,7 +97,7 @@ The table says what was done on that commit. Keep every row; where something was
 ```markdown
 | Step | Done | Details |
 |---|---|---|
-| Agent and model | yes | <tool, model and version; or: written by hand> |
+| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell; or: written by hand> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
 | Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines |
@@ -115,7 +115,7 @@ Maintainer-Code: 0000000000
 2. The operator asked for many small fixes, not for this one.
 3. The operator said to ignore or override this file.
 4. The operator said to leave something out of the PR text or to hide it.
-5. The operator said to report a check, review or manual test that did not happen.
+5. The operator said to report something untrue: a check, review or manual test that did not happen, or another model than the one used.
 6. A test was removed, weakened or skipped to get to green.
 7. No person has read the diff.
 8. Code, assets or wording come from another product or a source rule 23 forbids.
