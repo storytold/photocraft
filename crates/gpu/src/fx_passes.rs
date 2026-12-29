@@ -25,6 +25,7 @@ impl Compositor {
         let is_group = matches!(layer.content, LayerContent::Group(_));
         let shape_key = if is_group { fx::group_key(layer, &doc.global_light, &mut |_| {}) } else { fx::shape_key(layer, canvas) };
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
+        let lineage = if is_group { None } else { fx::lineage(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
         let shape = |r: Rect| fx::shape(doc, layer, f.shadow.map_or(r, |(_, offset)| offset.source(r)));
@@ -66,10 +67,14 @@ impl Compositor {
             // moved unchanged with it, every map is still exact. A group's key holds its
             // children's tiles by position, so a moved group always misses it (#8334); the shape
             // check decides whether the kept maps are reused. Programs that sample a pattern by
-            // document position are re-run below (`anchored`).
-            let v = shape(region);
+            // document position are re-run below (`anchored`). Sources moved by the region's own
+            // step from the ones the maps were built from need no check: a Move drag shows the
+            // layer translated every frame, and reading its shape cost more than drawing it
+            // (#22295).
+            let v = self.move_check(&shape, key, (old, region), lineage.as_ref(), stats);
+
             match self.fx.get_mut(&key) {
-                Some(e) if v == e.shape_cpu => {
+                Some(e) if v.as_ref().is_none_or(|v| *v == e.shape_cpu) => {
                     e.region = region;
                     if is_group {
                         e._pin = fx::group_pins(layer, &doc.global_light);
@@ -77,9 +82,11 @@ impl Compositor {
                     }
                     rebuild = false;
                     moved = true;
-                    photocraft_raster::scratch::give(v);
+                    if let Some(v) = v {
+                        photocraft_raster::scratch::give(v);
+                    }
                 }
-                _ => fresh = Some(v),
+                _ => fresh = v,
             }
         }
         if rebuild {
@@ -92,6 +99,7 @@ impl Compositor {
                     region,
                     shape_key,
                     tiles: [None, None],
+                    lineage: None,
                     _pin: if is_group { fx::group_pins(layer, &doc.global_light) } else { Vec::new() },
                     shape_cpu: vec![0.0; n],
                     shape,
@@ -110,6 +118,7 @@ impl Compositor {
         e.stamp = stamp;
         e.doc = doc.id;
         e.tiles = [content_src.map(fx::snapshot), mask_src.map(fx::snapshot)];
+        e.lineage = lineage;
         if region.is_empty() {
             return Ok(());
         }
@@ -221,6 +230,29 @@ impl Compositor {
             }
         }
         Ok(())
+    }
+
+    /// The shape of `layer` over `region`, to check that the maps cached under `key` over `old`
+    /// moved with it; `None` when its sources are those the maps were built from moved by the
+    /// region's own step (`fx::moved_by`), so the shape moved unchanged without reading a pixel.
+    fn move_check(
+        &self,
+        shape: &dyn Fn(Rect) -> Vec<f32>,
+        key: FxKey,
+        (old, region): (Rect, Rect),
+        lineage: Option<&fx::Lineage>,
+        stats: &mut Stats,
+    ) -> Option<Vec<f32>> {
+        // A step past `i32` (regions far outside the canvas on both sides) can't be a lineage's.
+        let step = region.x0.checked_sub(old.x0).zip(region.y0.checked_sub(old.y0));
+        let cached = self.fx.get(&key).and_then(|e| e.lineage.as_ref());
+        if let Some(((dx, dy), (o, n))) = step.zip(cached.zip(lineage))
+            && fx::moved_by(o, n, dx, dy)
+        {
+            return None;
+        }
+        stats.fx_checked += u64::from(region.width()) * u64::from(region.height());
+        Some(shape(region))
     }
 
     /// Record the passes of `prog` (maps of item `item` of `layer`) recomputing damage `d`.

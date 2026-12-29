@@ -12,6 +12,7 @@ fn harness() -> Option<Harness> {
     let built = std::panic::catch_unwind(|| {
         egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_pixels_per_point(1.0).with_max_steps(64).wgpu().build_eframe(|cc| {
             PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+            crate::longer_scratch_wait();
             let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
             if let Some(rs) = cc.wgpu_render_state.as_ref() {
                 eprintln!("pattern preview adapter {:?}", rs.adapter.get_info());
@@ -78,7 +79,7 @@ fn pattern_preview_repeats_the_document_on_gpu_and_cpu_canvases() {
     let diagonal = [-60.0, -40.0];
     for flip in [false, true] {
         let path = if flip { "CPU" } else { "GPU" };
-        h.state_mut().ui.view.flip_horizontal = flip;
+        h.state_mut().ui.views[0].flip_horizontal = flip;
         h.state_mut().ui.view.pattern_preview = false;
         let [off, band] = samples(&mut h, [right, [10.0, 50.0]]);
         assert!(!near(off, red) && !near(off, blue), "{path}: pasteboard without Pattern Preview, got {off:?}");
