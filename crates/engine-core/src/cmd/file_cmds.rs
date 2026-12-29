@@ -48,7 +48,10 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{
+    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
+    write_file_info,
+};
 
 /// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
 /// Document Settings is "Enable for new and saved documents" (#16838).
@@ -63,7 +66,7 @@ pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
 };
-pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
+pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
@@ -83,7 +86,7 @@ pub use paths::{
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
-pub use raw_open::apply_raw_color_space;
+pub use raw_open::{apply_raw_color_space, apply_raw_opening_preset};
 pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
@@ -194,6 +197,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.saved_channels = self.doc.channel_ids();
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
@@ -292,15 +296,15 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
-    let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    let (x0, y0, x1, y1) = sh.path.curve_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
     let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
-        for x in [x0, (x0 + x1) / 2.0, x1] {
+        for x in [x0, x1] {
             push_unique(&mut guides.vertical, x);
         }
-        for y in [y0, (y0 + y1) / 2.0, y1] {
+        for y in [y0, y1] {
             push_unique(&mut guides.horizontal, y);
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
@@ -532,7 +536,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            concat!(
+                r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"##,
+                r##""artist":str?,"album":str?,"genre":str?,"composer":str?,"engineer":str?,"releaseDate":date?,"comments":str?,"numberOfBeats":numeric-str?,"tempo":numeric-str?,"rootNote":str?,"instrument":str?,"##,
+                r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
+                r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
+                r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
+            ),
             has_doc,
             file_info
         ),
@@ -572,7 +585,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Processor…",
             &["File", "Scripts"],
             None,
-            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
+            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"openFirstImage":bool=false (folder source only; a first RAW returns {pending:true,rawSettingsRequired:{path}} before writing; the desktop opens RAW Develop and resumes with its chosen settings; action playback requires explicit rawSettings),"rawSettings":json? (run-local {firstPath,settings,defaults,crop?}: RAW Develop settings, workflow defaults and optional normalized {top,left,bottom,right} crop; folder source only, null is unset; requires openFirstImage and the same first input, which must be a RAW; every RAW uses them instead of its sidecar),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors, notices?} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
             native,
             image_processor
         ),
@@ -669,6 +682,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_media_tests.rs"]
+mod file_info_media_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]
