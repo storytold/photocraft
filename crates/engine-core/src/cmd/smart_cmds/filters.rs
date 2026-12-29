@@ -455,6 +455,13 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let installed = crate::commands::find(&filter.command);
     let label = installed
         .filter(|spec| {
+            if spec.id == crate::plugin_cmds::RUN {
+                // The editor uses the installed manifest; the Layers row uses the command label.
+                return filter.params["id"]
+                    .as_str()
+                    .and_then(photocraft_plugins::registry::get)
+                    .is_some_and(|plugin| !plugin.manifest().params.is_empty());
+            }
             // The Smart Filter editor uses the filter's schema. Clouds are immediate in the menu
             // but still have editable parameters here. Keep the named custom editors as before.
             spec.id.starts_with("filter.") && crate::param_schema::of(spec).is_some_and(|schema| schema.own().params().next().is_some())

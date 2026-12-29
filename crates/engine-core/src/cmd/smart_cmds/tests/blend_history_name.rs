@@ -63,3 +63,52 @@ fn blending_uses_the_filter_row_name_and_names_dialogs_without_a_menu_ellipsis()
         assert_eq!(s.active().unwrap().history.redo_label(), Some(expected), "{command}");
     }
 }
+
+#[test]
+fn plugin_blending_uses_the_layers_label_only_when_it_has_an_editor() {
+    use photocraft_plugins::registry;
+
+    // A no-op filter with either one editable control or no dialog. Unique ids and scoped
+    // registry removal keep the fixture independent of other plug-in tests.
+    struct Installed(&'static str);
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            registry::remove(self.0);
+        }
+    }
+    for (id, controls, expected) in [
+        (
+            "test.blend-history.editable",
+            r#"{"amount":{"type":"number","min":0,"max":1,"default":0.5}}"#,
+            "Edit Filter Blending Options( Run Plug-in )",
+        ),
+        ("test.blend-history.immediate", "{}", "Smart Filter Blending Options"),
+    ] {
+        let manifest = format!(r#"{{"id":"{id}","name":"History Test Plug-in","version":"1","kind":"filter","params":{controls}}}"#);
+        let escaped = manifest.replace('"', "\\\"");
+        let manifest_len = manifest.len();
+        let module = format!(
+            r#"(module
+  (memory (export "memory") 2)
+  (global $next (mut i32) (i32.const 4096))
+  (data (i32.const 16) "{escaped}")
+  (func (export "pc_abi_version") (result i32) (i32.const 1))
+  (func (export "pc_manifest") (result i64) (i64.or (i64.shl (i64.const {manifest_len}) (i64.const 32)) (i64.const 16)))
+  (func (export "pc_alloc") (param $size i32) (result i32)
+    (global.get $next)
+    (global.set $next (i32.add (global.get $next) (local.get $size))))
+  (func (export "pc_filter") (param i32 i32 i32 i32 i32 i32 i32 i32) (result i32) (i32.const 0)))"#
+        );
+        let _installed = Installed(id);
+        registry::install_bytes(&wat::parse_str(module).unwrap()).unwrap();
+
+        let mut s = smart_layer();
+        s.execute("plugin.run", json!({"id": id})).unwrap();
+        let state = s.active().unwrap();
+        assert_eq!(super::smart(&state.doc, state.active_layer.unwrap()).unwrap().smart_filters[0].command, "plugin.run");
+        let before = state.history.past_len();
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5})).unwrap();
+        assert_eq!(s.active().unwrap().history.past_len(), before + 1);
+        assert_eq!(s.active().unwrap().history.undo_label(), Some(expected));
+    }
+}
