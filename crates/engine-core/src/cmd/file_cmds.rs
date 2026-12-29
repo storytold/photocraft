@@ -24,6 +24,7 @@ mod batch_run;
 mod export;
 mod info;
 mod info_gps;
+mod native_cache;
 mod open;
 mod open_as_smart_object;
 mod paths;
@@ -61,12 +62,13 @@ pub fn new_document_credentials(s: &Session) -> bool {
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
+pub use native_cache::{recover_decoded_native_caches, recover_native_embedded_caches};
 pub(crate) use open::is_open_as_format;
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
 };
-pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
+pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_smart_source, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
@@ -94,8 +96,8 @@ use save::save_a_copy;
 pub use save::save_doc;
 pub use save::{
     PdfColor, PdfParams, PdfRequest, dds_param, dpx_bits_param, flatten_copy, jpeg_format_param, jpeg_quality, maximize_compatibility_param,
-    names_a_profile_file, pcraft_full_composite_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param, tiff_bool_param,
-    tiff_compression_param, tiff_would_write_layers,
+    names_a_profile_file, pcraft_full_composite_param, pcraft_render_caches_param, pdf_params, pdf_spot_plates_param, same_profile, tga_bits_param,
+    tiff_bool_param, tiff_compression_param, tiff_would_write_layers,
 };
 
 mod batch_naming;
@@ -477,7 +479,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Save a Copy…",
             &["File"],
             Some("Cmd+Alt+S"),
-            r##"{"path":str? (format from the extension),"folder":str?,"extension":str? (folder and extension instead of path: the document's own name in that folder, as a recorded Save As),"quality":0..12? (JPEG),"jpegFormat":"baseline|optimized|progressive"? (JPEG; default baseline),"layers":bool=true,"alphaChannels":bool=true (PSD, PSB and layered TIFF: false leaves the alpha channels and the Quick Mask out of the copy, keeping spot channels; the open document is unchanged; other files ignore it),"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tiffCompression":"none|lzw|zip"? (TIFF: image compression; unset, none),"tiffTransparency":bool? (TIFF: Save Transparency; off composites over white; unset, kept unless the document has alpha or spot channels),"tiffPyramid":bool=false (TIFF: Save Image Pyramid, half-size copies after the image),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24),"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"pcraftFullComposite":bool? (.pcraft: request the flattened document at its canvas size as composite/full.png; it may be omitted; check the manifest's full_composite member; unset, Preferences › File Handling)}"##,
+            r##"{"path":str? (format from the extension),"folder":str?,"extension":str? (folder and extension instead of path: the document's own name in that folder, as a recorded Save As),"quality":0..12? (JPEG),"jpegFormat":"baseline|optimized|progressive"? (JPEG; default baseline),"layers":bool=true,"alphaChannels":bool=true (PSD, PSB and layered TIFF: false leaves the alpha channels and the Quick Mask out of the copy, keeping spot channels; the open document is unchanged; other files ignore it),"overwrite":bool=false (replace the document's own file),"tiffLayers":bool=false (TIFF: keep the layers; flat by default),"tiffCompression":"none|lzw|zip"? (TIFF: image compression; unset, none),"tiffTransparency":bool? (TIFF: Save Transparency; off composites over white; unset, kept unless the document has alpha or spot channels),"tiffPyramid":bool=false (TIFF: Save Image Pyramid, half-size copies after the image),"tgaBits":24|32? (TGA: 32 writes the alpha channel, or else the transparency, as the alpha; unset, 32 with an alpha channel or transparency, else 24),"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"pdfStandard":"none|x1a2001|x3-2002|x4-2008"="none" (PDF: write PDF/X; the document flattened, in the output profile's colour),"pdfOutputProfile":"document|working-cmyk"|id|path? (PDF/X: the CMYK output profile; unset, a CMYK document's own or, untagged, the built-in default; else the working CMYK),"pdfBleedMm":0..50=0 (PDF/X: the bleed already inside the document, outside the trim box),"pdfConvert":bool=true (PDF/X-3 and PDF/X-4: false keeps the colour in the document's profile),"pcraftFullComposite":bool? (.pcraft: request the flattened document at its canvas size as composite/full.png; it may be omitted; check the manifest's full_composite member; unset, Preferences › File Handling),"pcraftRenderCaches":bool? (.pcraft: keep Smart Object caches; unset, Preferences › File Handling)}"##,
             native_doc,
             save_a_copy
         ),

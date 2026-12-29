@@ -652,6 +652,18 @@ pub struct VectorPreview {
     pub svg: Arc<Vec<u8>>,
 }
 
+/// Settings used to render the encoded RAW source of a smart object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, craft_ui_macros::PlainData)]
+pub struct RawRenderRecipe {
+    /// Recipe version. Version 1 uses default development settings except for the recorded demosaic method.
+    /// Preserve that reconstruction when introducing a later version.
+    pub version: u8,
+    /// Lowercase identifier of the demosaic method used to render the source.
+    pub demosaic: String,
+    /// BLAKE3 hash of the encoded source bytes this recipe applies to.
+    pub source_hash: [u8; 32],
+}
+
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct SmartObject {
     /// Ordinary layer duplicates share this identity; independent contents receive a fresh one.
@@ -662,6 +674,8 @@ pub struct SmartObject {
     pub source_size: Option<Size>,
     /// Optional source-pixel display preview for AI/PDF/EPS; ignored after source bytes change.
     pub vector_preview: Option<VectorPreview>,
+    /// Development settings recorded when rendering an embedded RAW source.
+    pub raw_render_recipe: Option<Box<RawRenderRecipe>>,
     /// Newly placed compressed SVGs re-render as vectors. Legacy objects keep native-size raster placement.
     pub svgz_as_vector: bool,
     pub transform: Affine,
@@ -708,6 +722,7 @@ impl SmartObject {
             source,
             source_size: None,
             vector_preview: None,
+            raw_render_recipe: None,
             svgz_as_vector: false,
             transform,
             smart_filters: Vec::new(),

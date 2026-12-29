@@ -55,7 +55,7 @@ pub(crate) fn import_placed(name: &str, bytes: &[u8]) -> Result<Document> {
 /// [`import`] with the caller's import settings. Footage passes its PSD/layered-TIFF memory limit,
 /// so a frame import cannot bypass the admission the rest of the open path applies.
 pub(crate) fn import_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Document> {
-    import_result_with(name, bytes, opts).map(|r| r.document)
+    import_for_insertion(name, bytes, opts, &crate::jobs::JobCtx::new())
 }
 
 /// [`import`] for a file that becomes a document of its own (Revert, Load Files into Stack;
@@ -65,10 +65,12 @@ pub(crate) fn import_opened(s: &Session, name: &str, bytes: &[u8]) -> Result<Doc
     // Only the orientation setting is carried over (#25913): File › Open reads it, so a Revert or a stack
     // opens the file as the first open did. The other import settings keep today's defaults here.
     let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
-    let r = import_result_with(name, bytes, &opts)?;
-    let mut doc = r.document;
-    raw_resolution(raw_open_resolution(s), &r.warnings, &mut doc);
-    Ok(doc)
+    let mut decoded = decode_open_source(name, bytes, &opts)?;
+    recover_for_insertion(&mut decoded, &s.inline_edit_ctx())?;
+    if !decoded.native_pcraft {
+        raw_resolution(raw_open_resolution(s), &decoded.imported.warnings, &mut decoded.imported.document);
+    }
+    Ok(decoded.imported.document)
 }
 
 pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<Document> {
@@ -78,36 +80,50 @@ pub(super) fn import_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Resul
 /// [`import_at_raw_ppi`], also telling whether the source must not be replaced by a save
 /// (`ImportResult::source_read_only`: Affinity, Krita, XCF, PDN, whatever its extension says).
 pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -> Result<(Document, bool)> {
-    let r = import_result(name, bytes)?;
+    let mut decoded = decode_open_source(name, bytes, &photocraft_io::ImportOptions::default())?;
+    recover_for_insertion(&mut decoded, &crate::jobs::JobCtx::new())?;
+    let r = decoded.imported;
     let mut doc = r.document;
-    raw_resolution(raw_ppi, &r.warnings, &mut doc);
+    if !decoded.native_pcraft {
+        raw_resolution(raw_ppi, &r.warnings, &mut doc);
+    }
     Ok((doc, r.source_read_only))
 }
 
-fn import_result(name: &str, bytes: &[u8]) -> Result<photocraft_io::ImportResult> {
-    import_result_with(name, bytes, &photocraft_io::ImportOptions::default())
-}
-
-/// The one import path every caller shares: allocation checkpoint, native `.pcraft` and format
-/// dispatch through `photocraft_io::import_with_options`, typed memory refusals, and the
-/// preview-only refusal wherever the import came from.
-pub(super) fn import_result_with(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<photocraft_io::ImportResult> {
-    import_result_for_open(name, bytes, opts).map(|(r, _)| r)
-}
-
-/// [`import_result_with`], also telling whether a PSD/PSB had damaged data it recovered from, as
-/// File › Open's job learns it (`photocraft_io::import_for_open`), so an interactive caller can ask.
-pub(super) fn import_result_for_open(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<(photocraft_io::ImportResult, bool)> {
+/// Decode the file before optional recovery, keeping its actual format and warnings.
+pub(super) fn decode_open_source(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<photocraft_io::DecodedOpen> {
     crate::allocation::checkpoint("importing document")?;
-    let (r, damaged) = photocraft_io::import_for_open(name, bytes, opts).map_err(|e| crate::error::io_open_error(name, e))?;
+    let decoded =
+        photocraft_io::decode_for_open(name, bytes, None, opts, &photocraft_raster::Interrupt::NONE).map_err(|e| crate::error::io_open_error(name, e))?;
     // Auxiliary imports return only a document and cannot surface the preview's fidelity warning.
     // Open has its own warning-preserving path; never silently place or process a thumbnail.
-    if r.preview_only {
+    if decoded.imported.preview_only {
         return Err(EngineError::Other(format!(
             "{name}: only this Affinity file's embedded preview could be read; open it with File › Open to see the warning, or export PSD or PNG from Affinity before using it here"
         )));
     }
-    Ok((r, damaged))
+    Ok(decoded)
+}
+
+/// [`import_placed`] on a job. A native bundle embedded as a Smart Object needs the same caches at render time as at open.
+pub(crate) fn import_smart_source(name: &str, bytes: &[u8], ctx: &crate::jobs::JobCtx) -> Result<Document> {
+    import_for_insertion(name, bytes, &photocraft_io::ImportOptions { svg_unit_pixels: true, ..Default::default() }, ctx)
+}
+
+fn import_for_insertion(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions, ctx: &crate::jobs::JobCtx) -> Result<Document> {
+    let mut decoded = decode_open_source(name, bytes, opts)?;
+    recover_for_insertion(&mut decoded, ctx)?;
+    Ok(decoded.imported.document)
+}
+
+pub(super) fn recover_for_insertion(decoded: &mut photocraft_io::DecodedOpen, ctx: &crate::jobs::JobCtx) -> Result<()> {
+    super::recover_decoded_native_caches(decoded, ctx)?;
+    if decoded.native_pcraft
+        && let Some(layer) = super::native_cache::unrestored_embedded_layer(&decoded.imported.document)
+    {
+        return Err(EngineError::Other(format!("couldn't rebuild the cache for \"{layer}\"")));
+    }
+    Ok(())
 }
 
 // ---------- close / revert / save a copy / open as ----------
@@ -151,7 +167,13 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 /// read authority is read through it again).
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
-    let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    let opts = photocraft_io::ImportOptions { ignore_rotation: s.prefs().file_handling.ignore_rotation_metadata, ..Default::default() };
+    let mut decoded = decode_open_source(&file_name(&path), bytes, &opts)?;
+    super::recover_decoded_native_caches(&mut decoded, &s.inline_edit_ctx())?;
+    let photocraft_io::ImportResult { document: mut fresh, warnings, .. } = decoded.imported;
+    if !decoded.native_pcraft {
+        raw_defaults(s, &warnings, &mut fresh);
+    }
     // Under the name it was saved with, a channel is the same one, so the History states know it again.
     let mut known = s.active().map(|st| st.saved_channels.clone()).unwrap_or_default();
     for channel in &mut fresh.channels {
@@ -179,7 +201,7 @@ pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     st.saved_revision = st.revision;
     st.saved_channels = crate::doc_state::channels_by_name(&st.doc);
-    Ok(json!({"path": path, "layers": st.doc.layers.len()}))
+    Ok(json!({"path": path, "layers": st.doc.layers.len(), "warnings": warnings}))
 }
 
 /// Open As with bytes of another format than the one chosen (#14048): the reference decodes with the chosen format
@@ -244,7 +266,7 @@ pub(crate) fn raw_open_resolution(s: &Session) -> f64 {
 }
 
 fn raw_resolution(ppi: f64, warnings: &[String], doc: &mut Document) {
-    if ppi.is_finite() && warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if ppi.is_finite() && warnings.iter().any(|w| photocraft_io::is_raw_development_note(w)) {
         doc.resolution_dpi = ppi as f32;
     }
 }
@@ -284,14 +306,16 @@ pub fn open_bytes_as_with_options(
         opts.camera_matching = None;
     }
     let raw = super::raw_open::prepare(s, &decode_name, &file_name(name), as_ext, path.as_deref(), bytes)?;
-    let (r, raw_settings) = if let Some((imported, settings)) = raw {
-        (imported, Some(settings))
+    let (r, raw_settings, native_pcraft) = if let Some((imported, settings)) = raw {
+        (imported, Some(settings), false)
     } else {
-        let r = photocraft_io::import_with_options_as(&decode_name, bytes, as_ext, &opts).map_err(|e| match as_ext {
-            Some(ext) => crate::error::io_open_as_error(&file_name(name), ext, e),
-            None => crate::error::io_open_error(&decode_name, e),
-        })?;
-        (r, None)
+        let mut decoded =
+            photocraft_io::decode_for_open(&decode_name, bytes, as_ext, &opts, &photocraft_raster::Interrupt::NONE).map_err(|e| match as_ext {
+                Some(ext) => crate::error::io_open_as_error(&file_name(name), ext, e),
+                None => crate::error::io_open_error(&decode_name, e),
+            })?;
+        super::recover_decoded_native_caches(&mut decoded, &s.inline_edit_ctx())?;
+        (decoded.imported, None, decoded.native_pcraft)
     };
     if (s.batch_open.is_some() || s.batch_open_notices.is_some()) && r.preview_only {
         return Err(EngineError::Other(format!("{name}: only an embedded preview could be read; Batch cannot process it as the source")));
@@ -299,9 +323,11 @@ pub fn open_bytes_as_with_options(
     let mut doc = r.document;
     let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
-    raw_defaults(s, &warnings, &mut doc);
-    if raw_settings.is_none() && !batch_factory_raw {
-        super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+    if !native_pcraft {
+        raw_defaults(s, &warnings, &mut doc);
+        if raw_settings.is_none() && !batch_factory_raw {
+            super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+        }
     }
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {

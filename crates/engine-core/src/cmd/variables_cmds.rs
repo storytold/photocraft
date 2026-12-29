@@ -1067,6 +1067,7 @@ impl DataSetExport {
             image_previews: file_handling.image_previews != crate::prefs::Ask::Never,
             psd_maximize_compatibility: file_handling.maximize_psd_compatibility != crate::prefs::Ask::Never,
             pcraft_full_composite: file_handling.pcraft_full_composite,
+            pcraft_render_caches: file_handling.pcraft_render_caches,
             ..Default::default()
         };
         // Filename template: `{name}` (the data-set name, with only the characters illegal in file names replaced), `{index}`

@@ -1192,7 +1192,7 @@ impl PcraftWriter {
         self.blob_hash_cache.retain(|_, (w, _)| w.strong_count() > 0);
         convert::check_nesting(&doc.layers)?;
         let mut c = Collect { hash_cache: Some(&mut self.hash_cache), blob_hash_cache: Some(&mut self.blob_hash_cache), ..Default::default() };
-        let document = convert::doc_m(doc, &mut c)?;
+        let document = convert::doc_m(doc, &opts.omit_smart_object_caches, &mut c)?;
         // Reuse the existing shared build-version override; stable without it is byte-identical.
         // This is writer provenance only, never a format-version bump or a migration trigger.
         let writer_version = option_env!("PHOTOCRAFT_OVERRIDE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
@@ -1720,6 +1720,7 @@ fn reduced_preview_profiles_are_explicit_and_independent_of_the_full_profile() {
                 preview_icc: tagged.then(|| preview_icc.clone()),
                 full_composite: Some(image.clone()),
                 full_composite_icc: full_tagged.then(|| full_icc.clone()),
+                ..Default::default()
             };
             let (bytes, _) = writer.save_zip(&doc, &opts).unwrap();
             let zip = ZipReader::new(&bytes).unwrap();

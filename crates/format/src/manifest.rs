@@ -9,7 +9,8 @@
 
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{
-    Adjustment, ClippingPath, Effect, Fill, FilterLayer, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, ShapeStroke, SmartFilter, VectorMask, text,
+    Adjustment, ClippingPath, Effect, Fill, FilterLayer, GlobalLight, Guides, LabelColor, LiveShape, Locks, Path, RawRenderRecipe, ShapeStroke, SmartFilter,
+    VectorMask, text,
 };
 use photocraft_geom::{Affine, Interpolation, Size};
 use serde::{Deserialize, Serialize};
@@ -401,6 +402,8 @@ pub enum ContentM {
         source_size: Option<Size>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_preview: Option<VectorPreviewM>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        raw_render_recipe: Option<Box<RawRenderRecipe>>,
         #[serde(default, skip_serializing_if = "is_false")]
         svgz_as_vector: bool,
         transform: Affine,

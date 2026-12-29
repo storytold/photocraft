@@ -117,6 +117,7 @@ fn text_shape_smart_raw_blocks_survive() {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            raw_render_recipe: None,
             svgz_as_vector: false,
             source: SmartSource::Linked { path: String::new() },
             source_size: None,
@@ -178,6 +179,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
             LayerContent::Smart(SmartObject {
                 contents_id: SmartContentsId::fresh(),
                 vector_preview: None,
+                raw_render_recipe: None,
                 svgz_as_vector: flag,
                 source: SmartSource::Linked { path: String::new() },
                 transform: photocraft_geom::Affine::IDENTITY,
@@ -218,6 +220,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            raw_render_recipe: None,
             svgz_as_vector: true,
             source: SmartSource::Linked { path: String::new() },
             transform: photocraft_geom::Affine::IDENTITY,

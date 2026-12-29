@@ -184,6 +184,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            raw_render_recipe: None,
             svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: blob(11, 2000) },
             source_size: None,
@@ -219,6 +220,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
         LayerContent::Smart(SmartObject {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
+            raw_render_recipe: None,
             svgz_as_vector: false,
             source: SmartSource::Linked { path: "/tmp/linked.psd".into() },
             source_size: Some(Size::new(17, 23)),

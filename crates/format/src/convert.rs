@@ -147,11 +147,11 @@ fn video_m(v: &photocraft_doc::VideoData, sink: &mut dyn Sink) -> crate::manifes
     }
 }
 
-fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
+fn layer_m(l: &Layer, omit_smart_object_caches: &HashSet<LayerId>, sink: &mut dyn Sink) -> LayerM {
     let content = match &l.content {
         LayerContent::Raster(s) => ContentM::Raster { surface: surface_m(s, sink) },
         LayerContent::Group(g) => ContentM::Group {
-            children: g.children.iter().map(|c| layer_m(c, sink)).collect(),
+            children: g.children.iter().map(|c| layer_m(c, omit_smart_object_caches, sink)).collect(),
             expanded: g.expanded,
             artboard: g.artboard.clone(),
             frame_stroke: g.frame_stroke.clone(),
@@ -212,10 +212,11 @@ fn layer_m(l: &Layer, sink: &mut dyn Sink) -> LayerM {
             },
             source_size: s.source_size.filter(|_| matches!(s.source, SmartSource::Linked { .. })),
             vector_preview: s.vector_preview.as_ref().map(|preview| VectorPreviewM { source_hash: preview.source_hash, svg: sink.blob(&preview.svg) }),
+            raw_render_recipe: s.raw_render_recipe.clone(),
             svgz_as_vector: s.svgz_as_vector,
             transform: s.transform,
             smart_filters: s.smart_filters.clone(),
-            cache: s.cache.as_ref().map(|c| surface_m(c, sink)),
+            cache: s.cache.as_ref().filter(|_| !omit_smart_object_caches.contains(&l.id)).map(|c| surface_m(c, sink)),
             psd_raw: opt_blob(&s.psd_raw, sink),
             filters_enabled: s.filters_enabled,
             filter_mask: s.filter_mask.as_ref().map(|m| MaskM {
@@ -320,7 +321,19 @@ fn artboard_roots(layers: &[Layer], ids: impl IntoIterator<Item = LayerId>) -> V
 
 /// Build native document manifest data, sending durable conversion provenance through the same bounded content sink as
 /// other stored data.
-pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
+pub(crate) fn doc_m(d: &Document, omit_smart_object_caches: &HashSet<LayerId>, sink: &mut dyn Sink) -> Result<DocM> {
+    // Native loading preserves legacy layer IDs. An ambiguous ID cannot identify a verified cache.
+    let unambiguous = (!omit_smart_object_caches.is_empty()).then(|| {
+        let mut selected = omit_smart_object_caches.clone();
+        let mut seen = HashSet::new();
+        for (_, _, layer) in d.walk() {
+            if selected.contains(&layer.id) && !seen.insert(layer.id) {
+                selected.remove(&layer.id);
+            }
+        }
+        selected
+    });
+    let omit_smart_object_caches = unambiguous.as_ref().unwrap_or(omit_smart_object_caches);
     let import_conversion = d.metadata.import_conversion.as_deref().map(|report| crate::import_conversion::to_manifest(report, sink)).transpose()?;
     Ok(DocM {
         id: d.id.0,
@@ -331,7 +344,7 @@ pub(crate) fn doc_m(d: &Document, sink: &mut dyn Sink) -> Result<DocM> {
         mode: d.mode,
         depth: d.depth,
         icc_profile: opt_blob(&d.icc_profile, sink),
-        layers: d.layers.iter().map(|l| layer_m(l, sink)).collect(),
+        layers: d.layers.iter().map(|l| layer_m(l, omit_smart_object_caches, sink)).collect(),
         channels: d.channels.iter().map(|c| channel_m(c, sink, true)).collect(),
         guides: d.guides.clone(),
         ruler_origin: d.ruler_origin,
@@ -661,6 +674,7 @@ impl Loader<'_> {
                 source,
                 source_size,
                 vector_preview,
+                raw_render_recipe,
                 svgz_as_vector,
                 transform,
                 smart_filters,
@@ -681,6 +695,7 @@ impl Loader<'_> {
                 },
                 source_size: source_size
                     .filter(|size| !size.is_empty() && size.width.max(size.height) <= crate::MAX_CANVAS_SIDE && matches!(source, SmartSourceM::Linked { .. })),
+                raw_render_recipe: raw_render_recipe.clone(),
                 svgz_as_vector: *svgz_as_vector,
                 vector_preview: match vector_preview {
                     // A display-only preview must not prevent recovery of the native source

@@ -79,6 +79,19 @@ fn a_clean_document_reloads_in_place() {
 }
 
 #[test]
+fn reloading_a_native_bundle_reports_the_layer_without_pixels() {
+    use photocraft_doc::{Affine, Layer, LayerContent, SmartObject, SmartSource};
+
+    let (mut app, _dir, file) = app();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    let source = SmartSource::Linked { path: "not-present.png".into() };
+    doc.layers.push(Layer::new("Linked art", LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None))));
+    write_elsewhere(&file, &photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap());
+    frames(&mut app);
+    assert!(app.ui.notices.iter().any(|notice| notice.lines.iter().any(|line| line.contains("Linked art"))));
+}
+
+#[test]
 fn a_reload_names_the_step_in_the_tab_that_changed() {
     let (mut app, _dir, file) = app();
     let watched = app.session.active().unwrap().doc.id;

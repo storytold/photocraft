@@ -12,6 +12,7 @@ use photocraft_io::PngImport;
 use photocraft_raster::{Surface, TranslateSteps};
 use web_time::Instant;
 
+use super::native_cache::{NativeCacheRecovery, unrestored_embedded_layer};
 use super::open::{PlaceFile, PlaceInput, Prepared, place_label};
 use super::paths::{absolute_path, file_name, read_file, stem};
 use super::{
@@ -52,11 +53,17 @@ struct Plan {
     dy: f64,
 }
 
+struct NativePlace {
+    imported: photocraft_io::ImportResult,
+    recovery: NativeCacheRecovery,
+}
+
 enum Stage {
     /// Nothing done yet.
     Decode,
     /// A plain PNG, a few rows at a time.
     DecodePng(Box<PngImport>),
+    RecoverNative(Box<NativePlace>),
     Flatten(Box<Flatten>),
     Resize(Box<ResizeSteps>),
     /// The fitted pixels being moved to where they land, a few tiles at a time.
@@ -95,10 +102,18 @@ impl PlaceSteps {
                 match png {
                     Some(png) => self.stage = Stage::DecodePng(Box::new(png)),
                     None => {
-                        let imported = ctx
-                            .stage(0.0, 0.6, "Decoding", |ctl| photocraft_io::import_with_options_and_interrupt(&input.name, bytes, &input.opts, ctl))
+                        let decoded = ctx
+                            .stage(0.0, 0.6, "Decoding", |ctl| photocraft_io::decode_for_open(&input.name, bytes, None, &input.opts, ctl))
                             .map_err(|e| self.io_error(e))?;
-                        self.decoded(imported, false, ctx)?;
+                        if decoded.native_pcraft {
+                            let imported = decoded.imported;
+                            match NativeCacheRecovery::new(&imported.document) {
+                                Some(recovery) => self.stage = Stage::RecoverNative(Box::new(NativePlace { imported, recovery })),
+                                None => self.native_decoded(imported, ctx)?,
+                            }
+                        } else {
+                            self.decoded(decoded.imported, false, ctx)?;
+                        }
                     }
                 }
             }
@@ -107,6 +122,16 @@ impl PlaceSteps {
                 match png.step(&mut || Instant::now() < deadline).map_err(|e| self.io_error(e))? {
                     Some(imported) => self.decoded(imported, true, ctx)?,
                     None => self.stage = Stage::DecodePng(png),
+                }
+            }
+            Stage::RecoverNative(mut native) => {
+                if native.recovery.step(&mut native.imported.document, ctx)? {
+                    if native.recovery.restored {
+                        native.imported.warnings = photocraft_io::open_warnings(&native.imported.document);
+                    }
+                    self.native_decoded(native.imported, ctx)?;
+                } else {
+                    self.stage = Stage::RecoverNative(native);
                 }
             }
             Stage::Flatten(mut flatten) => {
@@ -155,6 +180,14 @@ impl PlaceSteps {
         let vector = self.input.frame.is_some() || photocraft_io::is_svg_input(name, &self.bytes);
         self.input.doc = self.input.doc.take().filter(|_| vector);
         Ok(())
+    }
+
+    /// Flatten a native document only after all recoverable layers have been considered.
+    fn native_decoded(&mut self, imported: photocraft_io::ImportResult, ctx: &JobCtx) -> Result<()> {
+        if let Some(layer) = unrestored_embedded_layer(&imported.document) {
+            return Err(EngineError::Other(format!("couldn't rebuild the cache for \"{layer}\"")));
+        }
+        self.decoded(imported, false, ctx)
     }
 
     /// The file is decoded: where it lands, then on to flattening. `banded`: the document is a

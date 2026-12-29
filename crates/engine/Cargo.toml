@@ -56,6 +56,7 @@ photocraft-geom = { workspace = true }
 photocraft-io = { workspace = true, features = ["testgen"] }
 photocraft-paint = { workspace = true }
 photocraft-raster = { workspace = true, features = ["testgen"] }
+photocraft-raw = { workspace = true, features = ["testgen"] }
 photocraft-testkit = { workspace = true }
 photocraft-text = { workspace = true }
 photocraft-vector = { workspace = true }

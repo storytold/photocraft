@@ -5,7 +5,7 @@
 //! size and position `0, 0`; an SVG whose page has a physical size is scaled to fill the document) and put
 //! into the document before it is admitted, so the opening snapshot already shows it.
 
-use super::open::import_result_for_open;
+use super::open::{decode_open_source, recover_for_insertion};
 use super::paths::{absolute_path, file_name, name_after_highest, read_file, stem};
 use super::{Affine, Arc, Document, EngineError, Layer, LayerContent, Result, Session, SmartObject, SmartSource, Value, flattened_checked, json, str_param};
 use crate::color_cmds::ColorExt;
@@ -104,26 +104,40 @@ struct Decoded {
     /// The smart object's placement in its source's pixels: the identity, or the scale that fits an SVG to the document.
     placement: Affine,
     damaged: bool,
+    raw: bool,
+    raw_render_recipe: Option<photocraft_doc::RawRenderRecipe>,
 }
 
 /// The worker's decode and flatten of `bytes`. A memory refusal an interactive caller can answer
 /// becomes [`Outcome::NeedsApproval`]; any other caller keeps the typed refusal.
 fn decode(ctx: &JobCtx, name: &str, bytes: Arc<Vec<u8>>, opts: &photocraft_io::ImportOptions, interactive: bool) -> Result<Outcome> {
     ctx.progress(0.05, "Decoding");
-    let (r, damaged) = match import_result_for_open(name, &bytes, opts) {
+    let mut decoded = match decode_open_source(name, &bytes, opts) {
         Ok(imported) => imported,
         Err(EngineError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram, .. }) if interactive => {
             return Ok(Outcome::NeedsApproval { required, soft_limit, hard_limit, available_ram, bytes });
         }
         Err(e) => return Err(e),
     };
+    recover_for_insertion(&mut decoded, ctx)?;
+    let photocraft_io::DecodedOpen { imported: r, damaged, native_pcraft } = decoded;
+    let raw = !native_pcraft && r.warnings.iter().any(|w| photocraft_io::is_raw_development_note(w));
     ctx.check()?;
     ctx.progress(0.9, "Flattening");
     let pixels = flattened_checked(&r.document, r.document.pixel_format(), CMD)?;
+    let raw_render_recipe = if raw {
+        photocraft_io::raw::developed_demosaic(&r.warnings).map(|method| photocraft_doc::RawRenderRecipe {
+            version: 1,
+            demosaic: method.id().into(),
+            source_hash: *blake3::hash(&bytes).as_bytes(),
+        })
+    } else {
+        None
+    };
     let placement = svg_fit_placement(name, &bytes, r.document.size)?;
     // The fit may have parsed a physical-size page again, which can't be stopped part-way: stop before the apply.
     ctx.check()?;
-    Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, placement, damaged: interactive && damaged })))
+    Ok(Outcome::Decoded(Box::new(Decoded { r, pixels, bytes, placement, raw, raw_render_recipe, damaged: interactive && damaged })))
 }
 
 /// The placement that makes an SVG or SVGZ smart object fill its document. File › Open sizes a page given in inches,
@@ -182,11 +196,18 @@ fn finish(s: &mut Session, file: &str, origin: Option<&str>, outcome: Outcome, c
     }
 }
 
-fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels, bytes, placement, damaged }: Decoded) -> Result<Value> {
+fn apply(
+    s: &mut Session,
+    file: &str,
+    origin: Option<&str>,
+    Decoded { r, pixels, bytes, placement, damaged, raw, raw_render_recipe }: Decoded,
+) -> Result<Value> {
     let warnings = r.warnings;
     let mut src = r.document;
     super::tag_exr_colorspace(s, file, &mut src);
-    super::raw_defaults(s, &warnings, &mut src);
+    if raw {
+        super::raw_defaults(s, &warnings, &mut src);
+    }
     let layer_name = stem(file);
     // "<name>-1", or the number after the highest one open under that name.
     let name = numbered_name(s, &layer_name, |n| s.held_open_named(n));
@@ -198,14 +219,15 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
     doc.duotone = src.duotone.clone();
     // A developed RAW keeps its camera, so the opening defaults chosen for that camera apply
     // when the wrapper reaches the RAW Develop dialog, as they do for File › Open.
-    if warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if raw {
         doc.metadata.exif = src.metadata.exif.clone();
     }
     doc.guides = src.guides.clone();
 
     // Embedded (not linked): the original file name keeps its extension, so Edit Contents opens it.
     let source = SmartSource::Embedded { file_name: file.to_string(), bytes: bytes.clone() };
-    let so = SmartObject::new(source, placement, Some(pixels));
+    let mut so = SmartObject::new(source, placement, Some(pixels));
+    so.raw_render_recipe = raw_render_recipe.map(Box::new);
     // Edit Contents resolves the contents' relative links against the file they came from (#12239).
     if let Some(origin) = origin {
         s.note_smart_origin(doc.id, so.contents_id, origin.to_string(), &bytes);
@@ -216,7 +238,6 @@ fn apply(s: &mut Session, file: &str, origin: Option<&str>, Decoded { r, pixels,
 
     // File › Open's completion: a raw has no embedded profile to ask about; otherwise the profile
     // prompt holds the document, and without a question the Color Settings policy is applied.
-    let raw = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
     let question = s.color().open_question(&doc).filter(|_| !raw);
     if damaged || question.is_some() {
         let held = s.hold_open(doc, false);

@@ -562,12 +562,12 @@ impl PhotocraftApp {
         let reverted = if self.doc_watch.automation.contains_key(&doc.0) {
             let Some(bytes) = bytes.or_else(|| self.read_through_automation(change)) else { return };
             let reverted = self.with_document(doc, |app| photocraft_engine::file_cmds::revert_with(&mut app.session, &bytes).map_err(|e| e.to_string()));
-            reverted.map(|_| Some(hash(&bytes)))
+            reverted.map(|reply| (reply, Some(hash(&bytes))))
         } else {
-            self.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|e| e.to_string())).map(|_| None)
+            self.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|e| e.to_string())).map(|reply| (reply, None))
         };
         match reverted {
-            Ok(loaded) => {
+            Ok((reply, loaded)) => {
                 // A background reload has already returned to the tab in front.
                 if let Some(st) = self.session.document_mut(doc) {
                     st.history.set_current_label("Update From File");
@@ -580,8 +580,10 @@ impl PhotocraftApp {
                     automation.loaded = loaded;
                 }
                 self.sync_views();
-                self.ui.status = crate::i18n::fmt(tl!("Reloaded {name}: it changed on disk"), &[("name", name.as_str())]);
+                let title = crate::i18n::fmt(tl!("Reloaded {name}: it changed on disk"), &[("name", name.as_str())]);
+                self.ui.status.clone_from(&title);
                 self.ui.status_error = false;
+                crate::notices::io_result_warnings(self, &reply, &title);
             }
             Err(e) => {
                 self.ui.status = crate::i18n::fmt(tl!("{name} changed on disk and can't be read: {error}"), &[("name", name.as_str()), ("error", &e)]);

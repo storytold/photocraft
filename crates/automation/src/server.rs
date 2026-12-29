@@ -253,6 +253,10 @@ pub struct SaveParams {
     /// The save may omit it; check the manifest's `full_composite` member. Off by default.
     #[serde(default, rename = "pcraftFullComposite")]
     pub pcraft_full_composite: Option<bool>,
+    /// .pcraft: false omits RAW Smart Object render caches that the saved document can rebuild
+    /// exactly. By default headless saves keep caches, and bridge saves use the app's preference.
+    #[serde(default, rename = "pcraftRenderCaches")]
+    pub pcraft_render_caches: Option<bool>,
     /// PSD/PSB: write the real merged image (Photoshop's Maximize Compatibility). false writes
     /// Photoshop's white placeholder instead: a smaller file and a faster save, but readers that
     /// show only the merged image see white. Bitmap, Indexed Color and Duotone documents still
@@ -1047,7 +1051,7 @@ impl PhotocraftMcp {
     #[tool(description = "Save the document. `.pcraft` is the lossless native format (incremental); other extensions \
         (psd, png, jpg, tif, webp, exr, …) export. Without `path` only a PSD, PSB or .pcraft document is written back to its own file. \
         The desktop app uses the path extension and the active document. `format`, `index`, `pcraftFullComposite`, `dpxBits` and `pdfSpotPlates` require headless mode. \
-        `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. Returns warnings about anything the format cannot hold.")]
+        `pcraftFullComposite` requests `composite/full.png`, which may be omitted; check the manifest's `full_composite` member. `pcraftRenderCaches: false` omits RAW Smart Object render caches only when they can be rebuilt exactly. Returns warnings about anything the format cannot hold.")]
     async fn doc_save(&self, Parameters(p): Parameters<SaveParams>) -> Result<CallToolResult, McpError> {
         self.save_impl(p, true).await
     }
@@ -1467,6 +1471,9 @@ impl PhotocraftMcp {
             if let Some(maximize) = p.maximize_compatibility {
                 params["maximizeCompatibility"] = json!(maximize);
             }
+            if let Some(keep) = p.pcraft_render_caches {
+                params["pcraftRenderCaches"] = json!(keep);
+            }
             // `app.save` is a document save unless told otherwise: `doc_export` says it is an export, so the app
             // reports nothing about Content Credentials, as headless `doc_export` does (#16838).
             if !document_save {
@@ -1482,6 +1489,7 @@ impl PhotocraftMcp {
                     tga_bits,
                     pdf_spot_plates: p.pdf_spot_plates.unwrap_or(true),
                     pcraft_full_composite: p.pcraft_full_composite.unwrap_or(false),
+                    pcraft_render_caches: p.pcraft_render_caches.unwrap_or(true),
                     document_save,
                     ..Default::default()
                 };

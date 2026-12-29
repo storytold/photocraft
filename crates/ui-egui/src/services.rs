@@ -20,6 +20,7 @@ pub struct FormatChoices {
     pub jpeg: Option<jpeg_options_ui::JpegChoice>,
     pub tiff: Option<tiff_options_ui::TiffChoice>,
     pub maximize_compatibility: Option<bool>,
+    pub pcraft_render_caches: Option<bool>,
     pub pdf_spot_plates: Option<bool>,
     /// Resolved against the document saved by [`PhotocraftApp::with_pdf_choice`], not by [`Self::apply`].
     pub pdf: Option<photocraft_engine::file_cmds::PdfParams>,
@@ -35,6 +36,7 @@ impl FormatChoices {
             pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pcraft_render_caches: photocraft_engine::file_cmds::pcraft_render_caches_param(params, cmd).map_err(|e| e.to_string())?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
@@ -49,6 +51,7 @@ impl FormatChoices {
             pdf: crate::pdf_options_ui::choice_param(params, cmd)?,
             tiff: tiff_options_ui::choice_param(params, cmd)?,
             maximize_compatibility: maximize_param(params, cmd)?,
+            pcraft_render_caches: photocraft_engine::file_cmds::pcraft_render_caches_param(params, cmd).map_err(|e| e.to_string())?,
             pdf_spot_plates: pdf_spot_plates_param(params, cmd)?,
         })
     }
@@ -59,6 +62,7 @@ impl FormatChoices {
             tga_bits: self.tga_bits.or(settings.tga_bits),
             dds: self.dds.unwrap_or(settings.dds),
             psd_maximize_compatibility: self.maximize_compatibility.unwrap_or(settings.psd_maximize_compatibility),
+            pcraft_render_caches: self.pcraft_render_caches.unwrap_or(settings.pcraft_render_caches),
             pdf_spot_plates: self.pdf_spot_plates.unwrap_or(settings.pdf_spot_plates),
             ..settings
         };
@@ -88,6 +92,9 @@ impl FormatChoices {
         }
         if let Some(maximize) = self.maximize_compatibility {
             step["maximizeCompatibility"] = maximize.into();
+        }
+        if let Some(keep) = self.pcraft_render_caches {
+            step["pcraftRenderCaches"] = keep.into();
         }
         if let Some(spot_plates) = self.pdf_spot_plates {
             step["pdfSpotPlates"] = spot_plates.into();
@@ -166,6 +173,8 @@ pub struct ExportSettings {
     /// `.pcraft`: also write the full-size composite (Preferences › File Handling › Save Full-Size
     /// Composite in .pcraft Files; see [`PhotocraftApp::save_settings`]). Off by default.
     pub pcraft_full_composite: bool,
+    /// Keep native Smart Object render caches. The encoder checks reconstruction if this is off.
+    pub pcraft_render_caches: bool,
     /// Embed the document's ICC profile when the format supports it. On for Save As and, unless
     /// Export As turns it off, for export.
     pub embed_icc: bool,
@@ -212,6 +221,7 @@ impl Default for ExportSettings {
             pdf_spot_plates: true,
             pdf: photocraft_io::PdfOptions::default(),
             pcraft_full_composite: false,
+            pcraft_render_caches: true,
             embed_icc: true,
             embed_metadata: true,
             document_path: None,
@@ -256,6 +266,7 @@ impl ExportSettings {
         opts.pdf_spot_plates = self.pdf_spot_plates;
         opts.pdf = self.pdf.clone();
         opts.pcraft_full_composite = self.pcraft_full_composite;
+        opts.pcraft_render_caches = self.pcraft_render_caches;
         opts.document_path = self.document_path.clone();
         opts.pcraft_cache = self.pcraft_cache.clone();
         opts.read_linked_files = self.read_linked_files;

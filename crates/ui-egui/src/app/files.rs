@@ -190,7 +190,7 @@ impl PhotocraftApp {
         let mut warnings = file_open::with_missing_fonts_of(&doc, warnings);
         warnings.extend(extra);
         // A developed raw has no embedded profile to ask about.
-        let developed = warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE));
+        let developed = warnings.iter().any(|w| photocraft_io::is_raw_development_note(w));
         let question = self.session.color().open_question(&doc).filter(|_| !developed);
         open_prompt::arrive(
             self,
@@ -709,6 +709,7 @@ impl PhotocraftApp {
             image_previews: previews,
             psd_maximize_compatibility: maximize,
             pcraft_full_composite: file_handling.pcraft_full_composite,
+            pcraft_render_caches: file_handling.pcraft_render_caches,
             // Save and Save As say when a document's Content Credentials could not be attached (#16838); Save a Copy
             // turns this off (`ParkedSave::settings`, `write_copy`).
             document_save: true,

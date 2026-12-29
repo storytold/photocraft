@@ -175,9 +175,14 @@ impl PhotocraftApp {
         result
     }
 
-    /// Reports what a successful reply to `id` says: the warnings of an export or a Smart Object command, and the
+    /// Reports what a successful reply to `id` says: the warnings of Revert, an export or a Smart Object command, and the
     /// result of a batch.
     fn report_reply(&mut self, id: &str, result: &EngineResult<Value>) {
+        if id == "file.revert"
+            && let Ok(reply) = result
+        {
+            notices::io_result_warnings(self, reply, tl!("Revert"));
+        }
         if id == "file.export.colorLookupTables"
             && let Ok(reply) = result
         {
