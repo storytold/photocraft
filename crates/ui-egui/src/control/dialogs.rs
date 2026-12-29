@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::params::{err, ok};
 use super::{ControlRequest, Reply};
 use crate::PhotocraftApp;
+use crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk;
 
 use super::dispatch::wait_param;
 
@@ -772,7 +773,7 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
     // synthetic input.
     let already_judged = (is_prompt::<crate::workspace_ui::ReplaceAsk>(app, id) && !declines_replace) || (asks_delete && !declines_delete);
     // Convert to Profile's smart object question: a confirm that opens it, answers it or is refused replies with that.
-    let asking = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::convert_profile_smart_alert::ConvertSmartAsk>(app);
+    let asking = crate::dialogs::alerts::prompt_tagged::<ConvertSmartAsk>(app);
     app.convert_smart_reply = None;
     super::run_waiting_command(app, wait_param(p), |app| {
         // An Image › Mode question converts before it closes, so a conversion refused before it starts is the reply's error
@@ -797,8 +798,14 @@ fn confirm(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, p: &Value
         let confirmed = crate::dialogs::confirm(app, ctx, id);
         app.automation_input = from_input;
         confirmed.map_err(|message| crate::file_info_ui::take_control_refusal(app, id).unwrap_or(photocraft_engine::EngineError::Other(message)))?;
-        if let Some(outcome) = crate::dialogs::convert_profile_smart_alert::reply(app, asking) {
+        if let Some(outcome) = app.convert_smart_reply.take() {
             return outcome.map_err(photocraft_engine::EngineError::Other);
+        }
+        if let Some(next) = crate::dialogs::alerts::prompt_tagged::<ConvertSmartAsk>(app).filter(|open| Some(*open) != asking) {
+            let mut reply = opened_reply(app, Some(next));
+            reply["asked"] = json!("rasterizeSmartObjects");
+            reply["choices"] = json!(["rasterize", "dontRasterize", "cancel"]);
+            return Ok(reply);
         }
         if asks_styles && app.ui.status_error {
             return Err(photocraft_engine::EngineError::Other(app.ui.status.clone()));

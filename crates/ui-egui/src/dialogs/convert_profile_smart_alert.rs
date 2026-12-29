@@ -77,8 +77,7 @@ pub(crate) fn question(app: &PhotocraftApp, params: &Value) -> &'static str {
 }
 
 /// Opens the question for the conversion `params`. A question already open keeps its own parameters: this one is
-/// refused with a message instead of being taken for asked. A refusal is also the outcome a control confirm replies with
-/// (`reply`).
+/// refused with a message. A control confirm returns the same refusal.
 pub(crate) fn open(app: &mut PhotocraftApp, params: Value) -> Result<DialogId, String> {
     let opened = open_question(app, params);
     if let Err(error) = &opened {
@@ -125,16 +124,4 @@ pub(crate) fn answer(app: &mut PhotocraftApp, _ctx: &egui::Context, answer: &mut
     app.convert_smart_reply = Some(result.clone());
     alerts::report(app, result);
     true
-}
-
-/// The reply of a control `ui.dialog.confirm` that touched the question: the outcome the answer or the refusal left (the
-/// conversion's result or its error), or, when OK opened the question (`before` is the one open when the confirm began),
-/// the question itself: `asked`, the `dialog` to answer and its `choices`. `None` when the confirm did not meet the
-/// question.
-pub(crate) fn reply(app: &mut PhotocraftApp, before: Option<DialogId>) -> Option<Result<Value, String>> {
-    if let Some(outcome) = app.convert_smart_reply.take() {
-        return Some(outcome);
-    }
-    let open = alerts::prompt_tagged::<ConvertSmartAsk>(app).filter(|open| Some(*open) != before)?;
-    Some(Ok(json!({"asked": "rasterizeSmartObjects", "dialog": open.value().to_string(), "choices": ["rasterize", "dontRasterize", "cancel"]})))
 }
