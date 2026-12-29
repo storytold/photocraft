@@ -356,6 +356,8 @@ fn cached_profiles_match_scalar_for_small_and_transformed_dabs() {
 #[cfg(not(target_arch = "wasm32"))]
 fn general_loop_cases() -> Vec<(&'static str, BrushContext, Dab, bool, bool)> {
     let tip = GrayTile::from_fn(16, 12, |x, y| ((x + 2 * y) % 7) as f32 / 6.0 + 0.1);
+    // Several times the dab, so that a smaller level of the tip is sampled.
+    let large = GrayTile::from_fn(500, 370, |x, y| ((x / 9 + 2 * (y / 7)) % 7) as f32 / 6.0);
     let base = || BrushSettings { hardness: 0.25, ..Default::default() };
     let dab = |angle: f32, roundness: f32, proj_scale: f32| {
         let mut d = Dab::round(Point::new(50.3, 60.7), 40.0, 0.8);
@@ -368,6 +370,7 @@ fn general_loop_cases() -> Vec<(&'static str, BrushContext, Dab, bool, bool)> {
     let ctx = |b: BrushSettings| BrushContext::new(&b);
     vec![
         ("sampled", ctx(BrushSettings { tip: TipShape::Sampled(tip.clone()).into(), ..base() }), dab(0.4, 1.0, 1.0), false, false),
+        ("large sampled tip", ctx(BrushSettings { tip: TipShape::Sampled(large).into(), ..base() }), dab(0.4, 0.7, 1.0), false, false),
         (
             "per-tip texture",
             ctx({
