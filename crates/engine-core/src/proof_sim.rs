@@ -100,13 +100,17 @@ impl HdrPreview {
     pub fn is_identity(&self) -> bool {
         self.highlight_compression || (self.exposure == 0.0 && self.gamma == 1.0)
     }
-    /// One encoded channel value through the 32-bit preview's exposure and gamma.
+    /// One encoded channel value through the 32-bit preview's exposure and gamma: the exposed linear value raised to
+    /// Gamma itself, so a larger Gamma darkens, and black (or a negative value) stays black (#27360).
     fn apply(&self, v: f32) -> f32 {
         if self.is_identity() {
             return v;
         }
         let lin = srgb_to_linear(v) * 2f32.powf(self.exposure);
-        srgb_encode(lin.max(0.0).powf(1.0 / self.gamma).min(1.0))
+        if lin <= 0.0 || lin.is_nan() {
+            return 0.0;
+        }
+        srgb_encode(lin.powf(self.gamma).min(1.0))
     }
 }
 
@@ -341,6 +345,10 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "proof_sim_recording_tests.rs"]
 mod recording_tests;
+
+#[cfg(test)]
+#[path = "proof_sim_gamma_direction_tests.rs"]
+mod gamma_direction_tests;
 
 #[cfg(test)]
 mod tests {
