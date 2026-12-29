@@ -1018,6 +1018,33 @@ fn edit_gradient_stop(sh: &mut ShapeLayer, p: &Value, cmd: &str) -> Result<()> {
 /// The History name of a fill colour changed in Layer Content Options, the same as a Solid Color fill layer's (#27157).
 pub const MODIFY_COLOR_FILL: &str = "Modify Color Fill Layer";
 
+/// The History names of a shape's edits in Properties (#31393): `shape.edit` takes one as `stepName` with the parameter
+/// it is named after ([`panel_step`]).
+pub mod panel_steps {
+    pub const FILL: &str = "Set Shape Layer Fill";
+    pub const STROKE: &str = "Set Shape Layer Stroke";
+    pub const RADII: &str = "Change Rounded Rectangle";
+    pub const STAR_RATIO: &str = "Change Polygon Sides Indent";
+    pub const SIDES: &str = "Change Polygon Sides";
+    pub const CORNER_RADIUS: &str = "Change Rounded Polygon";
+    pub const SIZE: &str = crate::transform_cmds::CHANGE_BOUNDING_BOX;
+}
+
+/// The [`panel_steps`] name `step` is, when `p` has the parameter that name goes with.
+fn panel_step(step: &Value, p: &Value) -> Option<&'static str> {
+    const NAMES: [(&str, &str); 7] = [
+        (panel_steps::FILL, "fill"),
+        (panel_steps::STROKE, "stroke"),
+        (panel_steps::RADII, "radii"),
+        (panel_steps::STAR_RATIO, "starRatio"),
+        (panel_steps::SIDES, "sides"),
+        (panel_steps::CORNER_RADIUS, "cornerRadius"),
+        (panel_steps::SIZE, "rect"),
+    ];
+    let (name, _) = NAMES.into_iter().find(|(name, key)| step.as_str() == Some(name) && p.get(key).is_some())?;
+    Some(name)
+}
+
 /// The History name of a Freeform Pen stroke, also one that continues a shape.
 const FREEFORM_PEN: &str = "Freeform Pen";
 
@@ -1041,12 +1068,13 @@ pub(super) fn shape_edit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) if v.as_str() == Some(FREEFORM_PEN) && p.get("path").is_some() => FREEFORM_PEN,
         // The Line tool's end and side handles (#33235, #33981).
         Some(v) if resizes && v.as_str() == Some(crate::transform_cmds::TRANSFORM_PATH) => crate::transform_cmds::TRANSFORM_PATH,
-        Some(_) => {
-            return Err(bad(
+        // Properties' own edits (#31393).
+        Some(v) => panel_step(v, p).ok_or_else(|| {
+            bad(
                 CMD,
-                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" with `fill`, or \"Freeform Pen\" with `path`",
-            ));
-        }
+                "`stepName` must be \"Drag Paths\", \"Transform Path\" with `scaleLength` or `scaleThickness`, \"Modify Color Fill Layer\" or \"Set Shape Layer Fill\" with `fill`, \"Freeform Pen\" with `path`, \"Set Shape Layer Stroke\" with `stroke`, \"Change Rounded Rectangle\" with `radii`, \"Change Polygon Sides Indent\" with `starRatio`, \"Change Polygon Sides\" with `sides`, \"Change Rounded Polygon\" with `cornerRadius`, or \"Change Bounding Box\" with `rect`",
+            )
+        })?,
     };
     let position_locked = s.active().is_some_and(|st| st.doc.effective_locks(id).position);
     let mask_sampling = crate::transform_cmds::mask_sampling(s);

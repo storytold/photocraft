@@ -18,6 +18,7 @@ use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
+use photocraft_engine::transform_cmds::CHANGE_BOUNDING_BOX;
 use photocraft_geom::Interpolation;
 use serde_json::{Value, json};
 
@@ -222,6 +223,12 @@ pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64
     Some(frame(layer, app.layer_frame_bounds(layer, surface)))
 }
 
+/// Whether the edits of `layer` are named as the reference names a shape layer's (#31393). The names for several selected
+/// layers were not measured, so theirs stay as they are.
+fn names_shape_box(app: &PhotocraftApp, layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Shape(_)) && app.session.active().is_some_and(|st| st.selected_layers().len() < 2)
+}
+
 /// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`.
 fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow) {
     let (dx, dy) = (after.state.pivot.x - before.state.pivot.x, after.state.pivot.y - before.state.pivot.y);
@@ -234,11 +241,15 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     }
     // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
     let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
-    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
-    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
-    // pattern preview stays "Move".
-    if matches!(layer.content, LayerContent::Smart(_)) && !crate::view_cmds::pattern_preview_on(app) {
-        params["stepName"] = json!("Free Transform");
+    // A smart object moved here is the reference's one "Free Transform" step (#31368), a shape layer "Change Bounding
+    // Box" (#31393). It is the same move as for any other layer (canvas, linked layers, locks, hidden layers); only the
+    // step's name differs. A move that wraps the pattern preview stays "Move".
+    if !crate::view_cmds::pattern_preview_on(app) {
+        if matches!(layer.content, LayerContent::Smart(_)) {
+            params["stepName"] = json!("Free Transform");
+        } else if names_shape_box(app, layer) {
+            params["stepName"] = json!(CHANGE_BOUNDING_BOX);
+        }
     }
     let params = crate::move_ui::pattern_wrap(app, params);
     run(app, "layer.translate", params);
@@ -317,8 +328,11 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 _ => tol.0.min(tol.1),
             };
             if let Some(bb) = current_frame(app, layer.id)
-                && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
+                && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
+                if names_shape_box(app, layer) {
+                    params["stepName"] = json!(CHANGE_BOUNDING_BOX);
+                }
                 run(app, "edit.transform", params);
             }
         }
@@ -1306,6 +1320,10 @@ mod tests {
         assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
     }
 }
+
+#[cfg(test)]
+#[path = "shape_history_names_tests.rs"]
+mod shape_history_names_tests;
 
 #[cfg(test)]
 #[path = "line_properties_transform_tests.rs"]

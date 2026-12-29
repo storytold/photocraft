@@ -195,13 +195,14 @@ pub fn split_move(doc: &Document, roots: &[LayerId], aim: impl Into<MoveAim>) ->
 }
 
 /// `layer.translate`'s History step name: "Move", or the "Free Transform" Properties' X and Y name a smart object's move
-/// (#31368), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
+/// (#31368) or the "Change Bounding Box" of a shape layer's (#31393), the same move. Any other `stepName` is refused; `Session::admit` asks before a floating selection drops, so
 /// a refused call leaves it floating.
 pub(crate) fn translate_step_name(p: &Value) -> Result<&'static str> {
     match p.get("stepName") {
         None | Some(Value::Null) => Ok("Move"),
         Some(Value::String(n)) if n == "Free Transform" => Ok("Free Transform"),
-        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\"")),
+        Some(Value::String(n)) if n == crate::transform_cmds::CHANGE_BOUNDING_BOX => Ok(crate::transform_cmds::CHANGE_BOUNDING_BOX),
+        Some(_) => Err(bad("layer.translate", "`stepName` must be \"Free Transform\" or \"Change Bounding Box\"")),
     }
 }
 
