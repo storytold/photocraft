@@ -72,6 +72,7 @@ fn mark(app: &mut PhotocraftApp, dialogs: Vec<(DialogId, u64)>) {
     // Forget closed dialogs so the list stays as small as the open ones.
     let host = &app.framework.dialogs;
     app.automation_dialogs.retain(|(id, serial)| host.open_serial(*id) == Some(*serial));
+    crate::panels::apply_data_set_ui::discard_stale_owner(app);
 }
 
 /// Whether dialog `dialog`, in this opening, is one a control request or synthetic input marked.
@@ -89,6 +90,32 @@ fn synthetic_reached(app: &PhotocraftApp, dialog: DialogId) -> bool {
     }
     let now = current(app, dialog);
     !app.automation_pass_dialogs.as_ref().is_some_and(|before| now.is_some_and(|now| before.contains(&now)))
+}
+
+/// The owner of a reusable data-set preview. The host can reuse a dialog ID on its next open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewOwner {
+    dialog: DialogId,
+    opening: u64,
+    automation: Option<u64>,
+}
+
+fn preview_owner(app: &PhotocraftApp, dialog: DialogId, automated: bool) -> Option<PreviewOwner> {
+    let opening = app.framework.dialogs.open_serial(dialog)?;
+    Some(PreviewOwner { dialog, opening, automation: automated.then_some(app.services.automation_generation) })
+}
+
+/// The owner after the current request or input pass ends.
+pub(crate) fn settled_preview_owner(app: &PhotocraftApp, dialog: DialogId) -> Option<PreviewOwner> {
+    preview_owner(app, dialog, marked(app, dialog))
+}
+
+/// A request can install its own temporary gate. Its result is not reusable outside the request.
+pub(crate) fn render_preview_owner(app: &PhotocraftApp, dialog: DialogId) -> Option<PreviewOwner> {
+    if app.session.authorize.is_some() {
+        return None;
+    }
+    preview_owner(app, dialog, marked(app, dialog) || synthetic_reached(app, dialog))
 }
 
 /// What confirming dialog `dialog` is judged as: a parameter dialog whose key is a live command,
@@ -116,8 +143,26 @@ pub(crate) fn refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, para
     if let Some(authorize) = app.services.automation_command.as_ref() {
         return checks.find_map(|(id, p)| authorize(id, &p).err().map(|e| e.to_string()));
     }
-    let gate = app.session.authorize.or(app.services.automation_authorize)?;
+    let gate = app.session.authorize.or(app.services.automation_authorize).or(app.session.automation_gate)?;
     checks.find_map(|(id, p)| gate(id, &p).err().map(|e| e.to_string()))
+}
+
+/// The gate dialog `dialog`'s preview renders under when it is built outside a request: the automation policy
+/// for a dialog [`refusal`] judges, None for the user's own (and when the session already carries its gate).
+/// A preview that re-renders a smart object evaluates the filters stored on it, and a stored Displace map or
+/// Color Lookup file is read by that render, not named by the dialog: only the session's gate reaches it.
+pub(crate) fn render_gate(app: &PhotocraftApp, dialog: DialogId) -> photocraft_engine::Result<Option<crate::services::AutomationAuthorizeFn>> {
+    if app.session.authorize.is_some() || !(marked(app, dialog) || synthetic_reached(app, dialog)) {
+        return Ok(None);
+    }
+    // Recorded automation keeps its step gate when the agent link stops.
+    let gate = app.services.automation_authorize.or(app.session.automation_gate);
+    if (app.services.automation_command.is_some() && app.services.automation_authorize.is_none())
+        || (gate.is_none() && app.services.automation_generation != 0)
+    {
+        return Err(photocraft_engine::EngineError::Other(tl!("The automation policy cannot check files used by this preview.").to_string()));
+    }
+    Ok(gate)
 }
 
 #[cfg(test)]

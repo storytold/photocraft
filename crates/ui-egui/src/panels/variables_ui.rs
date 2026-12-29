@@ -6,6 +6,12 @@
 //!
 //! The dialog's state is [`VariablesState`], serialised in the shape of the engine command params,
 //! so [`VariablesState::params`] passes it straight through.
+//!
+//! The Data Sets page's Preview box (#26705, the `preview` field) shows the current set in the document while the
+//! page is up, as edited and before any OK: no history state, and a clean document stays clean. Each set is built
+//! on the document as it was, and a pixel value left empty keeps what the layer shows. Unticking it, leaving the page,
+//! OK and Cancel put the document back; OK keeps the box for the next open. The shown document is held by
+//! `apply_data_set_ui`, whose dialog has the same box.
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, IconId, ItemSource, Selection, SelectionChange};
 use craft::theme::variant::Tone;
@@ -33,8 +39,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::PhotocraftApp;
+use crate::panels::apply_data_set_ui as shown_set;
 
 #[cfg(test)]
 mod default_name_tests;
@@ -293,11 +301,118 @@ impl VariablesState {
     }
 }
 
+/// What Preview shows: the definitions and the current data set's values as the dialog holds them. The set's name
+/// is not part of it: it changes nothing in the document, so typing one builds no new preview.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Previewed {
+    defs: Vec<VarDef>,
+    values: Vec<SetValue>,
+}
+
+impl Previewed {
+    /// The definitions and the set as document variables, the set alone in them. A pixel value left empty is
+    /// left out: it replaces nothing, so the layer keeps the pixels it shows. A definition or a value that OK
+    /// would refuse (`image.variables.define`, on `doc`, the document before any preview) is an error here too,
+    /// in that command's words, never left out silently: a layer the document does not have, a name used twice.
+    /// What that command drops goes here as well: a definition `doc` still holds for a deleted layer, with the
+    /// values of its name.
+    fn variables(&self, doc: &photocraft_doc::Document) -> Result<photocraft_doc::Variables, String> {
+        use photocraft_doc::variables::Value as V;
+        use photocraft_engine::EngineError;
+        let mut defs: Vec<photocraft_doc::VariableDef> = Vec::with_capacity(self.defs.len());
+        for d in &self.defs {
+            let layer = photocraft_doc::LayerId(d.layer);
+            if doc.layer(layer).is_none() {
+                if doc.variables.defs.iter().any(|held| held.layer == layer) {
+                    continue;
+                }
+                return Err(EngineError::NoLayer(layer).to_string());
+            }
+            let kind = kind_of(d).ok_or_else(|| tl!("A variable needs a valid type.").to_string())?;
+            if defs.iter().any(|def| def.name == d.name) {
+                let msg = format!("duplicate variable `{}`", d.name);
+                return Err(EngineError::BadParams { cmd: "image.variables.define".into(), msg }.to_string());
+            }
+            defs.push(photocraft_doc::VariableDef { name: d.name.clone(), layer, kind });
+        }
+        // As the command: a name a definition here still has keeps its values.
+        let stale =
+            |name: &str| doc.variables.defs.iter().any(|held| held.name == name && doc.layer(held.layer).is_none()) && !defs.iter().any(|def| def.name == name);
+        let mut values = Vec::with_capacity(self.values.len());
+        for v in &self.values {
+            // Every value is checked, then a stale name's dropped, in the command's order: a value OK would
+            // refuse is an error here even under a name that goes.
+            let value = match (v.kind.as_str(), &v.value) {
+                ("visibility", Cell::Flag(on)) => V::Visibility(*on),
+                ("text", Cell::Text(text)) => V::Text(text.clone()),
+                ("pixels", Cell::Text(path)) if path.trim().is_empty() => continue,
+                ("pixels", Cell::Text(path)) => V::Pixels(path.clone()),
+                _ => return Err(tl!("A data set value needs a valid kind and value.").to_string()),
+            };
+            if stale(&v.variable) {
+                continue;
+            }
+            values.push(photocraft_doc::variables::DataValue { variable: v.variable.clone(), value });
+        }
+        let set = photocraft_doc::variables::DataSet { name: String::new(), values };
+        Ok(photocraft_doc::Variables { defs, data_sets: vec![set], ..Default::default() })
+    }
+
+    /// The image files the set's pixel values name, which building the preview reads.
+    fn paths(&self) -> impl Iterator<Item = &str> {
+        self.values.iter().filter_map(|v| match (v.kind.as_str(), &v.value) {
+            ("pixels", Cell::Text(path)) if !path.trim().is_empty() => Some(path.as_str()),
+            _ => None,
+        })
+    }
+}
+
+/// A definition's kind as the document holds it, read as `image.variables.define` reads it at OK: the short type
+/// names count, and a method or alignment it does not know is Fit or Center. `None` for a type it refuses.
+fn kind_of(def: &VarDef) -> Option<photocraft_doc::VarKind> {
+    use photocraft_doc::{PixelAlign, PixelMethod, VarKind};
+    Some(match def.ty.as_str() {
+        "visibility" => VarKind::Visibility,
+        "textReplacement" | "text" => VarKind::TextReplacement,
+        "pixelReplacement" | "pixel" => {
+            let method =
+                [PixelMethod::Fill, PixelMethod::AsIs, PixelMethod::Conform].into_iter().find(|m| method_name(m) == def.method).unwrap_or(PixelMethod::Fit);
+            let align = [
+                PixelAlign::TopLeft,
+                PixelAlign::TopCenter,
+                PixelAlign::TopRight,
+                PixelAlign::CenterLeft,
+                PixelAlign::CenterRight,
+                PixelAlign::BottomLeft,
+                PixelAlign::BottomCenter,
+                PixelAlign::BottomRight,
+            ]
+            .into_iter()
+            .find(|a| align_name(a) == def.align)
+            .unwrap_or(PixelAlign::Center);
+            VarKind::PixelReplacement { method, align, clip: def.clip }
+        }
+        _ => return None,
+    })
+}
+
+/// A preview that could not be built: the document and revision it was tried on and the set, so it is not
+/// tried again each frame, and the reason the page shows.
+struct PreviewFailure {
+    owner: Option<crate::automation_preview::PreviewOwner>,
+    doc: photocraft_doc::DocId,
+    revision: u64,
+    wanted: Previewed,
+    message: String,
+}
+
 /// What the dialog answers with at OK.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariablesAnswer {
     /// The edited state.
     pub state: VariablesState,
+    /// The Data Sets page's Preview box, kept for the next open.
+    pub preview: bool,
 }
 
 /// The Variables dialog, hosted on the framework's dialog host.
@@ -310,14 +425,28 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
+    /// The Data Sets page's Preview box.
+    preview: bool,
+    /// The current set's preview that could not be built.
+    preview_failure: Option<PreviewFailure>,
     /// A name alert the dialog raised (on OK, or on leaving the Define page or changing a variable's
     /// layer with a refused name); [`take`] shows it over the dialog (#26717).
     alert: Option<String>,
 }
 
 impl VariablesDialog {
-    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>) -> Self {
-        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, alert: None, table: ValueTable::default() }
+    fn new(state: VariablesState, layers: Vec<(u64, String, bool)>, preview: bool) -> Self {
+        VariablesDialog { opening: Some(state.clone()), state, layers, apply: None, preview, preview_failure: None, alert: None, table: ValueTable::default() }
+    }
+
+    /// What Preview should show now: the current set, while the box is ticked and the Data Sets page is up with
+    /// its box (the page draws none without a variable).
+    fn previewed(&self) -> Option<Previewed> {
+        if !self.preview || self.state.page != Page::DataSets || self.layers.is_empty() || self.state.defs.is_empty() {
+            return None;
+        }
+        let values = self.state.data_sets.get(self.state.cur)?.values.clone();
+        Some(Previewed { defs: self.state.defs.clone(), values })
     }
 }
 
@@ -685,8 +814,16 @@ impl ValueTable {
     }
 }
 
-/// Edits one data set; returns the row an Apply click asked for.
-fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64, String, bool)], table: &mut ValueTable) -> Option<usize> {
+/// Edits one data set; returns the row an Apply click asked for. `preview` is the Preview box, shown with no
+/// data set too, and `problem` why the current set's preview could not be built.
+fn data_sets_page(
+    ui: &mut egui::Ui,
+    state: &mut VariablesState,
+    layers: &[(u64, String, bool)],
+    table: &mut ValueTable,
+    preview: &mut bool,
+    problem: Option<&str>,
+) -> Option<usize> {
     if state.defs.is_empty() {
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
@@ -724,6 +861,24 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
             state.clamp();
         }
     });
+    let asked = current_set(ui, state, layers, table, previous, total);
+    Checkbox::new(Bind::bound(preview)).label(label(tl!("Preview"))).show(ui);
+    if let Some(problem) = problem.filter(|_| *preview) {
+        Notice::new(Tone::Bad, label(problem)).layout(NoticeLayout::Inline).announce(Politeness::Polite).show(ui);
+    }
+    asked
+}
+
+/// The current data set's name, values and Apply; returns the row an Apply click asked for. `previous` and `total`:
+/// the current row and the number of sets before the page's buttons ran, which end the table's edit when they change.
+fn current_set(
+    ui: &mut egui::Ui,
+    state: &mut VariablesState,
+    layers: &[(u64, String, bool)],
+    table: &mut ValueTable,
+    previous: usize,
+    total: usize,
+) -> Option<usize> {
     let cur = state.cur;
     if previous != cur || total != state.data_sets.len() {
         table.editing = None;
@@ -744,7 +899,8 @@ impl StackDialog for VariablesDialog {
     /// An Apply click files its row in `apply` for [`take`]. A click is the pass's own input, so a second pass
     /// of the frame does not file it again.
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<VariablesAnswer>> {
-        let VariablesDialog { state, layers, apply, opening, alert, table } = self;
+        let VariablesDialog { state, layers, apply, opening, preview, preview_failure, alert, table } = self;
+        let problem = preview_failure.as_ref().map(|failure| failure.message.as_str());
         let previous = state.page;
         let mut reset = false;
         // OK keeps the dialog open until its answer is known: a refused name stays on screen under its alert (#26717).
@@ -783,7 +939,7 @@ impl StackDialog for VariablesDialog {
             } else if state.page == Page::Define {
                 raised = raised.take().or(define_page(ui, layers, state, table));
             } else {
-                asked = data_sets_page(ui, state, layers, table);
+                asked = data_sets_page(ui, state, layers, table, preview, problem);
             }
             true
         });
@@ -808,7 +964,7 @@ impl StackDialog for VariablesDialog {
                 *alert = accepted.name_problem();
                 None
             }
-            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state })),
+            (Some(state), _) => Some(DialogResult::Ok(VariablesAnswer { state, preview: *preview })),
             (None, Some(_)) => Some(DialogResult::Cancel),
             (None, None) => None,
         }
@@ -819,14 +975,19 @@ impl StackDialog for VariablesDialog {
             self.alert = Some(problem);
             return None;
         }
-        Some(VariablesAnswer { state: self.state.clone() })
+        Some(VariablesAnswer { state: self.state.clone(), preview: self.preview })
     }
 
     fn json_fields(&self) -> Option<Value> {
-        serde_json::to_value(&self.state).ok()
+        let mut fields = serde_json::to_value(&self.state).ok()?;
+        if let Some(fields) = fields.as_object_mut() {
+            fields.insert("preview".into(), json!(self.preview));
+            fields.insert("previewError".into(), json!(self.preview_failure.as_ref().map(|failure| &failure.message)));
+        }
+        Some(fields)
     }
 
-    fn set_json_field(&mut self, _ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+    fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
         let bad = |e: serde_json::Error| format!("`{field}` is not valid: {e}");
         let previous_cur = self.state.cur;
         match field {
@@ -848,6 +1009,7 @@ impl StackDialog for VariablesDialog {
                 self.state.page = page;
             }
             "cur" => self.state.cur = usize::try_from(serde_json::from_value::<u64>(value).map_err(bad)?).unwrap_or(usize::MAX),
+            "preview" => self.preview = value.as_bool().ok_or_else(|| format!("field `preview` takes true or false, got {value}"))?,
             _ => return Err(format!("the Variables dialog has no field `{field}`")),
         }
         self.state.clamp();
@@ -855,6 +1017,7 @@ impl StackDialog for VariablesDialog {
         if field != "cur" || self.state.cur != previous_cur {
             self.table.editing = None;
         }
+        ctx.request_repaint();
         Ok(())
     }
 }
@@ -878,7 +1041,8 @@ pub fn menu(app: &mut PhotocraftApp, id: &str, params: &Value) -> Option<Result<
         _ => return None,
     };
     let state = app.session.active().map(|st| VariablesState::from_doc(&st.doc, page)).unwrap_or(VariablesState { page, ..Default::default() });
-    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app)));
+    let preview = app.data_set_preview.data_sets_page;
+    let opened = app.framework.dialogs.open(VariablesDialog::new(state, layer_options(app), preview));
     Some(Ok(json!({"dialog": opened.value().to_string()})))
 }
 
@@ -1007,6 +1171,8 @@ fn next_step(app: &PhotocraftApp) -> Option<Step> {
 /// set of a document that holds an older name. A name longer than the engine keeps is cut in the data sets'
 /// values as in the definitions, so the values still find their variable (#26717).
 fn save(app: &mut PhotocraftApp, state: &VariablesState, index: Option<usize>, mut step: Option<&mut Step>) -> Result<(), String> {
+    // The document itself is compared and changed, never the preview.
+    shown_set::end_edited(app);
     let typed = state;
     let state = state.with_stored_names();
     let edited = index.is_none()
@@ -1118,12 +1284,129 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     }
     match app.framework.dialogs.take::<VariablesDialog>() {
         Some(DialogResult::Ok(answer)) => {
+            shown_set::end_edited(app);
+            app.data_set_preview.data_sets_page = answer.preview;
             if let Err(error) = finish(app, answer) {
                 app.ui.status = error;
             }
         }
-        Some(DialogResult::Cancel) => cancel(app),
-        _ => {}
+        // Cancel, Escape, the close box: the document goes back and the box is off on the next open.
+        Some(DialogResult::Cancel) => {
+            shown_set::end_edited(app);
+            app.data_set_preview.data_sets_page = false;
+            cancel(app);
+        }
+        Some(_) => {
+            shown_set::end_edited(app);
+            app.data_set_preview.data_sets_page = false;
+        }
+        None => sync_preview(app),
+    }
+}
+
+/// Keeps the document in step with the Preview box, the page and the current set as edited; with the dialog
+/// closed or the box off, the document is itself again.
+fn sync_preview(app: &mut PhotocraftApp) {
+    let wanted = app.framework.dialogs.get::<VariablesDialog>().and_then(VariablesDialog::previewed);
+    let Some(wanted) = wanted else {
+        shown_set::end_edited(app);
+        if let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+            dialog.preview_failure = None;
+        }
+        return;
+    };
+    let dialog = dialog_id("photocraft.variables");
+    let owner = shown_set::begin_preview(app, dialog);
+    let tried = |app: &PhotocraftApp| app.session.active().map(|st| (st.doc.id, st.revision));
+    // A dialog automation opened or edited reads no file its policy refuses, asked on every pass: the dialog can
+    // become automation's own while a preview shows, and a click or a key changes the set outside any request.
+    if let Some(message) = shown_set::refused(app, dialog, wanted.paths()) {
+        shown_set::end_edited(app);
+        let failure = tried(app).map(|(doc, revision)| PreviewFailure { owner, doc, revision, wanted, message });
+        if let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+            dialog.preview_failure = failure;
+        }
+        return;
+    }
+    if shown_set::shows_edited(app, &wanted) {
+        return;
+    }
+    let failed_here = |app: &PhotocraftApp, wanted: &Previewed| {
+        let failure = app.framework.dialogs.get::<VariablesDialog>().and_then(|dialog| dialog.preview_failure.as_ref());
+        failure.is_some_and(|f| owner.is_some() && f.owner == owner && Some((f.doc, f.revision)) == tried(app) && f.wanted == *wanted)
+    };
+    if failed_here(app, &wanted) {
+        return;
+    }
+    let failure = match build_preview(app, &wanted) {
+        Ok(previewed) => {
+            shown_set::show(app, previewed, shown_set::Source::Edited(Box::new(wanted)), owner);
+            None
+        }
+        // Nothing of a set that cannot be applied is shown: the document as it was, and the reason in the page.
+        Err(message) => {
+            shown_set::revert(app);
+            tried(app).map(|(doc, revision)| PreviewFailure { owner, doc, revision, wanted, message })
+        }
+    };
+    if let Some(dialog) = app.framework.dialogs.get_mut::<VariablesDialog>() {
+        dialog.preview_failure = failure;
+    }
+}
+
+/// The active document as it was before any preview with `wanted` applied, by the code `image.applyDataSet`
+/// runs, so a value shows as Apply leaves it. One case differs from that command as it is today: a pixel value
+/// left empty replaces nothing (the command refuses it until #26703), and its layer keeps what it shows now,
+/// the image an earlier preview put there included, as measured for this page.
+/// The command's code reads the set from the document's variables, so for the length of the call the document
+/// carries the edited ones; the result keeps the document's own, so nothing reads an unsaved edit from it.
+fn build_preview(app: &mut PhotocraftApp, wanted: &Previewed) -> Result<photocraft_doc::Document, String> {
+    use photocraft_doc::VarKind;
+    use photocraft_doc::variables::Value as V;
+    let no_document = || tl!("Open a document to define variables.").to_string();
+    let original = shown_set::before_edited(app);
+    let st = app.session.active_mut().ok_or_else(no_document)?;
+    let showing = st.doc.clone();
+    let mut edited = (*original.unwrap_or_else(|| showing.clone())).clone();
+    let variables = wanted.variables(&edited)?;
+    let pixels = |def: &&photocraft_doc::VariableDef| matches!(def.kind, VarKind::PixelReplacement { .. });
+    // Both looked up once for the whole set, so a large set costs one pass over its values and definitions.
+    let named: std::collections::HashSet<&str> =
+        variables.data_sets.iter().flat_map(|set| &set.values).filter(|v| matches!(v.value, V::Pixels(_))).map(|v| v.variable.as_str()).collect();
+    // By layer, not by variable: a layer another variable of the set puts an image in takes it in its own bounds.
+    let replaced: std::collections::HashSet<photocraft_doc::LayerId> =
+        variables.defs.iter().filter(pixels).filter(|def| named.contains(def.name.as_str())).map(|def| def.layer).collect();
+    for def in variables.defs.iter().filter(pixels).filter(|def| !replaced.contains(&def.layer)) {
+        // The layer keeps the image it shows, not what else an earlier preview changed on it: its visibility is
+        // the document's own, which a visibility value of this set then decides as on a first preview. Only a
+        // layer an image can replace has one to keep: a type layer's text is the document's own too.
+        use photocraft_doc::LayerContent as C;
+        let takes_image = |layer: &photocraft_doc::Layer| matches!(layer.content, C::Raster(_) | C::Smart(_));
+        if let (Some(kept), Some(shown)) = (edited.layer_mut(def.layer), showing.layer(def.layer))
+            && takes_image(kept)
+        {
+            let visible = kept.visible;
+            *kept = shown.clone();
+            kept.visible = visible;
+        }
+    }
+    edited.variables = variables;
+    *st.doc_mut() = Arc::new(edited);
+    let built = shown_set::engine_preview(app, dialog_id("photocraft.variables"), 0);
+    if let Some(st) = app.session.active_mut() {
+        *st.doc_mut() = showing.clone();
+    }
+    let mut previewed = built.map_err(|error| preview_problem(&error.to_string()))?;
+    previewed.variables = showing.variables.clone();
+    Ok(previewed)
+}
+
+/// Why a preview could not be built, in the interface language where the engine's refusal has a translation.
+pub(crate) fn preview_problem(error: &str) -> String {
+    let known = [photocraft_engine::DATA_SET_LAYER_LOCKED, photocraft_engine::DATA_SET_FILE_MISSING];
+    match known.into_iter().find(|known| error.starts_with(known)) {
+        Some(known) => error.replacen(known, tl!(known), 1),
+        None => error.to_string(),
     }
 }
 
