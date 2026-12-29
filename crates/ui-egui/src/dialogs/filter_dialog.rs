@@ -908,7 +908,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "filter.sharpen.smartSharpen" {
                 p = match p.key.as_str() {
                     "amount" | "reduceNoise" => p.decimals(0),
-                    "radius" => p.decimals(1),
+                    "radius" => p.decimals(1).typed_decimals(1),
                     _ => p,
                 };
             }

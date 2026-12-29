@@ -52,6 +52,25 @@ fn sliders_send_the_numbers_in_the_fields() {
 }
 
 #[test]
+fn typed_radius_rounds_half_tenths_up_in_the_field_and_command() {
+    let mut h = document();
+    let id = open(h.state_mut(), COMMAND).unwrap();
+    h.run_steps(4);
+    for (text, expected) in [("2.54", 2.5), ("2.55", 2.6), ("3.15", 3.2)] {
+        h.get_by_role_and_label(Role::SpinButton, "Radius").click();
+        h.run_steps(1);
+        h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+        h.event(Event::Text(text.into()));
+        h.run_steps(1);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(4);
+        let field = h.get_by_role_and_label(Role::SpinButton, "Radius");
+        assert_eq!(field.accesskit_node().numeric_value(), Some(expected), "displayed after typing {text}");
+        assert_eq!(command_params(COMMAND, fields(h.state(), id))["radius"].as_f64(), Some(expected), "applied after typing {text}");
+    }
+}
+
+#[test]
 fn fractions_from_an_older_dialog_run_at_the_shown_precision() {
     let mut h = document();
     let key = SaveKey::named(crate::dialogs::params::memory_scope(COMMAND));
