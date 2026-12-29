@@ -12,10 +12,10 @@ use serde_json::json;
 use crate::state::Tool;
 use crate::{PhotocraftApp, Services};
 
-type H = Harness<'static, Box<PhotocraftApp>>;
+pub(super) type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A new document, a click with `tool` and the Create dialog it opens, shown through `dialogs::run`.
-fn dialog(tool: Tool) -> H {
+pub(super) fn dialog(tool: Tool) -> H {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 400, "height": 300, "background": "white"})).unwrap();
     app.ui.tool = tool;
@@ -32,7 +32,7 @@ fn dialog(tool: Tool) -> H {
 }
 
 /// Types `text` into the number field named `name` and leaves it with Tab.
-fn type_into(h: &mut H, name: &str, text: &str) {
+pub(super) fn type_into(h: &mut H, name: &str, text: &str) {
     h.query_all_by_role(Role::SpinButton)
         .find(|n| n.accesskit_node().label().as_deref().is_some_and(|l| l.trim_end_matches(':') == name))
         .unwrap_or_else(|| panic!("the {name} field"))
@@ -45,24 +45,24 @@ fn type_into(h: &mut H, name: &str, text: &str) {
     h.run_steps(4);
 }
 
-/// The Create dialog's `field` ("width" or "height") in px.
-fn size(h: &H, field: &str) -> f64 {
+/// The Create dialog's `field`: "width" or "height" in px, or another number it shows.
+pub(super) fn size(h: &H, field: &str) -> f64 {
     let fields = h.state().framework.dialogs.get::<CreateShapeDialog>().and_then(|d| d.json_fields()).expect("the Create dialog is open");
     fields[field].as_f64().unwrap_or_else(|| panic!("{field}: {fields}"))
 }
 
 /// The titles of the alerts on screen.
-fn alert_titles(h: &H) -> Vec<String> {
+pub(super) fn alert_titles(h: &H) -> Vec<String> {
     h.query_all_by_role(Role::AlertDialog).filter_map(|n| n.accesskit_node().label()).collect()
 }
 
 /// The messages of the open dialogs that carry one: the alerts.
-fn messages(h: &H) -> Vec<String> {
+pub(super) fn messages(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
 /// Clicks OK on the alert, not on the Create dialog under it.
-fn ok_on_the_alert(h: &mut H) {
+pub(super) fn ok_on_the_alert(h: &mut H) {
     h.get_by_role(Role::AlertDialog).get_by_label("OK").click();
     h.run_steps(4);
 }

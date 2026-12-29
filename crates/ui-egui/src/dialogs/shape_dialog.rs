@@ -231,5 +231,9 @@ mod create_ellipse_range_alert_tests;
 mod create_polygon_fields_tests;
 
 #[cfg(test)]
+#[path = "shape_dialog/create_polygon_range_alert_tests.rs"]
+mod create_polygon_range_alert_tests;
+
+#[cfg(test)]
 #[path = "shape_dialog/create_triangle_fields_tests.rs"]
 mod create_triangle_fields_tests;
