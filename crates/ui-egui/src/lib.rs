@@ -1666,6 +1666,9 @@ mod transform_interpolation_depth_tests;
 mod blur_pins_click_tests;
 
 #[cfg(test)]
+mod field_blur_save_mask_dialog_tests;
+
+#[cfg(test)]
 mod blur_pins_move_controls_tests;
 
 #[cfg(test)]

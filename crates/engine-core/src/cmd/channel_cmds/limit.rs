@@ -35,7 +35,7 @@ pub(super) fn active_has_room(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// [`room_for_channel`] inside a command, for the document it adds the channel to.
-pub(super) fn admit_channel(doc: &Document) -> Result<()> {
+pub(crate) fn admit_channel(doc: &Document) -> Result<()> {
     room_for_channel(doc).map_err(EngineError::Other)
 }
 
@@ -104,6 +104,8 @@ pub(crate) fn admit_command(s: &Session, id: &str, p: &Value) -> Result<()> {
             s.documents().get(to).map_or(Ok(()), |st| admit_channel(&st.doc))
         }
         "image.calculations" if text("result").is_none_or(|r| r == "newChannel") => admit_channel(active),
+        // Field Blur's Save Mask to Channels (#29925).
+        "filter.blurGallery.fieldBlur" if p.get("saveMask").and_then(Value::as_bool) == Some(true) => admit_channel(active),
         "select.editInQuickMaskMode" if active.quick_mask.is_none() && p.get("on").and_then(Value::as_bool) != Some(false) => admit_channel(active),
         "image.mode.rgb" => admit_mode(active, ColorMode::Rgb),
         "image.mode.grayscale" => admit_mode(active, ColorMode::Grayscale),

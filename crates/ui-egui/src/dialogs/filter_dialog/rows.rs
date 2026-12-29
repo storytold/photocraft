@@ -46,6 +46,8 @@ const MEZZOTINT: &str = "filter.pixelate.mezzotint";
 const HDR_TONING: &str = "image.adjustments.hdrToning";
 const DIFFUSE: &str = "filter.stylize.diffuse";
 const EXTRUDE: &str = "filter.stylize.extrude";
+/// Field Blur's Save Mask to Channels; Iris, Spin and Tilt-Shift have no such row.
+pub(crate) const SAVE_MASK: &str = "saveMask";
 /// The note HDR Toning shows in place of options for Highlight Compression and Equalize Histogram (#14725).
 const HDR_NO_OPTIONS: &str = "__hdrNoOptions";
 
@@ -86,6 +88,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
                 let canvas = crate::blur_pins::canvas_bounds(app).unwrap_or(bounds);
                 params.push(crate::blur_pins::blur_row(kind, bounds, canvas, crate::blur_pins::smart_layer_active(app), start));
             }
+            save_mask_row(params);
         }
         MEZZOTINT => mezzotint(params),
         "filter.noise.addNoise" => add_noise(params),
@@ -95,6 +98,14 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
     // the user sets.
     if photocraft_engine::smart_cmds::is_blur_gallery(command) {
         params.retain(|p| p.key != photocraft_engine::smart_cmds::PIN_SPACE);
+    }
+}
+
+/// Field Blur's "Save Mask to Channels" (#29925): off on every opening, so it is never remembered.
+fn save_mask_row(params: &mut [Param]) {
+    if let Some(p) = row(params, SAVE_MASK) {
+        p.label = Label::from(tl!("Save Mask to Channels"));
+        *p = p.clone().not_remembered();
     }
 }
 

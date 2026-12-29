@@ -292,6 +292,23 @@ pub(crate) fn field(src: &Image, out: Rect, ctx: &Ctx, pins: &[FieldPin]) -> Vec
     variable_blur(src, out, ctx, map.smax, Blend::Snapped, |x, y| map.sigma(x, y))
 }
 
+/// Field Blur's "Save Mask to Channels" (#29925): how strongly each pixel of `area` is blurred, row by row, from 0 (not
+/// at all) to 1 (the largest blur of the pins). It reads the σ map the blur itself uses, with the pins as fractions of
+/// `bounds`, so mask and picture agree. All zeros without a pin or when every pin is at 0 px.
+pub fn field_blur_mask(pins: &[FieldPin], bounds: Rect, area: Rect) -> Vec<f32> {
+    let w = area.width() as usize;
+    let mut out = vec![0.0f32; w.saturating_mul(area.height() as usize)];
+    let Some(map) = FieldMap::new(pins, bounds).filter(|m| m.smax > 0.0 && m.smax.is_finite()) else { return out };
+    crate::photo_util::par_rows(&mut out, w, 1, |row, values| {
+        let y = area.y0 as f32 + row as f32 + 0.5;
+        for (i, v) in values.iter_mut().enumerate() {
+            let level = map.sigma(area.x0 as f32 + i as f32 + 0.5, y).clamp(0.0, map.smax) / map.smax;
+            *v = if level.is_finite() { level } else { 0.0 };
+        }
+    });
+    out
+}
+
 /// Field Blur's σ map: a linear ramp along the line through two pins, held beyond them (#29872). More pins were not
 /// measured; their σs are weighted by inverse squared distance.
 struct FieldMap {

@@ -1208,7 +1208,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.fieldBlur",
             "Field Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json,"pinSpace":"object|canvas"?,"saveMask":bool} (saveMask: Save Mask to Channels, off by default; adds the alpha channel "Blur Mask", 255 where the blur is the pins' largest and 0 where there is none)"##
         ),
         cmd!(
             "filter.blurGallery.spinBlur",
