@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 /// The worker has not answered yet.
-#[cfg(not(target_arch = "wasm32"))]
 const PENDING: u8 = 0;
 /// The file is, or may be, a raw: it was read as one, or could not be read to tell.
 const MAYBE_RAW: u8 = 1;
