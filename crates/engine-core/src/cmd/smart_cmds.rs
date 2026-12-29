@@ -1031,6 +1031,8 @@ mod stack_cache;
 mod unpack;
 
 #[cfg(test)]
+mod cmyk_filter_mask_psd_tests;
+#[cfg(test)]
 mod convert_generative_shift_tests;
 #[cfg(test)]
 mod convert_opacity_tests;

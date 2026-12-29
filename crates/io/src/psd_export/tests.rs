@@ -792,6 +792,7 @@ fn writer(doc: &Document) -> Ex<'static> {
         ctl: photocraft_raster::Interrupt::NONE,
         stage: None,
         fmt: doc.pixel_format(),
+        icc: None,
         dpi: 72.0,
         document: None,
         read_linked_files: false,

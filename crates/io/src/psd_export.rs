@@ -18,6 +18,7 @@ use crate::psd_import::REGENERATED;
 mod banded;
 mod document;
 mod estimate;
+mod ink_source;
 mod merged;
 mod resources;
 mod smart;
@@ -161,6 +162,8 @@ struct Ex<'c> {
     /// cancelled save stops within a band (#5333).
     ctl: Interrupt<'c>,
     fmt: PixelFormat,
+    /// The document's embedded ICC profile.
+    icc: Option<std::sync::Arc<Vec<u8>>>,
     /// Document resolution (for generated type-layer data).
     dpi: f32,
     /// The document's own file, which linked smart objects are resolved against.
@@ -1288,6 +1291,10 @@ impl Ex<'_> {
             }
         };
         let c = doc.map(|d| {
+            let inks = self.cmyk.then(|| ink_source::composite(&d, self.fmt, self.icc.as_deref().map(Vec::as_slice), &self.ctl)).flatten();
+            if let Some(s) = inks {
+                return (std::sync::Arc::new(s), d.bounds());
+            }
             let mut s = Surface::new(self.fmt);
             let fmt = self.fmt;
             let _ = photocraft_compose::render_bands(&d, d.bounds(), 0, |band| -> Result<(), ()> {
