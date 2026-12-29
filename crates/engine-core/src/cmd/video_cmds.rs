@@ -866,8 +866,12 @@ fn move_footage(frames: &mut [Surface], by: (i32, i32)) -> Result<()> {
         return Ok(());
     }
     let margin = photocraft_geom::TILE_SIZE;
+    // The saved format holds tiles -8388608 ..= 8388606 on each axis: both edges of a tile's rectangle fit in i32.
+    let tile = i64::from(margin);
     let fits = |lo: i32, hi: i32, d: i32| {
-        lo.checked_add(d).and_then(|v| v.checked_sub(margin)).is_some() && hi.checked_add(d).and_then(|v| v.checked_add(margin)).is_some()
+        let (first, last) = ((i64::from(lo) + i64::from(d)).div_euclid(tile), (i64::from(hi) + i64::from(d) - 1).div_euclid(tile));
+        let range = i64::from(i32::MIN) / tile..=(i64::from(i32::MAX) + 1) / tile - 2;
+        range.contains(&first) && range.contains(&last)
     };
     let limit = footage_byte_limit();
     let mut kept = 0u64;

@@ -186,3 +186,19 @@ fn footage_that_would_leave_the_coordinate_range_is_refused() {
     replace(&mut s, &footage(dir.path(), 200, 100));
     assert_eq!(covers(&s).x0, i32::MAX - 511);
 }
+
+/// Footage that ends exactly at the last tile a saved document can hold is still replaced there.
+#[test]
+fn footage_ending_at_the_last_tile_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&footage(dir.path(), 160, 120));
+    s.edit("far", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().video.as_mut().unwrap().moved = (i32::MAX - 511, 0);
+        Ok(())
+    })
+    .unwrap();
+    replace(&mut s, &footage(dir.path(), 256, 100));
+    assert_eq!(covers(&s).x1, i32::MAX - 255);
+    let wider = footage(dir.path(), 257, 100);
+    assert!(s.execute(REPLACE, json!({"path": wider})).is_err());
+}
