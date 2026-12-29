@@ -230,6 +230,17 @@ pub(crate) fn adjust_mask_with_transfer(
     // RGB32 Curves extend their endpoint slopes. Other native planes retain scalar tone rules,
     // rather than treating a replicated grayscale buffer as a complete Lab or CMYK colour.
     let mode = if rgb_document { photocraft_color::ColorMode::Rgb } else { photocraft_color::ColorMode::Grayscale };
+    edit_mask(s, selection, |s, r, selection| adjusted_with_transfer(s, r, adj, selection, mode, transfer))
+}
+
+/// [`adjust_mask`] with `map` applied to each stored sample itself, for a stretch an adjustment's table would blur.
+pub(crate) fn map_mask(s: &mut Surface, selection: Option<&Surface>, map: impl Fn(f32) -> f32) -> Result<(), String> {
+    edit_mask(s, selection, |s, r, selection| adjusted_channels(s, r, selection, |ch| ch.iter_mut().for_each(|v| *v = map(*v))))
+}
+
+/// Writes `edit`, which gives a region's samples changed through a selection, over everything of a mask or channel
+/// that the selection reaches.
+fn edit_mask(s: &mut Surface, selection: Option<&Surface>, edit: impl Fn(&Surface, Rect, Option<&Surface>) -> Vec<f32>) -> Result<(), String> {
     if let Some(sel) = selection
         && sel.default_pixel().first().is_some_and(|v| *v > 0.0)
     {
@@ -239,11 +250,11 @@ pub(crate) fn adjust_mask_with_transfer(
         let unit = Rect::from_xywh(0, 0, 1, 1);
         let blank = Surface::with_default(fmt, &s.default_pixel());
         let mask_default = Surface::with_default(sel.format(), &sel.default_pixel());
-        let mut out = Surface::with_default(fmt, &adjusted_with_transfer(&blank, unit, adj, Some(&mask_default), mode, transfer));
+        let mut out = Surface::with_default(fmt, &edit(&blank, unit, Some(&mask_default)));
         let stored: std::collections::BTreeSet<_> = s.tiles().map(|(c, _)| *c).chain(sel.tiles().map(|(c, _)| *c)).collect();
         for coord in stored {
             let r = coord.rect();
-            out.try_write_region(r, &adjusted_with_transfer(s, r, adj, selection, mode, transfer)).map_err(|e| e.to_string())?;
+            out.try_write_region(r, &edit(s, r, selection)).map_err(|e| e.to_string())?;
         }
         out.prune();
         *s = out;
@@ -267,7 +278,7 @@ pub(crate) fn adjust_mask_with_transfer(
             tile_rects(r).collect()
         };
         for t in &tiles {
-            let out = adjusted_with_transfer(s, *t, adj, Some(sel), mode, transfer);
+            let out = edit(s, *t, Some(sel));
             s.write_region(*t, &out);
             photocraft_raster::scratch::give(out);
         }
@@ -278,12 +289,12 @@ pub(crate) fn adjust_mask_with_transfer(
     }
     let fmt = s.format();
     let unit = Rect::from_xywh(0, 0, 1, 1);
-    let mut out = Surface::with_default(fmt, &adjusted_with_transfer(&Surface::with_default(fmt, &s.default_pixel()), unit, adj, None, mode, transfer));
+    let mut out = Surface::with_default(fmt, &edit(&Surface::with_default(fmt, &s.default_pixel()), unit, None));
     // Everything the mask doesn't store reads as its default, which `out` already holds adjusted.
     // So only the stored tiles are adjusted, not the (possibly huge) rectangle around them.
     let stored: Vec<Rect> = s.tiles().map(|(c, _)| c.rect()).collect();
     for r in stored {
-        let data = adjusted_with_transfer(s, r, adj, None, mode, transfer);
+        let data = edit(s, r, None);
         out.write_region(r, &data);
         photocraft_raster::scratch::give(data);
     }

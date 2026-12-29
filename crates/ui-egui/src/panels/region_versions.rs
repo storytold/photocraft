@@ -119,18 +119,21 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // Brush's and the Brush's Enter ask the bar's Opacity field to take the keyboard (#20341, #17611).
     let focus = (app.ui.focus_selection_brush_opacity, app.ui.focus_brush_opacity);
     let gesture = (crate::canvas::tools::in_gesture(app), super::options_bar::selection::shift_adds(app), focus, app.held_erase);
-    let hidden = app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id)));
+    let hidden =
+        app.session.active().map(|st| (st.doc.id.0, app.ui.hidden_work_path.as_ref().map(|(id, _)| *id), crate::direct_select::work_path_put_away(app)));
     let paths = (app.ui.pen.as_ref().map(|p| p.draft.knots.len()), hidden);
     // The bar's right end: the Search button shows whether the search is open (Escape closes it without a command), and
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
     // a command).
     let set = &app.workspaces.set;
-    let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    let saved = set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>();
+    let right_end = (app.ui.palette.open, &set.current, saved, &app.workspaces.deleted_builtin);
     // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
     // one, or the Satin one. A page change runs no command, so each hint is in the version.
-    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app));
+    let compare = crate::canvas::compare_split::view(app);
+    let hint = (crate::layer_style::canvas_drag_hint(app), crate::dialogs::canvas_input::drag_hint(app), compare);
     let view = (bar_view(app), new_type_size(app));
     version(app, (view, sessions, shown, brush(app), colours(app), gesture, paths, right_end, app.session.prefs().workspace.narrow_options_bar(), hint))
 }
@@ -207,7 +210,7 @@ pub(crate) fn title_bar(app: &PhotocraftApp) -> u64 {
 }
 
 /// The version of panel `id`'s body. The Navigator shows the active view and the adjustment preview its picture
-/// shows, the Layers panel the layer the Move tool's
+/// shows, and the picture of a Move drag that is drawn over it, the Layers panel the layer the Move tool's
 /// rollover outlines on the canvas, which effects lists and groups are open (view state off the document's revision,
 /// the active document's `Tracked` revision, #15709), a pending crop's rows and the background colour they show, the Smart Filter row picked on its own and what it is asked to do in its next
 /// pass (open a row for renaming, end the open rename, focus its Name filter, reveal a layer, follow the Move tool's pick) and whether Remove
@@ -237,9 +240,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         // The thumbnail composites the same display document as the canvas, so it follows the previews of `previews`: the
         // dialogs' and panels' (a canvas drag's preview is not in them). The open Free Transform box too: its drag moves
         // the pixels the Navigator draws over its picture (#17186), and a finished Content-Aware Scale preview replaces them.
+        // A Move drag's picture, which the canvas shows with the moving layers hidden in the shared texture, is drawn over
+        // it at the pointer: its texture and offset are in the version for as long as one is shown, and a drag with none
+        // or a plain hover leaves it as it is.
         "navigator" => {
             let content_aware = app.transform_preview.as_ref().and_then(|pv| pv.content_aware.as_ref()).and_then(crate::cas_transform::Live::shown_serial);
-            version(app, (view(app), previews(app), serialized(&app.ui.transform), content_aware))
+            version(app, (view(app), previews(app), serialized(&app.ui.transform), content_aware, crate::move_ui::picture_key(app)))
         }
         "layers" => {
             let filter_pick = app.session.active().and_then(|st| app.smart_filter_picks.get(&st.doc.id).copied());
@@ -259,11 +265,13 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // The missing-font badges need the scan's result (#18326).
             let fonts = crate::type_tool::families_key();
             // Remove strokes (#12545) and a Type Mask's editing lifetime disable the panel without a command.
-            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app);
+            let shut = crate::retouch_ui::bar::strokes_wait(app) || crate::type_tool::mask_editing(app) || crate::canvas::compare_split::on(app);
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, transform_hold, refusals(app)))
+            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {
             let crop = crate::crop_ui::info_size(app).map(|size| size.map(f64::to_bits));
@@ -324,10 +332,15 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 crate::layer_props_ui::changed_box_key(app),
                 // A unit picked from a Transform field's menu runs no command (#25388).
                 app.ui.properties_field_units,
-                // The Character size of several type layers follows their changed box (#25390, #26497).
-                crate::type_tool::box_size_key(app),
-                // Its type values follow the pending style of the Character Style Options dialog (#28051).
-                crate::type_panels_ui::color_picker::pending_key(app),
+                // The Character size of several type layers follows their changed box (#25390, #26497), and the header
+                // the new Pattern Fill layer an open dialog lists (#25825).
+                (crate::type_tool::box_size_key(app), crate::pattern_fill_ui::panel_key(app)),
+                (
+                    // Its type values follow the pending style of the Character Style Options dialog (#28051).
+                    crate::type_panels_ui::color_picker::pending_key(app),
+                    // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
+                    app.ui.tool_options.move_align_to_canvas,
+                ),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode and whether the document is in
@@ -357,9 +370,14 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "color" => settings(app, (colours(app), super::color::panel_key(app))),
         "swatches" => settings(app, (colours(app), super::swatches_ui::panel_key(app))),
         "gradients" => settings(app, (colours(app), super::preset_browser::panel_key(app, id))),
-        "patterns" | "styles" | "shapes" | "toolPresets" => settings(app, super::preset_browser::panel_key(app, id)),
+        "patterns" | "styles" | "shapes" => settings(app, super::preset_browser::panel_key(app, id)),
+        // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
+        // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
+        "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
+        // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
+        "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
     }
 }
@@ -578,6 +596,7 @@ fn previews(app: &PhotocraftApp) -> u64 {
             crate::gradient_ui::canvas_key(app),
             crate::layers_panel_ui::reorder_canvas_key(app),
             crate::cam_preview::canvas_key(app),
+            crate::canvas::compare_split::canvas_key(app),
         ),
     );
     let followed = (
@@ -691,7 +710,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
         (&ui.canvas_tool_menu, &ui.brush_picker),
         (&ui.selected_guide, crate::vector_ui::shape_path_unselected(app)),
         &ui.direct_selection,
-        (&ui.hidden_work_path, ui.put_away_shape.map(|(doc, layer)| (doc.0, layer))),
+        (&ui.hidden_work_path, ui.put_away_work.as_ref().map(|(doc, _)| doc.0), ui.put_away_shape.as_ref().map(|(doc, layer, _, _)| (doc.0, *layer))),
         (&ui.analysis, ui.analysis.hide_color_samplers, ui.analysis.samplers_over_extras.len(), &ui.slices, &ui.frame_tool, &ui.artboard_tool),
         // The selected note decides what Delete does on the canvas, and its map is not in `ui.analysis`'s serial form.
         crate::analysis::selected_note(app),
@@ -758,7 +777,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
-        [view.zoom.to_bits(), view.rotation.to_bits()],
+        [view.zoom.to_bits(), view.rotation.to_bits(), u32::from(view.flip_horizontal)],
         bits(view.center),
         view.doc_size,
         view.pending.len(),
@@ -869,6 +888,8 @@ mod tests {
         let colours = moved(&mut app, &|app| app.session.tools.background[2] = 0.5);
         assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "gradientEditor", "optionsBar"], "the colours");
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.type_size += 1.0), ["character", "paragraph", "optionsBar"], "the type defaults");
+        let align_to = moved(&mut app, &|app| app.ui.tool_options.move_align_to_canvas = true);
+        assert_eq!(align_to, ["properties", "optionsBar"], "Align To, which Properties shows too");
         app.ui.tool = Tool::Crop;
         let ratio = moved(&mut app, &|app| app.ui.tool_options.crop.ratio = craft::draw::ui::crop::CROP_RATIOS[1]);
         assert_eq!(ratio, ["optionsBar"], "a crop ratio picked in the task bar");

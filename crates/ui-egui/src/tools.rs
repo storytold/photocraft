@@ -12,6 +12,7 @@ pub mod brush_refusal;
 pub mod brush_resize;
 pub(super) mod cam_transform;
 pub mod cas_transform;
+pub(crate) mod compare_task_bar;
 pub mod crop_presets;
 pub mod crop_task_bar;
 pub mod crop_ui;
@@ -65,6 +66,9 @@ pub(super) mod type_transform;
 pub mod vector_ui;
 
 #[cfg(test)]
+mod ellipse_default_stroke_tests;
+
+#[cfg(test)]
 mod art_history_angle_degree_sign_tests;
 #[cfg(test)]
 mod art_history_angle_scrub_icon_tests;
@@ -98,6 +102,8 @@ mod crop_layers_panel_commit_tests;
 mod crop_mode_tests;
 #[cfg(test)]
 mod crop_ratio_field_range_tests;
+#[cfg(test)]
+mod crop_selection_frame_tests;
 #[cfg(test)]
 mod crop_size_field_range_tests;
 #[cfg(test)]

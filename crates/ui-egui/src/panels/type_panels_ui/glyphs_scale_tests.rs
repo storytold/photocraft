@@ -37,9 +37,9 @@ fn enabled(h: &Harness<'static, Box<PhotocraftApp>>, label: &str) -> bool {
 
 #[test]
 fn the_glyph_scale_leaves_the_cells_and_is_there_again_when_the_panel_reopens() {
-    // A cell of a later row moves when the cells or the columns change.
+    // In Unicode order, "a" is visible in a later row and moves if the cells or columns change.
     let cell = |h: &Harness<'static, Box<PhotocraftApp>>| h.get_by_label("a, U+0061").rect();
-    let mut h = panel(TypePanelsUi::default());
+    let mut h = panel(TypePanelsUi { glyph_sort: GlyphSort::Unicode, ..TypePanelsUi::default() });
     let (usual, place) = (scale(&h), cell(&h));
     press(&mut h, UP);
     assert!(scale(&h) > usual);

@@ -434,13 +434,31 @@ fn frame_from_layers(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // The image keeps the name of the upper layer it holds, not the frame's (#17329).
         let name = children.last().map_or_else(|| group.name.clone(), |upper| upper.name.clone());
-        let image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        // A frame composites its children in isolation. Keep a single image's mode on the
+        // smart object and use it on the frame where it meets the document backdrop (#30564).
+        // Layer effects blend on their own and are baked into the image. The special modes also
+        // blend Fill into their result, from Fill below 100 % or from the layer's own alpha
+        // when Transparency Shapes Layer is off; the frame cannot carry either, so those
+        // sources stay Normal.
+        let blend = match children.as_slice() {
+            [source]
+                if !source.is_group()
+                    && source.blend != BlendMode::PassThrough
+                    && !photocraft_compose::effects::has_effects(source)
+                    && (!photocraft_compose::psblend::fill_is_special(source.blend) || (source.fill_opacity >= 1.0 && source.advanced.transparency_shapes)) =>
+            {
+                source.blend
+            }
+            _ => BlendMode::Normal,
+        };
+        let mut image = crate::smart_cmds::layers_to_smart(doc, &name, children)?;
+        image.blend = blend;
         let l = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if let Some(children) = l.children_mut() {
             *children = vec![image];
         }
         l.frame = Some(Box::new(f));
-        l.blend = BlendMode::Normal;
+        l.blend = blend;
         refresh(l);
         Ok(())
     });
@@ -466,6 +484,9 @@ pub const FRAME_STROKE_WIDTH: std::ops::RangeInclusive<f64> = 0.0..=288.0;
 /// The history step of the frame task bar's stroke swatch, width and alignment (#19676).
 pub const SET_FRAME_STROKE: &str = "Set Frame Stroke";
 
+/// The history step of a W, H, X or Y change on the Properties panel's frame page (#31351).
+pub const EDIT_FRAME: &str = "Edit Frame";
+
 /// `stroke` with its width clamped to [`FRAME_STROKE_WIDTH`], and the warning naming the clamp when it moved. A
 /// width equal to the frame's `current` one is kept as it is, so restoring a wider stroke the frame already had (a
 /// cancelled swatch preview resends the whole stroke) doesn't narrow it.
@@ -485,18 +506,25 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     if !["transform", "stroke", "name"].iter().any(|key| p.get(key).is_some()) {
         return Err(bad("supply transform, stroke or name"));
     }
-    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's stroke cells make a "Set Frame
-    // Stroke" step (#19676); every other change is "Frame Properties".
+    // The Frame tool moves a frame as a "Move" step (#13880), the frame task bar's and the frame page's stroke make a
+    // "Set Frame Stroke" step (#19676, #31351), the frame page's W, H, X and Y an "Edit Frame" step (#31351); every
+    // other change is "Frame Properties".
     let step = match p.get("historyName") {
         None | Some(Value::Null) => "Frame Properties",
         Some(v) if v.as_str() == Some("Move") => "Move",
+        Some(v) if v.as_str() == Some(EDIT_FRAME) => {
+            if p.get("transform").is_none() || p.get("stroke").is_some() || p.get("name").is_some() {
+                return Err(bad("`historyName` \"Edit Frame\" takes a transform and no stroke or name"));
+            }
+            EDIT_FRAME
+        }
         Some(v) if v.as_str() == Some(SET_FRAME_STROKE) => {
             if p.get("stroke").is_none() || p.get("transform").is_some() || p.get("name").is_some() {
                 return Err(bad("`historyName` \"Set Frame Stroke\" takes a stroke and no transform or name"));
             }
             SET_FRAME_STROKE
         }
-        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\" or null")),
+        Some(_) => return Err(bad("`historyName` must be \"Move\", \"Set Frame Stroke\", \"Edit Frame\" or null")),
     };
     set_with_history(s, p, step)
 }
@@ -815,7 +843,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke"?}"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?}"#,
             has_doc,
             set,
         ),
@@ -854,6 +882,8 @@ mod frame_fit_menu_tests;
 mod frame_task_bar_stroke_tests;
 #[cfg(test)]
 mod from_layers_background_tests;
+#[cfg(test)]
+mod from_layers_blend_tests;
 #[cfg(test)]
 mod from_layers_hidden_tests;
 #[cfg(test)]

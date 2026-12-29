@@ -85,9 +85,10 @@ impl VectorTools {
     }
 }
 
-/// The View › Snap To kinds a Shape-tool drag snaps to: guides, the grid and the canvas centre, not other layers' edges
-/// and centres (#16864), the canvas edges (#19816) or the selection (#32891), as in the reference application.
-const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Selection);
+/// The View › Snap To kinds a Shape-tool drag snaps to: guides and the grid, not other layers' edges and centres
+/// (#16864), the canvas edges (#19816), the canvas centre (#32904) or the selection (#32891), as in the reference
+/// application.
+const SHAPE_SNAP: SnapKinds = ShapeDragTool::PHOTOSHOP_SNAP.without(SnapKind::Bounds).without(SnapKind::Center).without(SnapKind::Selection);
 
 /// Which of the family's tools a pass runs.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -351,7 +352,13 @@ impl CanvasTool for PenPass<'_> {
         if self.pen.key(key, cx) {
             return true;
         }
-        !self.pressed && matches!(key, ToolKey::Submit) && cx.mods == Mods::NONE && self.scope.with_app(deselect_idle_work_path)
+        if self.pressed || cx.mods != Mods::NONE {
+            return false;
+        }
+        if matches!(key, ToolKey::Submit | ToolKey::Cancel) && self.scope.with_app(super::pen_resume::end_interrupted) {
+            return true;
+        }
+        matches!(key, ToolKey::Submit) && self.scope.with_app(deselect_idle_work_path)
     }
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.pen.paint(draw, cx);
@@ -653,6 +660,9 @@ fn apply_pen(app: &mut PhotocraftApp, events: Vec<PenEvent>) {
 /// The app's draft, created at the first edit with the destination captured then.
 fn ensure_draft(app: &mut PhotocraftApp) -> Option<&mut PenPath> {
     if app.ui.pen.is_none() {
+        if app.ui.tool == Tool::CurvaturePen {
+            super::pen_resume::join_interrupted(app);
+        }
         let owner = capture_pen_owner(app)?;
         app.ui.pen_doc = app.session.active().map(|st| st.doc.id);
         app.ui.pen = Some(PenPath { owner: Some(owner), curvature: app.ui.tool == Tool::CurvaturePen, ..Default::default() });
