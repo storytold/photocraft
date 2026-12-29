@@ -5,7 +5,7 @@ use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
 use crate::Session;
-use crate::filters::FILTER_EMPTY_AREA;
+use crate::filters::SELECTED_AREA_EMPTY;
 
 const DE_INTERLACE: &str = "filter.video.deInterlace";
 
@@ -28,7 +28,7 @@ fn session() -> (Session, LayerId, LayerId) {
 fn refused(s: &mut Session, id: &str, params: Value) {
     let (doc, steps) = (s.active().unwrap().doc.clone(), s.active().unwrap().history.past_len());
     let error = s.execute(id, params.clone()).unwrap_err().to_string();
-    assert!(error.ends_with(FILTER_EMPTY_AREA), "{id} {params}: {error}");
+    assert!(error.ends_with(SELECTED_AREA_EMPTY), "{id} {params}: {error}");
     assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &doc), "{id} {params}");
     assert_eq!(s.active().unwrap().history.past_len(), steps, "{id} {params}");
 }

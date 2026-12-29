@@ -42,6 +42,7 @@ fn blue_values(pressure: f32, opacity: f32) -> [u8; 3] {
         selection: None,
         lock_transparent: false,
         alpha: Some(3),
+        white: None,
     })
     .unwrap();
     [11, 12, 13].map(|x| (dest[(12 * SIDE + x) * 4 + 2] * 255.0).round() as u8)
