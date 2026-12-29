@@ -625,6 +625,13 @@ fn keep_faux_bold_without_a_style(warp_text: &mut Map<String, Value>) {
     }
 }
 
+/// Warp Text's dialog values `map` as OK runs them: Style None keeps Faux Bold. Other commands' values stay as they are.
+fn warp_text_params(command: &str, map: &mut Map<String, Value>) {
+    if command == "type.warpText" {
+        keep_faux_bold_without_a_style(map);
+    }
+}
+
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
 /// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
@@ -2505,9 +2512,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         // The greyed checkbox is display-only: keep its remembered value but never flatten this document.
         map.insert("flatten".into(), json!(false));
     }
-    if command == "type.warpText" {
-        keep_faux_bold_without_a_style(&mut map);
-    }
+    warp_text_params(command, &mut map);
     rows::library_shape_params(command, &mut map);
     apply_whole_expand_radius(command, fields, &mut map);
     apply_match_color_selection_params(command, fields, &mut map);
