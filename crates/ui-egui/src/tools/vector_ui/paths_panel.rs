@@ -245,14 +245,27 @@ fn delete_command(app: &PhotocraftApp, key: &PathRef, shape_deletes_layer: bool)
 /// (#31588).
 const DUPLICATE_PATH: &str = "Duplicate Path";
 
+fn with_selected_subpaths(app: &PhotocraftApp, mut params: Value, name: &str, saved: bool) -> Value {
+    if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, name, saved) {
+        let all_selected = crate::path_components::selected(app).is_some_and(|(_, path, _)| (0..path.subpaths.len()).all(|i| subpaths.contains(&i)));
+        if !all_selected {
+            params["subpaths"] = json!(subpaths);
+        }
+    }
+    params
+}
+
 /// The engine command a row command of the panel runs on `path`. Stroke Path is the engine command here; `apply`
 /// asks for its tool first. Rename Path has no command: the panel opens its in-place field itself.
 pub(crate) fn command_params(app: &PhotocraftApp, command: PathsCommands, path: &PathRef) -> Option<(&'static str, Value)> {
     let st = app.session.active()?;
-    let _ = name_of(&st.doc, path)?;
+    let name = name_of(&st.doc, path)?;
     match command {
         PathsCommands::MakeSelection => Some(("path.toSelection", target(&st.doc, path, json!({"remember": false}))?)),
-        PathsCommands::FillPath => Some(("path.fill", target(&st.doc, path, json!({}))?)),
+        PathsCommands::FillPath => {
+            let params = target(&st.doc, path, json!({}))?;
+            Some(("path.fill", with_selected_subpaths(app, params, &name, is_saved_layer(&st.doc, path))))
+        }
         PathsCommands::StrokePath => Some(("path.stroke", target(&st.doc, path, json!({}))?)),
         PathsCommands::SavePath => (*path == PathRef::Work).then(|| ("path.rename", json!({"name": "work", "to": free_path_name(&st.doc)}))),
         PathsCommands::DuplicatePath => {
@@ -360,17 +373,20 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 PathsFooterButton::Fill => {
                     // The button ignores the Fill Path dialog's settings and resets them (#29250).
                     crate::canvas_tool_menu::pen_dialogs::forget_fill(app.ctx());
-                    run(app, "path.fill", with_params(base, json!({"color": hex(app.session.tools.foreground)})));
+                    let params = with_selected_subpaths(
+                        app,
+                        with_params(base, json!({"color": hex(app.session.tools.foreground)})),
+                        &name,
+                        is_saved_layer(&doc, &selected),
+                    );
+                    run(app, "path.fill", params);
                 }
                 PathsFooterButton::Stroke if mods.alt => {
                     // Alt-click opens the Stroke Path dialog, as in Photoshop (#2978).
                     open_stroke_dialog(app, &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    let mut params = with_params(base, json!({"tool": "brush"}));
-                    if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
-                        params["subpaths"] = json!(subpaths);
-                    }
+                    let params = with_selected_subpaths(app, with_params(base, json!({"tool": "brush"})), &name, is_saved_layer(&doc, &selected));
                     if let Err(e) = crate::canvas_tool_menu::pen_dialogs::stroke(app, params) {
                         app.ui.status = e;
                         app.ui.status_error = true;
