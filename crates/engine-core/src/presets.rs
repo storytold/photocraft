@@ -619,12 +619,17 @@ pub(crate) fn find_param_loc<T: Named>(groups: &[Group<T>], name: &str, p: &Valu
 /// name alone can reach a subgroup's preset, or an earlier one of the same name.
 fn find_position<T: Named>(groups: &[Group<T>], name: &str, position: &Value, p: &Value, cmd: &str) -> Result<Loc> {
     let group = req_str(p, "group", cmd)?;
-    let gi = groups.iter().position(|g| g.name == group).ok_or_else(|| bad(cmd, format!("no group \"{group}\"")))?;
-    let ii = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
-    if !groups[gi].items.get(ii).is_some_and(|item| item.name() == name) {
-        return Err(bad(cmd, format!("no preset \"{name}\" at position {ii} in group \"{group}\"")));
+    if !groups.iter().any(|g| g.name == group) {
+        return Err(bad(cmd, format!("no group \"{group}\"")));
     }
-    Ok(Loc::Top(gi, ii))
+    let position = position.as_u64().and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "position must be a nonnegative integer"))?;
+    // Positions count on through a second group of the same name.
+    let mut rows =
+        groups.iter().enumerate().filter(|(_, g)| g.name == group).flat_map(|(gi, g)| g.items.iter().enumerate().map(move |(ii, item)| (gi, ii, item)));
+    match rows.nth(position) {
+        Some((gi, ii, item)) if item.name() == name => Ok(Loc::Top(gi, ii)),
+        _ => Err(bad(cmd, format!("no preset \"{name}\" at position {position} in group \"{group}\""))),
+    }
 }
 
 /// The preset named `name` in `groups` or their subgroups, optionally within `group`.
@@ -697,12 +702,19 @@ pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) ->
     }
 }
 
+/// The `preset` param as given when a preset has exactly that name (Define Custom Shape keeps the spaces around one), else
+/// trimmed.
+fn preset_param<'a, T: Named>(groups: &[Group<T>], p: &'a Value, cmd: &str) -> Result<&'a str> {
+    let exact = p.get("preset").and_then(Value::as_str).filter(|name| !name.trim().is_empty() && find_loc(groups, name, None).is_some());
+    exact.map_or_else(|| req_str(p, "preset", cmd), Ok)
+}
+
 /// Generic group/item edits shared by every preset kind: `rename`, `delete`, `move`,
 /// `newGroup`, `renameGroup`, `deleteGroup`.
 pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p: &Value, cmd: &str) -> Result<Value> {
     match action {
         "rename" => {
-            let name = req_str(p, "preset", cmd)?;
+            let name = preset_param(groups, p, cmd)?;
             let to = req_str(p, "name", cmd)?.to_string();
             let loc = find_param_loc(groups, name, p).ok_or_else(|| bad(cmd, format!("no preset \"{name}\"")))?;
             if name != to && find_loc(groups, &to, None).is_some() {
@@ -719,7 +731,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             }
             let names: Vec<String> = match p.get("preset") {
                 Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-                _ => vec![req_str(p, "preset", cmd)?.to_string()],
+                _ => vec![preset_param(groups, p, cmd)?.to_string()],
             };
             // All or nothing: a missing name deletes none of the others.
             if let Some(name) = names.iter().find(|n| find_param_loc(groups, n, p).is_none()) {
@@ -736,7 +748,7 @@ pub(crate) fn edit_groups<T: Named>(groups: &mut Vec<Group<T>>, action: &str, p:
             Ok(json!({"deleted": names.len()}))
         }
         "move" => {
-            let name = req_str(p, "preset", cmd)?;
+            let name = preset_param(groups, p, cmd)?;
             let to = req_str(p, "to", cmd)?;
             let parent = str_param(p, "parent");
             // A `position` names the source exactly: the preset at that index of the top group `group`.

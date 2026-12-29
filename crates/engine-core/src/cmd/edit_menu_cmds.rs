@@ -6,8 +6,8 @@
 //! licensed dictionary small enough to bundle (or a pure-Rust checker with one) was available.
 
 use crate::preset_store::PresetStoreExt;
-use crate::presets::PresetsExt;
 use crate::presets::presets_changed;
+use crate::presets::{PresetsExt, shapes};
 use photocraft_color::{BlendMode, PixelFormat};
 use photocraft_doc::vector::Path;
 use photocraft_doc::{Document, Layer, LayerContent, LayerId};
@@ -391,7 +391,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     Vec::new()
                 },
-                custom_shapes: if want("customShapes") { s.edit_state.custom_shapes.clone() } else { Vec::new() },
+                custom_shapes: if want("customShapes") { shapes::shapes_at(s, &shapes::user_shapes(s)) } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
                     let all = &s.presets().tool_presets;
@@ -489,14 +489,15 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 // library as it was before the import, each of those at most once: the nth "TriS" of
                 // the file replaces the nth "TriS" there, and the rest are added.
                 // Each name's slots in that library, in order, indexed once.
-                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
-                for (i, x) in s.edit_state.custom_shapes.iter().enumerate() {
-                    by_name.entry(x.name.clone()).or_default().push_back(i);
+                let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<(usize, usize)>> = std::collections::HashMap::new();
+                let places = shapes::user_shapes(s);
+                for (x, at) in shapes::shapes_at(s, &places).into_iter().zip(places) {
+                    by_name.entry(x.name).or_default().push_back(at);
                 }
                 for c in file.custom_shapes {
                     let slot = by_name.get_mut(&c.name).and_then(std::collections::VecDeque::pop_front);
-                    match slot.and_then(|i| s.edit_state.custom_shapes.get_mut(i)) {
-                        Some(x) => *x = c,
+                    match slot {
+                        Some(at) => shapes::replace_at(s, at, c),
                         None => s.edit_state.custom_shapes.push(c),
                     }
                     ns += 1;
@@ -604,7 +605,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Define Custom Shape…",
             ["Edit"],
             None,
-            r##"{"name":text,"path":"work|layer|<saved path name>"?}"##,
+            r##"{"name":text,"path":"work|layer|<saved path name>"?,"after":{"preset":name?,"group":name?,"position":n?}? (the shape goes right after this one, named as in shape.presets.place; one naming no shape is ignored)}"##,
             can_define_shape,
             define_custom_shape
         ),
