@@ -456,7 +456,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
         F::DiffuseGlow => gs(GLOW_SOFTNESS) + gs(glow_spread(g("glowAmount"))),
-        F::PaintDaubs => kuwahara_reach(daubs_radius(e)) + gs(1.5) + 1,
+        F::PaintDaubs => daubs_radius(e) as i32 + gs(0.8) + gs(1.5),
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
@@ -625,9 +625,13 @@ fn halftone_offsets(gain: f32) -> Vec<f32> {
         .collect()
 }
 fn daubs_radius(e: &GalleryEffect) -> usize {
-    let wide = matches!(e.choice("brushType"), "wideSharp" | "wideBlurry");
-    let r = e.get("brushSize") / 2.0 * if wide { 1.5 } else { 1.0 };
-    r.max(1.0) as usize
+    // Size 1 draws outlines alone. At 8, leave small dots in an 8 px checker.
+    let r = ((e.get("brushSize") - 1.0) * 0.3).ceil() as usize;
+    match e.choice("brushType") {
+        "lightRough" | "wideBlurry" | "sparkle" if r > 0 => r + 1,
+        "darkRough" if r > 1 => r - 1,
+        _ => r,
+    }
 }
 fn plastic_sigma(e: &GalleryEffect) -> f32 {
     0.5 + e.get("smoothness") * 0.5 + (15.0 - e.get("detail")) * 0.2
@@ -940,24 +944,40 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::PaintDaubs => {
             let ty = e.choice("brushType");
-            kuwahara(win, daubs_radius(e));
+            let r = daubs_radius(e);
+            if r > 0 {
+                // Spread each colour independently. A red and a green mark overlap in yellow.
+                let rect = Rect::new(0, 0, w as i32, h as i32);
+                let mut src = Image::new(rect, 3);
+                src.data.copy_from_slice(win.c.as_flattened());
+                let daubs = crate::other::min_max_round(&src, rect, r as f32, true);
+                for (i, &paint) in daubs.as_chunks::<3>().0.iter().enumerate() {
+                    let original = win.c[i];
+                    win.c[i] = paint;
+                    if matches!(ty, "lightRough" | "darkRough" | "sparkle") {
+                        // Only texture the fringe. Let flat colours and shallow ramps through.
+                        let change = (0..3).map(|k| paint[k] - original[k]).fold(0.0, f32::max);
+                        let edge = smoothstep(0.07, 0.3, change);
+                        if edge > 0.0 {
+                            let (x, y) = win.xy(i);
+                            let grain = fbm(x as f32 / 2.0, y as f32 / 2.0, 41);
+                            win.c[i] = match ty {
+                                "lightRough" => mix(paint, original, edge * (grain - 0.55).max(0.0)),
+                                "darkRough" => map(paint, |v| v * (1.0 - edge * grain * 0.32)),
+                                _ => mix(paint, [1.0; 3], edge * (0.25 + 0.7 * grain)),
+                            };
+                        }
+                    }
+                }
+            }
             let sharp = g("sharpness") / 40.0;
             match ty {
                 "wideBlurry" => blur3(&mut win.c, w, h, 1.5),
-                "wideSharp" => unsharp(win, 1.5, sharp * 4.0),
-                _ => unsharp(win, 1.2, sharp * 2.5),
-            }
-            if matches!(ty, "lightRough" | "darkRough" | "sparkle") {
-                let edges = if ty == "sparkle" { grad_mag(&win.lum(), w, h) } else { Vec::new() };
-                for i in 0..win.c.len() {
-                    let (x, y) = win.xy(i);
-                    let n = fbm(x as f32 / 2.0, y as f32 / 2.0, 41) - 0.5;
-                    win.c[i] = match ty {
-                        "lightRough" => map(win.c[i], |v| v + n.max(0.0) * 0.35),
-                        "darkRough" => map(win.c[i], |v| v * (1.0 - n.max(0.0) * 0.7)),
-                        _ => map(win.c[i], |v| v + clamp01(edges[i] * 4.0) * smoothstep(0.75, 0.95, hash01(x, y, 0, 42)) * 0.8),
-                    };
+                "wideSharp" => {
+                    blur3(&mut win.c, w, h, 0.8);
+                    unsharp(win, 1.5, sharp * 4.0);
                 }
+                _ => unsharp(win, 1.2, sharp * 2.5),
             }
         }
         F::PaletteKnife => {
