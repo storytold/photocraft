@@ -185,6 +185,39 @@ mod shape_tests;
 
 // ---------- smart blur ----------
 
+/// A regular coarse grid can miss whole stripes (#31991). At Low, split each quadrant
+/// into a square grid and stagger the samples within it: reading a cell by rows and by
+/// columns gives two different ranks. Reflect it across both axes to avoid a shift.
+fn smart_positions(r: f32, quality: BlurQuality, target: i32, stride: i32) -> Vec<(i32, i32)> {
+    let limit = (r * r + 0.5).max(2.0);
+    if stride == 1 || quality != BlurQuality::Low {
+        // Keep the full disc at small radii. Anchor a coarser Medium or High grid at zero.
+        let reach = r.ceil() as i32 / stride * stride;
+        let axis = (-reach..=reach).step_by(stride as usize);
+        return axis.clone().flat_map(|y| axis.clone().map(move |x| (x, y))).filter(|(x, y)| (x * x + y * y) as f32 <= limit).collect();
+    }
+    let position = |rank: i32| {
+        let u = (rank as f32 + 0.5) / (target * target) as f32;
+        // A triangular density tapers towards the edge of the inscribed square.
+        // At the transition keep at least the spacing of the dense grid.
+        let offset = r * std::f32::consts::FRAC_1_SQRT_2 * (1.0 - (1.0 - u).sqrt());
+        offset.max(target as f32 * u).round() as i32
+    };
+    let mut positions = vec![(0, 0)];
+    for row in 0..target {
+        for col in 0..target {
+            let x = position(row * target + col);
+            let y = position(col * target + row);
+            if (x * x + y * y) as f32 <= limit {
+                positions.extend([(x, y), (-x, y), (x, -y), (-x, -y)]);
+            }
+        }
+    }
+    // Rounded samples may coincide. Keep their weight and visit them in raster order.
+    positions.sort_unstable_by_key(|&(x, y)| (y, x));
+    positions
+}
+
 /// Smart Blur: averages only neighbours within `threshold` levels of the
 /// centre pixel (so edges stay crisp); Edge Only / Overlay Edge draw the
 /// edges ([`draw_edges`]) in white, on black or on the blurred image.
@@ -222,12 +255,8 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
     let mix = ((r - 0.1) / 0.9).min(1.0);
     let neighbour_weight = mix / (9.0 - 8.0 * mix);
     // Each offset with its distance in samples within the window.
-    let offs: Vec<(i32, i32, isize)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize))
-        .collect();
+    let offs: Vec<(i32, i32, isize)> =
+        smart_positions(r, quality, target, stride).into_iter().map(|(dx, dy)| (dx, dy, (dy as isize * ww + dx as isize) * n as isize)).collect();
     let at = |x: i32, y: i32| win.contains(x, y).then(|| ((y - win.y0) as usize * ww as usize + (x - win.x0) as usize) * n);
     let zeros = [0.0f32; MAXC];
     let data = &src.data[..];
@@ -245,7 +274,9 @@ pub(crate) fn smart_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, thresho
         (SmartBlurMode::Normal, 3, false) => smart_rows::<3, false>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 3, true) => smart_rows::<3, true>(src, out, inner, &lin, t, &mut res),
         (SmartBlurMode::Normal, 4, false) => smart_rows::<4, false>(src, out, inner, &lin, t, &mut res),
-        (SmartBlurMode::Normal, 4, true) if stride == 1 && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) => {
+        (SmartBlurMode::Normal, 4, true)
+            if (stride == 1 || quality == BlurQuality::Low) && lin.len() >= 64 && !inner.is_empty() && dense_rgba::eligible(src) =>
+        {
             dense_rgba::blur(src, out, inner, &lin, t, &mut res);
             inner
         }
@@ -401,6 +432,8 @@ mod dense_rgba;
 mod smart_alpha_tests;
 #[cfg(test)]
 mod smart_edge_modes_tests;
+#[cfg(test)]
+mod smart_quality_tests;
 #[cfg(test)]
 mod smart_tests;
 

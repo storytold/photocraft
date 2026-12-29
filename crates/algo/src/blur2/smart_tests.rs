@@ -40,11 +40,37 @@ fn smart_blur_oracle(src: &Image, out: Rect, ctx: &Ctx, radius: f32, threshold: 
         BlurQuality::High => 12,
     };
     let stride = ((ri + target - 1) / target).max(1);
-    let offs: Vec<(i32, i32)> = (-ri..=ri)
-        .step_by(stride as usize)
-        .flat_map(|dy| (-ri..=ri).step_by(stride as usize).map(move |dx| (dx, dy)))
-        .filter(|(dx, dy)| (dx * dx + dy * dy) as f32 <= (r * r + 0.5).max(2.0))
-        .collect();
+    let mut offs = Vec::new();
+    if quality == BlurQuality::Low && stride > 1 {
+        let count = target * target;
+        let coordinates: Vec<_> = (0..count)
+            .map(|i| {
+                let q = (i as f32 + 0.5) / count as f32;
+                let tapered = r * std::f32::consts::FRAC_1_SQRT_2 * (1.0 - (1.0 - q).sqrt());
+                tapered.max(q * target as f32).round() as i32
+            })
+            .collect();
+        offs.push((0, 0));
+        for i in 0..count {
+            let j = i % target * target + i / target;
+            for x in [-coordinates[i as usize], coordinates[i as usize]] {
+                for y in [-coordinates[j as usize], coordinates[j as usize]] {
+                    if (x * x + y * y) as f32 <= r * r + 0.5 {
+                        offs.push((x, y));
+                    }
+                }
+            }
+        }
+        offs.sort_unstable_by_key(|&(x, y)| (y, x));
+    } else {
+        for y in -ri..=ri {
+            for x in -ri..=ri {
+                if x % stride == 0 && y % stride == 0 && (x * x + y * y) as f32 <= (r * r + 0.5).max(2.0) {
+                    offs.push((x, y));
+                }
+            }
+        }
+    }
     let mut res = src.crop(out);
     let mut q = [0.0f32; MAXC];
     let mut acc = [0.0f32; MAXC];
