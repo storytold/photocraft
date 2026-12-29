@@ -104,6 +104,7 @@ fn direct_command_still_accepts_font_and_size_outside_the_dialog_choices() {
     assert_eq!(text.size_pt, 13.5);
 }
 
+/// A saved type default gives new text no formatting, so a marker that names no font is in Inter after a Save too.
 #[test]
 fn unavailable_family_keeps_the_saved_type_default() {
     let missing = "Scale Marker Unavailable Family";
@@ -123,5 +124,5 @@ fn unavailable_family_keeps_the_saved_type_default() {
     let doc = &session.active().unwrap().doc;
     let layer = doc.layer(LayerId(result["text"].as_u64().unwrap())).unwrap();
     let LayerContent::Text(text) = &layer.content else { panic!("expected a marker type layer") };
-    assert_eq!(text.font_family, "Saved Default Family");
+    assert_eq!(text.font_family, DEFAULT_FAMILY);
 }

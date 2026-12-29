@@ -182,7 +182,8 @@ pub(crate) fn command(kind: Kind, f: &DialogFields) -> Option<(&'static str, Val
     })
 }
 
-/// A marker's font choice names an installed family; otherwise no font is sent and the type's saved default family stays.
+/// A marker's font choice names an installed family; otherwise no font is sent and the type is set in the default
+/// family.
 fn marker_font<'a>(selected: &'a str, text: &mut photocraft_text::TextEngine) -> Option<&'a str> {
     text.has_family(selected).then_some(selected)
 }
