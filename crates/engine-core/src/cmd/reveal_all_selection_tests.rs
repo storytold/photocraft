@@ -2,11 +2,7 @@ use super::*;
 
 #[test]
 fn reveal_all_moves_the_selection_with_the_original_canvas() {
-    for (paint, shift) in [
-        (Rect::new(-20, 10, 10, 30), 20),
-        (Rect::new(190, 10, 220, 30), 0),
-        (Rect::new(10, 90, 30, 120), 0),
-    ] {
+    for (paint, shift) in [(Rect::new(-20, 10, 10, 30), 20), (Rect::new(190, 10, 220, 30), 0), (Rect::new(10, 90, 30, 120), 0)] {
         let mut s = crate::session();
         s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
         s.execute("layer.new.layer", json!({})).unwrap();
