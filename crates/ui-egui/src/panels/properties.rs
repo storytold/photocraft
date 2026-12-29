@@ -100,7 +100,7 @@ enum MixedPage {
 }
 
 /// The page for `selected`, the selections the reference application was measured on. No Properties: a group alone; a
-/// group with pixel layers, at least one of them outside it; two smart objects, a smart object beside a pixel layer, a
+/// group with one or two pixel layers, at least one of them outside it; two smart objects, a smart object beside a pixel layer, a
 /// type layer beside a pixel layer; three smart objects; two pixel layers with a type layer; an artboard beside a pixel
 /// layer, inside it or not (#30103). A live shape beside a pixel layer shows the shape's own page. Other selections
 /// (a hidden layer, the Background, a frame, kinds not measured) keep the active layer's page.
@@ -139,9 +139,9 @@ fn mixed_page(doc: &photocraft_doc::Document, selected: &[LayerId]) -> MixedPage
         return MixedPage::Active;
     }
     if let [group] = groups.as_slice() {
-        // Pixel layers beside the group, one of them outside it; nothing else was measured.
+        // One or two pixel layers beside the group, one of them outside it; nothing else was measured.
         let inside = |id: &LayerId| doc.path_of(*id).zip(doc.path_of(*group)).is_some_and(|(p, g)| p.starts_with(&g));
-        let others_are_pixels = raster.len() + 1 == selected.len();
+        let others_are_pixels = raster.len() + 1 == selected.len() && selected.len() <= 3;
         return if others_are_pixels && raster.iter().any(|id| !inside(id)) { MixedPage::Empty } else { MixedPage::Active };
     }
     if !groups.is_empty() {

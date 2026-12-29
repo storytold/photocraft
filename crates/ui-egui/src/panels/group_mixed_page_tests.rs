@@ -82,6 +82,12 @@ fn artboard(h: &mut H, ids: &[u64]) -> u64 {
     board
 }
 
+/// The value the panel's number field `label` reads.
+fn value(h: &H, label: &str) -> f64 {
+    let node = h.query_all_by_role(Role::SpinButton).find(|n| n.accesskit_node().label().is_some_and(|l| l == label));
+    node.and_then(|n| n.accesskit_node().numeric_value()).unwrap_or_else(|| panic!("the panel's {label} value"))
+}
+
 fn has_field(h: &H, label: &str) -> bool {
     h.query_all_by_role(Role::SpinButton).any(|n| n.accesskit_node().label().is_some_and(|l| l == label))
 }
@@ -127,6 +133,17 @@ fn a_group_with_only_a_layer_inside_it_keeps_the_active_page() {
     let g = group(&mut h, &[ids.p[0]]);
     select(&mut h, &[g, ids.p[0]]);
     assert!(!empty(&h), "not measured");
+    assert!(h.query_all_by_label("P1").next().is_some(), "the page is the active layer's: its header names P1");
+    assert!(has_field(&h, "Width"), "the active pixel layer's page");
+}
+
+#[test]
+fn a_group_with_three_pixel_layers_keeps_the_active_page() {
+    let (mut h, ids) = harness();
+    let g = group(&mut h, &[ids.t[0]]);
+    select(&mut h, &[g, ids.p[0], ids.p[1], ids.p[2]]);
+    assert!(!empty(&h), "not measured: only one or two pixel layers beside a group were");
+    assert!(h.query_all_by_label("P3").next().is_some(), "the active layer's page");
 }
 
 #[test]
@@ -168,8 +185,10 @@ fn one_artboard_keeps_its_page() {
 #[test]
 fn same_kind_selections_keep_their_pages() {
     let (mut h, ids) = harness();
+    h.state_mut().run("prefs.set", json!({"path": "unitsAndRulers.rulers", "value": "pixels"})).unwrap();
     select(&mut h, &ids.p);
-    assert!(has_field(&h, "Width"), "pixel layers: the union box");
+    // P1, P2 and P3 are 60 x 60 at x 10, 100 and 190, y 100: joined, 240 wide at (10, 100).
+    assert_eq!([value(&h, "Width"), value(&h, "X position"), value(&h, "Y position")], [240.0, 10.0, 100.0], "pixel layers: the union box");
     select(&mut h, &ids.t);
     assert!(!empty(&h), "type layers");
     select(&mut h, &ids.v);
