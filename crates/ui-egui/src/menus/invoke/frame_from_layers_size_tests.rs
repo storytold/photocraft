@@ -16,10 +16,15 @@ type H = Harness<'static, Box<PhotocraftApp>>;
 
 /// A 600 x 400 px, 72 ppi document with an 80 x 60 pixel layer selected, and the Frame from Layers dialog open.
 fn dialog() -> (H, DialogId) {
+    dialog_on((600, 400), [200, 60, 80, 60])
+}
+
+/// A `size` document at 72 ppi with a pixel layer of `rect` (`[x, y, w, h]`) selected, and the dialog open.
+fn dialog_on(size: (u32, u32), rect: [i32; 4]) -> (H, DialogId) {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.use_en_us_number_region_in_raw_ui();
-    app.run("file.new", json!({"width": 600, "height": 400})).unwrap();
-    app.run("shape.create", json!({"kind": "rect", "rect": [200, 60, 80, 60], "fill": "#e07020"})).unwrap();
+    app.run("file.new", json!({"width": size.0, "height": size.1})).unwrap();
+    app.run("shape.create", json!({"kind": "rect", "rect": rect, "fill": "#e07020"})).unwrap();
     app.run("layer.rasterize.shape", json!({})).unwrap();
     let reply = super::frame_from_layers_dialog(&mut app, CMD, &Value::Null).unwrap();
     let mut h = Harness::builder()
@@ -109,4 +114,18 @@ fn ok_sends_the_typed_size_and_a_size_left_unchanged_is_not_sent() {
     // Height was left at the bounds: the confirmed step drops it (#21724).
     let sent = crate::dialogs::filter_dialog::without_unchanged_frame_size(h.state(), CMD, params(&h));
     assert_eq!((sent.get("width"), sent.get("height")), (Some(&json!(72.0)), None));
+}
+
+#[test]
+fn bounds_outside_4_to_32000_open_clamped_and_ok_without_edits_sends_no_size() {
+    // A line 200 x 2 px, and one 33000 x 2 px: the fields show the bounds clamped to the range, and a size left there
+    // is not sent, so the frame keeps the layers' real size.
+    for (size, rect, shown) in [((600, 400), [100, 100, 200, 2], (200.0, 4.0)), ((33_000, 10), [0, 4, 33_000, 2], (32_000.0, 4.0))] {
+        let (h, id) = dialog_on(size, rect);
+        assert_eq!((number(&h, id, "width"), number(&h, id, "height")), (Some(shown.0), Some(shown.1)), "{rect:?}");
+        let fields = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()).unwrap();
+        let params = crate::dialogs::filter_dialog::command_params(CMD, &fields);
+        let sent = crate::dialogs::filter_dialog::without_unchanged_frame_size(h.state(), CMD, params);
+        assert_eq!((sent.get("width"), sent.get("height")), (None, None), "{rect:?}: {sent}");
+    }
 }

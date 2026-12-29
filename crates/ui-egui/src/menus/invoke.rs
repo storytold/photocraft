@@ -258,6 +258,11 @@ pub(crate) fn frame_convert_row(app: &PhotocraftApp, layer: Option<photocraft_do
     frame_convert_rows(&Env::of_root(app.ctx()).units(), extent, ppi).into_iter().find(|p| p.key == key)
 }
 
+/// A frame size as the Width and Height fields show it: within 4 to 32000 px.
+pub(crate) fn frame_size_field(size: f64) -> f64 {
+    size.clamp(*FRAME_SIZE.start(), *FRAME_SIZE.end())
+}
+
 /// Frame from Layers' `width` or `height` row (#30562): the Convert to Frame row, so it takes 4 to 32000 px and reads `in`,
 /// `cm` and `%` (of the layers' own bounds) at the document's resolution.
 pub(crate) fn frame_from_layers_row(app: &PhotocraftApp, key: &str) -> Option<craft::ui::patterns::form_dialogs::Param> {
@@ -381,8 +386,9 @@ fn frame_from_layers_dialog(app: &mut PhotocraftApp, id: &str, params: &Value) -
     let (name, bounds) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, params).map_err(|e| e.to_string())?;
     let mut fixed = params.as_object().cloned().unwrap_or_default();
     fixed.insert("name".into(), json!(name));
-    fixed.insert("width".into(), json!(bounds.width()));
-    fixed.insert("height".into(), json!(bounds.height()));
+    // The bounds within the range the fields take, as Convert to Frame opens (#30562); OK leaves a size kept there out.
+    fixed.insert("width".into(), json!(frame_size_field(f64::from(bounds.width()))));
+    fixed.insert("height".into(), json!(frame_size_field(f64::from(bounds.height()))));
     let dialog =
         crate::filter_dialog::open_with_spec(app, id, tl!("Add Frame to Layer"), r#"{"name":text,"width":1..300000=100,"height":1..300000=100}"#, fixed);
     Ok(dialog_reply(dialog))

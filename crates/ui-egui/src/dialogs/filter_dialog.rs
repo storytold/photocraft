@@ -2835,8 +2835,9 @@ pub(crate) fn without_unchanged_frame_size(app: &PhotocraftApp, command: &str, m
     }
     let Ok((_, bounds)) = photocraft_engine::frame_cmds::from_layers_defaults(&app.session, &params) else { return params };
     if let Some(map) = params.as_object_mut() {
+        // Compared with the bounds as the fields show them, clamped to 4 to 32000 px (#30562).
         for (key, size) in [("width", bounds.width()), ("height", bounds.height())] {
-            if map.get(key).and_then(Value::as_f64) == Some(f64::from(size)) {
+            if map.get(key).and_then(Value::as_f64) == Some(crate::menus::frame_size_field(f64::from(size))) {
                 map.remove(key);
             }
         }
