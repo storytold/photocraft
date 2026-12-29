@@ -54,6 +54,11 @@ pub struct RawOpen {
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
+    /// Older `ProcessVersion` reported by the sidecar (`(file_name, version)`), so a never-shown
+    /// filmstrip entry still warns when opened.
+    pub(super) older_process_version: Option<(String, String)>,
+    /// Whether the older `ProcessVersion` warning notice has already been posted for this raw.
+    pub(super) older_process_version_warned: bool,
 }
 
 /// Should an interactive open of `name` show the open-time Camera Raw dialog? `warnings` are
@@ -66,6 +71,21 @@ pub fn wants_open_dialog(app: &PhotocraftApp, warnings: &[String]) -> bool {
 /// how the raw is developed.
 pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
     warnings.iter().filter(|w| !w.contains(photocraft_io::raw::DEVELOPED_NOTE)).cloned().collect()
+}
+
+/// Posts the older `ProcessVersion` warning for `raw` if it has not been reported yet, and marks
+/// both `raw` and any matching filmstrip entry as warned.
+pub(super) fn warn_older_process_version_once(app: &mut PhotocraftApp, raw: &mut RawOpen) {
+    if raw.older_process_version_warned || app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return;
+    }
+    let Some((file, version)) = raw.older_process_version.clone() else { return };
+    super::sidecar::post_older_process_version_warning(app, &file, &version);
+    raw.older_process_version_warned = true;
+    if let Some(held) = app.raw_shelf.iter_mut().find(|h| h.raw.document == raw.document) {
+        held.raw.older_process_version = raw.older_process_version.clone();
+        held.raw.older_process_version_warned = true;
+    }
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
@@ -91,7 +111,9 @@ pub fn queue_open_dialog(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let (report, sidecar_file) =
+        path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, file)| (report, Some(file))).unwrap_or_default();
+    let older_process_version = sidecar_file.zip(report.older_process_version);
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -108,6 +130,8 @@ pub fn queue_open_dialog(
         trash: false,
         initial_auto: None,
         original_from_sidecar: false,
+        older_process_version,
+        older_process_version_warned: false,
     };
     let held = super::filmstrip::HeldRaw::new(app, raw);
     app.raw_shelf.push(held);
@@ -129,6 +153,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         raw.crop = None;
         raw.marks = Default::default();
         raw.read_marks = Default::default();
+        raw.older_process_version = None;
     }
     let kept = kept.map(|kept| super::filmstrip::resume_settings(app, &mut raw, kept)).transpose()?;
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
@@ -139,6 +164,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         held.raw.curve = raw.curve.clone();
     }
     if let Some((params, original)) = kept {
+        warn_older_process_version_once(app, &mut raw);
         return open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: Some(original), auto_tone: false });
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
@@ -152,6 +178,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             raw.read_marks = report.marks.clone();
         }
         raw.original_from_sidecar = true;
+        raw.older_process_version = report.older_process_version.as_ref().map(|version| (file.clone(), version.clone()));
         app.ui.status = if report.ignored.is_empty() {
             crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
         } else {
@@ -164,11 +191,11 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
         if let Some(version) = &report.older_process_version {
             let note = super::sidecar::older_process_version_note(version);
             app.ui.status = format!("{}; {note}", app.ui.status);
-            let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &file), ("note", &note)]);
-            crate::notices::post(app, title, Vec::new(), craft::theme::variant::Tone::Warn, None);
+            warn_older_process_version_once(app, &mut raw);
         }
         (loaded, false)
     } else {
+        raw.older_process_version = None;
         default_adjustments(app, raw.document, &raw.name)
     };
     open_raw_pixels(app, ctx, layer, surf, params, RawStart { raw, original: None, auto_tone })
@@ -543,6 +570,8 @@ pub fn opened_without_dialog(
         read_marks: Default::default(),
         trash: false,
         original_from_sidecar: false,
+        older_process_version: None,
+        older_process_version_warned: false,
     };
     let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, file)| {
         raw.crop = report.crop;
@@ -550,9 +579,9 @@ pub fn opened_without_dialog(
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
         if let Some(version) = &report.older_process_version {
-            let note = super::sidecar::older_process_version_note(version);
-            let title = crate::i18n::fmt(tl!("{file}: {note}"), &[("file", &file), ("note", &note)]);
-            crate::notices::post(app, title, Vec::new(), craft::theme::variant::Tone::Warn, None);
+            raw.older_process_version = Some((file.clone(), version.clone()));
+            super::sidecar::post_older_process_version_warning(app, &file, version);
+            raw.older_process_version_warned = true;
         }
         loaded
     });

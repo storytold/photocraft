@@ -248,6 +248,8 @@ pub(super) fn keep(app: &mut PhotocraftApp, settings: &CameraRaw, demosaic: phot
     held.raw.initial_auto = raw.initial_auto.clone();
     held.raw.crop = raw.crop;
     held.raw.original_from_sidecar = raw.original_from_sidecar;
+    held.raw.older_process_version = raw.older_process_version.clone();
+    held.raw.older_process_version_warned = raw.older_process_version_warned;
     if !thumbnail {
         return;
     }
@@ -267,16 +269,18 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     let Some(held) = app.raw_shelf.get(index) else { return };
     // A raw no edit reached yet starts from its sidecar: the crop that comes with it stays the raw's, as Open and
     // Done read the raw's kept settings from now on and no longer load the sidecar.
-    let (original, crop, initial_auto, from_sidecar) = match &held.kept {
-        Some((_, original)) => (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar),
+    let (original, crop, initial_auto, from_sidecar, older_process_version) = match &held.kept {
+        Some((_, original)) => {
+            (original.clone(), held.raw.crop, held.raw.initial_auto.clone(), held.raw.original_from_sidecar, held.raw.older_process_version.clone())
+        }
         None => {
             let mut raw = held.raw.clone();
             // Under Ignore a new read finds no sidecar: the start is the one the tile was loaded with.
             if let Some(came) = tile_sidecar_start(app, index) {
-                (came, raw.crop, raw.initial_auto, true)
+                (came, raw.crop, raw.initial_auto, true, raw.older_process_version)
             } else {
                 let original = first_settings(app, &mut raw).1.unwrap_or_default();
-                (original, raw.crop, raw.initial_auto, raw.original_from_sidecar)
+                (original, raw.crop, raw.initial_auto, raw.original_from_sidecar, raw.older_process_version)
             }
         }
     };
@@ -287,6 +291,7 @@ pub(super) fn take_item(app: &mut PhotocraftApp, index: usize, settings: CameraR
     held.raw.crop = crop;
     held.raw.initial_auto = initial_auto;
     held.raw.original_from_sidecar = from_sidecar;
+    held.raw.older_process_version = older_process_version;
     if let Some(demosaic) = demosaic {
         held.raw.demosaic = from_framework(demosaic);
     }
@@ -382,11 +387,13 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
+    if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         raw.crop = report.crop;
         raw.original_from_sidecar = true;
+        raw.older_process_version = report.older_process_version.map(|version| (file, version));
         return (loaded.clone(), Some(loaded));
     }
+    raw.older_process_version = None;
     let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
     if auto_tone {
         let auto = auto_settings(app, raw);
@@ -490,6 +497,9 @@ fn open_entry(app: &mut PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw
         }
         None => first_settings(app, &mut raw),
     };
+    if super::open::document_index(app, raw.document).is_some() {
+        super::open::warn_older_process_version_once(app, &mut raw);
+    }
     let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
     return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));
     Ok((reply, params))
@@ -507,6 +517,7 @@ pub(super) fn resume_settings(app: &PhotocraftApp, raw: &mut RawOpen, kept: (Cam
     let settings = serde_json::from_value(settings).map_err(|e| e.to_string())?;
     raw.original_from_sidecar = false;
     raw.crop = None;
+    raw.older_process_version = None;
     Ok((settings, baseline))
 }
 
