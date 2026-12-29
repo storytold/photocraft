@@ -1,10 +1,12 @@
 //! The small square of lines a distortion dialog shows beside the image preview (#31629): a regular grid drawn where
-//! the filter moves it. Pinch and Spherize (#32044) show 16 cells; Twirl and ZigZag can use the same drawing with their own mapping
-//! (Twirl's and one of ZigZag's styles show two crossing lines instead, a variant of [`GridLines`] to add with them).
+//! the filter moves it. Pinch and Spherize (#32044) show 16 cells; ZigZag (#32473) shows 16 cells or, Around Center,
+//! two crossing lines ([`GridLines::Cross`]). Twirl can use the same drawing with its own mapping.
 //!
 //! A filter maps each output point to the point it reads from. The drawing takes that same mapping, so it follows the
-//! filter, and solves it backwards to find where each point of the lines ends up. The square is the filter's ellipse
-//! with its bounding box: `(-1, -1)` is the top left corner, `(1, 1)` the bottom right, `(0, 0)` the centre.
+//! filter, and solves it backwards to find where each point of the lines ends up ([`show`]). A filter whose mapping
+//! folds, as ZigZag's does at high values, has no single answer there; it passes where each point moves instead
+//! ([`show_moved`]). The square is the filter's ellipse with its bounding box: `(-1, -1)` is the top left corner,
+//! `(1, 1)` the bottom right, `(0, 0)` the centre.
 
 use craft::ui::patterns::form_dialogs::Param;
 use craft::ui::runtime::env::Label;
@@ -25,6 +27,8 @@ const HALVINGS: usize = 12;
 pub(crate) enum GridLines {
     /// A regular grid of this many cells across and down, its outer lines on the edge of the square.
     Cells(u32),
+    /// One line down and one across, through the centre.
+    Cross,
 }
 
 impl GridLines {
@@ -40,6 +44,7 @@ impl GridLines {
                     })
                     .collect()
             }
+            GridLines::Cross => vec![((0.0, -1.0), (0.0, 1.0)), ((-1.0, 0.0), (1.0, 0.0))],
         }
     }
 }
@@ -47,6 +52,20 @@ impl GridLines {
 /// The lines of `lines` where the filter whose `source` mapping (output point to the point it reads from) moves them,
 /// each as points along it in the square's coordinates.
 pub(crate) fn polylines(lines: GridLines, source: impl Fn(f32, f32) -> (f32, f32)) -> Vec<Vec<(f32, f32)>> {
+    placed(lines, |at| shown_at(&source, at))
+}
+
+/// The lines of `lines` with each point where `moved` puts it, in the square's coordinates. A point `moved` gives no
+/// number for stays.
+pub(crate) fn polylines_moved(lines: GridLines, moved: impl Fn(f32, f32) -> (f32, f32)) -> Vec<Vec<(f32, f32)>> {
+    placed(lines, |(x, y)| {
+        let (mx, my) = moved(x, y);
+        if mx.is_finite() && my.is_finite() { (mx, my) } else { (x, y) }
+    })
+}
+
+/// The lines of `lines`, each as points along it, every one where `place` puts it.
+fn placed(lines: GridLines, place: impl Fn((f32, f32)) -> (f32, f32)) -> Vec<Vec<(f32, f32)>> {
     lines
         .straight()
         .into_iter()
@@ -54,7 +73,7 @@ pub(crate) fn polylines(lines: GridLines, source: impl Fn(f32, f32) -> (f32, f32
             (0..=STEPS)
                 .map(|i| {
                     let t = i as f32 / STEPS as f32;
-                    shown_at(&source, (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
+                    place((x0 + (x1 - x0) * t, y0 + (y1 - y0) * t))
                 })
                 .collect()
         })
@@ -115,6 +134,16 @@ fn shown_at(source: &impl Fn(f32, f32) -> (f32, f32), read: (f32, f32)) -> (f32,
 /// Draws the square: the lines of `lines` moved by `source` on the ground of a text field, in the text colour, so they
 /// stand out in every theme. A screen reader reads it as a picture named `name`; it takes no focus and no clicks.
 pub(crate) fn show(ui: &mut egui::Ui, name: &str, lines: GridLines, source: impl Fn(f32, f32) -> (f32, f32)) -> egui::Response {
+    draw(ui, name, polylines(lines, source))
+}
+
+/// Draws the square as [`show`] does, with each point of `lines` where `moved` puts it.
+pub(crate) fn show_moved(ui: &mut egui::Ui, name: &str, lines: GridLines, moved: impl Fn(f32, f32) -> (f32, f32)) -> egui::Response {
+    draw(ui, name, polylines_moved(lines, moved))
+}
+
+/// Draws the square with `lines`, given in its coordinates.
+fn draw(ui: &mut egui::Ui, name: &str, lines: Vec<Vec<(f32, f32)>>) -> egui::Response {
     let t = crate::theme::Tokens::get(ui.ctx());
     let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(SIDE), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -125,7 +154,7 @@ pub(crate) fn show(ui: &mut egui::Ui, name: &str, lines: GridLines, source: impl
         egui::pos2(inner.center().x + x.clamp(-1.0, 1.0) * inner.width() / 2.0, inner.center().y + y.clamp(-1.0, 1.0) * inner.height() / 2.0)
     };
     let stroke = egui::Stroke::new(1.0, t.text);
-    for line in polylines(lines, source) {
+    for line in lines {
         painter.add(egui::Shape::line(line.into_iter().map(to_screen).collect(), stroke));
     }
     painter.rect_stroke(rect, 0.0, egui::Stroke::new(1.0, t.field_border), egui::StrokeKind::Inside);
@@ -185,4 +214,72 @@ pub(crate) fn spherize_mode(mode: Option<&str>) -> photocraft_algo::SpherizeMode
 /// Where Spherize at `amount` in `mode` reads the point `(u, v)` of the square from.
 pub(crate) fn spherize_source(u: f32, v: f32, amount: f32, mode: photocraft_algo::SpherizeMode) -> (f32, f32) {
     photocraft_algo::spherize_source(u, v, amount, mode).unwrap_or((u, v))
+}
+
+/// The key of ZigZag's grid row. It starts with `__`, so the command never gets it.
+pub(crate) const ZIGZAG_GRID: &str = "__zigZagGrid";
+
+/// ZigZag's row, under the Style row: the lines bent by the dialog's Amount, Ridges and Style, through the filter's own
+/// mapping over the area the filter will ripple (its ripples are measured in pixels).
+pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>) {
+    let bounds = zigzag_bounds(app);
+    let grid = Param::custom(ZIGZAG_GRID, Label::Empty, move |ui, fields, _| {
+        let number = |key: &str, default: f64| fields.number(key).filter(|v| v.is_finite()).unwrap_or(default) as f32;
+        let (amount, ridges) = (number("amount", 10.0), number("ridges", 5.0));
+        let style = zigzag_style(fields.text("style"));
+        show_moved(ui, tl!("ZigZag preview"), zigzag_lines(style), zigzag_moved(bounds, amount, ridges, style))
+    })
+    .not_remembered();
+    let after = ["style", "ridges", "amount"].into_iter().find(|key| params.iter().any(|p| p.key == *key)).unwrap_or("amount");
+    insert_after(params, after, grid);
+}
+
+/// The area a new ZigZag filter ripples: the selection's bounds, else the canvas (a Smart Object's own bounds on one), or
+/// the square's own size without a document.
+fn zigzag_bounds(app: &mut crate::PhotocraftApp) -> photocraft_geom::Rect {
+    let side = SIDE as i32;
+    crate::blur_pins::document_bounds(app, true)
+        .map(|[x0, y0, x1, y1]| photocraft_geom::Rect::new(x0 as i32, y0 as i32, x1 as i32, y1 as i32))
+        .filter(|b| !b.is_empty())
+        .unwrap_or(photocraft_geom::Rect::new(0, 0, side, side))
+}
+
+/// The style the command reads from the dialog's `style` value: Pond Ripples for anything it doesn't know, as the
+/// command does.
+pub(crate) fn zigzag_style(style: Option<&str>) -> photocraft_algo::ZigZagStyle {
+    match style {
+        Some("aroundCenter") => photocraft_algo::ZigZagStyle::AroundCenter,
+        Some("outFromCenter") => photocraft_algo::ZigZagStyle::OutFromCenter,
+        _ => photocraft_algo::ZigZagStyle::PondRipples,
+    }
+}
+
+/// The lines ZigZag's square shows in `style`, as the reference's: two crossing lines Around Center, else 16 cells.
+pub(crate) fn zigzag_lines(style: photocraft_algo::ZigZagStyle) -> GridLines {
+    match style {
+        photocraft_algo::ZigZagStyle::AroundCenter => GridLines::Cross,
+        _ => GridLines::Cells(16),
+    }
+}
+
+/// Where ZigZag over `bounds` moves the point `(u, v)` of the square: the filter's mapping with the amount turned
+/// around, which turns each point back by its angle Around Center (exactly where the filter shows it) and moves it
+/// against the ripple's push in the other two styles. That is where the filter shows it while the ripples are gentle;
+/// where they fold, the lines fold into the spiky shapes the reference shows.
+pub(crate) fn zigzag_moved(
+    bounds: photocraft_geom::Rect,
+    amount: f32,
+    ridges: f32,
+    style: photocraft_algo::ZigZagStyle,
+) -> impl Fn(f32, f32) -> (f32, f32) {
+    let source = photocraft_algo::zigzag_source(bounds, -amount, ridges, style);
+    let (rx, ry) = (bounds.width() as f32 / 2.0, bounds.height() as f32 / 2.0);
+    let (cx, cy) = (bounds.x0 as f32 + rx, bounds.y0 as f32 + ry);
+    move |u, v| match &source {
+        Some(source) => {
+            let (x, y) = source(cx + u * rx, cy + v * ry);
+            ((x - cx) / rx, (y - cy) / ry)
+        }
+        None => (u, v),
+    }
 }

@@ -258,16 +258,27 @@ pub(crate) fn shear(src: &Image, out: Rect, ctx: &Ctx, points: &[[f32; 2]], unde
 /// ZigZag: ripples inside the bounds' inscribed ellipse. The displacement
 /// is measured in pixels along the longer axis, independent of image size.
 pub(crate) fn zigzag(src: &Image, out: Rect, ctx: &Ctx, amount: f32, ridges: f32, style: ZigZagStyle) -> Vec<f32> {
-    let b = ctx.bounds;
+    match zigzag_source(ctx.bounds, amount, ridges, style) {
+        Some(source) => remap(src, out, ctx, Edge::Repeat, source),
+        None => src.crop(out),
+    }
+}
+
+/// Where ZigZag over `bounds` reads each output point from, both as sample positions (a pixel's centre is at `+ 0.5`), or
+/// `None` when it moves nothing (empty bounds, Amount 0 or Ridges 0). The ripples are measured in pixels, so the same
+/// values bend a small area more than a large one. The filter and the drawing in its dialog (#32473) both map through
+/// this.
+pub fn zigzag_source(bounds: Rect, amount: f32, ridges: f32, style: ZigZagStyle) -> Option<impl Fn(f32, f32) -> (f32, f32)> {
+    let b = bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);
     let k = ridges.clamp(0.0, 20.0);
     if b.is_empty() || a == 0.0 || k == 0.0 {
-        return src.crop(out);
+        return None;
     }
     let (rx, ry) = (b.width() as f32 / 2.0, b.height() as f32 / 2.0);
     let (cx, cy) = (b.x0 as f32 + rx, b.y0 as f32 + ry);
     let scale = rx.max(ry);
-    remap(src, out, ctx, Edge::Repeat, |sx, sy| {
+    Some(move |sx: f32, sy: f32| {
         // The fit uses integer pixel positions. Convert back to sample centres below.
         let (x, y) = (sx - 0.5, sy - 0.5);
         let (p, q) = ((x - cx) / rx, (y - cy) / ry);

@@ -2152,3 +2152,6 @@ mod pinch_grid_preview_tests;
 
 #[cfg(test)]
 mod spherize_grid_preview_tests;
+
+#[cfg(test)]
+mod zigzag_wireframe_tests;
