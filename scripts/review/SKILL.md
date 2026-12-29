@@ -16,12 +16,11 @@ skills, copy or link the folder into your personal skills folder (`.claude/` its
 - **Under 50 changed lines, and no pixel, file-format, history or gesture code:** go through [checklist.md](checklist.md) yourself.
 - **Everything else:** the program below.
 
-Needed: Python 3 (the command is `python3`, on Windows `python`), `git`, the `gh` command signed in, and the `claude` command (Claude
-Code; on Windows the native install) signed in.
+Needed: Python 3 (the command is `python3`, on Windows `python`), `git`, the `gh` command signed in and, for the program, the `claude` command
+(Claude Code; on Windows the native install) signed in.
 
-**The program is required for these changes, not optional.** Run it without asking first. It uses the `claude` command you are signed in with, and
-sends the changed code, the code around it, the PR text and the linked issues to the model. A run takes 5 to 25 minutes; start it in the background and go on.
-Only where the `claude` command is not available, see "Without the `claude` command".
+**Always do the review.** The program needs the `claude` command and takes 5 to 25 minutes; it sends the change, the code around it and the linked issues to the model.
+With any other agent, use "Without the `claude` command" below.
 
 `main` is taken from the remote that points at storytold/photocraft. In a fork's clone, add it once:
 `git remote add upstream https://github.com/storytold/photocraft.git`.

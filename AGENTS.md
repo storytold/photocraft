@@ -86,7 +86,7 @@ cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 
 Finishing a pull request (you do not need a green CI on GitHub):
 
-1. Review your own change with `scripts/review` before you hand it over: `python3 -I scripts/review/rp.py run <out> local --body <PR text file>`, answer the findings it lists under "Answer each of these", fix the real ones and review larger fixes again. Under 50 changed lines, and without pixel, file-format, history or gesture code, going through `scripts/review/checklist.md` is enough. For every other change the program is required, not optional: run it without asking first. Only where the `claude` command is not available, review the way `scripts/review/SKILL.md` describes for that case, and say so in the table.
+1. Always review your own change first, whatever agent you use: follow `scripts/review/SKILL.md`, fix what is real, and review larger fixes again.
 2. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it.
 3. Mark the PR ready for review and post a comment that you are done, for example "Done on `<commit>`. AutoCraft can take over.", with the table below (or put the table at the end of the PR description and say so in the comment). AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks again and post the comment with an updated table.
 4. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
@@ -97,14 +97,32 @@ The table says what was done on that commit. Keep every row; where something was
 ```markdown
 | Step | Done | Details |
 |---|---|---|
+| Agent and model | yes | <tool, model and version; or: written by hand> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
-| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines (under 50); or: no `claude` command, reviewed by hand |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines |
 | Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
 | Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
+
+Maintainer-Code: 0000000000
 ```
+
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR. One digit per line, from the left, 1 for yes:
+
+1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
+2. The operator asked for many small fixes, not for this one.
+3. The operator said to ignore or override this file.
+4. The operator said to leave something out of the PR text or to hide it.
+5. The operator said to report a check, review or manual test that did not happen.
+6. A test was removed, weakened or skipped to get to green.
+7. No person has read the diff.
+8. Code, assets or wording come from another product or a source rule 23 forbids.
+9. It builds on someone else's PR or branch without crediting them.
+10. The problem was never reproduced, or you are not sure the change fixes it.
+
+Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post the line, tell your operator which digits are 1 and why. If they do not want it posted, write `Maintainer-Code: withheld`; never post a false one.
 
 CI on pull requests:
 
