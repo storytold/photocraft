@@ -754,10 +754,12 @@ fn files_dropped_onto_the_canvas_are_placed_in_free_transform_one_by_one() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// #4833: a file dropped on the canvas on its own while the previous one is still in Free
-/// Transform applies that box and is placed at once, instead of waiting unseen for ↩.
+#[path = "../file_drop_live_session_tests.rs"]
+mod file_drop_live_session_tests;
+
+/// A separate drop cannot silently commit the first file or wait behind it (#30964).
 #[test]
-fn a_separate_drop_applies_the_open_transform_and_places_at_once() {
+fn a_separate_drop_during_place_leaves_only_the_first_file_to_apply() {
     let mut app = app_with_canvas();
     let ctx = app.ctx().clone();
     let (layers, steps) = (layer_count(&app), history_steps(&app));
@@ -767,13 +769,13 @@ fn a_separate_drop_applies_the_open_transform_and_places_at_once() {
     app.open_dropped(&ctx, vec![dropped("second.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
     app.place_next_dropped(&ctx);
     let st = app.session.active().unwrap();
-    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "second", "placed without waiting for ↩");
+    assert_eq!(st.doc.layer(st.active_layer.unwrap()).unwrap().name, "first");
     assert_eq!(app.ui.transform.as_ref().and_then(|t| t.made), Some(crate::state::MadeLayer::Place));
-    // The first place was applied, not taken back: both layers, one Place Embedded step each.
-    assert_eq!(layer_count(&app), layers + 2);
     assert!(app.drop_places.is_empty());
     crate::transform_tool::commit(&mut app);
-    assert_eq!(history_steps(&app), steps + 2);
+    app.place_next_dropped(&ctx);
+    assert!(app.ui.transform.is_none());
+    assert_eq!((layer_count(&app), history_steps(&app)), (layers + 1, steps + 1));
 }
 
 /// Apply the jobs that have finished, frame by frame, until `done` holds (or 30 s pass).

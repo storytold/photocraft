@@ -660,14 +660,17 @@ impl PhotocraftApp {
             DropTo::Slot(slot) => Some(slot),
             DropTo::Canvas { .. } | DropTo::Window => None,
         };
-        // A box still open from an earlier drop (or any Free Transform) is applied first (#4833):
-        // the queue below places the next file only once no box is open, so a separate drop
-        // would otherwise wait unseen for ↩. Files dropped together still go one by one.
+        // A separate canvas drop must neither apply a live placement nor wait unseen behind
+        // it (#30964). A plain Free Transform still applies first (#4833).
         if matches!(to, DropTo::Canvas { .. })
             && self.ui.transform.is_some()
             && !self.place_refused()
             && files.iter().any(|(name, _)| to.route(name) == DropRoute::Place)
         {
+            if self.ui.transform.as_ref().and_then(|t| t.made) == Some(crate::state::MadeLayer::Place) {
+                self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
+                return;
+            }
             crate::transform_tool::commit(self);
         }
         // Away from the tab strip the files are a set opened together, like File › Open's: a
@@ -718,8 +721,8 @@ impl PhotocraftApp {
     /// [`open_dropped`](Self::open_dropped)). It delivers those through
     /// [`Services::place_inbox`](crate::Services::place_inbox) and the rest through
     /// [`Services::inbox`](crate::Services::inbox). The pointer comes from
-    /// [`cursor_pos`](Self::cursor_pos). As with a desktop canvas drop, a Free
-    /// Transform still open is applied first (#4833). A canvas drop activates the document that
+    /// [`cursor_pos`](Self::cursor_pos). An empty route list refuses the drop during placement.
+    /// A plain Free Transform is applied first (#4833). A canvas drop activates the document that
     /// canvas shows, so the active document is the one the files are placed in.
     pub fn dropped_on_canvas(&mut self, ctx: &egui::Context, names: &[String]) -> (Vec<bool>, Option<CanvasDropTarget>) {
         let at = self.cursor_pos(ctx);
@@ -742,6 +745,10 @@ impl PhotocraftApp {
         let canvas = matches!(to, DropTo::Canvas { .. });
         let places: Vec<bool> = names.iter().map(|n| canvas && to.route(n) == DropRoute::Place).collect();
         if places.contains(&true) && self.ui.transform.is_some() && !self.place_refused() {
+            if self.ui.transform.as_ref().and_then(|t| t.made) == Some(crate::state::MadeLayer::Place) {
+                self.failed(tl!("Finish placing the current file or cancel before dropping another file.").to_owned());
+                return (Vec::new(), None);
+            }
             crate::transform_tool::commit(self);
         }
         (places, destination)
