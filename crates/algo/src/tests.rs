@@ -527,7 +527,7 @@ fn noise_is_deterministic_monochrome_and_centred() {
     }
 }
 
-/// RGB8 goldens of the per-channel sampling that monochrome sampling was hoisted out of, at #27279's strength.
+/// RGB8 goldens at #27279's strength, with the extra level for Uniform only (#27282).
 #[test]
 fn monochrome_noise_matches_original_rgb8_bytes() {
     let area = Rect::new(0, 0, 3, 2);
@@ -535,7 +535,7 @@ fn monochrome_noise_matches_original_rgb8_bytes() {
     source.fill_rect(area, &[0.5, 0.5, 0.5]);
     let rgb_bytes = |surface: &Surface| surface.read_region(area).iter().map(|v| (v * 255.0).round() as u8).collect::<Vec<_>>();
     let cases: [(Distribution, [u8; 18]); 2] = [
-        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 6, 6, 6, 44, 44, 44, 108, 108, 108]),
+        (Distribution::Uniform, [2, 2, 2, 65, 65, 65, 140, 140, 140, 5, 5, 5, 44, 44, 44, 108, 108, 108]),
         (Distribution::Gaussian, [34, 34, 34, 33, 33, 33, 86, 86, 86, 30, 30, 30, 255, 255, 255, 161, 161, 161]),
     ];
     for (distribution, expected) in cases {
