@@ -1,7 +1,6 @@
-use craft::behavior::geometry::TransformMode;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{IconId, RulerUnits, Ticks};
-use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformPhase, TransformRequest};
+use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
 use craft::imaging::ui::warp::{CylinderValues, WarpFieldValues, WarpFields, WarpFieldsEdit, WarpFieldsOutput, WarpGridChoice, WarpStyleEntry};
 use craft::theme::Srgba;
 use craft::ui::buttons::{IconButton, PopupMark};
@@ -54,6 +53,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
     settings.show_reference_point = reference_point;
+    // Content-Aware Scale shows its own link, not the one Free Transform remembers (#30922).
+    let session_link = t.content_aware.as_ref().map(|o| o.aspect_linked);
+    if let Some(linked) = session_link {
+        settings.aspect_linked = linked;
+    }
     let styles = style_entries();
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
@@ -86,8 +90,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
         if smart_object_bar {
-            // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
-            // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
+            // A smart object has no skew fields and no Interpolation menu in any mode of the box (the preference decides);
+            // a greyed Anti-alias box follows the angle instead (#17883, #25394, #28338). The handles still skew it.
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;
@@ -114,6 +118,15 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (out, bar_focus) = out;
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
+    if let Some(shown) = session_link {
+        // The session keeps the click; the remembered link stays as it was.
+        if settings.aspect_linked != shown
+            && let Some(options) = app.ui.transform.as_mut().and_then(|t| t.content_aware.as_mut())
+        {
+            options.aspect_linked = settings.aspect_linked;
+        }
+        settings.aspect_linked = app.ui.tool_options.transform.aspect_linked;
+    }
     if settings != app.ui.tool_options.transform {
         app.ui.tool_options.transform = settings;
     }
@@ -123,7 +136,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(alert) = guide_alert.as_ref() {
         crate::option_cells::range_alert(app, ui, alert);
     }
-    for edit in out.edits {
+    for mut edit in out.edits {
+        if let Some(current) = app.ui.transform.as_ref().filter(|t| t.content_aware.is_some())
+            && !crate::cas_transform::keep_valid_size(current, &mut edit)
+        {
+            continue;
+        }
         if let TransformEdit::ReferencePoint(show) = edit {
             if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
                 continue;
@@ -393,17 +411,10 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
 }
 
-/// Whether the bar is a lone smart object's, without the Interpolation menu: Free Transform, Skew, Distort and Perspective.
-/// Scale and Rotate show the menu there too.
-fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+/// Whether the bar is a lone smart object's, without the Interpolation menu: every mode of the box, the Warp phase
+/// included.
+pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
     transforms_smart_object(app, t)
-        && matches!(t.session.current_mode(), TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective)
-}
-
-/// Whether a lone smart object's bar has no Interpolation menu: its bar in Free Transform, Skew, Distort and Perspective,
-/// and the Warp phase in any mode, whose bar holds the Warp fields only.
-pub(super) fn hides_interpolation_menu(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
-    shows_smart_object_bar(app, t) || (transforms_smart_object(app, t) && t.session.phase() == TransformPhase::Warp)
 }
 
 /// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer

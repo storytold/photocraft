@@ -1393,7 +1393,8 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 }
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
-    s.edit("Merge Visible", |doc, active| {
+    let selected = crate::layer_multi_cmds::selected(s);
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         // With hidden siblings and a single visible non-group layer, record the step
         // without flattening the remaining layer or replacing its identity (#30583).
@@ -1409,12 +1410,29 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let lowest = visible[0];
         let base = doc.layers[lowest].clone();
         let is_background = lowest == 0 && doc.is_background(base.id);
+        let mut position = lowest;
+        let mut name = base.name.clone();
+        if !is_background {
+            let top = *visible.last().ok_or_else(|| EngineError::Other("no visible layers".into()))?;
+            let shown = active.and_then(|id| doc.path_of(id)).filter(|path| doc.shown_at(path));
+            if active.is_none() || (shown.is_some() && selected.len() > 1 && selected.contains(&doc.layers[top].id)) {
+                position = top;
+                name = doc.layers[top].name.clone();
+            } else if selected.len() <= 1
+                && let Some(path) = shown
+                && let (Some(&root), Some(layer)) = (path.first(), doc.layer_at(&path))
+            {
+                // A child contributes its name, but the result replaces its root group.
+                position = root;
+                name = layer.name.clone();
+            }
+        }
         // Composite of visible layers only (hidden ones stay where they are).
         let mut solo = doc.clone();
         solo.layers.retain(|l| l.visible);
         let fmt = doc.pixel_format();
         let fmt = if is_background { fmt } else { PixelFormat::new(fmt.mode, fmt.sample, true) };
-        let mut merged = Layer::raster(base.name.clone(), fmt);
+        let mut merged = Layer::raster(name, fmt);
         merged.locks = base.locks;
         // When the visible stack becomes a single Background, its history source is the original Background.
         if is_background && visible.len() == doc.layers.len() {
@@ -1424,7 +1442,7 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         let mid = merged.id;
         let mut out = Vec::with_capacity(doc.layers.len());
         for (i, l) in doc.layers.drain(..).enumerate() {
-            if i == lowest {
+            if i == position {
                 out.push(merged.clone());
             } else if !l.visible {
                 out.push(l);
@@ -1433,8 +1451,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         doc.layers = out.into();
         *active = Some(mid);
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "Merge Visible", edit, |()| Value::Null)
 }
 
 /// Histogram of a pixel layer (8-bit bins per channel: R, G, B) inside the selection.
@@ -1477,6 +1495,11 @@ fn component_histogram(surf: &Surface, k: usize, area: Rect) -> Result<[u64; 256
         }
     }
     Ok(h)
+}
+
+/// Whether a histogram has samples in two bins or more.
+fn several_bins(h: &[u64; 256]) -> bool {
+    h.iter().filter(|count| **count > 0).take(2).count() == 2
 }
 
 /// Black and white points with `clip` (fraction) clipped at each end.
@@ -1525,7 +1548,7 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
     if d.selected_layers().len() > 1 {
         return Err("select one layer for an automatic adjustment".into());
     }
-    has_pixels(s)?;
+    has_auto_pixels(s)?;
     let layer = active_layer(s)?;
     if !layer.visible {
         return Err("the active layer is hidden".into());
@@ -1534,6 +1557,16 @@ fn auto_layer_enabled(s: &Session) -> std::result::Result<(), String> {
         return Err("the active layer's pixels are locked".into());
     }
     Ok(())
+}
+
+/// Image › Auto Color balances colour casts, so it also needs an RGB document: it is greyed in CMYK, Lab, Grayscale,
+/// Indexed Color and Multichannel (#30440). Duotone was not measured and stays as it was.
+fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
+    use ColorMode::{Cmyk, Grayscale, Indexed, Lab, Multichannel};
+    if s.active().is_some_and(|d| matches!(d.doc.mode, Cmyk | Lab | Grayscale | Indexed | Multichannel)) {
+        return Err("Auto Color needs an RGB document".into());
+    }
+    auto_layer_enabled(s)
 }
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
@@ -1592,7 +1625,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p)
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
@@ -1624,6 +1657,71 @@ fn auto_area(doc: &Document) -> Rect {
     doc.selection.as_ref().map_or(doc.bounds(), |m| m.content_bounds()).intersect(&doc.bounds())
 }
 
+/// The smallest and largest of a set of samples, reversed while the set is empty.
+type Span = (f32, f32);
+
+/// The [`Span`] of no samples.
+const NO_SPAN: Span = (f32::INFINITY, f32::NEG_INFINITY);
+
+/// The span covering all of `spans`.
+fn covering(spans: &[Span]) -> Span {
+    spans.iter().fold(NO_SPAN, |(low, high), (own_low, own_high)| (low.min(*own_low), high.max(*own_high)))
+}
+
+/// The histogram of a grayscale ink over `area` in 8-bit bins, and each bin's span of finite samples at the ink's own depth.
+/// Every pixel counts: sampling can miss all the variation of a fine pattern.
+fn ink_statistics(surface: &Surface, area: Rect) -> Result<([u64; 256], [Span; 256])> {
+    let mut h = [0u64; 256];
+    let mut spans = [NO_SPAN; 256];
+    for y in area.y0..area.y1 {
+        let row = crate::allocation::read_region(surface, Rect::new(area.x0, y, area.x1, y + 1), "measuring an ink")?;
+        for value in row.chunks_exact(surface.channels()).filter_map(|px| px.first()) {
+            let bin = (value.clamp(0.0, 1.0) * 255.0).round() as usize;
+            if let (Some(count), Some(span)) = (h.get_mut(bin), spans.get_mut(bin)) {
+                *count += 1;
+                if value.is_finite() {
+                    *span = covering(&[*span, (*value, *value)]);
+                }
+            }
+        }
+    }
+    Ok((h, spans))
+}
+
+/// The samples Auto Tone and Auto Contrast take to black and white in an ink: the outermost ones in the bins from the
+/// histogram's black point to its white point, at the ink's own depth, since a bin's position can't stand for a deeper
+/// sample. Where those bins hold one value only, it goes to the end its bin is at and the other point stays where the
+/// histogram put it, apart from what was clipped.
+fn ink_ends(histogram: &[u64; 256], spans: &[Span; 256]) -> Span {
+    let (black, white) = clip_points(histogram, AUTO_CLIP);
+    let bin = |point: f32| (point * 255.0).round() as usize;
+    let kept = spans.get(bin(black)..=bin(white)).unwrap_or_default();
+    let (low, high) = covering(kept);
+    if low < high {
+        return (low, high);
+    }
+    let low = kept.first().map(|span| span.0).filter(|v| v.is_finite()).unwrap_or(black);
+    let high = kept.last().map(|span| span.1).filter(|v| v.is_finite()).unwrap_or(white);
+    (low, high)
+}
+
+/// Auto adjustments can change an embedded object's rendered pixels without editing its source.
+fn has_auto_pixels(s: &Session) -> std::result::Result<(), String> {
+    let layer = active_layer(s)?;
+    let d = s.active().ok_or("no document open")?;
+    if let LayerContent::Smart(sm) = &layer.content
+        && photocraft_io::linked::is_embedded(&d.doc.metadata, &sm.source)
+        && sm.smart_filters.is_empty()
+        && sm.cache.is_some()
+    {
+        if !d.doc.path_of(layer.id).is_some_and(|path| d.doc.shown_at(&path)) {
+            return Err("the smart object is hidden".into());
+        }
+        return crate::cmd::check_pixels_unlocked(&d.doc, layer.id).map_err(|e| e.to_string());
+    }
+    has_pixels(s)
+}
+
 /// Image › Auto Tone / Auto Contrast / Auto Color (0.1% clipping, Photoshop's defaults), on the target of `p`.
 fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     let label = match kind {
@@ -1631,6 +1729,79 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         "color" => "Auto Color",
         _ => "Auto Tone",
     };
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    if kind != "color" && d.doc.is_multichannel_inks_only() {
+        use crate::channel_cmds::Target;
+        let target = crate::channel_cmds::target_of(p);
+        let area = auto_area(&d.doc);
+        let colors = crate::color_channels::ink_target(s, p)?;
+        let generation = photocraft_raster::spill::read_error_generation();
+        let mut planes = Vec::new();
+        let mut combined = [0u64; 256];
+        let mut combined_spans = [NO_SPAN; 256];
+        let mut ink = 0;
+        for (index, channel) in d.doc.channels.iter().enumerate() {
+            if channel.spot.is_none() {
+                continue;
+            }
+            let selected = match target {
+                Target::Pixels => colors.is_none_or(|c| c.indices().any(|i| i == ink)),
+                Target::Alpha(i) => i == index,
+                _ => false,
+            };
+            ink += 1;
+            if !selected {
+                continue;
+            }
+            let (gray, spans) = ink_statistics(&channel.surface, area)?;
+            combined.iter_mut().zip(gray).for_each(|(a, count)| *a += count);
+            combined_spans.iter_mut().zip(spans).for_each(|(all, own)| *all = covering(&[*all, own]));
+            // A deeper ink may have distinct values in a single bin: its own samples decide.
+            let (low, high) = covering(&spans);
+            let varies = several_bins(&gray) || low < high;
+            planes.push((index, gray, spans, varies));
+        }
+        let any_varies = planes.iter().any(|(.., varies)| *varies);
+        let mut changed = Vec::new();
+        for (index, gray, spans, varies) in planes {
+            let channel = &d.doc.channels[index];
+            // Auto Tone leaves a flat ink alone. Auto Contrast moves it with the others, which keeps their relation,
+            // unless every ink is flat.
+            let (histogram, spans, stretches) = if kind == "contrast" { (&combined, &combined_spans, any_varies) } else { (&gray, &spans, varies) };
+            if !stretches {
+                continue;
+            }
+            let (low, high) = ink_ends(histogram, spans);
+            if (low, high) == (0.0, 1.0) {
+                continue;
+            }
+            let mut adjusted = channel.surface.clone();
+            // As Levels does, integer depths clip and 32 bit doesn't. The samples themselves are mapped: the Levels
+            // table blends the ends of a narrow range.
+            let float = adjusted.format().sample == photocraft_color::SampleType::F32;
+            crate::pixels::map_mask(&mut adjusted, d.doc.selection.as_ref(), |v| {
+                let mapped = (v - low) / (high - low);
+                if float { mapped } else { mapped.clamp(0.0, 1.0) }
+            })
+            .map_err(EngineError::Other)?;
+            if adjusted != channel.surface {
+                changed.push((index, adjusted));
+            }
+        }
+        // Unreadable scratch pixels read as blank ones, which look flat: refuse them before reporting success.
+        photocraft_raster::spill::check_since(generation).and_then(|()| d.doc.scratch_health()).map_err(EngineError::Other)?;
+        if target == Target::Pixels || matches!(target, Target::Alpha(i) if d.doc.channels.get(i).is_some_and(|c| c.spot.is_some())) {
+            if changed.is_empty() {
+                return Ok(Value::Null);
+            }
+            return s.edit(label, |doc, _| {
+                for (index, surface) in changed {
+                    doc.channels[index].surface = surface;
+                }
+                Ok(Value::Null)
+            });
+        }
+    }
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
         return auto_adjust_gray(s, label, p);
     }
@@ -1686,7 +1857,14 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     s.edit(label, |doc, _| {
         let sel = doc.selection.clone();
         let mode = doc.mode;
-        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let surf = if matches!(doc.layer(id).map(|l| &l.content), Some(LayerContent::Smart(_))) {
+            crate::cmd::check_pixels_unlocked(doc, id)?;
+            let layer = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
+            let LayerContent::Smart(sm) = &mut layer.content else { return Err(EngineError::NoLayer(id)) };
+            sm.cache.as_mut().ok_or_else(|| EngineError::Other("the active layer has no pixels".into()))?
+        } else {
+            crate::commands::paint_surface(doc, id, &Value::Null)?
+        };
         crate::pixels::adjust_surface(surf, &adj, sel.as_ref(), mode).map_err(EngineError::Other)?;
         Ok(())
     })?;
@@ -1694,7 +1872,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
 }
 
 /// The [`auto_adjust`] kind of the algorithm `p` names for Image › Auto Tone: `perChannel`, its own, or `darkLight`,
-/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. Also run before a
+/// Find Dark & Light Colors (#28043), which the reference application greys in CMYK documents. It compares whole
+/// colours, so a Multichannel image made only of inks refuses it too. Also run before a
 /// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
 pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
     let bad = || EngineError::BadParams { cmd: "image.autoTone".into(), msg: "`algorithm` is \"perChannel\" or \"darkLight\"".into() };
@@ -1704,6 +1883,9 @@ pub(crate) fn auto_tone_kind(s: &Session, p: &Value) -> Result<&'static str> {
             "perChannel" => Ok("tone"),
             "darkLight" if s.active().is_some_and(|d| d.doc.mode == ColorMode::Cmyk) => {
                 Err(EngineError::Other("Find Dark & Light Colors is not available in CMYK documents".into()))
+            }
+            "darkLight" if s.active().is_some_and(|d| d.doc.is_multichannel_inks_only()) => {
+                Err(EngineError::Other("Find Dark & Light Colors is not available in a Multichannel document made only of inks".into()))
             }
             "darkLight" => Ok("darkLight"),
             _ => Err(bad()),
@@ -2074,8 +2256,10 @@ fn guide_cmd(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     let label = match op {
         "new" => "New Guide",
         "move" => "Drag Guide",
+        // View › Guides › Clear Selected Guides deletes this way too, under its own name (#30843).
+        "delete" if p.get("selected").and_then(Value::as_bool) == Some(true) => "Clear Selected Guides",
         "delete" => "Delete Guide",
-        _ => "Clear Guides",
+        _ => "Clear All Guides",
     };
     s.edit(label, |doc, _| {
         let guides = &mut doc.guides;
@@ -2277,12 +2461,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel"} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks)"##,
             auto_layer_enabled,
             auto_tone
         ),
         spec!("image.autoContrast", "Auto Contrast", &["Image"], Some("Cmd+Alt+Shift+L"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "contrast", p)),
-        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_layer_enabled, |s, p| auto_adjust(s, "color", p)),
+        spec!("image.autoColor", "Auto Color", &["Image"], Some("Cmd+Shift+B"), "{}", auto_color_enabled, |s, p| auto_adjust(s, "color", p)),
         spec!("edit.toggleLastState", "Toggle Last State", &["Edit"], Some("Cmd+Alt+Z"), "{}", can_toggle_last_state, |s, _| toggle_last_state(s)),
         spec!("edit.transform.again", "Again", &["Edit", "Transform"], Some("Cmd+Shift+T"), "{}", can_transform_again, |s, _| transform_again(s)),
         spec!(
@@ -2321,7 +2505,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             edit_guide
         ),
-        spec!("view.deleteGuide", "Delete Guide", &[], None, r##"{"orientation":"horizontal|vertical","index":n}"##, has_doc, |s, p| guide_cmd(s, p, "delete")),
+        spec!(
+            "view.deleteGuide",
+            "Delete Guide",
+            &[],
+            None,
+            r##"{"orientation":"horizontal|vertical","index":n,"selected":bool?=false} (selected: name the step Clear Selected Guides)"##,
+            has_doc,
+            |s, p| guide_cmd(s, p, "delete")
+        ),
         spec!("view.clearGuides", "Clear Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, p| guide_cmd(s, p, "clear")),
         spec!(
             "view.setRulerOrigin",
@@ -2402,8 +2594,20 @@ mod transform_again_after_presets_tests;
 mod merge_visible_single_tests;
 
 #[cfg(test)]
+#[path = "merge_visible_name_tests.rs"]
+mod merge_visible_name_tests;
+
+#[cfg(test)]
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
+
+#[cfg(test)]
+#[path = "image_auto_multichannel_tests.rs"]
+mod image_auto_multichannel_tests;
+
+#[cfg(test)]
+#[path = "image_auto_smart_object_tests.rs"]
+mod image_auto_smart_object_tests;
 
 #[cfg(test)]
 #[path = "image_auto_enabled_tests.rs"]

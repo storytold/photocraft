@@ -62,6 +62,32 @@ pub mod i18n {
 
     #[cfg(test)]
     mod live_tests;
+
+    /// The shared framework i18n, which tests start with the machine's number region in `0`-`9` digits (see
+    /// [`use_system_region_with_latin_digits`]). Shadows the one re-exported above.
+    #[cfg(test)]
+    pub fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
+        static START: std::sync::Once = std::sync::Once::new();
+        let i18n = photocraft_ui_base::i18n::framework_i18n();
+        START.call_once(|| use_system_region_with_latin_digits(i18n));
+        i18n
+    }
+
+    /// The number format tests start from and go back to: the machine's region, so its separators, but `0`-`9` everywhere,
+    /// so that a title reads "100%" also where the region has digits of its own.
+    #[cfg(test)]
+    pub(crate) fn use_system_region_with_latin_digits(i18n: &craft::i18n::I18n) {
+        i18n.set_region(&craft::i18n::Region::system(), craft::i18n::Digits::Latin);
+    }
+
+    /// Held by a test that changes the shared [`framework_i18n`] number format, and by one that renders text with it and
+    /// then compares that text with the format's own output, so the format cannot change between the two. A test that
+    /// panicked while holding it does not stop the others.
+    #[cfg(test)]
+    pub(crate) fn lock_shared_number_format() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 mod icon_data;
 pub mod icons;
@@ -195,6 +221,7 @@ pub use dialogs::delete_layer_prompt;
 pub use dialogs::discard_ui;
 pub use dialogs::disk_change_prompt;
 pub use dialogs::distort_ui;
+pub use dialogs::duplicate_image_ui;
 pub use dialogs::duplicate_layer_ui;
 pub use dialogs::equalize_ui;
 pub use dialogs::export_dialog;
@@ -391,6 +418,8 @@ pub struct PhotocraftApp {
     /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
     blocked_scratch_status: Option<String>,
     pub services: Services,
+    /// One dialog-owned discovery ticket; closing/reopening never queues another blocked resolver.
+    printer_discovery: Option<(std::sync::mpsc::Sender<Vec<craft_print::ui::Printer>>, file_ui::PrinterDiscovery)>,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
     canvases: HashMap<(DocId, u32), canvas::CanvasCache>,
@@ -463,6 +492,8 @@ pub struct PhotocraftApp {
     pub(crate) preset_art: panels::preset_browser::PresetArt,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
+    /// A click's snapshot render that has not arrived yet, for the drag that follows (`move_ui::MoveSpare`).
+    pub(crate) move_spare: Option<move_ui::MoveSpare>,
     /// The last Move drag's release, to redraw only what differs from its previews (`move_ui::MoveDrop`).
     pub(crate) move_drop: Option<move_ui::MoveDrop>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
@@ -507,6 +538,11 @@ pub struct PhotocraftApp {
     /// Its pen tilt is `Stylus::stroke_end_tilt`. After an Undo the Brush and the History Brush start from
     /// `History::stroke_ends` instead.
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
+    layers_since_stroke: Option<photocraft_doc::LayerId>,
+    /// The layer the last Brush press added with Create new layer when brushing, and the layer that was active at that
+    /// press (#32202).
+    brush_added_layer: Option<(photocraft_doc::LayerId, photocraft_doc::LayerId)>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
     block_eraser_history: Option<bool>,
@@ -587,7 +623,7 @@ pub struct PhotocraftApp {
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths
     /// panel selection never carries over to a same-named path in another tab.
-    path_document: Option<(DocId, u64, std::sync::Weak<Document>)>,
+    path_document: Option<(DocId, u64, std::sync::Weak<Document>, Option<u64>)>,
     pub fps: f32,
     pub(crate) last_frame_time: f64,
     /// Content bounds cached per (key, revision): scanning a 36 MP layer every frame cost ~77 ms.
@@ -682,6 +718,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// The background job, and the dialog, an adjustment dialog's OK holds its CPU proxy preview (`filter_preview`) for,
+    /// until the job ends.
+    pub(crate) adjust_cpu_job: Option<(photocraft_engine::jobs::JobId, craft::ui::dialog::DialogId)>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
     /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
     /// the pointer moves (`adjust_preview::live_shown`, #6978).
@@ -853,6 +892,9 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
+    /// Curvature Pen paths a switch to another document ended, which the next press there carries on
+    /// (`vector_ui::resume_interrupted`).
+    pub(crate) interrupted_pens: Vec<vector_ui::InterruptedPen>,
     /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
     /// generation), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
@@ -860,6 +902,9 @@ pub struct PhotocraftApp {
     pub(crate) type_layout: Option<TypeLayouts>,
     /// The current Type session and its history rows. Other commands can separate two Type steps.
     pub(crate) recorded_type_edit: Option<(String, Vec<u64>)>,
+    /// The Type session key and the id of the History row that was current when the session's key was made, before
+    /// any of its commands. With non-linear History, later states can sit between that row and the edit's own rows.
+    pub(crate) type_edit_origin: Option<(String, u64)>,
     /// The path a Type tool click on a path would place its text on, shown before the click
     /// (`type_path_placement`).
     pub(crate) type_path_preview: Option<type_path_placement::Preview>,
@@ -961,6 +1006,9 @@ pub struct PhotocraftApp {
     pub(crate) held_memory_prompts: std::collections::VecDeque<open_prompt::MemoryPrompt>,
     pub(crate) prompt_order: std::collections::VecDeque<open_prompt::PromptKind>,
     pub(crate) held_record_again: Option<actions::record_again::Held>,
+    /// The outcome of the Convert to Profile smart object question that a control `ui.dialog.confirm` reports: a
+    /// refused question or an answer's conversion. Cleared at each control confirm.
+    pub(crate) convert_smart_reply: Option<Result<serde_json::Value, String>>,
     pub(crate) held_insert_menu: Option<actions::menu_item::Held>,
     /// Set once the user has agreed to quit, so the resulting close request goes through.
     pub(crate) allow_close: bool,
@@ -1044,6 +1092,8 @@ mod cam_no_pixels_alert_tests;
 #[cfg(test)]
 mod character_styles_flyout_tests;
 #[cfg(test)]
+mod character_styles_rename_tests;
+#[cfg(test)]
 mod crystallize_dialog_last_size_tests;
 #[cfg(test)]
 mod custom_pixel_aspect_layout_tests;
@@ -1053,6 +1103,8 @@ mod custom_pixel_aspect_list_tests;
 mod custom_pixel_aspect_name_tests;
 #[cfg(test)]
 mod define_custom_shape_menu_state_tests;
+#[cfg(test)]
+mod displace_dialog_reset_tests;
 #[cfg(test)]
 mod displace_scale_unit_tests;
 #[cfg(test)]
@@ -1100,6 +1152,8 @@ mod menu_new_adjustment_layer_tests;
 #[cfg(test)]
 mod motion_blur_angle_fold_tests;
 #[cfg(test)]
+mod oil_paint_lighting_rows_tests;
+#[cfg(test)]
 mod paint_bucket_options_fields_tests;
 #[cfg(test)]
 mod paint_bucket_pattern_picker_tests;
@@ -1130,9 +1184,17 @@ mod pencil_pressure_toggles_tests;
 #[cfg(test)]
 mod per_tool_fill_options_tests;
 #[cfg(test)]
+mod radial_blur_spin_centre_tests;
+#[cfg(test)]
 mod rasterize_prompt_smart_fill_history_name_tests;
 #[cfg(test)]
+mod ripple_percent_sign_tests;
+#[cfg(test)]
+mod ripple_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_dialog_ok_tests;
+#[cfg(test)]
+mod shape_blur_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_reset_tests;
 #[cfg(test)]
@@ -1144,9 +1206,17 @@ mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
+mod spherize_range_alert_tests;
+#[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
 mod wand_no_pixels_warning_tests;
+#[cfg(test)]
+mod wave_script_values_tests;
+#[cfg(test)]
+mod wave_slider_scale_tests;
+#[cfg(test)]
+mod zigzag_last_values_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
@@ -1396,7 +1466,11 @@ mod layers_panel_nodes;
 #[cfg(test)]
 mod live_retouch_tests;
 #[cfg(test)]
+mod lock_layers_shifted_slash_tests;
+#[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod paragraph_styles_delete_confirm_tests;
 #[cfg(test)]
 mod paragraph_styles_multi_select_tests;
 #[cfg(test)]
@@ -1478,6 +1552,8 @@ mod free_transform_smart_object_unchanged_commit_tests;
 #[cfg(test)]
 mod free_transform_video_layer_tests;
 #[cfg(test)]
+mod free_transform_zone_size_tests;
+#[cfg(test)]
 mod layer_props_ui_tests;
 #[cfg(test)]
 mod notice_auto_hide_tests;
@@ -1520,6 +1596,8 @@ mod content_credentials_save_tests;
 mod psd_open_tests;
 #[cfg(test)]
 mod save_identity_tests;
+#[cfg(test)]
+mod save_selection_channel_order_tests;
 
 #[cfg(test)]
 mod move_shift_click_tests;
@@ -1656,6 +1734,8 @@ mod options_bar_label_drag_focus_tests;
 #[cfg(test)]
 mod options_bar_scrub_modifier_mid_drag_tests;
 #[cfg(test)]
+mod options_bar_size_empty_text_tests;
+#[cfg(test)]
 mod options_bar_size_stroke_rounding_tests;
 #[cfg(test)]
 mod options_bar_strict_field_invalid_entry_tests;
@@ -1773,6 +1853,9 @@ mod clone_source_angle_range_tests;
 mod view_sync_tests;
 
 #[cfg(test)]
+mod wave_min_max_tests;
+
+#[cfg(test)]
 mod stamp_tests;
 
 #[cfg(test)]
@@ -1883,6 +1966,10 @@ mod artboards_include_name_dialog_tests;
 #[cfg(test)]
 mod doc_tab_menu_tests;
 #[cfg(test)]
+mod guides_menu_no_document_tests;
+#[cfg(test)]
+mod image_adjustments_menu_separator_tests;
+#[cfg(test)]
 mod preferences_submenu_tests;
 #[cfg(test)]
 mod selection_move_snap_tests;
@@ -1892,6 +1979,8 @@ mod selection_move_step_tests;
 mod vertical_type_icon_tests;
 #[cfg(test)]
 mod view_guides_submenu_tests;
+#[cfg(test)]
+mod wave_slider_whole_tests;
 
 #[cfg(test)]
 mod home_screen_way_back_tests;
@@ -1994,6 +2083,8 @@ mod shape_stroke_width_alert_title_tests;
 #[cfg(test)]
 mod adjustment_brush_mode_discard_tests;
 #[cfg(test)]
+mod extrude_scripted_values_tests;
+#[cfg(test)]
 mod view_menu_no_document_tests;
 
 #[cfg(test)]
@@ -2015,7 +2106,19 @@ mod lens_blur_shape_menu_tests;
 mod save_copy_extension_case_tests;
 
 #[cfg(test)]
+mod clone_source_temporary_overlay_tests;
+
+#[cfg(test)]
 mod view_compare_split_mode_tests;
+
+#[cfg(test)]
+mod view_compare_task_bar_tests;
+
+#[cfg(test)]
+mod view_compare_views_tests;
+
+#[cfg(test)]
+mod view_compare_color_mode_tests;
 
 #[cfg(test)]
 mod character_style_options_dialog_tests;
@@ -2027,6 +2130,9 @@ mod character_style_options_preview_tests;
 mod polar_coordinates_radio_tests;
 
 #[cfg(test)]
+mod layer_comps_delete_confirm_tests;
+
+#[cfg(test)]
 mod view_pixel_aspect_label_tests;
 
 #[cfg(test)]
@@ -2034,9 +2140,16 @@ mod view_pixel_aspect_check_tests;
 
 #[cfg(test)]
 mod guide_layout_preset_memory_tests;
+#[cfg(test)]
+mod pointillize_dialog_last_size_tests;
+#[cfg(test)]
+mod tiles_scripted_values_tests;
 
 #[cfg(test)]
 mod warp_session_undo_tests;
 
 #[cfg(test)]
 mod vanishing_point_settings_kept_tests;
+
+#[cfg(test)]
+mod guide_layout_preview_color_tests;

@@ -406,3 +406,147 @@ fn a_psd_over_the_soft_memory_limit_waits_for_approval_and_then_opens_as_a_smart
         });
     });
 }
+
+/// The wrapper keeps a developed RAW's camera, so the opening default chosen for that camera
+/// (not the global one) is what the RAW Develop dialog starts from.
+#[test]
+fn a_raw_smart_object_keeps_its_camera_for_the_opening_defaults() {
+    use photocraft_raw::testgen::{DngSpec, mosaic, scene};
+    let (w, h) = (48, 32);
+    let mut spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    spec.make = "PhotoCraft Test".into();
+    spec.model = "Studio".into();
+    let dir = tmp("raw-camera");
+    let path = join(&dir, "studio.dng");
+    std::fs::write(&path, spec.build()).unwrap();
+    let mut s = crate::session();
+    s.execute(
+        "prefs.set",
+        json!({"values": {
+            "rawDefaults.openingDefault": "preset:Bright",
+            "rawDefaults.overrideOpeningByCamera": true,
+            "rawDefaults.cameraOpeningDefaults": [
+                {"camera": {"make": "PhotoCraft Test", "model": "Studio"}, "default": "preset:Dark"}
+            ],
+            "rawDefaults.developPresets": [
+                {"name": "Bright", "settings": {"exposure": 0.75}},
+                {"name": "Dark", "settings": {"exposure": -0.5}}
+            ]
+        }}),
+    )
+    .unwrap();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let exif = active(&s).metadata.exif.as_deref().map(Vec::as_slice);
+    let preset = s.prefs().raw_defaults.opening_preset(exif).expect("the camera's override resolves");
+    assert!(preset.exposure < 0.0, "the camera's override, not the global preset");
+}
+
+/// An SVG of one red rectangle on a page `2in × 1.2in`, or of the given size in inches.
+fn inch_svg(width: f32, height: f32) -> String {
+    let (w, h) = (width * 100.0, height * 100.0);
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}in" height="{height}in" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#c00"/></svg>"##
+    )
+}
+
+fn gzip(text: &str) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut encoder, text.as_bytes()).unwrap();
+    encoder.finish().unwrap()
+}
+
+/// `b` is within `slack` pixels of `want` on every side.
+fn near(b: Rect, want: Rect, slack: i32) -> bool {
+    [(b.x0, want.x0), (b.y0, want.y0), (b.x1, want.x1), (b.y1, want.y1)].iter().all(|(a, b)| (a - b).abs() <= slack)
+}
+
+/// A page given in inches opens at 72 pixels to the inch, while the smart object's source box is
+/// one pixel to each unit: the object still fills its document when it is rendered again from its
+/// source, as a transform or an update renders it, and when it is converted to layers.
+#[test]
+fn an_svg_page_in_inches_still_fills_its_document_when_rendered_again() {
+    let svg = inch_svg(2.0, 1.2);
+    for (file, bytes) in [("page.svg", svg.clone().into_bytes()), ("page.svgz", gzip(&svg))] {
+        let dir = tmp("svg-inches");
+        let path = join(&dir, file);
+        std::fs::write(&path, bytes).unwrap();
+        let mut s = crate::session();
+        let r = s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+        let d = active(&s);
+        let canvas = Rect::new(0, 0, d.size.width as i32, d.size.height as i32);
+        assert!(d.size.width < 192, "{file}: the page opens at the size File › Open gives it: {r}");
+        let layer = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
+        let b = crate::smart_cmds::object_bounds(d, layer).expect("the smart object renders from its source");
+        assert!(near(b, canvas, 1), "{file}: rendered again it covers the canvas {canvas:?}, not {b:?}");
+        s.execute("layer.smartObjects.convertToLayers", json!({})).unwrap();
+        // Measured beyond the canvas too, which a shape layer's cached pixels are clipped to.
+        let d = active(&s);
+        let b = crate::damage::align_bounds(&d.layers[0], d, d.depth).expect("the converted layer draws something");
+        assert!(near(b, canvas, 1), "{file}: converted to layers it covers the canvas {canvas:?}, not {b:?}");
+    }
+}
+
+/// A PSD stores the size of the contents: saved and opened again, the smart object is where it was.
+#[test]
+fn an_svg_smart_object_saved_as_psd_still_fills_its_document() {
+    let dir = tmp("svg-psd");
+    let (path, psd) = (join(&dir, "page.svg"), join(&dir, "page.psd"));
+    std::fs::write(&path, inch_svg(2.0, 1.2)).unwrap();
+    let mut s = crate::session();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    save_doc(active(&s), &psd, None).unwrap();
+    let d = photocraft_io::import("page.psd", &std::fs::read(&psd).unwrap()).unwrap().document;
+    let canvas = Rect::new(0, 0, d.size.width as i32, d.size.height as i32);
+    let b = crate::smart_cmds::object_bounds(&d, d.layers[0].id).expect("the smart object renders from its source");
+    assert!(near(b, canvas, 1), "reopened it covers the canvas {canvas:?}, not {b:?}");
+}
+
+/// A page too large for the smart object's render budget at one pixel to each unit, though not as
+/// File › Open sizes it, is fitted all the same.
+#[test]
+fn a_large_svg_page_in_inches_is_fitted_past_the_render_budget_of_its_source() {
+    let dir = tmp("svg-large");
+    let path = join(&dir, "poster.svg");
+    let svg = inch_svg(100.0, 27.0);
+    assert!(photocraft_io::svg::bounded_canvas_bounds(svg.as_bytes(), 24_000_000).is_err(), "over the budget at one pixel to a unit");
+    std::fs::write(&path, svg).unwrap();
+    let mut s = crate::session();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let d = active(&s);
+    let LayerContent::Smart(so) = &d.layers[0].content else { panic!("not a smart object") };
+    assert!(so.transform.m[0] < 1.0 && so.transform.m[3] < 1.0, "scaled down to the document: {:?}", so.transform.m);
+}
+
+/// Placing keeps one pixel to each unit: the smart object lands where the place says it does.
+#[test]
+fn a_placed_svg_page_in_inches_keeps_one_pixel_to_each_unit() {
+    let svg = inch_svg(2.0, 1.2);
+    for (file, bytes) in [("page.svg", svg.clone().into_bytes()), ("page.svgz", gzip(&svg))] {
+        for command in ["file.placeEmbedded", "file.placeLinked"] {
+            let dir = tmp("svg-place");
+            let path = join(&dir, file);
+            std::fs::write(&path, &bytes).unwrap();
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 500, "height": 400})).unwrap();
+            let r = s.execute(command, json!({"path": path})).unwrap();
+            let layer = photocraft_doc::LayerId(r["layer"].as_u64().unwrap());
+            let b = crate::smart_cmds::object_bounds(active(&s), layer).expect("the smart object renders from its source");
+            let said: Vec<f64> = r["bounds"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+            let want = Rect::new(said[0] as i32, said[1] as i32, said[2] as i32, said[3] as i32);
+            assert!(b.width() > 190, "{command} {file}: one pixel to each unit: {b:?}");
+            assert!(near(b, want, 2), "{command} {file}: the object covers {b:?}, the place said {want:?}");
+        }
+    }
+}
+
+/// An SVG whose page is in pixels has a source box the size of its document: the placement stays the identity.
+#[test]
+fn an_svg_page_in_pixels_keeps_the_identity_placement() {
+    let dir = tmp("svg-px");
+    let path = join(&dir, "px.svg");
+    std::fs::write(&path, r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#0c0"/></svg>"##).unwrap();
+    let mut s = crate::session();
+    s.execute("file.openAsSmartObject", json!({"path": path})).unwrap();
+    let LayerContent::Smart(so) = &active(&s).layers[0].content else { panic!("not a smart object") };
+    assert_eq!(so.transform.m, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+}
