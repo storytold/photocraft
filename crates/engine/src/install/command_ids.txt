@@ -1029,6 +1029,8 @@ slice.promote
 slice.delete
 slice.combine
 slice.divide
+slice.align
+slice.distribute
 slice.arrange
 slice.list
 layer.newLayerBasedSlice
