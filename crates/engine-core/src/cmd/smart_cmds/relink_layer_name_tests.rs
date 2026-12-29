@@ -2,6 +2,36 @@
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn relink_uses_the_name_of_the_file_actually_rendered_for_a_cross_platform_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let png = photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    let first = dir.path().join("original.png");
+    std::fs::write(&first, &png).unwrap();
+    s.execute("file.placeLinked", json!({"path": first})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = dir.path().join(r"weird\name.png");
+    std::fs::write(&path, &png).unwrap();
+    let relink = "layer.smartObjects.relinkToFile";
+    // Document links use both separators even on Unix. The literal file does not satisfy this link.
+    let before = s.active().unwrap().doc.layer(id).unwrap().name.clone();
+    let err = s.execute(relink, json!({"path": path})).unwrap_err();
+    assert!(err.to_string().contains("unavailable"), "{err}");
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, before);
+    let nested = dir.path().join("weird");
+    std::fs::create_dir(&nested).unwrap();
+    std::fs::write(nested.join("name.png"), &png).unwrap();
+    s.execute(relink, json!({"path": path})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "name");
+    let next = dir.path().join("next.png");
+    std::fs::write(&next, png).unwrap();
+    s.execute(relink, json!({"path": next})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "next");
+}
+
 #[test]
 fn relink_renames_exact_file_stems_with_the_link_in_one_step() {
     let dir = tempfile::tempdir().unwrap();
