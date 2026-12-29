@@ -120,6 +120,17 @@ pub(crate) fn refusal(app: &PhotocraftApp, dialog: DialogId, command: &str, para
     checks.find_map(|(id, p)| gate(id, &p).err().map(|e| e.to_string()))
 }
 
+/// The gate dialog `dialog`'s preview renders under when it is built outside a request: the automation policy
+/// for a dialog [`refusal`] judges, None for the user's own (and when the session already carries its gate).
+/// A preview that re-renders a smart object evaluates the filters stored on it, and a stored Displace map or
+/// Color Lookup file is read by that render, not named by the dialog: only the session's gate reaches it.
+pub(crate) fn render_gate(app: &PhotocraftApp, dialog: DialogId) -> Option<crate::services::AutomationAuthorizeFn> {
+    if app.session.authorize.is_some() || !(marked(app, dialog) || synthetic_reached(app, dialog)) {
+        return None;
+    }
+    app.services.automation_authorize
+}
+
 #[cfg(test)]
 mod tests {
     use craft::ui::dialog::DialogId;
