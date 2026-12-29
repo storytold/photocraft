@@ -2347,6 +2347,12 @@ pub fn open_smart_edit(app: &mut PhotocraftApp, command: &str, recorded: &Map<St
     } else if command == photocraft_engine::lens_cmds::LENS {
         as_rendered = lens_scale_as_rendered(&mut params, recorded);
         &as_rendered
+    } else if command == "filter.sharpen.smartSharpen" && !recorded.contains_key("amount") {
+        // One recorded without an amount renders with 100, not the dialog's 200 (#32026).
+        let mut old = recorded.clone();
+        old.insert("amount".into(), json!(100));
+        as_rendered = old;
+        &as_rendered
     } else {
         recorded
     };
