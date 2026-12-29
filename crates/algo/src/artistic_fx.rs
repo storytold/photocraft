@@ -1727,7 +1727,6 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let (cx, cy) = ((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
             let reach = (b.width().max(b.height()) as f32 * 0.45).max(1.0);
             let src = Win { r: win.r, w, h, c: win.c.clone() };
-            let src = Win { c: src.c.iter().map(|p| glass_colour(*p)).collect(), ..src };
             // The line below takes a threshold around `bt / 2 + 0.1`.
             let bt = 2.0 * (glass_border(bt) - 0.1);
             for i in 0..win.c.len() {
@@ -1735,10 +1734,13 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 let (d1, d2, p) = glass_at(fx, fy, cell, b);
                 let border = smoothstep(bt * 0.5 + 0.6, bt * 0.5 - 0.4, (d2 - d1) * 0.5);
-                // Light added from the middle of the picture, fading in a straight line. It stops at
-                // white and leaves values already above white (32-bit) as they are.
+                // Light added to the plain picture colour from the middle of the picture, fading in a
+                // straight line. It stops at white and leaves values already above white (32-bit) as
+                // they are. The cell colour's stretch comes after the light: stretching first would
+                // make dark areas glow too brightly.
                 let glow = li * (1.0 - ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt() / reach).max(0.0);
-                let col = map(src.at(p.0 as i32, p.1 as i32), |v| (v + glow).min(v.max(1.0)));
+                let lit = map(src.at(p.0 as i32, p.1 as i32), |v| (v + glow).min(v.max(1.0)));
+                let col = glass_colour(lit);
                 win.c[i] = mix(col, fg, border);
             }
         }
