@@ -385,6 +385,11 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         for (k, v) in extra {
             fields.entry(k.clone()).or_insert_with(|| v.clone());
         }
+        // The command reads these off the live brush, which is put back below: recorded, the step
+        // replays with the tip it was painted with.
+        let brush = &app.session.tools.brush;
+        fields.entry("size").or_insert_with(|| json!(brush.size));
+        fields.entry("hardness").or_insert_with(|| json!(brush.hardness * 100.0));
     }
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;

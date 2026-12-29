@@ -504,7 +504,10 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let [r, g, b, _] = src_surface.rgba(px, py);
         Some(0.299 * r + 0.587 * g + 0.114 * b)
     };
-    let generated = art_history::generate_strokes(&pts, tip, area, style, seed, pressure_for, light).map_err(|e| match e {
+    // A painted path tapered by pressure (Stroke Path's Simulate Pressure) keeps its narrow parts dense.
+    let generate =
+        if p.get("pressureTaper").and_then(Value::as_bool) == Some(true) { art_history::generate_tapered_strokes } else { art_history::generate_strokes };
+    let generated = generate(&pts, tip, area, style, seed, pressure_for, light).map_err(|e| match e {
         StampError::TooLarge => err("stroke too large"),
         _ => err("no stroke points"),
     })?;

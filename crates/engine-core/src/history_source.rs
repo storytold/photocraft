@@ -35,6 +35,10 @@ pub enum SourceRefusal {
 /// [`paint_source`] with the refusal left to the caller: bad params and a `state` or `snapshot`
 /// that is gone are errors, the two refusals the tools word themselves are the inner `Err`.
 pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result::Result<Arc<Document>, SourceRefusal>> {
+    // Resolved already for a command that paints in several steps (`DocState::pinned_source`).
+    if let Some(doc) = &st.pinned_source {
+        return Ok(Ok(doc.clone()));
+    }
     let doc = match history_source_cmds::parse(st, p, cmd)? {
         Some(src) => history_source_cmds::source_of(st, src).ok_or_else(|| EngineError::Other("that history state or snapshot is gone".into()))?,
         None => match history_source_cmds::source(st).and_then(|src| history_source_cmds::source_of(st, src)) {

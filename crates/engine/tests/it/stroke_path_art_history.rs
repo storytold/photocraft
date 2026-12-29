@@ -1,5 +1,6 @@
 //! #29342: Stroke Path supports the Art History Brush (`"tool":"artHistoryBrush"`), including multi-subpath one-step
-//! history, Simulate Pressure tapering, long simulated paths within the 4096-point cap, and layer/source refusals.
+//! history, Simulate Pressure tapering without gaps, long and many-knot paths within the 4096-point cap, one source
+//! for all subpaths, and layer/source refusals.
 
 use photocraft_doc::Document;
 use photocraft_engine::Session;
@@ -71,10 +72,75 @@ fn stroke_path_art_history_paints_loose_band_in_one_step_and_tapers_with_simulat
         json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "area": 50, "tolerance": 0, "style": "tightShort", "seed": 7, "simulatePressure": true}),
     )
     .unwrap();
-    let mid = changed_span(doc(&sim), 200).expect("middle stroked").2;
-    let start = changed_span(doc(&sim), 50).map_or(0, |s| s.2);
-    let end = changed_span(doc(&sim), 350).map_or(0, |s| s.2);
+    let height = |x| changed_span(doc(&sim), x).unwrap_or_else(|| panic!("gap in tapered band at x={x}")).2;
+    for x in 50..=350 {
+        height(x);
+    }
+    let (start, mid, end) = (height(50), height(200), height(350));
     assert!(start < mid && end < mid, "expected Simulate Pressure to taper ends: start={start}, mid={mid}, end={end}");
+}
+
+/// A path shorter than the distance between two stroke starts, with the pressure 0 at both its ends.
+#[test]
+fn stroke_path_art_history_paints_a_short_path_with_simulate_pressure() {
+    for length in [0.5, 8.0] {
+        let mut s = setup_session(8);
+        s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[100, 100], [100.0 + length, 100]]}]}})).unwrap();
+        s.execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "seed": 7, "simulatePressure": true})).unwrap();
+        assert!((80..130).any(|x| changed_span(doc(&s), x).is_some()), "a {length} px path painted nothing");
+    }
+}
+
+/// More knots than the brush takes points: simplifying them keeps the one far corner of a closed path.
+#[test]
+fn stroke_path_art_history_keeps_a_distant_corner_of_a_closed_path_with_many_knots() {
+    for simulate in [false, true] {
+        let mut s = setup_session(8);
+        let mut knots: Vec<[f64; 2]> = (0..4095).map(|i| [50.0 + f64::from(i) * 0.01, 50.0]).collect();
+        knots.push([350.0, 150.0]);
+        s.execute("path.set", json!({"path": {"subpaths": [{"closed": true, "knots": knots}]}})).unwrap();
+        s.execute("path.stroke", json!({"tool": "artHistoryBrush", "size": 20, "hardness": 100, "seed": 7, "simulatePressure": simulate})).unwrap();
+        // Both legs to the corner pass about (220, 100), far from the knots' cluster.
+        let span = changed_span(doc(&s), 220).expect("the leg to the distant corner is painted");
+        assert!(span.0 < 130 && span.1 > 70, "simulate {simulate}: {span:?}");
+    }
+}
+
+/// An explicit redo state is the source of every subpath, although the first one's step discards it.
+#[test]
+fn stroke_path_art_history_keeps_its_source_across_subpaths() {
+    let mut s = setup_session(8);
+    s.execute(
+        "path.set",
+        json!({"path": {"subpaths": [{"closed": false, "knots": [[40, 60], [90, 60]]}, {"closed": false, "knots": [[300, 140], [350, 140]]}]}}),
+    )
+    .unwrap();
+    s.execute("edit.fill", json!({"color": "#2030c0"})).unwrap();
+    assert!(s.undo());
+    let redo = s.active().unwrap().history.past_len() + 1;
+    s.execute("path.stroke", json!({"tool": "artHistoryBrush", "state": redo, "size": 20, "hardness": 100, "seed": 7})).unwrap();
+    let surf = doc(&s).layers[0].surface().unwrap();
+    for (x, y) in [(60, 60), (320, 140)] {
+        let [r, _, b, _] = surf.rgba(x, y);
+        assert!(b > r, "({x}, {y}) takes the redo state's blue: red {r}, blue {b}");
+    }
+}
+
+/// The brush refuses in its own command, after the floating selection would have dropped.
+#[test]
+fn a_refused_art_history_stroke_leaves_a_floating_selection_floating() {
+    let mut s = setup_session(32);
+    s.execute("path.set", json!({"path": {"subpaths": [{"closed": false, "knots": [[50, 100], [350, 100]]}]}})).unwrap();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 10})).unwrap();
+    s.execute("select.float", json!({"dx": 15})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let err = s.execute("path.stroke", json!({"tool": "artHistoryBrush"})).unwrap_err().to_string();
+    assert!(err.contains("32 bit"), "{err}");
+    let st = s.active().unwrap();
+    assert!(st.doc == before, "the piece was not dropped");
+    assert_eq!(st.history.past_len(), history, "no History step");
+    assert!(st.floating.is_some(), "the selection still floats");
 }
 
 #[test]

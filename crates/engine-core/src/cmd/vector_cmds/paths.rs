@@ -1432,11 +1432,17 @@ const MAX_PRESSURE_POINTS: f64 = 200_000.0;
 /// whose size or opacity follows pen pressure tapers at both ends. Otherwise every point has full
 /// pressure.
 fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photocraft_paint::StrokePoint> {
-    use photocraft_paint::StrokePoint;
     let mut line = pts.to_vec();
     if closed && let Some(&first) = pts.first() {
         line.push(first);
     }
+    pressure_points(line, simulate, MAX_PRESSURE_POINTS)
+}
+
+/// [`stroke_points`] of a `line` that is closed already: the resampling adds one point about every
+/// pixel, or about `samples` points along a longer line, besides the line's own.
+fn pressure_points(line: Vec<(f64, f64)>, simulate: bool, samples: f64) -> Vec<photocraft_paint::StrokePoint> {
+    use photocraft_paint::StrokePoint;
     let full = |line: Vec<(f64, f64)>| line.into_iter().map(|(x, y)| StrokePoint::new(x, y, 1.0)).collect();
     if !simulate {
         return full(line);
@@ -1446,7 +1452,7 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
     if !(total.is_finite() && total > 0.0) {
         return full(line);
     }
-    let step = (total / MAX_PRESSURE_POINTS).max(1.0);
+    let step = (total / samples).max(1.0);
     let pressure = |d: f64| (2.0 * d.min(total - d) / total).clamp(0.0, 1.0) as f32;
     let mut out = Vec::new();
     let mut walked = 0.0;
@@ -1465,9 +1471,75 @@ fn stroke_points(pts: &[(f64, f64)], closed: bool, simulate: bool) -> Vec<photoc
     out
 }
 
+/// The most points `paint.artHistoryBrush` takes.
+const ART_HISTORY_MAX_POINTS: usize = 4096;
+
+/// Of those, the points kept free of the path's own for sampling Simulate Pressure's taper.
+const ART_HISTORY_PRESSURE_SAMPLES: usize = 256;
+
+/// The pressure Simulate Pressure leaves at a subpath's ends with the Art History Brush: its strokes
+/// there stay visible, so the band narrows without breaking off and a short path still paints.
+const ART_HISTORY_END_PRESSURE: f32 = 0.25;
+
+/// [`stroke_points`] for the Art History Brush (#29342), within its point cap: a path with more
+/// points is simplified, keeping its corners. With `simulate` the pressure falls to
+/// [`ART_HISTORY_END_PRESSURE`] at the ends instead of 0, or as much higher as a `size` px tip
+/// needs to stay 1 px wide.
+fn art_history_points(pts: &[(f64, f64)], closed: bool, simulate: bool, size: f64) -> Vec<photocraft_paint::StrokePoint> {
+    let mut line = pts.to_vec();
+    if closed && let Some(&first) = pts.first() {
+        line.push(first);
+    }
+    let cap = if simulate { ART_HISTORY_MAX_POINTS - ART_HISTORY_PRESSURE_SAMPLES } else { ART_HISTORY_MAX_POINTS };
+    let line = simplify(line, cap);
+    let samples = ART_HISTORY_MAX_POINTS.saturating_sub(line.len()) as f64;
+    let mut out = pressure_points(line, simulate, samples);
+    if simulate {
+        let end = (1.0 / size).clamp(f64::from(ART_HISTORY_END_PRESSURE), 1.0) as f32;
+        for q in &mut out {
+            q.pressure = end + (1.0 - end) * q.pressure;
+        }
+    }
+    out
+}
+
+/// `line` cut to at most `max` (2 or more) of its points, in their order, keeping its shape: from
+/// the two ends on, the point farthest from the line through those kept so far is kept next
+/// (Ramer–Douglas–Peucker with a point budget), so distant corners and a closed line's turn come
+/// first.
+fn simplify(line: Vec<(f64, f64)>, max: usize) -> Vec<(f64, f64)> {
+    if line.len() <= max {
+        return line;
+    }
+    // The point between `lo` and `hi` farthest from the segment joining them, keyed for the heap:
+    // the bits of a non-negative distance order like the distance.
+    let farthest = |lo: usize, hi: usize| {
+        let (&(ax, ay), &(bx, by)) = (line.get(lo)?, line.get(hi)?);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let distance = |&(x, y): &(f64, f64)| {
+            let t = if len2 > 0.0 { (((x - ax) * dx + (y - ay) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            (x - ax - t * dx).hypot(y - ay - t * dy)
+        };
+        let inner = line.get(lo.saturating_add(1)..hi)?;
+        let (i, d) = inner.iter().map(distance).enumerate().max_by(|a, b| a.1.total_cmp(&b.1))?;
+        (d > 0.0).then_some((d.to_bits(), lo + 1 + i, lo, hi))
+    };
+    let last = line.len().saturating_sub(1);
+    let mut keep = std::collections::BTreeSet::from([0, last]);
+    let mut next: std::collections::BinaryHeap<_> = farthest(0, last).into_iter().collect();
+    while keep.len() < max {
+        let Some((_, i, lo, hi)) = next.pop() else { break };
+        keep.insert(i);
+        next.extend([farthest(lo, i), farthest(i, hi)].into_iter().flatten());
+    }
+    keep.into_iter().filter_map(|i| line.get(i).copied()).collect()
+}
+
 /// Stroke Path with a tool that has its own `paint.*` command: the command runs once per subpath,
 /// with the caller's params (size, opacity, the tool's options) and the path's points, all in one
 /// history step. Only `path.stroke` itself is journalled, so a recorded action replays it once.
+/// The Art History Brush paints every subpath from the history source as it was before the first.
 fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::Polyline], simulate: bool) -> Result<Value> {
     let mut params = p.as_object().cloned().unwrap_or_default();
     for k in ["name", "subpaths", "tool", "simulatePressure", "coalesce"] {
@@ -1476,33 +1548,40 @@ fn stroke_with_command(s: &mut Session, p: &Value, cmd: &str, lines: &[vector::P
     // The path is the exact geometry, as in `path_stroke`: with the tool's Smoothing on, the stroke trails behind the
     // path and stops before its end (#29314). This switches it off for these strokes only.
     params.insert("smoothing".into(), Value::Bool(false));
+    let art_history = cmd == "paint.artHistoryBrush";
     // `paint.artHistoryBrush` ignores pressure unless `pressureSize` is enabled (#29342).
-    if cmd == "paint.artHistoryBrush" && simulate {
+    if art_history && simulate {
         params.insert("pressureSize".into(), Value::Bool(true));
+        params.insert("pressureTaper".into(), Value::Bool(true));
     }
-    const ART_HISTORY_MAX_POINTS: usize = 4096;
+    let size = f64p(p, "size").unwrap_or_else(|| f64::from(s.tools.brush.size));
     let journal = s.journal.len();
     let before = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
     let r = crate::analysis_cmds::compound(s, "Stroke Path", |s| {
         // The stroke follows the path alone: Paint Symmetry must not mirror it.
         let symmetry = s.active_mut().and_then(|st| st.symmetry.take());
-        for pl in lines {
-            let mut pts = stroke_points(&pl.pts, pl.closed, simulate);
+        // Each subpath's stroke is a step of its own until the compound ends: it moves the History rows a `state`
+        // names and drops the redo states. A source that is refused is left to the command, which words it.
+        if art_history
+            && let Some(st) = s.active_mut()
+            && let Ok(Ok(source)) = history_source::checked_source(st, p, "path.stroke")
+        {
+            st.pinned_source = Some(source);
+        }
+        let painted = lines.iter().try_for_each(|pl| {
+            let pts = if art_history { art_history_points(&pl.pts, pl.closed, simulate, size) } else { stroke_points(&pl.pts, pl.closed, simulate) };
             if pts.is_empty() {
-                continue;
-            }
-            if cmd == "paint.artHistoryBrush" && pts.len() > ART_HISTORY_MAX_POINTS {
-                let last = pts.len() - 1;
-                pts = (0..ART_HISTORY_MAX_POINTS).map(|k| pts[k * last / (ART_HISTORY_MAX_POINTS - 1)]).collect();
+                return Ok(());
             }
             let mut call = params.clone();
             call.insert("points".into(), Value::Array(pts.iter().map(|q| json!([q.x, q.y, q.pressure])).collect()));
-            s.execute(cmd, Value::Object(call))?;
-        }
+            s.execute(cmd, Value::Object(call)).map(drop)
+        });
         if let Some(st) = s.active_mut() {
+            st.pinned_source = None;
             st.symmetry = symmetry;
         }
-        Ok(())
+        painted
     });
     s.journal.truncate(journal);
     r?;

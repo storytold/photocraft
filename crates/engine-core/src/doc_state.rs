@@ -166,6 +166,9 @@ pub struct DocState {
     /// Automatically Create First Snapshot was off when the document was admitted. It is the
     /// History Brush's default source (#12845); deleting that snapshot leaves the default empty.
     pub(crate) open_snapshot: Option<u64>,
+    /// The history source a command that paints in several steps resolved before the first (Stroke Path with the Art
+    /// History Brush): [`crate::history_source::checked_source`] answers it until that command ends, which clears it.
+    pub(crate) pinned_source: Option<Arc<Document>>,
     /// Names the user gave layers (Rename Layer, Duplicate Layer's Name, `type.edit`'s name): a
     /// type layer keeps such a name although it looks like a copy's ("Title copy 2"), while a
     /// name Duplicate Layer made still follows the text (#9023). Kept for the session only.
@@ -419,6 +422,7 @@ impl DocState {
             // The id `DocState::new` gives the document-as-opened snapshot above; session's
             // `add_document` clears it when Automatically Create First Snapshot is off.
             open_snapshot: Some(0),
+            pinned_source: None,
             typed_names: Default::default(),
             provisional_names: Default::default(),
             provisional_given: Default::default(),
