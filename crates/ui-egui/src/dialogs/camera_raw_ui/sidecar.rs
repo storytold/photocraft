@@ -70,10 +70,15 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // A rating or label given in the dialog is kept even when no setting moved. The marks the
     // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
     // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && shown_marks(&raw.marks) == shown_marks(&raw.read_marks) {
+    if loaded == Some(params) && !marks_changed(raw) {
         return;
     }
-    store_sidecar(app, raw, params);
+    store_sidecar(app, raw, params, true);
+}
+
+/// Whether the dialog changed the rating or label the open read, as its tile shows them.
+pub(super) fn marks_changed(raw: &RawOpen) -> bool {
+    shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
 }
 
 /// `marks` as the dialog's tile holds them (`filmstrip::film_item`): a label is one of its colours
@@ -89,6 +94,8 @@ fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::c
 pub(super) enum Stored {
     /// Written: the sidecar's name.
     Written(String),
+    /// Nothing changed in the dialog: PhotoCraft's sidecar stays as it is on disk.
+    Unchanged,
     /// Nothing to keep: default settings, no rating or label, and no sidecar of ours to update.
     Defaults,
     /// This raw can't keep a sidecar here: an automation request, a DNG or a raw without a path,
@@ -98,8 +105,9 @@ pub(super) enum Stored {
     Failed,
 }
 
-/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use.
-pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw) -> Stored {
+/// Writes `params`, with `raw`'s rating and label, to `raw`'s sidecar for Open or Done when sidecars are in use. Unless
+/// they were `changed` in the dialog, a sidecar PhotoCraft wrote before is left alone.
+pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &CameraRaw, changed: bool) -> Stored {
     if app.automation_input || app.session.authorize.is_some() {
         log::info!("{}: sidecar not written for an automation request", raw.name);
         return Stored::Skipped;
@@ -117,6 +125,7 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
             crate::notices::post(app, kept, Vec::new(), craft::theme::variant::Tone::Neutral, None);
             return Stored::Skipped;
         }
+        Some(true) if !changed => return Stored::Unchanged,
         None if params.is_identity() && raw.marks.is_empty() => return Stored::Defaults,
         _ => {}
     }
