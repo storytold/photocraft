@@ -47,8 +47,20 @@ fn blue_ends(s: &Surface, clip: [f64; 2]) -> (f32, f32) {
     (black * 255.0, white * 255.0)
 }
 
+/// Whether `got` is within one level of either accepted value (both are the same where only one is accepted).
 fn within_one_level(got: f32, accepted: [f32; 2]) -> bool {
-    got >= accepted[0] - 1.0 && got <= accepted[1] + 1.0
+    accepted.iter().any(|value| (got - value).abs() <= 1.0)
+}
+
+/// Between the two accepted values is not near either: 142 and 143 fail for 140 and 145, 141 and 144 pass.
+#[test]
+fn within_one_level_checks_each_accepted_value() {
+    for got in [139.0, 141.0, 144.0, 146.0, 140.0, 145.0] {
+        assert!(within_one_level(got, [140.0, 145.0]), "{got}");
+    }
+    for got in [138.0, 142.0, 143.0, 147.0] {
+        assert!(!within_one_level(got, [140.0, 145.0]), "{got}");
+    }
 }
 
 #[test]
@@ -76,6 +88,35 @@ fn contrast_ends_of_the_blue_histogram_give_the_same_table() {
         assert!(within_one_level(got_black, [black, black]), "{clip:?}: black {got_black}");
         assert!(within_one_level(got_white, white), "{clip:?}: white {got_white}");
     }
+}
+
+/// A clip that is a whole number of samples leaves all of them out: 1.13 % of 10,000 samples is 113, though
+/// 10,000 x 0.0113 is 112.99... in floating point. 113 samples at level 20, 5,000 at 80 and 4,887 at 220: the black
+/// moves to 80. 1.12 % keeps it at 20.
+#[test]
+fn a_clip_of_a_whole_number_of_samples_leaves_all_of_them_out() {
+    let mut histogram = [0u32; 256];
+    (histogram[20], histogram[80], histogram[220]) = (113, 5000, 4887);
+    let percent = |value: f64| (value * 100.0).round() / 100.0 / 100.0;
+    assert_eq!(contrast_ends(&[histogram], [percent(1.13), 0.0]), Some((80.0, 220.0)));
+    assert_eq!(contrast_ends(&[histogram], [percent(1.12), 0.0]), Some((20.0, 220.0)));
+    // The light end likewise: 4,887 at 220 is 48.87 %, beyond the range, so 1.13 % of a mirrored histogram.
+    let mirrored: [u32; 256] = std::array::from_fn(|level| histogram[255 - level]);
+    assert_eq!(contrast_ends(&[mirrored], [0.0, percent(1.13)]), Some((35.0, 175.0)));
+}
+
+/// A whole count within floating-point error is that count, and a real fraction still rounds down, however close to the
+/// next count: 9.99 % of 10,001,001 samples is 999,099.9999.
+#[test]
+fn clip_count_rounds_only_floating_point_error_up() {
+    use super::clip_count;
+    let percent = |value: f64| (value * 100.0).round() / 100.0 / 100.0;
+    assert_eq!(clip_count(10_000, percent(1.13)), 113);
+    assert_eq!(clip_count(10_000, percent(1.12)), 112);
+    assert_eq!(clip_count(10_001_001, percent(9.99)), 999_099);
+    assert_eq!(clip_count(10_001_001, 0.0), 0);
+    assert_eq!(clip_count(10_001_001, 1.0), 10_001_001);
+    assert_eq!(clip_count(100, f64::NAN), 0);
 }
 
 /// Without a clip of their own the Auto kinds keep 0.1 % at both ends: their results don't change.
