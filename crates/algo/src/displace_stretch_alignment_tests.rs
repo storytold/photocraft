@@ -58,6 +58,37 @@ fn shrinking_the_map_reads_the_aligned_samples_without_averaging() {
     }
 }
 
+/// Pixel 224 of 416 lands on sample 112 of a 208-sample map, which moves it 192 px onto the first
+/// pixel. A trace of sample 113 left it just short of that, and Wrap read the last pixel.
+#[test]
+fn a_stretched_position_on_a_map_sample_wraps_to_the_first_pixel() {
+    for vertical in [false, true] {
+        let line = |n: i32| if vertical { Rect::new(0, 0, 1, n) } else { Rect::new(0, 0, n, 1) };
+        let frame = line(416);
+        let mut image = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+        let pixels: Vec<_> = (0..416).flat_map(|i| [if i == 0 { 1.0 } else { 0.0 }, 0.0, 0.0, 1.0]).collect();
+        image.write_region(frame, &pixels);
+        let data = (0..208)
+            .flat_map(|i| {
+                let level = if i == 113 { 0.0 } else { 224.0 / 255.0 };
+                let still = 128.0 / 255.0;
+                if vertical { [still, level, 0.0, 1.0] } else { [level, still, 0.0, 1.0] }
+            })
+            .collect();
+        let params = FilterParams::Displace {
+            horizontal: if vertical { 0.0 } else { 200.0 },
+            vertical: if vertical { 200.0 } else { 0.0 },
+            stretch: true,
+            undefined: UndefinedAreas::Wrap,
+            map: Some(std::sync::Arc::new(Image { rect: line(208), ch: 4, data })),
+            map_8bit: true,
+        };
+        let out = apply(&image, &params, frame, frame, None);
+        let (x, y) = if vertical { (0, 224) } else { (224, 0) };
+        assert_eq!(out.pixel(x, y)[0], 1.0, "vertical {vertical}");
+    }
+}
+
 #[test]
 fn tile_repeats_sharply_and_an_equal_size_stretch_matches_one_tile() {
     let tiled = apply_map(CANVAS, false, step);
