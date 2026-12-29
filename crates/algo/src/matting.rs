@@ -62,12 +62,33 @@ const TILE: i32 = 256;
 /// and the width of the transition. σ between points is interpolated linearly.
 const FEATHER_SIGMAS: [(f32, f32); 5] = [(0.0, 0.0), (0.5, 0.7), (1.0, 1.07), (2.0, 1.79), (4.0, 4.07)];
 
+/// Smooth without any other refinement rounds corners and leaves straight edges alone (#31856). It compares the mask with
+/// its Gaussian blur: beside a straight edge a selected pixel keeps at least half of it, at a corner less. This is the σ
+/// in pixels at 100%, and below, per Smooth, the blurred coverage under which a selected pixel is gone and the one from
+/// which it stays whole. Fitted to the corner rows measured in the reference application at 25, 50 and 100%.
+const CORNER_SIGMA: f32 = 12.8;
+const CORNER_RAMPS: [(f32, f32, f32); 3] = [(25.0, 0.18, 0.31), (50.0, 0.285, 0.484), (100.0, 0.37, 0.5)];
+/// Smooth does nothing below this, as when it blurs the mask (a σ of 0.3 pixels there).
+const LEAST_SMOOTH: f32 = 7.5;
+
 impl RefineParams {
+    /// Whether Smooth is the only refinement. With another one it was not measured and blurs the mask as before.
+    fn smooth_only(&self) -> bool {
+        self.smooth > 0.0 && !self.uses_image() && self.feather_sigma() == 0.0 && self.contrast == 0.0 && self.shift_edge == 0.0
+    }
+    /// The ends of the ramp in [`CORNER_RAMPS`] at this Smooth.
+    fn corner_ramp(&self) -> (f32, f32) {
+        let s = self.smooth.clamp(CORNER_RAMPS[0].0, CORNER_RAMPS[2].0);
+        let i = if s < CORNER_RAMPS[1].0 { 1 } else { 2 };
+        let ((s0, lo0, hi0), (s1, lo1, hi1)) = (CORNER_RAMPS[i - 1], CORNER_RAMPS[i]);
+        let t = (s - s0) / (s1 - s0);
+        (lo0 + (lo1 - lo0) * t, hi0 + (hi1 - hi0) * t)
+    }
     fn gf_radius(&self) -> usize {
         self.radius.ceil().clamp(1.0, 64.0) as usize
     }
     fn smooth_sigma(&self) -> f32 {
-        self.smooth.clamp(0.0, 100.0) / 100.0 * 4.0
+        self.smooth.clamp(0.0, 100.0) / 100.0 * if self.smooth_only() { CORNER_SIGMA } else { 4.0 }
     }
     fn feather_sigma(&self) -> f32 {
         // The same bound the Select and Mask command applies; `clamp` would pass a NaN through.
@@ -407,7 +428,17 @@ fn refine_buffer_with(
         }
     }
     let ss = p.smooth_sigma();
-    if ss >= 0.3 {
+    if p.smooth_only() {
+        if p.smooth >= LEAST_SMOOTH {
+            let blurred = gaussian_blur(&a, w, h, ss);
+            let (gone, whole) = p.corner_ramp();
+            let stays = |b: f32| ((b - gone) / (whole - gone)).clamp(0.0, 1.0);
+            // Corners that point outwards lose coverage, and inner ones gain it in the same way.
+            for (v, b) in a.iter_mut().zip(&blurred) {
+                *v = *v * stays(*b) + (1.0 - *v) * (1.0 - stays(1.0 - *b));
+            }
+        }
+    } else if ss >= 0.3 {
         a = gaussian_blur(&a, w, h, ss);
         let gain = 1.0 + ss;
         for v in &mut a {
@@ -1757,6 +1788,10 @@ mod tests {
         assert!(out.at(32, 32) > 0.99, "centre coverage {}", out.at(32, 32));
     }
 }
+
+#[cfg(test)]
+#[path = "matting_smooth_straight_tests.rs"]
+mod matting_smooth_straight_tests;
 
 #[cfg(test)]
 mod native_matte_tests {
