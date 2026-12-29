@@ -1972,21 +1972,31 @@ fn layer_file_names_with(docs: &[Document], ext: &str, mut generate: impl FnMut(
     // one name). Neither folding alone catches both.
     let mut used = std::collections::HashSet::new();
     let mut next_suffix = std::collections::HashMap::new();
+    let numbered_stem_limit = MAX_GENERATED_EXPORT_NAME_BYTES.saturating_sub(ext.len()).saturating_sub("-1.".len());
     let mut names = vec![String::new(); docs.len()];
     for (i, doc) in docs.iter().enumerate().rev() {
         let stem = layer_file_stem(&doc.name);
         let mut name = generate(&stem, ext, None);
         let mut keys = export_name_keys(&name);
-        // Only identical stems can skip earlier probes: spelling affects the byte cut before
-        // folding. Every suffix already tried for that stem is still taken, even across gaps.
-        let mut n = next_suffix.get(&stem).copied().unwrap_or(1u64);
-        while keys.iter().any(|key| used.contains(key)) {
-            name = generate(&stem, ext, Some(n));
-            keys = export_name_keys(&name);
-            n = n.saturating_add(1);
-        }
-        if n > 1 {
-            next_suffix.insert(stem, n);
+        if keys.iter().any(|key| used.contains(key)) {
+            // Every numbered name uses at most this much of the stem. Equal byte prefixes
+            // produce the same candidates, so previously tried suffixes are still taken.
+            let prefix = &stem[..stem.floor_char_boundary(numbered_stem_limit)];
+            let cursor = next_suffix.get_mut(prefix);
+            let mut n = cursor.as_deref().copied().unwrap_or(1u64);
+            loop {
+                name = generate(&stem, ext, Some(n));
+                keys = export_name_keys(&name);
+                n = n.saturating_add(1);
+                if !keys.iter().any(|key| used.contains(key)) {
+                    break;
+                }
+            }
+            if let Some(cursor) = cursor {
+                *cursor = n;
+            } else {
+                next_suffix.insert(prefix.to_owned(), n);
+            }
         }
         used.extend(keys);
         names[i] = name;

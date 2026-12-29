@@ -50,6 +50,21 @@ fn repeated_layers_probe_each_numbered_candidate_only_once() {
 }
 
 #[test]
+fn distinct_long_stems_share_numbered_probes_after_truncation() {
+    let prefix = "é".repeat(100);
+    let docs: Vec<_> = (0..1024).map(|i| named(&format!("{prefix}{i}"))).collect();
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(probes, docs.len() * 2 - 1);
+    for (i, name) in names.iter().rev().enumerate() {
+        assert_eq!(*name, generated_export_name(&prefix, "png", (i > 0).then_some(i as u64)));
+    }
+}
+
+#[test]
 fn remembered_suffixes_keep_the_first_available_name_across_literal_gaps_and_aliases() {
     // Top first. The slash and colon produce the same stem; literals take 1 and 3, then 5 after 2 was chosen.
     let layers = ["a/b", "A_B-1", "a_b-3", "a:b", "a_b-5", "a/b", "a:b", "CON", "CON_", "CON", "...", "layer", " . ", "ς", "σ", "ς", "K", "K", "K"];
