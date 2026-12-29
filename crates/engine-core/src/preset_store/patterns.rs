@@ -24,7 +24,7 @@ use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 use serde::{Deserialize, Serialize};
 
-use super::{PresetBackend, missing_file};
+use super::{CasError, MAX_CAS_ATTEMPTS, PresetBackend, RecordHash, missing_file, record_hash};
 use crate::pattern_cmds::PatternLibrary;
 
 /// Library order and names.
@@ -101,11 +101,37 @@ struct IndexFile {
     patterns: Vec<Entry>,
 }
 
+pub(super) fn parse_index(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+    let f = serde_json::from_slice::<IndexFile>(bytes).map_err(|e| e.to_string())?;
+    if f.version != 1 {
+        return Err(format!("unsupported version {}", f.version));
+    }
+    let mut ids = HashSet::new();
+    let valid = f.patterns.len() <= MAX_PATTERNS && f.patterns.iter().all(|e| e.file == file_name(&e.id) && ids.insert(e.id.clone()));
+    if !valid {
+        return Err("invalid/duplicate index entries".into());
+    }
+    Ok(f.patterns)
+}
+
+pub(super) fn encode_index(entries: &[Entry]) -> Result<Vec<u8>, String> {
+    if entries.len() > MAX_PATTERNS {
+        return Err("patterns: index count limit exceeded".into());
+    }
+    let bytes = serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: entries.to_vec() }).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_PATTERN_INDEX_BYTES {
+        return Err("patterns: index byte limit exceeded".into());
+    }
+    Ok(bytes)
+}
+
 /// The store's view of the pattern files it owns.
 #[derive(Default)]
 pub(super) struct PatternFiles {
     /// The index as last loaded or written.
     pub index: Vec<Entry>,
+    /// Content hash of `patterns.json` as last loaded or written (`None` when absent).
+    pub index_hash: Option<RecordHash>,
     /// `patterns.json` exists but failed to load: never written.
     pub index_skipped: bool,
     /// Pattern files that failed to load: never written or deleted.
@@ -188,6 +214,24 @@ pub(super) fn load_full(backend: &dyn PresetBackend, entry: &Entry) -> Result<Pa
     Ok(p)
 }
 
+fn load_entry(backend: &dyn PresetBackend, e: &Entry) -> Result<Loaded, String> {
+    if is_large(e.width, e.height) {
+        // The preview; without one (a failed write), the full file once to make it.
+        match read_one(backend, &preview_name(&e.id)) {
+            Ok(mut p) => {
+                p.id = e.id.clone();
+                p.name = e.name.clone();
+                p.source_mode = e.source_mode;
+                p.source_table = e.source_table.clone();
+                Ok(Loaded { pattern: p, full: Some((e.width, e.height)) })
+            }
+            Err(_) => load_full(backend, e).map(|p| Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }),
+        }
+    } else {
+        load_full(backend, e).map(|p| Loaded { pattern: p, full: None })
+    }
+}
+
 /// Load the stored patterns, in library order: small ones whole, large ones as previews.
 pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (Vec<Loaded>, PatternFiles) {
     let mut files = PatternFiles::default();
@@ -200,6 +244,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
             return (Vec::new(), files);
         }
     };
+    let index_hash = record_hash(&bytes);
     let index = match serde_json::from_slice::<IndexFile>(&bytes) {
         Ok(f) if f.version == 1 => f.patterns,
         Ok(f) => {
@@ -221,6 +266,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
         files.index_skipped = true;
         return (Vec::new(), files);
     }
+    files.index_hash = Some(index_hash);
     let mut patterns = Vec::new();
     let mut seen = HashSet::new();
     for e in index.into_iter().take(MAX_PATTERNS) {
@@ -229,22 +275,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
             warnings.push(format!("patterns: entry \"{}\" skipped: bad file name", e.name));
             continue;
         }
-        let loaded = if is_large(e.width, e.height) {
-            // The preview; without one (a failed write), the full file once to make it.
-            match read_one(backend, &preview_name(&e.id)) {
-                Ok(mut p) => {
-                    p.id = e.id.clone();
-                    p.name = e.name.clone();
-                    p.source_mode = e.source_mode;
-                    p.source_table = e.source_table.clone();
-                    Ok(Loaded { pattern: p, full: Some((e.width, e.height)) })
-                }
-                Err(_) => load_full(backend, &e).map(|p| Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }),
-            }
-        } else {
-            load_full(backend, &e).map(|p| Loaded { pattern: p, full: None })
-        };
-        match loaded {
+        match load_entry(backend, &e) {
             Ok(l) => {
                 patterns.push(l);
                 files.index.push(e);
@@ -262,7 +293,7 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
 
 /// Write what changed: new patterns' files (and previews), the index when the order or a name
 /// changed, and delete the files of patterns that left the library. Failures are warnings.
-pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &PatternLibrary, warnings: &mut Vec<String>) {
+pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &mut PatternLibrary, warnings: &mut Vec<String>) {
     files.pending_removals.retain(|f| match backend.remove(f) {
         Ok(()) => false,
         Err(e) => {
@@ -305,20 +336,9 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     // The whole index must fit before any pattern file is written: a file the saved index doesn't
     // name is lost on the next start. Entries that fail below only make it smaller.
-    if want.len() > MAX_PATTERNS {
-        warnings.push("patterns: index count limit exceeded".into());
+    if let Err(e) = encode_index(&want) {
+        warnings.push(e);
         return;
-    }
-    match serde_json::to_vec_pretty(&IndexFile { version: 1, patterns: want.clone() }) {
-        Ok(b) if b.len() as u64 > MAX_PATTERN_INDEX_BYTES => {
-            warnings.push("patterns: index byte limit exceeded".into());
-            return;
-        }
-        Ok(_) => {}
-        Err(e) => {
-            warnings.push(format!("Couldn't save patterns: {e}"));
-            return;
-        }
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
@@ -338,29 +358,51 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         }
     }
-    if written.len() > MAX_PATTERNS {
-        warnings.push("patterns: index count limit exceeded".into());
-        return;
-    }
-    let index = IndexFile { version: 1, patterns: written };
-    let bytes = match serde_json::to_vec_pretty(&index) {
-        Ok(b) => b,
-        Err(e) => {
-            warnings.push(format!("Couldn't save patterns: {e}"));
-            return;
+    let mut candidate = written;
+    let mut expected_hash = files.index_hash;
+    let mut merged_from_remote = false;
+    let mut committed_hash = None;
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        let bytes = match encode_index(&candidate) {
+            Ok(b) => b,
+            Err(e) => {
+                warnings.push(e);
+                return;
+            }
+        };
+        match backend.compare_and_swap(PATTERNS_FILE, expected_hash, MAX_PATTERN_INDEX_BYTES, &bytes) {
+            Ok(()) => {
+                committed_hash = Some(record_hash(&bytes));
+                break;
+            }
+            Err(CasError::Failed(e)) => {
+                warnings.push(format!("Couldn't save patterns: {e}"));
+                return;
+            }
+            Err(CasError::Stale(remote_bytes)) => {
+                let remote_entries = match &remote_bytes {
+                    Some(rb) => match parse_index(rb) {
+                        Ok(entries) => entries,
+                        Err(e) => {
+                            warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} changed and could not be read: {e}"));
+                            return;
+                        }
+                    },
+                    None => Vec::new(),
+                };
+                candidate = super::merge::merge_pattern_entries(&files.index, &candidate, &remote_entries);
+                expected_hash = remote_bytes.as_deref().map(record_hash);
+                merged_from_remote = true;
+            }
         }
+    }
+    let Some(new_hash) = committed_hash else {
+        warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} changed concurrently in another session"));
+        return;
     };
-    if bytes.len() as u64 > MAX_PATTERN_INDEX_BYTES {
-        warnings.push("patterns: index byte limit exceeded".into());
-        return;
-    }
-    if let Err(e) = backend.write(PATTERNS_FILE, &bytes) {
-        warnings.push(format!("Couldn't save patterns: {e}"));
-        return;
-    }
     // Files of patterns that left the library (written by an earlier index) are deleted only
     // once the new index no longer names them.
-    let keep: HashSet<&str> = index.patterns.iter().map(|e| e.file.as_str()).collect();
+    let keep: HashSet<&str> = candidate.iter().map(|e| e.file.as_str()).collect();
     for e in &files.index {
         if !keep.contains(e.file.as_str()) && !files.skipped.contains(&e.file) {
             for f in [e.file.clone(), preview_name(&e.id)] {
@@ -371,8 +413,49 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         }
     }
-    files.index = index.patterns;
+    if merged_from_remote {
+        reconcile_library_with_index(backend, library, &files.index, &candidate, warnings);
+    }
+    files.index = candidate;
+    files.index_hash = Some(new_hash);
     files.pixels_rev = library.pixels_rev;
+}
+
+fn reconcile_library_with_index(backend: &dyn PresetBackend, library: &mut PatternLibrary, previous: &[Entry], merged: &[Entry], warnings: &mut Vec<String>) {
+    let prev_ids: HashSet<&str> = previous.iter().map(|e| e.id.as_str()).collect();
+    let merged_by_id: std::collections::HashMap<&str, &Entry> = merged.iter().map(|e| (e.id.as_str(), e)).collect();
+    let builtins = crate::pattern_cmds::builtin();
+    // Drop patterns that were previously persisted and removed by the other session.
+    library.items.retain(|p| {
+        if crate::pattern_cmds::is_pristine_builtin(p, &builtins) {
+            return true;
+        }
+        !prev_ids.contains(p.id.as_str()) || merged_by_id.contains_key(p.id.as_str())
+    });
+    library.stored.retain(|id, _| merged_by_id.contains_key(id.as_str()));
+    // Update names of surviving patterns that were renamed remotely.
+    for p in &mut library.items {
+        if let Some(entry) = merged_by_id.get(p.id.as_str()) {
+            p.name = entry.name.clone();
+        }
+    }
+    // Load patterns newly added by the other session.
+    let present: HashSet<String> = library.items.iter().map(|p| p.id.clone()).collect();
+    for entry in merged {
+        if !present.contains(&entry.id) {
+            match load_entry(backend, entry) {
+                Ok(loaded) => {
+                    if let Some(size) = loaded.full {
+                        library.stored.insert(loaded.pattern.id.clone(), size);
+                    }
+                    library.items.push(loaded.pattern);
+                }
+                Err(err) => {
+                    warnings.push(format!("patterns: {} (\"{}\") skipped: {err}", entry.file, entry.name));
+                }
+            }
+        }
+    }
 }
 
 fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool) -> Result<(), String> {
@@ -447,8 +530,11 @@ fn migrate_legacy(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (V
             }
         }
         // Atomic backend write last: no partial or failed migration can become authoritative.
-        backend.write(PATTERNS_FILE, &index)?;
-        Ok(())
+        // If another session already created `patterns.json`, load its authoritative copy instead.
+        match backend.compare_and_swap(PATTERNS_FILE, None, MAX_PATTERN_INDEX_BYTES, &index) {
+            Ok(()) | Err(CasError::Stale(_)) => Ok(()),
+            Err(CasError::Failed(e)) => Err(e),
+        }
     })();
     match migration {
         Ok(()) => load(backend, warnings),

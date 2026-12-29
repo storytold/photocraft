@@ -11,8 +11,9 @@ use photocraft_engine::{
     Session,
     actions_cmds::{ActionState, ActionsFile, is_action_key},
     preset_store::{
-        self, ACTIONS_FILE, INDEX_FILE, MAX_ACTIONS_BYTES, MAX_GROUP_BYTES, MAX_GROUPS, MAX_INDEX_BYTES, MAX_PATTERNS_BYTES, MAX_PRESETS_PER_GROUP,
-        MAX_STORE_BYTES, MAX_TIP_BYTES, MAX_TYPE_STYLES_BYTES, PATTERNS_FILE, PresetBackend, TYPE_STYLES_FILE,
+        self, ACTIONS_FILE, INDEX_FILE, MAX_ACTIONS_BYTES, MAX_GROUP_BYTES, MAX_GROUPS, MAX_INDEX_BYTES, MAX_PATTERN_BYTES, MAX_PATTERNS_BYTES,
+        MAX_PRESETS_PER_GROUP, MAX_STORE_BYTES, MAX_TIP_BYTES, MAX_TYPE_STYLES_BYTES, PATTERNS_FILE, PresetBackend, TYPE_STYLES_FILE, group_referenced_tips,
+        merge_record_bytes,
     },
 };
 use serde_json::{Value, json};
@@ -76,8 +77,21 @@ pub struct ActionWrite {
     pub keys: ActionKeys,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    pub base: u64,
+    pub revision: u64,
+    pub bytes: Option<Arc<[u8]>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RemoteSnapshot {
+    pub files: BTreeMap<String, Arc<[u8]>>,
+    pub revisions: BTreeMap<String, u64>,
+}
+
 pub enum Batch {
-    Files(BTreeMap<String, Option<Arc<[u8]>>>),
+    Files(BTreeMap<String, FileEntry>),
     Actions(ActionWrite),
 }
 
@@ -115,10 +129,15 @@ pub enum SaveWarning {
 
 /// Three sampled images per preset (tip, dual tip, texture), plus group/index/action/pattern/type style records.
 pub const MAX_RECORDS: usize = MAX_GROUPS + MAX_PRESETS_PER_GROUP * 3 + 4;
+const MAX_STALE_RETRIES: u8 = 4;
 
 #[derive(Default)]
 struct State {
     files: BTreeMap<String, Arc<[u8]>>,
+    file_revisions: BTreeMap<String, u64>,
+    committed_base: BTreeMap<String, Option<Arc<[u8]>>>,
+    pending_remote: Option<RemoteSnapshot>,
+    stale_retries: u8,
     bytes: u64,
     dirty: BTreeSet<String>,
     writing: bool,
@@ -163,6 +182,7 @@ pub fn record_limit(name: &str) -> Result<u64, String> {
         TYPE_STYLES_FILE => Ok(MAX_TYPE_STYLES_BYTES),
         _ if name.starts_with("tips/") && leaf.ends_with(".pctip") => Ok(MAX_TIP_BYTES),
         _ if !name.contains('/') && name.ends_with(".pcbrushes") => Ok(MAX_GROUP_BYTES),
+        _ if !name.contains('/') && name.starts_with("pattern-") && name.ends_with(".pat") => Ok(MAX_PATTERN_BYTES),
         _ => Err("unknown preset record type".into()),
     }
 }
@@ -187,7 +207,19 @@ impl Bridge {
     }
 
     pub fn load(&self, name: &str, bytes: Vec<u8>) -> Result<(), String> {
-        Self::insert(&mut self.state(), name, &bytes)
+        self.load_with_revision(name, 0, Some(bytes))
+    }
+
+    pub fn load_with_revision(&self, name: &str, revision: u64, bytes: Option<Vec<u8>>) -> Result<(), String> {
+        record_limit(name)?;
+        let mut s = self.state();
+        if let Some(bytes) = bytes {
+            Self::insert(&mut s, name, &bytes)?;
+        }
+        if name != ACTIONS_FILE {
+            s.file_revisions.insert(name.to_string(), revision);
+        }
+        Ok(())
     }
 
     pub fn load_action_keys(&self, revision: u64, keys: ActionKeys) {
@@ -225,12 +257,20 @@ impl Bridge {
 
     pub fn begin(&self) -> Option<Batch> {
         let mut s = self.state();
-        if s.writing || s.unavailable {
+        if s.writing || s.unavailable || s.pending_remote.is_some() {
             return None;
         }
         // A stale or unconfirmed Action generation must not hold brush and pattern edits.
         if s.error.is_none() && s.dirty.iter().any(|name| name != ACTIONS_FILE) {
-            let files = s.dirty.iter().filter(|name| name.as_str() != ACTIONS_FILE).map(|name| (name.clone(), s.files.get(name).cloned())).collect();
+            let mut files = BTreeMap::new();
+            for name in s.dirty.iter().filter(|name| name.as_str() != ACTIONS_FILE) {
+                let base = s.file_revisions.get(name).copied().unwrap_or(0);
+                let Some(revision) = base.checked_add(1) else {
+                    s.error = Some("Browser preset revision limit reached".into());
+                    return None;
+                };
+                files.insert(name.clone(), FileEntry { base, revision, bytes: s.files.get(name).cloned() });
+            }
             s.dirty.retain(|name| name == ACTIONS_FILE);
             s.writing = true;
             return Some(Batch::Files(files));
@@ -270,7 +310,41 @@ impl Bridge {
                 s.action_revision = actions.revision;
                 s.committed_keys = actions.keys;
             }
-            (Batch::Files(_), Ok(())) => {}
+            (Batch::Files(files), Ok(())) => {
+                for (name, entry) in files {
+                    s.file_revisions.insert(name.clone(), entry.revision);
+                    if !s.dirty.contains(&name) {
+                        s.committed_base.remove(&name);
+                    } else {
+                        s.committed_base.insert(name, entry.bytes);
+                    }
+                }
+                s.stale_retries = 0;
+            }
+        }
+    }
+
+    /// Record a stale IndexedDB conflict on a `Batch::Files` write together with the fresh
+    /// snapshot read back from storage. The next frame calls [`reconcile_remote`] to merge
+    /// local changes onto the newer revisions and reload the live session.
+    pub fn finish_stale_files(&self, batch: Batch, snapshot: Result<RemoteSnapshot, String>, message: String) {
+        let mut s = self.state();
+        s.writing = false;
+        if let Batch::Files(files) = batch {
+            s.dirty.extend(files.into_keys());
+        }
+        if s.stale_retries >= MAX_STALE_RETRIES {
+            s.error = Some(message);
+            return;
+        }
+        match snapshot {
+            Ok(snap) => {
+                s.stale_retries += 1;
+                s.pending_remote = Some(snap);
+            }
+            Err(err) => {
+                s.error = Some(err);
+            }
         }
     }
 
@@ -284,6 +358,7 @@ impl Bridge {
         let mut s = self.state();
         if !s.unavailable {
             s.error = None;
+            s.stale_retries = 0;
         }
         // An abort has no durable effect. Stale and uncertain writes require a fresh read.
         if matches!(s.action_error.as_ref(), Some(WriteError::Aborted(_))) {
@@ -320,8 +395,133 @@ impl Bridge {
 
     pub fn unsaved(&self) -> bool {
         let s = self.state();
-        s.writing || s.actions_unsynced || !s.dirty.is_empty() || !s.rejected.is_empty() || s.current_keys != s.committed_keys
+        s.writing || s.pending_remote.is_some() || s.actions_unsynced || !s.dirty.is_empty() || !s.rejected.is_empty() || s.current_keys != s.committed_keys
     }
+}
+
+/// Merge a pending remote snapshot (read after a stale IndexedDB write) with this tab's dirty
+/// preset edits, update the bridge's revisions, and reload the live session so both tabs' changes
+/// survive. Returns `true` when a pending snapshot was applied.
+pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
+    let snapshot = {
+        let mut s = backend.state();
+        s.pending_remote.take()
+    };
+    let Some(snapshot) = snapshot else {
+        return false;
+    };
+    {
+        let mut s = backend.state();
+        let mut all_names: BTreeSet<String> = BTreeSet::new();
+        for name in s.files.keys().chain(s.dirty.iter()).chain(s.committed_base.keys()).chain(snapshot.files.keys()).chain(snapshot.revisions.keys()) {
+            if name.as_str() != ACTIONS_FILE {
+                all_names.insert(name.clone());
+            }
+        }
+
+        let mut merged_files: BTreeMap<String, Arc<[u8]>> = BTreeMap::new();
+        if let Some(actions_bytes) = s.files.get(ACTIONS_FILE) {
+            merged_files.insert(ACTIONS_FILE.to_string(), actions_bytes.clone());
+        }
+        let mut new_dirty: BTreeSet<String> = BTreeSet::new();
+        if s.dirty.contains(ACTIONS_FILE) {
+            new_dirty.insert(ACTIONS_FILE.to_string());
+        }
+        let mut new_committed_base: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
+        let mut merge_error: Option<String> = None;
+
+        for name in all_names {
+            let local_dirty = s.dirty.contains(&name) || s.committed_base.contains_key(&name);
+            let old_rev = s.file_revisions.get(&name).copied().unwrap_or(0);
+            let remote_rev = snapshot.revisions.get(&name).copied().unwrap_or(0);
+            let remote_bytes = snapshot.files.get(&name).cloned();
+            let local_bytes = s.files.get(&name).cloned();
+            let base_bytes = s.committed_base.get(&name).cloned().unwrap_or_else(|| local_bytes.clone());
+
+            if !local_dirty {
+                if let Some(bytes) = remote_bytes {
+                    merged_files.insert(name, bytes);
+                }
+                continue;
+            }
+            if remote_rev == old_rev && remote_bytes == base_bytes {
+                // This key did not change in another tab; keep our local edit or deletion.
+                if let Some(bytes) = local_bytes {
+                    merged_files.insert(name.clone(), bytes);
+                }
+                new_dirty.insert(name.clone());
+                new_committed_base.insert(name, remote_bytes);
+                continue;
+            }
+            match merge_record_bytes(&name, base_bytes.as_deref(), local_bytes.as_deref(), remote_bytes.as_deref()) {
+                Ok(merged) => {
+                    if merged.as_deref() == remote_bytes.as_deref() {
+                        if let Some(bytes) = remote_bytes {
+                            merged_files.insert(name, bytes);
+                        }
+                    } else {
+                        if let Some(bytes) = merged {
+                            merged_files.insert(name.clone(), Arc::from(bytes));
+                        }
+                        new_dirty.insert(name.clone());
+                        new_committed_base.insert(name, remote_bytes);
+                    }
+                }
+                Err(err) => {
+                    // Never overwrite a corrupt or oversized remote record.
+                    if let Some(bytes) = remote_bytes {
+                        merged_files.insert(name, bytes);
+                    }
+                    merge_error.get_or_insert(err);
+                }
+            }
+        }
+
+        // Protect any tip file scheduled for deletion if a remotely merged group still references it.
+        let mut referenced_tips: BTreeSet<String> = BTreeSet::new();
+        for (name, bytes) in &merged_files {
+            if !name.contains('/')
+                && name.ends_with(".pcbrushes")
+                && let Some(hashes) = group_referenced_tips(bytes)
+            {
+                referenced_tips.extend(hashes);
+            }
+        }
+        let restore_tips: Vec<String> = new_dirty
+            .iter()
+            .filter(|name| {
+                name.starts_with("tips/")
+                    && !merged_files.contains_key(*name)
+                    && name.strip_prefix("tips/").and_then(|leaf| leaf.strip_suffix(".pctip")).is_some_and(|hash| referenced_tips.contains(hash))
+            })
+            .cloned()
+            .collect();
+        for tip_key in restore_tips {
+            if let Some(bytes) = snapshot.files.get(&tip_key) {
+                merged_files.insert(tip_key.clone(), bytes.clone());
+                new_dirty.remove(&tip_key);
+                new_committed_base.remove(&tip_key);
+            }
+        }
+
+        let total_bytes: u64 = merged_files.values().fold(0u64, |acc, b| acc.saturating_add(b.len() as u64));
+        if total_bytes > MAX_STORE_BYTES || merged_files.len() > MAX_RECORDS {
+            merge_error.get_or_insert_with(|| "browser preset store is full".into());
+        } else {
+            s.files = merged_files;
+            s.bytes = total_bytes;
+            s.dirty = new_dirty;
+            s.committed_base = new_committed_base;
+            s.file_revisions = snapshot.revisions;
+        }
+        if let Some(err) = merge_error {
+            s.error = Some(err);
+        }
+    }
+
+    let opened = preset_store::open(Box::new(backend.clone()));
+    let _ = session.reload_presets_from_backend(opened);
+    true
 }
 
 impl PresetBackend for Bridge {
@@ -358,9 +558,13 @@ impl PresetBackend for Bridge {
             s.rejected.insert(name.to_string(), e.clone());
             return Err(e);
         }
+        let prev = if name != ACTIONS_FILE && !s.committed_base.contains_key(name) { Some(s.files.get(name).cloned()) } else { None };
         if let Err(e) = Self::insert(&mut s, name, bytes) {
             s.rejected.insert(name.to_string(), e.clone());
             return Err(e);
+        }
+        if let Some(base) = prev {
+            s.committed_base.insert(name.to_string(), base);
         }
         s.dirty.insert(name.to_string());
         if name == ACTIONS_FILE {
@@ -391,6 +595,9 @@ impl PresetBackend for Bridge {
             return Err(e);
         }
         if let Some(bytes) = s.files.remove(name) {
+            if name != ACTIONS_FILE && !s.committed_base.contains_key(name) {
+                s.committed_base.insert(name.to_string(), Some(bytes.clone()));
+            }
             s.bytes = s.bytes.saturating_sub(bytes.len() as u64);
             s.dirty.insert(name.to_string());
         }
@@ -410,7 +617,7 @@ mod tests {
         action
     }
 
-    fn file_batch(batch: &Batch) -> &BTreeMap<String, Option<Arc<[u8]>>> {
+    fn file_batch(batch: &Batch) -> &BTreeMap<String, FileEntry> {
         let Batch::Files(files) = batch else { panic!("expected an ordinary preset transaction") };
         files
     }
@@ -507,8 +714,8 @@ mod tests {
             bridge.finish(batch, Err(error));
             bridge.retry();
             let batch = bridge.begin().unwrap();
-            assert_eq!(file_batch(&batch)[INDEX_FILE].as_deref(), Some(&b"new brush index"[..]));
-            assert_eq!(file_batch(&batch)[PATTERNS_FILE].as_deref(), Some(&b"new patterns"[..]));
+            assert_eq!(file_batch(&batch)[INDEX_FILE].bytes.as_deref(), Some(&b"new brush index"[..]));
+            assert_eq!(file_batch(&batch)[PATTERNS_FILE].bytes.as_deref(), Some(&b"new patterns"[..]));
             bridge.finish(batch, Ok(()));
             assert!(bridge.unsaved(), "the Action intent is still pending");
             assert!(bridge.begin().is_none(), "retry must wait for a fresh Action generation");
@@ -549,7 +756,7 @@ mod tests {
         bridge.stage_action_keys(keys);
         bridge.write(INDEX_FILE, b"unrelated index").unwrap();
         let batch = bridge.begin().unwrap();
-        assert_eq!(file_batch(&batch)[INDEX_FILE].as_deref(), Some(&b"unrelated index"[..]));
+        assert_eq!(file_batch(&batch)[INDEX_FILE].bytes.as_deref(), Some(&b"unrelated index"[..]));
         bridge.finish(batch, Ok(()));
         assert!(bridge.begin().is_none());
     }
@@ -584,13 +791,13 @@ mod tests {
         b.write("index.json", b"one").unwrap();
         b.write("index.json", b"two").unwrap();
         let batch = b.begin().unwrap();
-        assert_eq!(file_batch(&batch).get("index.json").unwrap().as_deref(), Some(&b"two"[..]));
+        assert_eq!(file_batch(&batch).get("index.json").unwrap().bytes.as_deref(), Some(&b"two"[..]));
         b.remove("index.json").unwrap();
         assert!(b.begin().is_none());
         assert!(b.unsaved());
         b.finish(batch, Ok(()));
         let batch = b.begin().unwrap();
-        assert!(file_batch(&batch).get("index.json").unwrap().is_none());
+        assert!(file_batch(&batch).get("index.json").unwrap().bytes.is_none());
         b.finish(batch, Ok(()));
         assert!(!b.unsaved());
     }
@@ -607,7 +814,7 @@ mod tests {
         assert!(b.begin().is_none());
         b.retry();
         let batch = b.begin().unwrap();
-        assert_eq!(file_batch(&batch).get("index.json").unwrap().as_deref(), Some(&b"new"[..]));
+        assert_eq!(file_batch(&batch).get("index.json").unwrap().bytes.as_deref(), Some(&b"new"[..]));
         b.finish(batch, Ok(()));
         assert!(!b.unsaved());
         assert!(b.error().is_none());
@@ -624,8 +831,8 @@ mod tests {
         let persisted = b.begin().unwrap();
         let restored = Bridge::default();
         for (key, value) in file_batch(&persisted) {
-            if let Some(bytes) = value {
-                restored.load(key, bytes.to_vec()).unwrap();
+            if let Some(bytes) = &value.bytes {
+                restored.load_with_revision(key, value.revision, Some(bytes.to_vec())).unwrap();
             }
         }
         b.finish(persisted, Ok(()));
@@ -758,5 +965,177 @@ mod tests {
         assert_eq!(loaded.tools.presets, s.tools.presets);
         assert_eq!(loaded.presets().gradients, s.presets().gradients);
         assert!(loaded.presets().gradients.iter().any(|g| g.name == "Browser gradients"));
+    }
+
+    type MockRecord = (u64, Option<Arc<[u8]>>);
+
+    #[derive(Default)]
+    struct MockIdb {
+        records: BTreeMap<String, MockRecord>,
+    }
+
+    impl MockIdb {
+        fn hydrate(&self) -> (Bridge, Session) {
+            let bridge = Bridge::default();
+            for (name, (rev, bytes)) in &self.records {
+                bridge.load_with_revision(name, *rev, bytes.as_deref().map(Vec::from)).unwrap();
+            }
+            let (s, warnings) = session(bridge.clone());
+            assert!(warnings.is_empty(), "{warnings:?}");
+            (bridge, s)
+        }
+
+        fn snapshot(&self) -> RemoteSnapshot {
+            let mut files = BTreeMap::new();
+            let mut revisions = BTreeMap::new();
+            for (name, (rev, bytes)) in &self.records {
+                revisions.insert(name.clone(), *rev);
+                if let Some(b) = bytes {
+                    files.insert(name.clone(), b.clone());
+                }
+            }
+            RemoteSnapshot { files, revisions }
+        }
+
+        fn commit(&mut self, batch: &Batch) -> Result<(), WriteError> {
+            let Batch::Files(entries) = batch else {
+                return Err(WriteError::Aborted("expected files batch".into()));
+            };
+            for (name, entry) in entries {
+                let current_rev = self.records.get(name).map_or(0, |(rev, _)| *rev);
+                if current_rev != entry.base {
+                    return Err(WriteError::Stale("Presets changed in another tab.".into()));
+                }
+            }
+            for (name, entry) in entries {
+                if entry.bytes.is_none() && name.starts_with("tips/") {
+                    self.records.remove(name);
+                } else {
+                    self.records.insert(name.clone(), (entry.revision, entry.bytes.clone()));
+                }
+            }
+            Ok(())
+        }
+
+        fn flush(&mut self, bridge: &Bridge, s: &mut Session) -> usize {
+            let mut conflicts = 0;
+            for _ in 0..8 {
+                reconcile_remote(bridge, s);
+                let Some(batch) = bridge.begin() else {
+                    break;
+                };
+                match self.commit(&batch) {
+                    Ok(()) => bridge.finish(batch, Ok(())),
+                    Err(WriteError::Stale(msg)) => {
+                        conflicts += 1;
+                        let snap = self.snapshot();
+                        bridge.finish_stale_files(batch, Ok(snap), msg);
+                    }
+                    Err(err) => {
+                        bridge.finish(batch, Err(err));
+                        break;
+                    }
+                }
+            }
+            conflicts
+        }
+    }
+
+    fn define_test_pattern(s: &mut Session, name: &str, color: &str) {
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "transparent"})).unwrap();
+        s.execute("edit.fill", json!({"color": color})).unwrap();
+        s.execute("edit.definePattern", json!({"name": name})).unwrap();
+    }
+
+    #[test]
+    fn two_tabs_sharing_indexed_store_merge_brush_deletions_and_additions() {
+        let mut idb = MockIdb::default();
+        let (seed_bridge, mut seed) = idb.hydrate();
+        import(&mut seed);
+        seed.execute("brush.presets.save", json!({"name": "Seed brush"})).unwrap();
+        assert_eq!(idb.flush(&seed_bridge, &mut seed), 0);
+
+        // Open two tabs from the same IndexedDB state.
+        let (bridge_a, mut tab_a) = idb.hydrate();
+        let (bridge_b, mut tab_b) = idb.hydrate();
+
+        let builtin_a = tab_a.tools.presets.iter().find(|p| p.builtin).unwrap().name.clone();
+        let builtin_b = tab_b.tools.presets.iter().filter(|p| p.builtin).nth(1).unwrap().name.clone();
+
+        // Tab A deletes a built-in brush and "Seed brush", and adds "Tab A brush".
+        tab_a.execute("brush.presets.delete", json!({"name": builtin_a})).unwrap();
+        tab_a.execute("brush.presets.delete", json!({"name": "Seed brush"})).unwrap();
+        tab_a.execute("brush.presets.save", json!({"name": "Tab A brush"})).unwrap();
+        assert_eq!(idb.flush(&bridge_a, &mut tab_a), 0);
+
+        // Tab B (stale!) deletes a different built-in brush and adds "Tab B brush" to the same group.
+        tab_b.execute("brush.presets.delete", json!({"name": builtin_b})).unwrap();
+        tab_b.execute("brush.presets.save", json!({"name": "Tab B brush"})).unwrap();
+        let conflicts = idb.flush(&bridge_b, &mut tab_b);
+        assert!(conflicts >= 1, "stale tab B write must be detected by revision CAS");
+        assert!(!bridge_b.unsaved());
+        assert!(bridge_b.error().is_none());
+
+        // Both Tab B's live session and a freshly reopened tab must retain BOTH tabs' edits.
+        let (_, tab_c) = idb.hydrate();
+        for s in [&tab_b, &tab_c] {
+            assert!(!s.tools.presets.iter().any(|p| p.name == builtin_a), "Tab A's deleted built-in must not come back");
+            assert!(!s.tools.presets.iter().any(|p| p.name == builtin_b), "Tab B's deleted built-in must stay deleted");
+            assert!(!s.tools.presets.iter().any(|p| p.name == "Seed brush"), "Tab A's deleted preset must not come back");
+            assert!(s.tools.presets.iter().any(|p| p.name == "Browser seam brush"));
+            assert!(s.tools.presets.iter().any(|p| p.name == "Tab A brush"), "Tab A's added preset must survive");
+            assert!(s.tools.presets.iter().any(|p| p.name == "Tab B brush"), "Tab B's added preset must be saved");
+        }
+    }
+
+    #[test]
+    fn two_tabs_sharing_indexed_store_merge_pattern_deletions_and_additions() {
+        let mut idb = MockIdb::default();
+        let (seed_bridge, mut seed) = idb.hydrate();
+        define_test_pattern(&mut seed, "Alpha", "#101010");
+        define_test_pattern(&mut seed, "Beta", "#202020");
+        assert_eq!(idb.flush(&seed_bridge, &mut seed), 0);
+
+        let (bridge_a, mut tab_a) = idb.hydrate();
+        let (bridge_b, mut tab_b) = idb.hydrate();
+
+        // Tab A deletes "Alpha" and defines "Gamma".
+        tab_a.execute("pattern.delete", json!({"pattern": "Alpha"})).unwrap();
+        define_test_pattern(&mut tab_a, "Gamma", "#303030");
+        assert_eq!(idb.flush(&bridge_a, &mut tab_a), 0);
+
+        // Tab B (stale!) defines "Delta".
+        define_test_pattern(&mut tab_b, "Delta", "#404040");
+        let conflicts = idb.flush(&bridge_b, &mut tab_b);
+        assert!(conflicts >= 1, "stale patterns.json write must be detected by revision CAS");
+        assert!(!bridge_b.unsaved());
+        assert!(bridge_b.error().is_none());
+
+        let (_, tab_c) = idb.hydrate();
+        for s in [&tab_b, &tab_c] {
+            let names: Vec<&str> = s.patterns.items.iter().map(|p| p.name.as_str()).collect();
+            assert!(!names.contains(&"Alpha"), "Tab A's deleted pattern must not come back: {names:?}");
+            assert!(names.contains(&"Beta"), "{names:?}");
+            assert!(names.contains(&"Gamma"), "Tab A's added pattern must survive: {names:?}");
+            assert!(names.contains(&"Delta"), "Tab B's added pattern must be saved: {names:?}");
+        }
+    }
+
+    #[test]
+    fn stale_conflict_against_corrupt_remote_record_does_not_overwrite_it() {
+        let mut idb = MockIdb::default();
+        let (bridge, mut tab) = idb.hydrate();
+        // Remote storage holds a newer, corrupt patterns.json.
+        let corrupt: Arc<[u8]> = Arc::from(&b"{corrupt"[..]);
+        idb.records.insert(PATTERNS_FILE.into(), (2, Some(corrupt.clone())));
+
+        define_test_pattern(&mut tab, "Local", "#505050");
+        let batch = bridge.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+        assert!(reconcile_remote(&bridge, &mut tab));
+        assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
+        assert_eq!(idb.records[PATTERNS_FILE].1.as_ref(), Some(&corrupt), "corrupt remote record must never be overwritten");
     }
 }

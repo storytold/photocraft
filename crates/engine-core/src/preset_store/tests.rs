@@ -1089,10 +1089,11 @@ fn a_full_library_of_indexed_patterns_fits_the_index_limit() {
 fn several_indexed_patterns_keep_their_own_tables_and_order_through_sync_and_load() {
     let mem = MemBackend::default();
     // Only the stored patterns: the default library's built-ins are never written.
-    let library = crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
+    let mut library =
+        crate::pattern_cmds::PatternLibrary { items: (0..16).map(|n| indexed_pattern(format!("Indexed {n}"), n)).collect(), ..Default::default() };
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    patterns::sync(&mem, &mut files, &mut library, &mut warnings);
     assert!(warnings.is_empty(), "{warnings:?}");
 
     let (loaded, _) = patterns::load(&mem, &mut warnings);
@@ -1115,7 +1116,7 @@ fn an_index_over_the_byte_limit_writes_no_pattern_files() {
     library.items.extend((0..n).map(|i| indexed_pattern(format!("{i}{}", "x".repeat(60_000)), i)));
     let mut files = patterns::PatternFiles::default();
     let mut warnings = Vec::new();
-    patterns::sync(&mem, &mut files, &library, &mut warnings);
+    patterns::sync(&mem, &mut files, &mut library, &mut warnings);
     assert_eq!(warnings, ["patterns: index byte limit exceeded"]);
     assert!(mem.files.lock().unwrap().is_empty(), "no asset written without its index entry");
 }
@@ -1922,4 +1923,100 @@ fn tip_adapter_matches_shared_codec_and_keeps_preview_limit() {
         assert!(decode_tip_max(&shared, t.width - 1).is_err());
         assert_eq!(decode_tip_max(&shared, t.width).unwrap(), t);
     }
+}
+
+#[test]
+fn two_sessions_preserve_each_others_brush_index_and_group_changes() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Shared 1", "Shared", tip8(8, 8, 1)));
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("Shared 2", "Shared", tip8(8, 8, 2)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A deletes a built-in brush and deletes "Shared 1" from the shared group, adding "From A".
+    let builtin_a = tab_a.tools.presets.iter().find(|p| p.builtin).unwrap().name.clone();
+    let builtin_b = tab_b.tools.presets.iter().filter(|p| p.builtin).nth(1).unwrap().name.clone();
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).retain(|p| p.name != builtin_a && p.name != "Shared 1");
+    std::sync::Arc::make_mut(&mut *tab_a.tools.presets).push(sampled("From A", "Shared", tip8(8, 8, 3)));
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    // Tab B (without reloading) deletes a different built-in brush and adds "From B" to the same group.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).retain(|p| p.name != builtin_b);
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("From B", "Shared", tip8(8, 8, 4)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
+    // Reopening from the shared backend must keep BOTH tabs' deletions and additions.
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &builtin_a).is_none(), "Tab A's deleted built-in must not come back");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &builtin_b).is_none(), "Tab B's deleted built-in must stay deleted");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Shared 1").is_none(), "Tab A's deleted group preset must not come back");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Shared 2").is_some());
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "From A").is_some(), "Tab A's added preset must survive Tab B's save");
+    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "From B").is_some(), "Tab B's added preset must be saved");
+}
+
+#[test]
+fn two_sessions_preserve_each_others_pattern_deletions_and_additions() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Alpha", "#101010", 8);
+    define_pattern(&mut seed, "Beta", "#202020", 8);
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A deletes "Alpha" and defines "Gamma".
+    tab_a.execute("pattern.delete", json!({"pattern": "Alpha"})).unwrap();
+    define_pattern(&mut tab_a, "Gamma", "#303030", 8);
+
+    // Tab B (stale copy still has "Alpha") defines "Delta".
+    define_pattern(&mut tab_b, "Delta", "#404040", 8);
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<String> = user_patterns(&reopened).into_iter().map(|(n, _)| n).collect();
+    assert!(!names.iter().any(|n| n == "Alpha"), "Tab A's deleted pattern must not come back: {names:?}");
+    assert!(names.iter().any(|n| n == "Beta"), "untouched pattern must remain: {names:?}");
+    assert!(names.iter().any(|n| n == "Gamma"), "Tab A's added pattern must survive: {names:?}");
+    assert!(names.iter().any(|n| n == "Delta"), "Tab B's added pattern must be saved: {names:?}");
+}
+
+#[test]
+fn two_sessions_preserve_each_others_action_deletions_and_additions() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.actions_mut().list.push(crate::actions_cmds::Action::new("Keep", Vec::new())).unwrap();
+    seed.actions_mut().list.push(crate::actions_cmds::Action::new("RemoveMe", Vec::new())).unwrap();
+    seed.sync_preset_store();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+
+    // Tab A removes "RemoveMe" and adds "From A".
+    let idx = tab_a.actions().list.actions().iter().position(|a| a.name == "RemoveMe").unwrap();
+    tab_a.actions_mut().list.delete_action(idx).unwrap();
+    tab_a.actions_mut().list.push(crate::actions_cmds::Action::new("From A", Vec::new())).unwrap();
+    tab_a.sync_preset_store();
+
+    // Tab B (stale copy) adds "From B".
+    tab_b.actions_mut().list.push(crate::actions_cmds::Action::new("From B", Vec::new())).unwrap();
+    tab_b.sync_preset_store();
+
+    let (reopened, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let names: Vec<&str> = reopened.actions().list.actions().iter().map(|a| a.name.as_str()).collect();
+    assert!(!names.contains(&"RemoveMe"), "Tab A's deleted action must not come back: {names:?}");
+    assert!(names.contains(&"Keep"), "{names:?}");
+    assert!(names.contains(&"From A"), "Tab A's added action must survive: {names:?}");
+    assert!(names.contains(&"From B"), "Tab B's added action must be saved: {names:?}");
 }

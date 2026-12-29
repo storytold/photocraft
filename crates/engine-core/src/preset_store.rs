@@ -68,6 +68,8 @@ use crate::Session;
 use crate::actions_cmds::{ActionList, ActionsFile, name_id_shortcuts, relocate_action_indices};
 use craft::automation::actions::ActionsFileError;
 
+mod merge;
+pub use merge::{group_referenced_tips, merge_record_bytes};
 mod patterns;
 pub use patterns::{Loaded as LoadedPattern, MAX_PATTERN_BYTES, PATTERNS_FILE, PREVIEW_SIDE as PATTERN_PREVIEW_SIDE};
 mod type_styles;
@@ -133,6 +135,27 @@ pub const MAX_PRESETS_PER_GROUP: usize = 50_000;
 
 const GROUP_FORMAT: &str = "photocraft-brush-group";
 
+/// Content hash of a stored record (blake3).
+pub type RecordHash = [u8; 32];
+
+/// Compute the content hash of a stored preset record.
+pub fn record_hash(bytes: &[u8]) -> RecordHash {
+    *blake3::hash(bytes).as_bytes()
+}
+
+/// Outcome of a compare-and-swap write or remove on a [`PresetBackend`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CasError {
+    /// The stored record changed since the caller last read or wrote it.
+    /// Carries the current bytes in the backend (`None` if absent).
+    Stale(Option<Vec<u8>>),
+    /// Any other backend I/O, size, or validation error.
+    Failed(String),
+}
+
+/// Bounded retry budget for compare-and-swap merges under concurrent contention.
+pub(super) const MAX_CAS_ATTEMPTS: usize = 4;
+
 /// Where the store's files live. File names are relative (`name.pcbrushes`, `tips/x.pctip`).
 pub trait PresetBackend: Send {
     /// Every file in the store with its size in bytes (the top level plus [`TIPS_DIR`]).
@@ -144,6 +167,33 @@ pub trait PresetBackend: Send {
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
     /// Delete a file; deleting a missing file succeeds.
     fn remove(&self, name: &str) -> Result<(), String>;
+    /// Replace `name` with `bytes` only if its current stored content has `expected` hash
+    /// (`None` means the record must not exist). Returns [`CasError::Stale`] with the current
+    /// bytes when another session modified or deleted the record.
+    fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
+        let current = match self.read(name, max_read) {
+            Ok(b) => Some(b),
+            Err(e) if missing_file(&e) => None,
+            Err(e) => return Err(CasError::Failed(e)),
+        };
+        if current.as_deref().map(record_hash) != expected {
+            return Err(CasError::Stale(current));
+        }
+        self.write(name, bytes).map_err(CasError::Failed)
+    }
+    /// Delete `name` only if its current stored content still has `expected` hash.
+    /// Succeeds if the file is already absent; returns [`CasError::Stale`] if modified.
+    fn compare_and_remove(&self, name: &str, expected: Option<RecordHash>, max_read: u64) -> Result<(), CasError> {
+        let current = match self.read(name, max_read) {
+            Ok(b) => b,
+            Err(e) if missing_file(&e) => return Ok(()),
+            Err(e) => return Err(CasError::Failed(e)),
+        };
+        if Some(record_hash(&current)) != expected {
+            return Err(CasError::Stale(Some(current)));
+        }
+        self.remove(name).map_err(CasError::Failed)
+    }
 }
 
 /// Store file names are generated (`[A-Za-z0-9 _.-]`, optionally under `tips/`); anything else
@@ -186,6 +236,37 @@ impl PresetBackend for MemBackend {
     }
     fn remove(&self, name: &str) -> Result<(), String> {
         self.lock()?.remove(name);
+        Ok(())
+    }
+    fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
+        if !valid_name(name) {
+            return Err(CasError::Failed(format!("invalid store file name `{name}`")));
+        }
+        let mut files = self.lock().map_err(CasError::Failed)?;
+        let current = files.get(name);
+        if let Some(b) = current
+            && b.len() as u64 > max_read
+        {
+            return Err(CasError::Failed(format!("{name}: too large ({} bytes)", b.len())));
+        }
+        if current.map(|b| record_hash(b)) != expected {
+            return Err(CasError::Stale(current.cloned()));
+        }
+        files.insert(name.to_string(), bytes.to_vec());
+        Ok(())
+    }
+    fn compare_and_remove(&self, name: &str, expected: Option<RecordHash>, max_read: u64) -> Result<(), CasError> {
+        let mut files = self.lock().map_err(CasError::Failed)?;
+        let Some(current) = files.get(name) else {
+            return Ok(());
+        };
+        if current.len() as u64 > max_read {
+            return Err(CasError::Failed(format!("{name}: too large ({} bytes)", current.len())));
+        }
+        if Some(record_hash(current)) != expected {
+            return Err(CasError::Stale(Some(current.clone())));
+        }
+        files.remove(name);
         Ok(())
     }
 }
@@ -313,7 +394,7 @@ fn decode_tip_max(bytes: &[u8], max_side: u32) -> Result<GrayTile, String> {
 // ------------------------------------------------------------------ group files
 
 /// References from a stored preset to its tip files.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct TipRefs {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -330,7 +411,7 @@ impl TipRefs {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StoredPreset {
     name: String,
@@ -357,7 +438,7 @@ struct TipInfo {
     preview: String,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GroupFile {
     format: String,
@@ -374,7 +455,7 @@ struct GroupFile {
     current_names: bool,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct IndexFile {
     version: u32,
@@ -590,6 +671,10 @@ struct Synced {
     bytes: u64,
     /// Loaded from a file that lacks tip previews: rewrite it at the next sync.
     stale: bool,
+    /// Content hash of the group file as last loaded or written.
+    hash: Option<RecordHash>,
+    /// Last loaded or written serialized representation, used as the base for three-way merges.
+    base_file: GroupFile,
 }
 
 /// The user presets that their group's file doesn't hold as they are now.
@@ -752,6 +837,9 @@ pub trait PresetStoreExt {
     /// remembered by the id of a library pattern ([`Pattern::placeholder`] with `pattern_id`) gets its
     /// tile from the library; one the library does not hold yet is left for the next call.
     fn load_brush_tips(&self, b: &mut BrushSettings) -> Result<(), String>;
+    /// Replace the session's live brush presets and pattern library from a freshly opened store
+    /// (for example after reconciling a web IndexedDB conflict), preserving the Actions list.
+    fn reload_presets_from_backend(&mut self, opened: Opened) -> Vec<String>;
 }
 
 /// The persistent brush preset store attached to a session (see the module docs).
@@ -773,8 +861,14 @@ pub struct PresetStore {
     /// Tip hash → file size, for every tip file the store owns.
     tips: HashMap<String, u64>,
     index: Option<IndexFile>,
+    /// Content hash of `index.json` as last loaded or written (`None` when absent).
+    index_hash: Option<RecordHash>,
     /// [`ActionList::revision`] last written (or loaded).
     actions_rev: u64,
+    /// Content hash of `actions.json` as last loaded or written (`None` when absent).
+    actions_hash: Option<RecordHash>,
+    /// Last loaded or written `actions.json`, used as the base for three-way merges.
+    actions_base: ActionsFile,
     /// `actions.json` exists but failed to load: left on disk untouched, so it is never written.
     actions_skipped: bool,
     /// The pattern files and index (`patterns.json`).
@@ -821,16 +915,19 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         warnings.push(format!("brush presets: {e}"));
         Vec::new()
     });
-    let index: Option<IndexFile> = if files.iter().any(|(n, _)| n == INDEX_FILE) {
-        match backend.read(INDEX_FILE, MAX_INDEX_BYTES).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
-            Ok(i) => Some(i),
+    let (index, index_hash): (Option<IndexFile>, Option<RecordHash>) = if files.iter().any(|(n, _)| n == INDEX_FILE) {
+        match backend.read(INDEX_FILE, MAX_INDEX_BYTES).and_then(|b| {
+            let h = record_hash(&b);
+            serde_json::from_slice(&b).map(|i| (i, h)).map_err(|e| e.to_string())
+        }) {
+            Ok((i, h)) => (Some(i), Some(h)),
             Err(e) => {
                 warnings.push(format!("brush presets: {INDEX_FILE} skipped: {e}"));
-                None
+                (None, None)
             }
         }
     } else {
-        None
+        (None, None)
     };
     // Group files in index order, then the rest by name.
     let mut group_files: Vec<(String, u64)> = files.iter().filter(|(n, _)| !n.contains('/') && n.ends_with(&format!(".{GROUP_EXT}"))).cloned().collect();
@@ -851,26 +948,16 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         files.iter().filter_map(|(n, sz)| Some((n.strip_prefix(&format!("{TIPS_DIR}/"))?.strip_suffix(&format!(".{TIP_EXT}"))?.to_string(), *sz))).collect();
 
     // Parse the group files.
-    let mut parsed: Vec<(String, u64, GroupFile)> = Vec::new();
+    let mut parsed: Vec<(String, u64, RecordHash, GroupFile)> = Vec::new();
     let mut skipped = HashSet::new();
     let mut failed = false;
     for (name, size) in group_files {
-        let r = backend.read(&name, MAX_GROUP_BYTES).and_then(|b| serde_json::from_slice::<GroupFile>(&b).map_err(|e| e.to_string())).and_then(|g| {
-            if g.format != GROUP_FORMAT {
-                Err(format!("unknown format `{}`", g.format))
-            } else if g.version != 1 {
-                Err(format!("unsupported version {}", g.version))
-            } else if g.group.len() > MAX_GROUP_NAME_BYTES {
-                // Copied into every preset of the group.
-                Err(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", g.group.len()))
-            } else if g.presets.len() > MAX_PRESETS_PER_GROUP {
-                Err(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", g.presets.len()))
-            } else {
-                Ok(g)
-            }
+        let r = backend.read(&name, MAX_GROUP_BYTES).and_then(|b| {
+            let hash = record_hash(&b);
+            merge::parse_group_file(&b).map(|g| (hash, g))
         });
         match r {
-            Ok(g) => parsed.push((name, size, g)),
+            Ok((hash, g)) => parsed.push((name, size, hash, g)),
             Err(e) => {
                 failed = true;
                 warnings.push(format!("brush presets: {name} skipped: {e}"));
@@ -882,10 +969,10 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     // no full tip is decoded here (they load when a brush is used, `PresetStore::load_tile`).
     let wanted: Vec<String> = {
         let mut seen = HashSet::new();
-        parsed.iter().flat_map(|(_, _, g)| g.presets.iter().flat_map(|p| p.tips.hashes())).filter(|h| seen.insert(h.as_str())).cloned().collect()
+        parsed.iter().flat_map(|(_, _, _, g)| g.presets.iter().flat_map(|p| p.tips.hashes())).filter(|h| seen.insert(h.as_str())).cloned().collect()
     };
     let mut info: HashMap<String, TipInfo> = HashMap::new();
-    for (_, _, g) in &parsed {
+    for (_, _, _, g) in &parsed {
         for (h, i) in &g.tips {
             info.entry(h.clone()).or_insert_with(|| i.clone());
         }
@@ -894,7 +981,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
 
     let loaded_actions = load_actions(backend.as_ref(), &mut warnings);
     let actions_skipped = loaded_actions.is_none();
-    let (actions, action_ids) = loaded_actions.unwrap_or_default();
+    let LoadedActions { list: actions, ids: action_ids, hash: actions_hash, base: actions_base } = loaded_actions.unwrap_or_default();
     let (patterns, pattern_files) = patterns::load(backend.as_ref(), &mut warnings);
     let mut store = PresetStore {
         backend,
@@ -905,7 +992,10 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         skipped: HashSet::new(),
         tips: HashMap::new(),
         index: None,
+        index_hash,
         actions_rev: 0,
+        actions_hash,
+        actions_base,
         actions_skipped,
         patterns: pattern_files,
         warnings: Vec::new(),
@@ -915,7 +1005,8 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         pattern_cache: Mutex::new(None),
     };
     let mut presets = Vec::new();
-    for (file, size, g) in parsed {
+    for (file, size, hash, g) in parsed {
+        let base_file = g.clone();
         // A built-in group's old name in an older file loads into the renamed group (#17654); the
         // next sync writes it under the new name and removes the old file once that is saved.
         let group = if g.current_names { g.group.clone() } else { photocraft_paint::presets::current_group(&g.group).to_string() };
@@ -958,7 +1049,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
             }
         }
         presets.extend(items.iter().cloned());
-        store.groups.insert(file, Synced { presets: items, tips: hashes, bytes: size, stale });
+        store.groups.insert(file, Synced { presets: items, tips: hashes, bytes: size, stale, hash: Some(hash), base_file });
     }
     store.skipped = skipped;
     // Tip files nothing references are garbage (e.g. left by a crash), unless a group failed to
@@ -974,19 +1065,33 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
     Opened { store, presets, hidden_builtins, order, warnings, actions, action_ids, patterns }
 }
 
+struct LoadedActions {
+    list: ActionList,
+    ids: Vec<(String, String)>,
+    hash: Option<RecordHash>,
+    base: ActionsFile,
+}
+
+impl Default for LoadedActions {
+    fn default() -> Self {
+        Self { list: ActionList::new(), ids: Vec::new(), hash: None, base: ActionsFile::new(Vec::new(), Vec::new()) }
+    }
+}
+
 /// `actions.json`: a missing file is an empty list. Anything else unreadable is a warning.
 /// The saved actions, with the stored action ids their calls were moved off
 /// ([`name_id_calls`](crate::actions_cmds::name_id_calls)); `None` when `actions.json` exists but
 /// could not be loaded.
-fn load_actions(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> Option<(ActionList, Vec<(String, String)>)> {
+fn load_actions(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> Option<LoadedActions> {
     let bytes = match backend.read(ACTIONS_FILE, MAX_ACTIONS_BYTES) {
         Ok(b) => b,
-        Err(e) if missing_file(&e) => return Some((ActionList::new(), Vec::new())),
+        Err(e) if missing_file(&e) => return Some(LoadedActions::default()),
         Err(e) => {
             warnings.push(format!("actions: {ACTIONS_FILE} skipped: {e}"));
             return None;
         }
     };
+    let hash = record_hash(&bytes);
     let text = match std::str::from_utf8(&bytes) {
         Ok(text) => text,
         Err(e) => {
@@ -998,8 +1103,9 @@ fn load_actions(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> Opti
         Ok(file) => {
             let (mut list, merged) = ActionList::load(file);
             crate::actions_cmds::name_id_calls(&mut list, &merged.id_rows);
-            let keys = merged.id_rows.iter().filter_map(|(id, row)| Some((id.clone(), crate::actions_cmds::play_shortcut_id(list.actions(), *row)?))).collect();
-            Some((list, keys))
+            let ids = merged.id_rows.iter().filter_map(|(id, row)| Some((id.clone(), crate::actions_cmds::play_shortcut_id(list.actions(), *row)?))).collect();
+            let base = list.to_file();
+            Some(LoadedActions { list, ids, hash: Some(hash), base })
         }
         Err(ActionsFileError::Version(version)) => {
             warnings.push(format!("actions: {ACTIONS_FILE} skipped: unsupported version {version}"));
@@ -1265,14 +1371,20 @@ impl PresetStore {
                 gone.push(f.clone());
             }
         }
+        let mut saw_group_conflict = false;
         for f in gone {
-            match self.backend.remove(&f) {
+            let expected_hash = self.groups.get(&f).and_then(|g| g.hash);
+            match self.backend.compare_and_remove(&f, expected_hash, MAX_GROUP_BYTES) {
                 Ok(()) => {
                     drop(self.groups.remove(&f));
                     // The space it held may let the pending write fit.
                     self.retry_wanted |= full;
                 }
-                Err(e) => self.warnings.push(format!("Couldn't delete brush presets file: {e}")),
+                Err(CasError::Stale(_)) => {
+                    // Another session updated this group file; preserve it and its tips.
+                    saw_group_conflict = true;
+                }
+                Err(CasError::Failed(e)) => self.warnings.push(format!("Couldn't delete brush presets file: {e}")),
             }
         }
         // Tips nothing references any more. The tips of a group write that failed stay for the
@@ -1284,31 +1396,93 @@ impl PresetStore {
         let used: HashSet<&String> = self.groups.values().flat_map(|g| g.tips.iter()).collect();
         let unused: Vec<String> =
             self.tips.keys().filter(|h| !used.contains(h) && !pending_tips.contains(*h) && !self.fresh_tips.contains(*h)).cloned().collect();
-        for h in unused {
-            match self.backend.remove(&tip_file(&h)) {
-                Ok(()) => {
-                    self.tips.remove(&h);
-                    self.retry_wanted |= full;
+        let unknown_remote_groups = !unused.is_empty()
+            && self.backend.list().ok().is_some_and(|listed| {
+                listed
+                    .iter()
+                    .any(|(n, _)| !n.contains('/') && n.ends_with(&format!(".{GROUP_EXT}")) && !self.groups.contains_key(n) && !self.skipped.contains(n))
+            });
+        if !saw_group_conflict && !unknown_remote_groups {
+            for h in unused {
+                match self.backend.remove(&tip_file(&h)) {
+                    Ok(()) => {
+                        self.tips.remove(&h);
+                        self.retry_wanted |= full;
+                    }
+                    Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
                 }
-                Err(e) => self.warnings.push(format!("Couldn't delete brush tip: {e}")),
             }
         }
         want.groups.retain(|file| self.groups.contains_key(file));
-        let same = self.index.as_ref().is_some_and(|i| {
-            i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order && i.entry_order == want.entry_order
-        });
-        if !same {
-            let empty = want.groups.is_empty() && want.hidden_builtins.is_empty() && want.order.is_empty();
-            let r = if empty && self.index.is_none() { Ok(()) } else { want.encode().and_then(|b| self.backend.write(INDEX_FILE, &b)) };
-            match r {
-                Ok(()) => self.index = Some(want),
-                Err(e) => self.warnings.push(format!("Couldn't save the brush preset index: {e}")),
-            }
-        }
+        self.sync_index(want, presets);
         if !pending {
             self.sync_warned.clear();
         }
         !pending
+    }
+
+    /// Compare-and-swap `index.json`, three-way merging with another session's index when stale.
+    fn sync_index(&mut self, want: IndexFile, presets: &mut std::sync::Arc<Vec<BrushPreset>>) {
+        let same = self.index.as_ref().is_some_and(|i| {
+            i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order && i.entry_order == want.entry_order
+        });
+        if same {
+            return;
+        }
+        let empty = want.groups.is_empty() && want.hidden_builtins.is_empty() && want.order.is_empty();
+        if empty && self.index.is_none() && self.index_hash.is_none() {
+            self.index = Some(want);
+            return;
+        }
+        let base_index = self.index.clone().unwrap_or_default();
+        let mut candidate = want;
+        let mut expected_hash = self.index_hash;
+        let mut merged_from_remote = false;
+        let mut committed = None;
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            let bytes = match candidate.encode() {
+                Ok(b) => b,
+                Err(e) => {
+                    self.warnings.push(format!("Couldn't save the brush preset index: {e}"));
+                    return;
+                }
+            };
+            match self.backend.compare_and_swap(INDEX_FILE, expected_hash, MAX_INDEX_BYTES, &bytes) {
+                Ok(()) => {
+                    committed = Some((candidate, record_hash(&bytes)));
+                    break;
+                }
+                Err(CasError::Failed(e)) => {
+                    self.warnings.push(format!("Couldn't save the brush preset index: {e}"));
+                    return;
+                }
+                Err(CasError::Stale(remote_bytes)) => {
+                    let remote_ix = match &remote_bytes {
+                        Some(rb) => match serde_json::from_slice::<IndexFile>(rb) {
+                            Ok(ix) => ix,
+                            Err(e) => {
+                                self.warnings.push(format!("Couldn't save the brush preset index: {INDEX_FILE} changed and could not be read: {e}"));
+                                return;
+                            }
+                        },
+                        None => IndexFile::default(),
+                    };
+                    candidate = merge::merge_index(&base_index, &candidate, &remote_ix);
+                    expected_hash = remote_bytes.as_deref().map(record_hash);
+                    merged_from_remote = true;
+                }
+            }
+        }
+        if let Some((saved_ix, new_hash)) = committed {
+            if merged_from_remote {
+                let hidden: HashSet<String> = saved_ix.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+                if presets.iter().any(|p| p.builtin && hidden.contains(&p.name.to_ascii_lowercase())) {
+                    std::sync::Arc::make_mut(presets).retain(|p| !(p.builtin && hidden.contains(&p.name.to_ascii_lowercase())));
+                }
+            }
+            self.index = Some(saved_ix);
+            self.index_hash = Some(new_hash);
+        }
     }
 
     /// Write one tip file (`others` bytes are already used by the rest of the store).
@@ -1505,15 +1679,54 @@ impl PresetStore {
             });
             tiles.push(refs);
         }
-        let gf = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
-        let bytes = serde_json::to_vec(&gf).map_err(|e| WriteError::permanent(e.to_string()))?;
-        if bytes.len() as u64 > MAX_GROUP_BYTES {
-            return Err(WriteError::permanent(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20)));
+        let mut candidate = GroupFile { format: GROUP_FORMAT.into(), version: 1, group: group.to_string(), presets: stored, tips: infos, current_names: true };
+        let base_file = self.groups.get(file).map(|s| s.base_file.clone()).unwrap_or_else(|| GroupFile {
+            format: GROUP_FORMAT.into(),
+            version: 1,
+            group: group.to_string(),
+            presets: Vec::new(),
+            tips: BTreeMap::new(),
+            current_names: true,
+        });
+        let mut expected_hash = self.groups.get(file).and_then(|s| s.hash);
+        let mut committed = None;
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            if candidate.presets.len() > MAX_PRESETS_PER_GROUP {
+                return Err(WriteError::permanent(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", candidate.presets.len())));
+            }
+            let bytes = serde_json::to_vec(&candidate).map_err(|e| WriteError::permanent(e.to_string()))?;
+            if bytes.len() as u64 > MAX_GROUP_BYTES {
+                return Err(WriteError::permanent(format!("the group is too large to save ({} MB limit)", MAX_GROUP_BYTES >> 20)));
+            }
+            if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
+                return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
+            }
+            match self.backend.compare_and_swap(file, expected_hash, MAX_GROUP_BYTES, &bytes) {
+                Ok(()) => {
+                    committed = Some((bytes.len() as u64, record_hash(&bytes), candidate));
+                    break;
+                }
+                Err(CasError::Failed(e)) => return Err(e.into()),
+                Err(CasError::Stale(remote_bytes)) => {
+                    let remote_gf = match &remote_bytes {
+                        Some(rb) => merge::parse_group_file(rb).map_err(WriteError::permanent)?,
+                        None => GroupFile {
+                            format: GROUP_FORMAT.into(),
+                            version: 1,
+                            group: group.to_string(),
+                            presets: Vec::new(),
+                            tips: BTreeMap::new(),
+                            current_names: true,
+                        },
+                    };
+                    candidate = merge::merge_group(&base_file, &candidate, &remote_gf);
+                    expected_hash = remote_bytes.as_deref().map(record_hash);
+                }
+            }
         }
-        if others + new_bytes + bytes.len() as u64 > MAX_STORE_BYTES {
-            return Err(format!("{STORE_FULL} ({} MB limit)", MAX_STORE_BYTES >> 20).into());
-        }
-        self.backend.write(file, &bytes)?;
+        let Some((written_len, written_hash, saved_gf)) = committed else {
+            return Err(format!("{file} changed concurrently in another session").into());
+        };
         for (p, refs) in items.iter_mut().zip(tiles) {
             set_stored(&mut p.brush, refs);
         }
@@ -1521,12 +1734,28 @@ impl PresetStore {
         for h in &hashes {
             self.fresh_tips.remove(h);
         }
-        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: bytes.len() as u64, stale: false });
+        // Include any tip hashes referenced by presets merged from another session so orphan GC
+        // never removes them.
+        for p in &saved_gf.presets {
+            for h in p.tips.hashes() {
+                if !hashes.contains(h) {
+                    hashes.push(h.clone());
+                }
+                self.tips.entry(h.clone()).or_insert(0);
+                if let Some(info) = saved_gf.tips.get(h) {
+                    if !hashes.contains(&info.preview) {
+                        hashes.push(info.preview.clone());
+                    }
+                    self.tips.entry(info.preview.clone()).or_insert(0);
+                }
+            }
+        }
+        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: written_len, stale: false, hash: Some(written_hash), base_file: saved_gf });
         Ok(())
     }
 
     /// Write the pattern library's changes (see [`patterns`]).
-    pub fn sync_patterns(&mut self, library: &crate::pattern_cmds::PatternLibrary) {
+    pub fn sync_patterns(&mut self, library: &mut crate::pattern_cmds::PatternLibrary) {
         let changed = self.patterns.pixels_rev != library.pixels_rev;
         patterns::sync(self.backend.as_ref(), &mut self.patterns, library, &mut self.warnings);
         let cache = self.pattern_cache.get_mut().unwrap_or_else(PoisonError::into_inner);
@@ -1551,7 +1780,7 @@ impl PresetStore {
     /// Write the Actions list when `rev` differs from the last load or write.
     /// An oversized list is warned once and not retried. An I/O error is warned and retried
     /// on the next command.
-    pub fn sync_actions(&mut self, list: &ActionList) {
+    pub fn sync_actions(&mut self, list: &mut ActionList) {
         let rev = list.revision();
         if self.actions_rev == rev {
             return;
@@ -1561,23 +1790,71 @@ impl PresetStore {
             self.actions_rev = rev;
             return;
         }
-        let bytes = match list.to_file().to_json() {
-            Ok(text) => text.into_bytes(),
-            Err(e) => {
-                self.warnings.push(format!("Couldn't save actions: {e}"));
+        let mut candidate = list.to_file();
+        let mut expected_hash = self.actions_hash;
+        let mut merged_from_remote = false;
+        let mut committed = None;
+        for _ in 0..MAX_CAS_ATTEMPTS {
+            let bytes = match candidate.to_json() {
+                Ok(text) => text.into_bytes(),
+                Err(e) => {
+                    self.warnings.push(format!("Couldn't save actions: {e}"));
+                    self.actions_rev = rev;
+                    return;
+                }
+            };
+            if bytes.len() as u64 > MAX_ACTIONS_BYTES {
+                self.warnings.push(format!("actions: the action list is too large to save ({} MB limit)", MAX_ACTIONS_BYTES >> 20));
                 self.actions_rev = rev;
                 return;
             }
-        };
-        if bytes.len() as u64 > MAX_ACTIONS_BYTES {
-            self.warnings.push(format!("actions: the action list is too large to save ({} MB limit)", MAX_ACTIONS_BYTES >> 20));
-            self.actions_rev = rev;
+            match self.backend.compare_and_swap(ACTIONS_FILE, expected_hash, MAX_ACTIONS_BYTES, &bytes) {
+                Ok(()) => {
+                    committed = Some((candidate, record_hash(&bytes)));
+                    break;
+                }
+                Err(CasError::Failed(e)) => {
+                    self.warnings.push(format!("Couldn't save actions: {e}"));
+                    return;
+                }
+                Err(CasError::Stale(remote_bytes)) => {
+                    let remote_file = match &remote_bytes {
+                        Some(rb) => {
+                            let text = match std::str::from_utf8(rb) {
+                                Ok(t) => t,
+                                Err(e) => {
+                                    self.warnings.push(format!("Couldn't save actions: {ACTIONS_FILE} changed and could not be read: {e}"));
+                                    return;
+                                }
+                            };
+                            match ActionsFile::from_json(text) {
+                                Ok(file) => file,
+                                Err(e) => {
+                                    self.warnings.push(format!("Couldn't save actions: {ACTIONS_FILE} changed and could not be read: {e}"));
+                                    return;
+                                }
+                            }
+                        }
+                        None => ActionsFile::new(Vec::new(), Vec::new()),
+                    };
+                    candidate = merge::merge_actions(&self.actions_base, &candidate, &remote_file);
+                    expected_hash = remote_bytes.as_deref().map(record_hash);
+                    merged_from_remote = true;
+                }
+            }
+        }
+        let Some((saved_file, new_hash)) = committed else {
+            self.warnings.push(format!("Couldn't save actions: {ACTIONS_FILE} changed concurrently in another session"));
             return;
+        };
+        if merged_from_remote {
+            let (mut merged_list, merged_meta) = ActionList::load(saved_file.clone());
+            crate::actions_cmds::name_id_calls(&mut merged_list, &merged_meta.id_rows);
+            list.replace(merged_list);
         }
-        match self.backend.write(ACTIONS_FILE, &bytes) {
-            Ok(()) => self.actions_rev = rev,
-            Err(e) => self.warnings.push(format!("Couldn't save actions: {e}")),
-        }
+        self.actions_hash = Some(new_hash);
+        self.actions_base = saved_file;
+        self.actions_rev = list.revision();
     }
 }
 
@@ -1821,8 +2098,8 @@ impl PresetStoreExt for Session {
                 self.tools.brush_changed();
             }
         }
-        st.sync_actions(&self.actions().list);
-        st.sync_patterns(&self.patterns);
+        st.sync_actions(&mut self.actions_mut().list);
+        st.sync_patterns(&mut self.patterns);
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(st);
         }
@@ -1867,6 +2144,85 @@ impl PresetStoreExt for Session {
             b.texture.pattern_id = None;
         }
         Ok(())
+    }
+
+    fn reload_presets_from_backend(&mut self, opened: Opened) -> Vec<String> {
+        if let Err(error) = self.slot::<Option<PresetStore>>() {
+            return vec![format!("the preset store was not reloaded: {error}")];
+        }
+        let Opened { mut store, presets, hidden_builtins, order, warnings, patterns, .. } = opened;
+        // Preserve Actions tracking from the existing store; Actions have their own paired revision flow.
+        if let Some(prev) = self.preset_store() {
+            store.actions_rev = prev.actions_rev;
+            store.actions_hash = prev.actions_hash;
+            store.actions_base = prev.actions_base.clone();
+            store.actions_skipped = prev.actions_skipped;
+        }
+        // Rebuild the pattern library from built-ins + merged stored patterns.
+        let mut new_patterns = crate::pattern_cmds::PatternLibrary::default();
+        let builtins = crate::pattern_cmds::builtin();
+        let mut by_id: HashMap<String, usize> = new_patterns.items.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
+        for l in patterns {
+            let id = l.pattern.id.clone();
+            match by_id.get(&id).copied() {
+                Some(i) if crate::pattern_cmds::is_pristine_builtin(&new_patterns.items[i], &builtins) => {
+                    new_patterns.items[i] = l.pattern;
+                    if let Some(size) = l.full {
+                        new_patterns.stored.insert(id, size);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    by_id.insert(id.clone(), new_patterns.items.len());
+                    if let Some(size) = l.full {
+                        new_patterns.stored.insert(id, size);
+                    }
+                    new_patterns.items.push(l.pattern);
+                }
+            }
+        }
+        new_patterns.pixels_rev = self.patterns.pixels_rev;
+        store.patterns.pixels_rev = new_patterns.pixels_rev;
+        self.patterns = new_patterns;
+
+        // Rebuild the brush preset list from built-ins (minus hidden) + merged user presets in saved order.
+        let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+        let mut rebuilt: Vec<BrushPreset> =
+            photocraft_paint::presets::builtin_shared().iter().filter(|p| !hidden.contains(&p.name.to_ascii_lowercase())).cloned().collect();
+        let entry_order = store.index.as_ref().map(|index| index.entry_order.as_slice()).unwrap_or_default();
+        let kept_factory: HashSet<_> = entry_order.iter().filter(|(_, group)| group.is_none()).map(|(name, _)| name.as_str()).collect();
+        let mut by_name: HashMap<String, usize> = rebuilt.iter().enumerate().map(|(i, p)| (p.name.to_ascii_lowercase(), i)).collect();
+        for p in presets {
+            let lower = p.name.to_ascii_lowercase();
+            match by_name.get(&lower).copied() {
+                Some(i) if rebuilt[i].builtin && !kept_factory.contains(lower.as_str()) && rebuilt[i] != p => {
+                    rebuilt[i] = p;
+                }
+                Some(_) if !p.builtin => rebuilt.push(p),
+                Some(_) => {}
+                None => {
+                    by_name.insert(lower, rebuilt.len());
+                    rebuilt.push(p);
+                }
+            }
+        }
+        let mut rebuilt_arc = Arc::new(rebuilt);
+        if !entry_order.is_empty() {
+            restore_entry_order(&mut rebuilt_arc, &order, entry_order);
+        } else if !order.is_empty() {
+            let pos: HashMap<String, usize> = order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
+            let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
+            if !rebuilt_arc.iter().map(key).is_sorted() {
+                Arc::make_mut(&mut rebuilt_arc).sort_by_key(key);
+            }
+        }
+        *self.tools.presets = rebuilt_arc;
+        self.tools.forget_missing_presets();
+        store.synced_rev = Some(self.tools.presets_rev);
+        if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
+            *slot = Some(store);
+        }
+        warnings
     }
 }
 

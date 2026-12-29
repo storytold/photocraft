@@ -15,17 +15,17 @@ pub const MAX_TYPE_STYLES_BYTES: u64 = 16 << 20;
 /// Most styles of one kind in the saved set. Adding styles to a document takes time quadratic in their number.
 pub const MAX_TYPE_STYLES: usize = 10_000;
 
-const FORMAT: &str = "photocraft-default-type-styles";
+pub(super) const FORMAT: &str = "photocraft-default-type-styles";
 
-#[derive(Serialize, Deserialize)]
-struct StylesFile {
-    format: String,
-    version: u32,
-    character: Vec<CharacterStyleDef>,
-    paragraph: Vec<ParagraphStyleDef>,
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct StylesFile {
+    pub format: String,
+    pub version: u32,
+    pub character: Vec<CharacterStyleDef>,
+    pub paragraph: Vec<ParagraphStyleDef>,
 }
 
-fn decode(bytes: &[u8]) -> Result<TextStyles, String> {
+pub(super) fn parse_file(bytes: &[u8]) -> Result<StylesFile, String> {
     let file: StylesFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if file.format != FORMAT {
         return Err("not a file of default type styles".into());
@@ -37,6 +37,21 @@ fn decode(bytes: &[u8]) -> Result<TextStyles, String> {
     if most > MAX_TYPE_STYLES {
         return Err(format!("{most} styles of one kind (limit {MAX_TYPE_STYLES})"));
     }
+    Ok(file)
+}
+
+pub(super) fn encode_file(file: &StylesFile) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec(file).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_TYPE_STYLES_BYTES {
+        return Err(format!("the styles take more than {} MB", MAX_TYPE_STYLES_BYTES >> 20));
+    }
+    // A set that Load would refuse must not replace one it takes.
+    parse_file(&bytes)?;
+    Ok(bytes)
+}
+
+fn decode(bytes: &[u8]) -> Result<TextStyles, String> {
+    let file = parse_file(bytes)?;
     Ok(TextStyles { character: file.character, paragraph: file.paragraph, ..Default::default() })
 }
 
@@ -54,12 +69,7 @@ impl PresetStore {
     /// Replaces the saved set. On an error the set saved before is still there.
     pub fn write_type_styles(&self, styles: &TextStyles) -> Result<(), String> {
         let file = StylesFile { format: FORMAT.into(), version: 1, character: styles.character.clone(), paragraph: styles.paragraph.clone() };
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_TYPE_STYLES_BYTES {
-            return Err(format!("the styles take more than {} MB", MAX_TYPE_STYLES_BYTES >> 20));
-        }
-        // A set that Load would refuse must not replace one it takes.
-        decode(&bytes)?;
+        let bytes = encode_file(&file)?;
         self.backend.write(TYPE_STYLES_FILE, &bytes)
     }
 
