@@ -200,15 +200,16 @@ mod index_layer {
 
     use crate::Session;
 
-    /// A 4 × 1 transparent document with an opaque red pixel at x = 0, converted with the default (Selective)
-    /// palette. Pixels 1 to 3 are clear.
+    /// A 5 × 1 transparent document with an opaque red pixel at x = 0 and an opaque blue one at x = 4, converted with
+    /// the default (Selective) palette. Pixels 1 to 3 are clear.
     fn selective() -> Session {
         let mut s = crate::session();
-        s.execute("file.new", json!({"width": 4, "height": 1, "background": "transparent"})).unwrap();
+        s.execute("file.new", json!({"width": 5, "height": 1, "background": "transparent"})).unwrap();
         s.edit("setup", |doc, active| {
             let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
             let fmt = surf.format();
             surf.write_region(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            surf.write_region(Rect::new(4, 0, 5, 1), &photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]));
             Ok(())
         })
         .unwrap();
@@ -274,6 +275,11 @@ mod index_layer {
         s.execute("paint.stroke", json!({"points": [[0, 0]], "size": 1, "hardness": 1.0, "opacity": 1.0, "color": "#ff0000"})).unwrap();
         assert_eq!(alpha(&s, 0), 1.0, "the opaque pixel stays opaque");
         assert!(table_has(&s, 0), "with a colour of the table");
+        s.execute("paint.stroke", json!({"points": [[0, 0]], "size": 1, "hardness": 1.0, "opacity": 1.0, "color": "#0000ff"})).unwrap();
+        let st = s.active().unwrap();
+        let px = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(0, 0);
+        assert_eq!(px[3], 1.0, "the opaque pixel stays opaque");
+        assert!(px[2] > 0.9 && px[0] < 0.1, "the stroke wrote the second palette colour over the red pixel: {px:?}");
     }
 
     #[test]

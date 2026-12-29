@@ -87,6 +87,53 @@ fn a_tiff_of_the_index_layer_keeps_its_clear_pixel() {
     }
 }
 
+/// Lens Correction with a transparent edge frees the Index layer's transparency and position locks but not the
+/// artboard one, so the layer is no longer the Background. The layered TIFF is RGB: it still writes none of them.
+#[test]
+fn a_tiff_of_an_index_layer_that_lost_its_background_traits_has_no_locks() {
+    for palette in ["selective", "exact"] {
+        let mut s = converted(palette);
+        s.edit("free", |doc, _| {
+            let layer = doc.layers.first_mut().unwrap();
+            layer.locks.transparency = false;
+            layer.locks.position = false;
+            layer.name = "Layer 0".into();
+            assert!(layer.locks.artboard, "{palette}: the artboard lock stays");
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.background().is_none(), "{palette}");
+
+        let opts = photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() };
+        let bytes = photocraft_io::export(doc, "x.tif", &opts).unwrap().bytes;
+        let back = photocraft_io::import("x.tif", &bytes).unwrap().document;
+        let layer = back.layers.first().expect("a layer");
+        assert_eq!(layer.surface().expect("a raster layer").rgba(1, 0)[3], 0.0, "{palette}: the clear pixel is still clear");
+        assert!(!layer.locks.any(), "{palette}: the reopened RGB layer has none of the Index layer's locks");
+    }
+}
+
+/// An Indexed document whose colour table keeps a transparent entry but whose pixels are all opaque is a plain
+/// Background: a flat TIFF holds it exactly.
+#[test]
+fn an_opaque_indexed_background_with_a_transparent_entry_is_not_a_layered_tiff() {
+    for palette in ["selective", "exact"] {
+        let mut s = converted(palette);
+        assert!(photocraft_io::tiff_layers::would_write_layers(&s.active().unwrap().doc), "{palette}: the clear pixel keeps it layered");
+        s.edit("opaque", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            let fmt = surf.format();
+            surf.write_region(photocraft_geom::Rect::new(1, 0, 2, 1), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            Ok(())
+        })
+        .unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert!(doc.color_table.as_ref().is_some_and(|t| t.transparent.is_some()), "{palette}: the transparent entry stays");
+        assert!(!photocraft_io::tiff_layers::would_write_layers(doc), "{palette}");
+    }
+}
+
 /// A fully opaque Indexed document is a plain Background: a flat TIFF holds it exactly.
 #[test]
 fn an_opaque_indexed_background_is_not_a_layered_tiff() {

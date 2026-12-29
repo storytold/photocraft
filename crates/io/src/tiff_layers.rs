@@ -432,7 +432,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
         // The Index layer's locks are automatic and belong to Indexed Color only (leaving the mode frees them): the
         // RGB layer keeps its clear pixels, not the locks.
         if has_transparent_entry(doc)
-            && let Some(layer) = converted.background_mut()
+            && let Some(layer) = converted.layers.first_mut()
         {
             layer.locks.transparency = false;
             layer.locks.position = false;
