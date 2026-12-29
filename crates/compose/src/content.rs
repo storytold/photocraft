@@ -29,6 +29,13 @@ fn scratch_reuse_preserves_pixels() {
     }
 }
 
+/// `layer`'s cached fill pixels, while they stand for its fill `f` as `alloc` renders it: a
+/// gradient `alloc` prepared says so itself.
+pub(crate) fn valid_fill_cache<'a, A: BufferAlloc + ?Sized>(layer: &'a Layer, f: &Fill, alloc: &A) -> Option<&'a photocraft_doc::FillCache> {
+    let gradient = if matches!(f, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
+    layer.fill_cache.as_ref().filter(|c| gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches))
+}
+
 /// Render a layer's own content (no blending into the backdrop yet) into an isolated buffer.
 /// Returns None for layers that operate on the backdrop (adjustments, pass-through groups).
 #[cfg(test)]
@@ -54,11 +61,10 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
             let gradient = if matches!(original, Fill::Gradient { .. }) { alloc.gradient(layer.id) } else { None };
             let projected = alloc.fill(original);
             let f = gradient.map(|(fill, _, _)| fill).or(projected.as_ref()).unwrap_or(original);
-            let mut fill_buf = match &layer.fill_cache {
+            let cache = valid_fill_cache(layer, f, alloc);
+            let mut fill_buf = match cache {
                 // Photoshop's own rendering, valid while the fill is unchanged.
-                Some(c) if gradient.map_or_else(|| c.fill == *f, |(_, _, cache_matches)| cache_matches) => {
-                    surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?
-                }
+                Some(c) => surface_to_scratch_with(&c.surface, rect, mask.as_deref(), alloc)?,
                 _ if gradient.is_some() => {
                     let mut buffer = alloc.filled(rect, [0.0; 4])?;
                     if let Some((fill, ramp, _)) = gradient {
@@ -77,7 +83,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
                 }
                 _ => render_fill_with(f, rect, fill_frame(layer, cx.canvas), cx.patterns, adjustment_quantum(cx.depth), alloc)?,
             };
-            if let Some(end) = alloc.fills_end_at().filter(|end| !end.contains_rect(&rect)) {
+            // A valid cache keeps the shape its pixels give it, past the canvas too.
+            if let Some(end) = alloc.fills_end_at().filter(|end| cache.is_none() && !end.contains_rect(&rect)) {
                 let w = rect.width().max(1) as usize;
                 for (i, p) in fill_buf.px.iter_mut().enumerate() {
                     let (x, y) = (rect.x0.saturating_add((i % w) as i32), rect.y0.saturating_add((i / w) as i32));
@@ -101,8 +108,8 @@ pub(crate) fn render_content_with<A: BufferAlloc>(layer: &Layer, rect: Rect, cx:
         recycle_mask(Some(m));
     }
     // A Frame's stroke lies over its masked content; the frame doesn't clip it.
-    if let Some(stroke) = shape_split::frame_stroke(layer, cx.canvas, cx.depth) {
-        blend_into(&mut buf, &surface_to_buffer_with(&stroke, rect, alloc)?, BlendMode::Normal, 1.0);
+    if let Some(stroke) = shape_split::frame_stroke_buffer_with(layer, rect, cx, alloc)? {
+        blend_into(&mut buf, &stroke, BlendMode::Normal, 1.0);
     }
     Ok(Some(buf))
 }
@@ -143,7 +150,7 @@ pub fn stroke_frame(doc: &Document, layer: &Layer, st: &photocraft_doc::StrokeFx
 }
 
 /// Exact live Gradient Stroke geometry and coverage from the compositor's existing maps.
-/// Gradient strokes are non-local maps: effect_region uses the same full source region for
+/// Gradient strokes are non-local maps: effect_region_in uses the same full source region for
 /// this lookup, CPU partial rendering and GPU planning. The global map key is unchanged.
 pub fn gradient_stroke_layout(doc: &Document, layer: &Layer) -> Option<effects::GradientStrokeLayout> {
     if !layer.effects.enabled || !layer.effects.items.iter().any(|e| {
@@ -218,6 +225,7 @@ fn render_fill_with<A: BufferAlloc>(
             let mut buffer = alloc.filled(rect, [0.0; 4])?;
             if let Some(tile) = patterns.get(id, name) {
                 pattern::render_into(&tile, &pattern::Placement::fill(frame, *link, *phase, *scale, *angle), rect, &mut buffer.px);
+                patterns.project_buffer(&mut buffer.px);
             }
             Ok(buffer)
         }
@@ -231,7 +239,7 @@ fn surface_to_scratch(s: &Surface, rect: Rect) -> Buffer {
     buf
 }
 
-fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
+pub(crate) fn surface_to_scratch_with<A: BufferAlloc>(s: &Surface, rect: Rect, coverage: Option<&[f32]>, alloc: &A) -> Result<Buffer, A::Error> {
     if let Some(buffer) = alloc.surface_with_coverage(s, rect, coverage)? {
         return Ok(buffer);
     }
@@ -320,6 +328,77 @@ pub fn render_fill_content(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pa
 pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pattern], space: pattern::PatternSpace) -> Buffer {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
     render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
+}
+
+/// [`render_fill_content_in`] over `rect` alone, the fill still laid out as it is over `canvas`:
+/// part of the canvas without rendering all of it. Fails rather than aborts when the pixels cannot
+/// be allocated.
+pub fn try_render_fill_content_over(
+    layer: &Layer,
+    f: &Fill,
+    rect: Rect,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+) -> Result<Buffer, photocraft_raster::AllocationError> {
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    render_fill_with(f, rect, fill_frame(layer, canvas), &prepared, None, &crate::FallibleBufferAlloc)
+}
+
+/// The native inks of the solid or gradient fill `f` over `canvas`, written into `out` block by block. They come in a
+/// surface, which holds whole tiles: a wide canvas is split into columns, not into thinner bands.
+fn render_cmyk_fill_blocks(f: &Fill, canvas: Rect, frame: Rect, depth: photocraft_color::SampleType, out: &mut Surface) {
+    let tile = photocraft_geom::TILE_SIZE as u64;
+    let width = u64::from(canvas.width()).min(crate::BAND_PIXELS / tile);
+    let height = crate::BAND_PIXELS / width / tile * tile;
+    let mut values: Vec<f32> = Vec::new();
+    for y in (canvas.y0..canvas.y1).step_by(height as usize) {
+        for x in (canvas.x0..canvas.x1).step_by(width as usize) {
+            let part = Rect::new(x, y, x.saturating_add(width as i32).min(canvas.x1), y.saturating_add(height as i32).min(canvas.y1));
+            if let Some(inks) = gradient_fill::render_cmyk_fill(f, part, frame, depth) {
+                let inks = if inks.format() == out.format() { inks } else { inks.convert(out.format()) };
+                inks.read_region_into(part, &mut values);
+                out.write_region(part, &values);
+            }
+        }
+    }
+}
+
+/// Writes into `out`, a surface in the pixel format of a document of `mode` and `depth`, the pixels the compositor draws
+/// for the fill layer `layer` over `canvas` in that document, laid out in the frame its masks give it but without applying
+/// them. A solid or gradient fill of a CMYK document keeps its native inks; a dithered gradient is rounded to the depth's
+/// levels. One band of rows at a time, each of about [`crate::BAND_PIXELS`] pixels, so a large canvas needs no buffer of
+/// its own size. Call it in the document's CMYK space ([`crate::cmyk_space`]). Writes nothing for another layer.
+pub fn render_fill_content_bands(
+    layer: &Layer,
+    canvas: Rect,
+    patterns: &[Pattern],
+    space: pattern::PatternSpace,
+    mode: photocraft_color::ColorMode,
+    depth: photocraft_color::SampleType,
+    out: &mut Surface,
+) {
+    let LayerContent::Fill(f) = &layer.content else { return };
+    if canvas.is_empty() {
+        return;
+    }
+    let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
+    let frame = fill_frame(layer, canvas);
+    let fmt = out.format();
+    if mode == photocraft_color::ColorMode::Cmyk && !matches!(f, Fill::Pattern { .. }) {
+        return render_cmyk_fill_blocks(f, canvas, frame, depth, out);
+    }
+    let rows = (crate::BAND_PIXELS / u64::from(canvas.width().max(1))).clamp(1, u64::from(canvas.height().max(1))) as i32;
+    let mut values: Vec<f32> = Vec::new();
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        let band = Rect::new(canvas.x0, y, canvas.x1, y.saturating_add(rows).min(canvas.y1));
+        let buf = render_fill(f, band, frame, &prepared, adjustment_quantum(depth));
+        values.clear();
+        values.extend(buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&fmt, *p)));
+        out.write_region(band, &values);
+        y = band.y1;
+    }
 }
 
 /// `quantum`: the document depth's levels, which a dithered gradient is rounded to

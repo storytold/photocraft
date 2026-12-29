@@ -77,35 +77,17 @@ fn settings_chosen_in_properties_go_with_the_print_and_reopen_there() {
     let mut reopened = None;
     properties(&mut app, |job| {
         reopened = job.driver_settings.as_ref().map(|s| (s.printer().to_string(), s.dev_mode().to_hex()));
+        job.driver_settings = Some(craft_print::DriverSettings::new("Studio", driver_settings(9)));
         Ok(false)
     });
     assert_eq!(reopened, Some(("Studio".to_string(), chosen.to_hex())), "Properties… opens on the settings chosen before");
     assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()), "Cancel keeps them");
-}
 
-#[test]
-fn a_driver_dialog_that_fails_keeps_the_earlier_settings() {
-    let (mut app, id) = opened();
-    let chosen = driver_settings(3);
-    properties(&mut app, |job| {
-        job.driver_settings = Some(craft_print::DriverSettings::new("Studio", chosen.clone()));
-        Ok(true)
-    });
     properties(&mut app, |job| {
         job.driver_settings = Some(craft_print::DriverSettings::new("Studio", driver_settings(9)));
         Err(craft_print::Error::Spool("the printer driver's settings dialog could not be shown".into()))
     });
     assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()), "a failed dialog changes nothing");
-}
-
-#[test]
-fn properties_without_a_parent_window_keeps_the_earlier_settings() {
-    let (mut app, id) = opened();
-    let chosen = driver_settings(3);
-    properties(&mut app, |job| {
-        job.driver_settings = Some(craft_print::DriverSettings::new("Studio", chosen.clone()));
-        Ok(true)
-    });
     driver_properties(&mut app, None, |_, _| panic!("must keep the ownerless driver dialog closed"));
     assert_eq!(printed_settings(&mut app, id), json!(chosen.to_hex()));
 }
@@ -158,12 +140,21 @@ fn choose(app: &mut PhotocraftApp, settings: craft_print::rgb::DevMode) {
     });
 }
 
-/// #23929: 10 × 15 cm chosen in the driver's Properties… becomes the layout's paper, at the driver's exact size (not
-/// the 4 × 6 in paper 4.5-6.8 pt away), so `file.print` lays out the page the driver prints on.
+/// #23929: the paper chosen in the driver's Properties… becomes the layout's paper, so `file.print` lays out the page
+/// the driver prints on: a standard paper the driver names by its `DMPAPER_` code alone by its name, and 10 × 15 cm at
+/// the driver's exact size (not the 4 × 6 in paper 4.5-6.8 pt away). Settings that say nothing usable about the paper
+/// (an unknown code alone, a zero or negative size) leave it as it was and still go with the print.
 #[test]
 fn a_paper_chosen_in_properties_becomes_the_layout_paper() {
     let (mut app, id) = opened();
-    assert_ne!(paper_rows(&mut app, id).0, "custom", "Print opens on a named paper");
+    choose(&mut app, paper_settings(11, None)); // DMPAPER_A5
+    let a5 = ("a5".to_string(), 419.53, 595.28);
+    assert_eq!(paper_rows(&mut app, id), a5);
+    for settings in [paper_settings(300, None), paper_settings(300, Some((0, 1500))), paper_settings(0, Some((-1000, -1500)))] {
+        choose(&mut app, settings.clone());
+        assert_eq!(paper_rows(&mut app, id), a5, "the paper is kept");
+        assert_eq!(printed_settings(&mut app, id), json!(settings.to_hex()), "the settings still go with the print");
+    }
     // A driver form of its own (a code past DMPAPER_USER) with the exact size in dmPaperWidth/dmPaperLength.
     choose(&mut app, paper_settings(300, Some((1000, 1500))));
     let (paper, w, h) = paper_rows(&mut app, id);
@@ -172,27 +163,4 @@ fn a_paper_chosen_in_properties_becomes_the_layout_paper() {
     let dialog = app.framework.dialogs.get_mut_by_id::<HostedPrint>(id).expect("Print is open");
     let printed = print_params(dialog.fields());
     assert_eq!(printed["paper"], json!([w, h]), "the print lays out the driver's paper");
-}
-
-/// A standard paper the driver names by its `DMPAPER_` code alone shows as that named paper.
-#[test]
-fn a_standard_driver_paper_shows_by_its_name() {
-    let (mut app, id) = opened();
-    choose(&mut app, paper_settings(9, None)); // DMPAPER_A4
-    assert_eq!(paper_rows(&mut app, id), ("a4".to_string(), 595.28, 841.89));
-    choose(&mut app, paper_settings(1, None)); // DMPAPER_LETTER
-    assert_eq!(paper_rows(&mut app, id), ("letter".to_string(), 612.0, 792.0));
-}
-
-/// Settings that say nothing usable about the paper (an unknown code alone, a zero or negative size) leave the
-/// layout's paper as it was and still go with the print.
-#[test]
-fn driver_settings_without_a_usable_paper_keep_the_layout_paper() {
-    let (mut app, id) = opened();
-    let before = paper_rows(&mut app, id);
-    for settings in [paper_settings(300, None), paper_settings(300, Some((0, 1500))), paper_settings(0, Some((-1000, -1500)))] {
-        choose(&mut app, settings.clone());
-        assert_eq!(paper_rows(&mut app, id), before, "the paper is kept");
-        assert_eq!(printed_settings(&mut app, id), json!(settings.to_hex()), "the settings still go with the print");
-    }
 }

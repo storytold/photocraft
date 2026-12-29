@@ -17,6 +17,10 @@ fn strips(mode: Option<(&str, Value)>) -> Session {
     }
     s.execute("edit.assignProfile", json!({"profile": "srgb"})).unwrap();
     if let Some((command, params)) = mode {
+        if command == "image.mode.grayscale" {
+            // Color Settings dither is on by default and would spread each flat strip over two levels.
+            s.execute("edit.colorSettings", json!({"dither": false})).unwrap();
+        }
         s.execute(command, params).unwrap();
     }
     s.execute("image.analysis.selectDataPoints", json!({"reset": true})).unwrap();
