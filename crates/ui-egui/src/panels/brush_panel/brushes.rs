@@ -613,8 +613,12 @@ pub(crate) fn apply_event(app: &mut PhotocraftApp, event: PresetEvent<BrushKey>,
     {
         brush_tool_for_pick(app, name);
     }
+    let picks = id == "tools.setBrush" && params.get("preset").is_some();
     match app.run(id, params) {
         Ok(reply) => {
+            if picks {
+                super::recent::picked(app);
+            }
             if id == "brush.presets.move" {
                 announce_move(app, &reply);
             }

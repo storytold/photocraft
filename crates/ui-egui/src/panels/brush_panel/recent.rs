@@ -1,6 +1,6 @@
 //! Window › Recent Brushes: the pinned brush presets, then the ones used last. A star pins a brush, which then keeps
-//! its place and leaves the recent ones. Both lists are preset names in the preferences
-//! (`Preferences::pinned_brushes`, `Preferences::recent_brushes`), so they survive a restart.
+//! its place and leaves the recent ones. Both lists are in the preferences (`Preferences::pinned_brushes`,
+//! `Preferences::recent_brushes`), so they survive a restart.
 
 use std::sync::Arc;
 
@@ -11,11 +11,14 @@ use craft::ui::contract::{Bind, Entry, MemoProps, MemoView, Outbox, Tracked, bin
 use craft::ui::patterns::presets::{PresetBrowser, PresetEvent, PresetFns, PresetMark, PresetRow, PresetRowMenu, PresetSource, PresetState, PresetView};
 use craft::ui::runtime::env::Env;
 use photocraft_engine::paint::BrushPreset;
+use photocraft_engine::prefs::BrushRef;
+use photocraft_engine::preset_store::PresetStoreExt as _;
+use photocraft_engine::{FollowedPreset, Session};
 
 use super::brushes::{BrushKey, current_key, paint_of, parts_of, run_picks};
 use crate::PhotocraftApp;
 
-/// The most recent brushes kept, besides the pinned ones.
+/// The most recent brushes shown, besides the pinned ones.
 pub(crate) const RECENT: usize = 10;
 
 /// The row menu's command.
@@ -25,12 +28,33 @@ const TOGGLE_PIN: &str = "togglePin";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct RecentBrushes {
     /// The current preset of the last frame.
-    current: Option<String>,
+    current: Option<BrushKey>,
     /// The presets picked while the pointer was on the panel, oldest first. They move to the front once it leaves, so
     /// the rows do not move under the pen.
-    waiting: Vec<String>,
+    waiting: Vec<BrushKey>,
     /// Where the panel was last drawn.
     area: Option<(egui::ViewportId, egui::Rect)>,
+    /// The stored library was there in an earlier frame.
+    library_loaded: bool,
+}
+
+impl RecentBrushes {
+    fn wait(&mut self, key: BrushKey) {
+        self.waiting.retain(|waiting| *waiting != key);
+        self.waiting.push(key);
+    }
+}
+
+fn stored(key: &BrushKey) -> Option<BrushRef> {
+    key.preset_name().map(|(name, occurrence)| BrushRef { name: name.to_owned(), occurrence })
+}
+
+fn key_of(brush: &BrushRef) -> BrushKey {
+    BrushKey::preset(&brush.name, brush.occurrence)
+}
+
+fn exists(presets: &[BrushPreset], brush: &BrushRef) -> bool {
+    key_of(brush).preset_in(presets).is_some()
 }
 
 /// The panel's view at start: a list, which has the stars.
@@ -42,28 +66,38 @@ pub(crate) fn list_view() -> Tracked<PresetState<BrushKey>> {
 
 /// Follows the current preset, once per frame, so a brush chosen anywhere joins the recent ones.
 pub(crate) fn note(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let current = match current_key(&app.session.tools) {
-        Some(BrushKey::Preset(name)) => Some(name),
-        _ => None,
-    };
-    let held = pointer_on_panel(app, ctx);
+    let current = current_key(&app.session.tools);
     let state = &mut app.ui.recent_brushes;
     if state.current != current {
-        if let Some(name) = &current {
-            state.waiting.retain(|waiting| waiting != name);
-            state.waiting.push(name.clone());
+        if let Some(key) = &current {
+            state.wait(key.clone());
         }
         state.current = current;
     }
-    if held || state.waiting.is_empty() {
+    if !pointer_on_panel(app, ctx) {
+        flush(app);
+    }
+}
+
+/// A pick in one of the brush lists, which may be of the preset that is current already.
+pub(super) fn picked(app: &mut PhotocraftApp) {
+    if let Some(key) = current_key(&app.session.tools) {
+        app.ui.recent_brushes.wait(key);
+    }
+}
+
+/// Moves the waiting picks to the front of the recent ones, wherever the pointer is. Before the preferences are saved
+/// at exit, so no pick is lost.
+pub(crate) fn flush(app: &mut PhotocraftApp) {
+    let picked = std::mem::take(&mut app.ui.recent_brushes.waiting);
+    if picked.is_empty() {
         return;
     }
-    let picked = std::mem::take(&mut state.waiting);
     let prefs = app.session.prefs();
     let mut recent = prefs.recent_brushes.clone();
-    for name in picked.into_iter().filter(|name| !prefs.pinned_brushes.contains(name)) {
-        recent.retain(|kept| *kept != name);
-        recent.insert(0, name);
+    for brush in picked.iter().filter_map(stored).filter(|brush| !prefs.pinned_brushes.contains(brush)) {
+        recent.retain(|kept| *kept != brush);
+        recent.insert(0, brush);
     }
     trim(&mut recent, &app.session.tools.presets);
     if recent != prefs.recent_brushes {
@@ -71,38 +105,81 @@ pub(crate) fn note(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Keeps the lists and the waiting picks on their presets after library edits. A preset that is gone stays in the lists
+/// under its name, unless the name now finds another one.
+pub(crate) fn follow(session: &mut Session, state: &mut RecentBrushes) {
+    let loaded = session.preset_store().is_some();
+    // The saved lists already name the presets as they are in the stored library.
+    let joined = loaded && !std::mem::replace(&mut state.library_loaded, loaded);
+    let moved: Vec<FollowedPreset> = session.tools.followed_presets.iter().filter(|f| f.now.as_ref() != Some(&f.noted)).cloned().collect();
+    if moved.is_empty() {
+        return;
+    }
+    let now = |key: &BrushKey| {
+        let (name, nth) = key.preset_name()?;
+        moved.iter().find(|f| f.noted.1 == nth && f.noted.0 == name).map(|f| f.now.as_ref().map(|(name, nth)| BrushKey::preset(name, *nth)))
+    };
+    if let Some(key) = state.current.as_ref().and_then(now) {
+        state.current = key;
+    }
+    state.waiting = std::mem::take(&mut state.waiting).into_iter().filter_map(|key| now(&key).unwrap_or(Some(key))).collect();
+    if joined {
+        return;
+    }
+    let presets = &session.tools.presets;
+    let follow = |brushes: &[BrushRef]| -> Vec<BrushRef> {
+        let place = |brush: &BrushRef| match now(&key_of(brush)) {
+            None => Some(brush.clone()),
+            Some(Some(key)) => stored(&key),
+            Some(None) => (!exists(presets, brush)).then(|| brush.clone()),
+        };
+        let mut out = Vec::new();
+        for brush in brushes.iter().filter_map(place) {
+            if !out.contains(&brush) {
+                out.push(brush);
+            }
+        }
+        out
+    };
+    let prefs = session.prefs();
+    let (pinned, mut recent) = (follow(&prefs.pinned_brushes), follow(&prefs.recent_brushes));
+    recent.retain(|brush| !pinned.contains(brush));
+    if pinned != prefs.pinned_brushes || recent != prefs.recent_brushes {
+        session.prefs.edit(|p| (p.pinned_brushes, p.recent_brushes) = (pinned, recent));
+    }
+}
+
 fn pointer_on_panel(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     let Some((viewport, area)) = app.ui.recent_brushes.area else { return false };
     let pointer = ctx.input_for(viewport, |i| i.pointer.hover_pos());
-    pointer.is_some_and(|at| area.contains(at)) && crate::panel_docking::is_shown(app, "recentBrushes")
+    pointer.is_some_and(|at| area.contains(at)) && crate::panel_docking::is_front(app, "recentBrushes")
 }
 
-/// Drops the oldest past [`RECENT`]; the ones with no preset go first. A name without a preset is otherwise kept, as
-/// its library may load later.
-fn trim(recent: &mut Vec<String>, presets: &[BrushPreset]) {
-    while recent.len() > RECENT {
-        let gone = recent.iter().rposition(|name| !exists(presets, name)).unwrap_or(recent.len() - 1);
-        recent.remove(gone);
-    }
+/// Drops the oldest past [`RECENT`]. The ones without a preset, whose library may load later, are counted on their own,
+/// so they push no brush out and no brush pushes them out.
+fn trim(recent: &mut Vec<BrushRef>, presets: &[BrushPreset]) {
+    let (mut here, mut away) = (0, 0);
+    recent.retain(|brush| {
+        let count = if exists(presets, brush) { &mut here } else { &mut away };
+        *count += 1;
+        *count <= RECENT
+    });
 }
 
-fn exists(presets: &[BrushPreset], name: &str) -> bool {
-    presets.iter().any(|preset| preset.name == name)
-}
-
-/// Pins the preset `name` after the pinned ones, or puts it back in front of the recent ones.
-fn set_pinned(app: &mut PhotocraftApp, name: &str, on: bool) {
+/// Pins the preset of `key` after the pinned ones, or puts it back in front of the recent ones.
+fn set_pinned(app: &mut PhotocraftApp, key: &BrushKey, on: bool) {
+    let Some(brush) = stored(key) else { return };
     let prefs = app.session.prefs();
-    if prefs.pinned_brushes.iter().any(|pinned| pinned == name) == on {
+    if prefs.pinned_brushes.contains(&brush) == on {
         return;
     }
     let (mut pinned, mut recent) = (prefs.pinned_brushes.clone(), prefs.recent_brushes.clone());
-    pinned.retain(|kept| kept != name);
-    recent.retain(|kept| kept != name);
+    pinned.retain(|kept| *kept != brush);
+    recent.retain(|kept| *kept != brush);
     if on {
-        pinned.push(name.to_owned());
+        pinned.push(brush);
     } else {
-        recent.insert(0, name.to_owned());
+        recent.insert(0, brush);
         trim(&mut recent, &app.session.tools.presets);
     }
     app.session.prefs.edit(|p| (p.pinned_brushes, p.recent_brushes) = (pinned, recent));
@@ -112,25 +189,24 @@ fn set_pinned(app: &mut PhotocraftApp, name: &str, on: bool) {
 #[derive(Clone, MemoProps)]
 struct Lists<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
-    pinned: &'a [String],
-    recent: &'a [String],
+    pinned: &'a [BrushKey],
+    recent: &'a [BrushKey],
     parts: BrushCardParts,
 }
 
 /// The pinned presets under their head, then the recent ones; a list with none has no head.
 fn rows(lists: &Lists<'_>, env: &Env) -> Vec<PresetRow<BrushKey>> {
     let mut rows = Vec::new();
-    for (label, names, pinned) in [(tl!("Pinned"), lists.pinned, true), (tl!("Recent"), lists.recent, false)] {
-        let presets: Vec<&BrushPreset> = names.iter().filter_map(|name| lists.presets.iter().find(|preset| preset.name == *name)).collect();
+    for (label, keys, pinned, most) in [(tl!("Pinned"), lists.pinned, true, usize::MAX), (tl!("Recent"), lists.recent, false, RECENT)] {
+        let presets: Vec<_> = keys.iter().filter_map(|key| Some((key, key.preset_in(lists.presets)?))).take(most).collect();
         if presets.is_empty() {
             continue;
         }
         let head = BrushKey::Folder { group: if pinned { "pinned" } else { "recent" }.to_owned(), folder: Vec::new() };
         rows.push(PresetRow::group(head, label, 0));
-        rows.extend(presets.into_iter().map(|preset| {
-            let key = BrushKey::Preset(preset.name.clone());
+        rows.extend(presets.into_iter().map(|(key, preset)| {
             let size = f64::from(preset.brush.size);
-            brush_row(key, preset.name.clone(), 1, size, lists.parts, env, &paint_of(&preset.brush)).mark(pinned)
+            brush_row(key.clone(), preset.name.clone(), 1, size, lists.parts, env, &paint_of(&preset.brush)).mark(pinned)
         }));
     }
     rows
@@ -140,8 +216,8 @@ fn rows(lists: &Lists<'_>, env: &Env) -> Vec<PresetRow<BrushKey>> {
 #[derive(MemoProps)]
 struct PanelProps<'a> {
     presets: &'a Tracked<Arc<Vec<BrushPreset>>>,
-    pinned: &'a [String],
-    recent: &'a [String],
+    pinned: &'a [BrushKey],
+    recent: &'a [BrushKey],
     current: Option<BrushKey>,
     state: &'a mut Tracked<PresetState<BrushKey>>,
     out: Outbox<'a, Vec<PresetEvent<BrushKey>>>,
@@ -151,11 +227,13 @@ struct PanelProps<'a> {
 pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     app.ui.recent_brushes.area = Some((ui.ctx().viewport_id(), ui.max_rect()));
     let mut sent = Vec::new();
+    let keys = |brushes: &[BrushRef]| brushes.iter().map(key_of).collect::<Vec<_>>();
     let prefs = app.session.prefs();
+    let (pinned, recent) = (keys(&prefs.pinned_brushes), keys(&prefs.recent_brushes));
     let props = PanelProps {
         presets: &app.session.tools.presets,
-        pinned: &prefs.pinned_brushes,
-        recent: &prefs.recent_brushes,
+        pinned: &pinned,
+        recent: &recent,
         current: current_key(&app.session.tools),
         state: &mut app.ui.recent_brushes_panel,
         out: Outbox::new(&mut sent),
@@ -165,10 +243,10 @@ pub(crate) fn panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         match event {
             PresetEvent::Select { key, .. } => run_picks(app, vec![BrushPick::Select(key)], &[]),
             PresetEvent::Activate { key, .. } => run_picks(app, vec![BrushPick::Activate(key)], &[]),
-            PresetEvent::Mark { target: BrushKey::Preset(name), on, .. } => set_pinned(app, &name, on),
-            PresetEvent::Menu { target: BrushKey::Preset(name), command, .. } if command == TOGGLE_PIN => {
-                let pinned = app.session.prefs().pinned_brushes.contains(&name);
-                set_pinned(app, &name, !pinned);
+            PresetEvent::Mark { target, on, .. } => set_pinned(app, &target, on),
+            PresetEvent::Menu { target, command, .. } if command == TOGGLE_PIN => {
+                let on = !pinned.contains(&target);
+                set_pinned(app, &target, on);
             }
             _ => {}
         }
@@ -184,9 +262,9 @@ fn show_panel(props: &mut PanelProps<'_>, ui: &mut egui::Ui) {
         .delete_keys(false)
         .mark(PresetMark::new(IconId::new("star_filled"), IconId::new("star"), tl!("Pin {row}")).on_tone(Tone::Warn).tooltip(tl!("Pin")))
         .row_menu(PresetRowMenu::Host)
-        .row_items(move |key| match key {
-            BrushKey::Preset(name) => vec![Entry::new(TOGGLE_PIN.to_owned(), if pinned.contains(name) { tl!("Unpin") } else { tl!("Pin") })],
-            _ => Vec::new(),
+        .row_items(move |key| match key.preset_name() {
+            Some(_) => vec![Entry::new(TOGGLE_PIN.to_owned(), if pinned.contains(key) { tl!("Unpin") } else { tl!("Pin") })],
+            None => Vec::new(),
         })
         .empty(tl!("No brushes used yet."));
     if let Some(current) = props.current.clone() {

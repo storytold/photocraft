@@ -365,6 +365,7 @@ impl eframe::App for PhotocraftApp {
     fn on_exit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::perf_report::cancel(self);
+        crate::brush_panel::recent::flush(self);
         if let Err(err) = tool_memory::save_on_exit(self) {
             log::warn!("Preferences: could not save the final tool state: {err}");
         }

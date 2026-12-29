@@ -117,6 +117,7 @@ fn tip_only() -> BrushCardParts {
 /// the new tool. The size is noted as used, fractions too; the row rounds it for display. The state is written only
 /// when it changes, so the picker's views replay at rest.
 pub(crate) fn note_recent(app: &mut PhotocraftApp) {
+    crate::brush_panel::recent::follow(&mut app.session, &mut app.ui.recent_brushes);
     let tools = &app.session.tools;
     let tool = app.ui.tool;
     let owns_brush = crate::paint_mouse::has_brush_picker(tool) && app.ui.brush_tool == tool;
