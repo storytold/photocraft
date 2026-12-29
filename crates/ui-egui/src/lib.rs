@@ -2184,3 +2184,6 @@ mod guide_layout_preview_color_tests;
 
 #[cfg(test)]
 mod new_artboard_size_fields_tests;
+
+#[cfg(test)]
+mod twirl_grid_preview_tests;

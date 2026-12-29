@@ -82,6 +82,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         DE_INTERLACE => de_interlace(params),
         TRACE_CONTOUR => trace_contour(params),
         "filter.stylize.tiles" => tiles(params),
+        "filter.distort.twirl" => twirl(params),
         super::COLOR_HALFTONE => color_halftone(params),
         _ if crate::blur_pins::handles(command) => {
             if let Some((kind, bounds, start)) = crate::blur_pins::initial(app, command) {
@@ -1113,6 +1114,17 @@ fn mezzotint(params: &mut [Param]) {
     for index in starts {
         *p = p.clone().separated_at(index);
     }
+}
+
+#[path = "distort_grid.rs"]
+mod distort_grid;
+
+/// Twirl's cross of grid lines (#32297): one line across and one down, twisted by the dialog's current Angle.
+fn twirl(params: &mut Vec<Param>) {
+    params.push(distort_grid::row("__twirlGrid", Label::from(tl!("Twirl preview")), 2, |fields, u, v| {
+        let angle = fields.number("angle").unwrap_or(50.0) as f32;
+        photocraft_algo::twirl_point(u, v, angle)
+    }));
 }
 
 #[cfg(test)]
