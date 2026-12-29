@@ -202,6 +202,8 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
             }
         }
         let Some(mut h) = harness_on(doc, gpu, delete) else { return };
+        // It floats over the shaded area.
+        h.state_mut().ui.panels.context_task_bar = false;
         let idle = on_screen(&mut h, [RED])[0];
         assert!(idle[0].abs_diff(idle[1]) < 40, "nothing before the crop starts: {idle:?}");
         h.state_mut().ui.tool_options.crop.shield.auto_center_preview = false;
