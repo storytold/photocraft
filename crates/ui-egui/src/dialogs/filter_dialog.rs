@@ -904,7 +904,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
-            p = crystallize_size_row(command, p);
+            p = whole_cell_size_row(command, p);
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -2415,9 +2415,11 @@ fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
 }
 
-/// Crystallize's cell size is a whole number (#27711).
-fn crystallize_size_row(command: &str, p: Param) -> Param {
-    if command == "filter.pixelate.crystallize" && p.key == "cellSize" { p.decimals(0) } else { p }
+/// Filters whose cell size is a whole number, from the field and from the slider (#27711, #31654).
+const WHOLE_CELL_SIZE: [&str; 2] = ["filter.pixelate.crystallize", "filter.pixelate.pointillize"];
+
+fn whole_cell_size_row(command: &str, p: Param) -> Param {
+    if WHOLE_CELL_SIZE.contains(&command) && p.key == "cellSize" { p.decimals(0) } else { p }
 }
 
 /// Radial Blur's Amount is a whole number from the slider too (#30142).
@@ -2436,9 +2438,9 @@ fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: 
     }
 }
 
-/// A size remembered with a fraction runs as the whole number Crystallize's field shows (#27711).
-fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
-    if command == "filter.pixelate.crystallize"
+/// A size remembered with a fraction runs as the whole number the field shows (#27711, #31654).
+fn apply_whole_cell_size(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if WHOLE_CELL_SIZE.contains(&command)
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
@@ -2551,7 +2553,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
             }
         }
     }
-    apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_cell_size(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
