@@ -343,34 +343,41 @@ fn outside_weights(outer: Rect, area: Rect, selection: Option<&Surface>, ctl: &I
     if channels == 0 {
         return Err(Error::InvalidGeometry);
     }
-    // Where the selection stores no tiles its coverage is its default. A default of 0 adds nothing, so only the stored
-    // tiles are read: a small selection on a large canvas doesn't scan the whole canvas.
-    let scan = if selection.default_pixel().first().is_none_or(|&d| d == 0.) { outer.intersect(&selection.tile_bounds()) } else { outer };
-    // Rows are read in pieces, so that a wide selection needs no more scratch than this.
-    const PIECE: i32 = 4096;
-    let (mut all, mut half) = (0., 0.);
+    // Where the selection stores no tiles its coverage is its default: those pixels are counted by area, and only the
+    // stored tiles are read, each replacing the default for its own pixels. A small selection (or a stored corner of
+    // an inverted one) on a large canvas doesn't scan the whole canvas.
+    let default = selection.default_pixel().first().copied().unwrap_or(0.);
+    if !default.is_finite() {
+        return Err(Error::NonFiniteSample);
+    }
+    let dk = f64::from(default.clamp(0., 1.));
+    let dh = if dk >= 0.5 { 1. } else { 0. };
+    let count = (size(outer) - size(area)).max(0.);
+    let (mut all, mut half) = (dk * count, dh * count);
     let mut row = Vec::new();
-    row.try_reserve_exact(PIECE as usize * channels).map_err(|_| Error::Allocation)?;
-    for y in scan.y0..scan.y1 {
+    row.try_reserve_exact(photocraft_geom::TILE_SIZE as usize * channels).map_err(|_| Error::Allocation)?;
+    for (coord, _) in selection.tiles() {
+        let tile = coord.rect().intersect(&outer);
+        if tile.is_empty() {
+            continue;
+        }
         check(ctl)?;
-        let spans =
-            if (area.y0..area.y1).contains(&y) { [(scan.x0, area.x0.min(scan.x1)), (area.x1.max(scan.x0), scan.x1)] } else { [(scan.x0, scan.x1), (0, 0)] };
-        for (start, end) in spans {
-            let mut x = start;
-            while x < end {
-                let stop = end.min(x.saturating_add(PIECE));
-                selection.read_region_into(Rect::new(x, y, stop, y + 1), &mut row);
+        for y in tile.y0..tile.y1 {
+            let spans =
+                if (area.y0..area.y1).contains(&y) { [(tile.x0, area.x0.min(tile.x1)), (area.x1.max(tile.x0), tile.x1)] } else { [(tile.x0, tile.x1), (0, 0)] };
+            for (start, end) in spans {
+                if start >= end {
+                    continue;
+                }
+                selection.read_region_into(Rect::new(start, y, end, y + 1), &mut row);
                 for coverage in row.iter().step_by(channels) {
                     if !coverage.is_finite() {
                         return Err(Error::NonFiniteSample);
                     }
-                    let k = coverage.clamp(0., 1.);
-                    all += f64::from(k);
-                    if k >= 0.5 {
-                        half += 1.;
-                    }
+                    let k = f64::from(coverage.clamp(0., 1.));
+                    all += k - dk;
+                    half += if k >= 0.5 { 1. } else { 0. } - dh;
                 }
-                x = stop;
             }
         }
     }
@@ -656,9 +663,9 @@ mod tests {
     }
 
     #[test]
-    /// The empty pixels around a layer under a small selection on a large canvas: only the rows of the selection's
-    /// stored tiles are read, and the weights are those of the selected pixels. A selection whose default coverage is
-    /// not 0 still counts every pixel outside its tiles.
+    /// The empty pixels around a layer under a small selection on a large canvas: only the selection's stored tiles
+    /// are read, and the weights are those of the selected pixels. A selection whose default coverage is not 0 (an
+    /// inverted one) counts every pixel outside its tiles by area, also without reading them.
     fn outside_weights_read_only_the_selections_tiles() {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         let outer = Rect::new(0, 0, 5000, 5000);
@@ -666,19 +673,20 @@ mod tests {
         let gray = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
         let mut selection = Surface::new(gray);
         selection.fill_rect(Rect::new(0, 0, 20, 10), &[1.]);
-        let rows = AtomicUsize::new(0);
+        let checks = AtomicUsize::new(0);
         let count = || {
-            rows.fetch_add(1, SeqCst);
+            checks.fetch_add(1, SeqCst);
             false
         };
         let ctl = Interrupt::cancel_only(&count);
         assert_eq!(outside_weights(outer, area, Some(&selection), &ctl).unwrap(), (100., 100.));
-        let tile = photocraft_geom::TILE_SIZE as usize;
-        assert!(rows.load(SeqCst) <= tile, "{} rows read for a selection one tile high", rows.load(SeqCst));
+        assert!(checks.load(SeqCst) <= 2, "{} tiles read for a selection in one tile", checks.load(SeqCst));
 
         let mut inverse = Surface::with_default(gray, &[1.]);
         inverse.fill_rect(Rect::new(0, 0, 20, 10), &[0.]);
-        let (all, half) = outside_weights(outer, area, Some(&inverse), &Interrupt::NONE).unwrap();
+        checks.store(0, SeqCst);
+        let (all, half) = outside_weights(outer, area, Some(&inverse), &ctl).unwrap();
+        assert!(checks.load(SeqCst) <= 2, "{} tiles read for an inverted selection with one stored tile", checks.load(SeqCst));
         let want = 5000. * 5000. - 200.;
         assert_eq!((all, half), (want, want));
     }
