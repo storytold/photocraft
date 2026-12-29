@@ -476,3 +476,7 @@ mod new_layer_opacity_tooltip_tests;
 #[cfg(test)]
 #[path = "new_adjustment_layer_step_tests.rs"]
 mod new_adjustment_layer_step_tests;
+
+#[cfg(test)]
+#[path = "gradient_fill_new_layer_step_tests.rs"]
+mod gradient_fill_new_layer_step_tests;
