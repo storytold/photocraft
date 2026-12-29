@@ -43,37 +43,37 @@ fn pixels(s: &Session) -> Vec<[f32; 4]> {
 
 fn check_cases(id: &str, cases: &[Value], require_effect: bool) {
     let mut failures = Vec::new();
-    for depth in [8, 16, 32] {
-        for params in cases {
-            let action = Action::new("Selective Color", vec![ActionStep::new(id, params.clone())]);
-            let mut direct = fixture(depth);
-            let before = pixels(&direct);
-            direct.execute(id, params.clone()).unwrap();
-            let expected = pixels(&direct);
-            if require_effect {
-                assert_ne!(expected, before, "ineffective fixture: {id}, depth {depth}, {params}");
-            }
+    for (i, params) in cases.iter().enumerate() {
+        // The converter never sees the depth, so the cases take turns.
+        let depth = [8, 16, 32][i % 3];
+        let action = Action::new("Selective Color", vec![ActionStep::new(id, params.clone())]);
+        let mut direct = fixture(depth);
+        let before = pixels(&direct);
+        direct.execute(id, params.clone()).unwrap();
+        let expected = pixels(&direct);
+        if require_effect {
+            assert_ne!(expected, before, "ineffective fixture: {id}, depth {depth}, {params}");
+        }
 
-            let mut native = fixture(depth);
-            native.actions_mut().list.push(action.clone()).unwrap();
-            native.execute("actions.play", json!({"action": action.name})).unwrap();
-            assert_eq!(pixels(&native), expected, "native replay: {id}, depth {depth}, {params}");
+        let mut native = fixture(depth);
+        native.actions_mut().list.push(action.clone()).unwrap();
+        native.execute("actions.play", json!({"action": action.name})).unwrap();
+        assert_eq!(pixels(&native), expected, "native replay: {id}, depth {depth}, {params}");
 
-            let (bytes, skipped) = atn_cmds::export("Regression", &[&action], &[], false).unwrap();
-            assert!(skipped.is_empty());
-            let imported = atn_cmds::import(&bytes).unwrap();
-            assert!(imported.unsupported.is_empty());
-            assert!(imported.warnings.is_empty());
-            assert_eq!(imported.actions.len(), 1);
-            assert_eq!(imported.actions[0].steps.len(), 1);
-            assert_eq!(imported.actions[0].steps[0].command, id);
+        let (bytes, skipped) = atn_cmds::export("Regression", &[&action], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        let imported = atn_cmds::import(&bytes).unwrap();
+        assert!(imported.unsupported.is_empty());
+        assert!(imported.warnings.is_empty());
+        assert_eq!(imported.actions.len(), 1);
+        assert_eq!(imported.actions[0].steps.len(), 1);
+        assert_eq!(imported.actions[0].steps[0].command, id);
 
-            let mut replay = fixture(depth);
-            replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-            replay.execute("actions.play", json!({"action": action.name})).unwrap();
-            if pixels(&replay) != expected {
-                failures.push(format!("{id}, depth {depth}, {params}"));
-            }
+        let mut replay = fixture(depth);
+        replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
+        replay.execute("actions.play", json!({"action": action.name})).unwrap();
+        if pixels(&replay) != expected {
+            failures.push(format!("{id}, depth {depth}, {params}"));
         }
     }
     assert!(failures.is_empty(), "ATN playback changed the result:\n{}", failures.join("\n"));

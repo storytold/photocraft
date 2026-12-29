@@ -93,6 +93,7 @@ fn an_unknown_id_is_refused_and_changes_nothing() {
     assert_eq!(names(&s), before);
 }
 
+/// The copy's name follows its source's. It is numbered and put last (#31495).
 #[test]
 fn a_paragraph_style_copy_still_follows_its_source() {
     let (mut s, _, _) = session();
@@ -103,5 +104,5 @@ fn a_paragraph_style_copy_still_follows_its_source() {
     }
     s.execute("type.paragraphStyle.duplicate", json!({"id": first})).unwrap();
     let names: Vec<String> = s.active().unwrap().doc.text_styles.paragraph.iter().map(|d| d.name.clone()).collect();
-    assert_eq!(names, ["Title", "Title copy", "Quote"]);
+    assert_eq!(names, ["Title", "Quote", "Title  Copy 1"]);
 }
