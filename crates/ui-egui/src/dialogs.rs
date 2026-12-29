@@ -94,6 +94,7 @@ pub(crate) mod params {
         paragraph_text_size, raw_options_ui, rename_layers_ui, smart_filter_dialog, snapshot_dialog, stack_dialog, stroke_ui,
     };
     use crate::canvas::document_display::CanvasHost;
+    use crate::type_tool::hyphenation_dialog;
 
     /// Judges a held OK: a refusal's label, or `Ok`.
     type OkCheck = fn(&mut PhotocraftApp, &ParamResult) -> Result<(), Label>;
@@ -192,6 +193,7 @@ pub(crate) mod params {
         },
         ParamFamily { check: Some(equalize_ui::check), cancel: Some(equalize_ui::cancel), ..ParamFamily::new(equalize_ui::owns, equalize_ui::run) },
         ParamFamily { check: Some(paragraph_text_size::check), ..ParamFamily::new(paragraph_text_size::owns, paragraph_text_size::run) },
+        ParamFamily { document: Some(hyphenation_dialog::document), ..ParamFamily::new(hyphenation_dialog::owns, hyphenation_dialog::run) },
         ParamFamily {
             check: Some(crate::transform_tool::check_custom_grid),
             ..ParamFamily::new(crate::transform_tool::owns_custom_grid, crate::transform_tool::run_custom_grid)
@@ -492,6 +494,7 @@ pub(crate) mod params {
                     // An editor of Record Again or of a paused menu step: its answer is judged as the step requires, with the
                     // values OK runs.
                     let params = crate::filter_dialog::command_params(&result.key, &result.fields);
+                    let params = crate::dialogs::convert_profile_smart_alert::with_recorded(app, &result.key, params);
                     // Refuse blank Define Pattern and Brush Preset names before checking the step.
                     let named = params.as_object().map_or(Ok(()), |fields| crate::dialogs::define_name::check(app, &result.key, fields));
                     named.and_then(|()| crate::actions::check_editor(app, id, &result.key, &params).map_err(Label::from))
@@ -717,6 +720,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
+    delete_layer_comp_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -742,6 +746,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     purge_prompt::answer,
     mode_change_vibrance::answer,
     grayscale_mode_prompt::answer,
+    convert_profile_smart_alert::answer,
     preset_group_prompt::answer,
     layer_style::pattern_field::answer_delete,
     crate::panels::preset_browser::answer_tool_preset_delete,
@@ -764,6 +769,7 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     crate::perf_report::answer,
     crate::actions::library::answer,
     crate::workspace_ui::answer_reset_par,
+    crate::workspace_ui::answer_delete,
     crate::workspace_ui::answer_replace,
 ];
 
@@ -857,8 +863,14 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Emboss's Angle typed past its range (#29756).
+    crate::filter_dialog::emboss_angle::show_alert(app, ctx);
+    // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
+    match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
     shadows_highlights_dialog::show_alert(app, ctx);
+    // The Hyphenation dialog's Preview follows its values and ends with it (#29152).
+    crate::type_tool::hyphenation_dialog::follow(app);
 }
 
 /// One pass of the dialogs: the guide edit follows its dialog, the filter preview and the Preferences window are fed, the
@@ -1035,6 +1047,10 @@ const ENGINE_READ: &[&str] = &[
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
 const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
 
+/// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
+/// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.
+const DIALOG_DEFAULTS: &[&str] = &[auto_color_options::DEFAULTS];
+
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).
 const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE_PREFS];
@@ -1042,7 +1058,7 @@ const ENGINE_READ_SHARED: &[&str] = &[photocraft_engine::atn_cmds::CAF_WORKSPACE
 /// Where the remembered value of the preference entry `key` goes: `None` keeps it in `Preferences.dialogs`, else the
 /// scope it moves to. Order: keep, then route, then the generic `photocraft.<key>`.
 fn memory_destination(key: &str) -> Option<String> {
-    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
+    if ENGINE_READ.contains(&key) || PANEL_VIEWS.contains(&key) || DIALOG_DEFAULTS.contains(&key) || WARNING_DIALOG_KEYS.contains(&key) {
         return None;
     }
     // The keys the app passes to a workspace or dialog (`select.refineEdge.workspace`, `edit.contentAwareFill.workspace`,
@@ -1079,7 +1095,7 @@ fn convert_blend_mode(key: &str, value: &mut Value) {
 }
 
 /// Moves the dialogs' last-used values out of `Preferences.dialogs` into the remembered section of `host`, once, before
-/// the first frame. Entries the engine reads, the panels' own views and the don't-show-again entries stay; a second run finds nothing to move
+/// the first frame. Entries the engine reads, the panels' own views, the defaults a dialog reads back itself and the don't-show-again entries stay; a second run finds nothing to move
 /// because every moved entry left `Preferences.dialogs`. An entry that has no table form stays too, and a shared entry
 /// ([`ENGINE_READ_SHARED`]) never replaces what the framework already remembers; a profile without one gets it from
 /// what the framework remembers ([`carry_forward_shared`]).
@@ -1143,6 +1159,7 @@ mod assign_profile_layers_alert_tests;
 mod auto_align_dialog_tests;
 pub(crate) mod auto_align_ui;
 pub(crate) mod auto_blend_ui;
+pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
 pub mod blend_options;
 pub mod blur_pins;
@@ -1205,6 +1222,9 @@ pub(crate) mod conditional_mode_change_dialog;
 pub(crate) mod contact_sheet_ui;
 pub(crate) mod content_credentials_prompt;
 pub mod convert_layers_prompt;
+pub(crate) mod convert_profile_smart_alert;
+#[cfg(test)]
+mod convert_profile_smart_alert_tests;
 pub(crate) mod convert_tool_presets_dialog;
 #[cfg(test)]
 mod convert_tool_presets_dialog_tests;
@@ -1227,6 +1247,7 @@ mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
 pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
+pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
@@ -1305,6 +1326,9 @@ pub mod live_shape_prompt;
 pub(crate) mod manage_missing_fonts;
 pub(crate) mod manage_plugins;
 pub mod mask_trash_prompt;
+pub(crate) mod match_color_amounts;
+#[cfg(test)]
+mod match_color_range_alert_tests;
 pub(crate) mod match_font_ui;
 #[cfg(test)]
 mod merge_channels_order_tests;
@@ -1370,6 +1394,8 @@ pub mod filter_layer_dialog;
 mod mezzotint_type_list_tests;
 pub mod pdf_options_ui;
 pub mod screen_picker;
+#[cfg(test)]
+mod select_mask_targeted_mask_tests;
 pub mod select_mask_ui;
 pub(crate) mod shadows_highlights_dialog;
 pub mod shape_dialog;
@@ -1438,5 +1464,9 @@ pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
 #[cfg(test)]
+mod mezzotint_last_type_tests;
+#[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+#[cfg(test)]
+mod wind_scripted_values_tests;

@@ -25,6 +25,7 @@ use craft::draw::ui::{LINE_WEIGHT_RANGE, RADIUS_RANGE};
 use craft::imaging::ui::select::MagneticSettings;
 use craft::ui::bars::ConstraintFields;
 use photocraft_engine::BrushSettings;
+use photocraft_engine::type_cmds::{TYPE_SIZE_MAX_PT, TYPE_SIZE_MIN_PT};
 use serde_json::{Map, Value, json};
 
 use crate::PhotocraftApp;
@@ -141,6 +142,8 @@ fn changed(o: &ToolOptions) -> Value {
     };
     forget_reference_point(&mut now);
     forget_reference_point(&mut def);
+    forget_content_aware(&mut now);
+    forget_content_aware(&mut def);
     let mut diff: Map<String, Value> = now.into_iter().filter(|(k, v)| def.get(k) != Some(v)).collect();
     // A null is dropped by the settings writer. Give the legacy shared state a durable marker.
     if o.shape_stroke_memory.is_none() {
@@ -160,6 +163,14 @@ fn changed(o: &ToolOptions) -> Value {
 fn forget_reference_point(options: &mut Map<String, Value>) {
     if let Some(transform) = options.get_mut("transform").and_then(Value::as_object_mut) {
         transform.remove("showReferencePoint");
+    }
+}
+
+/// Content-Aware Scale's remembered Amount, Protect and Protect Skin Tones last for the running app only: the issue
+/// (#30921) left a restart unmeasured, so a launch opens at today's 100 %, None and off.
+fn forget_content_aware(options: &mut Map<String, Value>) {
+    for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+        options.remove(key);
     }
 }
 
@@ -717,6 +728,7 @@ pub fn restore(app: &mut PhotocraftApp) {
         upgrade(&mut saved);
         if let Some(saved) = saved.as_object_mut() {
             forget_reference_point(saved);
+            forget_content_aware(saved);
             drop_unreadable_edges(saved);
             if !saved.is_empty()
                 && let Ok(Value::Object(mut cur)) = serde_json::to_value(&app.ui.tool_options)
@@ -775,6 +787,7 @@ pub(crate) fn upgrade(value: &mut Value) {
     upgrade_eyedropper(o);
     upgrade_magnetic(o);
     upgrade_transform(o);
+    upgrade_tone(o);
     upgrade_shared_fill(o);
     upgrade_shared_strength(o);
     upgrade_selection_edges(o);
@@ -948,6 +961,20 @@ fn upgrade_magnetic(o: &mut Map<String, Value>) {
     }
 }
 
+/// Dodge and Burn shared one Range, Exposure and Protect Tones; each has its own now (#33244).
+fn upgrade_tone(o: &mut Map<String, Value>) {
+    for (old, key, reads) in [
+        ("tone_range", "range", Value::is_string as fn(&Value) -> bool),
+        ("exposure", "exposure", |v| v.as_f64().is_some_and(|v| (v as f32).is_finite())),
+        ("protect_tones", "protect_tones", Value::is_boolean),
+    ] {
+        if let Some(v) = o.remove(old).filter(reads) {
+            put(o, &["dodge"], key, v.clone());
+            put(o, &["burn"], key, v);
+        }
+    }
+}
+
 /// The marquees and lassos shared one Feather, and one Anti-alias with Outline Fill (`selection_anti_alias`): each
 /// tool starts from the value it showed. A tool preset then applies only its own tool's.
 fn upgrade_selection_edges(o: &mut Map<String, Value>) {
@@ -1042,6 +1069,19 @@ pub(crate) fn style_range(style: &str) -> std::ops::RangeInclusive<f32> {
     if style == "fixedSize" { 1.0..=ConstraintFields::SIZE_MAX as f32 } else { *ratio.start() as f32..=*ratio.end() as f32 }
 }
 
+/// Brings Dodge's and Burn's Exposure into 1..=100 and a Range the engine would refuse back to
+/// Midtones, for the remembered options (`sanitize`) and for a tool preset's (`select_tool_preset`).
+pub(crate) fn sanitize_tone(o: &mut ToolOptions) {
+    let d = ToolOptions::default();
+    for (tone, d) in [(&mut o.dodge, d.dodge), (&mut o.burn, d.burn)] {
+        tone.exposure = if tone.exposure.is_nan() { d.exposure } else { tone.exposure.clamp(1.0, 100.0) };
+        // The engine refuses a stroke with any other Range.
+        if !matches!(tone.range.as_str(), "shadows" | "midtones" | "highlights") {
+            tone.range = d.range;
+        }
+    }
+}
+
 /// Bring remembered options into the ranges their options-bar fields allow, so a hand-edited or
 /// damaged file can't start a tool with a value its own controls could never set (a 1e30 px
 /// feather, a 0-sided polygon). A NaN (JSON can't hold one, but it costs nothing to rule out)
@@ -1063,7 +1103,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     }
     drop_default_edges(o);
     fit(&mut o.fill_opacity, 1.0, 100.0, d.fill_opacity);
-    fit(&mut o.type_size, 0.1, 1296.0, d.type_size);
+    fit(&mut o.type_size, TYPE_SIZE_MIN_PT as f32, TYPE_SIZE_MAX_PT as f32, d.type_size);
     fit(&mut o.pattern_stamp_scale, 1.0, 1000.0, d.pattern_stamp_scale);
     fit(&mut o.pattern_stamp_angle, -180.0, 180.0, d.pattern_stamp_angle);
     fit(&mut o.patch_structure, 1.0, 7.0, d.patch_structure);
@@ -1071,7 +1111,7 @@ pub(crate) fn sanitize(o: &mut ToolOptions) {
     fit(&mut o.patch_diffusion, 1.0, 7.0, d.patch_diffusion);
     fit(&mut o.cam_structure, 1.0, 7.0, d.cam_structure);
     fit(&mut o.cam_color, 0.0, 10.0, d.cam_color);
-    fit(&mut o.exposure, 1.0, 100.0, d.exposure);
+    sanitize_tone(o);
     fit(&mut o.strength, 1.0, 100.0, d.strength);
     fit(&mut o.sharpen_strength, 1.0, 100.0, d.sharpen_strength);
     fit(&mut o.smudge_strength, 1.0, 100.0, d.smudge_strength);
@@ -1225,6 +1265,10 @@ mod tests {
                 "smudge_strength": 20.0,
                 "transform_reference_point": true,
                 "pen_rubber_band": true,
+                "tone_range": "highlights",
+                "exposure": 20.0,
+                "protect_tones": false,
+                "burn": {"exposure": 30.0},
             }
         });
         let mut session = photocraft_engine::Session::new();
@@ -1244,6 +1288,9 @@ mod tests {
         assert_eq!((o.strength, o.sharpen_strength, o.smudge_strength), (80.0, 80.0, 20.0), "the shared Strength fills the tools without their own");
         assert!(app.session.prefs().tools.show_reference_point);
         assert!(o.path_options.rubber_band);
+        // Dodge and Burn each take the values they shared (#33244).
+        assert_eq!((o.dodge.range.as_str(), o.dodge.exposure, o.dodge.protect_tones), ("highlights", 20.0, false));
+        assert_eq!((o.burn.range.as_str(), o.burn.exposure, o.burn.protect_tones), ("highlights", 30.0, false));
 
         // A save after any change writes the new keys only.
         app.ui.tool_options.magic_wand_tolerance = 1.0;
@@ -1251,8 +1298,19 @@ mod tests {
         persist(&mut app, &ctx);
         let saved: Value = serde_json::from_str(&app.session.prefs_to_json()).unwrap();
         let options = &saved["toolOptions"];
-        for old in ["crop_ratio", "crop_width", "crop_overlay", "eyedropper_size", "magnetic_width", "strength", "transform_reference_point", "pen_rubber_band"]
-        {
+        for old in [
+            "crop_ratio",
+            "crop_width",
+            "crop_overlay",
+            "eyedropper_size",
+            "magnetic_width",
+            "strength",
+            "transform_reference_point",
+            "pen_rubber_band",
+            "tone_range",
+            "exposure",
+            "protect_tones",
+        ] {
             assert!(options.get(old).is_none(), "{old} is written back");
         }
         assert!(options.get("crop").is_some() && options.get("eyedropper").is_some());
@@ -1266,6 +1324,38 @@ mod tests {
         let mut preset = json!({"crop_ratio": "whr", "crop_width": "1 furlong"});
         upgrade(&mut preset);
         assert_eq!(preset, json!({"crop": {"ratio": "size"}}), "a length that does not read is dropped");
+    }
+
+    /// Content-Aware Scale's remembered options last for the running app only (#30921 left a restart unmeasured): a
+    /// save leaves them out, and a launch ignores them in preferences an earlier build wrote.
+    #[test]
+    fn content_aware_scale_options_do_not_survive_a_restart() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.ui.tool_options.content_aware_amount = 30.0;
+        app.ui.tool_options.content_aware_protect = Some("Mask".into());
+        app.ui.tool_options.content_aware_skin_tones = true;
+        app.ui.tool_options.magic_wand_tolerance = 42.5;
+        let ctx = app.ctx().clone();
+        persist(&mut app, &ctx);
+        let saved = app.session.prefs().tool_options.clone();
+        assert_eq!(saved["magic_wand_tolerance"], Value::from(42.5), "the other options are still saved");
+        for key in ["content_aware_amount", "content_aware_protect", "content_aware_skin_tones"] {
+            assert!(saved.get(key).is_none(), "{key} is saved");
+        }
+
+        let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        restored.session.prefs.edit(|p| {
+            p.tool_options = json!({
+                "content_aware_amount": 30.0,
+                "content_aware_protect": "Mask",
+                "content_aware_skin_tones": true,
+                "magic_wand_tolerance": 42.5,
+            });
+        });
+        restore(&mut restored);
+        let o = &restored.ui.tool_options;
+        assert_eq!((o.content_aware_amount, o.content_aware_protect.as_deref(), o.content_aware_skin_tones), (100.0, None, false));
+        assert_eq!(o.magic_wand_tolerance, 42.5);
     }
 
     #[test]
@@ -1300,6 +1390,30 @@ mod tests {
             restore(&mut app);
             assert_eq!(app.ui.tool_options.spot_mode, expected);
             assert_eq!(app.ui.tool_options.spot_type, "proximityMatch", "restoring the mode leaves other settings intact");
+        }
+    }
+
+    /// The smallest and largest type size the engine takes are still the size for new type after a restart (#34700); a
+    /// damaged file's size comes back as one it takes.
+    #[test]
+    fn a_remembered_type_size_comes_back_as_chosen() {
+        use photocraft_engine::type_cmds::type_size_in_range;
+        for size in [TYPE_SIZE_MIN_PT as f32, 0.05, 30.0, TYPE_SIZE_MAX_PT as f32] {
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            app.ui.tool_options.type_size = size;
+            let ctx = app.ctx().clone();
+            persist(&mut app, &ctx);
+            let saved = app.session.prefs().tool_options.clone();
+
+            let mut restored = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+            restored.session.prefs.edit(|p| p.tool_options = saved);
+            restore(&mut restored);
+            assert_eq!(restored.ui.tool_options.type_size, size);
+        }
+        for damaged in [-3.0, 0.0, 1e30, f32::NAN] {
+            let mut o = ToolOptions { type_size: damaged, ..ToolOptions::default() };
+            sanitize(&mut o);
+            assert!(type_size_in_range(f64::from(o.type_size)), "{damaged} restored as {}", o.type_size);
         }
     }
 

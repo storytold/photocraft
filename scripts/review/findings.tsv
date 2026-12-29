@@ -1,0 +1,1372 @@
+23758	crates/engine-paint/src/cmd/pick_cmds.rs	Keep the feather when probe coverage exceeds the blur budget.
+23758	crates/engine-paint/src/cmd/pick_cmds.rs	Check stored alpha instead of all channel bytes.
+23758	crates/engine-paint/src/cmd/pick_cmds.rs	Transparent fills still build feather planes for every marquee tile.
+23767	crates/paint/src/dynamics.rs	Drain buffered smoothed points before changing pipeline order.
+23791	crates/ui-egui/src/tool_memory.rs	Reset Choose when an explicit choice makes a temporary tool permanent.
+23791	crates/ui-egui/src/tools/adjustment_brush.rs	Reject off-image mask samples before reading the surface.
+23758	crates/vector/src/lib.rs	Account for feather rounding before rejecting faint fills.
+23758	crates/vector/src/lib.rs	Use the renderer's composite order at the quantization boundary.
+23797	crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs	Keep pending preset letters across successive loads.
+23767	crates/paint/src/dynamics.rs	Do not infer buffered-point origin from coordinate equality.
+23797	crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs	Limit preset reads before allocating the file contents.
+23797	crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs	Keep oversized preset errors in the dialog alert.
+23797	crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs	Oversized preset alert waits for another UI pass.
+23794	crates/engine-core/src/cmd/smartselect_cmds.rs	Do not apply the linear-to-sRGB curve to F32 Lab composites.
+23794	crates/ui-egui/src/tools/object_finder.rs	Recheck the seed when the pointer moves within a shown region.
+23767	crates/paint/src/dynamics.rs	Update the target during untimed smoothing.
+23767	crates/paint/src/dynamics.rs	Apply the catch-up limit per report, not per hold.
+23949	crates/io/src/eps_import.rs	Mark EPS imports as source-read-only.
+24672	crates/engine-core/src/cmd/type_extra_cmds.rs	Validate explicit target lists instead of the current selection.
+24672	crates/engine-core/src/cmd/type_extra_cmds.rs	Kana and Roman Italics enable without the font feature.
+24672	crates/ui-egui/src/menus/view_cmds/dispatch.rs	Read the command’s representative across all selected layers.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Preserve explicit fractional colours in native recordings.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Normalize null default params before recording.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Remove null stops from the endpoint form.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Match the endpoint parser before selecting the toolbox fallback.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Preserve fractional toolbox colours in native recordings.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Translucent toolbox colours are not fixed at recording.
+24780	crates/engine-core/src/cmd/atn_cmds/steps_make.rs	Normalize accepted opaque hex spellings during export.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Check the channel range before choosing hex.
+24780	crates/engine-core/src/cmd/gradient_fill_cmds.rs	Preserve endpoint values when recording the default fade.
+24842	crates/paint/src/presets.rs	Make the Wash opacity limit survive preset selection.
+24804	crates/ui-egui/src/canvas/document_window_title_tests.rs	Compare the complete title-bar label with the OS title.
+24818	crates/ui-egui/src/tools/vector_ui/shapes.rs	Preserve zero shaft weight when an arrowhead is enabled.
+24998	crates/ui-egui/src/panels/actions/runner.rs	Normalize recorded dimensions before opening the sizing dialog.
+24998	crates/ui-egui/src/dialogs/sizing.rs	Seed resolved Image Size dimensions without applying the aspect lock again.
+24998	crates/ui-egui/src/dialogs/sizing.rs	Preserve symbolic Gray through the dialog round trip.
+24998	crates/ui-egui/src/dialogs/sizing.rs	Resolve the omitted Image Size side before rounding.
+24996	crates/ui-egui/src/dialogs/sizing.rs	Open resolution-only steps in pixel units.
+24996	crates/ui-egui/src/dialogs/sizing.rs	Resolution-only actions with Resample on cannot be exported.
+24996	crates/ui-egui/src/dialogs/sizing.rs	Retain print-size intent when reopening at the target DPI.
+24996	crates/ui-egui/src/dialogs/sizing.rs	Align percentage calculations before recording the percentage.
+24998	crates/ui-egui/src/dialogs/sizing.rs	Resolve `keepPrintSize` before seeding the dialog.
+25040	crates/engine-core/src/cmd/automate_cmds.rs	Linux droplets can lose their old `.command` launcher to the error log.
+25040	crates/engine-core/src/cmd/automate_cmds.rs	Require an executable CLI before selecting a candidate.
+25040	crates/engine-core/src/cmd/automate_cmds.rs	Relative PATH entries can produce a launcher that cannot find the CLI.
+25051	crates/algo/src/redeye.rs	Exclude adjoining skin before accepting the narrowed region.
+25051	crates/algo/src/redeye.rs	Keep only the nearest connected region after peeling.
+25094	crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs	Keep the full command catalog for dialog imports.
+25124	crates/ui-egui/src/panels/layer_filter_ui.rs	Refresh the Selected snapshot when no layer is active.
+25173	crates/engine-paint/src/cmd/brush_cmds.rs	Apply the history rim override when hardness is explicit.
+25173	crates/paint/src/render.rs	Exclude pressure-controlled size from measured rim lookup.
+25147	crates/algo/src/transform.rs	Keep footprint estimation independent of the new output bounds.
+25147	crates/ui-egui/src/tools/transform_tool/draw.rs	Preview columns can differ from the committed columns for Bicubic downscales.
+25180	crates/engine-core/src/cmd/type_cmds.rs	Preserve the paragraph style during ordinary deletion too.
+25180	crates/text/src/digits.rs	Do not treat neutral or numeric characters as strong RTL characters.
+25189	crates/ui-egui/src/panels/toolbar_quick_mask_tip.rs	Cancel the pending action when the active document changes.
+25189	crates/ui-egui/src/panels/toolbar_quick_mask_tip.rs	Track document activation, not the tab index.
+25193	crates/ui-egui/src/tools/transform_tool.rs	A degenerate Distort box applies the original warp instead of failing.
+25200	crates/ui-egui/src/tools/brush_picker.rs	Preserve foreground when restoring the preset identity.
+25200	crates/ui-egui/src/tools/brush_picker.rs	Allow zero opacity when restoring the saved brush.
+25200	crates/ui-egui/src/tools/brush_picker.rs	Escape can restore the wrong duplicate preset, so the next update overwrites it.
+25200	crates/ui-egui/src/tools/brush_picker.rs	Escape can leave the square tip on.
+25206	crates/ui-egui/src/tools/brush_picker.rs	Record the tool that owns the current brush.
+25206	crates/ui-egui/src/tools/brush_picker.rs	Preserve fractional sizes in recent entries.
+25200	crates/ui-egui/src/tools/brush_picker.rs	Escape can leave the dual brush size changed.
+25206	crates/ui-egui/src/tools/brush_picker.rs	Stop size restoration when preset selection fails.
+25208	crates/ui-egui/src/menus/bar.rs	Handle reopening when the title is in overflow.
+25208	crates/ui-egui/src/menus/bar.rs	Expire the reveal when its top-level menu closes.
+25208	crates/ui-egui/src/menus/bar.rs	Expire the reveal when overflow replaces a visible menu.
+25207	crates/ui-egui/src/tools/perspective_crop_ctrl_move_tests.rs	Check the rotation, not only the corner distances.
+25193	crates/ui-egui/src/tools/transform_tool/begin.rs	Scale from Warp does not leave Warp for masked Shape layers.
+25185	crates/ui-egui/src/canvas/testing.rs	Drain retained readings when the final pressure is 1.0.
+25384	crates/engine-core/src/prefs/customize.rs	Report only shortcuts that the call actually removes.
+25384	crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs	Apply to All Commands can take a workspace key through a toolbar alternate without warning.
+25384	crates/engine-core/src/prefs/customize.rs	Apply the toolbar edit as a delta in the headless command.
+25384	crates/engine-core/src/prefs/customize.rs	Read the main key separately from the alternates.
+25384	crates/engine-core/src/prefs/customize.rs	Handle null alternate resets before calculating the delta.
+25384	crates/engine-core/src/prefs/customize.rs	Keep generated entries separate from explicit assignments.
+25384	crates/engine-core/src/prefs/customize.rs	Do not use retained workspace keys as new conflict assignments.
+25487	crates/compose/src/effects.rs	Keep gradient stroke coordinates independent of tile size.
+25487	crates/ui-egui/src/jobs_ui.rs	Clear pending opens when the user cancels the whole open queue.
+25487	crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs	Do not roll back a replacement that was saved successfully.
+25487	crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs	Keep restored deletions within the menu-set limit.
+25487	crates/ui-egui/src/tools/transform_tool/commit.rs	Include held warps in unsaved-change detection.
+25487	crates/ui-egui/src/tools/type_tool/font_similar_view_tests.rs	Use the correct row mode in both tests.
+25384	crates/engine-core/src/prefs/customize.rs	Validate propagated alternate counts before committing them.
+25364	crates/ui-egui/src/lib.rs	Focus loss keeps the stale pointer offset.
+25180	crates/ui-egui/src/tools/type_tool/host.rs	Batched typed text skips list detection.
+25659	crates/ui-egui/src/prefs/prefs_ui/customize_toolbar.rs	Exclude every tool from the target group from the new join branch.
+25667	crates/ui-egui/src/canvas/tools/mod.rs	Preserve popup and modal suppression.
+25667	crates/ui-egui/src/canvas/tools/mod.rs	Skip the scroll-bar fallback when another layer covers the pointer.
+25696	crates/ui-egui/src/canvas/gpu_canvas/shaders.rs	Keep reduced background previews visible.
+25696	crates/ui-egui/src/canvas/gpu_canvas/shaders.rs	Use the selected mip's actual dimensions.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Do not start fit tracking after input in the initial pass.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Count keys that shortcut handling consumed as user input in the Open pass.
+25696	crates/ui-egui/src/canvas/background_redraw.rs	A running redraw keeps its level-1 preview after zoom enters the 25–50% band.
+25696	crates/ui-egui/src/canvas/gpu_canvas/shaders.rs	Bound the footprint to the page apron, or drop stale finer pages before drawing.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Do not record the open fit in a pass that a toolbar discard repeats.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Count clipboard events that the shortcut hook leaves as events as user input.
+25698	crates/ui-egui/src/canvas/document_display.rs	Clear the startup fit on user input that does not run the canvas body.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Key the open-fit record by document identity, not canvas index.
+25698	crates/ui-egui/src/canvas/open_fit.rs	Count `Event::PasteImage` as user input in the open-fit check.
+26001	crates/engine-core/src/prefs/customize.rs	Apply tool-key validation to the newly accepted workspace tools.
+26001	crates/engine-core/src/prefs/customize.rs	Include workspace collisions in the returned conflicts.
+26001	crates/io/src/psd_export.rs	Invalidate the preserved lrFX when a layer style is cleared or moved away.
+26001	crates/ui-egui/src/canvas/open_fit.rs	Count routed Tab presses as user input in `used`.
+26001	crates/ui-egui/src/prefs/prefs_ui/shortcuts.rs	Refuse a propagated edit that exceeds the engine's alternate-key limit.
+26001	crates/ui-egui/src/tools/vector_ui/paths_panel.rs	Include saved identity in anchor-selection ownership.
+26001	crates/ui-egui/src/tools/vector_ui/pen.rs	Preserve saved-path identity for no-op Pen commits.
+26001	crates/engine-core/src/cmd/layer_menu_cmds.rs	Invalidate legacy `lrFX` on indexed transfers and effect deletion.
+26001	crates/ui-egui/src/tools/vector_ui/paths_panel.rs	Use the same saved-identity convention after Rename and Select.
+26228	crates/ui-egui/src/tools/type_tool/panel.rs	Keep a caret click scoped to the caret paragraph.
+26372	crates/engine-core/src/cmd/smart_cmds.rs	Include inherited Lock All in the shared lock check.
+26372	crates/engine-core/src/cmd/smart_cmds.rs	Check the explicit conversion target, not the whole selection.
+26372	crates/ui-egui/src/tools/type_tool/panel.rs	Guard list clicks against a text edit owned by another document.
+26372	crates/ui-egui/src/tools/type_tool/values.rs	Include the terminal paragraph when reading a whole-text selection.
+26372	crates/engine-core/src/cmd/type_cmds.rs	Size keys still add an empty history step at their own limits (shown 1 pt, a refused 5 pt step, scaled layers)
+26372	crates/automation/src/server.rs	The confined-session error text contains long runs of spaces
+26372	crates/automation/src/live.rs	Use applied folders for `agent_folders` too.
+26372	crates/engine-core/src/cmd/smart_cmds.rs	Resolve named targets in replacement enablement queries.
+26512	crates/engine-core/src/cmd/cutout_cmds.rs	Saved actions with an explicit `method` now stop at that step on playback.
+26634	crates/engine-core/src/cmd/type_match_font_cmds.rs	Preserve the instance's effective italic state.
+26634	crates/io/src/abr_map/tests.rs	Assert the clamped value.
+26634	crates/ui-egui/src/control/dispatch.rs	Validate the mode against the target requested by the patch.
+26634	crates/ui-egui/src/dialogs/layer_style/control_fields.rs	Validate `GradientMethod` before accepting the edit.
+26634	crates/ui-egui/src/panels/layers_events.rs	Check `automation_command` before committing the Type session.
+26634	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Replace superseded edits before retrying refused batches.
+26634	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Keep refused edits dirty in the settings document.
+26634	crates/engine-core/src/cmd/type_cmds.rs	Preserve explicit names that match the text.
+26634	crates/ui-egui/src/control/dispatch.rs	Include the filter-mask transition in the prospective target.
+26634	crates/ui-egui/src/dialogs/layer_style/control_fields.rs	Validate the Pattern field before the Stroke's check box changes.
+26634	crates/ui-egui/src/dialogs/layer_style/control_fields.rs	Reject out-of-range gradient opacity values before parsing.
+26659	crates/engine-core/src/cmd/automate_cmds/contact_sheet_geometry_tests.rs	Reject one-row overlaps between images.
+26634	crates/engine-core/src/cmd/type_cmds.rs	Do not treat an undone name as a current explicit name.
+26634	crates/ui-egui/src/control/dispatch.rs	Project the frame selection into the Gradient mode check.
+26755	crates/ui-egui/src/panels/panel_docking.rs	Apply panel availability checks to equivalent opening paths.
+26634	crates/engine-core/src/cmd/type_cmds.rs	Keep typed-name provenance when the edit fails.
+26634	crates/ui-egui/src/control/dispatch.rs	Validate the layer selected by `frameTarget`.
+26755	crates/ui-egui/src/panels/panel_docking.rs	Enforce the Agent gate when a saved layout restores the panel.
+26755	crates/ui-egui/src/panels/panel_docking.rs	Restore an open Agent panel on desktop launch when the flag is on.
+26843	crates/ui-egui/src/dialogs/filter_dialog.rs	Keep the selected pin index in saved Blur Gallery parameters so reopened filters stay editable.
+26847	crates/ui-egui/src/tools/shape_options.rs	Restore the cancelled stroke width on the Pen bar.
+26847	crates/ui-egui/src/tools/shape_options.rs	Preserve tool defaults when the selected-layer edit fails.
+26847	crates/ui-egui/src/tools/vector_ui/pen_shape_mode_options_tests.rs	Assert the requested stroke width.
+26843	crates/ui-egui/src/dialogs/blur_pins.rs	Require each pin to record its centre and amount before selecting it.
+26847	crates/ui-egui/src/tools/shape_options.rs	Restore the next-shape stroke width from its gesture-start default on cancel.
+26894	crates/ui-egui/src/canvas/document_windows.rs	Invalidate withheld height when the window is resized.
+26893	crates/ui-egui/src/app/commands.rs	Importing an image as a brush tip, or Define Brush Preset, still leaves the Tool Presets highlight on
+26894	crates/ui-egui/src/canvas/document_windows.rs	Clear owed height when each resize is observed.
+26904	crates/io/src/flat.rs	Limit stored-orientation decoding to JPEG, PNG and WebP.
+26894	crates/ui-egui/src/canvas/new_tab_joins_floating_window_tests.rs	Assert the full height for a row that appears.
+26904	crates/io/src/flat.rs	Keep animated WebP files upright when Ignore Rotation Metadata is on.
+26893	crates/ui-egui/src/app/commands.rs	Clear the Tool Presets highlight when a background brush import applies its tip.
+26946	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Typed grid hex colors no longer preview on the canvas until the field commits
+26946	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Editing a swatch or hex value switches Grid colors to Custom without announcing it
+26904	crates/engine-core/src/jobs.rs	Batch reads the setting when suppressWarnings or suppressOpenOptions is on, and ignores it otherwise
+26904	crates/engine-core/src/jobs.rs	Photomerge now loads its files as stored, while Merge to HDR Pro turns them upright
+26904	crates/io/src/lib.rs	The doc comments misstate what happens to animated files
+26904	crates/engine-core/src/cmd/file_cmds/open.rs	In a headless session, Revert can turn a document that opened upright
+26944	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Rendering Mode tip says RAW Develop changes at once, which is false when switching from CPU to Automatic or GPU
+26944	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	GPU Backend tip names an "Automatic" choice, but the dropdown shows "Auto"
+26948	crates/compose/src/adjust/grain.rs	Grain strength varies in a regular grid when the noise cell is slightly wider than a pixel
+26948	crates/engine-core/src/inspect.rs	Inspecting an unseeded Grain layer reports seed 0, and sending that back pins it
+26949	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	The web build offers and confirms the reset, but it never runs there
+26949	crates/engine-core/src/prefs/cmds.rs	The reset on quit erases the user's spelling dictionary
+26984	crates/compose/src/adjust/clarity.rs	Use the document transfer for Dehaze.
+26984	crates/compose/src/ctx.rs	Keep haze identities valid across group clones.
+26984	crates/compose/src/render.rs	Keep the containing clipping group in the haze key.
+26984	crates/compose/src/render.rs	Invalidate haze colours when scratch reads fail or recover.
+26984	crates/compose/src/render.rs	Resolve skipped proxy entries before rendering full-resolution tiles.
+26984	crates/io/src/adjust_map.rs	Keep a lossy PSD save from marking the document clean.
+26984	crates/ui-egui/src/canvas/filter_preview.rs	Exclude existing Dehaze-only layers from proxy previews.
+26984	crates/ui-egui/src/dialogs/adjust_editors/ui_tests.rs	Add `clarityDehaze` to `non_default_edit`.
+26984	crates/compose/src/adjust/clarity.rs	Preserve the source depth in standalone layer rendering.
+26984	crates/engine-core/src/cmd/file_cmds/paths.rs	Include smart-object contents in the loss check.
+26948	crates/engine-core/src/cmd/file_cmds/export.rs	Preserve clipped adjustments when omitting Grain.
+26984	crates/compose/src/adjust.rs	Pass the document transfer for standalone F32 Dehaze samples.
+26984	crates/compose/src/ctx.rs	Use the haze of each isolated pass's input for nested Dehaze layers.
+26984	crates/engine-core/src/cmd/file_cmds/paths.rs	Account for Clarity/dehaze settings below the export nesting limit.
+26984	crates/engine-core/src/cmd/file_cmds/paths.rs	Memoize the result for shared native contents.
+26948	crates/engine-core/src/cmd/file_cmds/export.rs	Set the Grain layer's blend to Normal when omitting its grain.
+26948	crates/engine-core/src/cmd/file_cmds/export_clut_stack_tests.rs	Assert the table length before comparing values.
+26984	crates/engine-core/src/cmd/file_cmds/paths.rs	Preserve the nesting-loss check after finding Clarity/dehaze.
+27040	crates/ui-egui/src/input/shortcut_dispatch.rs	Resolve the field's letter to the tool that a keyboard press of that letter fires.
+27040	crates/ui-egui/src/input/tool_shortcuts.rs	Resolve shared alternate keys independently of a unique main key.
+27123	crates/ui-egui/src/menus/items.rs	Keep the canonical path when renaming the Transform submenu.
+27123	crates/ui-egui/src/tools/transform_tool/commit.rs	Stop Save until the live-shape question is answered.
+27125	crates/ui-egui/src/canvas/canvas_tool_menu/shape_fill_rows_tests.rs	Set the shape tool's fill color, not the foreground.
+27128	crates/text/src/warp.rs	Lines whose ink rows touch merge into one band as wide as the widest line
+27123	crates/ui-egui/src/dialogs/layer_style.rs	Check the open live-shape question on every Layer Style open, not only while a box exists.
+27123	crates/ui-egui/src/menus/items.rs	Show All Menu Items returns no rows for the renamed Transform submenu.
+27120	crates/io/src/abr_map/export.rs	Preserve unnamed sampled tips during export.
+27120	crates/ui-egui/src/dialogs/brush_preset_dialog.rs	Match stored and sampled forms of the same tip.
+27136	crates/engine-paint/src/cmd/brush_cmds.rs	Keep Brush Roundness for 2–3 px tips in Indexed and Bitmap documents.
+27120	crates/ui-egui/src/dialogs/brush_preset_dialog.rs	Strip only the dialog's own suffix from legacy preset names.
+27142	crates/ui-egui/src/panels/layer_props_ui.rs	Hold survives keyboard focus moving to the main window without a press or a focused widget
+27142	crates/ui-egui/src/panels/layer_props_ui.rs	Only a primary press ends the hold, though the PR says a click anywhere else does
+27142	crates/ui-egui/src/panels/layer_props_ui.rs	The press test uses only the rect, so a surface drawn over the fields in the same viewport sets the hold
+27142	crates/ui-egui/src/panels/layer_props_ui.rs	Clear the Enter hold when the transform ends, not only at the next frame start.
+27127	crates/paint/src/dynamics.rs	Preserve the held dab's position across negative carry.
+27127	crates/paint/src/dynamics.rs	Disable forced endpoint stepping for Color Replacement.
+27136	crates/engine-paint/src/cmd/brush_cmds.rs	Apply the roundness minimum when classifying squashed tips.
+27136	crates/engine-paint/src/cmd/brush_indexed_bitmap_width_tests.rs	Squashed Brush tips on a row boundary paint no pixels in Indexed and Bitmap documents.
+27128	crates/text/src/warp.rs	Do not infer multiple stored lines from substituted height alone.
+27128	crates/text/src/warp.rs	Keep touching-line extents separate within each strip.
+27127	crates/paint/src/dynamics.rs	Preserve the pending dab when another spacing step becomes due.
+27185	crates/compose/src/fx_cache.rs	Account for the regions requested by parent effect builds.
+27185	crates/compose/src/fx_cache.rs	Include concurrent silhouette reads in the source budget.
+27040	crates/ui-egui/src/input/shortcut_dispatch.rs	Do not cycle the main-letter group for a non-letter alternate.
+27128	crates/text/src/warp.rs	Do not let detached dots disable touching-line splits.
+27128	crates/text/src/warp.rs	Anchor each strip's tolerance to its first row, not to the previous row.
+27136	crates/engine-paint/src/cmd/brush_cmds.rs	Exclude Dual Brush strokes from the round-disc switch.
+27123	crates/ui-egui/src/dialogs/layer_style.rs	Layer Style reports "no active layer" when it is really waiting for the live-shape question
+27185	crates/compose/src/shape_split.rs	Feather budget is not given back when a projected shape slot is dropped
+27185	crates/compose/src/fx_cache.rs	Effect budget counts only the largest silhouette, but effect layers are built in parallel
+27185	crates/engine-paint/src/cmd/brush_cmds/define_brush_native_remaining_gray_tests.rs	Replacement grid test lost the check that the pattern fixture is visible
+27123	crates/ui-egui/src/dialogs/live_shape_prompt.rs	Switching tabs with a Free Transform Points box open on a live shape: Yes to the question silently drops the transform
+27220	crates/engine-core/src/prefs.rs	Tile sizes users chose before now draw as 4096 or 8192 px, so small or large custom tiles are lost
+27220	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Optimize buttons announce a change even when nothing changed
+27220	crates/engine-core/src/prefs/validate.rs	The pixel form of prefs.set now accepts fractions, and its error message does not mention pixels
+27225	crates/ui-egui/src/canvas/transform_controls.rs	Preserve floating pixels when cancelling a click-opened session.
+27225	crates/ui-egui/src/canvas/transform_controls.rs	Corner click also opens Free Transform in rotated or non-square views, which were not measured
+27225	crates/ui-egui/src/canvas/transform_controls.rs	A corner click on floating pixels drops them as a history step that Escape does not undo
+27185	crates/compose/src/effects.rs	Count displaced maps against the budget until their owner drops them.
+27220	crates/engine-core/src/prefs/validate.rs	Describe both accepted forms for every invalid cache-tile value.
+27232	crates/ui-egui/src/transform_reference_pointer_lost_tests.rs	Check tint on every visible pixel.
+27232	crates/ui-egui/src/transform_reference_pointer_lost_tests.rs	Require the target's darkest pixel to be black, not any pixel below 60.
+27238	crates/ui-egui/src/input/tool_shortcuts.rs	With "…" off, the dialog shows the box checked but extra tools still answer their keys unless the stored flag is on
+27238	crates/ui-egui/src/input/shortcut_dispatch.rs	With "Use Shift Key for Tool Switch" off, a plain letter from a hidden tool goes to the first visible tool, not the last-used one
+27232	crates/ui-egui/src/transform_reference_pointer_lost_tests.rs	The new test's offset comment says points, but the offsets are pixels of the 2x raster
+27232	crates/ui-egui/src/transform_reference_pointer_lost_tests.rs	The arrow/target split at 12 points counts the target's left edge as arrow outline
+27248	crates/ui-egui/src/pencil_smoothing_options_tests.rs	Assert that both catch-up options retain their rendered check marks.
+27220	crates/engine-core/src/prefs/validate.rs	Apply the cache-tile validation to whole-section writes too.
+27232	crates/ui-egui/src/transform_reference_pointer_lost_tests.rs	Check outline coverage, not just aggregate pixel counts.
+27250	crates/engine-core/src/session/history.rs	Carry the live save-only `source_images` value through undo, redo and rollback.
+27239	crates/ui-egui/src/mixer_toggle_other_tool_tests.rs	Clear the status before each key, so each refusal proves its own dispatch.
+27239	crates/ui-egui/src/canvas/paint_mouse.rs	The code now refuses the switch while another tool is selected, but the title and body say it changes the Mixer Brush then
+27239	crates/ui-egui/src/canvas/paint_mouse.rs	A switch key with a non-painting tool selected after the Mixer Brush now fails, though it worked on main
+27250	crates/ui-egui/src/canvas/eyedropper_tool.rs	A Shift drag that grabs a sampler from just off the document deletes it at release
+27250	crates/engine-core/src/session/history.rs	Redo across a crop or canvas-size step restores sampler positions in the old geometry
+27250	crates/engine-core/src/cmd/history_options_cmds.rs	Restore the destination state's painting symmetry.
+27270	crates/ui-egui/src/tools/perspective_crop_switch_prompt_tests.rs	Assert the full button order in the sibling prompt test.
+27256	crates/ui-egui/src/tools/brush_refusal.rs	Limit the Healing group source wording to the sampled source.
+27256	crates/ui-egui/src/tools/brush_refusal.rs	Healing Brush with Source: Pattern says "the source is a group" on a group
+27256	crates/ui-egui/src/tools/brush_refusal.rs	Check the active Clone Source slot instead of the retained UI point.
+27250	crates/engine-core/src/cmd/history_options_cmds.rs	Keep a sampler-only delete clean when Save As replaced the document Arc.
+27185	crates/compose/src/fx_cache.rs	Hold the held-byte snapshot and the reservation check together.
+27280	crates/algo/src/scale_axes.rs	Keep far reductions bounded during preparation.
+27280	crates/algo/src/transform.rs	Do not discard nonzero skew in the axis-only path.
+27280	crates/algo/src/transform.rs	Stop cancelled scales before fallback reduction.
+27280	crates/algo/src/transform.rs	A move committed from the box is not treated as a plain move: with the new default it snaps to whole pixels or loses a pixel
+27280	crates/algo/src/scale_axes.rs	The new filter blends colour without premultiplying, so semi-transparent edges darken under the default method
+27280	crates/algo/src/transform.rs	A cancel during the new scale path falls through to the general path's full pre-reduction, and the fast path reports no progress
+27280	crates/algo/src/scale_axes.rs	Check cancellation before allocating the averaged image.
+27280	crates/algo/src/transform.rs	Round exact negative half-pixel edges the same way on the axis-scale path and the general warp.
+27335	crates/ui-egui/src/canvas/canvas_selection_menu_mode_greying_tests.rs	Test the mode restriction independently of command registration.
+27335	crates/ui-egui/src/canvas/canvas_tool_menu.rs	Rewritten SELECTION_MENU doc comment still names tools that never show this table
+27301	crates/ui-egui/src/canvas/document_window_input_tests.rs	Make the root-window wake-up observable in these tests.
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	Exclude partial-Fill stroked shapes from the reduced composite.
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	Check the preview's reach and memory limits at full resolution before drawing a reduced group move.
+27280	crates/algo/src/scale_axes.rs	Divide averaged colour directly by its contributing weight.
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	At zooms of 1/k (33.3%, 20%, 10%) the in-place composite always fails
+27376	crates/ui-egui/src/tools/transform_tool/draw.rs	When the in-place composite cannot be made, the canvas draws the moving texture stretched over the composite area
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	A Pass Through group whose only blending child is a filter layer or uses Blend If still previews isolated
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	The stack cache never hits for a document that cannot be reduced when k > 1
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	The group preview always samples bilinearly, but the commit uses the chosen interpolation
+27376	crates/ui-egui/src/tools/transform_tool/in_place.rs	A move the commit would refuse shows the group only where the moved box overlaps it
+27394	crates/paint/src/render.rs	Color Replacement Wet Edges no longer match between Anti-alias on and off inside a soft-ish round tip
+27376	crates/ui-egui/src/tools/transform_tool/in_place_preview_tests.rs	Compare the filter-layer preview pixels with the committed document.
+27415	crates/ui-egui/src/panels/layer_props_ui.rs	Do not advance genuine fractional top edges.
+27415	crates/ui-egui/src/panels/layer_props_ui.rs	Generative pixel layers with a selection do not follow the box, though they move whole
+27417	crates/ui-egui/src/panels/toolbar.rs	Resolve the working-gray profile once per Bitmap chip.
+27417	crates/ui-egui/src/panels/toolbar.rs	Select the Dot Gain correction from the resolved working profile.
+27441	crates/ui-egui/src/menus/state.rs	Record the newer-text marker in copy order, not at frame end.
+27280	crates/algo/src/transform.rs	Keep unit-scale axes on the Bicubic kernel.
+27449	crates/ui-egui/src/panels/properties.rs	Layer corners behind the box's horizon are mapped as is, so a Distort past the horizon shows far-off values
+27449	crates/ui-egui/src/panels/region_versions.rs	The redraw key needs two box layers, but the readout also follows a box with one root, so a group selected with its child stays stale during a drag
+27440	crates/paint/src/reduced_tip.rs	Scale the cursor ring to the whole-pixel size that the dab paints.
+27440	crates/ui-egui/src/tools/brush_cursor.rs	Keep effective roundness in the cursor cache key.
+27440	crates/ui-egui/src/tools/sampled_cursor_hotspot_tests.rs	Convert `size` to `f64` before comparing the diameter.
+27471	crates/engine-core/src/cmd/edit_menu_cmds.rs	Preserve factory namesakes during default preset-file imports.
+27471	crates/engine-core/src/cmd/edit_menu_cmds.rs	Mark the brush selection changed after a namesake import replaces it.
+27471	crates/ui-egui/src/panels/brush_settings.rs	Mark the picked namesake current only after its brush is accepted.
+27471	crates/ui-egui/src/tools/brush_picker.rs	Keep the recent entry pruned when its exact preset is deleted.
+27449	crates/ui-egui/src/panels/properties.rs	Preserve whole-group bounds during descendant traversal.
+27440	crates/paint/src/outline.rs	Keep the cursor at the brush size for 1×1 sampled tips below 1 px.
+27440	crates/ui-egui/src/tools/brush_cursor.rs	Keep measured-roundness eligibility in the cache key.
+27496	crates/algo/src/art_history.rs	Full-press strokes from large tips get longer, while the description says mouse strokes get shorter
+27471	crates/engine-paint/src/cmd/brush_cmds.rs	Preflight the brush that the tip grid actually applies.
+27471	crates/ui-egui/src/tools/brush_picker.rs	Validate a recent namesake by identity, not just occurrence.
+27472	crates/paint/src/render.rs	Do not identify the measured zoom case by edge length alone.
+27440	crates/paint/src/outline.rs	Keep size invalidation for the 1x1 fallback cursor.
+27248	crates/ui-egui/src/pencil_smoothing_options_tests.rs	Exercise different values for the two catch-up flags.
+27440	crates/ui-egui/src/tools/brush_cursor.rs	Apply the reduced diameter to round fallbacks.
+27507	crates/engine-core/src/cmd/layer_copy_cmds.rs	Preserve empty child bounds when applying an ancestor mask.
+27507	crates/engine-core/src/cmd/layer_copy_cmds.rs	Preserve unbounded content through maskless subgroups.
+27471	crates/ui-egui/src/tools/brush_picker.rs	Reconcile pointer-held recent entries too.
+27455	crates/engine-paint/src/cmd/paint_cmds/deep_mask_ramp.rs	Retain opacity sample positions when joining the ramps.
+27455	crates/engine-paint/src/cmd/paint_cmds/deep_mask_ramp.rs	16-bit deep-mask ramp reads stops as sRGB and ignores the document's RGB profile
+27455	crates/io/src/gradient_bake.rs	Deep-mask ramps hand paint_gradient 2.6 to 4.6 times more stops, scanned for every pixel
+27455	crates/engine-paint/src/cmd/paint_cmds.rs	On a 16-bit mask, Smoothness 99 and 100 now give very different ramps
+27444	crates/paint/src/dynamics.rs	The new small Eraser dab ignores Brush Projection's foreshortening
+27444	crates/paint/src/dynamics.rs	Exclude projected dabs from fine eligibility.
+27444	crates/paint/src/dynamics.rs	Make the fine dab meet the plain dab at 3.3 px, or change the stated claim.
+27471	crates/ui-egui/src/tools/brush_picker.rs	Remove a deleted waiting preset before releasing the held recent entries.
+27455	crates/io/src/gradient_bake.rs	Keep interior samples in short colour segments.
+27534	crates/engine-core/src/cmd/edit_menu_cmds/content_aware.rs	Reject the locked-layer commit before dropping a floating piece.
+27533	crates/ui-egui/src/eraser_bar_angle_field_tests.rs	Assert the text of the single range alert, not only the alert count.
+27444	crates/paint/src/dynamics.rs	Exclude size-jittered dabs from the fine profile by testing the jitter setting.
+27444	crates/paint/src/dynamics.rs	Exclude active Tilt Scale from the fine profile.
+27301	crates/ui-egui/src/canvas/document_windows.rs	Straighten the displayed view on idle Esc in a document window.
+27301	crates/ui-egui/src/canvas/document_windows.rs	Fit the straightened view before the window stores its zoom and size.
+27543	crates/ui-egui/src/canvas/move_ui.rs	Include uncovered-strip allocations in the live-preview budget.
+27531	crates/ui-egui/src/tools/brush_cursor.rs	Preserve the existing 100%-hardness Normal radius.
+27531	crates/ui-egui/src/tools/brush_cursor.rs	Keep the previous placeholder radii for non-round tips without an outline.
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	A small distort skips the question but still turns the live shape into a path
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	The question stays open after its box ends another way, and its answer then does nothing
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	Use the engine's affine criterion before skipping confirmation.
+27560	crates/ui-egui/src/canvas/tools/move_tool.rs	Keep the move cursor when a press would move selected pixels.
+27437	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Typing a hex colour on the Transparency & Gamut page is removed without saying so, and its tests are deleted
+27605	crates/ui-egui/src/app/files.rs	Honor `layers:false` on the new folder-copy replay path.
+27605	crates/ui-egui/src/dialogs/camera_raw_ui/sidecar.rs	Preserve custom labels during rating-only writes.
+27605	crates/ui-egui/src/tools/transform_tool/begin.rs	Keep unlinked masks as lone transform targets when several layers are selected.
+27605	crates/ui-egui/src/app/files.rs	Check memory before the replay flattens a copy.
+27596	crates/engine-core/src/cmd/type_dynamic_cmds.rs	Honor an explicit layer target during enablement.
+27596	crates/engine-core/src/cmd/type_dynamic_cmds.rs	Create a box before treating Block conversion as a no-op.
+27596	crates/text/src/layout/block.rs	Split all supported hard line breaks before fitting rows.
+27596	crates/text/src/layout/block.rs	Include character vertical scale in fitting extents.
+27596	crates/text/src/layout/block.rs	Store the fitted shift where the caret lookup cannot read the previous line's value.
+27596	crates/ui-egui/src/tools/type_tool/dynamic_text.rs	Gate the Dynamic Text toggle off action on the Off command, not on the Block command.
+27596	crates/engine-core/src/cmd/type_extra_cmds.rs	Convert to Point Text drops the soft-wrap breaks of Circle, Arch and Bow layers, not only of Block
+27596	crates/ui-egui/src/tools/type_tool/dynamic_text.rs	Switching Dynamic Text during a live text edit breaks Cancel/Esc
+27596	crates/ui-egui/src/tools/type_tool/dynamic_text.rs	A Block layer on a path shows Dynamic Text as on, but the toggle is greyed and cannot switch it off
+27596	crates/ui-egui/src/tools/type_tool/dynamic_text.rs	The Word spacing and Line spacing fields can commit a typed value to the next layer
+27596	crates/io/src/psd_import.rs	PSD import no longer warns about a Block layer that is still drawn as ordinary type
+27596	crates/text/src/layout/block.rs	A paragraph of more than 64 words can never be one Block line
+27596	crates/text/src/layout/block.rs	Clicks where rescaled Block rows overlap pick the upper row
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	Exclude engine-rejected quads from the live-shape question.
+27596	crates/engine-core/src/cmd/type_dynamic_cmds.rs	Resolve the named layer for availability queries.
+27596	crates/text/src/layout.rs	Scale the pending baseline shift by the fitted line's scale in `typing_shift`.
+27596	crates/text/src/layout/block.rs	Include baseline shift in the fitting extents.
+27596	crates/text/src/layout/block.rs	Apply vertical_scale to the extent of Rotated glyphs in vertical Block layers.
+27596	crates/engine-core/src/cmd/type_dynamic_cmds.rs	Report whether the box dimensions actually changed.
+27607	crates/engine-core/src/cmd/file_cmds/open.rs	Release origin payloads when no document state can use them.
+27607	crates/engine-core/src/cmd/smart_cmds/placing.rs	Align the Mosaic grid when a shape extends the conversion region past the canvas.
+27607	crates/engine-core/src/color_channels.rs	Forward the document ICC profile on the non-tone colour-channel path.
+27607	crates/engine-core/src/presets/styles.rs	Validate glow overlays against the supplied snapshot.
+27607	crates/paint/src/dynamics.rs	Preserve the path of a held dab.
+27607	crates/paint/src/dynamics.rs	Track distance in the specialized Background Eraser walk.
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	Gate the live shape question on the engine's invertibility check.
+27607	crates/engine-core/src/cmd/adjust_cmds.rs	Exposure as a smart filter or on a component now differs from the command and the layer in Duotone documents
+27607	crates/engine-core/src/cmd/smart_cmds/placing.rs	Convert to Smart Object refuses a very large shape that overhangs the canvas slightly
+27607	crates/ui-egui/src/file_open.rs	A web drop over a frame ignores the frame and the active artboard
+27607	crates/ui-egui/src/jobs_ui.rs	Opening a copy of an open document can take away the original's link origins
+27607	crates/engine-core/src/cmd/file_cmds/open.rs	Every placed file's bytes stay in memory until the document closes
+27607	crates/engine-core/src/pixel_fill.rs	A Dissolve fill in a Lab document still writes the clipped colour
+27596	crates/text/src/layout.rs	Use the displayed caret line's scale for an upstream pending shift.
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	Report a Yes answer as applied only when the box was applied.
+27596	crates/engine-core/src/cmd/type_dynamic_cmds.rs	Keep the stored box and `boxResized` consistent for sub-0.01 changes.
+27596	crates/text/src/layout.rs	Rescale the inherited script size for the displayed line.
+27576	crates/ui-egui/src/tools/transform_tool/commit.rs	Complete the accepted transform in its own document.
+27605	crates/ui-egui/src/app/files.rs	Budget the flattened canvas before allocating it.
+27607	crates/engine-core/src/cmd/smart_cmds/contents.rs	Preserve the effective path when saving contents.
+27607	crates/engine-core/src/doc_path/tests.rs	Record the relative link's stamp before saving the fixture.
+27750	crates/ui-egui/src/app/commands.rs	Restore the active document's filter before collecting layer IDs.
+27750	crates/ui-egui/src/panels/layer_filter_ui.rs	Build the listed set from the panel's row structure, not from `doc.walk()`.
+27607	crates/engine-core/src/doc_path/tests.rs	Assert the restored origin folder, not only its presence.
+27760	crates/ui-egui/src/tools/transform_tool/warp_bar_enter_tests.rs	Assert that the first Enter applies a pointer pick.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Preserve explicit selections when an earlier edit is pending.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Include link revisions in the settle change check and refresh the hidden set.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Deselect hidden selections when the previous record belongs to another document.
+27801	crates/ui-egui/src/panels/layers_tree.rs	Keep the stored Smart Filter pick under a closed selected group.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	refuse_hidden_pick rebuilds the layer model on every Move pick even with no filter on
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	A Shift+Auto-Select click on a hidden layer drops it silently and the drag goes on with the rest
+27787	crates/ui-egui/src/canvas/tools/move_tool.rs	A failed Move pick is reported as a filter refusal when a hidden layer was already selected
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	The automatic deselection is recorded into an action being recorded
+27782	crates/ui-egui/src/tools/transform_tool/warp_point_enter_tests.rs	Assert the committed warp after Enter.
+27786	crates/ui-egui/src/tools/transform_tool/begin.rs	Reset on a rotated smart object stores a non-flat warp instead of removing it.
+27866	crates/engine-core/src/preset_store.rs	Remap the live selection when replacing a builtin.
+27791	crates/ui-egui/src/tools/transform_tool/begin.rs	Clear the stale stored-warp pair before an ordinary Warp is held.
+27774	crates/ui-egui/src/canvas/transform_controls.rs	Return no fit box when the open Free Transform session belongs to another document.
+27760	crates/ui-egui/src/tools/transform_tool/warp_bar_enter_tests.rs	Assert the mesh grid before Enter in both grid cases.
+27803	crates/ui-egui/src/panels/layer_filter_ui/tab_key_tests.rs	Assert the exact Tab destination.
+27803	crates/ui-egui/src/panels/layer_filter_ui/tab_key_tests.rs	Assert focus movement after Tab in the mouse-pick test.
+27851	crates/engine-core/src/cmd/layer_copy_cmds.rs	A hidden or clipped child's unlinked mask no longer keeps its group in place, so the copy moves away from that mask
+27851	crates/engine-core/src/cmd/layer_copy_cmds.rs	Exclude a fully masked layer from deciding whether adjustments are placed.
+27736	crates/compose/src/adjust/clarity.rs	Preserve HDR luminance in the neighborhood calculation.
+27736	crates/compose/src/ctx.rs	Keep the isolated pass from leaking into tiles that Rayon runs on the same thread.
+27736	crates/compose/src/render.rs	Invalidate pending memo insertions when a document closes.
+27736	crates/engine-core/src/adjust_params.rs	Report the Light settings removed during conversion.
+27736	crates/engine-core/src/cmd/adjust_cmds.rs	Preserve the document depth when rendering Light groups.
+27736	crates/engine-core/src/cmd/color_cmds.rs	Apply Light fitting to the dithered conversion path too.
+27736	crates/engine-core/src/cmd/file_cmds/export.rs	Preserve Light evaluation when baking the floating-point lattice.
+27736	crates/ui-egui/src/tools/adjustment_brush.rs	Keep the availability check when following Light.
+27859	crates/ui-egui/src/dialogs/duplicate_layer_ui.rs	Preserve typed names that match an earlier proposal.
+27836	crates/ui-egui/src/tools/transform_tool/warp_bend_decimal_tests.rs	If Bend stores an unrounded value, the bounds check may still pass.
+27774	crates/ui-egui/src/canvas/document_display.rs	A second view of the document zooms out to a Free Transform box it does not draw
+27774	crates/ui-egui/src/canvas/document_display.rs	A view shortcut pressed during the Hand tool's overview is now dropped instead of run after it
+27853	crates/engine-core/src/cmd/layer_copy_cmds.rs	Resolve the journaled name before the destination index can change.
+27838	crates/ui-egui/src/tools/transform_tool/begin.rs	Preserve the placement when capturing a stored grid's flat reference.
+27838	crates/ui-egui/src/tools/transform_tool/begin.rs	Carry the flat reference with the held grid after a Perspective hold.
+27838	crates/ui-egui/src/tools/transform_tool/options_bar.rs	Grid menu pick drops the error of the new flat-grid path
+27736	crates/engine-core/src/damage.rs	After a brush stroke into a Light layer's mask is committed, the whole canvas is redrawn
+27736	crates/engine-core/src/adjust_params.rs	A mode change turns Light layers into Brightness/Contrast and drops their settings without saying so
+27736	crates/engine-core/src/cmd/image_cmds.rs	Converting to 32 bit deletes hidden Light layers without asking
+27736	crates/compose/src/ctx.rs	HAZE_PASS is not reset when a tile starts, so a tile run by a waiting rayon thread inherits a group's pass
+27821	crates/engine-core/src/cmd/warp_cmds.rs	Honor the picked split on older meshes containing thirds.
+27859	crates/ui-egui/src/dialogs/duplicate_layer_ui.rs	Change not in the PR body: a typed name now clears the remembered proposal, for layers as well as groups
+27860	crates/ui-egui/src/dialogs/fill_ui.rs	Enter on the Custom Pattern picker still opens the picker, although the TL;DR says every control confirms
+27821	crates/engine-core/src/cmd/warp_cmds.rs	Removing the new crossing leaves an unremovable line.
+27882	crates/engine-core/src/cmd/type_extra_cmds.rs	Check target locks before converting selected type layers to shapes.
+27882	crates/engine-core/src/cmd/type_extra_cmds.rs	Preserve the caller's coalescing key.
+27882	crates/ui-egui/src/canvas/canvas_tool_menu.rs	Check conversion availability for the clicked layer.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Keep pending pick exemptions per document.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Record only the hidden layers explicitly named by a successful `layer.select`.
+27882	crates/ui-egui/src/canvas/canvas_tool_menu.rs	Right-click Convert rows on path or area type are live from the selection, then refuse the clicked layer
+27911	crates/engine-core/src/pixel_fill.rs	Preserve the zero-mixture fallback for History fills.
+27917	crates/engine-core/src/cmd/type_extra_cmds.rs	Make named-layer availability checks use the named layer.
+27834	crates/ui-egui/src/tools/transform_tool/commit.rs	Use the same type offset for preview and commit.
+27834	crates/ui-egui/src/tools/transform_tool/commit.rs	Consolidate type commits independently of history length.
+27834	crates/ui-egui/src/tools/transform_tool/commit.rs	At the History States limit, a moved type warp commits as two steps and a failed move is not rolled back
+27834	crates/ui-egui/src/canvas/tools/mod.rs	An arrow pressed in the same pass as Enter is consumed and then dropped
+27834	crates/ui-egui/src/tools/transform_tool/warp.rs	Arrow moves that cancel out in a rotated view can leave a non-zero `moved`, so Enter adds a Warp step that changes nothing
+27834	crates/ui-egui/src/tools/transform_tool/commit.rs	On a type layer in a rotated view, the committed move can differ from the preview by up to half a pixel
+27924	crates/engine-core/src/cmd/type_extra_cmds.rs	Keep loaded type styles when type-session steps move back past the load.
+27924	crates/ui-egui/src/menus/invoke.rs	Keep an empty Type Mask edit open when loading styles.
+27930	crates/engine-core/src/cmd/automate_cmds/contact_sheet_caption_tests.rs	Assert that both caption lists have the same non-zero length before comparing them.
+27930	crates/engine-core/src/cmd/type_extra_cmds/tests.rs	Assert the new layer's style equals the built-in defaults.
+27924	crates/ui-egui/src/tools/type_tool/editing.rs	Preserve loaded styles when the empty mask ends.
+27567	crates/ui-egui/src/canvas/document_display.rs	Preserve opaque guides on CPU fallback paths.
+27913	crates/engine-paint/src/cmd/fill_cmds.rs	Restore the floating selection when edit.fillHistory refuses after the drop.
+27787	crates/ui-egui/src/app/commands.rs	Track explicit selections inside action playback.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Keep the named layer after a successful singleton toggle.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Do not treat a `layer.select` without an ID as an explicit pick.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Keep explicit hidden picks when deselecting another hidden layer.
+27924	crates/engine-core/src/cmd/type_extra_cmds.rs	Loaded styles disappear when a text edit is cancelled or an earlier state is undone
+27924	crates/engine-core/src/cmd/type_extra_cmds.rs	A failed amend leaves the styles in the document but reports an error
+27924	crates/engine-core/src/cmd/type_extra_cmds.rs	An empty Type Mask's hidden working layer counts as the document's type layer
+27736	crates/engine-core/src/adjust_params.rs	Report contrast clipping in the Light loss warning.
+27736	crates/ui-egui/src/app/commands.rs	Report the layer loss during 32-bit conversion.
+27897	crates/ui-egui/src/tools/transform_tool/commit.rs	Stamp Visible and Stamp Down keys still stamp the pre-transform pixels under an open transform box
+27957	crates/ui-egui/src/canvas/snap_ui.rs	Set `any` only for slices that stay eligible.
+27834	crates/ui-egui/src/tools/transform_tool/warp.rs	Preserve the accumulated direction for type nudges.
+27769	crates/ui-egui/src/panels/info.rs	Restore the Move hint during a background commit.
+27924	crates/engine-core/src/cmd/type_extra_cmds.rs	Apply the loaded styles to the captured action boundary.
+27834	crates/ui-egui/src/canvas/tools/mod.rs	An arrow in the same frame as an applied Enter moves the layer, not the Warp.
+27533	crates/ui-egui/src/eraser_bar_angle_field_tests.rs	Limit whitespace normalization to degree marks.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Do not record a hidden layer whose deselection was refused.
+27821	crates/engine-core/src/cmd/warp_cmds.rs	Crosswise split given `at` near the box edge now fails instead of adding one line, and the PR text doesn't mention it
+28032	crates/engine-core/src/cmd/cutout_cmds.rs	Keep the pending-calibration refresh inside the Remove Background history step.
+28032	crates/ui-egui/src/panels/layer_props_ui.rs	Properties offers Remove Background for a video layer in a locked group, where the PR's table says the reference shows none
+27736	crates/engine-core/src/cmd/image_cmds.rs	Report a merge only when one occurred.
+27786	crates/ui-egui/src/tools/transform_tool/begin.rs	Check source-space identity as well.
+27774	crates/ui-egui/src/prefs/prefs_ui/agents_tests.rs	Use the inline link for the initial `agents_page` link too.
+27851	crates/engine-core/src/cmd/layer_copy_cmds.rs	Skip mask sampling in hidden-group subtrees that only follow.
+28146	crates/ui-egui/src/menus/invoke.rs	Create Work Path from the menu dispatch crashes the app when a control request's params are not an object during a text edit
+28146	crates/ui-egui/src/menus/invoke.rs	Keep the outline source when the commit removes the text layer.
+28146	crates/ui-egui/src/menus/invoke.rs	Pin the edited layer when `layer` is null.
+28146	crates/ui-egui/src/menus/invoke.rs	Stop before inserting `layer` into non-object params.
+28146	crates/ui-egui/src/menus/invoke.rs	Resolve named layer selectors before committing.
+27809	crates/ui-egui/src/tools/type_tool/font_picker_recent_tests.rs	Keep checking the ordinary family entry after changing the limit.
+27911	crates/engine-core/src/pixel_fill.rs	Mix History and per-pixel Lab sources from their stored Lab samples.
+27558	crates/engine-paint/src/cmd/adjustment_brush_cmds.rs	A seed is used up by a cancelled preview or a failed creation, leaving a gap
+27558	crates/engine-core/src/adjust_params.rs	Key the first-edit seed cache by document as well as layer.
+28102	crates/engine-core/src/cmd/transform_cmds.rs	Price the Background lift area before warping it.
+28139	crates/ui-egui/src/menus/enable_rules.rs	Grey Edit › Transform › Again under Lock image pixels with a selection.
+28122	crates/ui-egui/src/tools/type_tool/font_picker_recent_tests.rs	Recent-fonts test: `== 1` loosened to `<= 1`, so it no longer catches an older recent left in the section
+28122	crates/ui-egui/src/panels/layer_filter_ui/switch_tests.rs	'Every type' leaves out the Objects type, which PhotoCraft's type select offers
+28116	crates/engine-core/src/cmd/transform_cmds.rs	Keep the open-box exemption out of caller-controlled parameters.
+28116	crates/ui-egui/src/menus/enable_rules.rs	Judge the hidden-layer refusal on the layer the call names.
+27558	crates/engine-core/src/adjust_params.rs	Scope the first-edit seed cache to the session and its lifetime.
+28102	crates/ui-egui/src/tools/transform_tool/background_selection_preview_tests.rs	Return the boxed application from the fixture.
+28102	crates/ui-egui/src/tools/transform_tool/commit.rs	Do not record a failed fill as installed.
+28139	crates/ui-egui/src/menus/enable_rules.rs	Apply the lock check to linked-mask targets too.
+28146	crates/ui-egui/src/menus/invoke.rs	Validate the receiver before committing the edit.
+27897	crates/ui-egui/src/tools/transform_tool/commit.rs	Refuse parameterized `ui.menu.invoke` of greyed Layer rows too.
+27736	crates/engine-core/src/cmd/file_cmds/export.rs	Make LUT baking respect the source document’s Light fallback.
+28281	crates/ui-egui/src/canvas/sampling.rs	Avoid recompositing the sample box on every cursor evaluation.
+27851	crates/engine-core/src/cmd/layer_copy_cmds.rs	Preserve a follower group's own stationary mask.
+28279	crates/ui-egui/src/canvas/cursor_policy.rs	Show the not-allowed cursor for Gradient on an active group with Lock All.
+28280	crates/ui-egui/src/tools/brush_cursor.rs	During a stroke the ring's sign follows the keys held now, but the stroke uses the keys held at the press
+28280	crates/ui-egui/src/canvas/paint_tool.rs	A New-mode drag that starts inside the selection and leaves it shows a plain ring, but the release adds
+28116	crates/ui-egui/src/menus/enable_rules.rs	Use the request target before applying the hidden-layer refusal.
+27558	crates/engine-paint/src/cmd/adjustment_brush_cmds.rs	Assign the Grain seed only after the edit commits.
+28146	crates/ui-egui/src/menus/invoke.rs	Refuse undocumented params before committing the edit.
+28292	crates/text/src/cut_text.rs	Exclude invisible-only leftovers from cut-text warnings.
+28292	crates/text/src/cut_text.rs	Measure the maximum required extent across all lines.
+28279	crates/ui-egui/src/tools/gradient_ui/tool.rs	Body leaves out the live Gradient's group and multi-selection cases and the new engine function
+27803	crates/ui-egui/src/tools/type_tool/font_picker_recent_tests.rs	The recent-fonts test no longer reliably checks that the older recent leaves the section
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Under the Objects filter type, a canvas pick of an unlisted layer shows a false "not selected" refusal
+28281	crates/ui-egui/src/canvas/sampling.rs	A lone painted pixel in a large, mostly empty sample box shows the eyedropper where the press would draw
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Clear field picks when the ruler unit changes.
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Picked units come back when the Units & Rulers unit changes away and back
+28283	crates/ui-egui/src/canvas/cursor_policy.rs	Brush shows not-allowed over a smart object although “Create new layer when brushing” lets the press paint, now in every mode
+28281	crates/ui-egui/src/canvas/sampling.rs	Use the configured average before accepting a painted pixel.
+28281	crates/ui-egui/src/canvas/sampling.rs	Include document-instance identity in the cache key.
+28281	crates/ui-egui/src/canvas/sampling.rs	Avoid recompositing the full sample box for each pointer pixel.
+28107	crates/engine-core/src/cmd/layer_copy_cmds.rs	Apply the explicit-placement guard to both origin-selection alternatives.
+28107	crates/engine-core/src/cmd/layer_copy_cmds.rs	Rebase unlinked masks with the copied content.
+27455	crates/engine-paint/src/cmd/paint_cmds/deep_mask_ramp.rs	Emit the right-side opacity at coincident positions in the mask ramp.
+27455	crates/io/src/gradient_bake.rs	Exclude coincident segments from the sampling budget.
+27455	crates/io/src/gradient_bake.rs	Exclude rounded endpoints from direct segment evaluation.
+28107	crates/engine-core/src/cmd/layer_copy_cmds.rs	Skip the mask-only displacement check when no unlinked masks exist.
+28107	crates/engine-core/src/cmd/layer_copy_cmds.rs	Measure stationary copies at their own location for the off-destination check.
+28374	crates/ui-egui/src/canvas/document_windows.rs	Limit the focus hold to Float All invocations that open windows.
+28109	crates/ui-egui/src/tools/type_tool/font_picker_recent_tests.rs	Keep checking that the evicted family remains available.
+28107	crates/engine-core/src/cmd/layer_copy_cmds.rs	Do not skip displacement validation for unlinked vector masks.
+27786	crates/ui-egui/src/tools/transform_tool/warp.rs	Keep the replacement mark on later warps of a flat-over-stored session.
+28102	crates/ui-egui/src/tools/transform_tool/commit.rs	Pace retries after a failed colour refresh.
+28499	apps/photocraft/src/services.rs	Accept 16-bit BI_BITFIELDS DIBs that carry an alpha mask.
+28499	crates/engine-core/src/adjust_params.rs	Use the float curve when solving a 32-bit gray pick.
+28499	crates/engine-core/src/cmd/adjust_cmds/tests.rs	Make the expected allocation result target-dependent.
+28499	crates/engine-core/src/cmd/edit_cmds.rs	Apply the returned document shift after copying.
+28499	crates/engine-core/src/cmd/smart_cmds/filters.rs	Resolve Color Lookup paths before validating replacement settings.
+28499	crates/engine-core/src/cmd/smart_cmds/unpack.rs	Skip the source read when no placed frame exists and the object is untransformed.
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	Check the working-profile refusal before dropping a floating selection.
+28499	crates/engine-core/src/cmd/web_cmds/quick.rs	Preserve dotted names for unsaved documents.
+28499	crates/engine-paint/src/cmd/pick_cmds.rs	Exclude unresolved patterns before allowing reach fallback.
+28499	crates/io/src/psd_import.rs	Keep stroke pixels when a fill-only rendered mask clips a shape.
+28499	crates/text/src/spell.rs	Index normalized user words once per spell-check pass.
+28499	crates/ui-egui/src/canvas/sampling.rs	Preserve window-colour sampling outside the canvas.
+28499	crates/ui-egui/src/dialogs/scale_effects_field_tests.rs	Select the en-US number region before the Scale harness reads a pasted fraction.
+28499	crates/ui-egui/src/recent_files.rs	Do not treat a missing symlink target as a deleted recent file.
+28499	crates/ui-egui/src/recent_files.rs	Invalidate pending results when an existing recent entry is refreshed.
+28499	crates/ui-egui/src/tools/slice_ui.rs	Keep the Command latch through deferred release handling.
+28499	crates/ui-egui/src/tools/slice_ui.rs	Do not update the drag modifier latch from a passive viewport.
+28499	crates/ui-egui/src/tools/transform_fx.rs	Draw the Overprint stroke preview over the layer's backdrop.
+28499	crates/ui-egui/src/updates_ui.rs	Gate the `paths` test helper to native targets.
+28499	crates/engine-core/src/cmd/edit_cmds.rs	Layer via Copy of an artboard drops the canvas shift, so Color Samplers and symmetry stay behind
+28499	crates/ui-egui/src/app/commands.rs	Cut, Copy and Copy Merged during Free Transform report success to scripts and agents while doing nothing
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	A default `file.new` (no `profile`) now fails in automation sessions whose working space is an ICC file
+28499	crates/engine-core/src/cmd/web_cmds/quick.rs	Quick Export `dir` cuts an unsaved document's name at its last dot and does not clean it, so two exports can share one file
+28499	crates/format/src/autosave.rs	`Cleanup::completion` is never read in the wasm32 build
+28499	crates/engine-vector/src/cmd/align_cmds.rs	Seamless Tones clamps 32-bit layer samples to 0, losing negative scene-linear values
+28499	crates/compose/src/effects/composite.rs	Five new `#[allow(clippy::too_many_arguments)]` attributes silence a lint the workspace denies
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Include the sample mode in the cached answer identity.
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Bound the near-box composite used for large sample boxes at low zoom.
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Do not count paint outside the sample box.
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Weight each coverage cell by the integer span the reduced map averages.
+27924	crates/engine-core/src/action_history.rs	Clear `clean` only when the replacement changes the boundary document.
+27786	crates/ui-egui/src/tools/transform_tool/warp.rs	Keep the stored-warp opening reference for copies, so an out-and-back drag does not remove the warp.
+28109	crates/ui-egui/src/tools/type_tool/font_picker_recent_tests.rs	Retain the duplicate-Inter check.
+27787	crates/ui-egui/src/panels/layer_filter_ui/settle.rs	Under a filter, Alt+\] / Alt+\[ / Alt+. / Alt+, and Shift+Alt+\] / Shift+Alt+\[ get stuck on a hidden layer instead of moving past it
+28681	crates/engine-core/src/command_hints.rs	Clarify that the ellipse parameter is incomplete.
+28307	apps/photocraft-cli/src/args.rs	Handle the font opt-out in live MCP mode.
+28307	crates/text/src/fonts.rs	Prepare the default family again after service discovery.
+28307	crates/text/src/fonts.rs	Count a variable face's `wght` axis when a folder face covers the requested weight.
+28681	apps/photocraft-cli/src/automation.rs	A mistyped name without a dot no longer gets a did-you-mean hint
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Do not discard narrow paint when building hover coverage.
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Bound repeated edge-strip rendering for F32 documents.
+28307	crates/io/src/svg.rs	With installed fonts off, SVG text is dropped instead of drawn in the bundled fonts
+28307	crates/text/src/fonts.rs	Runs with an empty font family (the default family) still ask the font service
+28307	apps/photocraft-cli/src/args.rs	`mcp --no-system-fonts` is accepted and silently ignored when the open window serves the session
+28307	crates/text/src/fonts.rs	`register_fallbacks_for`'s `text` parameter is unused on wasm32
+28428	crates/ui-egui/src/panels/registry.rs	`closing_rows_only` also strips Dock Panel, Float and Move Panel To from Properties menus with no mask targeted
+28428	crates/ui-egui/src/panels/registry.rs	The Properties tab group shows no menu button while Adjustments is the front tab
+28428	crates/ui-egui/src/panels/properties_masks_flyout.rs	`close_held` leaves Close enabled while a held warp bend is on screen
+28307	apps/photocraft-cli/tests/it/cli.rs	Assert that the headless session can answer a request.
+28383	crates/engine-core/src/cmd/warp_cmds.rs	Stop a geometry-changing conversion when its cache cannot be re-rendered.
+28383	crates/engine-core/src/cmd/warp_cmds.rs	Check layer and group position locks before storing conversion.
+28383	crates/geom/src/warp.rs	Align coincident handles before removing corner state.
+28383	crates/ui-egui/src/menus/invoke.rs	Reject a malformed `at` before using the picked point.
+28769	crates/ui-egui/src/panels/preset_panels/tool_presets.rs	Resolve the pen eraser end to its underlying tool when a held letter's spring is active.
+28281	crates/ui-egui/src/canvas/hover_sample.rs	Recheck threshold-adjacent coverage totals with the exact sample.
+28383	crates/geom/src/warp.rs	Dragging any split-point handle now also moves the two twist points beside it, at corners too; the PR text says corner handles move alone
+28383	crates/engine-core/src/cmd/warp_cmds.rs	convertWarpAnchorPoint accepts `grid`, `rect` and other warp options without an inline warp, ignores them and reports success
+28435	crates/ui-egui/src/dialogs/discard_ui.rs	Refuse a control Close when the active box is untouched on a smart object.
+28372	crates/ui-egui/src/menus/view_cmds/arrange.rs	Consume the Tile records after Cascade.
+28769	crates/ui-egui/src/panels/preset_panels/tool_presets.rs	Preserve the return tool when the pen flips during a hold.
+28804	crates/ui-egui/src/canvas/tools/space_pan_floating_document_tests.rs	The held-Zoom test does not check that the floating document's view stays the same
+28105	crates/engine-core/src/cmd/artboard_cmds.rs	Exclude hidden descendants from destination bounds.
+28105	crates/engine-core/src/cmd/layer_copy_cmds.rs	Set the scratch document's resolution to the destination's before moving artboard text.
+28105	crates/engine-core/src/cmd/layer_copy_cmds.rs	Reject shifted artboard edges beyond the translation clamp.
+28105	crates/engine-core/src/cmd/layer_copy_cmds.rs	Recompute board placement against the destination at landing.
+28105	crates/engine-core/src/cmd/layer_copy_cmds.rs	Reject a copy when canvas fitting cannot contain it.
+28105	crates/engine-core/src/cmd/layer_copy_cmds.rs	shift_boards rebuilds type records at 72 ppi, so type on a duplicated artboard gets the wrong size in a destination of another resolution
+28307	apps/photocraft-cli/tests/it/cli.rs	Require a successful `command_list` result.
+28765	crates/ui-egui/src/haptics.rs	Refresh the preference before playing a pulse.
+28423	crates/ui-egui/src/canvas/document_area.rs	After the active document floats out of a split, the first pane is treated as active and a click on its canvas does not activate it
+28792	crates/ui-egui/src/canvas/document_display.rs	Keep the placement ceiling out of routed user fits.
+28813	crates/ui-egui/src/tools/transform_tool/in_place.rs	Refresh unfiltered surfaces for a smart object shown while the box is open, without re-rendering on every edit.
+28771	crates/ui-egui/src/tools/vector_ui/host.rs	A Ctrl+Alt drag cut short by a tool switch leaves the pen tools stuck as Path Selection
+28771	crates/ui-egui/src/tools/vector_ui/host.rs	A Ctrl+Alt press off every component moves the whole targeted path
+28813	crates/ui-egui/src/tools/transform_tool.rs	A several-layer box re-renders the unfiltered source of every smart object inside its groups on each edit, on the UI thread
+28792	crates/ui-egui/src/canvas/document_display.rs	A Fit on Screen fired in the same pass as a queued placed fit is held to 100%
+28822	crates/ui-egui/src/tools/vector_ui/host.rs	Resolve the hit path and component before routing a lent press.
+28765	crates/ui-egui/src/haptics.rs	A selection that is left unchanged still plays the Success pulse in Subtract, Intersect or Add mode
+28822	crates/ui-egui/src/tools/vector_ui/host.rs	A tool switch during a Ctrl-drag leaves a stale Path Selection drag that takes over the next shape drag
+28383	crates/engine-core/src/cmd/warp_cmds.rs	Match retained corners to the correct knot.
+28426	crates/ui-egui/src/menus/view_cmds/arrange.rs	Reset the flip for control-created windows too.
+28280	crates/ui-egui/src/tools/brush_cursor.rs	Keep Selection Brush marks on live modifiers.
+28822	crates/ui-egui/src/tools/vector_ui/host.rs	Keep the pressed target through the whole-path fallback.
+28383	crates/geom/src/warp.rs	Discard corners on a removed line before matching surviving knots.
+28813	crates/ui-egui/src/tools/transform_tool/commit.rs	Update the in-place extent when refreshed sources extend beyond it.
+28813	crates/ui-egui/src/tools/transform_tool/preview.rs	Include child effects in the expanded group texture bounds.
+28578	crates/engine-core/src/cmd/warp_cmds.rs	Document or reject `rect` for a type-layer Cylinder.
+28578	crates/engine-core/src/cmd/warp_cmds.rs	Check raster feasibility before storing a type Cylinder.
+28578	crates/text/src/psd/build.rs	Select `warpValues` by style, not by vector emptiness.
+28578	crates/text/src/warp.rs	Preserve Cylinder glyph ink outside the text box.
+28578	crates/ui-egui/src/dialogs/filter_dialog/warp_text_styles.rs	Check all captured targets before offering Cylinder.
+28578	crates/ui-egui/src/tools/transform_tool/options_bar.rs	Disable Cylinder for type-on-path layers.
+28105	crates/engine-core/src/cmd/artboard_cmds.rs	Measure destination shapes beyond their clipped caches.
+28578	crates/engine-core/src/cmd/type_extra_cmds.rs	Warp Text OK fails for the whole selection when one selected type layer has no Cylinder
+28578	crates/text/src/psd/import.rs	PSD type warp: warpValues are read and written whatever the style, so a preset carrying them loses its bend on save
+28578	crates/ui-egui/src/tools/transform_tool/begin.rs	A stored Cylinder that the renderer cannot draw opens in Warp as Arc 0, and Enter clears it
+28578	crates/ui-egui/src/tools/transform_tool/options_bar.rs	Cylinder is listed over type on a path, where it can only fail at commit
+28835	crates/ui-egui/src/tools/transform_tool/draw.rs	Map the held Warp in the Navigator while preserving the masked composite.
+28835	crates/ui-egui/src/tools/transform_tool/preview.rs	Preserve the mask ordering for ancestor group effects.
+28116	crates/engine-core/src/cmd/transform_cmds.rs	Check color-channel targets against the hidden layer.
+28835	crates/ui-egui/src/tools/transform_tool/preview.rs	A group mask added while the box is open is not applied to the moving layer
+28835	crates/ui-egui/src/tools/transform_fx.rs	A group whose mask hides nothing still sends its layers through the CPU composite
+28139	crates/ui-egui/src/menus/enable_rules.rs	Apply lock greying before the multi-target return.
+28139	crates/ui-egui/src/menus/enable_rules.rs	Rotate/Flip of a targeted vector mask are now greyed on a locked pixel layer with a selection, though the command still runs
+28383	crates/geom/src/warp.rs	Avoid overflow when calculating the handle rotation.
+28383	crates/geom/src/warp.rs	A smooth handle on its anchor leaves the point bent after the next drag.
+28765	crates/ui-egui/src/haptics.rs	Check the preference before comparing selection pixels.
+28822	crates/ui-egui/src/tools/vector_ui/path_ops.rs	Select only a shape whose solid region contains the press.
+28854	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Include custom-page settings in the search results.
+28835	crates/ui-egui/src/tools/transform_tool/in_place.rs	Apply only the document-space delta to placed Smart Objects.
+28813	crates/ui-egui/src/tools/transform_tool/in_place.rs	Keep the preview budget check consistent with the substituted pixels.
+28813	crates/ui-egui/src/tools/transform_tool/preview.rs	Keep the group style reach when the box opens on unfiltered sources.
+28866	crates/ui-egui/src/tools/crop_ui/bar.rs	The focus hand-over fires after any earlier mouse press, not only after a mouse pick in the list
+28854	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Automation `results` matches and sorts in the draft language; the panel uses the committed one
+28854	crates/ui-egui/src/prefs/prefs_ui/fields.rs	Three General settings still have no description
+28822	crates/ui-egui/src/tools/vector_ui/path_ops.rs	Respect the component's fill rule when rejecting holes.
+28822	crates/ui-egui/src/tools/vector_ui/shape_ctrl_path_selection_tests.rs	Construct an actual hole in this fixture.
+28863	crates/ui-egui/src/tools/transform_tool/options_bar.rs	Keep the checkbox bound to the preference during a centre drag.
+28864	crates/ui-egui/src/canvas/snap_artboard_guides_tests.rs	Switch the active board without a revision bump in the test.
+28864	crates/ui-egui/src/canvas/snap_ui.rs	Recheck bounded guides after combining axis corrections.
+28578	crates/engine-core/src/cmd/type_extra_cmds.rs	Reject or apply Warp Text value edits when the style is cylinder.
+28578	crates/engine-core/src/cmd/warp_cmds.rs	Test the layer lock before rendering the Cylinder.
+28831	crates/ui-egui/src/input/shortcut_dispatch.rs	Remove the stored scope of a window that has closed.
+28105	crates/engine-core/src/cmd/artboard_cmds.rs	Keep feather in the destination shape measure above the cap.
+28813	crates/ui-egui/src/tools/transform_tool/in_place.rs	Exclude discarded hidden pixels from the source-size check.
+28854	crates/ui-egui/src/prefs/prefs_ui/search_results_tests.rs	Check the complete panel list in the language-preview test.
+28854	crates/ui-egui/src/prefs/prefs_ui/search_results_tests.rs	Count distinct setting keys in the completeness check.
+28835	crates/ui-egui/src/tools/transform_tool/draw.rs	Keep clipping-base coverage when the Navigator draws a held Warp.
+28937	crates/ui-egui/src/prefs.rs	Preserve the previous rounding before localizing the number.
+28822	crates/ui-egui/src/tools/path_components.rs	Include implicitly closed contours in the lent component interior test.
+28865	crates/ui-egui/src/space_hand_focus_tests.rs	Compare the selection masks, not only their bounds.
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Derive the tolerance from the selected unit’s precision.
+28924	crates/compose/src/extents.rs	Reject straight-line paths before rasterizing their fill.
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Drop the fixed epsilon from the inch edit tolerance at low resolutions.
+28957	crates/engine-core/src/cmd/transform_cmds.rs	Preserve relative offsets when moving linked pixel and type layers.
+28957	crates/engine-core/src/cmd/transform_cmds.rs	Keep a frame's children on the same fractional offset as the frame.
+28957	crates/engine-core/src/cmd/transform_cmds.rs	Keep a group's fraction when a descendant moves redrawn.
+28813	crates/ui-egui/src/tools/transform_tool/in_place.rs	Disclose when the preview restores smart filters.
+28929	crates/algo/src/transform.rs	8-bit content stretched on one axis and squashed below a pixel on the other now vanishes
+28929	crates/algo/src/transform.rs	Preserve smart-object fallback sampling when the source is unavailable.
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Preserve precision after the tolerance check.
+28957	crates/engine-core/src/cmd/transform_cmds/transform_whole_pixel_move_tests.rs	Assert the expected raster displacement in the repeated-move test.
+28161	crates/ui-egui/src/panels/layer_props_ui.rs	Preserve intentional one-step edits at rounding boundaries.
+28972	crates/ui-egui/src/tools/transform_tool/draw.rs	Comment says the session always greys Toggle Guides, but the pinned session enables it in Warp
+28972	crates/ui-egui/src/menus/invoke.rs	The new refusal text is not passed through the translation system
+28972	crates/ui-egui/src/menus/enable_rules.rs	Edit > Transform enables Toggle Guides over a cylinder warp and over Warp Text, where no guide lines are drawn
+28835	crates/ui-egui/src/tools/transform_fx.rs	Keep group-effects eligibility when skipping a reveal-all mask.
+28578	crates/engine-core/src/cmd/warp_cmds.rs	Ignore the unused bend when comparing Cylinder geometry.
+28578	crates/engine-core/src/cmd/warp_cmds.rs	Report the layer lock before Cylinder conversion errors.
+28771	crates/ui-egui/src/tools/vector_ui/host.rs	Resolve the pressed shape before selecting its component.
+28986	crates/ui-egui/tests/it/flatpak_updates.rs	Reject an empty fallback inheritance target.
+28995	crates/ui-egui/src/menus/native_menu.rs	The new macOS menu View branch never matches a real menu click, and its test sends a command the bar never emits
+29020	crates/engine-paint/src/cmd/pick_cmds.rs	Hover rebuilds feathered masks once the set exceeds the mask cache budget.
+28823	crates/ui-egui/src/canvas/document_windows.rs	The comment states the inactive-app behaviour for every platform
+28823	crates/ui-egui/src/canvas/document_window_level_tests.rs	The dialog test fails when run in a Wayland session
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	A refused Pen draft hides the bar of every non-rectangle shape after the user has stopped drawing
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	A selection with no pixels on the canvas leaves a non-rectangle shape with neither bar
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	Module doc leaves out the selection rule that hides the bar for non-rectangle shapes
+29040	crates/ui-egui/src/dialogs/fill_ui.rs	open_on's doc comment says Preserve Transparency opens off, but a transparency lock keeps it on
+28992	crates/ui-egui/src/canvas/crop_past_canvas_tests.rs	Honor `PHOTOCRAFT_REQUIRE_GPU_TESTS` when the harness has no adapter.
+28992	crates/ui-egui/src/canvas/crop_past_canvas_tests.rs	Do not classify application panics as adapter-unavailable skips.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Include scratch-read generation in the cache key.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Do not reuse a different crop canvas for canvas-relative paint.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Preserve effect scale when limiting large-ring previews.
+28929	crates/algo/src/transform_bounds_tests.rs	Require fully opaque pixels.
+28929	crates/algo/src/transform_bounds_tests.rs	Assert that the reference move has soft edges.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	At 50% zoom and below, the area past the canvas is point-sampled while the canvas next to it is averaged
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	A frame with fractional edges previews up to one more column or row than the commit keeps
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	The cached pictures stay in egui memory after their canvas stops being drawn
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	A crop the command refuses is retried on every move of a drag
+28875	crates/geom/src/warp.rs	Three doc texts still say only the opposite handle turns at a smooth point
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	Cache the off-canvas selection bounds on the shape bar path.
+29020	crates/compose/src/masks.rs	Quantize the outside value before returning it.
+29020	crates/engine-paint/src/cmd/pick_cmds.rs	Reject hidden-group descendants before sampling their masks.
+29020	crates/engine-paint/src/cmd/pick_cmds.rs	Keep fill coverage past the canvas when a Fill base decides clipped picks.
+29059	crates/engine-core/src/cmd/channel_cmds/view.rs	Synchronize the tool target after replaying TargetAlpha.
+28866	crates/ui-egui/src/tools/transform_tool/options_bar.rs	Clear the popup-pick marker when a later press is not a popup pick.
+28867	crates/engine-core/src/cmd/smart_cmds/rendering.rs	Commit the restated smart object only after rendering succeeds.
+28867	crates/engine-core/src/cmd/smart_cmds/rendering.rs	Update (All) Modified Content still resizes the art of a PSD layer stored at another size
+28867	crates/engine-vector/src/cmd/smart_svg_cmds.rs	Update SVG/Vector Contents drops the PSD record without converting the placement first
+29088	crates/paint/src/render/round_batches.rs	Preserve the geometric edge for newly batched hard ellipses.
+28994	crates/ui-egui/src/tools/brush_cursor.rs	Tighten the rounding tolerance at the 100% boundary.
+28823	crates/ui-egui/src/canvas/document_window_level_tests.rs	Check that inactive document windows remain visible.
+29088	crates/paint/src/brush_tests.rs	The new live-preview test does not compare the rows where its 300 px brushes paint lowest
+28994	crates/ui-egui/src/tools/brush_cursor.rs	Eraser in Pencil mode with Erase to History: the outline uses the tip's hardness for the rim, the erase uses a hard rim
+29068	crates/engine-core/src/session/execute.rs	Carry the mode-change view across the single-state action fold.
+29030	crates/ui-egui/src/task_bar_selection_tests.rs	Assert that the icon is disabled.
+29068	crates/engine-core/src/action_history.rs	Retain the view when an action converts back to its starting mode.
+29068	crates/engine-core/src/cmd/channel_cmds/view.rs	Keep the conversion's redo operation when a step already has a saved view.
+29066	crates/ui-egui/src/dialogs/channel_options_ui.rs	Doc comments of the New Channel helpers no longer match what they do
+29066	crates/engine-core/src/cmd/channel_cmds/selection.rs	Avoid the extra full-canvas copy on every save.
+29066	crates/ui-egui/src/dialogs/channel_options_ui.rs	Capture the opening document in the Alt+Save dialog and refuse OK when the active document changes.
+29028	crates/ui-egui/src/tools/transform_tool/begin.rs	Warp mode reads a linked smart object's source without the document's path context and access gate, so the grid differs from the one the commit checks
+29028	crates/engine-core/src/cmd/warp_cmds.rs	warped_box rounds the solved box to whole pixels, so a warp box with fractional corners never reopens on its own box
+28867	crates/engine-vector/src/cmd/smart_svg_cmds.rs	Restate the placement against the replacement's own frame, or drop the record without restating.
+29068	crates/engine-core/src/action_history.rs	Record the mode change during the action instead of inferring it from surviving rows.
+29068	crates/engine-core/src/cmd/channel_cmds/view.rs	Replay mode changes with their intermediate channel counts.
+29130	crates/ui-egui/src/dialogs/camera_raw_detail_ui.rs	Preserve the settings age when zooming from Fit.
+29103	crates/ui-egui/src/doc_watch.rs	Record the version that the automation open actually read.
+29103	crates/ui-egui/src/doc_watch.rs	Take the save baseline when the write completes, not when the completion runs.
+29103	crates/ui-egui/src/doc_watch.rs	Keep pending change questions across the off/on transition.
+29103	crates/ui-egui/src/doc_watch.rs	Restore the saved bytes' digest when the setting is turned on.
+29103	crates/ui-egui/src/doc_watch.rs	Keep the Save baseline tied to the version that was reloaded.
+29103	crates/ui-egui/src/doc_watch.rs	automation_bytes returns EngineError where String is declared, so ui-egui does not compile
+29103	crates/ui-egui/src/doc_watch/tests.rs	The test read authority returns Result&lt;_, String> where EngineError is required, so the test module does not compile
+29103	crates/ui-egui/src/control/dispatch.rs	app.open stamps the file after reading and decoding it, so a version written during the open is still missed
+29103	crates/ui-egui/src/doc_watch.rs	The busy guard does not include an open Free Transform box, so a reload can end it without asking
+29103	crates/ui-egui/src/file_open.rs	A stamp left by a failed or cancelled open is later taken as a new document's version
+29103	crates/ui-egui/src/doc_watch.rs	While a watched document's file is missing, every frame stats every listed path on the UI thread
+29103	crates/ui-egui/src/doc_watch.rs	A save of an automation-opened document while the setting is off makes identical bytes count as a change later
+29130	crates/ui-egui/src/dialogs/camera_raw_detail_ui.rs	Check existing pending work before calling `refresh`.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Remove pictures owned by closed canvases.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Use the exact frame for canvas-relative paint during drag on large canvases.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Bound the ring copy before `keep_ring` copies it at full resolution.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Reject a frame above the crop side limit before the reduced crop.
+29088	crates/paint/src/render/round_batches.rs	Saturate the candidate area sum before the parallel check.
+29068	crates/engine-core/src/session/execute.rs	Preserve pre-action view entries across history consolidation.
+29070	crates/engine-core/src/cmd/color_cmds/extract_channel.rs	Check the canvas budget before inverting a spot channel.
+29070	crates/ui-egui/src/dialogs/grayscale_mode_prompt.rs	Count nested layers before skipping the flatten question.
+29139	crates/ui-egui/src/canvas/tools/move_tool.rs	A lone Duotone Background loses its lock alert and ends in a copy error when dragged onto another document
+29103	crates/ui-egui/src/control/dialogs.rs	Synthetic confirmation bypasses the `file.revert` policy.
+29135	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Normalize legacy theme aliases in the preview before comparing them.
+29078	crates/engine-core/src/cmd/channel_cmds/selection.rs	Check channel capacity before dropping a floating selection.
+29078	crates/engine-core/src/cmd/color_cmds.rs	Apply the channel limit to `edit.convertToProfile` when the mode changes.
+29135	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	The theme change in `take` lands mid-frame, so floating document windows switch one frame before the main window
+29078	crates/engine-core/src/cmd/channel_cmds/limit.rs	A document already over 56 channels can no longer change to a mode with as many or fewer colour channels
+29139	crates/ui-egui/src/panels/layer_transfer.rs	Update the existing test caller for the new argument.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Bound raster reads before building the reduced document.
+29102	crates/ui-egui/src/tools/transform_tool/live_mask.rs	Preserve the original mask for an untouched box.
+29102	crates/ui-egui/src/tools/transform_tool/live_mask.rs	Expand effect damage before clipping to the canvas.
+29102	crates/ui-egui/tests/it/main.rs	Register this test under `gpu_tests`.
+29102	crates/ui-egui/src/tools/transform_tool/live_mask.rs	Web build: large masks build their live frames on the UI thread, so dragging the box stalls
+29102	crates/ui-egui/src/tools/transform_tool/live_mask.rs	An untouched box over a soft selection already shows a changed mask edge that the commit never makes
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Update the exact-ring test for whole-tile retention.
+29103	crates/ui-egui/src/doc_watch.rs	Do not take the document's own version after the import when the pre-read location is missing.
+29103	crates/ui-egui/src/doc_watch.rs	Record the digest of the bytes the save wrote, not a stamp sampled after the write.
+29103	crates/ui-egui/src/doc_watch.rs	Register the saved version under the new path spelling.
+29160	crates/ui-egui/src/tools/transform_tool/draw.rs	A corner press still reaches the surface drag and turns the Arc preset Custom.
+29160	crates/ui-egui/src/tools/transform_tool/draw.rs	Shift-drag inside a preset now pulls the surface and turns the style Custom instead of selecting points
+29160	crates/ui-egui/src/tools/transform_tool/warp_bend_handle_tests.rs	'A drag from a corner does nothing' holds only for a press just outside the mesh
+29040	crates/ui-egui/src/tools/selection_task_bar.rs	The PR also turns the New adjustment layer icon from a menu into a button that opens the Adjustments panel, and the title and body don't say so
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	Corner radius popover stays flagged open after a switch to a shape without corners, and opens again on its own on the next rectangle
+29035	crates/ui-egui/src/tools/shape_task_bar.rs	The selection is cloned every frame to warm the bounds cache, even when no shape layer is selected
+28428	crates/ui-egui/src/panels/properties_masks_flyout.rs	close_held greys another document's Properties menu while a box commits in the background
+28428	crates/ui-egui/src/panels/properties_masks_flyout.rs	The code comment on close_held says a drag never changes it mid-drag, but a Warp drag does
+29102	crates/ui-egui/src/canvas/textures.rs	Include filter-layer spread in live-mask damage.
+28854	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	`let mut pages` is never mutated in the wasm32 build, so the web build warns `unused_mut`
+28765	apps/photocraft/src/services.rs	The haptics thread probes the HID devices at every launch, even with Enable Haptic Feedback off
+29103	crates/ui-egui/src/doc_watch.rs	Do not treat the post-write stamp as the save's own version.
+28992	crates/ui-egui/src/canvas/crop_past_canvas_tests.rs	`the_scratch_copy_leaves_out_the_picture_inside_the_canvas` fails now that whole tiles are kept
+28867	crates/engine-core/src/cmd/smart_cmds/contents.rs	The first redraw turns a preset warp into a custom mesh when the stored size differs from the pixels by a different ratio per axis
+29070	crates/engine-core/src/cmd/color_cmds.rs	Conditional Mode Change to Grayscale now silently replaces the document with the active channel
+29070	crates/engine-core/src/cmd/image_cmds.rs	The command help promises extraction for a colour channel of an Indexed document, which the code excludes
+28994	crates/ui-egui/src/tools/brush_cursor.rs	The cache key for the traced outline leaves out the brush's `square` flag, so a change of only that flag keeps the old outline
+28994	crates/ui-egui/src/tools/brush_cursor.rs	The body says the outline is smooth below 100 % zoom; the code switches on device pixels, so on a scaled display it is stepped somewhat below 100 %
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	A zoomed-out drag draws feathered masks, pattern fills and split shape strokes at the wrong scale
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	With a fill colour, the crop rebuilds every layer's whole box, so cutting to the ring saves little
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	A drag lays out some canvas-sized effects and Grain for the room around the frame, not for the frame
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Without a fill colour, the preview keeps layer pixels that the crop deletes
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	A ring reduced before the crop can be one texel wider than the largest texture
+29189	crates/ui-egui/src/dialogs/camera_raw_ui/convert.rs	Gate the Rayon import and the parallel dispatch for wasm32, and add a sequential wasm32 path.
+29189	crates/ui-egui/src/dialogs/camera_raw_ui/convert.rs	Handle empty output before chunking.
+29146	crates/engine-core/src/hidden_target.rs	Exempt render filters that create a new layer from the hidden-layer refusal.
+29146	crates/engine-core/src/session/execute.rs	Return the hidden-layer message before the type-layer precondition for filters and the other gated edits.
+28994	crates/ui-egui/src/tools/brush_cursor.rs	Use the same square flag for the projected outline and Eraser stroke.
+28867	crates/engine-core/src/cmd/smart_cmds/contents.rs	Do not classify every fit onto 1×1 contents as rounding-only.
+28867	crates/engine-core/src/cmd/smart_cmds/contents.rs	Update the Puppet mesh placement in every PSD restatement path.
+29135	crates/ui-egui/src/prefs/prefs_ui/appearance.rs	Hold the look only for a pick in the selected slot or the mode.
+29066	crates/ui-egui/src/panels/channels_footer_modifiers_tests.rs	Assert the refused confirmation in the document-switch test.
+29146	crates/engine-core/src/session/execute.rs	Apply hidden-layer priority before the colour-channel kind refusal.
+29236	crates/ui-egui/src/app/targets.rs	Preserve the layer target throughout selection-based Move drags.
+29198	crates/ui-egui/src/tools/transform_tool/in_place.rs	Include the Background fill in the Moved preview's cache key.
+29198	crates/ui-egui/src/tools/transform_tool/in_place.rs	Composite partially transparent fold samples instead of replacing them.
+29198	crates/ui-egui/src/tools/transform_tool/preview.rs	Style the remainder and the moved pixels once, after they merge.
+29198	crates/ui-egui/src/tools/transform_tool/preview.rs	Preserve adjustment groups in the covering composite.
+28992	crates/ui-egui/src/canvas/crop_past_canvas.rs	Keep averaging enabled for resting previews above the budget.
+29028	crates/engine-core/src/cmd/warp_cmds.rs	Exactly 45° rotations reopen Warp with a different grid box.
+29028	crates/engine-core/src/cmd/warp_cmds.rs	Whole-pixel snap tolerance grows to 1 px at large document offsets.
+29282	crates/engine-paint/src/cmd/retouch_cmds/art_history.rs	Preserve pasteboard intent when the UI expands held points.
+29282	crates/ui-egui/src/canvas/paint_tool.rs	Consume the press-time edit flag once per press.
+28875	crates/engine-core/src/cmd/warp_cmds.rs	Align stored anchors in document space.
+29282	crates/ui-egui/src/canvas/paint_tool.rs	Check the press-to-release path, not only its sample points, before sending `pasteboardState: false`.
+29282	crates/ui-egui/src/canvas/paint_tool.rs	Bind the edit note to the press that ended the edit.
+29283	crates/engine-paint/src/cmd/brush_cmds.rs	Preserve the Wet Edges profile when the threshold passes.
+29301	crates/ui-egui/src/frame_stages.rs	Exclude synchronous stroke work from the frame budget.
+29282	crates/ui-egui/src/canvas/paint_tool.rs	Include contact with the rectangle's lower corner.
+29282	crates/ui-egui/src/tools/art_history_pasteboard_click_tests.rs	Assert the pixel change in the on-image paint test.
+29276	crates/engine-core/src/inspect.rs	Return no bounds for fully erased raster layers.
+29028	crates/engine-core/src/cmd/warp_cmds.rs	The fallback renders the whole smart object again each time Warp opens or commits on a later-transformed object
+28867	crates/engine-core/src/cmd/smart_cmds/contents.rs	Reject units-only fits whose rounded aspect intervals do not overlap.
+28994	crates/ui-egui/src/tools/brush_cursor.rs	Snap the square-tip outline with the stroke's grid point.
+29290	crates/ui-egui/src/input/hold_keys.rs	Distinguish the default erase key from alternate erase keys.
+29290	crates/ui-egui/src/input/hold_keys.rs	Preserve an explicit clear of the toggle shortcut.
+28835	crates/ui-egui/src/tools/transform_tool/preview.rs	The preview no longer applies opacity twice to any type, shape or Smart Object layer, and the description does not say so
+29282	crates/ui-egui/src/canvas/paint_tool.rs	Preserve the clipped boundary when checking corner contact.
+29318	crates/engine-core/src/cmd/channel_cmds/selection.rs	Return the group no-op before the source size check.
+29332	apps/photocraft/src/gpu_startup.rs	Do not use one adapter to establish Vulkan coverage for its entire vendor.
+29309	crates/engine-core/src/cmd/edit_cmds.rs	Measure painted bounds from alpha coverage.
+29226	crates/ui-egui/src/panels/layers_alt_drag_only_layer_tests.rs	An Alt-drag of all the top-level layers together now makes copies, but the body says several-layer Alt-drags are unchanged
+29244	crates/ui-egui/src/panels/channels_panel.rs	Keep the list position when a channel move only changes the active channel's index.
+29244	crates/ui-egui/src/panels/channels_panel.rs	Do not treat every row-count decrease as channel deletion.
+29135	crates/ui-egui/src/prefs/prefs_ui/appearance.rs	Hold the look only while it is still a pick the window selects.
+29135	crates/ui-egui/src/prefs/prefs_ui/theme_live_preview_tests.rs	Assert the dark mode for the saved dark slot, not only that the light pick is gone.
+29198	crates/ui-egui/src/tools/transform_tool/preview.rs	Grow the stack's output area by the lifted layers' style reach.
+29346	crates/ui-egui/src/canvas/move_ui.rs	Keep Pixel Art Preview on the live path.
+29346	crates/ui-egui/src/canvas/move_ui.rs	Reject holding groups with reduced opacity or fill.
+29305	crates/engine-core/src/channel_clip.rs	The empty-copy refusal counts unselected, coverage-0 pixels as content, so a copy with nothing visible in it still replaces the clipboard
+29256	crates/ui-egui/src/prefs/prefs_ui/fields.rs	Preferences search no longer finds anything for "canvas border"
+29256	crates/engine-core/src/prefs.rs	The PR body understates how existing users' borders change
+29256	crates/ui-egui/src/prefs/prefs_ui/custom_rows/screen_mode_canvas.rs	The info icon's accessible name and tooltip are "Artboards"
+29256	crates/ui-egui/src/prefs/prefs_ui/custom_rows/screen_mode_canvas.rs	Every row's Color Picker has the same title
+29345	crates/ui-egui/src/tools/type_tool/glyph_alternates.rs	Preserve the completed drag until the flyout consumes it.
+29337	crates/algo/src/transform.rs	Use a footprint bound that includes per-pixel coverage.
+29337	crates/algo/src/transform/per_direction_tests.rs	Do not let an allocation error pass this test silently.
+29353	crates/paint/src/dynamics.rs	Match the renderer's effective short radius.
+29353	crates/paint/src/mixer.rs	Apply the minimum vertical radius before the height multiplier.
+29276	crates/engine-core/src/cmd/layer_copy_cmds.rs	Avoid uncached stored-pixel scans for every copy.
+29276	crates/engine-core/src/cmd/layer_copy_cmds.rs	Apply the stored-bounds range check to plain-document copies too.
+29244	crates/ui-egui/src/panels/channels_panel.rs	Moving another channel across the active one scrolls the list back to the active channel
+29244	crates/ui-egui/src/panels/channels_panel.rs	Leaving Quick Mask (or losing the layer-mask row) never reveals the new active channel
+29318	crates/engine-core/src/cmd/channel_cmds.rs	Document the artboard exception.
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	Typing a new resolution can change a small or very large side's physical length
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	A remembered colour profile that is no longer installed shows as Working but makes OK fail
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	The default size ignores the print resolution preference
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	Setting `pixelAspect` by automation on an artboard type reports success but discards the value
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	The new `pixels` helper silences a clippy lint with an `allow` attribute
+29146	crates/engine-core/src/session/execute.rs	Hidden-layer refusal of a greyed edit reaches automation as InternalError, with no reason field
+29146	crates/engine-core/src/hidden_target.rs	Doc comment on `uses_channel_target` gets Liquify and Cut backwards
+29146	crates/engine-core/src/hidden_target.rs	Render filters on a hidden non-pixel layer are refused although they would draw on a new layer
+29340	crates/ui-egui/src/prefs/prefs_ui/performance_page_tests.rs	Search test passes without searching.
+29276	crates/engine-core/src/cmd/layer_duplicate_artboard_tests.rs	Use a permitted offset in the overflow test.
+29348	crates/ui-egui/src/canvas/document_windows.rs	Preserve the mark for middle-button presses inside the sampled window.
+29348	crates/ui-egui/src/canvas/document_windows.rs	Clear root marks on a press while floating windows are hidden.
+29348	crates/ui-egui/src/canvas/eyedropper_floating_window_tests.rs	Assert that the same-pass key edits A.
+29348	crates/ui-egui/src/canvas/document_windows.rs	A middle-button pan in the sampled window drops the mark, so the next key edits the other document
+29353	crates/engine-paint/src/cmd/retouch_cmds.rs	Use the effective tilt after Brush Pose resolution.
+29309	crates/engine-core/src/channel_clip.rs	A channel copy whose selected pixels are all transparent is accepted, and its paste then silently does nothing
+29353	crates/engine-paint/src/cmd/retouch_cmds.rs	The early size check refuses large brushes with a leaning pen that fit the limit
+29282	crates/ui-egui/src/canvas/paint_tool.rs	The "press ended a field's edit" flag can go stale and suppress a pasteboard state in a floating document window
+29340	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	The Advanced Graphics Processor Settings dialog is not reported by nested_open, so Preferences stays live behind it
+29346	crates/ui-egui/src/canvas/move_ui.rs	The zoom and view checks run once, for one view, and ignore the pixel aspect ratio
+29346	crates/ui-egui/src/canvas/move_ui.rs	Docs and the drag log still say a picture drag is too costly to show live
+29346	crates/ui-egui/src/canvas/move_ui.rs	The 6 MP test measures the bounding box of all moving layers, not their pixels
+29353	crates/engine-paint/src/cmd/retouch_cmds/dab.rs	Keep Background Eraser tilt in the live preview, with the same extent admission as the commit.
+29363	crates/engine-core/src/cmd/type_cmds.rs	Apply the width guard to family requests too.
+29363	crates/text/src/fonts.rs	Check source-width compatibility when choosing a variable face.
+29102	crates/ui-egui/src/tools/transform_tool/preview.rs	Moving the mask of a hidden layer shows nothing: the live frame changes no pixels and the grey values are no longer drawn
+29363	crates/engine-core/src/cmd/type_cmds.rs	A width added by a weight change stays after a later style change, so a normal-width style draws condensed
+29363	crates/engine-core/src/cmd/type_cmds.rs	A style name that matches a variable face's instance now fixes optical size at the instance's value
+29363	crates/text/src/fonts.rs	select_named_face sets italic before it knows the face alias can be made
+29363	crates/text/src/fonts.rs	An empty fontStyle can match an instance with a blank subfamily name
+29363	crates/text/src/fonts.rs	weight_axis_face's doc describes the keep condition by weight only
+29244	crates/ui-egui/src/panels/channels_panel.rs	Do not treat matching channel names as matching identity.
+29345	crates/ui-egui/src/tools/type_tool/pointer.rs	Bind the drag-ended flag to the session that the drag selected.
+29341	crates/ui-egui/src/tools/crop_size_limits_resolution_tests.rs	The Perspective Crop test does not check the closest end its name promises
+29341	crates/ui-egui/src/tools/crop_size_limits_resolution_tests.rs	check_alert matches range ends as substrings, so the pixel low end of 1 is never checked
+29315	crates/ui-egui/src/prefs/prefs_ui/highlight_color_tests.rs	Assert the other theme's selected-row colour positively.
+29397	crates/engine-core/src/cmd/transform_cmds.rs	Skip selection hardening for identity transforms.
+29397	crates/engine-core/src/cmd/transform_indexed_table_tests.rs	Use percent values for the Scale fixture.
+29363	crates/engine-core/src/cmd/type_cmds.rs	Do not carry the old width over an explicit `fontStyle`.
+29363	crates/engine-core/src/cmd/type_variable_weight_tests.rs	Identify the selected face in the condensed fallback assertion.
+29399	crates/text/src/layout/lines.rs	A Justify All last line whose only space between words is before its last tab no longer reaches the box edge
+29393	crates/compose/src/proxy.rs	Clip output tiles to `small` before averaging.
+29393	crates/compose/src/proxy.rs	Check pixel-dependent blend modes in layer effects too.
+29393	crates/ui-egui/src/canvas/background_redraw.rs	Scale shape pattern fills and stroke patterns in the reduced drag preview.
+29393	crates/ui-egui/src/canvas/drag_picture.rs	Do not cache a reduction that encountered a scratch read failure.
+29393	crates/ui-egui/src/canvas/raster_source.rs	Include the partial source geometry in its revision.
+29388	crates/ui-egui/src/canvas/eyedropper_tool.rs	The surround colour is computed on every press and drag over the page, then thrown away
+29396	crates/engine-core/src/background_from_fill_layer_swatch_tests.rs	Assert the gradient brightness against the reference midpoint.
+29393	crates/ui-egui/src/canvas/drag_picture.rs	Two panes of one document at different zooms throw away each other's reduced copies, so every step reduces every layer again
+29393	crates/compose/src/proxy.rs	Averaging turns the right and bottom edge of the drag picture partly transparent when the document size is not a multiple of k
+29393	crates/compose/src/proxy.rs	downsample_average reads a full 256 × 256 reduced tile even where the reduced surface is much smaller
+29393	crates/ui-egui/src/canvas/raster_source.rs	The drag picture's revision stays the same when only k changes, although its size changes
+29102	crates/ui-egui/src/tools/transform_tool/preview.rs	Refresh the live-mask eligibility when the mask is disabled while the box is open.
+29427	crates/ui-egui/src/gpu_status.rs	`ui.dialog.cancel` on the CPU prompt leaves `gpuFallbackNotice` set after the prompt has closed
+29244	crates/ui-egui/src/panels/channels_panel.rs	Do not treat a reused channel index as an unchanged channel.
+29409	crates/compose/src/render.rs	Apply the disabled setting to nested vector and mask work.
+29315	crates/ui-egui/src/prefs/prefs_ui/fields.rs	The Highlight Color hover text does not say that Blue only works on the medium grey theme
+29409	crates/compose/src/multithreaded_pref_tests.rs	New test silences dead_code with #\[allow\] instead of using a named guard field
+29363	crates/engine-core/src/cmd/type_cmds.rs	Keep the named instance’s slant coordinate without pinning optical size.
+29363	crates/text/src/fonts.rs	Keep an instance's explicit normal width on the `fontStyle` path.
+29418	crates/ui-egui/src/canvas/hand_cursor_stays_open_tests.rs	Check the cursor before advancing past the button event frame.
+29421	crates/ui-egui/src/canvas/eyedropper_tool.rs	A release over another window drops the colour when that window's picture has just arrived
+29421	crates/ui-egui/src/canvas/eyedropper_tool.rs	Windows on displays with different scales are matched at the wrong place
+29421	crates/ui-egui/src/canvas/eyedropper_tool.rs	A document window floating over the drag's image area is ignored, so the hidden document is sampled
+29456	apps/photocraft/src/gpu_startup/tests.rs	Confirm the marker withdrawal before finishing the start.
+29420	crates/engine-core/src/cmd/float_cmds.rs	Check pixel alpha before outline quantization.
+29420	crates/engine-core/src/cmd/float_cmds/tests.rs	The opaque-default move leaves pixels in place, and this assertion does not detect it.
+29420	crates/ui-egui/src/canvas/tools/move_empty_selected_area_alert_tests.rs	Assert the empty-area alert text, not only the alert count.
+29420	crates/ui-egui/src/canvas/tools/move_empty_selected_area_alert_tests.rs	Compare the layer pixels, not only its bounds, for the unchanged-layer check.
+29439	crates/text/src/layout/lines.rs	Exclude hanging-space kerning from the centre calculation of a right-to-left line.
+29439	crates/text/src/layout/lines.rs	Right-to-left lines that wrap after a Latin word move one space past the right edge, even at 100 % scale
+29439	crates/text/src/layout/lines.rs	Justified right-to-left lines with horizontal scale and positive kerning get a ragged right edge
+29439	crates/text/src/layout/lines.rs	Right-to-left lines keep the wrap space inside the line when one font draws both letters and spaces
+29439	crates/text/src/layout/lines.rs	A justified line that ends in a tab is not filled when scales are mixed
+29363	crates/text/src/fonts.rs	Apply the forward slant even when no replacement face is needed.
+29363	crates/text/src/fonts.rs	Preserve an instance's `wdth=100` when the face defaults to another width.
+29393	crates/ui-egui/src/canvas/drag_picture.rs	Preserve edge coverage when translating cached copies.
+29406	crates/engine-core/src/prefs/memory_usage_field_tests.rs	Account for 32-bit saturation in both budget assertions.
+29406	crates/engine-core/src/prefs/memory_usage_field_tests.rs	Do not select the 8192 MB sentinel as the migration fixture.
+29406	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Clear the cached amount when resetting Performance.
+29406	crates/ui-egui/src/prefs/prefs_ui/performance_memory_usage_tests.rs	Use the control's RAM availability condition in window tests.
+29409	crates/compose/src/multithreaded_pref_tests.rs	Gate `off_reaches_the_crates_below` out of wasm32 test builds.
+29409	crates/compose/src/par.rs	Do not bypass serial mode when pool creation fails.
+29102	crates/ui-egui/src/tools/transform_tool/preview.rs	Keep live-mask state for a mask that is disabled or hidden at open.
+29420	crates/engine-core/src/cmd/float_cmds.rs	Check numeric alpha instead of conservative coverage bounds.
+29406	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	The memory bar's stops start at 96 MB, not 0, so arrow keys and the wheel skip or stall percents
+29406	crates/engine-core/src/prefs.rs	Writing the whole performance section keeps an unconverted MB limit that the page never shows
+29406	crates/engine-core/src/prefs.rs	From 96 % to 100 %, History and transforms may use more than the process ceiling allows
+29406	crates/engine-core/src/prefs.rs	An older MB limit below half a percent of RAM is raised to 1 %
+29363	crates/text/src/fonts.rs	Keep the named instance's slnt coordinate on the style-name path.
+29446	crates/ui-egui/src/canvas/document_windows.rs	A zoom no longer resizes a floating window whose top-left corner is off every monitor, and that zoom is never wrapped later
+29439	crates/text/src/layout/lines.rs	Keep whitespace-only LTR lines at their starting anchor.
+29447	crates/compose/src/render.rs	Pass the stroke-frame override into the haze pre-pass.
+29449	crates/engine-core/src/cmd/selection_cmds.rs	Refuse Bitmap documents before dispatch drops a floating selection.
+29449	crates/ui-egui/src/canvas/tools/selection.rs	Refuse a Bitmap click that deselects inside the selection.
+29437	apps/photocraft/src/main.rs	Check for a running instance independently of forwarding policy.
+29437	apps/photocraft/src/main.rs	Release primary ownership after the reset is written, not before the dialog.
+29437	apps/photocraft/src/reset_preferences.rs	Replay the requested documents before the replacement process starts.
+29437	apps/photocraft/src/main.rs	The 'already running, nothing reset' guard only covers launches that hand off to a running PhotoCraft
+29437	apps/photocraft/src/main.rs	The single-instance lock is released before the question, so a launch during the question becomes primary and the reset lands under it
+29437	apps/photocraft/src/reset_preferences.rs	A question that could not be shown is treated as a silent 'No'
+29437	apps/photocraft/src/reset_preferences.rs	On Windows, AltGr+Shift typed anywhere during startup asks the reset question
+29437	apps/photocraft/src/reset_preferences.rs	The Linux key check connects to X whenever DISPLAY is set, including native Wayland sessions
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	A second saved entry on the same drive is hidden, then deleted by the next tick or move
+29469	crates/raster/src/drives.rs	One slow drive hides every drive after it, and the page waits up to 2 s
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	On Linux and macOS the startup drive always stores (system temp), even when that folder is on another drive
+29469	crates/raster/src/drives.rs	On Unix, is_missing only checks that the parent folder exists, and it stats that folder on the UI thread
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	The Free Space unit "GB" is not translated
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	The wasm32 build gets an unused import and an unused variable
+29469	crates/raster/src/drives.rs	Do not let one stalled drive suppress healthy drives.
+29469	crates/raster/src/drives.rs	Exclude removable volumes from the macOS results.
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Route folder enable edits through `Places::write`.
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	Run missing-drive checks outside the UI thread.
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	Preserve stored drive aliases that the table does not show.
+29469	crates/ui-egui/src/prefs/prefs_ui/custom_rows/scratch_drives.rs	Compare filesystem identity when locating the temporary directory.
+29469	crates/ui-egui/src/prefs/scratch_disks_drive_table_tests.rs	Isolate the scratch folders that the harness's `prefs.set` writes.
+29477	crates/ui-egui/src/canvas/transform_controls.rs	The video canvas box bypasses `framed_layers`, so the controls show with any tool, with the option off and on hidden layers
+29411	crates/ui-egui/src/panels/brush_panel/brushes.rs	Re-key the selection after a multi-preset drag of same-named presets.
+29411	crates/ui-egui/src/dialogs/delete_brush_group_alert.rs	A multi-preset delete that fails part-way leaves the earlier presets deleted and does not say how many went
+29411	crates/ui-egui/src/panels/brush_panel/brushes.rs	A drag of several presets announces only where the last one landed
+29480	crates/ui-egui/src/panels/brush_panel/brushes_empty_area_menu_tests.rs	Check the group's menu item, not any Delete item.
+29477	crates/ui-egui/src/canvas/transform_controls.rs	Preserve the controls visibility guards before substituting the canvas frame.
+29477	crates/ui-egui/src/tools/transform_tool/preview.rs	Keep the widened video texture aligned when entering Warp.
+29445	crates/ui-egui/src/canvas/document_area.rs	The empty-workspace check misses a file waiting on its open prompt, unlike `home_screen_up`
+29476	crates/ui-egui/src/prefs/scratch_disks_launch_shortcut_tests.rs	Assert the stored disks after OK, not only the session disks.
+29476	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	The info icon in the new Scratch Disks hint has no accessible name
+29476	apps/photocraft/src/launch_keys.rs	On Windows, holding AltGr alone at launch counts as Ctrl+Alt
+29476	apps/photocraft/src/launch_keys.rs	Under XWayland the key read may not see the held keys, but the hint still shows
+29511	crates/ui-egui/src/tools/type_tool/host.rs	Keep Paste Text Attributes gated by clipboard ownership after an automation copy.
+29508	crates/ui-egui/src/canvas/tabs.rs	Pair the secondary release with the press that began it.
+29532	crates/ui-egui/src/canvas/canvas_tool_menu/pen_untargeted_path_rows_tests.rs	Assert the expected explanation in both untargeted-row tests.
+29539	crates/ui-egui/src/canvas/canvas_tool_menu/shape_via_copy_label_tests.rs	The multi-layer assertion passes without the multi-layer guard.
+29538	crates/ui-egui/src/dialogs/camera_raw_ui/open.rs	Update batch identities before handling other open completions.
+29508	crates/ui-egui/src/canvas/tabs.rs	The "went down on the bar" check ignores layers and keeps a stale value, so a drag that did not start on the bar can still open the menu
+29509	crates/ui-egui/src/transform_hit_zone_tests.rs	Assert the box state in the Warp middle-drag test.
+29538	crates/ui-egui/src/jobs_ui.rs	A set member that finishes between a raw's re-develop apply and `finish_redevelop` skips the raw as a neighbour
+29463	crates/engine-core/src/cmd/perspective_crop_cmds.rs	Apply the resample budget in `output_size` before returning a size.
+29463	crates/ui-egui/src/tools/perspective_crop_ui.rs	Clear the pointer zone when a paused step replaces the quad.
+29463	crates/ui-egui/src/tools/perspective_crop_ui.rs	Clear the pre-drag quad when a playback replaces the quad during a drag.
+29502	crates/ui-egui/src/canvas/document_display.rs	Keep the untouched selection outline in secondary views.
+29502	crates/ui-egui/src/panels/preset_panels/tool_presets.rs	Refit an explicit Crop preset when Selection is shown.
+29502	crates/ui-egui/src/tools/crop_ui.rs	Validate the crop session's document before hiding the selection's ants.
+29502	crates/ui-egui/src/tools/crop_ui/bar.rs	Keep typed ratio fields while Selection is chosen.
+29502	crates/ui-egui/src/tools/crop_ui/bar.rs	The task bar's preset list ignores the stored ratio or size picked again while Selection is shown
+29502	crates/ui-egui/src/canvas/canvas_tool_menu.rs	The canvas menu's crop rows (and a crop tool preset) compare against the raw stored options, so re-picking the stored ratio on the selection's frame does nothing
+29502	crates/ui-egui/src/canvas/document_display.rs	The ants are hidden in every view of the active document, but the crop frame is drawn only in its own canvas
+29463	crates/engine-core/src/cmd/perspective_crop_cmds.rs	output_size shows a size for crops the commit still refuses (document refusal, resample budget)
+29535	crates/ui-egui/src/canvas/document_tab_consolidate_here_tests.rs	Assert the shown tab in the consolidation test.
+29520	crates/engine-core/src/display_color.rs	Remove the extra borrow of `srgb`.
+29520	crates/ui-egui/src/canvas/gamut_warning_linear_mix_tests.rs	Keep application setup failures outside the GPU skip boundary.
+29507	crates/ui-egui/src/canvas/checker_alpha_linear_gpu_tests.rs	Do not classify fixture failures as missing GPU adapters.
+29507	crates/ui-egui/src/canvas/display.rs	Reject free rotation before baking the checker.
+29507	crates/ui-egui/src/canvas/display.rs	Check cell divisibility with the unrounded scale.
+29507	crates/ui-egui/src/canvas/document_display.rs	The CPU canvas prepares a second composite every pass at zooms where the pixel grid never draws
+29602	crates/ui-egui/src/canvas/textures.rs	A cancelled background redraw can refill the cache after it is freed, so brush strokes count the history again
+29602	crates/ui-egui/src/canvas/textures.rs	A whole-document GPU redraw of one document empties the cache of another document the CPU draws
+29602	crates/ui-egui/src/canvas/textures.rs	Clear the CPU prefix after a full GPU redraw while a redraw is still running.
+29602	crates/ui-egui/src/canvas/textures.rs	Apply the current prefix budget before the early adjustment-preview refreshes.
+29602	crates/ui-egui/src/canvas/textures.rs	Do not clear another document's CPU composites.
+29596	crates/ui-egui/src/panels/layers.rs	F6 (Window › Color) after a row click brings back the old arrow and Escape behaviour
+29592	crates/ui-egui/src/canvas/snap_ui.rs	Type layers that are not upright point text now draw start-position lines with Snap off, though the PR body lists type layers as unchanged
+29534	crates/ui-egui/src/canvas/rulers.rs	A double-click during pending Remove strokes opens Preferences instead of keeping today's guide
+29671	crates/algo/src/transform.rs	Make the interior bounds overflow-safe.
+29671	crates/algo/src/transform/tests.rs	Also check bit identity between the fast and clamped paths.
+29591	crates/engine-core/src/fill_quick_mask_subtract_32_bit_tests.rs	Make the finite-output test reach the clamp bound.
+29591	crates/engine-core/src/pixel_fill.rs	Keep `blend_tile` within the enforced complexity limit.
+29591	crates/engine-core/src/pixel_fill.rs	Preserve the empty-selection warning for negative masks.
+29541	crates/ui-egui/src/panels/brush_sections.rs	At the Comfortable density the longest caption is still cut at the opening width
+29541	crates/ui-egui/src/panels/panel_docking.rs	At larger UI font sizes or the Comfortable density, the other flyouts of the icon column open wider too
+29541	crates/ui-egui/src/panels/brush_settings_opening_width_tests.rs	The opening-width test passes even when a caption is cut with an ellipsis
+29596	crates/ui-egui/src/panels/layers_escape_after_click_tests.rs	The keyboard-reached test sets the click mark directly, so it never exercises Tab or F6.
+29580	crates/ui-egui/src/canvas/tools/move_tool.rs	Dragging only an unlinked mask marks gaps around the layer's box, now also without snapping
+29592	crates/ui-egui/src/canvas/snap_ui.rs	Exclude type layers from the Snap-off eligibility gate.
+29541	crates/ui-egui/src/panels/brush_settings_opening_width_tests.rs	Do not exclude the number fields that the assertion must reject.
+29589	crates/ui-egui/src/tools/mask_task_bar_fill_artboard_tests.rs	Assert the Gray mode after selecting Black and White.
+29656	crates/ui-egui/src/tools/transform_tool/smart_object_reopen_bar_tests.rs	Prove that each typed value reached its field.
+29649	crates/algo/src/art_history.rs	Keep fractional working alpha on the source-only rule.
+29649	crates/engine-paint/src/cmd/retouch_cmds/art_history.rs	Enable the near-white rule when an explicit target includes every colour channel.
+29698	crates/raster/src/spill.rs	The shorter search also applies when room is made for a large buffer, so very large sessions can be refused memory they got before
+29698	crates/compose/src/proxy.rs	A reduced copy that fits in one result tile now reads all its source tiles on one thread
+29622	crates/ui-egui/src/panels/preset_panels/tool_preset_sets_tests.rs	Drive the idle refresh through the app's repaint path in this test.
+29609	crates/ui-egui/src/panels/type_panels_ui/styles.rs	Preserve selection when the style list is unavailable.
+29590	crates/engine-core/src/cmd/before_image_cmds.rs	Preserve the opened canvas boundary for all layer types.
+29590	crates/engine-core/src/cmd/file_cmds/open.rs	Track own-file copy writes before restoring the saved canvas state.
+29590	crates/engine-core/src/session/layers.rs	Include retained text in font-refresh discovery.
+29590	crates/ui-egui/src/app/frame.rs	Invalidate comparison when the document changes, not only once per frame.
+29545	crates/ui-egui/src/canvas/document_windows.rs	Skip the title bar menu command when its document closes in the same pass.
+29668	crates/ui-egui/src/tools/pen_ctrl_cursor_tests.rs	Shown-path test only checks that the released cursor isn't the hollow arrow
+29622	crates/ui-egui/src/panels/preset_browser.rs	The shortcut catalog reads the tool presets folder at startup with the panel closed
+29622	crates/ui-egui/src/panels/preset_panels/tool_preset_sets.rs	An expired reading asks for no repaint, so an idle open panel does not show new files
+29622	crates/engine-core/src/presets.rs	The doc of `tool_presets_folder` says `None` leaves the saved sets alone, but native headless now drops deleted ones
+29545	crates/ui-egui/src/canvas/document_windows.rs	The "right press was on the band" flag is never cleared, so a release with no press of its own opens the menu (also under a modal dialog)
+29545	crates/ui-egui/src/canvas/document_windows.rs	A pick whose document is gone by dispatch time runs on whichever document is active
+29545	crates/ui-egui/src/canvas/document_windows.rs	The open state survives passes in which the menu is not drawn
+29545	crates/ui-egui/src/canvas/document_windows.rs	The menu has no keyboard or accessibility route
+29590	crates/ui-egui/src/canvas/compare_split.rs	Enter ends the comparison even when a button or the line has keyboard focus
+29590	crates/ui-egui/src/canvas/compare_split.rs	Transform Symmetry still opens its Free Transform box while comparing
+29590	crates/ui-egui/src/canvas/compare_split.rs	The pen's eraser end during the comparison leaves the Hand tool selected afterwards
+29590	crates/engine-core/src/cmd/before_image_cmds.rs	Rebuilding the before image can differ from the edit it mirrors: the size budget and the crop filter
+29590	crates/ui-egui/src/canvas/compare_split.rs	Move the Comparison Line splitter widget to craft-libs
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	Share the Background tiles that already fit the canvas in the alpha branch.
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	Replay linked smart objects from immutable opened content.
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	Keep fill layers out of newly added before-image area.
+29546	crates/engine-core/src/cmd/image_cmds.rs	Include the source clip in turned-crop replay.
+29546	crates/engine-core/src/session/layers.rs	Check the opened type layer before refreshing it.
+29668	crates/ui-egui/src/tools/pen_ctrl_cursor_tests.rs	Guard the released cursor against HOLLOW for every tool.
+29666	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Misplaced comment: the Cursors comment now sits above the Units & Rulers arm
+29666	crates/ui-egui/src/prefs/prefs_ui/dialogs.rs	Narrow windows stack the groups as Units, Resolutions, Column Size, Point/Pica Size
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	The first replay copies the whole Background instead of sharing its tiles
+29546	crates/engine-core/src/doc_state.rs	The cached "before" copy pushes undo states out of the history budget
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	`document.openBefore` makes a document that closes without asking to save
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	A Crop tool crop leaves the artboard in "before" at its old size
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	A resolution-only Image Size can make `document.before` fail on a very large canvas
+29546	crates/engine-core/src/cmd/before_image_cmds.rs	A smaller Canvas Size redraws fill layers in "before" but not in the current image
+29711	crates/ui-egui/src/panels/preset_panels/tool_preset_sets.rs	Preserve placeholder text inside file names.
+29576	crates/engine-core/src/cmd/channel_cmds/view.rs	Preserve the inactive Quick Mask view when undoing exit.
+29576	crates/ui-egui/src/app/targets.rs	Update the Eyedropper guard for inactive Quick Mask.
+29576	crates/ui-egui/src/input/shortcut_dispatch.rs	Delete in Multichannel Quick Mask no longer clears the mask: the key now does nothing
+29576	crates/ui-egui/src/input/shortcut_dispatch.rs	A second Delete while the Quick Mask row is inactive resets the user's channel eyes
+29704	crates/ui-egui/src/panels/actions/runner_tests.rs	New runner test pushes a 2-tuple into Vec&lt;(String, String, usize)>, so the ui-egui tests don't compile
+29704	crates/ui-egui/src/panels/options_bar/tool_preset_picker.rs	Picker row-menu action is dropped silently when the presets revision moved
+29704	crates/ui-egui/src/tools/crop_presets.rs	Delete Crop Preset over automation cannot learn the key of a later same-named preset
+29704	crates/ui-egui/src/panels/preset_browser.rs	Accessible name of an unknown-tool row tests the encoded key instead of the display name
+29704	crates/engine-core/src/presets/tools.rs	The `sort_replace` flag and the `authored_print_size` exception change nothing, and a Replace test case was swapped out
+29711	crates/ui-egui/src/panels/preset_panels/tool_preset_sets.rs	Return the job conflict text from `reason` instead of the command id.
+29693	crates/ui-egui/src/panels/brush_settings_invalid_entry_alert_tests.rs	The range check in the first new test passes even when the alert names a wrong range end
+29588	crates/engine-vector/src/cmd/type_styles_cmds.rs	Replace puts the file's new styles into its undo step, while Skip and a load with only new names add them outside history
+29588	crates/ui-egui/src/control/dialogs.rs	Automation answering Cancel through ui.dialog.confirm is refused as if it ran the load
+29588	crates/io/src/text_styles_map.rs	The style reader loads embedded smart-object blocks into memory, though it is meant to cost only the layer records
+29588	crates/io/src/text_styles_map.rs	The reader takes styles from type data that opening the file would not turn into text
+29588	crates/engine-vector/src/cmd/type_styles_cmds.rs	Replace records a history state even when nothing changes
+29702	crates/ui-egui/src/canvas/compare_split.rs	Enter on the focused View dropdown ends the comparison instead of opening its list
+29702	crates/ui-egui/src/canvas/compare_split.rs	A preference write of compareView while comparing switches the view without moving the line onto the new axis
+29713	crates/engine-core/src/cmd/file_cmds.rs	A job on the active document blocks the switch for every other document
+29713	crates/engine-core/src/cmd/file_cmds.rs	`document: null` is refused although the parameter is optional
+29736	crates/ui-egui/src/tools/align_panel_tests.rs	Scope the group and greying assertions to the opened panel.
+29736	crates/ui-egui/src/tools/align_panel_tests.rs	Assert the distributed position for the clicked icon's command.
+29721	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Width can show a number above its unit's limit after Point/Pica Size changes
+29733	crates/ui-egui/src/canvas/document_area.rs	A latched Alt from the Modifier Keys panel now breaks every Block Eraser Shift-click line
+29757	crates/engine-paint/src/cmd/gradient_cmyk_profile_tests.rs	Assert that the FOGRA39 profile space exists before comparing inks.
+29757	crates/engine-paint/src/cmd/paint_cmds.rs	Restrict the profile conversion to the measured cases.
+29724	crates/ui-egui/src/panels/options_bar/paint.rs	Arithmetic typed into the Brush's Smoothing no longer works
+29758	crates/ui-egui/src/canvas/compare_split.rs	`{on: false, view: ...}` on a converted, Indexed or Bitmap document is not refused and overwrites the kept view
+29758	crates/ui-egui/src/canvas/compare_split.rs	Asking for the single view on a converted document still shows the message and uses up the once-per-session note
+29735	crates/engine-core/src/prefs.rs	Actual Size's fallback also reads Screen Resolution as pixels/inch, whatever its unit
+29732	crates/engine-core/src/cmd/extra_cmds.rs	Check the refusal before dropping a floating selection.
+29727	crates/ui-egui/src/panels/panel_docking.rs	Rename never opens the name field in a Layers flyout shown by an edge reveal or by Shift+Tab in Full Screen
+29727	crates/ui-egui/src/panels/panel_docking.rs	The contextual task bars disappear in Full Screen after Rename Layer
+29727	crates/ui-egui/src/panels/panel_docking.rs	In Full Screen with the dock flipped by Shift+Tab, Rename Layer can show no panel and leave the request pending
+29727	crates/ui-egui/src/panels/panel_docking.rs	Showing the panel over the hidden ones changes the dock area's id
+29786	crates/engine-core/src/cmd/image_cmds.rs	The image.crop command description does not mention the new no-Background fill or the plain-crop outcome
+29406	crates/engine-core/src/prefs.rs	Reconcile both limits on the actual `prefs.set` command path.
+29406	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Keep the 96 MB endpoint reachable from a stored 1%.
+29787	crates/ui-egui/src/task_bar_free_transform_controls_tests.rs	Two rewritten alignment assertions also pass with the old left-aligned bar, so they no longer guard this change
+29768	crates/ui-egui/src/panels/type_panels_ui/styles.rs	Move the style row to the edited layer when editing starts from a multi-layer selection.
+29768	crates/ui-egui/src/panels/type_panels_ui/styles.rs	Bind the Style Options editor to its document.
+29576	crates/engine-core/src/cmd/channel_cmds/view.rs	Keep the exit view in RGB when the Quick Mask row is inactive.
+29576	crates/engine-core/src/cmd/channel_cmds/view.rs	Restore the edit target when a History jump undoes deletion.
+29406	crates/engine-core/src/prefs/cmds.rs	Keep the stored percent when a lone `performance.memoryUsageMb` is 8192.
+29406	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Start keyboard steps from the stored percent when the typed amount sits between stops.
+29602	crates/compose/src/prefix.rs	Do not disable another document's pending CPU cache.
+29602	crates/compose/src/prefix.rs	Keep the cancelled CPU redraw from refilling the prefix cache after a GPU full draw.
+29602	crates/ui-egui/src/canvas/textures.rs	Revalidate preserved composites when Memory Usage changes.
+28864	crates/ui-egui/src/canvas/tools/move_tool.rs	Moved point type can still be held on an artboard guide past the guide's end
+29745	crates/ui-egui/src/canvas/snap_ui.rs	A group holding a stroked shape is pulled to the shape's path box, not to where the group started
+29788	crates/ops/src/lib.rs	Keep History movement latched when undoing a later step.
+29745	crates/ui-egui/src/canvas/snap_ui.rs	Read the drag's own canvas zoom for the 100% start-position rule.
+29793	crates/ui-egui/src/tools/transform_tool/begin.rs	Free Transform and Scale drop a floating piece before refusing the Background or a locked layer among the selected ones
+29776	crates/ui-egui/src/canvas/tools/move_tool.rs	With Snap on, a board that starts on a canvas edge or grid line draws no line to its start there
+29789	crates/engine-core/src/cmd/color_cmds.rs	Leaving a profiled CMYK document: kept gradients with CMYK stops no longer count as baked, so they are not baked again and a save drops their method
+29789	crates/engine-core/src/cmd/gradient_fill_cmds/source.rs	fill_in_mode's doc comment says every method but Classic takes the profile path; Stripes and fills without a method do not
+29827	crates/ui-egui/src/prefs/prefs_ui/file_handling_tests.rs	New launch test does not compile: `files.read(..).unwrap()` gives `Option<String>`, not a string
+29827	crates/ui-egui/src/prefs/prefs_ui/save.rs	A merge picked up by save_preferences leaves the file with recovery on: the correction is marked after the flush
+29827	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Turning Save in Background off greys Recovery Interval without announcing it
+29832	crates/engine-vector/src/cmd/type_styles_cmds.rs	Redefine now fills the style in the unmeasured cases too, and can restyle other text
+29836	crates/ui-egui/src/app/framework.rs	Dropping a dragged tab on the cut-off tab floats the document instead of moving it there
+29788	crates/ui-egui/src/canvas/strokes.rs	Keep the Block-mode stroke latch when an action is grouped.
+29827	crates/ui-egui/src/prefs/prefs_ui/custom_rows.rs	Clear recovery when Save in Background is ticked again.
+29827	crates/ui-egui/src/prefs/prefs_ui/save.rs	Schedule a store tick after a merge that clears recovery autosave.
+29827	crates/ui-egui/src/prefs/prefs_ui/save.rs	Persist the normalization before returning success.
+29713	crates/engine-core/src/cmd/file_cmds.rs	Validate the request before the floating-selection hook runs.
+29713	crates/ui-egui/src/tools/transform_tool/commit.rs	Refuse `file.setContentCredentials` during a background transform commit.
+29590	crates/engine-core/src/cmd/before_image_cmds.rs	Bound ordinary raster layers to the opened canvas, without clipping their pixels.
+29590	crates/engine-core/src/doc_state.rs	Release the reconstruction cache when it exceeds the memory budget.
+29840	crates/ui-egui/src/toolbar_compare_view_button_tests.rs	The new toolbar test file does not compile: `SavedPrefsExt` is not imported
+29840	crates/ui-egui/src/panels/toolbar.rs	The button is not greyed with artboards or while an edit is open
+29840	crates/ui-egui/src/panels/toolbar.rs	Two existing two-column toolbar tests no longer hold
+29840	crates/ui-egui/src/panels/toolbar.rs	The tooltip card does not show with Tooltips off and Rich Tooltips on
+29840	crates/ui-egui/src/panels/toolbar.rs	A toolbar of three or more columns wraps the mode buttons although they fit
+29919	crates/ui-egui/src/canvas/document_windows.rs	Dock a shared document's floating view without moving its docked tab.
+29857	crates/ui-egui/src/panels/type_panels_ui/styles.rs	Disable Rename Style when the type target uses several character styles.
+29907	crates/engine-core/src/cmd/edit_cmds.rs	A saved percent-scale matrix whose journal entry was dropped can be repeated after a later rotation or move given as numbers
+29939	crates/ui-egui/src/menus/enable_rules.rs	Exclude Transform Selection boxes from the linked-layer rule.
+29920	crates/engine-core/src/cmd/channel_cmds/view.rs	Enable the surviving ink when deletion occurs in Quick Mask.
+29920	crates/engine-core/src/cmd/channel_cmds/view.rs	Deleting down to one ink while in Quick Mask leaves that ink's eye off, so the canvas shows the mask alone
+29874	crates/ui-egui/src/panels/region_versions.rs	A stroke begun after the brush rested flips the panels back to the pre-stroke version and re-runs them in the press frame
+29874	crates/ui-egui/src/chrome_settle_trials.rs	The test's check that the stroke was painted cannot fail
+29789	crates/engine-core/src/cmd/color_cmds.rs	Separate baked RGB gradient stops in projection the same way Mode does.
+29789	crates/engine-core/src/cmd/color_cmds.rs	Convert RGB gradient sources when CMYK uses the built-in fallback.
+29789	crates/engine-core/src/cmd/gradient_fill_cmds/source.rs	Preserve each unchanged stop before applying approximate matching.
+29789	crates/engine-core/src/gradient_fill_cmyk_profile_tests.rs	Use the required 1.5-point reference tolerance.
+29919	crates/ui-egui/src/canvas/document_windows.rs	Docking a window commits the active document's floating selection into its layer
+29919	crates/ui-egui/src/canvas/document_windows.rs	A second run of the window's body in the same frame loses a title-bar drop
+29917	crates/ui-egui/src/canvas/tabs.rs	Overflow list keeps the full title when the document's other view is in a floating window or another pane
+29853	crates/ui-egui/src/canvas/transform_controls.rs	In a second window of the same document, the line check uses the main window's zoom
+29927	crates/engine-core/src/cmd/gradient_fill_cmds/source.rs	Kept Smooth/Perceptual/Linear stops given in inks are rewritten as RGB through the built-in conversion on any edit
+29954	crates/engine-core/src/cmd/table/store/file_menu.rs	Desktop automation refuses a new Bitmap document when the working grey is an ICC file, although none is read
+29954	crates/engine-core/src/cmd/table/store/file_menu.rs	A refused `file.new` still drops a floating selection into the open document
+29983	crates/ui-egui/src/canvas/tools/momentary_zoom_other_tile_tests.rs	The other-tile checks never confirm that the other document is actually drawn as a tile
+29702	crates/engine-core/src/cmd/before_image_cmds.rs	Check source health and the read-error generation before caching the reconstructed before image.
+29702	crates/engine-core/src/cmd/before_image_cmds.rs	Clip the opened picture at its original canvas boundary.
+29702	crates/engine-core/src/cmd/before_image_cmds.rs	Keep the opened fill cache when reconstructing the before image on canvas growth.
+29702	crates/ui-egui/src/app/commands.rs	Settle comparison state for Window document selections too.
+29702	crates/ui-egui/src/canvas/compare_split.rs	Invalidate and repaint comparison when only the opened image changes.
+29702	crates/ui-egui/src/canvas/compare_split.rs	Reject a position for single view even when closing comparison.
+29974	crates/engine-core/src/crop_fill.rs	Translucent, blended or masked active layers lose the Background fill, which was meant to stay
+29974	crates/engine-core/src/crop_fill.rs	Soft pixels outside the crop frame keep the see-through extension
+29975	crates/ui-egui/src/panels/layers.rs	Typing or pasting over a selection in an already-long name deletes the selection and drops the new text
+30022	crates/compose/src/render.rs	Propagate cancellation into the native rendering paths.
+30022	crates/ui-egui/src/canvas/textures.rs	Invalidate the canvas when an awaited preview worker exits.
+30022	crates/ui-egui/src/canvas/textures.rs	Holding a blend-preview catch-up leaves newly exposed pixels undrawn while the mode stays hovered
+30022	crates/ui-egui/src/canvas/background_redraw.rs	A first picture that will never be sent holds changes until the whole redraw ends
+30022	crates/ui-egui/src/canvas/background_redraw.rs	Dragging a large layer that does not fill the view still shows nothing until the drag stops
+30022	crates/compose/src/render.rs	A replaced redraw does not stop inside a block for CMYK or Lab stacks with adjustment layers
+30022	crates/ui-egui/src/canvas/textures.rs	Going back to a state that could be shown at once now waits for the abandoned state's first picture
+30026	crates/engine-core/src/cmd/color_cmds.rs	Eraser conversion also changes 16- and 32-bit Duotones, which the issue did not measure
+30026	crates/engine-core/src/cmd/color_cmds.rs	Guard file-backed working profiles during automation.
+29798	crates/ui-egui/src/app/files.rs	After Save a Copy over the document's own file, Revert shows a misaligned original
+29798	crates/ui-egui/src/canvas/compare_split.rs	Customize Toolbar opened from the toolbar while comparing loses its changes on Done
+29798	crates/ui-egui/src/input/shortcuts.rs	Enter does not end the comparison in a document's own window
+29798	crates/ui-egui/src/canvas/compare_split.rs	With a floating document window, the first Esc in a view dropdown ends the comparison
+29798	crates/ui-egui/src/menus/invoke.rs	Closing another document's tab, or a refused Close, ends the comparison
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	Replaying Image Size for the original skips the memory check that protects the web build
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	The original cannot be shown after a Perspective Crop of a very large canvas
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	A fill layer with its own vector mask can paint the area a larger canvas adds to the original
+30043	crates/ui-egui/src/canvas/channel_view.rs	Targeting the only alpha channel in Quick Mask now shows it as a red tint instead of grayscale
+30014	crates/ui-egui/src/tools/crop_ui_fill_multi_layer_tests.rs	Assert both selected layers keep their positions after the two-layer crop.
+29752	crates/ui-egui/src/canvas/snap_ui.rs	With Snap off, the start position lines use the front view's zoom, not the zoom of the view being dragged in
+30051	crates/engine-paint/src/cmd/brush_cmds.rs	Limit the 32-bit linear gray level to Grayscale documents.
+30051	crates/engine-paint/src/cmd/brush_cmds.rs	Preserve Color Dynamics before converting the color to gray.
+30051	crates/engine-paint/src/pencil_mask_level_rgb_tests.rs	Pass the target inside the command parameters.
+30051	crates/engine-paint/src/pencil_mask_level_rgb_tests.rs	RGB Pencil mask-level tests read the layer's pixels, not the mask, channel or Quick Mask
+30051	crates/engine-paint/src/cmd/brush_cmds.rs	32-bit CMYK and Lab masks also switch to linear gray, which nobody measured
+30064	crates/ui-egui/src/tools/shape_options.rs	W and H show the last kept unit ("0 in") once no line is selected, not 0 px
+30064	crates/ui-egui/src/tools/shape_options.rs	A Radius typed past its range in a unit other than px gets the "PhotoCraft" alert instead of "Radius"
+30064	crates/ui-egui/src/tools/shape_options.rs	Units outside the bar's menus (ft, m, yd) are applied to W and H but not kept
+30043	crates/ui-egui/src/canvas/channel_view_alpha_only_tests.rs	The description lists a redraw test that was removed and omits the exception for a targeted alpha channel
+30028	crates/ui-egui/src/panels/dock_bottom_row_above_tests.rs	Moving a lower bottom row up to the boundary makes the row below it grow
+30047	crates/ui-egui/src/panels/panel_docking.rs	A drop on the empty part of a tab strip shows its line at the first tab, but the panel lands last
+30047	crates/ui-egui/src/panels/panel_docking.rs	The toolbar's edge drop is marked by a line inside the edge, not along it
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	Measure mask-visible bounds separately for artboard selection.
+30115	crates/ui-egui/src/canvas/zoom_all_windows.rs	Apply the follower's rotation and pixel aspect when framing a zoom rectangle.
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	Preserve mask-visible bounds above the mask budget.
+30047	crates/ui-egui/src/panels/dock_drop_mark_tests.rs	Require the column-drop line to match the column height.
+30135	crates/text/src/psd_styles.rs	A style that sets Optical kerning reopens as setting Metrics kerning
+30056	crates/ui-egui/src/panels/layers.rs	On macOS, Control+Enter no longer commits the layer name, which nobody measured
+30115	crates/ui-egui/src/canvas/tools/mod.rs	Whether the Hand's zoom rectangle fills or fits depends on Space at the release, not on how the press began
+30115	crates/ui-egui/src/canvas/zoom_all_windows.rs	A zoom rectangle gives a wrong zoom to a document window on a display with another scale
+30115	crates/ui-egui/src/canvas/zoom_all_windows.rs	A zoom rectangle drawn in a rotated view gives the other documents the wrong share
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	With `center` or `at` given, the centred copy can now land inside an artboard
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	A layer whose unlinked mask shows nothing is placed on an artboard by its hidden pixels
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	With a non-zero offset, the artboard is chosen without the part an unlinked mask shows
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	The PR body lists an active group outside every artboard as unchanged, but an overlapping copy now goes to the artboard
+29988	crates/engine-core/src/cmd/channel_cmds/manage.rs	The last-channel check runs before the channel is resolved, so bad calls get the wrong reason
+29786	crates/engine-core/src/crop_fill.rs	Do not fall back to legacy sampling when the active target leaves a piece unsampled without a Background.
+29786	crates/engine-core/src/crop_fill.rs	Avoid scanning the entire canvas before the fill limit check.
+29858	crates/engine-core/src/crop_fill.rs	Delete Cropped Pixels off: a piece too far from the active layer's pixels stays transparent on every layer when other pieces are filled
+30019	crates/ui-egui/src/panels/registry.rs	A panel opened with no anchor and no shown dock group now becomes an end-dock column, which the body does not mention
+29693	crates/ui-egui/src/panels/brush_settings_invalid_entry_alert_tests.rs	Assert the alert's unit as well as its range.
+29832	crates/engine-vector/src/cmd/type_styles_cmds.rs	Check override presence against the original text style.
+29028	crates/engine-core/src/cmd/warp_cmds.rs	Select the corner assignment that stores the committed box.
+27607	crates/engine-core/src/cmd/smart_cmds/placing.rs	Convert to Smart Object now refuses layers whose content reaches far past the canvas, which main converted
+29684	crates/algo/src/art_history.rs	A fully transparent source sample no longer turns off the near-white rule on layers with alpha
+29932	crates/ui-egui/src/panels/toolbar.rs	The Add-images flyout keeps its pointer-open state after the preference is turned off
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	Validate the cached source before returning or transforming it.
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	Preserve the fill appearance, not only its clipping boundary.
+29798	crates/engine-core/src/cmd/mode_cmds.rs	Preserve stored fill pixels during comparison rotation replay.
+29798	crates/ui-egui/src/app/files.rs	Record the written snapshot's canvas state for a copy over the own file.
+29798	crates/ui-egui/src/canvas/compare_split.rs	Hold the Properties slider preview while the comparison is on.
+29353	crates/paint/src/dynamics.rs	Preserve the stroke remainder when tilt disables slot skipping.
+29353	crates/ui-egui/src/tools/retouch_ui.rs	Serialize the pressure-presence marker in the Color Replacement points.
+29913	crates/engine-core/src/cmd/vector_cmds/paths.rs	Preserve saved-path identity before resolving work-path aliases.
+29913	crates/ui-egui/src/tools/vector_ui/overlay.rs	Show additional selected paths with editing tools too.
+29913	crates/ui-egui/src/tools/vector_ui/several_paths.rs	Distinguish a range selection from a toggle.
+29913	crates/ui-egui/src/tools/vector_ui/several_paths.rs	Discard selection entries when their paths are deleted.
+29913	crates/ui-egui/src/tools/vector_ui/several_paths.rs	The other selected paths outlive their target's deletion and come back on a new path with the same name
+29913	crates/ui-egui/src/tools/vector_ui/several_paths.rs	A Shift range that ends on the layer's own row next to the selection selects that row alone
+29852	crates/engine-core/src/cmd/transform_cmds.rs	Preserve the full canvas of a Background without alpha.
+30616	crates/ui-egui/src/canvas/transform_readout_format_tests.rs	Pin the en-US number region in this fixture.
+29852	crates/engine-core/src/cmd/transform_cmds.rs	Preserve opaque default pixels through the warp's tile filter.
+30663	crates/engine-core/src/cmd/transform_cmds.rs	Preserve mask-clipped bounds for frame commands.
+29346	crates/ui-egui/src/canvas/move_ui.rs	The first frame that hides the moving layers draws no picture in their place
+30482	crates/ui-egui/src/panels/panel_docking.rs	Docking a floating window into a new column or dock discards the width it had and sets 238 pt
+30617	crates/ui-egui/src/panels/layers.rs	Tab stops on a layer inside a hidden group
+30313	crates/engine/src/perf_report/workloads.rs	The engine part resets the user's process-wide scratch disk and glyph settings to defaults and never restores them
+30313	crates/ui-egui/src/perf_report.rs	Paste, copy and cut get past the input hold during the window part
+30313	crates/ui-egui/src/perf_report.rs	Cancelling the engine part lets a new run start while the old worker is still measuring
+30313	crates/ui-egui/src/perf_report.rs	A run started while an Action is recording adds its test commands to the user's action
+30313	crates/engine/src/perf_report/workloads.rs	The layer.duplicate workload never undoes, so every sample runs on a bigger document
+30313	crates/ui-egui/src/perf_report.rs	The run adds test brush sizes to the brush picker's recent row and doesn't restore it
+30313	crates/engine/src/perf_report/settings.rs	interface.language is shown word for word, though the setting holds any short text
+29698	crates/compose/src/proxy.rs	Keep private destination tiles resident until initialized.
+30966	crates/io/src/pdf.rs	Preserve the PDF allocation error.
+30106	crates/ui-egui/src/panels/brush_sections.rs	The "needs a pen" warning also shows when Brush Pose already gives a mouse stroke its pressure
+30989	crates/ui-egui/src/menus/view_cmds/calculations_sources.rs	Calculations can no longer read the picture of a Multichannel document or of a document with only a fill layer
+30989	crates/engine-core/src/actions_record.rs	A Calculations step recorded with the default sources fails on a document without a layer of the same name
+30989	crates/engine-core/src/actions_record.rs	A recorded Calculations step still keeps the tab index of its mask document
+30989	crates/ui-egui/src/menus/view_cmds/dialogs.rs	The chosen Source and Layer are forgotten after OK, while their Channel and Invert come back
+30989	crates/ui-egui/src/menus/view_cmds/calculations_sources.rs	In CMYK and Lab documents an adjustment layer starts at a plain white Transparency instead of its mask
+30971	crates/ui-egui/src/dialogs/filter_dialog.rs	A recorded PDF step loses its JPEG quality when its dialog opens from the Actions panel
+30971	crates/engine-vector/src/cmd/comps_cmds.rs	Layer Comps to Files acts on `preserveArtboard`, an Artboards to Files option it should ignore
+30971	crates/engine-vector/src/cmd/comps_cmds.rs	`quality` is said to apply to a JPEG-compressed TIFF, which the command refuses
+30971	crates/ui-egui/src/dialogs/filter_dialog.rs	Comment says a PDF with JPEG encoding drops the profile
+30973	crates/ui-egui/src/dialogs/export_dialog/legacy.rs	Compact dialog gives no warning that ICO is limited to 256 px, so Export fails after the file is picked
+30973	crates/ui-egui/src/dialogs/export_dialog/legacy.rs	Smaller File is offered for documents the indexed conversion refuses, so the export fails
+30973	crates/ui-egui/src/dialogs/export_dialog/legacy.rs	Turning Constrain proportions back on leaves the distorted size in place
+30973	crates/ui-egui/src/dialogs/export_dialog/legacy.rs	Scale, Width and Height accept values outside the export limits, so the size shown, written and remembered can differ
+30973	crates/ui-egui/src/dialogs/export_dialog/legacy.rs	Size caption stays on "Calculating file size…" when the preview has failed
+30973	crates/ui-egui/src/dialogs/export_dialog.rs	Two new export errors reach the status bar untranslated
+31011	crates/engine-core/src/cmd/file_cmds/info.rs	File Info, Save for Web and the print description lose fields stored under a second rdf:about subject
+31011	crates/ui-egui/src/file_info_ui/templates.rs	Opening File Info and importing a template record steps in the action being recorded
+31011	crates/ui-egui/src/file_info_ui/templates.rs	File Info opened by an automation client's click or shortcut shows a red template error
+31011	crates/ui-egui/src/file_info_ui/templates.rs	A control client that confirms Import Options is told it succeeded when the import was refused
+31011	crates/ui-egui/src/file_info_ui/templates.rs	Old error notices stay in File Info after the user moves on
+31011	crates/ui-egui/src/file_info_ui/templates.rs	The mouse wheel or an arrow key on the closed dropdown forgets the last template
+31011	crates/engine-core/src/cmd/file_cmds/info/templates.rs	Move the text-preserving XMP property editor to craft-libs
+30914	crates/ui-egui/src/tools/transform_tool/draw.rs	In Scale and Rotate, a smart object's visible Interpolation pick no longer shows in the preview
+31033	crates/ui-egui/src/dialogs/camera_raw_ui/convert.rs	RAW Develop on a Grayscale document's pixel layer still previews in colour while OK writes gray
+31039	crates/engine-core/src/cmd/image_cmds.rs	Comment says fill caches and video frames are not smoothed, but they are
+31046	crates/gpu/tests/it/parity.rs	New GPU parity case (16-bit, Brightness 27, Contrast 100) should fail: the half-float upload moves the sample on the cut across it
+30876	crates/ui-egui/src/panels/layers_tree.rs	While a transform box is open, entries greyed by the Layer-menu rule show no reason
+30862	crates/ui-egui/src/canvas/zoom_all_windows.rs	Docked documents don't zoom along while Home or an open-file card covers the main window
+30862	crates/ui-egui/src/canvas/zoom_all_windows.rs	A framed view whose zoom is unchanged gets a new centre without a repaint or a cleared request queue
+30862	crates/ui-egui/src/canvas/zoom_all_windows_drag_tests.rs	The setup assertion can't fail in the hidden-tab case
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	Keep shapes without pixel bounds on the existing centering path.
+30138	crates/engine-core/src/cmd/layer_copy_cmds.rs	Resolve mask visibility before deriving the centring decision.
+30913	crates/engine-core/src/cmd/smart_cmds/placing.rs	Record the linked-file stamp after a successful redraw.
+30913	crates/engine-core/src/cmd/transform_cmds.rs	Warp the linked mask from the same snapped placement as the pixels.
+30913	crates/io/src/psd_export.rs	Do not discard the filter mask when resampling fails.
+30913	crates/ui-egui/src/panels/layer_props_ui.rs	Show the recorded Bicubic variant.
+30913	crates/ui-egui/src/tools/transform_tool/commit.rs	Hide the Interpolation select for a lone smart object in Scale and Rotate.
+30952	crates/ui-egui/src/panels/dock_bottom_rows_resize_tests.rs	The 'least height' assertion only compares against the setup's own drag
+31116	crates/engine-core/src/session/execute.rs	Preserve the floating selection when the post-drop layer is empty.
+30913	crates/ui-egui/src/panels/layer_props_ui.rs	Properties shows "Bicubic" for an object drawn with Bicubic Smoother, Sharper or Automatic
+30913	crates/doc/src/lib.rs	Smart objects transformed in earlier builds keep a stored Bicubic that now overrides the preference
+30913	crates/engine-core/src/cmd/smart_cmds/placing.rs	A move that redraws a linked smart object does not record the stamp of the file it read
+30913	crates/engine-core/src/cmd/transform_cmds.rs	Convert to Layers runs a full-canvas scale even for an empty layer
+30913	crates/engine-core/src/smart_object_bicubic_variants_tests.rs	The source of the expected pixel values is not recorded
+31053	crates/engine-core/src/cmd/pattern_cmds.rs	Apply the mode gate to `pattern.presets.apply` before dispatch.
+31199	crates/algo/src/art_history.rs	Include exactly touching dabs in the endpoint rule.
+29060	crates/ui-egui/src/dialogs/legacy_new_dialog.rs	Automation can set a resolution below 1 ppi or an unlisted pixel aspect: the call reports success, then the dialog drops the value
+31174	crates/engine-core/src/cmd/edit_cmds.rs	Preserve the clipboard when the channel edit fails.
+31174	crates/engine-core/src/cmd/edit_cmds.rs	Convert the background tone before clearing a spot channel.
+30313	crates/engine/src/perf_report/privacy.rs	Preserve structural report keys during identity scrubbing.
+30313	crates/engine/src/perf_report/workloads.rs	Reset workloads independently of the user's history limit.
+30313	crates/ui-egui/src/app.rs	Run `hold_input` after the tablet reader appends its events.
+30313	crates/ui-egui/src/perf_report.rs	Reject a run while a Pen draft is unfinished.
+30313	crates/ui-egui/src/perf_report.rs	Restore tool options after synchronizing the restored document.
+29609	crates/ui-egui/src/panels/type_panels_ui/styles.rs	A document reopened while the Character Styles panel is not drawn keeps the old selection
+29727	crates/ui-egui/src/panels/panel_docking.rs	After a rename with the panels hidden, the next Tab moves focus inside the Layers group instead of bringing the panels back
+31411	crates/engine-core/src/cmd/adjust_cmds.rs	Limit measured Color Intensity to RGB documents without a colour-component target.
+31174	crates/engine-core/src/channel_clip.rs	Restore unselected spot-ink samples exactly after the double inversion.
+31174	crates/engine-core/src/channel_clip.rs	Keep the Paste source when the Cut fill fails.
+29798	crates/engine-core/src/cmd/before_image_cmds.rs	Check the opened document's scratch health before the unchanged-canvas return.
+29798	crates/ui-egui/src/canvas/compare_split.rs	Clear the Properties preview when comparison starts.
+29798	crates/ui-egui/src/dialogs/adjust_editors/session.rs	Hold the Color Lookup preview back while comparing.
+29789	crates/engine-core/src/cmd/gradient_fill_cmds/source.rs	An angle or other geometry edit moves the inks of a gradient whose stops are already CMYK inks
+30475	crates/ui-egui/src/canvas/transform_skew_readout_tests.rs	The scale case checks only that a "W:" label appears, not that W and H keep their values
+29857	crates/ui-egui/src/panels/type_panels_ui/styles.rs	A name field left open across a document switch can rename a style in the other document
+30913	crates/ui-egui/src/tools/transform_tool/options_bar.rs	The options bar compares against TransformMode::Warp, a variant the pinned craft-libs does not define, so ui-egui does not build
+30913	crates/engine-core/src/cmd/transform_cmds.rs	A smart object's filter mask is still warped with the method the request names, while its pixels now follow the preference
+30913	crates/engine-core/src/cmd/transform_cmds.rs	Convert to Layers snaps a variant placement that the object's own render draws unsnapped when the scale passes decline it
+30913	crates/engine-core/src/cmd/transform_cmds.rs	In Convert to Layers, a group's or nested smart object's linked mask is not put on the whole pixels its content lands on
+31173	crates/engine-core/src/presets/tools.rs	A saved gradient's fixed colours are checked only for being finite, so colours outside 0..1 can become the tool's gradient
+29840	crates/ui-egui/src/canvas/compare_split.rs	Proof Colors, Gamut Warning, the 32-bit preview and a channel view change only the current side
+31224	crates/engine-core/src/cmd/adjust_cmds.rs	A call that names an alpha channel, the Quick Mask or colour channels is refused at 32 bits or on a hidden layer when the Channels panel is on the composite
+31224	crates/ui-egui/tests/it/gpu_tests/adjust_preview_gpu.rs	The clipped-target GPU test no longer runs Threshold in either mode
+31245	crates/engine-core/src/presets/tools.rs	With two tool presets of the same name, a rename or delete changes the first one, not the picked one
+31233	crates/ui-egui/src/menus/view_cmds/dialogs.rs	Resting the pointer on a number badge shows a tooltip with only the digit
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	A default new document saved as PDF loses its vector text and shapes
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	On Windows, a default new RGB or Gray document no longer prints directly, and fails once Print Settings are chosen
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	A new 32-bit RGB document is tagged with a gamma-encoded profile, so Quick Export writes it darker
+28499	crates/engine-core/src/cmd/table/store/file_menu.rs	Moving layers from an untagged CMYK document into a default new one re-separates their inks
+28499	crates/compose/src/extents.rs	Artboard exports show a different gradient from the canvas when Align with Layer is off
+28499	crates/engine-vector/src/cmd/align_cmds.rs	Auto-Blend's Seamless Tones re-separates every pixel of CMYK layers and clips Lab colours
+28499	crates/engine-vector/src/cmd/align_cmds.rs	Stack Images with Seamless Tones darkens 32-bit layers that hold highlights above 1
+28499	crates/ui-egui/src/dialogs/file_forms.rs	Script Events Manager ignores an unchecked Enabled when a script is filled in
+28499	crates/ui-egui/src/canvas/sampling.rs	With Pattern Preview on, an Alt eyedropper drag over a panel picks unrelated document pixels
+28499	crates/ui-egui/src/canvas/sampling.rs	Replace Color with Pattern Preview shows one pixel's colour but samples another
+28499	crates/engine-core/src/cmd/adjust_cmds.rs	`setParams` with `relative` on a Selective Color smart filter is now silently ignored
+28499	crates/ui-egui/src/updates_ui.rs	After an update that did not take effect, the next start still says nothing
+28499	crates/ui-egui/src/dialogs/trap_ui.rs	A Trap width between half a pixel and one pixel cannot be saved to an .atn file
+28499	crates/text/src/layout/navigate.rs	Word navigation still splits Indic conjuncts written with a joiner
+31486	crates/engine-core/src/cmd/channel_cmds/view.rs	Preserve existing view metadata when Add Layer Mask coalesces.
+30857	crates/ui-egui/src/tools/transform_tool/commit.rs	Keep the interpolation pick for masks transformed with a lone smart object.
+31178	crates/engine-core/src/cmd/edit_cmds.rs	Preserve native-depth precision when measuring targeted-plane endpoints.
+31476	crates/ui-egui/src/panels/preset_browser.rs	Keep the selection when an unappliable row's preset is deleted.
+30971	crates/engine-vector/src/cmd/comps_cmds.rs	A `quality` that is not a number now stops every Layer Comps to Files run, including file types that ignore quality
+31834	crates/ui-egui/src/panels/preset_panels/tool_presets.rs	Keep the missing-shape notice when a recorded action plays the preset.
+31208	crates/ui-egui/src/input/shortcut_dispatch.rs	A stroke left open by a tool change now silences the command keys after the button is up
+31208	crates/ui-egui/src/input/shortcut_dispatch.rs	The body says every other command key does nothing, but zoom, Tab and screen mode keys skip the guard
+31977	crates/algo/src/art_history.rs	Preserve the transparent-source no-op at positive Tolerance.
+31834	crates/ui-egui/src/panels/actions/runner.rs	Store paused warnings with their playback token.
+32211	crates/algo/src/tone/shadows_highlights.rs	Smooth the transition between the two blur paths.
+31947	crates/algo/src/art_history.rs	Use the short-axis spacing for the endpoint decision.
+31947	crates/engine-paint/src/cmd/retouch_cmds/art_history_tip_shape_tests.rs	Add an orientation check for later dabs in the long-stroke test.
+31947	crates/engine-paint/src/cmd/retouch_cmds/art_history.rs	Load only the primary tip used by Art History Brush.
+29281	crates/ui-egui/src/canvas/eyedropper_tool.rs	Letting go of Alt mid-drag leaves the background in the ring's lower half while the picks go to the foreground
+29927	crates/engine-core/src/cmd/gradient_fill_cmds/source.rs	Distinguish an explicit color edit from an editor echo.
+30061	crates/ui-egui/src/panels/type_panels_ui/options_dialog.rs	Return confirmation failures and retain pending edits.
+29702	crates/engine-core/src/cmd/before_image_cmds.rs	Rebase relative linked smart object sources before adding the copy.
+29702	crates/engine-core/src/cmd/mode_cmds.rs	Preserve stored fill pixels during original-image rotation.
+29702	crates/engine-core/src/cmd/mode_cmds.rs	Replay Bitmap's resize with the same helper as the live conversion.
+29702	crates/ui-egui/src/menus/view_cmds/dialogs.rs	Record the copied snapshot's canvas state when a copy overwrites the own file.
+29840	crates/engine-core/src/cmd/before_image_cmds.rs	Include group effects in opened-canvas clipping.
+29840	crates/engine-core/src/cmd/before_image_cmds.rs	Clip the effect output when both masks are occupied.
+29840	crates/engine-core/src/cmd/file_cmds.rs	Record the canvas state that the copy wrote, not the live canvas state.
+29840	crates/ui-egui/src/app/commands.rs	Preserve the channel target when this guard refuses the command.
+29840	crates/ui-egui/src/canvas/compare_split.rs	Apply the active canvas's HDR preview to both sides.
+29840	crates/engine-core/src/cmd/before_image_cmds.rs	Check the reconstruction source's scratch health too.
+29840	crates/engine-core/src/cmd/before_image_cmds.rs	Render CMYK gradients in the document's CMYK space when rasterizing the opened fill.
+28499	crates/compose/src/extents.rs	Flatten All Layer Effects moves an unaligned gradient on a layer inside an artboard
+28499	crates/compose/src/effects/composite.rs	On artboards, a gradient stroke with Align with Layer off now renders as an aligned one
+32591	crates/engine-paint/src/history_source.rs	Preserve deleted-mask provenance independently of visible history rows.
+29840	crates/engine-core/src/cmd/before_image_cmds.rs	Bound CMYK bands by pixel count, not tile height.
+32700	crates/ui-egui/src/jobs_ui.rs	Status bar "Cancel (Esc)" for a running heal waits for it instead of cancelling it
+29974	crates/engine-core/src/crop_fill_opaque_tests.rs	Assert that the partly transparent extension keeps nonzero alpha.
+29974	crates/engine-core/src/crop_fill.rs	Limit the frame-wide soft-pixel scan to the pixels the layer stores.
+29590	crates/engine-core/src/cmd/before_image_cmds.rs	Preserve native CMYK rendering when freezing fills.
+29590	crates/engine-core/src/cmd/before_image_cmds.rs	Check spill health after the single-pixel render.
+29590	crates/engine-core/src/cmd/mode_cmds.rs	Align the Bitmap canvas step's replay sampling with the committed conversion.
+29590	crates/ui-egui/src/canvas/compare_split.rs	Apply the 32-bit preview to the opened image and include it in its cache revision.
+29590	crates/ui-egui/src/canvas/compare_split.rs	Apply the proof settings to the opened image.
+29590	crates/ui-egui/src/menus/invoke.rs	End comparison only after a valid Close is admitted.
+29590	crates/ui-egui/src/tool_memory.rs	Settle comparison after tool-letter picks as well.
+32551	crates/engine-core/src/cmd/type_extra_cmds.rs	Exclude implicit names before counting new styles.
+32551	crates/engine-core/src/cmd/type_extra_cmds.rs	Clear the command's coalesce key before either Replace edit.
+32551	crates/engine-core/src/cmd/type_extra_cmds.rs	Keep the previous render when a Replace cannot be rasterized.
+32551	crates/ui-egui/src/tools/type_tool/editing.rs	End the empty Type Mask only when Replace will record a step.
+32551	crates/ui-egui/src/tools/type_tool/editing.rs	A load refused for text too large to draw still closes an empty type mask
+32551	crates/engine-core/src/cmd/type_extra_cmds.rs	Keep an empty Type Mask open when a Replace load will be refused.
+32551	crates/engine-core/src/cmd/type_extra_cmds.rs	Skip redrawing layers that use no replaced style.

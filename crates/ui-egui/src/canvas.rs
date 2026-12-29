@@ -150,6 +150,7 @@ pub(crate) use transform_controls::frame as transform_controls_frame;
 #[cfg(test)]
 pub(crate) use transform_controls::layer_edges;
 pub(crate) use transform_controls::on_edge_line as on_transform_controls_line;
+pub(crate) use transform_controls::{MeasuredBands, session_bands};
 
 /// One document view's cached display state.
 #[derive(Default)]
@@ -161,9 +162,10 @@ pub struct CanvasCache {
     pub on_gpu: bool,
 }
 
-/// Photoshop-style zoom label: "33.3", "100", "12.5".
-pub fn fmt_zoom(pct: f32) -> String {
-    if (pct - pct.round()).abs() < 0.05 { format!("{}", pct.round() as i64) } else { format!("{pct:.1}") }
+/// Zoom label in the number region's digits: "100", or one decimal with the region's separator ("33.3", "33,3").
+pub fn fmt_zoom(i18n: &craft::i18n::I18n, pct: f32) -> String {
+    let decimals = if (pct - pct.round()).abs() < 0.05 { 0 } else { 1 };
+    i18n.format().number_ungrouped(f64::from(pct), decimals)
 }
 
 pub fn mode_label(doc: &Document) -> &'static str {
@@ -236,7 +238,7 @@ pub fn canvas_view(
         // A document switched while a button is down ends the gesture of the document it began on.
         tools::end_foreign_gesture(app, &ctx, doc.id.0);
     }
-    let flip = app.ui.view.flip_horizontal;
+    let flip = view.flip_horizontal;
     let pass = document_display::CanvasPass { ctx: &ctx, host, doc: &doc, output, rect, ppp, flip, aspect };
     let shown = document_display::show(app, ui, &mut view, &pass);
     canvas_tool_menu::run(ui, app, &shown.output, &shown.response, shown.guides.as_ref(), shown.overlay_context);
