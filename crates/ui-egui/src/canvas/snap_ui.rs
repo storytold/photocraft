@@ -373,13 +373,15 @@ pub(crate) fn options(app: &PhotocraftApp, doc: Option<DocId>) -> SnapOptions {
 }
 
 /// Whether the user slices' edges are targets: View › Snap To › Slices while View › Show › Slices
-/// is visible, for a Move-tool drag (#19609), the drawing tools of [`draws_to_slices`] and a Slice Select drag of a
-/// slice or its handles (#26588). Slices
-/// hidden, or another tool, keep today's behaviour.
+/// is visible, for a Move-tool drag (#19609), the drawing tools of [`draws_to_slices`], a slice
+/// the Slice tool draws (#26602) and a Slice Select drag of a slice or its handles (#26588). Slices hidden, or another
+/// tool, keep today's behaviour.
 fn snaps_to_slices(app: &PhotocraftApp) -> bool {
+    // A guide dragged from the ruler and an open Free Transform are not the Slice tool's own drag.
+    let draws_slice = app.ui.tool == Tool::Slice && !app.guide_dragging && app.ui.transform.is_none();
     app.ui.view.snap_to_of(app.session.active().map(|st| st.doc.id)).slices
         && app.ui.view.shows(app.active_show().slices)
-        && (moves_as_move_tool(app) || draws_to_slices(app) || app.ui.tool == Tool::SliceSelect)
+        && (draws_slice || moves_as_move_tool(app) || draws_to_slices(app) || app.ui.tool == Tool::SliceSelect)
 }
 
 /// Whether the active tool's drags snap to slice edges as measured in the reference application: the Rectangular
