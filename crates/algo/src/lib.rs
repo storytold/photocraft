@@ -2233,6 +2233,10 @@ mod filter_gallery_patchwork_squares_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
+
+#[cfg(test)]
+mod filter_gallery_texturizer_textures_tests;
+
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
 #[cfg(test)]

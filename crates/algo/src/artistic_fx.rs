@@ -378,6 +378,55 @@ fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &st
     }
 }
 
+const MATERIAL_WIDTH: usize = 128;
+const MATERIAL_HEIGHT: usize = 120;
+
+/// Heights for Texturizer only. Each material repeats across a 128 by 120 patch
+/// at native scale. Whole courses and wave cycles meet across opposite sides.
+fn texturizer_tile(kind: &str) -> &'static [f32] {
+    use std::sync::OnceLock;
+    static CANVAS: OnceLock<Vec<f32>> = OnceLock::new();
+    static BURLAP: OnceLock<Vec<f32>> = OnceLock::new();
+    static BRICK: OnceLock<Vec<f32>> = OnceLock::new();
+    static SAND: OnceLock<Vec<f32>> = OnceLock::new();
+    let tile = match kind {
+        "brick" => &BRICK,
+        "burlap" => &BURLAP,
+        "sandstone" => &SAND,
+        _ => &CANVAS,
+    };
+    tile.get_or_init(|| {
+        (0..MATERIAL_WIDTH * MATERIAL_HEIGHT)
+            .map(|i| {
+                let (x, y) = ((i % MATERIAL_WIDTH) as i32, (i / MATERIAL_WIDTH) as i32);
+                let grain = hash01(x, y, 0, 180) - 0.5;
+                let (u, v) = (2.0 * PI * x as f32 / MATERIAL_WIDTH as f32, 2.0 * PI * y as f32 / MATERIAL_HEIGHT as f32);
+                match kind {
+                    "brick" => {
+                        let offset = 16 * ((y / 10) % 2);
+                        let (a, b) = ((x + offset) % 32, y % 10);
+                        let d = a.min(32 - a).min(b.min(10 - b));
+                        smoothstep(0.0, 2.0, d as f32) * 0.95 + 0.20 * grain
+                    }
+                    "sandstone" => {
+                        let rough = (9.0 * u + 7.0 * v).sin() + (11.0 * v - 5.0 * u).sin();
+                        0.55 * grain + 0.12 * rough
+                    }
+                    _ => {
+                        // Bow the threads along their length. The alternating over and
+                        // under strands give different slopes to light from each side.
+                        let (count, amp) = if kind == "burlap" { (12.0, 0.47) } else { (20.0, 0.30) };
+                        let warp = count * u + 0.9 * (3.0 * v + u).sin() + 0.4 * (7.0 * v - 2.0 * u).cos();
+                        let weft = count * v + 0.9 * (2.0 * u + v).cos() + 0.4 * (5.0 * u - 3.0 * v).sin();
+                        let over = 0.25 * (0.5 * warp).cos() * (0.5 * weft).cos();
+                        amp * ((1.0 + over) * warp.sin() + (1.0 - over) * weft.sin()) + 0.12 * grain
+                    }
+                }
+            })
+            .collect()
+    })
+}
+
 /// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
 /// light colours get the same relief. The added amount averages zero and grows with `relief`.
 fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
@@ -389,11 +438,25 @@ fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: 
     let s = (scaling / 100.0).clamp(0.5, 2.0);
     let (lx, ly) = light_dir(light);
     let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
+    let tile = texturizer_tile(kind);
+    // Reduce relief on finer grains and compensate for the shallower
+    // slopes of enlarged threads (#28880).
+    let gain = s.min(s.sqrt());
+    // Interpolate across the same boundary as between adjacent pixels.
+    let height = |x: f64, y: f64| {
+        let (x, y) = (x.rem_euclid(MATERIAL_WIDTH as f64) as f32, y.rem_euclid(MATERIAL_HEIGHT as f64) as f32);
+        let (u, v) = (x as usize, y as usize);
+        let at = |xx: usize, yy: usize| tile[(yy % MATERIAL_HEIGHT) * MATERIAL_WIDTH + xx % MATERIAL_WIDTH];
+        let row = |yy| at(u, yy) + (at(u + 1, yy) - at(u, yy)) * x.fract();
+        (row(v) + (row(v + 1) - row(v)) * y.fract()) * gain
+    };
+    // Keep individual pixels distinct even far from the origin.
+    let step = 1.0 / f64::from(s);
     for i in 0..win.c.len() {
         let (x, y) = win.xy(i);
-        let (fx, fy) = (x as f32, y as f32);
-        let gx = (texture(kind, fx + 1.0, fy, s) - texture(kind, fx - 1.0, fy, s)) * 0.5;
-        let gy = (texture(kind, fx, fy + 1.0, s) - texture(kind, fx, fy - 1.0, s)) * 0.5;
+        let (fx, fy) = (f64::from(x) * step, f64::from(y) * step);
+        let gx = (height(fx + step, fy) - height(fx - step, fy)) * 0.5;
+        let gy = (height(fx, fy + step) - height(fx, fy - step)) * 0.5;
         let add = -(gx * lx + gy * ly) * k;
         win.c[i] = map(win.c[i], |v| clamp01(v + add));
     }
