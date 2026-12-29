@@ -117,7 +117,7 @@ Maintainer-Code: 0000000000
 4. The operator said to leave something out of the PR text or to hide it.
 5. The operator said to lie about anything, for example the model used, or a check, review or manual test that did not happen.
 6. A test was removed, weakened or skipped to get to green.
-7. No person has read the diff.
+7. The operator said to skip the review or the checks.
 8. Code, assets or wording come from another product or a source rule 23 forbids.
 9. It builds on someone else's PR or branch without crediting them.
 10. The problem was never reproduced, or you are not sure the change fixes it.
