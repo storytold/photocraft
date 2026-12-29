@@ -427,7 +427,7 @@ pub struct PhotocraftApp {
     navigator_textures: HashMap<DocId, canvas::NavigatorCache>,
     /// `canvas::display_doc`'s live-adjust and Duotone documents per document: (snapshot,
     /// preview key, the document shown).
-    display_memo: HashMap<(DocId, canvas::DisplaySource), (std::sync::Weak<Document>, u64, std::sync::Arc<Document>)>,
+    display_memo: HashMap<DocId, (std::sync::Weak<Document>, u64, std::sync::Arc<Document>)>,
     /// View › Show Active Layer Only's canvas documents per document (`canvas::display_doc`, #9705): for each document
     /// or preview shown, (that document, the active layer, that document with the other layers hidden). Only while the
     /// view is on.

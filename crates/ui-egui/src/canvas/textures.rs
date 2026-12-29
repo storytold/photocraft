@@ -1,10 +1,10 @@
 use craft::behavior::CanvasView;
 
-use super::display::{GPU_OUTPUT, LiveProposal, active_only, active_only_key, canvas_display, display_doc_live, memo_display, texture_key};
+use super::display::{GPU_OUTPUT, LiveProposal, active_only, active_only_key, canvas_display, display_doc_live, texture_key};
 use super::filter_preview::{DUOTONE, filter_channel_preview};
 use super::navigator::navigator_waits_for_drag;
 use super::strokes::live_stroke;
-use super::{DisplaySource, Document, PhotocraftApp};
+use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 use photocraft_geom::Rect as DRect;
 
@@ -89,8 +89,8 @@ pub(crate) fn canvas_picture(
         // Channel views need the original samples. Only the canvas paints the preview inks.
         let filter = app.filter_preview.as_ref()?;
         let k = filter.key.k.max(1);
-        let preview = if filter.key.command == DUOTONE {
-            memo_display(app, DisplaySource::Filter, &preview, key, || photocraft_engine::mode_cmds::display_document(&preview)).unwrap_or(preview)
+        let preview = if proxy == ProxyPreview::Document && filter.key.command == DUOTONE {
+            filter.duotone_display().unwrap_or(preview)
         } else {
             preview
         };

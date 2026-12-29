@@ -3853,6 +3853,8 @@ pub(crate) fn preview_source_revisions(session: &photocraft_engine::Session, com
 pub struct FilterPreview {
     pub key: FilterPreviewKey,
     pub result: Option<Arc<Document>>,
+    // The CPU display belongs to this preview and is released when the result is replaced or cleared.
+    duotone_display: std::cell::OnceCell<Option<Arc<Document>>>,
     /// The canvas composite, handed to the dialog pane once on its next paint.
     pub(crate) pane_composite: Option<photocraft_compose::Buffer>,
     /// The first frame has full pixel detail and uses an approximate low-frequency component.
@@ -3860,6 +3862,17 @@ pub struct FilterPreview {
     /// OK was pressed and the filter runs as a background job: the preview stays on screen until
     /// the job lands, so the canvas doesn't flash the unfiltered image in between.
     pub committing: bool,
+}
+
+impl FilterPreview {
+    pub(crate) fn new(key: FilterPreviewKey, result: Option<Arc<Document>>, pane_composite: Option<photocraft_compose::Buffer>, fast: bool) -> Self {
+        Self { key, result, duotone_display: std::cell::OnceCell::new(), pane_composite, fast, committing: false }
+    }
+
+    pub(crate) fn duotone_display(&self) -> Option<Arc<Document>> {
+        let result = self.result.as_deref()?;
+        self.duotone_display.get_or_init(|| photocraft_engine::mode_cmds::display_document(result).map(Arc::new)).clone()
+    }
 }
 
 /// Identity of one filter dialog's live preview: the request the preview worker computes.

@@ -1,5 +1,5 @@
 use super::strokes::live_stroke;
-use super::{DisplaySource, Document, PhotocraftApp};
+use super::{Document, PhotocraftApp};
 use photocraft_doc::LayerContent;
 use photocraft_engine::color_cmds::ColorExt;
 
@@ -293,7 +293,7 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
             Some((doc, preview)) => (doc, preview ^ TYPE_MASK_PREVIEW),
             None => (app.session.documents()[idx].doc.clone(), type_mask_base_key(layer)),
         };
-        if let Some(doc) = memo_display(app, DisplaySource::Session, &snapshot, key, || {
+        if let Some(doc) = memo_display(app, &snapshot, key, || {
             let mut shown = (*snapshot).clone();
             shown.layer_mut(layer)?.visible = false;
             Some(shown)
@@ -401,7 +401,7 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
         && let LayerContent::Adjustment(a) = &l.content
     {
         let key = crate::adjust_preview::live_key(app, &snapshot, revision, layer, &params);
-        let shown = memo_display(app, DisplaySource::Session, &snapshot, key, || {
+        let shown = memo_display(app, &snapshot, key, || {
             let kind = photocraft_engine::commands::adjustment_kind(a);
             let preview = photocraft_engine::adjust_params::layer_from_params(kind, &params, a, snapshot.mode, (opening, layer)).unwrap_or_else(|_| a.clone());
             let mut doc = (*snapshot).clone();
@@ -419,7 +419,7 @@ pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: Li
 
 /// The committed document `snapshot` as the canvas draws it: a Duotone one through its inks.
 fn committed_display(app: &mut PhotocraftApp, snapshot: std::sync::Arc<Document>) -> (std::sync::Arc<Document>, u64) {
-    if let Some(shown) = memo_display(app, DisplaySource::Session, &snapshot, 1 << 41, || photocraft_engine::mode_cmds::display_document(&snapshot)) {
+    if let Some(shown) = memo_display(app, &snapshot, 1 << 41, || photocraft_engine::mode_cmds::display_document(&snapshot)) {
         return (shown, 1 << 41);
     }
     (snapshot, 0)
@@ -427,14 +427,13 @@ fn committed_display(app: &mut PhotocraftApp, snapshot: std::sync::Arc<Document>
 
 /// Live adjustments and Duotone displays, built once per document snapshot and key
 /// rather than on each of its 3–4 calls a frame (#4527): each build clones the whole document.
-pub(super) fn memo_display(
+fn memo_display(
     app: &mut PhotocraftApp,
-    source: DisplaySource,
     snapshot: &std::sync::Arc<Document>,
     key: u64,
     build: impl FnOnce() -> Option<Document>,
 ) -> Option<std::sync::Arc<Document>> {
-    let id = (snapshot.id, source);
+    let id = snapshot.id;
     if let Some((doc, k, shown)) = app.display_memo.get(&id)
         && *k == key
         && doc.ptr_eq(&std::sync::Arc::downgrade(snapshot))

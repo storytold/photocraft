@@ -70,6 +70,28 @@ fn duotone_preview_shows_the_inks_ok_shows() {
 }
 
 #[test]
+fn cancel_drops_the_cpu_duotone_display() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+    app.run("edit.fill", json!({"color": "#404040"})).unwrap();
+    let grey = document_pixels(&mut app);
+    let id = crate::filter_dialog::open(&mut app, "image.mode.duotone").unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "type", json!("quadtone")).unwrap();
+
+    let inked = canvas_picture(&mut app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas").doc;
+    assert_ne!(photocraft_compose::flatten(&inked).into_px(), grey);
+    let weak = std::sync::Arc::downgrade(&inked);
+    drop(inked);
+
+    crate::dialogs::testing::cancel(&mut app, id).unwrap();
+    assert_eq!(document_pixels(&mut app), grey);
+    assert!(weak.upgrade().is_none(), "Cancel releases the cached inked picture");
+}
+
+#[test]
 fn cpu_duotone_preview_respects_active_layer_only() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
