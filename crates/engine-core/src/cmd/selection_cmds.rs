@@ -757,7 +757,10 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     // Keep both mask conversion and tiled replacement within the affected region. The
     // zero halo makes internal window edges inert; nonzero edges can only be canvas edges,
     // so the existing Apply effect at canvas bounds padding still has the same meaning.
-    let area = modify_window::area(doc, reach as f32);
+    let area = if op == "feather" && at_bounds { modify_window::feather_area(doc, reach) } else { modify_window::area(doc, reach as f32) };
+    if area.size().area() > MAX_MODIFY_PIXELS as u64 {
+        return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
+    }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);
     // A margin past the reach keeps the padded edge out of reach. A selection clear of the
@@ -780,7 +783,10 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         "smooth" => sel::smooth(&padded, pw, ph, r),
         _ => sel::feather(&padded, pw, ph, r),
     };
-    let out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    let mut out = if pad == 0 { out } else { crop_mask(&out, pw, pad, w, h) };
+    if op == "feather" && at_bounds {
+        modify_window::preserve_short_kernel(doc, area, reach, r, &mut out);
+    }
     let label = match op {
         "expand" => "Expand Selection",
         "contract" => "Contract Selection",
@@ -1214,6 +1220,8 @@ mod polygon_lasso_off_canvas_selection_tests;
 mod border_history_name_tests;
 #[cfg(test)]
 mod feather_history_name_tests;
+#[cfg(test)]
+mod feather_off_canvas_tests;
 
 #[cfg(test)]
 #[path = "select_modes_tests.rs"]
