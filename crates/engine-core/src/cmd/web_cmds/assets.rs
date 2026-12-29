@@ -78,8 +78,27 @@ fn parse_size(item: &str, dpi: f64) -> (Option<f64>, Option<f64>, Option<f64>, &
     (None, None, None, item)
 }
 
-/// Parses a layer name into its asset specs (empty when it names no asset).
+/// Parses a layer name into its asset specs (empty when it names no asset). One with an impossible quality or
+/// scale is left out.
 pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
+    parse_assets(name, dpi).into_iter().filter_map(std::result::Result::ok).collect()
+}
+
+/// [`parse_asset_name`] with the reason why in place of an asset whose quality or scale is impossible (#29962).
+fn parse_assets(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
+    let parse = |item: &str| {
+        let zero = item.split_whitespace().next().filter(|first| first.strip_suffix('%').is_some_and(|n| n.parse() == Ok(0.0)));
+        match zero.and_then(|scale| Some((scale, item.trim_start().strip_prefix(scale)?))) {
+            Some((scale, rest)) if !parse_items(rest, dpi).is_empty() => vec![Err(format!("invalid scale: {scale}"))],
+            // Without an asset after it, the 0 % is part of a name like any other text.
+            _ => parse_items(item, dpi),
+        }
+    };
+    name.split([',', '+']).flat_map(parse).collect()
+}
+
+/// [`parse_assets`] where a scale of 0 stays in the file name, as [`parse_size`] leaves it.
+fn parse_items(name: &str, dpi: f64) -> Vec<std::result::Result<AssetSpec, String>> {
     let mut out = Vec::new();
     for item in name.split([',', '+']) {
         let (scale, width, height, rest) = parse_size(item, dpi);
@@ -89,7 +108,9 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
             continue;
         }
         let ext_l = ext.to_ascii_lowercase();
-        let (format, quality, out_ext) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
+        // The file keeps the extension as typed, without the number behind it (#29967).
+        let out_ext = ext.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        let (format, quality) = if let Some(q) = ext_l.strip_prefix("jpeg").or_else(|| ext_l.strip_prefix("jpg")) {
             let q = q.trim();
             let quality = if q.is_empty() {
                 None
@@ -97,25 +118,30 @@ pub fn parse_asset_name(name: &str, dpi: f64) -> Vec<AssetSpec> {
                 pc.parse::<u32>().ok().map(|v| v.clamp(1, 100) as u8)
             } else {
                 // 1–10 scale.
-                q.parse::<u32>().ok().map(|v| (v.clamp(1, 10) * 10) as u8)
+                let quality = q.parse::<u32>().ok().map(|v| v.saturating_mul(10));
+                if let Some(quality) = quality.filter(|v| !(10..=100).contains(v)) {
+                    out.push(Err(format!("invalid quality: {quality}")));
+                    continue;
+                }
+                quality.map(|v| v as u8)
             };
             if !q.is_empty() && quality.is_none() {
                 continue;
             }
-            ("jpg".to_string(), quality, if ext_l.starts_with("jpeg") { "jpeg" } else { "jpg" })
+            ("jpg".to_string(), quality)
         } else {
             match ext_l.as_str() {
-                "png" | "png32" => ("png32".to_string(), None, "png"),
-                "png24" => ("png24".to_string(), None, "png"),
-                "png8" => ("png8".to_string(), None, "png"),
-                "gif" => ("gif".to_string(), None, "gif"),
-                "webp" => ("webp".to_string(), None, "webp"),
+                "png" | "png32" => ("png32".to_string(), None),
+                "png24" => ("png24".to_string(), None),
+                "png8" => ("png8".to_string(), None),
+                "gif" => ("gif".to_string(), None),
+                "webp" => ("webp".to_string(), None),
                 _ => continue,
             }
         };
         // A `?` that is no size belongs to the name, and not every system takes it in one (#29970).
         let stem_part = stem_part.replace('?', "_");
-        out.push(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height });
+        out.push(Ok(AssetSpec { file: format!("{stem_part}.{out_ext}"), format, quality, scale, width, height }));
     }
     out
 }
@@ -243,8 +269,8 @@ const MAX_ASSET_REQUESTS: usize = 16 * MAX_ASSET_FILES;
 
 /// Exports every asset named by `doc`'s layers into `dir`. Returns (files, errors).
 ///
-/// Each file is written once per run (#6614): when two layers (or two default variants) name the
-/// same file, the one higher in the Layers panel keeps it and the other is reported in `errors`.
+/// Each file is written once per run (#6614): when two layers name the same file, the one lower in the
+/// Layers panel keeps it (#29971), of two default variants the first one, and the other is reported in `errors`.
 /// Names are compared ignoring case, as `Logo.png` and `logo.png` are one file on Windows and
 /// macOS.
 ///
@@ -258,6 +284,7 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     let dpi = f64::from(doc.resolution_dpi.max(1.0));
     let mut defaults: Option<Vec<AssetDefault>> = None;
     let mut by_layer: Vec<Vec<(LayerId, AssetSpec)>> = Vec::new();
+    let mut errors = Vec::new();
     for (_, _, l) in doc.walk() {
         if let Some(d) = parse_defaults(&l.name, dpi) {
             defaults = Some(d);
@@ -266,10 +293,25 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
         if matches!(l.content, LayerContent::Adjustment(_)) {
             continue;
         }
-        by_layer.push(parse_asset_name(&l.name, dpi).into_iter().map(|spec| (l.id, spec)).collect());
+        let (mut specs, mut reasons, mut seen) = (Vec::new(), Vec::new(), std::collections::HashSet::new());
+        for asset in parse_assets(&l.name, dpi) {
+            match asset {
+                Ok(spec) => specs.push((l.id, spec)),
+                Err(why) => {
+                    if seen.insert(why.clone()) {
+                        reasons.push(why);
+                    }
+                }
+            }
+        }
+        by_layer.push(specs);
+        // The name can be long and full of them, so it is there once.
+        errors.push((!reasons.is_empty()).then(|| json!({"asset": l.name, "error": reasons.join(", ")})));
     }
-    // Top layer first, as the Layers panel lists them (`walk` goes bottom to top).
-    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().rev().flatten().collect();
+    // One entry per layer, however many sets a `default` layer adds.
+    let mut errors: Vec<Value> = errors.into_iter().flatten().collect();
+    // Bottom layer first, as `walk` goes: the first one that asks for a file keeps it.
+    let jobs: Vec<(LayerId, AssetSpec)> = by_layer.into_iter().flatten().collect();
     let variants: Vec<AssetDefault> = match defaults {
         Some(d) if !d.is_empty() => d,
         _ => vec![AssetDefault::default()],
@@ -280,19 +322,21 @@ pub fn generate_assets(doc: &Document, dir: &str) -> (Vec<String>, Vec<Value>) {
     };
     let file_key = |rel: &str| Ok::<_, EngineError>(asset_path_components(rel)?.join("/").to_lowercase());
     // Layer names multiply by the default variants into renders, encodes and writes.
-    let too_many = |max: usize, what: &str| (Vec::new(), vec![json!({"error": format!("the layer names ask for more than {max} {what} in one run")})]);
+    let too_many = |max: usize, what: &str, errors: Vec<Value>| {
+        let limit = json!({"error": format!("the layer names ask for more than {max} {what} in one run")});
+        (Vec::new(), std::iter::once(limit).chain(errors).collect())
+    };
     if jobs.len().saturating_mul(variants.len()) > MAX_ASSET_REQUESTS {
-        return too_many(MAX_ASSET_REQUESTS, "asset names");
+        return too_many(MAX_ASSET_REQUESTS, "asset names", errors);
     }
     let mut named = std::collections::HashSet::new();
     for (_, spec) in &jobs {
         named.extend(variants.iter().filter_map(|v| file_key(&relative(spec, v)).ok()));
         if named.len() > MAX_ASSET_FILES {
-            return too_many(MAX_ASSET_FILES, "asset files");
+            return too_many(MAX_ASSET_FILES, "asset files", errors);
         }
     }
     let mut files = Vec::new();
-    let mut errors = Vec::new();
     let mut written = std::collections::HashSet::new();
     // A file name whose render failed is tried again for the next layer that asks for it.
     let mut renders = 0usize;

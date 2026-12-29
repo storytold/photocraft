@@ -16,7 +16,7 @@ fn measured_blue_to_sage_green_sets_plain_lightness_difference() {
 #[test]
 fn lightness_is_plain_hsl_difference_for_lighter_and_darker_picks() {
     let sample = u8_rgb(0, 0, 255); // HSL lightness 0.5
-    let fl = rgb_to_hsl(sample)[2];
+    let (_, _, fl) = rgb_to_hsl(sample);
 
     for (pick, want_rounded) in [
         (u8_rgb(128, 192, 128), 13.0), // lighter: +12.75 -> +13 (not +25)
@@ -24,7 +24,7 @@ fn lightness_is_plain_hsl_difference_for_lighter_and_darker_picks() {
         (u8_rgb(255, 255, 255), 50.0), // white: +50 (not +100)
         (u8_rgb(0, 0, 0), -50.0),      // black: -50 (not -100)
     ] {
-        let tl = rgb_to_hsl(pick)[2];
+        let (_, _, tl) = rgb_to_hsl(pick);
         let (_, _, l) = replace_color_shift(sample, pick);
         let expected = (tl - fl) * 100.0;
         assert!((l - expected).abs() < 1e-4, "pick {pick:?}: got {l}, want {expected}");
@@ -47,10 +47,11 @@ fn gray_pick_keeps_hue_and_saturation_rule_stays_unchanged() {
         assert_eq!(l.round(), want_l, "gray pick {gray:?}: got lightness {l}");
     }
 
-    // Saturation still uses the inverse rule for both raising and lowering saturation.
+    // Saturation inverts the shared Hue/Saturation transform (raising divides by 1 - s, lowering
+    // multiplies by 1 + s), so doubling the saturation is +50.
     let muted = [0.25, 0.25, 0.75]; // S = 0.5, L = 0.5
     let (h_up, s_up, l_up) = replace_color_shift(muted, blue);
-    assert_eq!((h_up.round(), s_up.round(), l_up.round()), (0.0, 100.0, 0.0));
+    assert_eq!((h_up.round(), s_up.round(), l_up.round()), (0.0, 50.0, 0.0));
 
     let (h_down, s_down, l_down) = replace_color_shift(blue, muted);
     assert_eq!((h_down.round(), s_down.round(), l_down.round()), (0.0, -50.0, 0.0));

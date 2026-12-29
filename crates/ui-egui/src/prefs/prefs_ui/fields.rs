@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 pub(super) struct PrefPages {
     general: GeneralPage,
     interface: prefs::Interface,
-    workspace: prefs::Workspace,
+    workspace: WorkspacePage,
     notifications: NotificationsPage,
     tools: ToolsPage,
     history_log: prefs::HistoryLog,
@@ -36,6 +36,16 @@ pub(super) struct PrefPages {
     enhanced_controls: EnhancedControlsPage,
     raw_defaults: prefs::RawDefaults,
     integrations: prefs::Integrations,
+}
+
+/// The Workspace page adds the Restore Default Workspaces button after its settings. Its placeholder never becomes a
+/// preference.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct WorkspacePage {
+    #[serde(flatten)]
+    settings: prefs::Workspace,
+    restore_default_workspaces: bool,
 }
 
 /// The General page adds a button after its engine-backed settings. Its placeholder never becomes a preference.
@@ -348,6 +358,8 @@ impl EnhancedControlsPage {
 }
 
 pub(super) const RESET_WARNING_DIALOGS_ROW: &str = "general.resetWarningDialogs";
+/// Workspace › Restore Default Workspaces, a button outside the settings struct.
+pub(super) const RESTORE_DEFAULT_WORKSPACES_ROW: &str = "workspace.restoreDefaultWorkspaces";
 /// Performance › Optimize Cache Levels and Tile Size for: (#25958), a row of buttons outside the settings struct, so
 /// nothing is saved for it.
 pub(super) const OPTIMIZE_CACHE: &str = "performance.optimizeCache";
@@ -399,6 +411,8 @@ pub(super) const TABLET_INPUT: &str = "tools.tabletInput";
 /// Tools › Show Transformation Values (#18999), the dropdown below the Options box.
 pub(super) const TRANSFORMATION_VALUES: &str = "tools.showTransformationValues";
 
+#[path = "raw_opening_defaults.rs"]
+pub(super) mod raw_opening_defaults;
 #[path = "raw_workflow_presets.rs"]
 pub(super) mod raw_workflow_presets;
 
@@ -413,7 +427,7 @@ impl PrefPages {
         PrefPages {
             general: GeneralPage { settings: prefs.general.clone(), ..Default::default() },
             interface: prefs.interface.clone(),
-            workspace: prefs.workspace.clone(),
+            workspace: WorkspacePage { settings: prefs.workspace.clone(), ..Default::default() },
             notifications: NotificationsPage {
                 show_tooltips: prefs.tooltips_on(),
                 quiet_mode: prefs.notifications.quiet_mode,
@@ -444,9 +458,12 @@ impl PrefPages {
         let mut values = Map::new();
         let mut resets = Vec::new();
         for (key, value) in edits {
-            // The General button, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
+            // The General and Workspace buttons, the two Notifications lines and the haptic requirement line live only in the window's draft; the engine has no
             // setting behind them, so they must not reach `prefs.set` / `prefs.reset` (#17388).
-            if matches!(key.as_str(), RESET_WARNING_DIALOGS_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS) {
+            if matches!(
+                key.as_str(),
+                RESET_WARNING_DIALOGS_ROW | RESTORE_DEFAULT_WORKSPACES_ROW | NOTIFICATIONS_INTRO | NOTIFICATIONS_SYSTEM_ALERTS | HAPTIC_REQUIREMENTS
+            ) {
                 continue;
             }
             // Tools › Enable Gestures edits the Enhanced Controls setting it shows, and Use WinTab the tablet input
@@ -552,9 +569,7 @@ fn reset_row_label() -> &'static str {
     if cfg!(target_arch = "wasm32") { "Reset All Warning Dialogs" } else { "Reset Preferences On Quit / Reset All Warning Dialogs" }
 }
 
-/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
-/// at launch, and the labels and groups the window shows.
-pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+fn schema_rules(ctx: &egui::Context) -> BTreeMap<String, SettingRule> {
     let defaults = prefs::Preferences::default().to_json();
     let mut rules: BTreeMap<String, SettingRule> = BTreeMap::new();
     for (section, _) in SECTIONS {
@@ -589,6 +604,13 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         }
     }
 
+    rules
+}
+
+/// The rules of every setting from the engine's schema: choices, ranges, colours, hidden settings, the ones read
+/// at launch, and the labels and groups the window shows.
+pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
+    let mut rules = schema_rules(ctx);
     // Guides, Grid and Slices, in the order of `prefs::GuidesGridAndSlices`'s fields. Each colour row draws its named
     // colours, its style select and its swatch; the artboard controls share two rows, with the inactive row gated by
     // the checkbox in between. Every row of the page is in a named group, Guides first, so the guide and artboard rows
@@ -613,11 +635,14 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, path_rows::PATH_WIDTH, |r| r.hidden());
     tweak(&mut rules, path_rows::CONTROL_COLOR, |r| r.group("Controls").custom_rows());
 
-    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, the pasteboard menu sets the
-    // canvas colours of the other screen modes and of artboards, View › Rulers sets showRulers, and the recent
-    // files' open times show on Home.
-    // Canvas Color draws its own dropdown, whose Select Custom Color… sets the custom colour (#25946).
-    tweak(&mut rules, "interface.canvasColor", |r| r.custom());
+    // Drawn elsewhere or not at all: the theme and size keys follow the Appearance row, View › Rulers sets showRulers,
+    // and the recent files' open times show on Home.
+    // The canvas colour of Standard Screen Mode draws the whole Color / Border grid, a row per screen mode and one for
+    // artboards (#25948); Select Custom Color… in a colour list sets that row's custom colour (#25946). The label is
+    // what the search reads, as one run of text, so it holds both settings' names whole.
+    tweak(&mut rules, super::custom_rows::CANVAS_COLOR, |r| {
+        r.label("Canvas Color, Canvas Border: Standard Screen Mode, Full Screen with Menus, Full Screen, Artboards").custom_rows()
+    });
     for path in [
         "interface.theme",
         "interface.canvasCustomColor",
@@ -627,12 +652,19 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         "interface.fullScreenCanvasCustomColor",
         "interface.artboardsCanvasColor",
         "interface.artboardsCanvasCustomColor",
+        "interface.canvasBorder",
+        "interface.fullScreenWithMenusCanvasBorder",
+        "interface.fullScreenCanvasBorder",
+        "interface.artboardsCanvasBorder",
         "interface.lightTheme",
         "interface.darkTheme",
         "interface.favoriteThemes",
         "interface.density",
         "unitsAndRulers.showRulers",
         "rawDefaults.ignoreXmpSidecars",
+        // The Content Credentials (Beta): Document Settings group (#16838) is drawn by a later part of the issue; until
+        // then prefs.set and Reset Section reach it.
+        "historyLog.contentCredentials",
         // #17388: Tooltips is one row on the Notifications page; these two settings stay in the file for
         // the shell's readers and for files written before the move.
         "interface.showTooltips",
@@ -661,7 +693,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
         tweak(&mut rules, "performance.multithreadedCompositing", |r| r.hidden());
     }
     tweak(&mut rules, "performance.foregroundCompositeCaching", |r| {
-        r.label("Foreground Composite Caching").help("Reuse rendered layers above the edited layer to speed up GPU compositing. Applies at once.")
+        r.label("Foreground Composite Caching").help("Cache layers above the active layer, for potentially improved compositing performance.")
     });
     tweak(&mut rules, "tools.eraseWithBrushTipOnStylusEraser", |r| {
         r.label("Use Paintbrush Tip to Erase While Using a Stylus Eraser")
@@ -730,6 +762,9 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     }
     // The sharpening checkbox uses the saved medium's None value as off. Its two selects stay visible when off.
     tweak(&mut rules, "rawDefaults.colorSpace", |r| r.custom_rows());
+    // Intent and Simulate Paper & Ink are greyed unless Color space is a CMYK one (#17772).
+    tweak(&mut rules, super::custom_rows::RAW_INTENT, |r| r.custom_rows());
+    tweak(&mut rules, super::custom_rows::RAW_SIMULATE_PAPER_INK, |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenFor", |r| r.custom_rows());
     tweak(&mut rules, "rawDefaults.sharpenAmount", |r| r.label("Amount").custom_rows());
     // Rows that draw their own label or heading, so the window adds none: the Appearance page (Appearance Mode, the
@@ -740,6 +775,12 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     // own, and are the user's library rather than a setting, so a reset keeps them.
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESET, |r| r.custom_rows());
     tweak(&mut rules, raw_workflow_presets::WORKFLOW_PRESETS, |r| r.hidden().keep_on_reset());
+    tweak(&mut rules, raw_opening_defaults::GLOBAL, |r| r.group("Develop Defaults").custom_rows());
+    tweak(&mut rules, "rawDefaults.applyAutoTone", |r| r.help("Use Auto when a raw has no saved adjustments or selected develop preset."));
+    for key in [raw_opening_defaults::OVERRIDE, raw_opening_defaults::CAMERAS] {
+        tweak(&mut rules, key, |r| r.hidden());
+    }
+    tweak(&mut rules, raw_opening_defaults::PRESETS, |r| r.hidden().keep_on_reset());
     // The favourite fonts are the user's library, not a Type setting.
     tweak(&mut rules, "type.favoriteFonts", |r| r.keep_on_reset());
     // #17388: the two older Tooltips keys belong to the Notifications page's one switch, so Reset Section on
@@ -784,6 +825,7 @@ pub(super) fn rules(ctx: &egui::Context) -> Vec<SettingRule> {
     tweak(&mut rules, super::custom_rows::SPRING_TIMING, |r| r.label("Timing Sensitivity").custom_rows().shown_when("tools.springLoadedToolShortcuts", "true"));
 
     tweak(&mut rules, RESET_WARNING_DIALOGS_ROW, |r| r.label(reset_row_label()).custom_rows());
+    tweak(&mut rules, RESTORE_DEFAULT_WORKSPACES_ROW, |r| r.label("Restore Default Workspaces").custom_rows());
     performance_page(&mut rules);
     general_page(&mut rules);
     // Preferences › Notifications (#17388): the page's one switch, and the two lines that stand beside it.
@@ -1153,11 +1195,8 @@ fn page_tooltips(rules: &mut BTreeMap<String, SettingRule>) {
 }
 
 /// The English hover text of the Interface rows the window draws, by key (#25954).
-const INTERFACE_HELP: [(&str, &str); 19] = [
+const INTERFACE_HELP: [(&str, &str); 16] = [
     ("highlightColor", "The colour of the selected rows in lists and panels; Blue changes only the Pro (Medium Gray) theme."),
-    ("canvasColor", "The colour around the document in the standard screen mode."),
-    ("canvasCustomColor", "The colour Custom uses for the area around the document."),
-    ("canvasBorder", "How the edge of the document is marked against the area around it."),
     ("language", "The language of menus, panels and dialogs; Auto follows the system."),
     ("uiFontSize", "The size of the text in menus, panels and dialogs."),
     ("uiScale", "Makes the whole interface larger or smaller."),
@@ -1217,7 +1256,10 @@ fn interface_group(key: &str) -> &'static str {
         | "fullScreenCanvasCustomColor"
         | "artboardsCanvasColor"
         | "artboardsCanvasCustomColor"
-        | "canvasBorder" => "Appearance",
+        | "canvasBorder"
+        | "fullScreenWithMenusCanvasBorder"
+        | "fullScreenCanvasBorder"
+        | "artboardsCanvasBorder" => "Appearance",
         "language" | "uiFontSize" | "uiScale" => "Presentation",
         _ => "Options",
     }
@@ -1288,6 +1330,7 @@ fn label_override(key: &str) -> Option<&'static str> {
         "openInCameraRaw" => "Open in RAW Develop",
         "openAsSmartObject" => "Open as Smart Object",
         "writeXmpSidecars" => "Sidecars",
+        "simulatePaperInk" => "Simulate Paper & Ink",
         "workflowPreset" => "Preset",
         // Guides, Grid & Slices › Hover layer bounds, the reference's three row labels.
         "hoverLineColor" => "Line Color",
@@ -1317,6 +1360,8 @@ pub(super) fn choice_label(v: &str) -> String {
         "hueWheelLarge" => "Hue Wheel (Large)".into(),
         "winTab" => "WinTab".into(),
         "exr" => "EXR".into(),
+        // Edit Log Items entry, in title case (#25939).
+        "sessionsOnly" => "Sessions Only".into(),
         // Export › Quick Export Format, as the reference application lists them (#13783).
         "png" => "PNG".into(),
         "jpg" => "JPG".into(),

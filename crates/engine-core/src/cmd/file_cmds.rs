@@ -48,15 +48,25 @@ pub(crate) use export::bare_format;
 pub use export::{LayerExportReport, SkippedExportLayer, bake_cube, export_layers_report_with, export_layers_with, layers_to_files_needs_more_layers};
 use export::{color_lookup_tables, layers_to_files, push_unique};
 use info::file_info;
-pub use info::{CAMERA_FIELDS, camera_data, copyright_marked, file_info_preview, read_file_info, starting_xmp, write_file_info};
+pub use info::{
+    CAMERA_FIELDS, camera_data, checked_file_info_preview, copyright_marked, file_info_preview, normalize_media_date, read_file_info, starting_xmp,
+    write_file_info,
+};
+
+/// Whether a document created now starts with Content Credentials on: Preferences › History & Content Credentials ›
+/// Document Settings is "Enable for new and saved documents" (#16838).
+pub fn new_document_credentials(s: &Session) -> bool {
+    s.prefs().history_log.content_credentials.document == crate::prefs::CredentialsDocuments::All
+}
 #[cfg(test)]
 use info::{exposure_text, find_element};
 pub use info_gps::{GPS_FIELDS, gps_data};
+pub(crate) use open::is_open_as_format;
 pub use open::{
     PLACE_EMBEDDED, PLACE_IMAGE, PLACE_LINKED, RAW_LAYOUT_KEYS, open_bytes_as, open_bytes_as_with_options, place_bytes, place_label, place_refusal,
     raw_defaults, raw_layout_param, revert_with,
 };
-pub(crate) use open::{PlaceInput, apply_place, import, import_with_options, tag_exr_colorspace};
+pub(crate) use open::{PlaceInput, apply_place, import, import_placed, import_with_options, tag_exr_colorspace};
 use open::{approve_memory, close_all, close_others, open_as, place, revert};
 pub(crate) use open::{batch_open_notice, batch_open_params, remember_batch_open};
 pub use open_as_smart_object::admit_as_smart_object;
@@ -69,13 +79,14 @@ pub use paths::openable_name;
 pub use paths::sanitize;
 pub use paths::stem;
 pub use paths::{
-    extension, holds, holds_at, is_openable_image, is_template, layered_extension, list_images, losses_at, mockup_export_loses_editability,
-    portable_device_name, same_destination, same_file, same_kept_destination, saves_in_place, template_name, untitled_name,
+    extension, holds, holds_at, holds_layers, is_openable_image, is_template, layered_extension, list_images, loses_content_credentials, losses_at,
+    mockup_export_loses_editability, portable_device_name, same_destination, same_file, same_file_checked, same_kept_destination, saves_in_place,
+    template_name, untitled_name,
 };
 pub(crate) use paths::{file_name, forward_slashes, is_windows_device_name, read_file, read_file_limited, write_file};
 pub(crate) use place_steps::PlaceSteps;
 use processing::{conditional_mode_change, fit_image, flatten_all_effects, flatten_all_masks, image_processor, load_files_into_stack};
-pub use raw_open::apply_raw_color_space;
+pub use raw_open::{apply_raw_color_space, apply_raw_opening_preset};
 pub use raw_save_images::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 pub use save::SaveOpts;
 pub(crate) use save::encode;
@@ -110,12 +121,29 @@ pub fn native_doc(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)
 }
 
+/// The enabled check of `file.placeEmbedded` and `file.placeLinked`: an open document that is not in
+/// Bitmap or Indexed Color mode (#30968), and a native filesystem. The mode is named first, as it is
+/// what greys Place Embedded on the web too.
+fn can_place(s: &Session) -> std::result::Result<(), String> {
+    match s.active().map(|d| d.doc.mode) {
+        Some(ColorMode::Bitmap) => Err("not available in Bitmap mode".into()),
+        Some(ColorMode::Indexed) => Err("not available in Indexed Color mode".into()),
+        _ => native_doc(s),
+    }
+}
+
 /// Asks the document only, never the disk: menus call this while they draw, and a file on a network share that is
 /// off would hold the window for many seconds. [`revert_refusal`] checks the file when Revert is chosen.
 fn can_revert(s: &Session) -> std::result::Result<(), String> {
     native(s)?;
     let d = s.active().ok_or("no document open")?;
-    d.path.as_ref().map(|_| ()).ok_or_else(|| "the document has never been saved".into())
+    if d.path.is_none() {
+        return Err("the document has never been saved".into());
+    }
+    if d.file_in_question {
+        return Err("another document may just have been saved over this document's file; try again once both files can be read".into());
+    }
+    Ok(())
 }
 
 /// Why a Revert that was chosen can't run: the document's file is gone. The app shell asks it too, before its
@@ -169,7 +197,25 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
+        self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
+        self.file_in_question = false;
+        self.before.saved = self.doc.canvas_state;
         renamed
+    }
+
+    /// Completes a copy of the document in canvas state `written`, written to `path`. One over the document's own file
+    /// changes the canvas Revert goes back to, and nothing else: the document stays as unsaved as it was. The state is
+    /// the one of the document that was written, which an edit since may have left.
+    pub fn copied_to(&mut self, path: &str, written: photocraft_doc::CanvasState) {
+        if self.path.as_deref().is_some_and(|own| same_file(path, own)) {
+            self.own_file_rewritten(written);
+        }
+    }
+
+    /// [`Self::copied_to`] for a caller that knows the copy went over the document's own file, as one does whose paths
+    /// are not the file system's.
+    pub fn own_file_rewritten(&mut self, written: photocraft_doc::CanvasState) {
+        self.before.saved = written;
     }
 
     /// Gives `restored`, a document from history, the file identity [`Self::saved_to`] changes outside history.
@@ -250,15 +296,15 @@ fn guides_from_shape(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let l = d.doc.layer(id).ok_or(EngineError::NoLayer(id))?;
     let LayerContent::Shape(sh) = &l.content else { return Err(EngineError::Other("the layer is not a shape layer".into())) };
-    let (x0, y0, x1, y1) = sh.path.control_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
+    let (x0, y0, x1, y1) = sh.path.curve_bounds().ok_or(EngineError::Other("the shape has no path".into()))?;
     let color = crate::guide_layout::preference_color(s);
     s.edit("New Guides From Shape", |doc, _| {
         let guides = &mut doc.guides;
         let (first_horizontal, first_vertical) = (guides.horizontal.len(), guides.vertical.len());
-        for x in [x0, (x0 + x1) / 2.0, x1] {
+        for x in [x0, x1] {
             push_unique(&mut guides.vertical, x);
         }
-        for y in [y0, (y0 + y1) / 2.0, y1] {
+        for y in [y0, y1] {
             push_unique(&mut guides.horizontal, y);
         }
         crate::guide_layout::color_new_guides(guides, first_horizontal, first_vertical, color);
@@ -310,6 +356,77 @@ fn remember_fit_image(s: &mut Session, p: &Value) {
     }
 }
 
+pub(crate) const SET_CONTENT_CREDENTIALS: &str = "file.setContentCredentials";
+
+/// The document index and setting a `file.setContentCredentials` call names, or why it is refused.
+fn content_credentials_request(s: &Session, p: &Value) -> Result<(usize, bool)> {
+    let bad = |msg: String| EngineError::BadParams { cmd: SET_CONTENT_CREDENTIALS.into(), msg };
+    let on = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad("`enabled` must be true or false".into()))?;
+    let index = match p.get("document") {
+        None | Some(Value::Null) => s.active_index().ok_or(EngineError::NoDocument)?,
+        Some(v) => v.as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad("`document` must be an index".into()))?,
+    };
+    let st = s.documents().get(index).ok_or_else(|| bad(format!("no document {index}")))?;
+    // A running job applies its result only to the document it started on. The dispatcher leaves this check to the
+    // command (`independent_of_document`), since it may name another document than the active one.
+    if s.job_locks(st.doc.id) {
+        return Err(EngineError::Disabled(
+            SET_CONTENT_CREDENTIALS.into(),
+            "a command is still running on this document; wait for it to finish or cancel it (Esc)".into(),
+        ));
+    }
+    Ok((index, on))
+}
+
+/// `file.setContentCredentials` (#27779): turns Content Credentials on or off for one open document. No history step, so
+/// every state and snapshot of the document gets the setting too and Undo or Redo can't bring the other one back. The
+/// setting is saved with a `.pcraft`, so a change leaves the document modified.
+fn set_content_credentials(s: &mut Session, p: &Value) -> Result<Value> {
+    let (index, on) = content_credentials_request(s, p)?;
+    let st = s.documents().get(index).ok_or(EngineError::NoDocument)?;
+    let (id, before) = (st.doc.id, st.doc.clone());
+    let reply = json!({"document": index, "contentCredentials": on});
+    // States that share a document go on sharing it.
+    let mut switched: std::collections::HashMap<*const Document, Arc<Document>> = std::collections::HashMap::new();
+    let held = st.history.documents().chain(st.type_steps.documents()).chain(st.snapshots().iter().map(|snap| &snap.doc));
+    for doc in held.chain(crate::action_history::documents(s, id)).chain([&before]) {
+        if doc.content_credentials != on {
+            switched.entry(Arc::as_ptr(doc)).or_insert_with(|| {
+                let mut new = Document::clone(doc);
+                new.content_credentials = on;
+                Arc::new(new)
+            });
+        }
+    }
+    // A state can still have the other setting while the document has this one: Revert reloads what the file says.
+    if switched.is_empty() {
+        return Ok(reply);
+    }
+    let replacement = |doc: &Arc<Document>| switched.get(&Arc::as_ptr(doc)).cloned();
+    let st = s.document_mut(id).ok_or(EngineError::NoDocument)?;
+    if let Some(new) = replacement(&before) {
+        *st.doc_mut() = new;
+    }
+    st.history.replace_documents(replacement);
+    st.type_steps.replace_documents(replacement);
+    for snap in st.snapshots_mut() {
+        if let Some(new) = replacement(&snap.doc) {
+            snap.doc = new;
+        }
+    }
+    if before.content_credentials != on {
+        // A floating selection goes on floating: only the setting changed under it.
+        let floats = crate::float_cmds::floating(st).is_some();
+        st.bump_view_revision(false);
+        let revision = st.revision;
+        if let Some(piece) = st.floating.as_mut().filter(|_| floats) {
+            piece.revision = revision;
+        }
+    }
+    crate::action_history::replace_documents(s, id, replacement);
+    Ok(reply)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     macro_rules! spec {
         ($id:expr, $label:expr, $menu:expr, $sc:expr, $params:expr, $enabled:expr, $run:expr) => {
@@ -344,6 +461,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 .ok_or_else(|| EngineError::BadParams { cmd: "file.revealInFinder".into(), msg: format!("document {i} has no saved file") })?;
             crate::layer_menu_cmds::reveal(&path, p.get("dryRun").and_then(Value::as_bool).unwrap_or(false))
         }),
+        // The document tab's menu (#27779): the flag of the document it names, open but maybe not active.
+        spec!(
+            SET_CONTENT_CREDENTIALS,
+            "Content Credentials",
+            &[],
+            None,
+            r##"{"document":index? (default active),"enabled":bool} (Content Credentials on or off for that document; no history step)"##,
+            has_doc,
+            set_content_credentials
+        ),
         spec!("file.revert", "Revert", &["File"], Some("F12"), "{} (reloads the saved file as one undoable step)", can_revert, |s, _| revert(s)),
         spec!(
             "file.saveACopy",
@@ -391,8 +518,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Embedded…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
-            native_doc,
+            r##"{"path":str,"scale":%? (default: fit when larger than the canvas),"fit":bool? (default: Preferences > General > Resize Image During Place),"smartObject":bool? (default: Preferences > General > Always Create Smart Objects When Placing),"center":[x,y]?,"centerOnSelection":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (a PDF: place only this page, counted from 1, over Preferences > File Handling's page range; other files ignore it)}"##,
+            can_place,
             |s, p| place(s, p, false)
         ),
         spec!(
@@ -400,8 +527,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Place Linked…",
             &["File"],
             None,
-            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
-            native_doc,
+            r##"{"path":str,"scale":%?,"fit":bool? (default: Preferences > General > Resize Image During Place),"center":[x,y]?,"approveHighMemory":bool=false (explicitly approve high memory usage),"frame":id|false? (default: selected frame unless artboard is given),"artboard":id? (place on this artboard, centred on it without center, when no frame is requested),"page":int? (refused for a PDF, whose link would show every page again: place one page with file.placeEmbedded; other files ignore it)}"##,
+            can_place,
             |s, p| place(s, p, true)
         ),
         spec!(
@@ -409,7 +536,16 @@ pub fn specs() -> Vec<CommandSpec> {
             "File Info…",
             &["File"],
             Some("Cmd+Alt+Shift+I"),
-            r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"camera":json? (read-only; ignored on resubmission),"history":str? (read-only; ignored on resubmission),"gps":json? (read-only; ignored on resubmission)} (read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only)"##,
+            concat!(
+                r##"{"title":str?,"author":str?,"authorTitle":str?,"description":str?,"keywords":[str]|"a; b"?,"copyright":str?,"copyrightStatus":"unknown|copyrighted|publicDomain"?,"copyrightUrl":str?,"##,
+                r##""artist":str?,"album":str?,"genre":str?,"composer":str?,"engineer":str?,"releaseDate":date?,"comments":str?,"numberOfBeats":numeric-str?,"tempo":numeric-str?,"rootNote":str?,"instrument":str?,"##,
+                r##""tapeName":str?,"scene":str?,"shotTake":str?,"shotDate":date?,"logComment":str?,"alternateTapeName":str?,"alternateTimecode":str?,"##,
+                r##""camera":json?,"history":str?,"gps":json?,"trackNumber":str?,"creationDate":str?,"creatorTool":str?,"sampleRate":str?,"sampleType":str?,"channels":str?,"##,
+                r##""durationValue":str?,"durationScale":str?,"audioFormat":str?,"loop":json?,"stretchMode":str?,"frameRate":str?,"compressor":str?,"fieldOrder":str?,"##,
+                r##""alphaMode":str?,"frameWidth":str?,"frameHeight":str?,"pixelAspectRatio":str?,"startTimecode":str?} "##,
+                r##"(read when no editable keys are provided; the result also has read-only "history":str and "camera":{"make","model","dateTaken","exposure","fNumber","iso","focalLength","focalLength35mm","lens"}, present camera keys only; and "gps":{"position","altitude","imageDirection","destination","bearing","distance","timeStamp","receiverMovement","processingMethod","mapDatum","areaInformation","differentialCorrection","tagVersion"} as display text read from the EXIF GPS directory or the exif:GPS* XMP properties, present keys only) "##,
+                "Camera, history, and GPS are read-only and ignored on resubmission. Dates accept full or partial XMP dates. Audio technical metadata (trackNumber through stretchMode) and video technical metadata (frameRate through startTimecode) are read-only. Loop is boolean or null. An editable key whose value equals the stored one is ignored and not validated."
+            ),
             has_doc,
             file_info
         ),
@@ -449,7 +585,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Image Processor…",
             &["File", "Scripts"],
             None,
-            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
+            r##"{"source":"folder|current|open"="folder" (current processes a copy of the active document; open processes copies of all open documents, including unsaved edits; originals and history stay unchanged),"input":folder|[paths]? (required for folder source),"openFirstImage":bool=false (folder source only; a first RAW returns {pending:true,rawSettingsRequired:{path}} before writing; the desktop opens RAW Develop and resumes with its chosen settings; action playback requires explicit rawSettings),"rawSettings":json? (run-local {firstPath,settings,defaults,crop?}: RAW Develop settings, workflow defaults and optional normalized {top,left,bottom,right} crop; folder source only, null is unset; requires openFirstImage and the same first input, which must be a RAW; every RAW uses them instead of its sidecar),"includeSubfolders":bool=false (a folder input also takes the images in its subfolders, up to 32 levels and 100000 files; each result keeps its subfolder under output),"output":folder,"format":"jpg|png|psd|tiff|…"="jpg","quality":0..12=8,"jpegFormat":"baseline|optimized|progressive"?,"tiffLayers":bool=false,"tiffCompression":"none|lzw|zip"?,"tiffTransparency":bool?,"tiffPyramid":bool=false,"tgaBits":24|32?,"dpxBits":8|10|12|16? (DPX: bits per sample; unset, 8 for an 8-bit document, else 16),"ddsCompression":"none|bc1|bc2|bc3"="none" (DDS: uncompressed, or block compression; BC1 keeps alpha on or off),"ddsMipmaps":bool=false (DDS: also write the full mip chain),"maximizeCompatibility":bool? (PSD/PSB: write the real merged image; unset, Preferences > File Handling > Maximize PSD and PSB File Compatibility),"pdfSpotPlates":bool=true (PDF: spot channels as overprinting Separation plates after the image; a Multichannel document as plates alone, so false refuses it),"width":px?,"height":px? (fit, never enlarge),"convertToSrgb":bool=false,"action":name|index? (Run Action: plays on each image's working copy before it is resized, converted and saved; a JPEG result sees the flattened image; named actions exclude disabled steps and Save steps; an unknown action or set is an error before any file is written),"set":str? (the set of the named action),"jpeg":{enabled?:bool=true,quality?:1..12=5,convertToSrgb?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"psd":{enabled?:bool=true,maximizeCompatibility?:bool=true,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?,"tiff":{enabled?:bool=true,lzw?:bool=false,resize?:bool=false,width?:1..30000=1,height?:1..30000=1}|false?} → {files, errors, notices?} (without format, supplying jpeg/psd/tiff selects per-format mode; omitted, null, false or disabled sections are skipped; at least one must be enabled. Errors in per-format mode identify the format.)"##,
             native,
             image_processor
         ),
@@ -519,7 +655,7 @@ pub fn specs() -> Vec<CommandSpec> {
             new_guide_layout
         ),
         spec!("view.newGuidesFromShape", "New Guides From Shape", &["View"], None, r##"{"layer":id?}"##, has_shape, guides_from_shape),
-        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", has_doc, |s, _| clear_canvas_guides(s)),
+        spec!("view.clearCanvasGuides", "Clear Canvas Guides", &["View"], None, "{}", crate::guide_layout::has_guide, |s, _| clear_canvas_guides(s)),
     ]
 }
 
@@ -546,6 +682,10 @@ mod new_document_xmp_tests;
 #[cfg(test)]
 #[path = "file_cmds/file_info_history_page_tests.rs"]
 mod file_info_history_page_tests;
+
+#[cfg(test)]
+#[path = "file_cmds/file_info_media_tests.rs"]
+mod file_info_media_tests;
 
 #[cfg(test)]
 #[path = "file_cmds/file_info_gps_tests.rs"]

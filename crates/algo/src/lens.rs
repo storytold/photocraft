@@ -7,8 +7,9 @@
 //! * **Distortion**: Brown–Conrady radial terms (D. C. Brown, *Decentering Distortion of Lenses*,
 //!   Photogrammetric Engineering 1966; A. Conrady 1919): an output point at normalised radius
 //!   `r` (1 = half the frame diagonal) samples the source at `r·(1 + k1·r² + k2·r⁴)`, plus the
-//!   tangential `p1, p2` terms. Photoshop's *Remove Distortion* slider adds to `k1`
-//!   (positive values correct barrel distortion).
+//!   tangential `p1, p2` terms. Photoshop's *Remove Distortion* slider adds `d·(1 - r²)` to the
+//!   factor (positive values correct barrel distortion), which scales the middle and leaves the
+//!   corners in place.
 //! * **Chromatic aberration** (lateral): the red and blue planes are scaled radially about the
 //!   centre relative to green (*Fix Red/Cyan Fringe*, *Fix Blue/Yellow Fringe*).
 //! * **Vignetting**: the lens profile's `1 + v1·r² + v2·r⁴ + v3·r⁶` falloff is divided out, then
@@ -112,7 +113,7 @@ pub struct LensCorrection {
     pub horizontal: f64,
     /// Angle in degrees (positive turns the image clockwise).
     pub angle: f64,
-    /// Scale in percent (50..=150).
+    /// Scale in percent (50..=150 as a user sets it; Auto Scale goes up to [`MAX_SCALE`]).
     pub scale: f64,
     pub edge: EdgeMode,
 }
@@ -148,6 +149,9 @@ pub struct Sample {
     pub gain: f32,
 }
 
+/// Largest scale (percent) a [`LensMap`] applies.
+pub const MAX_SCALE: f64 = 2000.0;
+
 /// The inverse map of a [`LensCorrection`] over a frame.
 pub struct LensMap {
     lcp: Option<crate::lcp::Profile>,
@@ -156,6 +160,8 @@ pub struct LensMap {
     c: [f64; 2],
     /// Half diagonal (radius normaliser).
     r: f64,
+    /// The slider's share of the radial factor in the centre; it falls to 0 in the corners.
+    slider: f64,
     k1: f64,
     k2: f64,
     p1: f64,
@@ -179,7 +185,7 @@ impl LensMap {
         let (pk1, pk2, pp1, pp2) = if lc.correct_distortion { (prof.k1, prof.k2, prof.p1, prof.p2) } else { (0.0, 0.0, 0.0, 0.0) };
         // Keystone x' = x / (1 + h x + g y), y' = y / (1 + h x + g y) (normalised by r).
         let g = -lc.vertical / 100.0 * 0.5;
-        let h = -lc.horizontal / 100.0 * 0.5;
+        let h = lc.horizontal / 100.0 * 0.5;
         // Inverse of [[1,0,0],[0,1,0],[h,g,1]] is [[1,0,0],[0,1,0],[-h,-g,1]].
         let hinv = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -h, -g, 1.0];
         let a = lc.angle.to_radians();
@@ -189,18 +195,19 @@ impl LensMap {
             corrections: [lc.correct_distortion, lc.correct_ca, lc.correct_vignette],
             c,
             r,
-            k1: pk1 - lc.distortion / 100.0 * 0.25,
+            slider: lc.distortion / 100.0,
+            k1: pk1,
             k2: pk2,
             p1: pp1,
             p2: pp2,
-            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } - lc.red_cyan * 4e-5,
-            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } - lc.blue_yellow * 4e-5,
+            ca_r: if lc.correct_ca { prof.ca_red } else { 0.0 } + lc.red_cyan * 4e-5,
+            ca_b: if lc.correct_ca { prof.ca_blue } else { 0.0 } + lc.blue_yellow * 4e-5,
             vig_profile: if lc.correct_vignette { prof.vignette } else { [0.0; 3] },
             vig_amount: lc.vignette_amount / 100.0,
             vig_mid: lc.vignette_midpoint.clamp(0.0, 100.0) / 100.0,
             hinv,
             rot: (a.sin(), a.cos()),
-            scale: (lc.scale / 100.0).clamp(0.05, 20.0),
+            scale: (lc.scale / 100.0).clamp(0.05, MAX_SCALE / 100.0),
         }
     }
 
@@ -220,7 +227,7 @@ impl LensMap {
         let (ux, uy) = (nx / w, ny / w);
         // Lens distortion (Brown–Conrady).
         let r2 = ux * ux + uy * uy;
-        let radial = 1.0 + self.k1 * r2 + self.k2 * r2 * r2;
+        let radial = 1.0 + self.slider * (1.0 - r2) + self.k1 * r2 + self.k2 * r2 * r2;
         let sx = ux * radial + 2.0 * self.p1 * ux * uy + self.p2 * (r2 + 2.0 * ux * ux);
         let sy = uy * radial + self.p1 * (r2 + 2.0 * uy * uy) + 2.0 * self.p2 * ux * uy;
         let to_px = |k: f64| [self.c[0] + sx * k * self.r, self.c[1] + sy * k * self.r];
@@ -240,8 +247,19 @@ impl LensMap {
     }
 }
 
+/// Whether [`remap`] samples the red and blue channels of pixels in `mode` at their own positions
+/// ([`Sample::pr`], [`Sample::pb`]). Other modes sample every channel at [`Sample::p`].
+fn splits_channels(mode: ColorMode) -> bool {
+    matches!(mode, ColorMode::Rgb | ColorMode::Indexed) && mode.color_channels() == 3
+}
+
+/// How many steps each side of the frame has in the grid that Auto Scale checks inside of it.
+const COVER_GRID: i32 = 64;
+
 /// Smallest scale (percent) at which every output pixel samples fully inside the frame (Auto Scale).
-pub fn auto_scale(lc: &LensCorrection, frame: Rect) -> f64 {
+/// `mode` is the colour mode of the pixels being corrected. The user's scale is kept when not even
+/// [`MAX_SCALE`] covers the frame.
+pub fn auto_scale(lc: &LensCorrection, frame: Rect, mode: ColorMode) -> f64 {
     // Under 2 px a side no pixel centre can sample half a pixel inside, so no scale would do.
     if frame.width() < 2 || frame.height() < 2 {
         return lc.scale;
@@ -253,22 +271,33 @@ pub fn auto_scale(lc: &LensCorrection, frame: Rect) -> f64 {
         // since rotation or perspective with distortion can put the extreme between sparse
         // points.
         let (x0, y0, x1, y1) = (frame.x0 as f64 + 0.5, frame.y0 as f64 + 0.5, frame.x1 as f64 - 0.5, frame.y1 as f64 - 0.5);
-        let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| (x0..=x1).contains(&s.p[0]) && (y0..=y1).contains(&s.p[1]));
+        let in_frame = |p: [f64; 2]| (x0..=x1).contains(&p[0]) && (y0..=y1).contains(&p[1]);
+        // Keep the profile-only scale based on green. Manual fringe adjustments can
+        // pull a colour channel inside that border, so check all three in that case,
+        // where the channels are sampled separately.
+        let manual_fringe = splits_channels(mode) && (lc.red_cyan != 0.0 || lc.blue_yellow != 0.0);
+        let inside = |x: f64, y: f64| m.sample(x, y).is_some_and(|s| in_frame(s.p) && (!manual_fringe || (in_frame(s.pr) && in_frame(s.pb))));
+        // Far out, strong distortion turns back towards the centre: the border can sample inside while a ring within it
+        // does not. The grid finds that ring.
+        let at = |step: i32| f64::from(step) / f64::from(COVER_GRID);
         (0..frame.width()).all(|i| {
             let x = x0 + i as f64;
             inside(x, y0) && inside(x, y1)
         }) && (0..frame.height()).all(|j| {
             let y = y0 + j as f64;
             inside(x0, y) && inside(x1, y)
-        })
+        }) && (1..COVER_GRID).all(|j| (1..COVER_GRID).all(|i| inside(x0 + (x1 - x0) * at(i), y0 + (y1 - y0) * at(j))))
     };
     if covers(lc.scale) {
         // Already covered at the user's scale: Auto Scale only enlarges.
         return lc.scale;
     }
     let (mut lo, mut hi) = (lc.scale, lc.scale);
-    while !covers(hi) && hi < 400.0 {
-        hi *= 1.25;
+    while !covers(hi) {
+        if hi >= MAX_SCALE {
+            return lc.scale;
+        }
+        hi = (hi * 1.25).min(MAX_SCALE);
     }
     for _ in 0..30 {
         let mid = (lo + hi) / 2.0;
@@ -306,7 +335,7 @@ fn remap_impl(src: &Surface, frame: Rect, out_area: Rect, edge: EdgeMode, map: &
     let n_in = sfmt.channels();
     let n_out = ofmt.channels();
     let cc = sfmt.mode.color_channels();
-    let rgb = matches!(sfmt.mode, ColorMode::Rgb | ColorMode::Indexed) && cc == 3;
+    let rgb = splits_channels(sfmt.mode);
     let subtractive = sfmt.mode == ColorMode::Cmyk;
     let lab = sfmt.mode == ColorMode::Lab;
     let edge_px: Vec<f32> = match edge {
@@ -496,6 +525,10 @@ pub fn correct(src: &Surface, frame: Rect, lc: &LensCorrection) -> Surface {
 }
 
 #[cfg(test)]
+#[path = "lens_fringe_direction_tests.rs"]
+mod lens_fringe_direction_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use photocraft_color::SampleType;
@@ -535,19 +568,20 @@ mod tests {
         let m = LensMap::new(&lc, frame);
         let s = m.sample(100.0, 50.0).unwrap();
         assert!((s.p[0] - 100.0).abs() < 1e-9 && (s.p[1] - 50.0).abs() < 1e-9);
-        // Positive Remove Distortion samples corners closer to the centre (pincushion correction).
+        // The corners stay in place, and positive Remove Distortion shrinks the middle.
         let c = m.sample(0.0, 0.0).unwrap();
-        assert!(c.p[0] > 5.0 && c.p[1] > 2.0, "{c:?}");
-        // Transparency leaves the uncovered corners clear; extension and colour fill them.
+        assert!(c.p[0].abs() < 1e-9 && c.p[1].abs() < 1e-9, "{c:?}");
+        assert!(m.sample(90.0, 50.0).unwrap().p[0] < 86.0);
+        // Transparency leaves the uncovered sides clear; extension and colour fill them.
         let src = grid_surface(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false), 200, 100);
-        let neg = LensCorrection { distortion: -60.0, ..Default::default() };
-        let t = correct(&src, frame, &neg);
+        let pos = LensCorrection { distortion: 60.0, ..Default::default() };
+        let t = correct(&src, frame, &pos);
         assert!(t.format().alpha);
-        assert!(t.pixel(0, 0)[3] < 0.01 && t.pixel(100, 50)[3] > 0.99);
-        let e = correct(&src, frame, &LensCorrection { edge: EdgeMode::Extension, ..neg.clone() });
+        assert!(t.pixel(100, 0)[3] < 0.01 && t.pixel(100, 50)[3] > 0.99);
+        let e = correct(&src, frame, &LensCorrection { edge: EdgeMode::Extension, ..pos.clone() });
         assert!(!e.format().alpha);
-        let col = correct(&src, frame, &LensCorrection { edge: EdgeMode::Color([1.0, 0.0, 0.0, 1.0]), ..neg });
-        let p = col.pixel(0, 0);
+        let col = correct(&src, frame, &LensCorrection { edge: EdgeMode::Color([1.0, 0.0, 0.0, 1.0]), ..pos });
+        let p = col.pixel(100, 0);
         assert!(p[0] > 0.99 && p[1] < 0.01, "{p:?}");
     }
 
@@ -559,8 +593,8 @@ mod tests {
         assert!(m.sample(1.0, 1.0).unwrap().gain > 2.0);
         let d = LensMap::new(&LensCorrection { vignette_amount: -100.0, ..Default::default() }, frame);
         assert!(d.sample(1.0, 1.0).unwrap().gain < 0.5);
-        // Lateral CA scales red outward relative to green.
-        let ca = LensMap::new(&LensCorrection { red_cyan: -100.0, ..Default::default() }, frame).sample(10.0, 10.0).unwrap();
+        // Positive Red/Cyan samples farther out to shrink red relative to green.
+        let ca = LensMap::new(&LensCorrection { red_cyan: 100.0, ..Default::default() }, frame).sample(10.0, 10.0).unwrap();
         assert!(ca.pr[0] < ca.p[0]);
         // Vertical perspective −: the top edge samples a narrower source span (widens the top).
         let v = LensMap::new(&LensCorrection { vertical: -50.0, ..Default::default() }, frame);
@@ -572,7 +606,7 @@ mod tests {
         assert!((a + 5.0).abs() < 1e-9, "{a}");
         assert!((straighten_angle([0.0, 0.0], [3.0, 100.0]) - 1.718).abs() < 0.01);
         let lc = LensCorrection { angle: 5.0, ..Default::default() };
-        let s = auto_scale(&lc, frame);
+        let s = auto_scale(&lc, frame, ColorMode::Rgb);
         assert!(s > 105.0 && s < 130.0, "{s}");
         let rot = LensMap::new(&LensCorrection { scale: s, ..lc }, frame);
         assert!((0.0..=300.0).contains(&rot.sample(0.0, 0.0).unwrap().p[0]));
@@ -600,6 +634,14 @@ mod shared_sample_tests;
 #[cfg(test)]
 #[path = "lens_auto_scale_tests.rs"]
 mod lens_auto_scale_tests;
+
+#[cfg(test)]
+#[path = "lens_horizontal_perspective_tests.rs"]
+mod lens_horizontal_perspective_tests;
+
+#[cfg(test)]
+#[path = "lens_distortion_strength_tests.rs"]
+mod lens_distortion_strength_tests;
 
 #[cfg(test)]
 #[path = "lens_edge_extension_tests.rs"]

@@ -68,3 +68,41 @@ fn duotone_preview_shows_the_inks_ok_shows() {
     assert_eq!(worker.px, applied);
     assert_eq!(inline.px, applied);
 }
+
+#[test]
+fn cpu_duotone_preview_respects_active_layer_only() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+    app.run("edit.fill", json!({"color": "#404040"})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let top = app.session.documents()[0].active_layer.unwrap();
+    app.run("edit.fill", json!({"color": "#b0b0b0"})).unwrap();
+    app.run("layer.setProps", json!({"layer": top.0, "opacity": 0.5})).unwrap();
+
+    let id = crate::filter_dialog::open(&mut app, "image.mode.duotone").unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    app.framework.dialogs.set_json_field(&ctx, id, "type", json!("quadtone")).unwrap();
+    let picture = |app: &mut PhotocraftApp| canvas_picture(app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas");
+    let full = picture(&mut app);
+    let full_pixels = photocraft_compose::flatten(&full.doc).into_px();
+
+    // Set the session view directly so this exercises the composite, even with the modal open.
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    let isolated = picture(&mut app);
+    assert_eq!(isolated.preview_key, full.preview_key);
+    assert_ne!(isolated.display_key, full.display_key);
+    assert_eq!(isolated.doc.layers.iter().map(|layer| layer.visible).collect::<Vec<_>>(), vec![false, true, true]);
+    let isolated_pixels = photocraft_compose::flatten(&isolated.doc).into_px();
+    assert_ne!(isolated_pixels, full_pixels);
+
+    app.session.execute("view.showActiveLayerOnly", json!({"on": false})).unwrap();
+    let restored = picture(&mut app);
+    assert_eq!(restored.display_key, full.display_key);
+    assert_eq!(photocraft_compose::flatten(&restored.doc).into_px(), full_pixels);
+
+    app.session.execute("view.showActiveLayerOnly", json!({"on": true})).unwrap();
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(document_pixels(&mut app), isolated_pixels);
+}
