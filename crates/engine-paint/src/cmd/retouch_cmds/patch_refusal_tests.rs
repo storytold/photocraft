@@ -299,6 +299,32 @@ fn destination_on_empty_pixels_beside_faint_ones_keeps_the_donor_coverage() {
     assert_eq!(at(&s, 86, 32), faint, "outside the patch nothing changes");
 }
 
+/// A hole the patch covers whole takes the donor's coverage too when all the pixels around it are faint.
+#[test]
+fn destination_fills_a_hole_among_faint_pixels_with_the_donor_coverage() {
+    let mut s = blank(|s| {
+        s.edit("donor and a faint area with a hole", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 16, 42, 48), &[0.8, 0.2, 0.1, 1.0]);
+            surface.fill_rect(Rect::new(60, 16, 92, 48), &[0.1, 0.6, 0.2, 0.02]);
+            surface.fill_rect(Rect::new(72, 28, 80, 36), &[0.0; 4]);
+            Ok(())
+        })
+        .unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let at = |s: &Session, x: i32, y: i32| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(x, y);
+    let donor = at(&s, 26, 32);
+    assert_eq!(at(&s, 76, 32)[3], 0.0, "the target has a hole");
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    for (x, y) in [(72, 28), (76, 32), (79, 35)] {
+        assert_eq!(at(&s, x, y)[3], donor[3], "{x},{y}");
+    }
+}
+
 /// An opaque Destination remains accepted when the selected donor is transparent, as on Main.
 #[test]
 fn destination_with_transparent_source_keeps_the_opaque_target_control() {

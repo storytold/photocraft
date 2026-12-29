@@ -320,7 +320,12 @@ fn heal_beside_empty(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool
     let empty = |i: usize| dst.data[i * n + alpha] <= 0.0;
     let unknown: Vec<bool> = mask.iter().enumerate().map(|(i, patched)| *patched || empty(i)).collect();
     if unknown == mask {
-        return heal_region_coarse(fmt, src, dst, mask, step);
+        let mut healed = heal_region_coarse(fmt, src, dst, mask, step);
+        // A hole inside the patch has no coverage to match: the donor's own fills it, also when all around it is faint.
+        for i in (0..mask.len()).filter(|i| mask[*i] && empty(*i)).map(|i| i * n + alpha).filter(|a| src.data[*a] > 0.0) {
+            healed.data[i] = src.data[i];
+        }
+        return healed;
     }
     // Only the patched pixels of this are read: the empty ones around them stay empty.
     let mut healed = heal_region_coarse(fmt, src, dst, &unknown, step);
