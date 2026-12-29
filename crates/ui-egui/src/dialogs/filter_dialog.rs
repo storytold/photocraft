@@ -708,7 +708,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
     fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
-            ("filter.noise.reduceNoise", "removeJpegArtifact") => p.tooltip(tl!("Reduce block edges and halos left by JPEG compression.")),
+            ("filter.noise.reduceNoise", "removeJpegArtifact") => {
+                p.tooltip(tl!("Reduce the block edges left by JPEG compression and the halos along them. Halos around edges inside a block stay unchanged."))
+            }
             _ => p,
         }
     }
