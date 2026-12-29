@@ -1280,12 +1280,104 @@ fn layer_set_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
     }
 }
 
+fn fsel_ref() -> D {
+    D::Reference(vec![ReferenceItem::Property { class: class("Chnl"), key: Id::new("fsel") }])
+}
+
+fn is_fsel(r: &[ReferenceItem]) -> bool {
+    r.len() == 1 && ref_class(r).as_deref() == Some("Chnl") && matches!(target(r), Target::Property(p) if p == "fsel")
+}
+
+fn named_channel(r: &[ReferenceItem]) -> Option<String> {
+    if r.len() != 1 || ref_class(r).as_deref() != Some("Chnl") {
+        return None;
+    }
+    match target(r) {
+        Target::Name(n) => Some(n),
+        _ => None,
+    }
+}
+
+/// `Dplc` with `null = Chnl(fsel)` and no destination `T` creates a new alpha channel.
+pub(super) fn save_selection_new_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    if !is_fsel(r) || d.get("T   ").is_some() {
+        return Mapped::Unsupported { harmless: false };
+    }
+    let mut p = json!({"channel": "new", "operation": "new"});
+    if d.get("Nm  ").is_some() {
+        let Some(name) = get_text(d, "Nm  ") else { return Mapped::Unsupported { harmless: false } };
+        if !name.trim().is_empty() {
+            p["name"] = json!(name);
+        }
+    }
+    step("select.saveSelection", p)
+}
+
+/// `Add `, `Sbtr`, and `Intr` combine the active selection (`null = fsel`) with a named channel.
+pub(super) fn save_selection_op_from(d: &Descriptor, op: &str, chan_key: &str) -> Mapped {
+    let Some(null_ref) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
+    let Some(chan) = get_ref(d, chan_key).and_then(named_channel) else { return Mapped::Unsupported { harmless: false } };
+    if !is_fsel(null_ref) {
+        return Mapped::Unsupported { harmless: false };
+    }
+    step("select.saveSelection", json!({"channel": chan, "operation": op}))
+}
+
+/// Encode `select.saveSelection` back into `Dplc`, `setd`, `Add `, `Sbtr`, or `Intr`.
+pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descriptor> {
+    let obj = p.as_object()?;
+    for (k, v) in obj {
+        if !v.is_null() && !matches!(k.as_str(), "channel" | "name" | "operation") {
+            return None;
+        }
+    }
+    let op = match obj.get("operation").filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => s.as_str(),
+        Some(_) => return None,
+        None => "new",
+    };
+    if op != expected_op {
+        return None;
+    }
+    let name = match obj.get("name").filter(|v| !v.is_null()) {
+        Some(Value::String(s)) => Some(s.as_str()).filter(|s| !s.trim().is_empty()),
+        Some(_) => return None,
+        None => None,
+    };
+    let chan_val = obj.get("channel").filter(|v| !v.is_null());
+    if op == "new" {
+        if chan_val.is_some_and(|v| v.as_str() != Some("new")) {
+            return None;
+        }
+        let mut d = desc("null").with("null", fsel_ref());
+        if let Some(n) = name {
+            d = d.with("Nm  ", text(n));
+        }
+        return Some(d);
+    }
+    let ch = chan_val.and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "new")?;
+    if name.is_some_and(|n| n != ch) {
+        return None;
+    }
+    let chan_ref = name_ref("Chnl", ch);
+    Some(match op {
+        "replace" => desc("null").with("null", chan_ref).with("T   ", fsel_ref()),
+        "add" => desc("null").with("null", fsel_ref()).with("T   ", chan_ref),
+        "subtract" => desc("null").with("null", fsel_ref()).with("From", chan_ref),
+        "intersect" => desc("null").with("null", fsel_ref()).with("With", chan_ref),
+        _ => return None,
+    })
+}
+
 pub(super) fn set_from(d: &Descriptor) -> Mapped {
     let Some(r) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let unsupported = Mapped::Unsupported { harmless: false };
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
         (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
+        (Some("Chnl"), Target::Name(n)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => {
+            step("select.saveSelection", json!({"channel": n, "operation": "replace"}))
+        }
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
@@ -1402,6 +1494,7 @@ pub(super) fn set_to(id: &str, p: &Value) -> Option<Descriptor> {
         "select.all" => sel(enm("Ordn", "Al  ")),
         "select.deselect" => sel(enm("Ordn", "None")),
         "select.reselect" => sel(enm("Ordn", "Prvs")),
+        "select.saveSelection" => return save_selection_to(p, "replace"),
         // The descriptor loads a plain new selection: inverting it or combining it with the current
         // one (add, subtract, intersect) would be lost (#7506).
         "select.loadSelection"
