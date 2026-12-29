@@ -2036,9 +2036,10 @@ impl OpenedBatch {
             ensure_opened_output_does_not_replace_another_document(s, *id, out)?;
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
             let warnings = save_doc_as(&doc, out, &ext, self.save.clone())?;
-            // Revert reads the original file, not a batch copy in another folder.
+            // Revert reads the original file, not a batch copy in another folder. The output exists by now: an original that
+            // can't be read is not the file just written.
             if let Some(state) = s.document_mut(doc.id)
-                && state.path.as_deref().is_some_and(|path| super::paths::same_destination(path, out))
+                && state.path.as_deref().is_some_and(|path| super::paths::same_file(path, out))
             {
                 state.saved_channels = crate::doc_state::channels_by_name(&doc);
             }
@@ -2228,32 +2229,58 @@ mod output_encoding_tests {
         doc
     }
 
+    /// Runs a batch into `output` on a document saved at `path` whose channel was replaced since, `before` and `after` around the
+    /// write, then reverts it. Whether the channel that Revert reads counts as the one the batch wrote, not the one saved first.
+    fn reverts_to_the_batch_channel(path: &std::path::Path, output: &std::path::Path, before: impl FnOnce(), after: impl FnOnce()) -> bool {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+        s.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+        let original = s.active().unwrap().doc.clone();
+        save_doc_as(&original, path.to_str().unwrap(), "psd", SaveOpts::default()).unwrap();
+        s.saved_to(path.to_string_lossy().into_owned());
+        s.execute("channel.delete", json!({"channel": "Alpha"})).unwrap();
+        s.execute("channel.new", json!({"name": "Replacement"})).unwrap();
+        let edited = s.active().unwrap().doc.clone();
+        let policy = BatchPolicy::parse(&json!({}), "file.automate.batch").unwrap();
+        let mut batch = OpenedBatch::new(&s, &json!({}), output.to_str().unwrap(), "psd", &policy, SaveOpts::default()).unwrap();
+        before();
+        batch.advance(&mut s, &[("file.save".into(), json!({}))]).unwrap().unwrap();
+        after();
+        // Inspect the document between turns, before finish closes the saved tabs.
+        s.execute("channel.rename", json!({"channel": "Replacement", "name": "Other"})).unwrap();
+        s.execute("file.revert", json!({})).unwrap();
+        let reverted = &s.active().unwrap().doc;
+        let found = [&original, &edited].map(|doc| reverted.channel_in(0, doc));
+        assert!(found == [Some(0), None] || found == [None, Some(0)], "{found:?}");
+        found[1].is_some()
+    }
+
     #[test]
     fn revert_after_an_opened_batch_follows_the_channels_written_to_the_original() {
-        let dir = tempfile::tempdir().unwrap();
-        let copy = tempfile::tempdir().unwrap();
+        let (dir, copy) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let path = dir.path().join("channels.psd");
-        for overwrite in [false, true] {
-            let mut s = crate::session();
-            s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
-            s.execute("channel.new", json!({"name": "Alpha"})).unwrap();
-            let original = s.active().unwrap().doc.clone();
-            save_doc_as(&original, path.to_str().unwrap(), "psd", SaveOpts::default()).unwrap();
-            s.saved_to(path.to_string_lossy().into_owned());
-            s.execute("channel.delete", json!({"channel": "Alpha"})).unwrap();
-            s.execute("channel.new", json!({"name": "Replacement"})).unwrap();
-            let edited = s.active().unwrap().doc.clone();
-            let output = if overwrite { &dir } else { &copy };
-            let policy = BatchPolicy::parse(&json!({}), "file.automate.batch").unwrap();
-            let mut batch = OpenedBatch::new(&s, &json!({}), output.path().to_str().unwrap(), "psd", &policy, SaveOpts::default()).unwrap();
-            batch.advance(&mut s, &[("file.save".into(), json!({}))]).unwrap().unwrap();
-            // Inspect the document between turns, before finish closes the saved tabs.
-            s.execute("channel.rename", json!({"channel": "Replacement", "name": "Other"})).unwrap();
-            s.execute("file.revert", json!({})).unwrap();
-            let reverted = &s.active().unwrap().doc;
-            assert_eq!(reverted.channel_in(0, &edited), overwrite.then_some(0));
-            assert_eq!(reverted.channel_in(0, &original), (!overwrite).then_some(0));
-        }
+        assert!(!reverts_to_the_batch_channel(&path, copy.path(), || {}, || {}), "a copy elsewhere leaves the original as it was");
+        assert!(reverts_to_the_batch_channel(&path, dir.path(), || {}, || {}));
+    }
+
+    /// While the batch writes its copy, a link to itself stands in for the original's folder: nothing tells where that file is.
+    #[cfg(unix)]
+    #[test]
+    fn a_batch_copy_is_not_taken_for_an_original_that_cannot_be_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let [originals, away, copies] = ["originals", "away", "copies"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&originals).unwrap();
+        std::fs::create_dir(&copies).unwrap();
+        let before = || {
+            std::fs::rename(&originals, &away).unwrap();
+            std::os::unix::fs::symlink(&originals, &originals).unwrap();
+        };
+        let after = || {
+            std::fs::remove_file(&originals).unwrap();
+            std::fs::rename(&away, &originals).unwrap();
+        };
+        assert!(!reverts_to_the_batch_channel(&originals.join("channels.psd"), &copies, before, after));
+        assert!(copies.join("channels.psd").exists());
     }
 
     #[test]
