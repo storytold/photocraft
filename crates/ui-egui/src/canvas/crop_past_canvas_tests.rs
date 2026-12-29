@@ -249,14 +249,14 @@ fn the_shown_extent_ends_with_what_the_layers_show() {
     let mut clipped = red();
     clipped.clipped = true;
     assert_eq!(extent(vec![endless(), clipped]), plain, "clipped to an endless fill");
-    let mut group = Layer::group("Group", vec![red()]);
-    group.effects.items.push(stroke(4.0));
-    assert_eq!(extent(vec![group]).x1, plain.x1 + 4, "the group's stroke");
     let mut ended = endless();
     let mut mask = LayerMask::hide_all();
     mask.surface.fill_rect(DRect::new(100, 0, 150, 20), &[1.0]);
     ended.mask = Some(mask);
-    assert_eq!(extent(vec![ended]).x1, 150, "a fill its mask ends");
+    assert_eq!(extent(vec![ended.clone()]).x1, 150, "a fill its mask ends");
+    let mut group = Layer::group("Group", vec![ended]);
+    group.effects.items.push(stroke(4.0));
+    assert_eq!(extent(vec![group]).x1, 154, "the stroke of a group around it");
 }
 
 #[test]

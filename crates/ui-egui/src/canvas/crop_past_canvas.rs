@@ -207,7 +207,9 @@ fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
                 group.children.iter().filter(|child| child.visible).fold(DRect::EMPTY, |all, child| all.union(&reach(child, canvas, doc)))
             }
             LayerContent::Fill(_) => fill_area(layer).unwrap_or(DRect::EMPTY),
-            LayerContent::Shape(shape) if shape.density >= 1.0 => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
+            // A fill that shows through below full density has no end: its path does.
+            LayerContent::Shape(shape) if shape.density < 1.0 => photocraft_compose::hard_shape_bounds(shape).unwrap_or(DRect::EMPTY),
+            LayerContent::Shape(shape) => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
             _ => DRect::EMPTY,
         };
         own.union(&photocraft_compose::effects::output_bounds(layer, more))
@@ -220,7 +222,10 @@ fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
 /// Where a mask ends the fill layer `layer`; `None` for one that goes on past the canvas without an end.
 fn fill_area(layer: &Layer) -> Option<DRect> {
     let hiding = layer.mask.as_ref().filter(|mask| mask.enabled && mask.density >= 1.0 && mask.surface.default_pixel().iter().all(|v| *v <= 0.0));
-    let masked = hiding.map(|mask| mask.surface.content_bounds().inflate((mask.feather.max(0.0) * 3.0).ceil() as i32));
+    let masked = hiding.map(|mask| {
+        let shows = mask.surface.content_bounds();
+        if shows.is_empty() { shows } else { shows.inflate((mask.feather.max(0.0) * 3.0).ceil() as i32) }
+    });
     masked.or_else(|| photocraft_compose::bounded_fill_mask_area(layer))
 }
 
