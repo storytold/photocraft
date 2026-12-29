@@ -33,7 +33,8 @@ fn it_names_the_filter_it_repeats_without_an_ellipsis() {
     // A filter that has a dialog reads without the ellipsis too.
     app.run("filter.other.highPass", json!({"radius": 3})).unwrap();
     assert_eq!(last(&app).0, "High Pass");
-    // An adjustment is not a filter.
+    // An adjustment is not a filter. Invert refuses an empty layer (#30385), so the layer is filled first.
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
     app.run("image.adjustments.invert", json!({})).unwrap();
     assert_eq!(last(&app).0, "High Pass");
     app.run("filter.filterGallery", json!({"effects": [{"filter": "spatter", "params": {}}]})).unwrap();

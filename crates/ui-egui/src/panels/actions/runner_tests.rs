@@ -1486,6 +1486,9 @@ fn equalize_step_dialog_opens_and_runs_its_recorded_choice() {
 fn record_again_on_an_equalize_step_stores_the_new_choice() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    // Two brightness values: Equalize refuses a single one (#30385).
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+    app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
     add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": true }))]));
     let stored = |app: &PhotocraftApp| app.session.actions().list.actions()[0].steps[0].params["selectedAreaOnly"].clone();
@@ -1545,6 +1548,10 @@ fn record_again_on_an_equalize_step_without_a_selection_keeps_its_setting() {
     for only in [false, true] {
         let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
         app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+        // Two brightness values: Equalize refuses a single one (#30385).
+        app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
+        app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
         add_action(&mut app, new_action("Equalize", vec![(crate::equalize_ui::COMMAND.into(), json!({ "selectedAreaOnly": only }))]));
         let id = record_again::open(&mut app, 0, 0).unwrap()["dialog"].as_u64().unwrap();
         answer_ok(&mut app, id).unwrap();
@@ -1560,6 +1567,9 @@ fn a_refused_equalize_step_ends_its_action() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
     app.run("layer.new.layer", json!({})).unwrap();
+    // Two brightness values: Equalize refuses a single one (#30385).
+    app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
+    app.run("select.rect", json!({"x": 0, "y": 0, "width": 16, "height": 8})).unwrap();
     app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
     app.run("select.rect", json!({"x": 0, "y": 0, "width": 8, "height": 16})).unwrap();
     let used = crate::equalize_ui::open(&mut app).value();

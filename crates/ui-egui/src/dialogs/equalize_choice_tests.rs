@@ -148,7 +148,7 @@ fn ok_over_the_control_channel_is_remembered() {
 
 type H = egui_kittest::Harness<'static, Box<PhotocraftApp>>;
 
-/// The whole app drawing frames, with a selection on a partly filled layer.
+/// The whole app drawing frames, with a selection over both grays of a layer.
 fn harness() -> H {
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0).with_max_steps(64).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
@@ -158,6 +158,8 @@ fn harness() -> H {
         app.run("layer.new.layer", json!({})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 40, "height": 15})).unwrap();
         app.run("edit.fill", json!({"color": [0.4, 0.4, 0.4]})).unwrap();
+        app.run("select.rect", json!({"x": 0, "y": 15, "width": 40, "height": 15})).unwrap();
+        app.run("edit.fill", json!({"color": [0.5, 0.5, 0.5]})).unwrap();
         app.run("select.rect", json!({"x": 0, "y": 0, "width": 20, "height": 30})).unwrap();
         app
     });
