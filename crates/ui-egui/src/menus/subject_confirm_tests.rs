@@ -181,3 +181,60 @@ fn ok_reveals_the_new_history_state() {
     crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
     assert!(h.state().ui.history_reveal.is_some(), "History scrolls to the Select Subject state");
 }
+
+/// Params other than none or an empty object run the command, which judges them, instead of opening the question and
+/// then running it with `{}` on OK.
+#[test]
+fn params_that_are_not_an_object_open_no_question() {
+    let mut h = harness(true);
+    let before = steps(&h);
+    let ctx = h.ctx.clone();
+    for params in [json!(5), json!("replace"), json!([])] {
+        let r = crate::menus::invoke(h.state_mut(), &ctx, "select.subject", params.clone());
+        h.run_steps(3);
+        assert!(!asking(&h), "{params}: no question");
+        assert!(r.is_err(), "{params}: the command refuses them: {r:?}");
+        assert_eq!(steps(&h), before, "{params}");
+    }
+}
+
+/// A held Type box handle drag is not applied before the question: Cancel leaves the box, the drag and History as
+/// they were.
+#[test]
+fn cancel_leaves_a_held_type_box_drag_unapplied() {
+    use crate::canvas::{ToolEvent, tool_event};
+    use photocraft_doc::{LayerContent, text::TextShape};
+    let mut app = PhotocraftApp::new(Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 1600, "height": 900})).unwrap();
+    app.sync_views();
+    app.run("select.rect", json!({"x": 2, "y": 2, "width": 10, "height": 10})).unwrap();
+    app.ui.tool = crate::state::Tool::Type;
+    let layer =
+        app.run("type.create", json!({"text": "Hello", "size": 32, "x": 300, "y": 420, "box": [300, 300, 240, 180]})).unwrap()["layer"].as_u64().unwrap();
+    let id = photocraft_doc::LayerId(layer);
+    app.run("type.edit", json!({"layer": layer, "transform": [1.0, 0.0, 0.0, 1.0, 300.0, 300.0]})).unwrap();
+    let ctx = app.ctx().clone();
+    crate::type_tool::edit_active(&mut app, &ctx).unwrap();
+    // A background drag of the bottom-edge handle, held: the box it reached is not in the document yet.
+    app.background_jobs = true;
+    tool_event(&mut app, ToolEvent::Down { x: 420.0, y: 480.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    tool_event(&mut app, ToolEvent::Move { x: 420.0, y: 560.0, pressure: 1.0 }, egui::Modifiers::NONE);
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is held");
+    assert!(app.session.active().unwrap().doc.selection.is_some(), "premise: a selection to discard");
+    let height = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Text(text) => match text.shape {
+            TextShape::Box { height, .. } => height,
+            ref shape => panic!("not a box: {shape:?}"),
+        },
+        _ => panic!("not a text layer"),
+    };
+    let (box_height, before) = (height(&app), app.session.active().unwrap().history.past_len());
+
+    crate::menus::invoke(&mut app, &ctx, "select.subject", json!({})).unwrap();
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().expect("the question opens").id();
+    crate::dialogs::cancel(&mut app, &ctx, prompt).unwrap();
+    crate::dialogs::prompts_take(&mut app, &ctx);
+    assert_eq!(height(&app), box_height, "the drag's box was not applied");
+    assert_eq!(app.session.active().unwrap().history.past_len(), before, "no history step was added");
+    assert!(crate::type_box_preview::holds_drag(&app), "the drag is still held");
+}
