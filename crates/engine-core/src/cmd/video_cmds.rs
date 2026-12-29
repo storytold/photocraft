@@ -827,7 +827,10 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
     let Footage { frames, standalone_still, fps: footage_fps, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
     if standalone_still && !std::path::Path::new(&path).file_stem().is_some_and(|stem| stem.as_encoded_bytes().iter().any(u8::is_ascii_digit)) {
-        return Err(EngineError::Other("This still image is not part of a numbered series.".into()));
+        return Err(EngineError::BadParams {
+            cmd: "layer.videoLayers.newVideoLayerFromFile".into(),
+            msg: "This still image is not part of a numbered series.".into(),
+        });
     }
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);

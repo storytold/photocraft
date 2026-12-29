@@ -233,9 +233,21 @@ fn a_command_with_a_path_gets_the_plain_error_and_no_alert() {
 }
 
 #[test]
+fn a_readable_unnumbered_still_explains_the_missing_series_in_the_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.png");
+    std::fs::write(&path, png()).unwrap();
+    let mut app = app_picking(vec![picked(&path)]);
+    let before = state(&app);
+    pick(&mut app, COMMAND);
+    assert!(matches!(alerts(&app).as_slice(), [message] if message.contains("still.png") && message.contains("numbered series")));
+    assert_eq!(state(&app), before);
+}
+
+#[test]
 fn a_readable_file_and_replace_footage_work_as_before() {
     let dir = tempfile::tempdir().unwrap();
-    let (good, bad) = (dir.path().join("good.png"), dir.path().join("bad.mp4"));
+    let (good, bad) = (dir.path().join("good1.png"), dir.path().join("bad.mp4"));
     std::fs::write(&good, png()).unwrap();
     std::fs::write(&bad, "ordinary text").unwrap();
     let mut app = app_picking(vec![picked(&good), picked(&bad)]);
