@@ -82,8 +82,14 @@ pub(super) fn file_with(_: &str, _: &[u8]) -> Option<FileIdentity> {
     None
 }
 
-/// A raw still to be moved that was opened again is back with the settings, rating and label it had, which its sidecar
-/// now keeps, and with its mark if it is the same file.
+/// Whether the file at `raw`'s path is not known to be the one it was opened from: the sidecar there is another photo's.
+pub(super) fn replaced(raw: &RawOpen) -> bool {
+    let Some(path) = raw.path.as_deref() else { return false };
+    raw.file.is_none() || FileIdentity::of_path(path.as_ref()).is_ok_and(|now| Some(&now) != raw.file.as_ref())
+}
+
+/// A raw still to be moved that was opened again is back with its mark and the settings, rating and label it had, which
+/// its sidecar now keeps. Another photo opened from its path keeps its own.
 pub(super) fn take_back(app: &mut PhotocraftApp) {
     // An automation request can't write the settings to the sidecar: the next pass does.
     if app.raw_trash.is_empty() || app.automation_input || app.session.authorize.is_some() {
@@ -94,9 +100,13 @@ pub(super) fn take_back(app: &mut PhotocraftApp) {
         let (mut again, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut app.raw_trash).into_iter().partition(|marked| marked.again == Again::Opened(document));
         app.raw_trash = waiting;
         let Some(Marked { raw, settings, loaded, .. }) = again.pop() else { continue };
-        let written = write_sidecar(app, &raw, &settings, loaded.as_ref());
+        if raw.file.is_none() || app.raw_shelf.get(place).is_none_or(|held| held.raw.file != raw.file) {
+            notice(app, tl!("Kept {name}: it is not the file that was marked"), &raw.name);
+            continue;
+        }
+        let written = !replaced(&raw) && write_sidecar(app, &raw, &settings, loaded.as_ref());
         let Some(held) = app.raw_shelf.get_mut(place) else { continue };
-        held.raw.trash = raw.file.is_some() && raw.file == held.raw.file;
+        held.raw.trash = true;
         held.raw.crop = raw.crop;
         held.raw.demosaic = raw.demosaic;
         held.raw.marks = raw.marks.clone();
@@ -112,10 +122,12 @@ pub(super) fn take_back(app: &mut PhotocraftApp) {
             held.raw.original_from_sidecar = raw.original_from_sidecar;
             held.kept = Some((settings, loaded.unwrap_or_default()));
         }
-        if !held.raw.trash {
-            notice(app, tl!("Kept {name}: it was opened again"), &raw.name);
-        }
     }
+}
+
+/// Whether a raw of the filmstrip still waits for [`take_back`], which an automation request leaves to the next pass.
+pub(super) fn to_take_back(app: &PhotocraftApp) -> bool {
+    app.raw_shelf.iter().any(|held| held.kept.is_none() && app.raw_trash.iter().any(|marked| marked.again == Again::Opened(held.raw.document)))
 }
 
 /// Takes the mark off the raws that joined behind the dialog: they have no tile, so nobody sees that Open or Done would
@@ -148,14 +160,16 @@ fn opening_again(app: &PhotocraftApp, marked: &Marked) -> bool {
     opens.chain(queued).chain(behind_a_prompt).any(|open| names_same_file(open, path))
 }
 
-/// Moves the marked files once no raw is opening any more. One that stays keeps its settings in its sidecar, unless its
-/// open failed: that raw is back in the filmstrip, marked as it was.
+/// Moves the marked files once no raw is opening any more. One that stays keeps its settings in its sidecar, unless
+/// another file took its place or its open failed: that raw is back in the filmstrip, marked as it was.
 pub(super) fn settle(app: &mut PhotocraftApp) {
+    // At once, also while others develop: the settings of a raw that is back can change from now on.
+    let shelf = &app.raw_shelf;
+    app.raw_trash.retain(|marked| !shelf.iter().any(|held| held.raw.document == marked.raw.document));
     if app.raw_trash.is_empty() || !app.raw_redevelop.is_empty() || app.automation_input || app.session.authorize.is_some() {
         return;
     }
-    let mut waiting = std::mem::take(&mut app.raw_trash);
-    waiting.retain(|marked| !app.raw_shelf.iter().any(|held| held.raw.document == marked.raw.document));
+    let waiting = std::mem::take(&mut app.raw_trash);
     let (opening, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|marked| opening_again(app, marked));
     app.raw_trash = opening;
     let (stay, go): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|marked| marked.keep || marked.again != Again::No);
@@ -166,7 +180,7 @@ pub(super) fn settle(app: &mut PhotocraftApp) {
     let raws: Vec<RawOpen> = go.iter().map(|marked| marked.raw.clone()).collect();
     let (moved, kept) = trash_marked(app, &raws);
     let refused = go.into_iter().filter(|marked| kept.iter().any(|raw| raw.document == marked.raw.document));
-    for marked in stay.into_iter().chain(refused) {
+    for marked in stay.into_iter().chain(refused).filter(|marked| !replaced(&marked.raw)) {
         write_sidecar(app, &marked.raw, &marked.settings, marked.loaded.as_ref());
     }
     if !moved.is_empty() {

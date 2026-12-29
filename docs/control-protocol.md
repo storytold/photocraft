@@ -815,7 +815,7 @@ with, then whatever `ui.demosaic` or the Demosaic menu at the top of Detail chos
 is accepted only while a raw file opens (an error otherwise) and an unknown method is refused.
 A photo marked for deletion (`markedForDeletion`) goes to the system's trash at Done, or at Open once
 every raw it opens has opened; if one fails, none is moved. One opened again before that is not moved: it
-is back in the dialog with its settings and mark. A dialog drops the mark of a raw it has no tile for. A control or MCP request moves none: the
+is back in the dialog with its settings and mark, unless another file took its place. A dialog drops the mark of a raw it has no tile for. A control or MCP request moves none: the
 reply names them in `notTrashed`.
 Commit (Open) re-develops the raw when the demosaic method differs from the one the open used or
 Temperature, Tint, Exposure, Shadows, Highlights, Clarity, Texture or Dehaze changed (as-shot

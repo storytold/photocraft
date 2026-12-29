@@ -921,6 +921,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
     if app.raw.is_none()
         && !app.raw_shelf.is_empty()
         && !raw_still_opening(app)
+        && !trash_after_open::to_take_back(app)
         && let Err(e) = filmstrip::open_held(app, ctx, 0)
     {
         // The document stays open, developed with the defaults.
