@@ -85,6 +85,23 @@ fn thin_round_and_soft_shapes_are_smoothed_as_before() {
     }
 }
 
+/// A small shape next to a large one is not rounded away with its corners.
+#[test]
+fn a_small_shape_beside_a_large_one_stays_as_before() {
+    let inside = |v: usize| (FROM..SIZE - FROM).contains(&v);
+    let small = |x: usize, y: usize| (175..185).contains(&x) && (105..115).contains(&y);
+    let mask: Vec<f32> = (0..SIZE * SIZE).map(|i| (i % SIZE, i / SIZE)).map(|(x, y)| f32::from((inside(x) && inside(y)) || small(x, y))).collect();
+    for amount in [25.0, 50.0, 100.0] {
+        let (new, old) = new_and_old(&mask, amount);
+        for y in 100..120 {
+            let row = y * SIZE + 170..y * SIZE + 190;
+            assert!(close(&new[row.clone()], &old[row]), "Smooth {amount}, row {y}");
+        }
+        let edge = &new[SIZE / 2 * SIZE + SIZE - FROM - 1..][..2];
+        assert!(close(edge, &[1.0, 0.0]), "the large one keeps its edge: {edge:?}");
+    }
+}
+
 /// A stripe that comes out of a large shape is not cut off from it.
 #[test]
 fn a_stripe_stays_attached_to_a_large_shape() {
