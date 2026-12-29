@@ -10,7 +10,8 @@
 //! display colour blended by the Multichannel overprint formula (multiply at solidity 0, cover at
 //! solidity 1) over the sampled composite. A solo spot (all colour channels hidden) shows as its
 //! grayscale values instead. The only ink of a Multichannel document, visible alone, is a grayscale
-//! picture too, dark where the ink is solid (`lone_ink_px`). The canvas draws the view as a raster
+//! picture too, dark where the ink is solid (`lone_ink_px`). A plate preview of a CMYK document (View › Proof Setup) is
+//! drawn from the document's inks, in place of the composite and under the overlays (#32401). The canvas draws the view as a raster
 //! source (`raster_source::ChannelOverlay`), which redraws only the damage of each change.
 
 use egui::Color32;
@@ -19,9 +20,11 @@ use photocraft_doc::{AlphaChannel, ColorMode, Document};
 use photocraft_engine::channel_cmds::{ChannelTarget, ChannelView, color_count};
 use photocraft_engine::color_cmds::ColorExt;
 use photocraft_engine::mask_view_cmds::MaskViewMode;
+use photocraft_engine::proof_sim::{InkProof, ink_proof};
 use photocraft_geom::Rect;
 use photocraft_raster::{Surface, from_rgba, to_rgba};
 
+use super::display::BakedChecker;
 use crate::PhotocraftApp;
 
 struct CompositeSource<'a> {
@@ -654,6 +657,8 @@ pub(crate) struct Overlay {
     look: Look,
     active: Option<photocraft_doc::LayerId>,
     screen: Screen,
+    /// The plate preview shown in place of the composite.
+    plate: Option<Plate>,
     /// Changes with the view, its look and, for printed spot inks, the display transform.
     pub(crate) key: u64,
 }
@@ -664,7 +669,8 @@ impl Overlay {
     pub(crate) fn of(app: &PhotocraftApp, idx: usize, doc: &Document, display: Option<u32>) -> Option<Overlay> {
         let st = app.session.documents().get(idx)?;
         let view = st.channel_view.clone();
-        if shows_composite(&st.doc, &view) {
+        let plate = Plate::of(app, doc, &view, display);
+        if plate.is_none() && shows_composite(&st.doc, &view) {
             return None;
         }
         let look = Look::of(&app.session, st);
@@ -672,13 +678,64 @@ impl Overlay {
         let (screen, screen_key) = if inks { (Screen::of(app, doc, display), Screen::key(app, doc, display)) } else { (Screen::default(), 0) };
         // The last ink left turns grayscale, whatever the view was before.
         let key = view_key(&view, look) ^ screen_key.rotate_left(17) ^ u64::from(lone_ink(doc).is_some()).rotate_left(63);
-        Some(Overlay { view, look, active: st.active_layer, screen, key })
+        let key = key ^ plate.as_ref().map_or(0, |plate| plate.key() ^ super::display::active_only_key(app, doc));
+        Some(Overlay { view, look, active: st.active_layer, screen, plate, key })
+    }
+
+    /// Whether the view is drawn in place of the composite, transparent where that is.
+    pub(crate) fn replaces_composite(&self) -> bool {
+        self.plate.is_some()
+    }
+
+    /// `checker`, the checkerboard to mix into the view of `doc`: with a composite under it the view needs none, and nor does
+    /// one that a Background covers, which other cells would only draw again.
+    pub(crate) fn own_checker(&self, doc: &Document, checker: Option<BakedChecker>) -> Option<BakedChecker> {
+        checker.filter(|_| self.replaces_composite() && !doc.background().is_some_and(|layer| layer.visible))
     }
 
     /// The view's pixels over `r` of `doc`, one sample every `factor` pixels from `r`'s origin, row by row
     /// (`r`'s size divided by `factor`, rounded up); `None` where it draws nothing.
     pub(crate) fn render(&self, doc: &Document, r: Rect, factor: u32) -> Option<Vec<Color32>> {
-        render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen })
+        self.render_over(doc, r, factor, None)
+    }
+
+    /// [`Self::render`] with `checker` mixed into the plate preview at full resolution, under what is drawn over it.
+    pub(crate) fn render_over(&self, doc: &Document, r: Rect, factor: u32, checker: Option<BakedChecker>) -> Option<Vec<Color32>> {
+        let view = render_with_source(doc, &self.view, r, factor, self.look, self.active, CompositeSource { screen: &self.screen });
+        let Some(plate) = &self.plate else { return view };
+        let mut picture = plate.picture(doc, r, factor);
+        if let Some(checker) = checker.filter(|_| factor == 1) {
+            checker.mix_under(&mut picture, [r.x0, r.y0]);
+        }
+        for (px, over) in picture.pixels.iter_mut().zip(view.into_iter().flatten()) {
+            *px = px.blend(over);
+        }
+        Some(picture.pixels)
+    }
+}
+
+/// The plate preview of a CMYK document while its composite shows.
+struct Plate {
+    proof: InkProof,
+    /// View › Pixel Art Preview: a reduced read takes one pixel per texel.
+    sampled: bool,
+}
+
+impl Plate {
+    fn of(app: &PhotocraftApp, doc: &Document, view: &ChannelView, display: Option<u32>) -> Option<Self> {
+        let color = app.session.color();
+        let proof = ink_proof(color, doc, display.or(color.main_display))?;
+        let colors = color_count(doc);
+        (view.visible_colors(colors) == colors).then_some(Plate { proof, sampled: app.ui.view.pixel_art_preview })
+    }
+
+    fn key(&self) -> u64 {
+        self.proof.key.rotate_left(29) ^ u64::from(self.sampled) << 62
+    }
+
+    fn picture(&self, doc: &Document, r: Rect, factor: u32) -> egui::ColorImage {
+        let picture = self.proof.picture(doc, r, factor, self.sampled);
+        egui::ColorImage::from_rgba_unmultiplied([picture.width as usize, picture.height as usize], &picture.pixels)
     }
 }
 

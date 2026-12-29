@@ -674,23 +674,28 @@ impl RasterSource for BeforePicture {
         write_region(self.doc.bounds(), region, factor, out, |area, factor| {
             let render = if self.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
             let generation = photocraft_raster::spill::read_error_generation();
-            let buf = render(&self.doc, area, factor);
-            let mut image = match &self.look {
-                Some(look) => look.image(buf),
-                None => display_image(self.display.as_deref(), &buf),
+            let view = self.overlay.as_ref().and_then(|overlay| overlay.render_over(&self.doc, area, factor, self.checker));
+            let (own, over) = if self.overlay.as_ref().is_some_and(Overlay::replaces_composite) { (view, None) } else { (None, view) };
+            let composite = || {
+                let buf = render(&self.doc, area, factor);
+                let mut image = match &self.look {
+                    Some(look) => look.image(buf),
+                    None => display_image(self.display.as_deref(), &buf),
+                };
+                if let Some(checker) = self.checker.filter(|_| factor == 1) {
+                    checker.mix_under(&mut image, [area.x0, area.y0]);
+                }
+                image
             };
-            if let Some(checker) = self.checker.filter(|_| factor == 1) {
-                checker.mix_under(&mut image, [area.x0, area.y0]);
-            }
+            let size = [area.width().div_ceil(factor) as usize, area.height().div_ceil(factor) as usize];
+            let mut image = own.map_or_else(composite, |own| ColorImage::new(size, own));
             if self.on_white {
                 for pixel in &mut image.pixels {
                     *pixel = Color32::WHITE.blend(*pixel);
                 }
             }
-            if let Some(view) = self.overlay.as_ref().and_then(|overlay| overlay.render(&self.doc, area, factor)) {
-                for (pixel, over) in image.pixels.iter_mut().zip(view) {
-                    *pixel = pixel.blend(over);
-                }
+            for (pixel, over) in image.pixels.iter_mut().zip(over.into_iter().flatten()) {
+                *pixel = pixel.blend(over);
             }
             // A tile that could not be read draws as empty, which is not the opened image: the next pass finds it and
             // ends the mode, or draws the picture again once the tile reads.

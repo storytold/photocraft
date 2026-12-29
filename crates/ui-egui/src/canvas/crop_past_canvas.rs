@@ -312,7 +312,10 @@ impl Scratch {
             };
             let render = if look.sampled { photocraft_compose::render_sampled_by } else { photocraft_compose::render_reduced_by };
             let mut image = display(&render(&self.doc, rect, factor));
-            // A channel or mask view covers the picture inside the canvas, so it does here.
+            // A plate preview takes the picture's place inside the canvas, and a channel or mask view covers it: so they do here.
+            if overlay.is_some_and(Overlay::replaces_composite) {
+                image.pixels.fill(egui::Color32::TRANSPARENT);
+            }
             if let Some(over) = overlay.and_then(|overlay| overlay.render(&self.doc, rect, factor)) {
                 for (under, over) in image.pixels.iter_mut().zip(over) {
                     *under = under.blend(over);
