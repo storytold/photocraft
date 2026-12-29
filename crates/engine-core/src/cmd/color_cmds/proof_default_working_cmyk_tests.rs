@@ -88,6 +88,20 @@ fn an_unusable_working_file_is_read_once() {
     assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedFogra39.profile().description);
 }
 
+/// Choosing a built-in profile needs no working space at all.
+#[test]
+fn a_chosen_profile_does_not_read_the_working_file_in_automation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    new_document(&mut s);
+    s.authorize = Some(|_, _| Ok(()));
+    s.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
+    assert!(s.color().working_cmyk.lock().unwrap().is_none());
+}
+
 /// A file that can't be read for a moment is tried again, though its stamp stays the same.
 #[test]
 fn a_working_file_that_could_not_be_read_is_tried_again() {

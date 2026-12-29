@@ -2383,6 +2383,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
+    settle_proof(s, id);
     let pv = s.color_mut().proof_mut(id);
     pv.setup = setup.clone();
     // Choosing a proof condition shows it, as the fixed presets do.
