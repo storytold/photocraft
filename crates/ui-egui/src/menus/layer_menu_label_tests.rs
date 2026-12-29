@@ -1,0 +1,69 @@
+//! The Layer menu and ui.menu.list name the same selection (#30548).
+
+use serde_json::json;
+
+use super::*;
+
+fn app() -> Box<PhotocraftApp> {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
+    app
+}
+
+fn check(app: &mut PhotocraftApp, expected: &[(&str, &str)]) {
+    let rows = menu_rows(app);
+    let ctx = app.ctx().clone();
+    let (request, _reply) = crate::ControlRequest::new("ui.menu.list", json!({}));
+    let crate::control::Reply::Done(answer) = crate::control::handle(app, &ctx, &request) else { panic!("the list replies at once") };
+    for &(id, label) in expected {
+        let item = row(&rows, id).unwrap();
+        assert_eq!(item.label, label, "{id}");
+        let listed = answer["result"].as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
+        assert_eq!(listed["label"], label, "{id}");
+        assert_eq!(listed["enabled"], item.enabled);
+    }
+}
+
+#[test]
+fn the_merge_label_follows_one_layer_and_the_slice_label_follows_several() {
+    let mut app = app();
+    check(&mut app, &[("layer.mergeLayers", "Merge Layers")]);
+    assert!(!row(&menu_rows(&app), "layer.mergeLayers").unwrap().enabled);
+    let original = menu_rows(&app);
+    let lower = app.run("layer.new.layer", json!({"name": "Lower"})).unwrap()["layer"].clone();
+    let upper = app.run("layer.new.layer", json!({"name": "Upper"})).unwrap()["layer"].clone();
+    check(&mut app, &[("layer.mergeLayers", "Merge Down")]);
+    let renamed = menu_rows(&app);
+    let merge = row(&renamed, "layer.mergeLayers").unwrap();
+    assert!(merge.enabled);
+    assert_eq!(merge.shortcut, row(&original, "layer.mergeLayers").unwrap().shortcut);
+    app.run("layer.hideLayers", json!({})).unwrap();
+    check(&mut app, &[("layer.hideLayers", "Show Layers"), ("layer.mergeLayers", "Merge Layers")]);
+    app.run("layer.select", json!({"layers": [lower, upper]})).unwrap();
+    check(&mut app, &[("layer.hideLayers", "Hide Layers"), ("layer.mergeLayers", "Merge Layers"), ("layer.newLayerBasedSlice", "New Layer Based Slices")]);
+}
+
+#[test]
+fn a_group_is_named_but_does_not_make_the_slice_plural() {
+    let mut app = app();
+    let layer = app.run("layer.new.layer", json!({})).unwrap()["layer"].clone();
+    let group = app.run("layer.new.group", json!({})).unwrap()["layer"].clone();
+    check(&mut app, &[("layer.renameLayer", "Rename Group…"), ("layer.hideLayers", "Hide Group"), ("layer.mergeLayers", "Merge Group")]);
+    app.run("layer.select", json!({"layers": [layer, group]})).unwrap();
+    check(&mut app, &[("layer.newLayerBasedSlice", "New Layer Based Slice")]);
+    // The command decides availability independently of the singular or plural label (#33703).
+    let slice = "layer.newLayerBasedSlice";
+    assert_eq!(row(&menu_rows(&app), slice).unwrap().enabled, is_enabled(&app, slice));
+}
+
+#[test]
+fn an_artboard_has_its_own_names() {
+    let mut app = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.run("select.rect", json!({"x": 5, "y": 5, "width": 20, "height": 24})).unwrap();
+    app.run("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    let board = app.run("layer.new.artboardFromLayers", json!({"name": "Board"})).unwrap()["layer"].clone();
+    app.run("layer.select", json!({"layer": board})).unwrap();
+    check(&mut app, &[("layer.renameLayer", "Rename Artboard…"), ("layer.hideLayers", "Hide Artboard"), ("layer.ungroupLayers", "Ungroup Artboards")]);
+}
