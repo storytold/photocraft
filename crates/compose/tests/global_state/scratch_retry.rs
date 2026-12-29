@@ -6,11 +6,9 @@ use photocraft_geom::{Rect, Size};
 use photocraft_raster::spill;
 use std::io::{Read, Seek, SeekFrom, Write};
 
-static SCRATCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn failed_effect_build_is_not_reused_after_original_pixels_recover() {
-    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::lock_global_state();
     photocraft_raster::spill::use_test_volume_space();
     let dir = std::env::temp_dir().join(format!("photocraft-compose-scratch-retry-{}", std::process::id()));
     spill::configure(Some(&dir), 1).unwrap();
@@ -55,7 +53,7 @@ fn failed_effect_build_is_not_reused_after_original_pixels_recover() {
 /// With no room for tiles, sources and finished result tiles leave memory while others are filled.
 #[test]
 fn reduced_copy_keeps_its_pixels_when_every_tile_is_evicted() {
-    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::lock_global_state();
     spill::use_test_volume_space();
     let mut source = photocraft_raster::Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
     let area = Rect::new(-300, -40, 1300, 900);
@@ -85,7 +83,7 @@ fn split_retries_an_already_unreadable_pattern_after_recovery() {
     use photocraft_doc::vector::{Path, ShapeLayer, ShapeStroke, StrokeAlign, Subpath};
     use photocraft_doc::{Fill, Pattern};
 
-    let _guard = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = crate::lock_global_state();
     spill::use_test_volume_space();
     let dir = std::env::temp_dir().join(format!("photocraft-stroke-retry-{}", std::process::id()));
     spill::configure(Some(&dir), 1).unwrap();

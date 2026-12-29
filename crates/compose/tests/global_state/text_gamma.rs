@@ -49,6 +49,7 @@ fn cmyk_text_doc() -> Document {
 
 #[test]
 fn prefix_cache_invalidates_when_text_gamma_changes() {
+    let _guard = crate::lock_global_state();
     let _restore = RestoreTextGamma(TEXT_GAMMA);
     for (label, doc) in [("rgb", rgb_text_doc()), ("cmyk", cmyk_text_doc())] {
         let bounds = doc.bounds();
