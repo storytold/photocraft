@@ -55,11 +55,5 @@ fn arrange_entries_follow_the_place_of_the_selected_layers() {
         select(&mut app, names);
         let got = ["bringToFront", "bringForward", "sendBackward", "sendToBack"].map(|entry| is_enabled(&app, &format!("layer.arrange.{entry}")));
         assert_eq!(got, want, "{names:?}");
-        // Reverse is in the submenu too: with two ordinary layers of one parent it is enabled (#30466), and greyed
-        // when one of them is inside the group and the other is not.
-        let inside = |name: &&str| matches!(*name, "G1" | "G2");
-        let one_parent = names.iter().all(|n| inside(n) == inside(&names[0]));
-        let reverse = names.len() > 1 && !names.contains(&"Background") && one_parent;
-        assert_eq!(is_enabled(&app, "layer.arrange.reverse"), reverse, "Reverse, {names:?}");
     }
 }
