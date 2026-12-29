@@ -108,6 +108,23 @@ fn a_size_entered_at_a_caret_of_a_scaled_layer_is_stored_in_the_layers_points() 
     assert!((after[1].1 - 60.0).abs() < 0.01, "a size too large for the layer leaves the one that waits: {after:?}");
 }
 
+/// The smallest size entered at a caret of a layer scaled up is for the letters typed next, as any other size there,
+/// though it converts to less than the layer stores (#34701).
+#[test]
+fn the_smallest_size_entered_at_a_caret_of_a_layer_scaled_up_leaves_the_text_alone() {
+    let (mut h, id) = harness();
+    h.state_mut().run("type.edit", json!({"layer": id, "transform": [2.0, 0.0, 0.0, 2.0, 40.0, 120.0]})).unwrap();
+    edit_at_caret(&mut h, 4);
+    let smallest = photocraft_engine::type_cmds::TYPE_SIZE_MIN_PT;
+
+    super::super::defaults::apply(h.state_mut(), json!({"size": smallest, "metricsAsShown": true}), None);
+    crate::tools::type_tool::host::type_text(h.state_mut(), "X");
+    super::commit(h.state_mut());
+
+    let after: Vec<_> = runs(&h, id).into_iter().map(|run| (run.0, run.1)).collect();
+    assert_eq!(after, [("ABCD".into(), 48.0), ("X".into(), smallest as f32), ("EFGH\nIJKLMNOP".into(), 48.0)]);
+}
+
 #[test]
 fn reset_paragraph_keeps_the_size_chosen_at_a_bare_caret() {
     let (mut h, id) = harness();
