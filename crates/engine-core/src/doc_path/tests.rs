@@ -570,3 +570,54 @@ fn contents_saved_as_a_file_keep_its_folder_after_save_contents() {
     assert_eq!(st.link_base.as_deref(), Some(saved.as_str()));
     assert!(st.path.is_none(), "the contents still ask where to save");
 }
+
+/// Save Contents serializes new bundles. Both the enclosing object and a further wrapper
+/// made in place have no file of their own to use as a base (#29807).
+#[test]
+fn nested_placements_keep_their_relative_links_across_save_close_and_reopen() {
+    let d = dir("nested-origin");
+    let image = d.join("relative.png");
+    png(&image, |_| [255, 0, 0]);
+    let (mut inner, id) = document(&d, &image);
+    relink(&mut inner, id, "relative.png");
+    let file = d.join("inner.pcraft");
+    inner.execute("file.saveACopy", json!({"path": file.to_string_lossy()})).unwrap();
+
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+    let edit = "layer.smartObjects.editContents";
+    for _ in 0..2 {
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        s.execute(edit, json!({})).unwrap();
+    }
+    s.execute("file.placeEmbedded", json!({"path": file.to_string_lossy(), "smartObject": true})).unwrap();
+    let placed = s.active().unwrap().active_layer.unwrap();
+    for _ in 0..2 {
+        s.execute("layer.smartObjects.saveContents", json!({})).unwrap();
+        s.execute("file.close", json!({"save": "discard"})).unwrap();
+    }
+
+    // A replacement with identical bytes and layer IDs has no session origins of its own.
+    let replacement = dir("nested-replacement").join("replacement.pcraft");
+    let path = json!({"path": replacement.to_string_lossy()});
+    s.execute("layer.smartObjects.exportContents", path.clone()).unwrap();
+    s.execute("layer.smartObjects.replaceContents", path).unwrap();
+    s.execute(edit, json!({})).unwrap();
+    s.execute(edit, json!({})).unwrap();
+    s.execute(edit, json!({"layer": placed.0})).unwrap();
+    assert!(s.active().unwrap().link_base.is_none());
+    for _ in 0..3 {
+        s.execute("file.close", json!({"save": "discard"})).unwrap();
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+
+    // Reading the refreshed pixels distinguishes the original file from the embedded preview.
+    png(&image, |_| [0, 0, 255]);
+    s.execute(edit, json!({})).unwrap();
+    s.execute(edit, json!({})).unwrap();
+    s.execute(edit, json!({"layer": placed.0})).unwrap();
+    assert_eq!(s.active().unwrap().link_base.as_deref(), Some(&*file.to_string_lossy()));
+    s.execute("layer.select", json!({"layer": id.0})).unwrap();
+    update(&mut s).unwrap();
+    assert_eq!(centre(&s), BLUE);
+}

@@ -690,6 +690,7 @@ mod contents;
 mod filters;
 mod interpolation;
 pub(crate) mod mockup;
+pub(crate) mod origins;
 mod placing;
 mod rendering;
 #[cfg(test)]
