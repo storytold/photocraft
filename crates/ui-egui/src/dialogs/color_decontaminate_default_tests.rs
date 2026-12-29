@@ -92,7 +92,7 @@ fn ok_remembers_the_amount_and_cancel_does_not() {
 #[test]
 fn the_parameter_list_gives_50_as_the_default_amount() {
     let spec = photocraft_engine::commands::find(DECONTAMINATE).unwrap();
-    assert!(spec.params.contains(r#""amount":0..100=50"#), "{}", spec.params);
+    assert!(spec.params.contains(r#""amount":1..100=50"#), "{}", spec.params);
 }
 
 /// A layer of red, green and blue bars cut out with a feathered layer mask, so the Amount changes the result.
