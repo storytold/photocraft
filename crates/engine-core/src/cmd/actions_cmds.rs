@@ -974,7 +974,8 @@ fn run_recorded(s: &mut Session, action: &Action, from: usize) -> (u64, Option<V
             ran += 1;
             continue;
         }
-        match playback_params(s, id, params).and_then(|p| if saves_smart_contents(s, id) { s.execute(SAVE_CONTENTS, json!({})) } else { s.execute(id, p) }) {
+        let run = |s: &mut Session, p: Value| if saves_smart_contents(s, id) { s.execute(SAVE_CONTENTS, json!({})) } else { s.execute(id, p) };
+        match playback_params(s, id, params).and_then(|p| s.with_stored_values(true, |s| run(s, p))) {
             Ok(value) => {
                 // A nested batch or action that stopped at a limit stops this action too.
                 if let Some(error) = limit_stop(&value) {
