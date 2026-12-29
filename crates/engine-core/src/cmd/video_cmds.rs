@@ -1091,11 +1091,7 @@ pub fn render_video_with(
     // Image sequence.
     // PSD / PSB frames would embed the files linked smart objects name: not for a restricted session.
     let opts = photocraft_io::ExportOptions { read_linked_files: s.authorize.is_none(), ..Default::default() };
-    // Only a PNG sequence can hold the alpha the option chooses; other formats ignore it.
-    // A PSD frame is flattened too, as the format would keep every layer, but keeps the document's
-    // transparency. PSB frames and multichannel documents (inks, not layers) are left as they are.
-    let flat_psd = ext.eq_ignore_ascii_case("psd") && base.mode != photocraft_doc::ColorMode::Multichannel;
-    let alpha = if codec == Some(photocraft_codecs::Format::Png) { Some(alpha) } else { flat_psd.then_some(RenderAlpha::Kept([1.0; 3])) };
+    let alpha = frame_alpha(ext, codec, &base, alpha);
     let mut files = Vec::new();
     for (i, f) in range.enumerate() {
         let mut doc = base.clone();
@@ -1121,6 +1117,23 @@ pub fn render_video_with(
         }
     }
     Ok(json!({"frames": files.len(), "dir": dir}))
+}
+
+/// The alpha each frame of an image sequence as `ext` is flattened with, or `None` for a frame written as it is. PNG,
+/// TIFF and PSD hold the `chosen` one (#29400); the other formats, PSB and the inks of a Multichannel document ignore it.
+/// So does a document with saved channels or a Quick Mask in TIFF and PSD: there a PSD frame is flat with the document's
+/// transparency.
+fn frame_alpha(ext: &str, codec: Option<photocraft_codecs::Format>, doc: &Document, chosen: RenderAlpha) -> Option<RenderAlpha> {
+    use photocraft_codecs::Format;
+    let (tiff, psd) = (codec == Some(Format::Tiff), ext.eq_ignore_ascii_case("psd"));
+    if codec == Some(Format::Png) {
+        return Some(chosen);
+    }
+    if !(tiff || psd) || doc.mode == photocraft_doc::ColorMode::Multichannel {
+        return None;
+    }
+    let own_channels = !doc.channels.is_empty() || doc.quick_mask.is_some();
+    if own_channels { psd.then_some(RenderAlpha::Kept([1.0; 3])) } else { Some(chosen) }
 }
 
 /// The timeline frames Render Video writes, first to last, from its `range` param: `"all"` (or no
@@ -1293,7 +1306,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
-            params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
+            params: r##"{"dir":folder,"format":"png|jpg|psd|tiff|…|gif"="png","alpha":"none|straight|premultipliedBlack|premultipliedWhite|premultipliedColor"="none" (png, tiff and psd sequences only; none writes no alpha, transparent areas black),"matte":color=#000000 (premultipliedColor),"range":"all|workArea"="all" (or an object with start and end frames, both included)} → {frames, dir}|{frames, file}"##,
             ..spec!("file.export.renderVideo", "Render Video…", &["File", "Export"], render_video_enabled, |s, p| render_video(s, p))
         },
     ]
@@ -1322,6 +1335,10 @@ mod new_from_file_group_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_alpha_tests.rs"]
 mod render_video_alpha_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/render_video_alpha_formats_tests.rs"]
+mod render_video_alpha_formats_tests;
 
 #[cfg(test)]
 mod new_from_file_modes_tests;

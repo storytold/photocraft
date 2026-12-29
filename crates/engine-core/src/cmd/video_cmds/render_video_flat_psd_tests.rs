@@ -28,7 +28,7 @@ fn render(s: &Session, format: &str) -> Vec<u8> {
     let mut out = Vec::new();
     render_video_with(
         s,
-        &json!({"format": format}),
+        &json!({"format": format, "alpha": "straight"}),
         |_, bytes| {
             out.push(bytes.to_vec());
             Ok(())
