@@ -2078,6 +2078,9 @@ mod wave_triangle_square_tests;
 mod wind_step_edge_tests;
 
 #[cfg(test)]
+mod wind_transparency_tests;
+
+#[cfg(test)]
 mod wind_stagger_tests;
 
 #[cfg(test)]

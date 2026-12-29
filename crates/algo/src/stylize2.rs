@@ -471,7 +471,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
     let mut tmp2 = [0.0f32; MAXC];
     let lum = |x: i32, y: i32, buf: &mut [f32; MAXC]| {
         read_px(src, x, y, &mut buf[..n]);
-        luma(ctx, &buf[..n])
+        wind::brightness(ctx, &buf[..n])
     };
     let w = out.width() as usize;
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
@@ -496,9 +496,7 @@ fn wind_direct(src: &Image, out: Rect, ctx: &Ctx, method: WindMethod, from_right
         }
         if best.0 > 0.0 {
             read_px(src, best.2, y, &mut tmp[..n]);
-            for c in 0..n {
-                px[c] += (tmp[c] - px[c]) * best.1;
-            }
+            wind::carry(ctx, px, &tmp[..n], best.1);
         }
     }
     res
