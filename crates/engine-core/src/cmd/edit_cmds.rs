@@ -1659,6 +1659,9 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value, clip: [f64; 2]) -> 
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
+    // A spot channel stores density (1 = solid ink), so its shadows are its high values: the clips swap ends, as for
+    // the inks of a Multichannel document.
+    let clip = if crate::channel_cmds::is_spot_target(&d.doc, p) { [clip[1], clip[0]] } else { clip };
     crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip)), p, Vec::new(), None)
 }
 
