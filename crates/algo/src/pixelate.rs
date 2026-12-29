@@ -199,7 +199,7 @@ fn facet_direct(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// Fragment: the average of four copies offset by 4 px (left, right, up, down).
+/// Fragment: the average of four copies offset by 4 px on the diagonals; the pixel itself does not count.
 pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
@@ -207,7 +207,7 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             acc[..n].fill(0.0);
-            for (dx, dy) in [(-4, 0), (4, 0), (0, -4), (0, 4)] {
+            for (dx, dy) in [(-4, -4), (4, -4), (-4, 4), (4, 4)] {
                 let a = if ctx.alpha { src.get(x + dx, y + dy, n - 1) } else { 1.0 };
                 for (c, v) in acc.iter_mut().enumerate().take(n) {
                     let s = src.get(x + dx, y + dy, c);

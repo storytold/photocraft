@@ -154,6 +154,11 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
         // new steps already store the source used at dispatch.
         crate::adjust_params::supply_gradient_map_source(&mut p, || Value::Null);
     }
+    if id == crate::filters::COLOR_HALFTONE {
+        // A step that leaves values out plays with the defaults, not with the session's last run; make them explicit so
+        // Record Again runs the step as its playback will (#27341).
+        crate::filters::supply_halftone_defaults(&mut p);
+    }
     if id == "layer.smartFilter.blendingOptions" {
         // `null` params mean none, as `{}` does.
         if p.is_null() {
@@ -760,6 +765,7 @@ fn record(s: &mut Session, p: &Value) -> Result<Value> {
         s.actions_mut().list.push(Action { set, ..Action::new(name, Vec::new()) }).map_err(|e| list_error("actions.record", e))?
     };
     s.recording.target = Some((s.journal.len(), idx));
+    s.recording.began = s.journal.len();
     s.recording.script_files.clear();
     crate::type_edit_steps::forget(s);
     note_automation_edit(s, idx);
@@ -1102,6 +1108,11 @@ pub fn batch_stop(value: &Value) -> Option<String> {
 /// Promote it to the caller's failed step so no later parent steps run after a child fails.
 /// Batch text summarizes counts and the first failure; its full result retains every file outcome.
 pub fn nested_failure(id: &str, value: &Value) -> Option<String> {
+    // A native RAW request has not processed any files. Action players do not own its UI
+    // continuation, so stop instead of accepting the handshake as a completed step.
+    if id == "file.scripts.imageProcessor" && value.get("pending") == Some(&Value::Bool(true)) && value.get("rawSettingsRequired").is_some() {
+        return Some("Image Processor requires explicit RAW settings during action playback".into());
+    }
     if id == "file.scripts.browse" && value.get("ok") == Some(&Value::Bool(false)) {
         let error = value
             .get("results")

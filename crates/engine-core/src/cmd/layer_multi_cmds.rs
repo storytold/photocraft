@@ -20,6 +20,7 @@ mod structure;
 
 pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
+pub(crate) use moves::MOCKUP_CYCLE;
 use moves::link_groups;
 pub use moves::position_locked as locked_for_move;
 pub use moves::shift_surface;
@@ -85,6 +86,17 @@ fn can_align(s: &Session) -> std::result::Result<(), String> {
             if has_selection || in_artboard || is_artboard { Ok(()) } else { Err("select two or more layers or make a selection".into()) }
         }
     }
+}
+/// The precondition of an align with an explicit `to: "canvas"` (#10337): a document and a selected layer, which may be
+/// alone. A selected layer with Lock Position or Lock All still refuses it, as the command does when it runs: the
+/// menu rule's exception for one layer does not reach the locks, and a pixel selection lifts them as it does there.
+pub(crate) fn can_align_to_canvas(s: &Session) -> std::result::Result<(), String> {
+    let d = doc_state(s)?;
+    let sel = d.selected_layers();
+    if sel.is_empty() {
+        return Err("no layer selected".into());
+    }
+    position_locked(&d.doc, sel, true).map_or(Ok(()), Err)
 }
 fn can_distribute(s: &Session) -> std::result::Result<(), String> {
     let d = doc_state(s)?;

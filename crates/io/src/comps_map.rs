@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use craft_psd::descriptor::{Descriptor, UnicodeString, Value, VersionedDescriptor};
 use craft_psd::metadata::{MetadataItem, parse_shmd, write_shmd};
-use photocraft_doc::comps::layer_position;
+use photocraft_doc::comps::{capture_states, comp_matches, layer_position, stands_in_for};
 use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Guides, Layer, LayerComp};
 use photocraft_geom::Rect;
 
@@ -267,6 +267,28 @@ pub(crate) fn decode_comps(resource: Option<&[u8]>, doc: &Document) -> (Vec<Laye
     (comps, last_applied, last, warnings)
 }
 
+/// The comp a PSD names as `lastAppliedComp`. A duplicated comp takes the apply marker without being
+/// applied, and PSD has no field for the comp the layers came from ([`Document::layout_comp`]).
+/// The file marks the marked comp where it equals that one, or where it stands in for that one as an
+/// apply would take it (the layout was saved into it, and it records what that one does:
+/// [`stands_in_for`]). Else it marks the comp the layers came from, so a reopened file still tells
+/// an edited layout from an unedited one.
+fn written_marker(doc: &Document) -> Option<u32> {
+    let Some(source) = doc.layout_comp else { return doc.last_applied_comp };
+    // 0: the layers are the document's own state, which no comp records.
+    let source = doc.comp(source).filter(|c| c.id != 0)?;
+    let marked = doc.last_applied_comp.and_then(|id| doc.comp(id));
+    let equal = marked.filter(|c| c.captured_info() == source.captured_info() && c.states == source.states);
+    if let Some(equal) = equal {
+        return Some(equal.id);
+    }
+    // Unequal: the marked comp is named only where the source does not hold the layout and it took
+    // the source's place.
+    let now = capture_states(doc);
+    let stands_in = !comp_matches(source, &now) && stands_in_for(marked, source, &now);
+    Some(if stands_in { marked.unwrap_or(source) } else { source }.id)
+}
+
 /// The 1065 resource data for `doc`'s comps (None when there are none).
 pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
     if doc.layer_comps.is_empty() {
@@ -284,7 +306,7 @@ pub fn write_comps_resource(doc: &Document) -> Option<Vec<u8>> {
         })
         .collect();
     let mut d = Descriptor::new("CompList").with("list", Value::List(list));
-    if let Some(id) = doc.last_applied_comp {
+    if let Some(id) = written_marker(doc) {
         d = d.with("lastAppliedComp", Value::Integer(id as i32));
     }
     Some(VersionedDescriptor::new(d).to_bytes())
@@ -331,7 +353,7 @@ pub fn write_cmls(comps: &[LayerComp], last: Option<&LayerComp>, l: &Layer, psd_
 pub fn comps_unchanged(doc: &Document) -> bool {
     let raw = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == LAYER_COMPS).map(|(_, _, d)| d.as_slice());
     let (comps, last_applied, last) = comps_from_psd(raw, doc);
-    comps == doc.layer_comps && last_applied == doc.last_applied_comp && last == doc.last_document_state
+    comps == doc.layer_comps && last_applied == written_marker(doc) && last == doc.last_document_state
 }
 
 /// Replaces (or removes, with `None`) the `cmls` item of a layer's `shmd` block among its raw

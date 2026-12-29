@@ -60,6 +60,7 @@ fn levels_stands_its_buttons_auto_pickers_and_preview_in_a_right_column() {
         ("OK", button(&h, "OK")),
         ("Cancel", button(&h, "Cancel")),
         ("Auto", button(&h, "Auto")),
+        ("Options…", button(&h, "Options…")),
         (PICKERS[0], h.get_by_label(PICKERS[0]).rect()),
         ("Preview", h.get_by_role_and_label(Role::CheckBox, "Preview").rect()),
     ];

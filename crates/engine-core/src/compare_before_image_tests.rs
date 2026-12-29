@@ -904,6 +904,80 @@ fn a_larger_canvas_keeps_the_stored_pixels_of_a_fill() {
     assert_eq!((bounds(&was, GREEN), alpha(&was, 90, 10)), (opened, 0.0));
 }
 
+/// 80 x 60 without a Background, the green layer `over` on top of a white one.
+fn layered(over: impl FnOnce(&mut Layer)) -> Session {
+    let mut doc = Document::new("layered", Size::new(80, 60), ColorMode::Rgb, SampleType::U8);
+    let mut white = Layer::raster("white", PixelFormat::RGBA8);
+    white.surface_mut().unwrap().fill_rect(doc.bounds(), &[1.0; 4]);
+    let mut layer = Layer::raster("over", PixelFormat::RGBA8);
+    layer.surface_mut().unwrap().fill_rect(Rect::new(70, 10, 95, 30), &GREEN);
+    over(&mut layer);
+    doc.layers.push(white);
+    doc.layers.push(layer);
+    let mut s = crate::session();
+    s.add_document(doc, None);
+    s
+}
+
+/// The ways a canvas gets 20 pixels wider on the right.
+fn wider() -> [(&'static str, Value); 2] {
+    [("image.canvasSize", json!({"width": 100, "height": 60, "anchor": "topLeft"})), ("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 60}))]
+}
+
+/// A turn by any angle draws a fill again from its settings, but "before" turns the pixels the file stored for it.
+#[test]
+fn a_turn_by_any_angle_keeps_the_stored_pixels_of_a_fill_in_before() {
+    let mut s = layered(|l| {
+        let fill = Fill::Solid(Color::WHITE);
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        surface.fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
+        l.content = LayerContent::Fill(fill.clone());
+        l.fill_cache = Some(FillCache { fill, surface });
+    });
+    run(&mut s, "image.rotation.arbitrary", json!({"angle": 20}));
+    let was = before(&s);
+    let middle = Rect::from_xywh(was.size.width as i32 / 2, was.size.height as i32 / 2, 1, 1);
+    assert_eq!(photocraft_compose::render(&was, middle).px[0], GREEN);
+    assert_eq!(alpha(&was, 0, 0), 0.0, "the added corner");
+}
+
+/// A new size that changes the proportions draws a pattern again, but "before" resizes the pixels the file stored for it.
+#[test]
+fn a_new_size_keeps_the_stored_pixels_of_a_pattern_in_before() {
+    for (id, p) in [
+        ("image.imageSize", json!({"width": 160, "height": 60, "resample": "nearest"})),
+        ("image.crop", json!({"x": 0, "y": 0, "width": 80, "height": 60, "targetWidth": 160, "targetHeight": 60, "resample": "nearest"})),
+    ] {
+        let mut s = layered(|l| {
+            let fill = Fill::Pattern { name: "Checker".into(), id: "checker".into(), scale: 1.0, angle: 0.0, link: true, phase: (0.0, 0.0) };
+            let mut surface = Surface::new(PixelFormat::RGBA8);
+            surface.fill_rect(Rect::new(0, 0, 80, 60), &GREEN);
+            l.content = LayerContent::Fill(fill.clone());
+            l.fill_cache = Some(FillCache { fill, surface });
+        });
+        run(&mut s, id, p);
+        assert_eq!(bounds(&before(&s), GREEN), Rect::new(0, 0, 160, 60), "{id}");
+    }
+}
+
+/// A gradient that is not aligned with its layer spans the canvas: a larger one must not stretch it in "before".
+#[test]
+fn a_larger_canvas_does_not_stretch_an_unaligned_gradient_in_before() {
+    let mut fill = Fill::gradient(vec![(0.0, Color::BLACK), (1.0, Color::WHITE)], 0.0, 1.0, photocraft_doc::GradientStyle::Linear, false);
+    if let Fill::Gradient { align, .. } = &mut fill {
+        *align = false;
+    }
+    for (id, p) in wider() {
+        let mut s = layered(|l| l.content = LayerContent::Fill(fill.clone()));
+        let at = Rect::from_xywh(40, 30, 1, 1);
+        let opened = photocraft_compose::render(&before(&s), at).px[0];
+        run(&mut s, id, p);
+        let (was, now) = [&*before(&s), &*s.active().unwrap().doc].map(|doc| photocraft_compose::render(doc, at).px[0]).into();
+        assert!(was.iter().zip(opened).all(|(a, b)| (a - b).abs() < 0.01), "{id}: {was:?} is not {opened:?}");
+        assert!((now[0] - opened[0]).abs() > 0.05, "{id}: the current one is laid out again");
+    }
+}
+
 /// The before image last made can be made again, so it takes no undo state out of a full history and goes itself.
 #[test]
 fn making_before_costs_no_undo_state() {
