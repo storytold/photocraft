@@ -82,10 +82,10 @@ struct Look {
 struct Surroundings {
     snapshot: Weak<Document>,
     look: Look,
-    /// Where the layers can show at most: what `bands` were composited on.
-    reach: DRect,
-    /// The canvas with every pixel the layers show.
+    /// The canvas grown to every pixel the layers show; the canvas itself when none lies past it.
     extent: DRect,
+    /// Document pixels per texel `extent` was measured with: it is exact to that.
+    measured: u32,
     bands: Vec<Band>,
 }
 
@@ -127,17 +127,22 @@ pub(crate) fn drop_stale(app: &PhotocraftApp) {
     });
 }
 
-/// Everything the visible layers of document `host.idx` show past its canvas, outside `region`, the Crop frame's area
-/// ([`shapes`] draws that one), and the canvas grown to it. Called after [`shapes`], which drops what is stale.
+/// Everything the visible layers of document `host.idx` show past its canvas, and the canvas grown to it (`None` when
+/// nothing lies there). What [`shapes`], called before, drew inside the Crop frame's area `region` is left out, so a
+/// translucent pixel is drawn once. Without a region it drops the pictures.
 pub(super) fn surroundings(
     app: &mut PhotocraftApp,
     ctx: &egui::Context,
     host: CanvasHost,
     output: Option<u32>,
     view: &CanvasView,
-    region: PixelRect,
+    region: Option<PixelRect>,
 ) -> (Vec<Shape>, Option<PixelRect>) {
-    let Some(committed) = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc)) else { return (Vec::new(), None) };
+    let committed = app.session.documents().get(host.idx).map(|st| Arc::clone(&st.doc));
+    let Some((region, committed)) = region.map(|r| DRect::new(r.x0, r.y0, r.x1, r.y1)).zip(committed) else {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).remove(&host));
+        return (Vec::new(), None);
+    };
     let canvas = committed.bounds();
     let (doc, preview_key) = display_doc(app, host.idx);
     let (display, display_key) = canvas_display(app, &doc, output);
@@ -147,52 +152,82 @@ pub(super) fn surroundings(
     let cached = ctx
         .data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).get(&host).cloned())
         .filter(|kept| kept.snapshot.ptr_eq(&snapshot) && kept.look.key == key);
-    let reach = cached.as_ref().map_or_else(|| layers_reach(&doc, canvas), |kept| kept.reach);
-    if canvas.contains_rect(&reach) {
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).remove(&host));
-        return (Vec::new(), None);
-    }
-    let look = Look {
+    let texel = |area: DRect| factor(area, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side));
+    let look = |factor: u32| Look {
         key,
         fill: crate::crop_ui::grown_fill(app, &committed),
         delete: crate::crop_ui::preview_deletes(app, &committed),
-        factor: factor(reach, canvas, view.zoom * f64::from(ctx.pixels_per_point()), ctx.input(|i| i.max_texture_side)),
+        factor,
         sampled: app.ui.view.pixel_art_preview,
         draft: false,
     };
-    let kept = cached.filter(|kept| kept.look == look).unwrap_or_else(|| {
-        let started = crate::gpu_canvas::now_ms();
-        let ring = ring(reach, canvas);
-        // Where the layers show is read from them alone: a fill or a channel view covers the whole ring.
-        let bare = Look { fill: None, delete: false, ..look };
-        let extent = Scratch::new(&doc, reach, canvas, bare).map_or(canvas, |scratch| {
-            scratch.images(&ring, bare, |buf| display_image(None, buf), None).iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))
-        });
-        let scratch = if extent == canvas { None } else { Scratch::new(&doc, reach, canvas, look) };
-        let bands = scratch.map_or_else(Vec::new, |scratch| {
-            let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
-            load(ctx, scratch.images(&ring, look, |buf| display_image(display.as_deref(), buf), overlay.as_ref()), look)
-        });
-        app.perf.span("crop-surroundings", crate::gpu_canvas::now_ms() - started);
-        Surroundings { snapshot, look, reach, extent, bands }
+    let kept = match cached {
+        Some(kept) if kept.extent == canvas || kept.look == look(texel(kept.extent)) => kept,
+        cached => {
+            let started = crate::gpu_canvas::now_ms();
+            // A new fill, or a view zoomed out, keeps the measured extent.
+            let known = cached.filter(|kept| kept.measured <= texel(kept.extent)).map(|kept| (kept.extent, kept.measured));
+            let (extent, measured) = known.unwrap_or_else(|| {
+                let reach = layers_reach(&doc, canvas);
+                let measured = texel(reach);
+                (shown_extent(&doc, reach, canvas, look(measured)), measured)
+            });
+            let look = look(texel(extent));
+            let scratch = if extent == canvas { None } else { Scratch::new(&doc, extent, canvas, look) };
+            let bands = scratch.map_or_else(Vec::new, |scratch| {
+                let overlay = Overlay::of(app, host.idx, &scratch.doc, output);
+                load(ctx, scratch.images(&ring(extent, canvas), look, |buf| display_image(display.as_deref(), buf), overlay.as_ref()), look)
+            });
+            app.perf.span("crop-surroundings", crate::gpu_canvas::now_ms() - started);
+            Surroundings { snapshot, look, extent, measured, bands }
+        }
+    };
+    // A slow drag's kept pictures may cover less than the frame, and a refused frame has none.
+    let drawn = ctx.data_mut(|d| {
+        let inside = d.get_temp_mut_or_default::<Kept>(kept_id()).get(&host).filter(|past| !past.bands.is_empty());
+        inside.map_or(DRect::EMPTY, |past| past.area.intersect(&region))
     });
-    let frame = DRect::new(region.x0, region.y0, region.x1, region.y1);
-    let shapes = kept.bands.iter().flat_map(|band| ring_shapes(band, view, kept.extent, frame, look.factor)).collect();
+    let parts = |band: &Band| ring(band.rect, drawn).into_iter().filter_map(|part| band.shape(view, part, kept.look.factor)).collect::<Vec<_>>();
+    let shapes = kept.bands.iter().flat_map(parts).collect();
     let e = kept.extent;
     ctx.data_mut(|d| d.get_temp_mut_or_default::<AllSurroundings>(surroundings_id()).insert(host, kept));
-    (shapes, Some(PixelRect::new(e.x0, e.y0, e.x1, e.y1)))
-}
-
-/// `band` inside `extent` and outside `frame`: a translucent pixel is drawn once.
-fn ring_shapes(band: &Band, view: &CanvasView, extent: DRect, frame: DRect, factor: u32) -> Vec<Shape> {
-    ring(band.rect.intersect(&extent), frame).into_iter().filter_map(|part| band.shape(view, part, factor)).collect()
+    (shapes, (e != canvas).then(|| PixelRect::new(e.x0, e.y0, e.x1, e.y1)))
 }
 
 /// The canvas with everything the visible layers of `doc` may show past it, no larger than a crop can make a canvas.
 fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
+    fn reach(layer: &Layer, canvas: DRect, doc: &Document) -> DRect {
+        let own = photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light).unwrap_or(DRect::EMPTY);
+        // What those bounds leave out or cut at the canvas.
+        let more = match &layer.content {
+            LayerContent::Group(group) if group.artboard.is_none() => {
+                group.children.iter().filter(|child| child.visible).fold(DRect::EMPTY, |all, child| all.union(&reach(child, canvas, doc)))
+            }
+            LayerContent::Fill(_) => photocraft_compose::bounded_fill_mask_area(layer).unwrap_or(DRect::EMPTY),
+            LayerContent::Shape(shape) => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
+            _ => DRect::EMPTY,
+        };
+        own.union(&more)
+    }
     let room = i32::try_from(MAX_DIMENSION.saturating_sub(canvas.width().max(canvas.height())) / 2).unwrap_or(0);
-    let bounds = |layer: &Layer| photocraft_compose::composite_bounds_uncropped(layer, canvas, &doc.global_light);
-    doc.layers.iter().filter(|layer| layer.visible).filter_map(bounds).fold(canvas, |all, b| all.union(&b)).intersect(&canvas.inflate(room))
+    let layers = doc.layers.iter().filter(|layer| layer.visible);
+    layers.fold(canvas, |all, layer| all.union(&reach(layer, canvas, doc))).intersect(&canvas.inflate(room))
+}
+
+/// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
+/// crop fills with, a channel view and a fill layer without an end of its own would cover all of it.
+fn shown_extent(doc: &Document, reach: DRect, canvas: DRect, look: Look) -> DRect {
+    if canvas.contains_rect(&reach) {
+        return canvas;
+    }
+    let look = Look { fill: None, delete: false, sampled: false, ..look };
+    let mut doc = doc.clone();
+    photocraft_engine::image_cmds::for_each_layer(&mut doc.layers, &mut |layer| {
+        layer.visible &= !matches!(layer.content, LayerContent::Fill(_)) || photocraft_compose::bounded_fill_mask_area(layer).is_some();
+    });
+    let Some(scratch) = Scratch::new(&doc, reach, canvas, look) else { return canvas };
+    let pictures = scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None);
+    pictures.iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))
 }
 
 /// The document area of the texels in a band's picture that show anything.

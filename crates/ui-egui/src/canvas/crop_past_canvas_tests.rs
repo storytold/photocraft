@@ -184,10 +184,10 @@ fn a_frame_that_adds_no_fill_shows_the_layers_over_transparency() {
 #[test]
 fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
     let _gpu = photocraft_testkit::gpu_lock();
-    // Right of every pixel the document shows: only the masked patch would reach here if it were moved out.
+    // Right of every pixel the document shows: the masked and the hidden layer reach here, unseen.
     const FAR: [i32; 2] = [171, 11];
-    for delete in [true, false] {
-        let Some(mut h) = harness(false, delete) else { return };
+    for (gpu, delete) in [(true, true), (false, false)] {
+        let Some(mut h) = harness(gpu, delete) else { return };
         for layer in &mut Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().doc).layers {
             if layer.name == "Masked" || layer.name == "Hidden" {
                 layer.surface_mut().unwrap().fill_rect(DRect::new(165, 0, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
@@ -208,10 +208,15 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
         h.run_steps(8);
         let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
         assert!(frame.x1 < f64::from(x) && frame.y1 < f64::from(y), "the frame is inside the canvas: {frame:?}");
-        let [red, below, far] = on_screen(&mut h, [RED, BELOW, FAR]);
+        if !drawn_by(&h, gpu) {
+            continue;
+        }
+        let [red, below, gap, far] = on_screen(&mut h, [RED, BELOW, EMPTY, FAR]);
         for shaded in [red, below] {
             assert!(shaded[0] > shaded[1] + 40 && shaded[0] < 200, "delete {delete}: shaded red: {shaded:?}");
         }
+        let filled = gap[0] > gap[2] + 20;
+        assert_eq!(filled, delete, "between the layers the crop's fill, else the checkerboard: {gap:?}");
         assert!(far.iter().all(|v| v.abs_diff(far[0]) < 12), "delete {delete}: the pasteboard past the shown pixels: {far:?}");
         let around = |h: &Harness| h.ctx.data(|d| d.get_temp::<AllSurroundings>(surroundings_id())).unwrap()[&CanvasHost::main(0)].clone();
         let before = around(&h);
