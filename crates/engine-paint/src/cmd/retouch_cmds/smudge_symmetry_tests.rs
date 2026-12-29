@@ -1,0 +1,202 @@
+//! #35006: Painting symmetry for the Smudge tool (committed strokes, live preview parity,
+//! multi-axis/path symmetry, selection, mask, Sample All Layers, Finger Painting, and undo).
+use super::*;
+use crate::retouch_cmds::LiveRetouchExt;
+
+fn symmetric_bars_session() -> Session {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("layer.new.layer", json!({"name": "Paint"})).unwrap();
+    s.edit("fixture", |doc, active| {
+        let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surface.fill_rect(Rect::new(0, 0, 200, 100), &[1.0, 1.0, 1.0, 1.0]);
+        // Mirrored red bars across x = 100: [20, 40) and [160, 180).
+        surface.fill_rect(Rect::new(20, 20, 40, 80), &[1.0, 0.0, 0.0, 1.0]);
+        surface.fill_rect(Rect::new(160, 20, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    s.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    s
+}
+
+fn layer_pixels(s: &Session) -> Vec<f32> {
+    let st = s.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+}
+
+fn pixel_at(s: &Session, x: i32, y: i32) -> [f32; 4] {
+    let st = s.active().unwrap();
+    let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+    let buf = surf.read_region(Rect::new(x, y, x + 1, y + 1));
+    [buf[0], buf[1], buf[2], buf[3]]
+}
+
+#[test]
+fn vertical_symmetry_smudges_both_sides_in_one_undo_step() {
+    let mut s = symmetric_bars_session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    let before = layer_pixels(&s);
+    let history = s.active().unwrap().history.past_len();
+
+    s.execute("paint.smudge", json!({"points": [[30, 50], [65, 50]], "size": 16, "hardness": 100, "spacing": 25, "strength": 85})).unwrap();
+
+    // Primary drags red rightward into white (around x = 55); mirror drags red leftward into white (around x = 144).
+    let left = pixel_at(&s, 55, 50);
+    let right = pixel_at(&s, 144, 50);
+    assert!(left[1] < 0.7 && left[0] > 0.9, "primary side should smudge red into white: {left:?}");
+    assert!(right[1] < 0.7 && right[0] > 0.9, "mirrored side should smudge red into white: {right:?}");
+    assert!((left[1] - right[1]).abs() < 0.05, "mirrored smudge should match primary side: left={left:?} right={right:?}");
+
+    assert_eq!(s.active().unwrap().history.past_len(), history + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(layer_pixels(&s), before, "undo restores both primary and mirrored sides");
+}
+
+#[test]
+fn radial_mandala_and_path_symmetry_smudge_all_arms() {
+    // 1. Radial (4-way rotation around 100, 100) with finger painting on white canvas.
+    let mut radial = crate::session();
+    radial.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    radial.execute("layer.new.layer", json!({"name": "Radial"})).unwrap();
+    radial
+        .edit("white", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 200), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    radial.tools.foreground = [1.0, 0.0, 0.0, 1.0];
+    radial.execute("paint.setSymmetry", json!({"mode": "radial", "center": [100, 100], "axes": 4})).unwrap();
+    radial.execute("paint.smudge", json!({"points": [[130, 100], [160, 100]], "size": 14, "hardness": 100, "strength": 80, "fingerPainting": true})).unwrap();
+    for (x, y) in [(140, 100), (100, 140), (60, 100), (100, 60)] {
+        let px = pixel_at(&radial, x, y);
+        assert!(px[1] < 0.8 && px[0] > 0.9, "radial arm at ({x}, {y}) should receive smudged red: {px:?}");
+    }
+
+    // 2. Mandala (3 axes => 6 symmetric arms) with finger painting.
+    let mut mandala = crate::session();
+    mandala.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
+    mandala.execute("layer.new.layer", json!({"name": "Mandala"})).unwrap();
+    mandala
+        .edit("white", |doc, active| {
+            doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().fill_rect(Rect::new(0, 0, 200, 200), &[1.0, 1.0, 1.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+    mandala.tools.foreground = [0.0, 0.0, 1.0, 1.0];
+    mandala.execute("paint.setSymmetry", json!({"mode": "mandala", "center": [100, 100], "axes": 3})).unwrap();
+    let sym = mandala.active().unwrap().symmetry.clone().unwrap();
+    let stroke_pts = [StrokePoint::new(135.0, 110.0, 1.0), StrokePoint::new(155.0, 115.0, 1.0)];
+    let reflected = sym.reflected_passes(&stroke_pts);
+    assert_eq!(reflected.len(), 5, "3-axis mandala has 5 mirrored passes");
+    mandala.execute("paint.smudge", json!({"points": [[135, 110], [155, 115]], "size": 12, "hardness": 100, "strength": 85, "fingerPainting": true})).unwrap();
+    for pass in std::iter::once(stroke_pts.to_vec()).chain(reflected) {
+        let mid = pass[0];
+        let px = pixel_at(&mandala, mid.x.round() as i32, mid.y.round() as i32);
+        assert!(px[0] < 0.8 && px[2] > 0.9, "mandala arm at ({:.1}, {:.1}) should receive blue: {px:?}", mid.x, mid.y);
+    }
+
+    // 3. Path symmetry (work path vertical line at x = 100).
+    let mut path_s = symmetric_bars_session();
+    path_s.execute("path.set", json!({"name": "work", "path": {"subpaths": [{"knots": [[100, 0], [100, 100]]}]}})).unwrap();
+    path_s.execute("paint.symmetryFromPath", json!({"name": "work"})).unwrap();
+    path_s.execute("paint.smudge", json!({"points": [[30, 50], [65, 50]], "size": 16, "hardness": 100, "strength": 85})).unwrap();
+    let right = pixel_at(&path_s, 144, 50);
+    assert!(right[1] < 0.7 && right[0] > 0.9, "path symmetry should mirror smudge across work path: {right:?}");
+}
+
+#[test]
+fn live_preview_matches_committed_replay_including_axis_start_and_crossing() {
+    let cases: &[(&str, Vec<[f64; 2]>, bool, bool)] = &[
+        ("off-axis no-smoothing", (0..=10).map(|i| [30.0 + i as f64 * 3.5, 50.0]).collect(), false, false),
+        ("off-axis smoothing", (0..=10).map(|i| [30.0 + i as f64 * 3.5, 50.0]).collect(), true, false),
+        ("finger painting", (0..=8).map(|i| [30.0 + i as f64 * 4.0, 50.0]).collect(), false, true),
+        ("starts on axis", (0..=8).map(|i| [100.0 + i as f64 * 4.0, 50.0]).collect(), false, true),
+        ("crosses axis", (0..=12).map(|i| [82.0 + i as f64 * 3.0, 50.0]).collect(), false, true),
+    ];
+
+    for (name, pts, smoothing, finger) in cases {
+        let mut live_s = symmetric_bars_session();
+        let mut replay_s = symmetric_bars_session();
+        for s in [&mut live_s, &mut replay_s] {
+            s.execute("tools.setBrush", json!({"brush": {"smoothing": {"enabled": smoothing}}})).unwrap();
+            s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+        }
+        let params = json!({
+            "points": pts,
+            "size": 16,
+            "hardness": 100,
+            "spacing": 25,
+            "strength": 60,
+            "fingerPainting": finger,
+        });
+        let mut start = params.clone();
+        start["points"] = json!([pts[0]]);
+        let mut live = LiveDab::begin(&live_s, "paint.smudge", &start).unwrap();
+        for p in &pts[1..] {
+            live.push(&[StrokePoint::new(p[0], p[1], 1.0)]).unwrap();
+        }
+        live_s.offer_live_dab(live).unwrap();
+        let res = live_s.execute("paint.smudge", params.clone()).unwrap();
+        assert_eq!(res["fromLive"], true, "{name}: commit should take live pixels");
+        replay_s.execute("paint.smudge", params).unwrap();
+        assert_eq!(layer_pixels(&live_s), layer_pixels(&replay_s), "{name}: live preview commit must match replay bit-for-bit");
+    }
+
+    // A stroke lying strictly along the vertical axis must not double-smudge.
+    let mut sym_s = symmetric_bars_session();
+    let mut plain_s = symmetric_bars_session();
+    sym_s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    let axis_params = json!({"points": [[100, 20], [100, 80]], "size": 14, "hardness": 100, "strength": 50, "fingerPainting": true});
+    sym_s.execute("paint.smudge", axis_params.clone()).unwrap();
+    plain_s.execute("paint.smudge", axis_params).unwrap();
+    assert_eq!(layer_pixels(&sym_s), layer_pixels(&plain_s), "axis-coincident stroke must not double-smudge");
+
+    // Changing symmetry mid-stroke invalidates the live commit offer.
+    let mut s = symmetric_bars_session();
+    s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    let live = LiveDab::begin(&s, "paint.smudge", &json!({"points": [[30, 50]], "size": 12, "strength": 60})).unwrap();
+    s.execute("paint.symmetryDisable", json!({})).unwrap();
+    assert!(s.offer_live_dab(live).is_err(), "changing symmetry mid-stroke must reject stale live commit");
+}
+
+#[test]
+fn selection_mask_and_sample_all_layers_respect_smudge_symmetry() {
+    // 1. Selection covering only the left half blocks the mirrored right arm.
+    let mut sel_s = symmetric_bars_session();
+    sel_s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    sel_s.execute("select.rect", json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap();
+    let before_right = pixel_at(&sel_s, 144, 50);
+    sel_s.execute("paint.smudge", json!({"points": [[30, 50], [65, 50]], "size": 16, "hardness": 100, "strength": 85})).unwrap();
+    assert!(pixel_at(&sel_s, 55, 50)[1] < 0.7, "selected primary side smudges");
+    assert_eq!(pixel_at(&sel_s, 144, 50), before_right, "unselected mirrored side stays untouched");
+
+    // 2. Layer mask target smudges symmetrically.
+    let mut mask_s = symmetric_bars_session();
+    mask_s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    mask_s
+        .edit("mask fixture", |doc, active| {
+            let mask = doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap();
+            mask.surface.fill_rect(Rect::new(20, 20, 40, 80), &[0.0]);
+            mask.surface.fill_rect(Rect::new(160, 20, 180, 80), &[0.0]);
+            Ok(())
+        })
+        .unwrap();
+    mask_s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    mask_s.execute("paint.smudge", json!({"points": [[30, 50], [65, 50]], "size": 16, "hardness": 100, "strength": 85, "target": "mask"})).unwrap();
+    let st = mask_s.active().unwrap();
+    let mask = st.doc.layer(st.active_layer.unwrap()).unwrap().mask.as_ref().unwrap();
+    let m_left = mask.surface.read_region(Rect::new(55, 50, 56, 51))[0];
+    let m_right = mask.surface.read_region(Rect::new(144, 50, 145, 51))[0];
+    assert!(m_left < 0.7 && m_right < 0.7, "mask smudges symmetrically: left={m_left} right={m_right}");
+
+    // 3. Sample All Layers on an empty top layer pulls colour from below on both sides.
+    let mut all_s = symmetric_bars_session();
+    all_s.execute("layer.new.layer", json!({"name": "Empty Top"})).unwrap();
+    all_s.execute("paint.setSymmetry", json!({"mode": "vertical", "center": [100, 50]})).unwrap();
+    all_s.execute("paint.smudge", json!({"points": [[30, 50], [65, 50]], "size": 16, "hardness": 100, "strength": 85, "sampleAllLayers": true})).unwrap();
+    let top_left = pixel_at(&all_s, 55, 50);
+    let top_right = pixel_at(&all_s, 144, 50);
+    assert!(top_left[3] > 0.5 && top_left[0] > 0.9 && top_left[1] < 0.7, "primary side pulls red from below: {top_left:?}");
+    assert!(top_right[3] > 0.5 && top_right[0] > 0.9 && top_right[1] < 0.7, "mirrored side pulls red from below: {top_right:?}");
+}

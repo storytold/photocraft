@@ -94,7 +94,7 @@ fn preset(app: &PhotocraftApp) -> Option<PresetSymmetry> {
 
 /// Whether Transform Symmetry can open: a painting tool with a symmetry (straight or a path) and nothing else editing.
 pub fn can_transform(app: &PhotocraftApp) -> bool {
-    matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser)
+    matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::Smudge)
         && !crate::canvas::tools::in_gesture(app)
         && app.session.active().is_some_and(|st| st.symmetry.is_some())
         && app.ui.transform.is_none()
@@ -404,7 +404,7 @@ pub fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: egui::Rec
 /// a painting tool is picked and no Transform Symmetry box frames it, unless Hide Symmetry hid them (strokes still
 /// mirror).
 pub(crate) fn shown_guides(app: &PhotocraftApp) -> Option<Symmetry> {
-    if !matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser) || in_box(app) || axis_hidden(app) {
+    if !matches!(app.ui.tool, Tool::Brush | Tool::Pencil | Tool::Eraser | Tool::Smudge) || in_box(app) || axis_hidden(app) {
         return None;
     }
     preset(app).and_then(to_framework)
@@ -445,3 +445,7 @@ mod menu_layout_tests;
 #[cfg(test)]
 #[path = "symmetry_hide_tests.rs"]
 mod hide_tests;
+
+#[cfg(test)]
+#[path = "symmetry_smudge_tests.rs"]
+mod smudge_tests;

@@ -241,6 +241,10 @@ pub(super) fn blur_sharpen_smudge(ui: &mut egui::Ui, app: &mut PhotocraftApp, to
     if tool == Tool::Smudge {
         check(ui, tl!("Finger Painting"), bind_tracked!(app.ui.tool_options => finger_painting), true, None);
         brush_pressure_size(ui, app);
+        let input = crate::symmetry_ui::menu_input(app, ui);
+        if let Some(command) = crate::symmetry_ui::show_menu(&input, ui) {
+            crate::symmetry_ui::pick(app, ui.ctx(), command);
+        }
     }
     // Blur ends with Pressure for Size on its own brush, off by default, as the reference's bar does (#12648).
     if tool == Tool::Blur {
