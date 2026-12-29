@@ -1,6 +1,6 @@
 //! Exercise the Data Sets table through the controls and the accessible rows and cells.
 
-use super::{Cell, VariablesDialog, data_sets_page, value_summary};
+use super::{Cell, LayerRow, VariablesDialog, data_sets_page, value_summary};
 use crate::PhotocraftApp;
 use craft::ui::dialog::StackDialog as _;
 use egui::accesskit::{Role, SortDirection};
@@ -36,7 +36,9 @@ fn harness(with_tabs: bool) -> PageHarness {
         ]
     }))
     .expect("dialog state");
-    let dialog = VariablesDialog::new(state, vec![(3, "Artwork".into(), false), (2, "Mark".into(), false), (1, "Heading".into(), true)]);
+    let layers = [(3, "Artwork", false), (2, "Mark", false), (1, "Heading", true)];
+    let layers = layers.into_iter().map(|(id, name, text)| LayerRow { id, name: name.into(), visibility: true, pixel: !text, text }).collect();
+    let dialog = VariablesDialog::new(state, true, layers);
     let app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let mut ready = false;
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(egui::vec2(800.0, 600.0)).build_ui_state(
@@ -395,4 +397,50 @@ fn summary_preserves_empty_and_short_values_and_understands_foreign_paths() {
     assert_eq!(value_summary(&Cell::Text("/images/été/photo.png".into()), "pixelReplacement"), "/.../photo.png");
     assert_eq!(value_summary(&Cell::Text("first\rsecond".into()), "textReplacement"), "first");
     assert_eq!(value_summary(&Cell::Text("\nsecond".into()), "textReplacement"), "");
+}
+
+#[test]
+fn parking_a_type_rebases_the_selected_row_across_all_its_definitions() {
+    let mut h = page();
+    let ctx = h.ctx.clone();
+    let mut defs = h.state().state.defs.clone();
+    let other = super::VarDef { name: "Other Title".into(), ..defs[0].clone() };
+    defs.insert(1, other);
+    h.state_mut().set_json_field(&ctx, "defs", json!(defs)).unwrap();
+    h.run_steps(2);
+
+    let dialog = h.state_mut();
+    assert_eq!(dialog.table.selected, Some(2));
+    dialog.set_json_field(&ctx, "layer", json!(1)).unwrap();
+    dialog.set_json_field(&ctx, "textReplacement", json!(false)).unwrap();
+    assert_eq!(dialog.table.selected, Some(0));
+    assert_eq!(dialog.state.defs[0].name, "Badge");
+    dialog.set_json_field(&ctx, "textReplacement", json!(true)).unwrap();
+    assert_eq!(dialog.table.selected, Some(0));
+    dialog.set_json_field(&ctx, "layer", json!(2)).unwrap();
+    dialog.set_json_field(&ctx, "visibility", json!(false)).unwrap();
+    assert_eq!(dialog.table.selected, None);
+}
+
+#[test]
+fn flat_edits_fill_new_names_on_display_but_not_on_confirm() {
+    let mut h = page();
+    let ctx = h.ctx.clone();
+    let dialog = h.state_mut();
+    dialog.set_json_field(&ctx, "layer", json!(1)).unwrap();
+    dialog.set_json_field(&ctx, "visibility", json!(true)).unwrap();
+    let name = dialog.state.defs.last().unwrap().name.clone();
+    let answer = dialog.confirm(&ctx).unwrap();
+    assert!(answer.state.data_sets.iter().all(|set| set.values.iter().all(|v| v.variable != name)));
+    h.run_steps(2);
+    for set in &h.state().state.data_sets {
+        assert!(set.values.iter().any(|v| v.variable == name && v.value == Cell::Flag(true)));
+    }
+
+    h.state_mut().set_json_field(&ctx, "visibilityName", json!("Shown")).unwrap();
+    h.run_steps(2);
+    for set in &h.state().state.data_sets {
+        assert!(set.values.iter().any(|v| v.variable == name));
+        assert!(set.values.iter().any(|v| v.variable == "Shown" && v.value == Cell::Flag(true)));
+    }
 }
