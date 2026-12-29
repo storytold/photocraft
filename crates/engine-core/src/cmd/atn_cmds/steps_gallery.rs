@@ -699,7 +699,9 @@ fn default_color(id: &str) -> Option<Descriptor> {
 pub(super) fn gallery_to(id: &str, p: &Value) -> Option<Descriptor> {
     let (code, _, keys) = GALLERY.iter().find(|(_, cmd, _)| *cmd == id)?;
     let allowed: Vec<&str> = keys.iter().map(G::param).chain(["target", RECORDED_EVENT]).collect();
-    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(|(k, v)| v.is_null() || allowed.contains(&k.as_str()))) {
+    // Seed 0 draws a new pattern on every run, as the step without a seed does (#28574).
+    let holds = |(k, v): (&String, &Value)| v.is_null() || allowed.contains(&k.as_str()) || k == "seed" && v.as_f64() == Some(0.0);
+    if !pixel_target(p) || !p.as_object().is_none_or(|m| m.iter().all(holds)) {
         return None;
     }
     let mut d = desc("null").with("GEfk", enm("GEft", code));

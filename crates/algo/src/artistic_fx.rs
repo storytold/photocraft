@@ -1148,8 +1148,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / feature, y as f32 / feature);
-                let dx = (fbm(fx, fy, 91) - 0.5) * 3.0 * reach;
-                let dy = (fbm(fx, fy, 92) - 0.5) * 3.0 * reach;
+                let dx = (fbm(fx, fy, e.noise_seed(91)) - 0.5) * 3.0 * reach;
+                let dy = (fbm(fx, fy, e.noise_seed(92)) - 0.5) * 3.0 * reach;
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }
@@ -1160,8 +1160,8 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / sc, y as f32 / sc);
-                let dx = (vnoise(fx, fy, 91) - 0.5) * 2.0 * rad;
-                let dy = (vnoise(fx, fy, 92) - 0.5) * 2.0 * rad;
+                let dx = (vnoise(fx, fy, e.noise_seed(91)) - 0.5) * 2.0 * rad;
+                let dy = (vnoise(fx, fy, e.noise_seed(92)) - 0.5) * 2.0 * rad;
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
             line_blur3(&mut win.c, w, h, direction(e.choice("strokeDirection")), (g("strokeLength") / 2.0) as usize);
@@ -1331,7 +1331,7 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let share = glow_share(tone[i], amount, clear).max(spread[i]);
-                win.c[i] = mix(win.c[i], bg, clamp01(share + (hash01(x, y, 0, 101) * 2.0 - 1.0) * grain));
+                win.c[i] = mix(win.c[i], bg, clamp01(share + (hash01(x, y, 0, e.noise_seed(101)) * 2.0 - 1.0) * grain));
             }
         }
         F::Glass => {
@@ -1355,8 +1355,8 @@ fn apply_distort(e: &GalleryEffect, win: &mut Win, cover: Option<&[f32]>) -> boo
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 / s, y as f32 / s);
-                let dx = shift(vnoise(fx, fy, 111));
-                let dy = shift(vnoise(fx, fy, 112));
+                let dx = shift(vnoise(fx, fy, e.noise_seed(111)));
+                let dy = shift(vnoise(fx, fy, e.noise_seed(112)));
                 win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
             }
         }

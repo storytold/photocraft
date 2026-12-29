@@ -836,7 +836,8 @@ pub(super) fn gallery_item(f: &SmartFilter) -> Result<Descriptor, String> {
         if let Some(k) = params.as_object().and_then(|o| {
             o.keys().find(|k| {
                 !(is_meta(k)
-                    || ["filter", "params", "visible"].contains(&k.as_str())
+                    // The seed has no place in a PSD, like those of Tiles and Wind.
+                    || ["filter", "params", "visible", "seed"].contains(&k.as_str())
                     || g.settings.iter().any(|(_, ours)| ours == k)
                     || key == "halftonePattern" && *k == "patternType")
             })

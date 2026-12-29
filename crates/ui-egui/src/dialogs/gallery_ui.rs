@@ -9,6 +9,7 @@
 //! smart filter on a smart object). Automation drives the open workspace through
 //! `control::dialogs::workspace_ui`.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,6 +30,7 @@ use craft::ui::runtime::pending::Job;
 use egui::Color32;
 use photocraft_algo::{FilterParams, GALLERY_CATEGORIES, GalleryFilter};
 use photocraft_doc::{DocId, LayerContent, LayerId};
+use photocraft_engine::filters_ext::DRAWN_SEED;
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 use serde_json::{Value, json};
@@ -132,7 +134,7 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().filter(|param| param.key != "seed").map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -149,6 +151,10 @@ pub(crate) struct PcGallerySource {
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
+    /// Where the random patterns of this window's effects come from; the preview and OK share them (#28574, #28770).
+    drawn_seed: u32,
+    /// The setting that holds an effect's drawn seed: a smart filter keeps it, a run on a layer uses it once.
+    seed_key: &'static str,
     /// Fixed artwork used by every filter in the browser.
     thumb_src: Surface,
     /// Keeps the shared thumbnail cache from reusing pictures from an earlier Gallery.
@@ -158,7 +164,7 @@ pub(crate) struct PcGallerySource {
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], seed_key: &'static str, thumb_revision: Revision) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -166,6 +172,8 @@ impl PcGallerySource {
             target,
             foreground: colours[0],
             background: colours[1],
+            drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
+            seed_key,
             thumb_src: thumbnail_sample(),
             thumb_revision,
             catalog: PcCatalog,
@@ -173,8 +181,21 @@ impl PcGallerySource {
         }
     }
 
+    /// `effect` with a drawn seed, if its filter draws a new pattern and it has no seed. The seed belongs to the layer, so
+    /// it stays when other layers move.
+    fn with_seed(&self, effect: &EffectLayer) -> EffectLayer {
+        let mut effect = effect.clone();
+        if GalleryFilter::from_key(&effect.filter).is_some_and(GalleryFilter::draws_new_pattern) && !effect.fields.contains("seed") {
+            let mut hasher = DefaultHasher::new();
+            (self.drawn_seed, effect.id).hash(&mut hasher);
+            effect.fields.set(self.seed_key, i64::from((hasher.finish() as u32).max(1)));
+        }
+        effect
+    }
+
     /// The command params for `effects`: what OK runs and what the preview renders.
     pub(crate) fn command_params(&self, effects: &[EffectLayer]) -> Value {
+        let effects: Vec<EffectLayer> = effects.iter().map(|effect| self.with_seed(effect)).collect();
         let mut effects = serde_json::to_value(effects).unwrap_or(Value::Null);
         map_glow_colors(&mut effects, egui::ecolor::linear_from_gamma);
         let p = json!({
@@ -522,7 +543,11 @@ pub fn open(app: &mut PhotocraftApp) -> Result<(), String> {
         (layer, src.clone(), target)
     };
     let last = app.session.journal.iter().rev().find(|(id, _)| id == KEY).map(|(_, p)| p.clone());
-    let effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
+    let mut effects = last.as_ref().map(|p| effects_from(p, &PcCatalog)).unwrap_or_default();
+    // The window has no Seed field, so a seed a script gave must not fix the pattern of every later run.
+    for effect in &mut effects {
+        effect.fields.remove("seed");
+    }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
     open_on(app, layer, src, target, effects, [fg, bg], None)
 }
@@ -544,7 +569,14 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
-    open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+    let mut effects = effects_from(&p, &PcCatalog);
+    // An effect stored without a seed keeps its fixed pattern; only one added or changed here draws a new one.
+    for effect in effects.iter_mut().filter(|effect| !effect.fields.contains("seed")) {
+        if GalleryFilter::from_key(&effect.filter).is_some_and(GalleryFilter::draws_new_pattern) {
+            effect.fields.set("seed", 0i64);
+        }
+    }
+    open_on(app, layer, src, json!("pixels"), effects, [fg, bg], Some(index))
 }
 
 fn open_on(
@@ -566,7 +598,8 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let seed_key = if smart_filter.is_some() { "seed" } else { DRAWN_SEED };
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, seed_key, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

@@ -11,7 +11,55 @@ use photocraft_algo::{FilterParams, GalleryEffect, GalleryFilter, GalleryParamKi
 use serde_json::{Map, Value, json};
 
 use crate::commands::CommandSpec;
+use crate::filters_ext::DRAWN_SEED;
 use crate::{EngineError, Result, Session};
+
+/// The command that applies a whole stack.
+pub(crate) const GALLERY: &str = "filter.filterGallery";
+
+/// Whether `id` is the command of a single gallery filter that draws a new pattern on every run.
+pub(crate) fn draws_new_pattern(id: &str) -> bool {
+    id.strip_prefix("filter.gallery.").and_then(GalleryFilter::from_key).is_some_and(GalleryFilter::draws_new_pattern)
+}
+
+/// The settings of each effect in the stack `p` whose filter draws a new pattern.
+fn random_effects(p: &mut Value) -> impl Iterator<Item = &mut serde_json::Map<String, Value>> {
+    let effects = p.get_mut("effects").and_then(Value::as_array_mut).into_iter().flatten();
+    effects.filter_map(|item| {
+        let filter = item.get("filter").and_then(Value::as_str).and_then(GalleryFilter::from_key);
+        filter.filter(|filter| filter.draws_new_pattern())?;
+        let nested = item.get("params").is_some_and(Value::is_object);
+        if nested { item["params"].as_object_mut() } else { item.as_object_mut() }
+    })
+}
+
+/// The seed an effect names, else the one the gallery window drew for its preview, else 0.
+fn effect_seed(p: &Value) -> u32 {
+    match crate::filters_ext::seed(p) {
+        0 => p.get(DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
+        seed => seed,
+    }
+}
+
+/// Gives each effect of the stack `p` that draws a new pattern and has no seed one of its own, so a smart filter keeps its
+/// pattern.
+pub(crate) fn resolve_seeds(p: &mut Value) {
+    let fresh = crate::filters_ext::fresh_seed();
+    for (k, params) in random_effects(p).enumerate() {
+        let settings = Value::Object(std::mem::take(params));
+        let seed = Some(effect_seed(&settings)).filter(|seed| *seed != 0).unwrap_or_else(|| fresh.wrapping_add(k as u32).max(1));
+        if let Value::Object(settings) = settings {
+            *params = settings;
+        }
+        params.remove(DRAWN_SEED);
+        params.insert("seed".into(), json!(seed));
+    }
+}
+
+/// Removes the seeds that the gallery window drew from the stack `p`, which is about to be journaled.
+pub(crate) fn forget_drawn_seeds(p: &mut Value) {
+    random_effects(p).for_each(|params| drop(params.remove(DRAWN_SEED)));
+}
 
 /// Straight RGBA colour from `[r, g, b(, a)]` (0–1) or `#rrggbb`.
 fn colour(v: Option<&Value>) -> Option<[f32; 4]> {
@@ -54,6 +102,9 @@ pub fn effect_from_json(filter: GalleryFilter, p: &Value, fallback: &Value) -> G
     }
     if let Some(c) = pick("glowColor") {
         e.color = c;
+    }
+    if filter.draws_new_pattern() {
+        e.seed = effect_seed(p);
     }
     e
 }
@@ -264,3 +315,6 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod random_pattern_tests;
