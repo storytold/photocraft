@@ -69,6 +69,7 @@ impl PhotocraftApp {
             monitors: Default::default(),
             thumbnail_cache: std::sync::Arc::new(std::sync::Mutex::new(crate::home_recent_ui::ThumbnailCache::default())),
             canvas_tools: Default::default(),
+            selected_slice: None,
             live_stroke: None,
             waiting_edit: None,
             committed_stroke: None,

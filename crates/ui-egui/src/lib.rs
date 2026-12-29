@@ -421,6 +421,8 @@ pub struct PhotocraftApp {
     /// The canvas tools' own state: every tool family's gesture, hover and option state
     /// (`canvas::tools`).
     pub(crate) canvas_tools: canvas::tools::CanvasTools,
+    /// Which stored slice the slice selection is. Not in `canvas_tools`, which is out of the app while the tools run.
+    selected_slice: Option<tools::slice_ui::SelectedSlice>,
     /// Brush/Eraser stroke being drawn, rendered by the engine (see `canvas::LiveStroke`).
     live_stroke: Option<canvas::LiveStroke>,
     /// The edit of the last strokes while the panels wait to show it (`panels::region_versions::finish_stroke`).

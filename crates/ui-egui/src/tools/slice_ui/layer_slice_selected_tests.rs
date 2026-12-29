@@ -150,3 +150,70 @@ fn another_document_shows_no_selected_frame() {
     app.ui.slices.selected = None;
     assert_eq!(shown.len(), frames_of(&mut app, 1).len());
 }
+
+/// Whether the Move tool shows a slice as selected.
+fn shows_selected(app: &mut PhotocraftApp) -> bool {
+    app.ui.tool = Tool::Move;
+    let shown = frames(app).len();
+    let number = app.ui.slices.selected.take();
+    let unselected = frames(app).len();
+    app.ui.slices.selected = number;
+    shown > unselected
+}
+
+#[test]
+fn a_slice_made_earlier_shows_as_selected_once_slice_select_picks_it() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    let first = app.ui.slices.selected.unwrap();
+    filled_layer(&mut app, [20, 220, 60, 40]);
+    app.run(COMMAND, json!({})).unwrap();
+    app.ui.tool = Tool::SliceSelect;
+    let center = slices::resolve(&app.session.active().unwrap().doc).into_iter().find(|slice| slice.number == first).unwrap().rect;
+    let (x, y) = (f64::from(center.x0 + 5), f64::from(center.y0 + 5));
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Down { x, y, pressure: 1.0 }, egui::Modifiers::NONE);
+    crate::canvas::tool_event(&mut app, crate::canvas::ToolEvent::Up { x, y }, egui::Modifiers::NONE);
+    assert_eq!(selected(&app), Some(SliceOrigin::Layer));
+    assert!(shows_selected(&mut app));
+}
+
+#[test]
+fn a_promoted_slice_does_not_show_as_selected_with_other_tools() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    assert!(shows_selected(&mut app));
+    app.ui.tool = Tool::SliceSelect;
+    run_command(&mut app, SliceCommand::Promote);
+    assert_eq!(selected(&app), Some(SliceOrigin::User));
+    assert!(!shows_selected(&mut app));
+}
+
+/// A slice above or left of the selected one takes over its number. The selection stays with its slice.
+#[test]
+fn the_selection_follows_its_slice_when_the_numbers_change() {
+    let mut app = app();
+    app.ui.tool = Tool::SliceSelect;
+    draw(&mut app, DocRect::new(200.0, 200.0, 260.0, 260.0));
+    let (number, id) = (app.ui.slices.selected.unwrap(), resolved(&app, app.ui.slices.selected.unwrap()).unwrap().id);
+    // Two layers' slices at once: the selection is the user slice's still, which has another number now.
+    let first = active_layer(&app);
+    filled_layer(&mut app, [20, 20, 60, 40]);
+    app.run("layer.select", json!({"layer": first, "mode": "add"})).unwrap();
+    app.run(COMMAND, json!({})).unwrap();
+    assert!(resolved(&app, number).unwrap().id != id, "the old number is another slice");
+    run_command(&mut app, SliceCommand::Delete);
+    let left = &app.session.active().unwrap().doc.slices.list;
+    assert_eq!(left.len(), 2, "one slice went");
+    assert!(left.iter().all(|slice| Some(slice.id) != id), "the selected one");
+}
+
+#[test]
+fn another_document_has_no_selected_slice() {
+    let mut app = app();
+    app.run(COMMAND, json!({})).unwrap();
+    app.run("image.duplicate", json!({})).unwrap();
+    app.ui.tool = Tool::SliceSelect;
+    run_command(&mut app, SliceCommand::Delete);
+    assert_eq!(app.session.active().unwrap().doc.slices.list.len(), 1, "the slice of the other document stays");
+    assert_eq!(app.ui.slices.selected, None);
+}
