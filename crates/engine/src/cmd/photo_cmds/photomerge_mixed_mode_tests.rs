@@ -17,7 +17,7 @@ fn mixed_eight_bit_sources_keep_rgb_and_gray_samples_in_either_order() {
         for doc in if reverse { [rgb, gray] } else { [gray, rgb] } {
             session.add_document(doc, None);
         }
-        session.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "auto", "blend": false})).unwrap();
+        photomerge(&mut session, &json!({"useOpenDocuments": true, "layout": "auto", "blend": false})).unwrap();
         let doc = &session.active().unwrap().doc;
         assert_eq!(doc.pixel_format(), PixelFormat::RGBA8);
         assert_eq!(doc.icc_profile.as_ref(), Some(&rgb_profile));

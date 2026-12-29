@@ -54,7 +54,7 @@ fn overlapping_whole_pixel_tiles_keep_exact_bounds_and_coverage() {
             for x in [0, 200, 400] {
                 session.add_document(tile(&pixels, x, ColorMode::Rgb, SampleType::U8), None);
             }
-            let result = session.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": layout, "blend": blend})).unwrap();
+            let result = photomerge(&mut session, &json!({"useOpenDocuments": true, "layout": layout, "blend": blend})).unwrap();
             let doc = &session.active().unwrap().doc;
             assert_eq!(doc.size, Size::new(700, 300), "{layout} blend={blend}: {result}");
             for x in [0, 200, 400] {
@@ -95,7 +95,7 @@ fn tone_shifted_panorama_stays_at_whole_pixel_positions() {
         for (source, x, mode) in [(&pixels, 0, ColorMode::Rgb), (middle, 200, mode), (&pixels, 400, ColorMode::Rgb)] {
             session.add_document(tile(source, x, mode, SampleType::U8), None);
         }
-        let result = session.execute("file.automate.photomerge", json!({"useOpenDocuments": true, "layout": "auto"})).unwrap();
+        let result = photomerge(&mut session, &json!({"useOpenDocuments": true, "layout": "auto"})).unwrap();
         let doc = &session.active().unwrap().doc;
         assert_eq!(doc.size, Size::new(700, 300), "{mode:?}: {result}");
         for x in [0, 200, 400] {
