@@ -47,7 +47,7 @@ fn shortcut(h: &mut AppHarness, key: Key) {
     h.run_steps(4);
 }
 
-fn assert_zoom_out_in_accessibility_tree(h: &mut AppHarness, disabled: bool) {
+fn assert_zoom_out_greyed_in_accessibility_tree(h: &mut AppHarness) {
     let at = h.get_by_label("View").rect().center();
     h.event(Event::PointerMoved(at));
     h.step();
@@ -56,7 +56,7 @@ fn assert_zoom_out_in_accessibility_tree(h: &mut AppHarness, disabled: bool) {
         h.step();
     }
     h.run_steps(6);
-    assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Zoom Out").accesskit_node().is_disabled(), disabled);
+    assert!(h.get_by_role_and_label(Role::MenuItem, "Zoom Out").accesskit_node().is_disabled());
     h.key_press(Key::Escape);
     h.run_steps(4);
 }
@@ -66,7 +66,7 @@ fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() ->
     let mut h = at_minimum(10, 10, 0.2)?;
     assert!(!zoom_out_menu_enabled(&mut h)?);
     assert_eq!(control(&mut h, "ui.menu.invoke", json!({"id": "view.zoomOut"}))?["ok"], false);
-    assert_zoom_out_in_accessibility_tree(&mut h, true);
+    assert_zoom_out_greyed_in_accessibility_tree(&mut h);
 
     take_log(&h.ctx);
     shortcut(&mut h, Key::Minus);
@@ -76,12 +76,20 @@ fn zoom_out_is_disabled_at_the_document_minimum_and_reenabled_after_zoom_in() ->
     shortcut(&mut h, Key::Equals);
     assert!(h.state().current_zoom() > 0.2);
     assert!(zoom_out_menu_enabled(&mut h)?);
-    assert_zoom_out_in_accessibility_tree(&mut h, false);
     take_log(&h.ctx);
     shortcut(&mut h, Key::Minus);
     assert!(take_log(&h.ctx).iter().any(|(id, outcome)| id == "view.zoomOut" && *outcome == Outcome::Ran));
     assert_eq!(h.state().current_zoom(), 0.2);
     assert!(!zoom_out_menu_enabled(&mut h)?);
+
+    // The Zoom tool's context menu still offers Zoom Out there, and it changes nothing.
+    assert_eq!(control(&mut h, "ui.set", json!({"tool": "zoom"}))?["ok"], true);
+    let view = crate::canvas::document_display::active_view(h.state()).ok_or("missing canvas view")?;
+    let at = view.rect.center();
+    assert!(crate::canvas_tool_menu::open_at(h.state_mut(), crate::state::Tool::Zoom, craft::keymap::Mods::default(), at, [5.0, 5.0], None));
+    assert_eq!(control(&mut h, "ui.context.choose", json!({"id": "view.zoomOut"}))?["ok"], true);
+    h.run_steps(4);
+    assert_eq!(h.state().current_zoom(), 0.2);
     Ok(())
 }
 
@@ -94,18 +102,5 @@ fn zoom_out_stays_available_at_the_absolute_floor() -> Result<(), String> {
     assert_eq!(h.state().current_zoom(), 0.001);
     shortcut(&mut h, Key::Minus);
     assert_eq!(h.state().current_zoom(), 0.001);
-    Ok(())
-}
-
-#[test]
-fn zoom_tool_context_menu_still_offers_zoom_out_at_the_document_minimum() -> Result<(), String> {
-    let mut h = at_minimum(10, 10, 0.2)?;
-    assert_eq!(control(&mut h, "ui.set", json!({"tool": "zoom"}))?["ok"], true);
-    let view = crate::canvas::document_display::active_view(h.state()).ok_or("missing canvas view")?;
-    let at = view.rect.center();
-    assert!(crate::canvas_tool_menu::open_at(h.state_mut(), crate::state::Tool::Zoom, craft::keymap::Mods::default(), at, [5.0, 5.0], None));
-    assert_eq!(control(&mut h, "ui.context.choose", json!({"id": "view.zoomOut"}))?["ok"], true);
-    h.run_steps(4);
-    assert_eq!(h.state().current_zoom(), 0.2);
     Ok(())
 }

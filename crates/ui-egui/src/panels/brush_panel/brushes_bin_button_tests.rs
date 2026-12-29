@@ -85,12 +85,17 @@ fn the_bin_deletes_the_clicked_preset_and_keeps_the_others() {
 
 #[test]
 fn the_bin_deletes_the_highlighted_row_and_not_the_loaded_preset() {
-    // A click with the command key and a right-click move the highlight without loading the preset.
+    // Clicks with the command key (Gamma joins the selection, Alpha leaves it) and a right-click move the highlight
+    // without loading the preset.
     for (button, modifiers) in [(PointerButton::Primary, Modifiers::COMMAND), (PointerButton::Secondary, Modifiers::NONE)] {
         let mut h = panel_over(PresetView::List, &["Alpha", "Beta", "Gamma"]);
         click_row(&mut h, "Alpha");
         let gamma = rows(&h, "Gamma")[0];
         click_with(&mut h, gamma, button, modifiers);
+        if modifiers.command {
+            let alpha = rows(&h, "Alpha")[0];
+            click_with(&mut h, alpha, button, modifiers);
+        }
         h.key_press(egui::Key::Escape);
         h.run_steps(3);
         assert_eq!(h.state().session.tools.current_preset.as_deref(), Some("Alpha"), "{button:?}: Alpha stays loaded");
@@ -107,6 +112,37 @@ fn the_bin_deletes_nothing_and_says_why_when_no_row_is_highlighted() {
     click_bin(&mut h);
     assert_eq!(names(&h), ["Alpha", "Beta"]);
     assert_eq!(h.state().ui.status, "Select the brush to delete first.");
+}
+
+/// A brush selected in a group that was closed after it is not deleted unseen, and the message does not claim that nothing
+/// is selected.
+#[test]
+fn the_bin_does_not_ask_to_select_a_brush_that_a_closed_group_hides() {
+    for view in [PresetView::List, PresetView::Grid] {
+        let mut h = panel_over(view, &["Alpha", "Beta"]);
+        click_bin(&mut h);
+        let none_selected = h.state().ui.status.clone();
+        click_row(&mut h, "Beta");
+        h.state_mut().ui.brushes_panel.toggled.insert(BrushKey::Folder { group: "Kit".into(), folder: Vec::new() });
+        h.run_steps(4);
+        assert!(rows(&h, "Beta").is_empty(), "{view:?}: the group is closed");
+        h.state_mut().ui.status.clear();
+        click_bin(&mut h);
+        assert_eq!(names(&h), ["Alpha", "Beta"], "{view:?}");
+        let said = h.state().ui.status.clone();
+        assert!(!said.is_empty() && said != none_selected, "{view:?}: {said}");
+    }
+}
+
+/// The picker's bin never names a preset, so asking to select one first would be wrong there.
+#[test]
+fn the_picker_does_not_ask_to_select_a_brush() {
+    let mut h = panel_over(PresetView::List, &["Alpha", "Beta"]);
+    click_row(&mut h, "Beta");
+    let before = h.state().ui.status.clone();
+    run_picks(h.state_mut(), vec![BrushPick::List(PresetEvent::Footer(PresetFooterEvent::Delete))], &[]);
+    assert_eq!(h.state().ui.status, before);
+    assert_eq!(names(&h), ["Alpha", "Beta"]);
 }
 
 #[test]
@@ -153,6 +189,35 @@ fn the_bin_deletes_the_highlighted_one_of_two_presets_with_the_same_name() {
         click_bin(&mut h);
         assert_eq!(names(&h).len(), if shown.is_empty() { 2 } else { 1 }, "row {row}: highlighted {shown:?}");
     }
+}
+
+/// A delete shifts the occurrences of the later presets with that name, which their keys name them by. The question
+/// that several selected presets are deleted by (#27161) is answered in the whole app, which draws its dialogs.
+#[test]
+fn the_bin_deletes_each_selected_preset_of_several_with_the_same_name() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", serde_json::json!({"width": 200, "height": 150})).expect("a document");
+    let mut presets: Vec<BrushPreset> = ["Twin", "Beta", "Twin", "Twin"].iter().map(|name| kit(name)).collect();
+    for (at, angle) in [(0, 10.0), (2, 20.0), (3, 30.0)] {
+        presets[at].brush.angle = angle;
+    }
+    *app.session.tools.presets = Arc::new(presets);
+    app.session.tools.current_preset = None;
+    app.ui.brushes_panel.view = PresetView::List;
+    app.run("window.panel.brushes", serde_json::json!({})).expect("the Brushes panel shows");
+    let mut h = crate::input::shortcut_dispatch::tests::app_harness(app);
+    h.run_steps(4);
+    click_row(&mut h, "Twin");
+    let second = rows(&h, "Twin")[1];
+    click_with(&mut h, second, PointerButton::Primary, Modifiers::COMMAND);
+    let panel = crate::panel_docking::probe::group_rect(&h, "brushes").expect("the Brushes panel is drawn");
+    let bin =
+        h.query_all_by_role_and_label(Role::Button, "Delete").map(|node| node.rect()).find(|rect| panel.contains(rect.center())).expect("the bin").center();
+    click_with(&mut h, bin, PointerButton::Primary, Modifiers::NONE);
+    crate::input::shortcut_dispatch::tests::tap(&mut h, egui::Key::Enter, Modifiers::NONE);
+    let twins: Vec<f32> = h.state().session.tools.presets.iter().filter(|p| p.name == "Twin").map(|p| p.brush.angle).collect();
+    assert_eq!(twins, [30.0], "the one that was not selected stays");
+    assert_eq!(names(&h), ["Beta", "Twin"], "Beta, between two selected ones, stays");
 }
 
 #[test]

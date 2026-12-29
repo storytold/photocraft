@@ -39,7 +39,7 @@ use craft::window::system::NoWindows as Desktop;
 use craft::window::system::SystemWindows as Desktop;
 use craft::window::system::{NoWindows, WindowSystem};
 use photocraft_engine::Session;
-use photocraft_engine::prefs::{AppearanceMode, Preferences, TransformationValues, UiDensity, UiFontSize};
+use photocraft_engine::prefs::{AppearanceMode, HighlightColor, Preferences, TransformationValues, UiDensity, UiFontSize};
 use serde_json::Value;
 
 use super::PhotocraftApp;
@@ -111,6 +111,7 @@ pub(crate) fn install(
     // Ahead of the runtime, to read each pass's input before it appends injected steps.
     ctx.add_plugin(crate::canvas::tools::PersonPress);
     ctx.add_plugin(crate::type_tool::WindowKeypadEnter);
+    ctx.add_plugin(crate::shortcut_dispatch::NoteKeyPress);
     ctx.add_plugin(crate::shortcuts::WakeMainWindow);
     ctx.add_plugin(crate::panels::preset_browser::TabAfterClick);
     match embed::install(ctx, spec, fonts) {
@@ -363,6 +364,15 @@ fn number_field_sizes(size: UiFontSize) -> &'static Arc<AppSizes> {
     }
 }
 
+/// [`base_root`] in the app's theme and mode, with the selected rows `highlight` asks for (#25950).
+fn themed_root(theme: &AppTheme, highlight: HighlightColor) -> RootEnv {
+    let root = match theme.definition(highlight) {
+        Some(def) => base_root().library_theme(def),
+        None => base_root().theme(theme.id().clone()),
+    };
+    root.mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
+}
+
 /// The root values PhotoCraft gives the runtime before the theme, mode, scale and direction: the
 /// contrast, size and sizes a theme's tokens resolve under.
 fn base_root() -> RootEnv {
@@ -436,6 +446,8 @@ struct CatalogLayout {
     shared: Option<SharedCycleOverrides>,
     toolbar: photocraft_engine::prefs::ToolbarCustomization,
     legacy_undo: bool,
+    /// Whether another command holds the Lock Layers dialog's key, which decides that row's default.
+    lock_layers_key_taken: bool,
 }
 
 impl CatalogLayout {
@@ -453,6 +465,7 @@ impl CatalogLayout {
                 .then(|| SharedCycleOverrides { primary: prefs.shortcuts.clone(), alternate: prefs.alternate_shortcuts.clone() }),
             toolbar: prefs.toolbar.clone(),
             legacy_undo: prefs.legacy_undo_keys,
+            lock_layers_key_taken: crate::shortcut_dispatch::lock_layers_key_taken(app),
         }
     }
 }
@@ -527,7 +540,7 @@ impl Framework {
         &mut self,
         session: &mut Session,
         ctx: &egui::Context,
-        theme: &AppTheme,
+        root: RootEnv,
         gate: craft::ui::runtime::commands::CommandGate,
         latched: craft::keymap::Mods,
         shortcuts_repeat: bool,
@@ -539,12 +552,7 @@ impl Framework {
             self.host = Arc::new(build_host(&self.sections, lang, self.files.as_ref(), i18n::framework_i18n()));
         }
         let rtl = crate::direction::is_rtl();
-        let root = match theme.library() {
-            Some(def) => base_root().library_theme(Arc::clone(def)),
-            None => base_root().theme(theme.id().clone()),
-        };
         let mut root = root
-            .mode(if theme.is_dark() { ModeChoice::Dark } else { ModeChoice::Light })
             .scale(Scale::new(crate::prefs_ui::interface_zoom(session.prefs().interface.ui_scale, ctx)))
             .direction(if rtl { Direction::Rtl } else { Direction::Ltr })
             .density(suite_size(session.prefs().interface.density));
@@ -961,6 +969,7 @@ impl PhotocraftApp {
         self.framework.held_states = held;
         let gate = crate::menus::command_gate(self);
         let latched = self.ui.shell.latched;
+        let root = themed_root(&self.ui.theme, crate::prefs_ui::shown_highlight(self));
         crate::shortcut_dispatch::update_view_shortcut_target(self, ctx);
         embed::before_input(ctx, |output: FrameOutput| {
             crate::shortcut_dispatch::record_chrome_toggles(ctx, &output.chrome_toggles);
@@ -968,7 +977,7 @@ impl PhotocraftApp {
             self.framework.declined.extend(output.declined);
             self.framework.delivered.extend(output.delivered);
             self.framework.refused |= output.refused;
-            self.framework.frame_input(&mut self.session, ctx, &self.ui.theme, gate, latched, shortcuts_repeat)
+            self.framework.frame_input(&mut self.session, ctx, root, gate, latched, shortcuts_repeat)
         });
     }
 
