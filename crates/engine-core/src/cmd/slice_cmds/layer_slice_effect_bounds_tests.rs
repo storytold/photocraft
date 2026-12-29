@@ -1,0 +1,45 @@
+use super::*;
+use photocraft_doc::Effect;
+
+#[test]
+fn a_slice_follows_the_shadow_without_growing_on_the_opposite_side() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width":600,"height":400})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let pixels = Rect::new(450, 40, 530, 120);
+    s.edit("Square", |doc, active| {
+        doc.global_light.angle = 90.0;
+        let layer = doc.layer_mut(active.unwrap()).unwrap();
+        layer.surface_mut().unwrap().fill_rect(pixels, &[1.0, 0.0, 0.0, 1.0]);
+        let mut fx = Effect::default_drop_shadow();
+        let Effect::DropShadow(shadow) = &mut fx else { unreachable!() };
+        shadow.use_global_light = true;
+        shadow.distance = 10.0;
+        shadow.spread = 0.0;
+        shadow.size = 5.0;
+        layer.effects.enabled = true;
+        layer.effects.items.push(fx);
+        Ok(())
+    })
+    .unwrap();
+    let created = s.execute("layer.newLayerBasedSlice", json!({})).unwrap();
+    assert_eq!(created["rect"], json!([445, 40, 90, 95]));
+    let bounds = |s: &Session| s.active().unwrap().doc.slices.list[0].rect;
+    assert_eq!(bounds(&s), Rect::new(445, 40, 535, 135));
+    for (hidden, remove, expected) in [(false, false, Rect::new(435, 35, 530, 125)), (true, false, pixels), (false, true, pixels)] {
+        s.edit("Change shadow", |doc, active| {
+            doc.global_light.angle = 0.0;
+            let effects = &mut doc.layer_mut(active.unwrap()).unwrap().effects;
+            effects.enabled = !hidden;
+            if remove {
+                effects.items.clear();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let history = s.active().unwrap().history.past_len();
+        s.execute("slice.list", json!({})).unwrap();
+        assert_eq!(bounds(&s), expected);
+        assert_eq!(s.active().unwrap().history.past_len(), history);
+    }
+}

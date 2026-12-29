@@ -63,10 +63,14 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 
 /// Bounds of a layer's pixels plus its layer effects (groups: the union of their children).
 pub fn layer_bounds(l: &Layer) -> Rect {
+    layer_bounds_with_light(l, &photocraft_doc::GlobalLight::default())
+}
+
+fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Rect {
     let own = match &l.content {
         LayerContent::Group(g) => match &g.artboard {
             Some(a) => a.rect,
-            None => g.children.iter().filter(|c| c.visible).map(layer_bounds).fold(Rect::EMPTY, |a, b| {
+            None => g.children.iter().filter(|c| c.visible).map(|c| layer_bounds_with_light(c, light)).fold(Rect::EMPTY, |a, b| {
                 if a.is_empty() {
                     b
                 } else if b.is_empty() {
@@ -81,12 +85,23 @@ pub fn layer_bounds(l: &Layer) -> Rect {
     if own.is_empty() || !photocraft_compose::effects::has_effects(l) {
         return own;
     }
+    // A slice includes the translated shadow, without the compositor's safety
+    // padding. Keep the previous bounds for other effects and combinations.
+    let mut enabled = l.effects.items.iter().filter(|e| e.enabled());
+    if let (Some(photocraft_doc::Effect::DropShadow(shadow)), None) = (enabled.next(), enabled.next())
+        && shadow.spread == 0.0
+        && shadow.distance.abs() < i32::MAX as f32
+        && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
+    {
+        let radius = photocraft_compose::effects::bounded_distant_shadow(shadow).size.ceil() as i32;
+        return own.union(&offset.destination(own.inflate(radius)));
+    }
     own.inflate(photocraft_compose::effects::margin(l))
 }
 
 fn layer_slice_rect(doc: &Document, s: &Slice) -> Option<Rect> {
     let l = doc.layer(s.layer?)?;
-    let b = layer_bounds(l);
+    let b = layer_bounds_with_light(l, &doc.global_light);
     let [t, le, bo, r] = s.outsets;
     Some(if b.is_empty() { b } else { Rect::new(b.x0.saturating_sub(le), b.y0.saturating_sub(t), b.x1.saturating_add(r), b.y1.saturating_add(bo)) })
 }
@@ -753,7 +768,7 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
     if d.doc.slices.list.iter().any(|sl| sl.layer == Some(layer)) {
         return Err(bad(cmd, "the layer already has a layer-based slice"));
     }
-    let rect = layer_bounds(l);
+    let rect = layer_bounds_with_light(l, &d.doc.global_light);
     if rect.is_empty() {
         return Err(EngineError::Other("Could not create a layer based slice because the layer is empty".into()));
     }
@@ -764,7 +779,7 @@ fn layer_based(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         let l = d.doc.layer(other).ok_or(EngineError::NoLayer(other))?;
-        let r = layer_bounds(l);
+        let r = layer_bounds_with_light(l, &d.doc.global_light);
         // Mixed selections with an ineligible layer retain the single-layer behaviour.
         if r.is_empty() || d.doc.is_background(other) || d.doc.slices.list.iter().any(|sl| sl.layer == Some(other)) {
             bounds.truncate(1);
@@ -911,6 +926,9 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "slice_cmds/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod layer_slice_effect_bounds_tests;
 
 #[cfg(test)]
 #[path = "slice_cmds/divide_rounding_tests.rs"]
