@@ -501,7 +501,7 @@ fn finish_open_raw(
     if let Err(e) = apply_raw_conversions(app, index, d) {
         crate::notices::error(app, format!("{}: {e}", raw.name));
     }
-    mark_unmodified(app, index);
+    finish_open_history(app, index);
     Ok(result)
 }
 
@@ -596,6 +596,37 @@ fn mark_unmodified(app: &mut PhotocraftApp, index: usize) {
     app.sync_views();
 }
 
+/// Collapse the develop and workflow conversion steps into the single opening history state
+/// ("Open", or "Open As Smart Object" when opened as a smart object), update the opening
+/// snapshot to the developed document, and mark the document unmodified (#28613).
+fn finish_open_history(app: &mut PhotocraftApp, index: usize) {
+    let active = app.session.active_index();
+    let used = app.session.use_order();
+    app.session.set_active(index);
+    if let Some(st) = app.session.active_mut() {
+        let smart = st.doc.layers.len() == 1 && matches!(st.doc.layers[0].content, photocraft_doc::LayerContent::Smart(_));
+        st.history.clear();
+        st.history.set_current_label(if smart { "Open As Smart Object" } else { "Open" });
+        if st.snapshots().iter().any(|snap| snap.id == 0) {
+            let doc = st.doc.clone();
+            let active_layer = st.active_layer;
+            let selected_layers = st.selected_layers.clone();
+            if let Some(first) = st.snapshots_mut().iter_mut().find(|snap| snap.id == 0) {
+                first.doc = doc;
+                first.layers.active = active_layer;
+                first.layers.selected = selected_layers;
+            }
+        }
+        st.coalesce = None;
+        st.saved_revision = st.revision;
+    }
+    if let Some(i) = active {
+        app.session.set_active(i);
+        app.session.restore_use_order(used);
+    }
+    app.sync_views();
+}
+
 /// A no-dialog open can start a sensor job followed by a filter job. Each completion
 /// transfers the event to the next job, or fires it for the original document once unlocked.
 pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::DocId) {
@@ -642,7 +673,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 app.session.restore_use_order(used);
             }
             if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
-                mark_unmodified(app, index);
+                finish_open_history(app, index);
             }
             app.sync_views();
         }
@@ -796,3 +827,7 @@ mod read_tests {
         assert_eq!(bytes.unwrap(), vec![5u8; 6]);
     }
 }
+
+#[cfg(test)]
+#[path = "open_history_tests.rs"]
+mod open_history_tests;
