@@ -2851,6 +2851,11 @@ pub struct Preferences {
     /// Recently Used Colors (`"#rrggbb"`, newest first), shown by the shape Fill and Stroke
     /// popovers and kept between sessions as in Photoshop. Owned by the shell.
     pub recent_colors: Vec<String>,
+    /// The brush presets used last (names, newest first), shown by Window › Recent Brushes. Owned by the shell.
+    pub recent_brushes: Vec<String>,
+    /// The brush presets pinned in Window › Recent Brushes (names, in the order they were pinned). A pinned brush is
+    /// not in `recent_brushes`. Owned by the shell.
+    pub pinned_brushes: Vec<String>,
     /// File › Scripts › Script Events Manager: event → script bindings.
     pub script_events: ScriptEvents,
     /// Layer Mask Display Options: the layer mask rubylith's colour and opacity.

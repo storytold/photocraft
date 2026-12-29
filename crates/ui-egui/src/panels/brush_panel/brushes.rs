@@ -203,7 +203,7 @@ fn picture(cx: &ContentPainterCx, rect: Rect, key: impl Hash + 'static, image: i
 
 /// How one preset paints its tip and its stroke; the framework texture store caches both by signature. Both
 /// signatures are taken here, once per build of the rows, so a paint only reads them.
-fn paint_of(b: &BrushSettings) -> BrushRowPaint {
+pub(super) fn paint_of(b: &BrushSettings) -> BrushRowPaint {
     let brush = b.clone();
     let stroke_sig = brush_preview::preview_sig(b);
     let stroke = FacePaint::new(stroke_sig, move |cx, rect| {

@@ -1776,7 +1776,7 @@ pub(crate) fn load_at_launch(app: &mut PhotocraftApp, saved: &Value) {
 
 /// The workspace of a saved layout, fitted to the registry. A save that predates the toolbar panel brings the toolbar's
 /// old chrome flags over once ([`migrate_toolbar`]).
-fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
+pub(crate) fn loaded(app: &PhotocraftApp, saved: &Value) -> Workspace {
     let default = registry::default_workspace();
     let toolbar = TOOLBAR.to_owned();
     let mut predates_toolbar = false;

@@ -253,6 +253,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
         run: super::brush_panel::run_fired,
         ..panel("brushSettings", || tl!("Brush Settings").to_string(), "brush_cleaning", 70.0, super::brush_settings::brush_settings)
     },
+    floating("recentBrushes", || tl!("Recent Brushes").to_string(), "star", [300.0, 420.0], super::brush_panel::recent::panel),
     PanelEntry {
         rows: super::preset_browser::styles_rows,
         states: super::preset_browser::styles_source_states,

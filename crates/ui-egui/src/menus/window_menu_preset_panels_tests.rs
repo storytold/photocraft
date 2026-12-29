@@ -7,8 +7,8 @@ use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply};
 
 /// The issue's six, then the other registered panels that were greyed for the same reason.
-const PANELS: [&str; 10] =
-    ["gradients", "patterns", "styles", "shapes", "toolPresets", "cloneSource", "glyphs", "characterStyles", "paragraphStyles", "timeline"];
+const PANELS: [&str; 11] =
+    ["gradients", "patterns", "styles", "shapes", "toolPresets", "cloneSource", "glyphs", "characterStyles", "paragraphStyles", "timeline", "recentBrushes"];
 
 fn app(doc: bool) -> Box<PhotocraftApp> {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());

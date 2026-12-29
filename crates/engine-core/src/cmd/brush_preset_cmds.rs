@@ -401,6 +401,10 @@ pub(crate) fn rename_at(s: &mut Session, i: usize, new: &str, cmd: &str) -> Resu
             s.tools.follow_rename(&old, new);
         }
         s.tools.rename_preset_refs(&old, new);
+        let prefs = s.prefs();
+        if prefs.recent_brushes.contains(&old) || prefs.pinned_brushes.contains(&old) {
+            s.prefs.edit(|p| p.recent_brushes.iter_mut().chain(&mut p.pinned_brushes).filter(|name| **name == old).for_each(|name| new.clone_into(name)));
+        }
         s.brush_presets_changed();
     }
     Ok(())

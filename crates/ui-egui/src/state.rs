@@ -814,6 +814,11 @@ pub struct UiState {
     /// Brushes panel: list or grid, zoom, collapsed groups and the search filter. Starts as a list.
     #[serde(default = "brushes_list", deserialize_with = "brushes_saved")]
     pub(crate) brushes_panel: Tracked<PresetState<BrushKey>>,
+    /// Recent Brushes panel: list or grid, zoom and closed lists. Starts as a list.
+    #[serde(default = "crate::brush_panel::recent::list_view")]
+    pub(crate) recent_brushes_panel: Tracked<PresetState<BrushKey>>,
+    #[serde(skip)]
+    pub(crate) recent_brushes: crate::brush_panel::recent::RecentBrushes,
     #[serde(default)]
     pub tool_options: Tracked<ToolOptions>,
     /// The shape Fill / Stroke swatches' recently used gradients, newest first (the Gradient
@@ -1018,6 +1023,8 @@ impl Default for UiState {
             brush_tip_reveal: None,
             brush_curves_open: BTreeSet::new(),
             brushes_panel: brushes_list(),
+            recent_brushes_panel: crate::brush_panel::recent::list_view(),
+            recent_brushes: Default::default(),
             tool_options: Tracked::new(ToolOptions::default()),
             recent_gradients: Vec::new(),
             next_id: 1,
