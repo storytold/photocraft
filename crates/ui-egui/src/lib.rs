@@ -62,6 +62,32 @@ pub mod i18n {
 
     #[cfg(test)]
     mod live_tests;
+
+    /// The shared framework i18n, which tests start with the machine's number region in `0`-`9` digits (see
+    /// [`use_system_region_with_latin_digits`]). Shadows the one re-exported above.
+    #[cfg(test)]
+    pub fn framework_i18n() -> &'static std::sync::Arc<craft::i18n::I18n> {
+        static START: std::sync::Once = std::sync::Once::new();
+        let i18n = photocraft_ui_base::i18n::framework_i18n();
+        START.call_once(|| use_system_region_with_latin_digits(i18n));
+        i18n
+    }
+
+    /// The number format tests start from and go back to: the machine's region, so its separators, but `0`-`9` everywhere,
+    /// so that a title reads "100%" also where the region has digits of its own.
+    #[cfg(test)]
+    pub(crate) fn use_system_region_with_latin_digits(i18n: &craft::i18n::I18n) {
+        i18n.set_region(&craft::i18n::Region::system(), craft::i18n::Digits::Latin);
+    }
+
+    /// Held by a test that changes the shared [`framework_i18n`] number format, and by one that renders text with it and
+    /// then compares that text with the format's own output, so the format cannot change between the two. A test that
+    /// panicked while holding it does not stop the others.
+    #[cfg(test)]
+    pub(crate) fn lock_shared_number_format() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 mod icon_data;
 pub mod icons;
@@ -508,6 +534,11 @@ pub struct PhotocraftApp {
     /// Its pen tilt is `Stylus::stroke_end_tilt`. After an Undo the Brush and the History Brush start from
     /// `History::stroke_ends` instead.
     last_stroke_end: Option<(DocId, [f64; 3])>,
+    /// An id taken when `last_stroke_end` was recorded: ids only grow, so a layer with a higher one was added since (#32202).
+    layers_since_stroke: Option<photocraft_doc::LayerId>,
+    /// The layer the last Brush press added with Create new layer when brushing, and the layer that was active at that
+    /// press (#32202).
+    brush_added_layer: Option<(photocraft_doc::LayerId, photocraft_doc::LayerId)>,
     /// Erase to History as the Block Eraser last had it, with Alt's reversal; `None` for other tools and modes
     /// (`eraser_ui::track_history_option`).
     block_eraser_history: Option<bool>,
@@ -588,7 +619,7 @@ pub struct PhotocraftApp {
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths
     /// panel selection never carries over to a same-named path in another tab.
-    path_document: Option<(DocId, u64, std::sync::Weak<Document>)>,
+    path_document: Option<(DocId, u64, std::sync::Weak<Document>, Option<u64>)>,
     pub fps: f32,
     pub(crate) last_frame_time: f64,
     /// Content bounds cached per (key, revision): scanning a 36 MP layer every frame cost ~77 ms.
@@ -854,6 +885,9 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
+    /// Curvature Pen paths a switch to another document ended, which the next press there carries on
+    /// (`vector_ui::resume_interrupted`).
+    pub(crate) interrupted_pens: Vec<vector_ui::InterruptedPen>,
     /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
     /// generation), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
@@ -1153,6 +1187,8 @@ mod ripple_range_alert_tests;
 #[cfg(test)]
 mod shape_blur_dialog_ok_tests;
 #[cfg(test)]
+mod shape_blur_range_alert_tests;
+#[cfg(test)]
 mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
@@ -1423,7 +1459,11 @@ mod layers_panel_nodes;
 #[cfg(test)]
 mod live_retouch_tests;
 #[cfg(test)]
+mod lock_layers_shifted_slash_tests;
+#[cfg(test)]
 mod lock_layers_shortcut_tests;
+#[cfg(test)]
+mod paragraph_styles_delete_confirm_tests;
 #[cfg(test)]
 mod paragraph_styles_multi_select_tests;
 #[cfg(test)]
