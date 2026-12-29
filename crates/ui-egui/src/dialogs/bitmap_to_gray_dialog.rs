@@ -1,20 +1,23 @@
 //! Image › Mode › Grayscale on a Bitmap document (#30435): asks for the 1–16 integer Size Ratio
 //! (`bitmap_to_gray_dialog::KIND`) without remembering across openings, then runs
-//! `image.mode.grayscale` with `{"ratio": n}`.
+//! `image.mode.grayscale` with `{"ratio": n}`. OK is refused when the document it opened on changed or lost the focus.
+//! The dialog shares its key with the generic command form of `image.mode.grayscale` (Record Again, a paused Action
+//! step, `ui.dialog.open`), whose answers go on to [`filter_dialog`](crate::filter_dialog).
 
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogId;
 use craft::ui::patterns::form_dialogs::{DialogFields, Param, ParamDialog, ParamKind, ParamResult};
+use craft::ui::runtime::env::Label;
 use photocraft_color::ColorMode;
 use photocraft_doc::DocId;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
-use crate::dialogs::params;
+use crate::dialogs::{mode_change_vibrance, params};
 
 pub(crate) const KIND: &str = "image.mode.grayscale";
 
-/// Whether `key` is the Bitmap › Grayscale Size Ratio dialog.
+/// Whether `key` is a Grayscale dialog: the Size Ratio dialog or the command's generic form.
 pub(crate) fn owns(key: &str) -> bool {
     key == KIND
 }
@@ -31,18 +34,39 @@ pub(crate) fn ask(app: &mut PhotocraftApp) -> Option<Result<DialogId, String>> {
     if state.doc.mode != ColorMode::Bitmap {
         return None;
     }
-    let doc_id = state.doc.id.0;
+    let captured = json!({ "document": state.doc.id.0, "revision": state.revision });
     let mut fields = DialogFields::new();
     fields.set("ratio", 1.0);
-    let id = params::open_param_unsaved(app, KIND, fields, json!({ "document": doc_id }), |fields| {
+    let id = params::open_param_unsaved(app, KIND, fields, captured, |fields| {
         let rows = vec![Param::new("ratio", tl!("Size Ratio:"), ParamKind::int(Some(1), Some(16), 1))];
         ParamDialog::command(KIND, tl!("Grayscale"), rows).values(Bind::bound(fields))
     });
     Some(Ok(id))
 }
 
+/// The document and revision the open Size Ratio dialog asks about; `None` when the open dialog is the generic form.
+fn asked_for(app: &PhotocraftApp) -> Option<(DocId, u64)> {
+    let captured = params::captured(app, KIND);
+    Some((document(&captured)?, captured.get("revision").and_then(Value::as_u64)?))
+}
+
+/// Judges a held OK: a stale Size Ratio answer is refused and leaves the dialog open.
+pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
+    match asked_for(app) {
+        Some((document, revision)) => mode_change_vibrance::unchanged(app, document, revision).map_err(Label::from),
+        None => crate::filter_dialog::check(app, result),
+    }
+}
+
 /// OK: runs `image.mode.grayscale` with the chosen whole-number `ratio`.
-pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
+pub(crate) fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
+    let Some((document, revision)) = asked_for(app) else {
+        return crate::filter_dialog::run(app, ctx, result);
+    };
+    // Asked again: a background open can finish between the held OK and this pass.
+    if let Err(error) = mode_change_vibrance::unchanged(app, document, revision) {
+        return super::alerts::report_error(app, error);
+    }
     let ratio = result.fields.number("ratio").map_or(1, |v| v.round().clamp(1.0, 16.0) as u64);
     let outcome = app.run(KIND, json!({ "ratio": ratio }));
     super::alerts::report(app, outcome);
@@ -172,6 +196,44 @@ mod tests {
         let cancelled = h.state().session.active().unwrap();
         assert_eq!(cancelled.doc.mode, ColorMode::Bitmap);
         assert_eq!((cancelled.doc.size.width, cancelled.doc.size.height), (200, 100));
+    }
+
+    /// A file that finishes opening in the background becomes the active document while the dialog is up.
+    #[test]
+    fn ok_is_refused_once_another_document_has_the_focus() {
+        let mut h = harness(bitmap_app(200, 100));
+        let id = open_via_menu(&mut h);
+        let other = (*bitmap_app(40, 20).session.active().unwrap().doc).clone();
+        h.state_mut().session.add_document(other, None);
+        h.run_steps(2);
+
+        let ctx = h.ctx.clone();
+        let error = crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap_err();
+        assert!(error.contains("document changed"), "{error}");
+        let documents = h.state().session.documents();
+        let states: Vec<_> = documents.iter().map(|st| (st.doc.mode, st.doc.size.width, st.doc.size.height)).collect();
+        assert_eq!(states, vec![(ColorMode::Bitmap, 200, 100), (ColorMode::Bitmap, 40, 20)]);
+    }
+
+    /// The generic forms of the command have the same key: the one with rows (Record Again, a paused Action step) and
+    /// the bare one of `ui.dialog.open`.
+    #[test]
+    fn the_generic_command_forms_run_with_their_own_values() {
+        for (rows, ratio) in [(true, 2), (false, 1)] {
+            let mut h = harness(bitmap_app(200, 100));
+            let app = h.state_mut();
+            let id = if rows { crate::filter_dialog::open(app, super::KIND) } else { crate::dialogs::open_command_dialog(app, super::KIND, "Grayscale") };
+            let id = id.unwrap();
+            h.run_steps(4);
+            let ctx = h.ctx.clone();
+            if rows {
+                h.state_mut().framework.dialogs.set_json_field(&ctx, id, "ratio", json!(ratio)).unwrap();
+            }
+            crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+            h.run_steps(2);
+            let doc = &h.state().session.active().unwrap().doc;
+            assert_eq!((doc.mode, doc.size.width, doc.size.height), (ColorMode::Grayscale, 200 / ratio, 100 / ratio), "rows: {rows}");
+        }
     }
 
     #[test]

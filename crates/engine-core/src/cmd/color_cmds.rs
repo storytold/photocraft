@@ -1885,8 +1885,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
     }
     let ratio = if doc.mode == ColorMode::Bitmap && mode == ColorMode::Grayscale { bitmap_to_gray_ratio(p)? } else { 1 };
     let (ow, oh) = (doc.size.width, doc.size.height);
-    let (nw, nh) = ((ow / ratio).max(1), (oh / ratio).max(1));
-    let shrink_bitmap = ratio > 1 && (nw, nh) != (ow, oh);
+    // A ratio that does not divide both sides would cut pixels off: the size is kept then (#30435).
+    let shrink_bitmap = ratio > 1 && ow.is_multiple_of(ratio) && oh.is_multiple_of(ratio);
+    let (nw, nh) = if shrink_bitmap { (ow / ratio, oh / ratio) } else { (ow, oh) };
     let label = mode_step_label(mode);
     let reply = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
     if preserve_indexed_rgb {
@@ -1902,6 +1903,14 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         let dither = mode == ColorMode::Grayscale && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && s.color().settings.dither;
         if shrink_bitmap {
             s.set_sampler_map(photocraft_geom::Affine { m: [f64::from(nw) / f64::from(ow.max(1)), 0.0, 0.0, f64::from(nh) / f64::from(oh.max(1)), 0.0, 0.0] });
+            // The before image takes the resize too. Bilinear is the plain block average at these whole-number reductions.
+            s.set_canvas_step(crate::before_image_cmds::CanvasStep::Resize {
+                cmd: "image.mode.grayscale",
+                resolution: None,
+                resample: Some((photocraft_doc::Size::new(nw, nh), photocraft_algo::resample::Resample::Bilinear)),
+                scale_styles: false,
+                noise: None,
+            });
         }
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
@@ -1933,15 +1942,18 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
 fn bitmap_to_gray_ratio(p: &Value) -> Result<u32> {
     match p.get("ratio") {
         None | Some(Value::Null) => Ok(1),
-        Some(v) => v
-            .as_u64()
-            .filter(|&n| (1..=16).contains(&n))
-            .map(|n| n as u32)
+        Some(v) => size_ratio(v)
             .ok_or_else(|| EngineError::BadParams { cmd: "image.mode.grayscale".into(), msg: "`ratio` must be a whole number from 1 to 16".into() }),
     }
 }
 
+/// A Size Ratio `image.mode.grayscale` takes: a whole number from 1 to 16, which a dialog's number field gives as `4.0`.
+pub(crate) fn size_ratio(v: &Value) -> Option<u32> {
+    v.as_f64().filter(|n| n.fract() == 0.0 && (1.0..=16.0).contains(n)).map(|n| n as u32)
+}
+
 /// Averages each `ratio x ratio` pixel block into one Grayscale pixel while keeping `doc.resolution_dpi` unchanged (#30435).
+/// `ratio` divides `ow` and `oh`.
 fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw: u32, nh: u32) {
     let canvas = photocraft_geom::Rect::from_xywh(0, 0, ow, oh);
     crate::image_cmds::for_each_surface(&mut doc.layers, true, &mut |surf, _| {
@@ -1961,7 +1973,9 @@ fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw
 
 fn block_average_surface(surf: &Surface, ratio: u32, canvas: photocraft_geom::Rect, nw: u32, nh: u32) -> Surface {
     let fmt = surf.format();
-    let mut out = Surface::new(fmt);
+    // Pixels with no stored tile read as the default pixel (a Reveal All mask is all default).
+    let mut out = Surface::with_default(fmt, &surf.default_pixel());
+    // The tiles only tell which blocks to average: each block is read whole, default pixels included.
     let b = surf.tile_bounds().intersect(&canvas);
     if b.is_empty() {
         return out;
@@ -1976,13 +1990,13 @@ fn block_average_surface(surf: &Surface, ratio: u32, canvas: photocraft_geom::Re
     }
     let ch = fmt.channels();
     let dw = (dx1 - dx0) as usize;
-    let sx0 = (dx0 * r).max(b.x0);
-    let sx1 = (dx1 * r).min(b.x1);
+    let sx0 = (dx0 * r).max(canvas.x0);
+    let sx1 = (dx1 * r).min(canvas.x1);
     let sw = (sx1 - sx0) as usize;
     let mut dst_row = vec![0.0f32; dw * ch];
     for dy in dy0..dy1 {
-        let sy0 = (dy * r).max(b.y0);
-        let sy1 = ((dy + 1) * r).min(b.y1);
+        let sy0 = (dy * r).max(canvas.y0);
+        let sy1 = ((dy + 1) * r).min(canvas.y1);
         let sh = (sy1 - sy0) as usize;
         let strip = surf.read_region(photocraft_geom::Rect::from_xywh(sx0, sy0, sw as u32, sh as u32));
         for (i, dst) in dst_row.chunks_exact_mut(ch).enumerate() {
