@@ -52,7 +52,6 @@ photocraft-testkit = { path = "crates/testkit" }
 # craft-win32 and craft-wayland; `egui` is its egui adapter).
 # At the workspace's one craft-libs rev.
 craft-tablet = { git = "https://github.com/dylanmtaylor/craft-libs", rev = "dd2c7fb844a3341312c4ee233319bfa60468f581", features = ["egui", "wayland", "wintab"] }
-photocraft-ipp = { path = "crates/ipp" }
 
 # external
 # ICC colour management: the shared crate (replaces crates/cms; craft-libs#779).
