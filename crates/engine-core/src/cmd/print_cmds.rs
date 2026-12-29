@@ -2141,6 +2141,9 @@ impl Links<'_> {
                 layer.name = format!("{new}{rest}");
             }
         }
+        // Preserve the names chosen above through the temporary relink, just
+        // as for a file URL in the top-level document.
+        let names: Vec<_> = relinks.iter().map(|(id, _, _)| inner.layer(*id).map(|l| l.name.clone())).collect();
         let mut t = Session::new();
         t.add_document(inner, None);
         // Relinked to the copies where they are now (relinking reads them), then pointed at where they will be: the
@@ -2154,11 +2157,14 @@ impl Links<'_> {
             t.active().and_then(|d| {
                 // Only the native format is decoded here, and it keeps the links.
                 let mut doc = (*d.doc).clone();
-                for (id, path, _) in &relinks {
+                for ((id, path, _), chosen) in relinks.iter().zip(names) {
                     if let Some(layer) = doc.layer_mut(*id)
                         && let LayerContent::Smart(so) = &mut layer.content
                     {
                         so.source = SmartSource::Linked { path: path.clone() };
+                        if let Some(name) = chosen {
+                            layer.name = name;
+                        }
                     }
                 }
                 crate::file_cmds::encode(&doc, name, None).ok()
