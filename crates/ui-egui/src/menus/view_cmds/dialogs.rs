@@ -1670,8 +1670,15 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         chans.extend(photocraft_engine::channel_cmds::color_names(mode).iter().map(|n| n.to_string()));
     }
     chans.extend(d.channels.iter().map(|c| c.name.clone()));
-    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821).
-    let alphas: Vec<String> = d.channels.iter().map(|c| c.name.clone()).chain(std::iter::once("new".to_string())).collect();
+    // Save Selection's destinations: the alpha channels in panel order, then New, which stays preselected (#31821). An
+    // alpha named like New (or like a built-in channel) keeps its own name as its label but not as its id, so it
+    // is never taken for New (see `save_selection_params`).
+    let mut destinations: Vec<(String, Label)> = apply_image_alpha_options(d)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, label))| if id == "new" { (format!("{ALPHA_AT}{i}"), label) } else { (id, label) })
+        .collect();
+    destinations.extend(channels(&["new".to_string()]));
     // The active layer's transparency, and its mask only when it has one.
     let layer = st.active_layer.and_then(|l| d.layer(l));
     let mut load = chans.clone();
@@ -1686,7 +1693,7 @@ fn channel_form(app: &PhotocraftApp, id: &str) -> Option<(Vec<Param>, DialogFiel
         || opts(&[("new", tl!("New")), ("replace", tl!("Replace")), ("add", tl!("Add")), ("subtract", tl!("Subtract")), ("intersect", tl!("Intersect"))]);
     let rows = match id {
         "select.saveSelection" => vec![
-            choice("channel", tl!("Channel"), channels(&alphas), "new"),
+            choice("channel", tl!("Channel"), destinations, "new"),
             Param::new("name", tl!("Name"), ParamKind::text("")).enabled_when("channel", "new").disabled_value(""),
             choice("operation", tl!("Operation"), operation(), "new"),
         ],
@@ -2086,6 +2093,14 @@ fn apply_image_layer_selector(id: &str) -> Value {
 /// The channel selector an Apply Image Channel option sends: `{"alpha": index}` for an [`ALPHA_AT`] id, else the id.
 fn apply_image_channel_selector(id: &str) -> Value {
     id.strip_prefix(ALPHA_AT).and_then(|i| i.parse::<u64>().ok()).map_or_else(|| json!(id), |i| json!({"alpha": i}))
+}
+
+/// Save Selection's destination as the command takes it: an [`ALPHA_AT`] id becomes the explicit `{"alpha": index}`
+/// selector, so an existing alpha named `new` is not read as the New destination; `new` and a plain alpha name stay.
+pub(crate) fn save_selection_params(map: &mut serde_json::Map<String, Value>) {
+    if let Some(selector) = map.get("channel").and_then(Value::as_str).filter(|id| id.starts_with(ALPHA_AT)).map(apply_image_channel_selector) {
+        map.insert("channel".into(), selector);
+    }
 }
 
 /// A selector as a dialog field: a plain id as text, an explicit selector as JSON.
