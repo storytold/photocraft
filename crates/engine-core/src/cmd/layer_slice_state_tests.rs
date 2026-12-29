@@ -194,3 +194,16 @@ fn no_document_is_greyed() {
     let s = crate::session();
     assert!(!s.is_enabled(SLICE));
 }
+
+/// Review of #33703: naming a layer the document doesn't have reports that id with the document's
+/// layers, through `start` (which skips execute's missing-layer check) as through `execute`.
+#[test]
+fn a_named_missing_layer_reports_the_missing_id() {
+    let mut s = session();
+    raster(&mut s, "a", Rect::new(1, 2, 6, 8));
+    let call = json!({"layer": 999_999});
+    let e = s.start(SLICE, call.clone()).err().expect("the layer is missing");
+    assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "start: {e:?}");
+    let e = s.execute(SLICE, call).unwrap_err();
+    assert!(matches!(&e, EngineError::UnknownLayer { id, .. } if *id == LayerId(999_999)), "execute: {e:?}");
+}

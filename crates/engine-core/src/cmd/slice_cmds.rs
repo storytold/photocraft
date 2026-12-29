@@ -50,15 +50,16 @@ fn has_layer_for_slice(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Layer › New Layer Based Slice naming its `"layer"` is judged on that layer, not on the groups
-/// elsewhere in the selection the menu reads: the call slices the named layer only.
+/// elsewhere in the selection the menu reads: the call slices the named layer only. A named layer
+/// the document doesn't have falls back to the menu rule, so the command reports the missing id.
 pub(crate) fn named_layer_slice_enabled(id: &str, s: &Session, p: &Value) -> Option<std::result::Result<(), String>> {
     if id != "layer.newLayerBasedSlice" {
         return None;
     }
     p.get("layer").filter(|l| !l.is_null())?;
     let target = match crate::commands::explicit_layer(s, p) {
-        Ok(Some(target)) => target,
-        Ok(None) => return None,
+        Ok(Some(target)) if s.active().is_some_and(|d| d.doc.layer(target).is_some()) => target,
+        Ok(_) => return None,
         Err(e) => return Some(Err(e.to_string())),
     };
     Some(unlocked(s).and_then(|()| slice_target_refusal(s, target, true)))
