@@ -64,6 +64,17 @@ fn has_random_settings(id: &str, p: &Value) -> bool {
     }
 }
 
+/// Gives ink `nth` of a Multichannel document its own Add Noise pattern, made from the run's one seed, as each channel
+/// of an RGB image has. Monochromatic keeps one pattern for all of them (#27303), as Crystallize does its cells (#27722).
+pub(crate) fn vary_ink_noise(id: &str, nth: usize, p: &mut Value) {
+    if id != "filter.noise.addNoise" || b(p, "monochromatic", false) {
+        return;
+    }
+    // Seed 0 would draw a new pattern.
+    let own = seed(p).wrapping_add((nth as u32).wrapping_mul(0x9E37_79B9)).max(1);
+    p["seed"] = json!(own);
+}
+
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
 /// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
 pub const DRAWN_SEED: &str = "_drawnSeed";

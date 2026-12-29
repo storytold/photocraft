@@ -123,3 +123,45 @@ fn displace_with_the_document_as_its_own_map_has_no_preview_and_says_why_once() 
     }
     crate::dialogs::testing::cancel(&mut app, id).unwrap();
 }
+
+/// Add Noise draws a seed when its dialog opens: every ink gets its pattern in the preview and at OK (#27303).
+#[test]
+fn the_add_noise_preview_shows_every_ink_as_ok_leaves_it() {
+    for monochromatic in [false, true] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        app.run("image.mode.multichannel", json!({})).unwrap();
+        assert!(crate::menus::is_enabled(&app, "filter.noise.addNoise"), "no click in the Channels panel is needed");
+        let id = crate::filter_dialog::open(&mut app, "filter.noise.addNoise").expect("the dialog opens");
+        crate::dialogs::testing::show(&mut app);
+        let ctx = app.ctx().clone();
+        app.framework.dialogs.set_json_field(&ctx, id, "monochromatic", json!(monochromatic)).unwrap();
+        let shown = previewed(&mut app);
+        assert_eq!(shown[0] == shown[1] && shown[1] == shown[2], monochromatic);
+        crate::dialogs::confirm(&mut app, &ctx, id).expect("OK");
+        assert_eq!(channels(&app.session.active().unwrap().doc), shown, "OK does what the preview showed");
+    }
+}
+
+/// Crystallize draws a seed when its dialog opens too, and cuts every ink into the same cells (#27722).
+#[test]
+fn the_crystallize_preview_shows_the_same_cells_in_every_ink_as_ok_leaves_them() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 48, "height": 32, "background": "white"})).unwrap();
+    app.run("select.rect", json!({"x": 8, "y": 8, "width": 20, "height": 12})).unwrap();
+    app.run("edit.fill", json!({"color": "#404040"})).unwrap();
+    app.run("select.deselect", json!({})).unwrap();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    let before = channels(&app.session.active().unwrap().doc);
+    assert!(crate::menus::is_enabled(&app, "filter.pixelate.crystallize"), "no click in the Channels panel is needed");
+    let id = crate::filter_dialog::open(&mut app, "filter.pixelate.crystallize").expect("the dialog opens");
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let shown = previewed(&mut app);
+    assert!(shown[0] != before[0] && shown[0] == shown[1] && shown[1] == shown[2]);
+    crate::dialogs::confirm(&mut app, &ctx, id).expect("OK");
+    assert_eq!(channels(&app.session.active().unwrap().doc), shown, "OK does what the preview showed");
+}
