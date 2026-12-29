@@ -134,10 +134,10 @@ fn half_transparent_pixels_mix_with_the_checkerboard_in_linear_light() {
     assert_cells_under_the_mix(&mut h, "50 %");
 
     run(&mut h, &["view.actualPixels"]);
-    h.state_mut().ui.view.flip_horizontal = true;
+    h.state_mut().ui.views[0].flip_horizontal = true;
     h.run_steps(8);
     assert_cells_under_the_mix(&mut h, "mirrored");
-    h.state_mut().ui.view.flip_horizontal = false;
+    h.state_mut().ui.views[0].flip_horizontal = false;
 
     // A flagged pixel shows the gamut warning colour at its alpha.
     let warning = json!({"path": "transparencyAndGamut", "value": {"gamutWarningColor": "#999999", "gamutWarningOpacity": 100}});

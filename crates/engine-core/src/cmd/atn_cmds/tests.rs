@@ -1241,6 +1241,13 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.automate.conditionalModeChange", json!({"from": ["grayscale", "rgb"], "to": "cmyk"})),
         ("layer.videoLayers.duplicateFrame", json!({})),
         ("layer.videoLayers.deleteFrame", json!({})),
+        ("layer.videoLayers.restoreFrame", json!({})),
+        ("layer.videoLayers.restoreAllFrames", json!({})),
+        ("layer.videoLayers.reloadFrame", json!({})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -6140,6 +6147,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";
@@ -6621,6 +6637,36 @@ fn pattern_steps_named_only_by_pattern_name_export_the_name() {
     let steps = import(&bytes).unwrap().actions[0].steps.clone();
     assert_eq!(steps[0].command, "layer.newFillLayer.pattern");
     assert_eq!(steps[0].params["pattern"], json!("Checkerboard"), "{}", steps[0].params);
+}
+
+#[test]
+fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
+    for (key, value) in
+        [("name", json!("Pat X")), ("labelColor", json!("blue")), ("mode", json!("Multiply")), ("opacity", json!(0.5)), ("clipped", json!(true))]
+    {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+#[test]
+fn pattern_layer_creation_with_explicit_default_properties_refuses_atn_export() {
+    // On a reused empty layer an explicit default resets the layer's own value; the descriptor would leave it alone.
+    for (key, value) in [("labelColor", json!("none")), ("mode", json!("Normal")), ("opacity", json!(1.0)), ("name", json!("Pattern Fill 1"))] {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+/// A step that leaves the properties out (what an untouched menu form records) loses nothing, and neither does an
+/// unclipped one: a reused layer's clipping is never assigned.
+#[test]
+fn pattern_layer_creation_with_default_properties_still_exports() {
+    for params in [json!({"pattern": "Checkerboard"}), json!({"pattern": "Checkerboard", "clipped": false})] {
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some(), "{params}");
+    }
 }
 
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an

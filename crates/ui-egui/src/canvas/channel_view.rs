@@ -134,23 +134,26 @@ fn proxy(doc: &Document, r: Rect, factor: u32) -> Option<Document> {
 /// Composite RGBA (over white, like Photoshop's channel views) at `factor` stride.
 /// Render in bands instead of allocating a full-resolution float composite to sample a preview.
 fn composite(doc: &Document, r: Rect, factor: u32, band_rows: i32) -> Vec<[f32; 4]> {
+    map_composite(doc, r, factor, band_rows, over_white)
+}
+
+fn over_white(p: [f32; 4]) -> [f32; 4] {
+    let a = p[3].clamp(0.0, 1.0);
+    [p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]
+}
+
+/// Convert each band straight to the caller's output format, on the same grid for proxy and full composites.
+fn map_composite<T>(doc: &Document, r: Rect, factor: u32, band_rows: i32, pixel: impl Fn([f32; 4]) -> T) -> Vec<T> {
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
     if band_rows == 0
         && let Some(p) = proxy(doc, r, factor)
     {
-        let mut out = Vec::with_capacity((w * h) as usize);
-        let _ = photocraft_compose::render_bands(&p, Rect::new(0, 0, w as i32, h as i32), 0, |band| -> Result<(), ()> {
-            out.extend(band.px.iter().map(|p| {
-                let a = p[3].clamp(0.0, 1.0);
-                [p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]
-            }));
-            Ok(())
-        });
+        let out = map_sampled(&p, Rect::new(0, 0, w as i32, h as i32), 1, band_rows, &pixel);
         if out.len() == (w * h) as usize {
             return out;
         }
     }
-    composite_sampled(doc, r, factor, band_rows)
+    map_sampled(doc, r, factor, band_rows, &pixel)
 }
 
 /// A CMYK document's inks (see [`ink_samples`]) of `r` at `factor` stride, from the [`proxy`]
@@ -213,16 +216,22 @@ fn shows_inks(doc: &Document, v: &ChannelView) -> bool {
 
 /// [`composite`] sampled from the full-resolution composite, rendered in bands.
 fn composite_sampled(doc: &Document, r: Rect, factor: u32, band_rows: i32) -> Vec<[f32; 4]> {
+    map_sampled(doc, r, factor, band_rows, &over_white)
+}
+
+fn map_sampled<T>(doc: &Document, r: Rect, factor: u32, band_rows: i32, pixel: &impl Fn([f32; 4]) -> T) -> Vec<T> {
     let (w, h) = (r.width().div_ceil(factor), r.height().div_ceil(factor));
     let mut out = Vec::with_capacity((w * h) as usize);
     let f = factor as i32;
     let _ = photocraft_compose::render_bands(doc, r, band_rows, |band| -> Result<(), ()> {
+        if factor == 1 {
+            out.extend(band.px.iter().copied().map(pixel));
+            return Ok(());
+        }
         let first = band.rect.y0 + (r.y0 - band.rect.y0).rem_euclid(f);
         for y in (first..band.rect.y1).step_by(factor as usize) {
             for x in (r.x0..r.x1).step_by(factor as usize) {
-                let p = band.get(x, y);
-                let a = p[3].clamp(0.0, 1.0);
-                out.push([p[0] * a + 1.0 - a, p[1] * a + 1.0 - a, p[2] * a + 1.0 - a, 1.0]);
+                out.push(pixel(band.get(x, y)));
             }
         }
         Ok(())
@@ -305,18 +314,26 @@ fn lone_ink(doc: &Document) -> Option<&AlphaChannel> {
 /// picture: the ink, dark where it is solid, or the Quick Mask with the ink's eye off. With both
 /// visible, only the Quick Mask tint is drawn: the composite below already prints the ink in its own
 /// colour. The colour channels have no rows here, so their eyes say nothing.
-fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, factor: u32) -> Vec<Color32> {
+fn lone_ink_px(doc: &Document, ink: &AlphaChannel, v: &ChannelView, r: Rect, factor: u32) -> Option<Vec<Color32>> {
+    // A transform may hide the last eye. Cover the printed ink underneath, also after cancel.
+    if v.suppress_mask_fallback && !v.alpha_shown(0) && (doc.quick_mask.is_none() || v.quick_mask_hidden) {
+        let n = (r.width().div_ceil(factor) as usize).checked_mul(r.height().div_ceil(factor) as usize)?;
+        let mut blank = Vec::new();
+        blank.try_reserve_exact(n).ok()?;
+        blank.resize(n, Color32::WHITE);
+        return Some(blank);
+    }
     let Some(quick) = doc.quick_mask.as_ref().filter(|_| !v.quick_mask_hidden) else {
-        return mask_px(&ink.surface, r, factor, |x| Color32::from_gray(q(1.0 - x)));
+        return Some(mask_px(&ink.surface, r, factor, |x| Color32::from_gray(q(1.0 - x))));
     };
     if !v.alpha_shown(0) {
-        return mask_px(&quick.surface, r, factor, |x| Color32::from_gray(q(x)));
+        return Some(mask_px(&quick.surface, r, factor, |x| Color32::from_gray(q(x))));
     }
     let c = quick.color.to_rgb();
-    mask_px(&quick.surface, r, factor, |x| {
+    Some(mask_px(&quick.surface, r, factor, |x| {
         let a = (quick.overlay_coverage(x.clamp(0.0, 1.0)) * quick.opacity).clamp(0.0, 1.0);
         Color32::from_rgba_premultiplied(q(c[0] * a), q(c[1] * a), q(c[2] * a), q(a))
-    })
+    }))
 }
 
 /// The channel view of `r` (document pixels, sampled every `factor` px) as premultiplied pixels,
@@ -366,15 +383,7 @@ fn render_with_source(
         return None;
     }
     if let Some(ink) = lone_ink(doc).filter(|_| v.shown_layer_mask(doc).is_none()) {
-        // A transform may hide the last eye. Cover the printed ink underneath, also after cancel.
-        if v.suppress_mask_fallback && !v.alpha_shown(0) && (doc.quick_mask.is_none() || v.quick_mask_hidden) {
-            let n = (r.width().div_ceil(factor) as usize).checked_mul(r.height().div_ceil(factor) as usize)?;
-            let mut blank = Vec::new();
-            blank.try_reserve_exact(n).ok()?;
-            blank.resize(n, Color32::WHITE);
-            return Some(blank);
-        }
-        return Some(lone_ink_px(doc, ink, v, r, factor));
+        return lone_ink_px(doc, ink, v, r, factor);
     }
     let in_color = look.in_color;
     let (mask_rgb, mask_opacity) = (look.mask_rgb, look.mask_opacity.clamp(0.0, 1.0));
@@ -444,6 +453,27 @@ fn render_with_source(
     // Several alphas and masks with no colour channel left are tints over white, as they are over
     // the composite (#29069). Next to an ink the first channel stays the picture.
     let shown = overlays.len() + usize::from(doc.quick_mask.is_some() && !v.quick_mask_hidden) + usize::from(shown_mask.is_some());
+    // Keep native precision until the display conversion, especially for linear 32-bit samples.
+    let display = source.display.filter(|display| !display.is_identity());
+    // A solo RGB channel needs no float image for later tints or inks. Pack each band directly
+    // into the display pixels instead of keeping two full-size RGBA images (#16488).
+    if doc.mode == ColorMode::Rgb
+        && vis == 1
+        && display.is_none()
+        && shown == 0
+        && spots.is_empty()
+        && let Some(k) = (0..3).find(|&k| v.color_visible(k))
+    {
+        return Some(map_composite(doc, r, factor, source.band_rows, |p| {
+            let g = q(over_white(p)[k]);
+            if !in_color {
+                return Color32::from_gray(g);
+            }
+            let mut rgb = [0; 3];
+            rgb[k] = g;
+            Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+        }));
+    }
     let has_ink = doc.mode == ColorMode::Multichannel || overlays.iter().any(|&i| doc.channels.get(i).is_some_and(|c| c.spot.is_some()));
     // Premultiplied RGBA accumulator. With no colour channel left, the only channel shown
     // (alpha, spot, Quick Mask, or layer mask) is the picture — grayscale, not a rubylith over nothing.
@@ -531,7 +561,7 @@ fn render_with_source(
     }
     if vis > 0
         && vis < colors
-        && let Some(display) = source.display.filter(|display| !display.is_identity())
+        && let Some(display) = display
     {
         // Partial colour views are in the document's composite profile. Convert their base
         // before adding channel/mask overlays, whose UI colours are screen-space values.

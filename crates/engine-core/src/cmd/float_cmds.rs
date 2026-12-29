@@ -27,6 +27,10 @@ use crate::channel_transform::channel_move::MoveTarget;
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
+/// Why [`float`] refuses a selection that covers only transparent pixels of the layer (#27188). The canvas shows it
+/// as an alert.
+pub const EMPTY_AREA_ERROR: &str = "Nothing to move: the selected area is empty.";
+
 /// A layer split by its selection: the layer with the selected pixels cut out, and the cut pixels
 /// (cropped to the selection). Splitting touches only the selection's area, and placing the piece
 /// ([`CutParts::moved`]) only the piece's: the cut-out layer's other tiles are shared.
@@ -43,6 +47,8 @@ pub struct CutParts {
     outline: Option<Surface>,
     /// The pieces are the layer's mask (`"target":"mask"`), not its pixels.
     mask: bool,
+    /// The selection covers no pixel of the layer, only transparency.
+    empty: bool,
 }
 
 impl CutParts {
@@ -102,7 +108,15 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        Ok(Self { layer, rest, piece, piece_bounds, outline, mask })
+        // Judged by the cut pixels, not the outline, which rounds a faint alpha to the selection's depth. Where the layer
+        // stores no tile an opaque default is a pixel too, and it lies outside the cut `b`. A mask has a value everywhere,
+        // and a Multichannel document's pixels are its inks.
+        let empty = !mask
+            && outline.is_none()
+            && !has_visible_pixel(&piece)
+            && (base.default_is_clear() || b == sel.content_bounds())
+            && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 
     /// The selection the moved pixels take, where they were cut (`None`: the selection stays).
@@ -257,6 +271,15 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
         .collect::<Result<Vec<_>>>()?;
     piece.put_tiles(tiles.into_iter().flatten());
     Ok(piece)
+}
+
+/// Whether any pixel of `piece` has an alpha above 0, read as a number: a 32-bit -0.0 is transparent. A tile that can't
+/// be read back counts as visible, so its pixels are never taken for an empty area.
+fn has_visible_pixel(piece: &Surface) -> bool {
+    let fmt = piece.format();
+    let (bpp, a) = (fmt.bytes_per_pixel().max(1), fmt.channels().saturating_sub(1));
+    let visible = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, a) > 0.0;
+    piece.tiles().any(|(_, t)| t.try_bytes().map_or(true, |bytes| bytes.chunks_exact(bpp).any(visible)))
 }
 
 /// The selection a piece's pixels take: its alpha as a grayscale mask in `sample`, built tile by
@@ -423,9 +446,15 @@ pub fn floating(st: &DocState) -> Option<&Floating> {
 /// drops it works on: the piece's outline (else the selection) at the piece's offset. Without a
 /// floating piece, the selection as it is.
 pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surface>> {
+    match floating(st) {
+        Some(f) => selection_dropped_at(st, f, f.offset),
+        None => st.doc.selection.as_ref().map(std::borrow::Cow::Borrowed),
+    }
+}
+
+/// The selection `st` has once `f` drops at (`dx`, `dy`) from where it was cut.
+fn selection_dropped_at<'a>(st: &'a DocState, f: &'a Floating, (dx, dy): (i32, i32)) -> Option<std::borrow::Cow<'a, Surface>> {
     use std::borrow::Cow;
-    let Some(f) = floating(st) else { return st.doc.selection.as_ref().map(Cow::Borrowed) };
-    let (dx, dy) = f.offset;
     if (dx, dy) == (0, 0) {
         // Back where it was cut: a piece that moved away and back keeps its outline.
         return f.returned_outline().or(st.doc.selection.as_ref()).map(Cow::Borrowed);
@@ -447,6 +476,18 @@ pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
         return Some((*st.doc).clone());
     }
     f.parts.moved(&st.doc, dx, dy).ok()
+}
+
+/// The document [`drop_floating`] leaves when the piece drops `extra` further than its offset: the
+/// layer with the piece in place, and the selection moved with it. `None` when nothing floats.
+pub fn dropped(st: &DocState, extra: (i32, i32)) -> Option<Document> {
+    let f = floating(st)?;
+    let mut doc = displayed(st, extra)?;
+    // A channel move already translated its coverage, including any wrap at the canvas edge.
+    if matches!(f.parts.as_ref(), FloatingParts::Layer(_)) {
+        doc.selection = selection_dropped_at(st, f, f.offset_by(&st.doc, extra)).map(std::borrow::Cow::into_owned);
+    }
+    Some(doc)
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -587,6 +628,9 @@ fn float(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
             let parts = CutParts::new(&st.doc, layer, copy, background, channel.is_some())?;
+            if parts.empty {
+                return Err(EngineError::Other(EMPTY_AREA_ERROR.into()));
+            }
             (Some(layer), FloatingParts::Layer(Arc::new(parts)))
         };
         Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), wrapped_outline: None, moved: false, step_name }
@@ -812,7 +856,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Float Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"wrap":bool=false (channel samples only, captured at lift),"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"|"quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}=Channels panel target (mask: the hole takes the background colour, channel: move or copy only its selected samples, further offsets keep the original target)} → {layer: id or null for a document channel, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo)"##,
+            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"wrap":bool=false (channel samples only, captured at lift),"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"|"quickMask"|{"color":i}|{"colors":[i,…]}|{"channel":i}=Channels panel target (mask: the hole takes the background colour, channel: move or copy only its selected samples, further offsets keep the original target)} → {layer: id or null for a document channel, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo; an error when floating layer pixels and the selected area is fully transparent)"##,
             enabled: can_float,
             journal: true,
             run: float,
@@ -822,7 +866,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Drop Floating Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask or an empty piece keeps the selection's shape; one history step)"##,
+            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask, or a piece with nothing cut from the layer's stored pixels, keeps the selection's shape; one history step)"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document".into()),
             journal: true,
             run: |s, _| drop_floating(s),

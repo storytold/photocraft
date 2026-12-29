@@ -1222,6 +1222,8 @@ impl CanvasTool for MoveRun<'_> {
                     if run.moved {
                         crate::move_ui::finish(app, f64::from(dx), f64::from(dy));
                     } else {
+                        // A click: its render, still running, is kept for a drag that follows.
+                        crate::move_ui::discard_preview(app);
                         crate::move_ui::cancel_channel_drag(app);
                     }
                 } else if !run.moved {
@@ -1424,6 +1426,9 @@ mod move_cursor_cross_tests;
 #[cfg(test)]
 #[path = "move_drag_cursor_tests.rs"]
 mod move_drag_cursor_tests;
+#[cfg(test)]
+#[path = "move_empty_selected_area_alert_tests.rs"]
+mod move_empty_selected_area_alert_tests;
 #[cfg(test)]
 #[path = "../move_locked_drag_guides_tests.rs"]
 mod move_locked_drag_guides_tests;

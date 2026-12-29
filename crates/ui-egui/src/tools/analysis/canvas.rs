@@ -263,8 +263,7 @@ impl SamplerTool<'_> {
         let to = shift_target(press, self.shift.anchor, raw);
         let mut moved = *pointer;
         // An equal-distance diagonal stays free, where the pointer is. A row or column goes to the centre of the pixel
-        // it falls in: the stored point is a pixel's top-left corner (a whole number), which the screen round trip can
-        // bring out just under itself, into the pixel before.
+        // it falls in: on the pixel's edge the screen round trip could bring it out in the pixel before.
         if to != raw {
             let [x, y] = pixel_centre(to);
             moved.pos = space.view.to_screen(Point::new(x, y));

@@ -435,7 +435,7 @@ fn run_selection_with_action_brush(app: &mut PhotocraftApp, params: Value, defer
     }
     let stored = reply["options"].get("toolOptions").filter(|o| o.is_object()).cloned();
     if let Some(stored) = stored.or_else(|| bundled.then(|| json!({}))) {
-        apply_tool_options(app, tool, stored, bundled);
+        apply_tool_options(app, tool, stored, bundled, reply["options"].get("foreground").is_some());
     }
     if tool == Some(Tool::CustomShape)
         && let Some(stored) = reply["options"].get(CUSTOM_SHAPE).filter(|shape| !shape.is_null())
@@ -510,7 +510,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 /// Lays a preset's `stored` options over the current ones, or with `reset` over `tool`'s defaults.
-fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value, reset: bool) {
+fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: Value, reset: bool, foreground_included: bool) {
     // A preset saved by an older build holds the old option keys: read them once, here.
     crate::tool_memory::upgrade(&mut stored);
     if let Some(stored) = stored.as_object_mut() {
@@ -540,6 +540,7 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
         .and_then(|value| value.as_bool())
         .filter(|_| keys.is_none_or(|keys| keys.contains(&"transform")));
     let sets_type_size = stored.get("type_size").is_some() && keys.is_none_or(|keys| keys.contains(&"type_size"));
+    let sets_mask_mode = tool == Some(Tool::AdjustmentBrush) && stored.get("adjustment_brush_subtract").is_some();
     let sets_type = crate::type_tool::chosen_preset::sets_type_options(tool, &stored);
     let auto_erase_before = app.ui.tool_options.pencil_auto_erase;
     // A pen preset saved before Path mode had its own operation holds `pen_path_op` only: it used to
@@ -583,9 +584,16 @@ fn apply_tool_options(app: &mut PhotocraftApp, tool: Option<Tool>, mut stored: V
     }
     if let Ok(mut opts) = serde_json::from_value(cur) {
         crate::tool_memory::drop_default_edges(&mut opts);
+        // A hand-edited preset may hold a Range or Exposure the options bar could never set.
+        crate::tool_memory::sanitize_tone(&mut opts);
         // Not serialized: without it the Adjustment Brush would follow the active layer anew and drop the user's pick.
         opts.adjustment_brush_followed = app.ui.tool_options.adjustment_brush_followed;
         *app.ui.tool_options = opts;
+        // A preset that includes its colour keeps it: the engine has set the swatches, and a grey or a colour
+        // can't round-trip through the Subtract flag.
+        if sets_mask_mode && !foreground_included {
+            crate::adjustment_brush::apply_stored_mode(app);
+        }
         // A preset that switches Auto Erase ends the Pencil's chain, as the options bar does.
         if app.ui.tool_options.pencil_auto_erase != auto_erase_before {
             app.last_pencil_auto_erase = None;
@@ -628,6 +636,10 @@ pub(crate) fn new_params(app: &PhotocraftApp, tool: Tool) -> Value {
         .filter(|k| !NOT_IN_PRESETS.contains(k))
         .filter_map(|k| Some(((*k).to_string(), all.get(*k)?.clone())))
         .collect();
+    // On an existing adjustment layer's mask the colours hold the Adjustment Brush's mode (#31172).
+    if tool == Tool::AdjustmentBrush {
+        own.insert("adjustment_brush_subtract".into(), json!(crate::adjustment_brush::subtracts(app)));
+    }
     if tool == Tool::Type
         && let Some(size) = crate::type_tool::new_type_size(app)
     {
@@ -797,6 +809,24 @@ mod tests {
             assert!(select(&mut app, name));
             assert_eq!(app.ui.tool_options.spot_mode, expected);
             assert_eq!(app.ui.tool_options.spot_type, "proximityMatch");
+        }
+    }
+
+    /// A Dodge or Burn preset holding a Range the engine refuses (or an Exposure off the bar's scale) applies Midtones and a
+    /// clamped Exposure, as the remembered options do; the other tool's section is left alone.
+    #[test]
+    fn a_tone_preset_with_an_unknown_range_applies_midtones() {
+        let mut app = app();
+        app.ui.tool_options.dodge.range = "highlights".into();
+        for (name, tool, range, exposure, expected) in
+            [("Bad Burn", Tool::Burn, "bogus", 500.0, ("midtones", 100.0)), ("Good Burn", Tool::Burn, "shadows", 20.0, ("shadows", 20.0))]
+        {
+            let options = json!({"toolOptions": {"burn": {"range": range, "exposure": exposure}}});
+            app.run("tool.presets.new", json!({"name": name, "tool": tool.id(), "options": options})).unwrap();
+            assert!(select(&mut app, name));
+            assert_eq!(app.ui.tool, Tool::Burn);
+            assert_eq!((app.ui.tool_options.burn.range.as_str(), app.ui.tool_options.burn.exposure), expected, "{name}");
+            assert_eq!(app.ui.tool_options.dodge.range, "highlights", "{name}: Dodge keeps its own Range");
         }
     }
 

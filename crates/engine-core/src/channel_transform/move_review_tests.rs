@@ -926,6 +926,7 @@ fn channel_float_wraps_the_same_samples_and_coverage_as_a_direct_move() {
             let (dx, dy) = (-12_000_003, 15_999_999);
             s.execute("select.float", json!({"target":target,"copy":copy,"wrap":true,"dx":dx})).unwrap();
             assert!(s.execute("select.float", json!({"dy":1_i64<<32})).is_err());
+            let projected = crate::float_cmds::dropped(s.active().unwrap(), (0, dy)).unwrap();
             s.execute("select.float", json!({"dy":dy})).unwrap();
             let st = s.active().unwrap();
             let preview = crate::float_cmds::displayed(st, (0, 0)).unwrap();
@@ -936,7 +937,7 @@ fn channel_float_wraps_the_same_samples_and_coverage_as_a_direct_move() {
             assert!(s.undo());
             assert_eq!(s.active().unwrap().doc.layers, original.layers);
             s.execute("layer.translate", json!({"target":target,"copy":copy,"wrap":true,"dx":dx,"dy":dy})).unwrap();
-            for doc in [&preview, &*committed] {
+            for doc in [&projected, &preview, &*committed] {
                 assert_eq!(doc.channels, s.active().unwrap().doc.channels);
                 assert_eq!(doc.layers, s.active().unwrap().doc.layers);
                 assert_eq!(doc.selection, s.active().unwrap().doc.selection);

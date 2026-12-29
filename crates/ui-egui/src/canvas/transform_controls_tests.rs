@@ -47,7 +47,7 @@ fn transform_controls_frame_the_moved_pixels_not_the_marquee() {
 }
 
 #[test]
-fn a_linked_partner_does_not_expand_a_single_floating_hosts_outline() {
+fn a_linked_partner_expands_a_floating_layer_box_but_not_a_channel_box() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.session.execute("file.new", json!({"width":200,"height":200,"background":"transparent"})).unwrap();
     app.sync_views();
@@ -65,10 +65,21 @@ fn a_linked_partner_does_not_expand_a_single_floating_hosts_outline() {
     app.run("select.rect", json!({"x":20,"y":20,"width":100,"height":90})).unwrap();
     app.ui.tool = Tool::Move;
     app.ui.tool_options.move_show_transform = true;
-    app.run("select.float", json!({"dx":10,"dy":5})).unwrap();
-    let before = frame(&app).unwrap();
-    assert_eq!(corners(before), [50., 45., 100., 85.]);
+    // Whole-layer controls follow the linked group (#25373). A floating colour
+    // component owns only the translated selection, even on the same linked host.
     let ctx = app.ctx().clone();
+    app.run("select.float", json!({"target":{"color":0},"dx":10,"dy":5})).unwrap();
+    let isolated = frame(&app).unwrap();
+    assert_eq!(corners(isolated), [30., 25., 130., 115.]);
+    assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
+    let t = app.ui.transform.as_ref().unwrap();
+    assert_eq!(t.session.rect(), isolated);
+    assert_eq!(t.target, Some(json!({"color":0})));
+    crate::transform_tool::cancel(&mut app);
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("select.float", json!({"target":"pixels","dx":10,"dy":5})).unwrap();
+    let before = frame(&app).unwrap();
+    assert_eq!(corners(before), [50., 45., 158., 158.]);
     assert_eq!(begin_controls(&mut app, &ctx), ControlsPress::Started, "{}", app.ui.status);
     assert_eq!(app.ui.transform.as_ref().unwrap().session.rect(), before);
     crate::transform_tool::cancel(&mut app);

@@ -244,6 +244,9 @@ pub struct Session {
     pub(crate) batch_open_notices: Option<Vec<Value>>,
     /// Frozen RAW workflow settings for one noninteractive Batch input.
     pub(crate) batch_raw_open: Option<prefs::RawDefaults>,
+    /// The Image Processor's unconfirmed first-RAW preview belongs to its captured run,
+    /// never to another processor call (including a nested script/action).
+    image_processor_raw_preview: Option<photocraft_doc::DocId>,
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
     /// Documents in the order they were last active, most recent last: closing the active one goes
@@ -566,6 +569,8 @@ mod reduce_noise_empty_layer_tests;
 mod save_selection_name_text_tests;
 #[cfg(test)]
 mod save_selection_soft_edge_tests;
+#[cfg(test)]
+mod smart_object_bicubic_variants_tests;
 #[cfg(test)]
 mod smart_object_interpolation_preference_tests;
 #[cfg(test)]
