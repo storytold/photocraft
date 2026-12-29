@@ -1,56 +1,16 @@
 //! The History Brush's, the Art History Brush's and Fill › History's source document, checked
 //! against the document they paint on.
 
-use std::sync::Arc;
-
 use photocraft_color::ColorMode;
-use photocraft_doc::{ColorTable, Document, Layer, LayerId};
+use photocraft_doc::{ColorTable, Document, Layer, LayerContent, LayerId};
 use photocraft_raster::Surface;
 use serde_json::Value;
 
-use crate::{DocState, EngineError, Result, history_source_cmds};
+pub use photocraft_engine_core::history_source::{
+    SourceRefusal, checked_source, fill_path_source_usable, fill_source_usable, paint_source, same_mode_and_depth,
+};
 
-/// The document the History Brush and Fill › History paint from: the `state` (History panel row)
-/// or `snapshot` passed, else the source set in the History panel. A source of another canvas
-/// size is refused rather than painting shifted pixels (after Crop, Canvas Size or Image Size):
-/// Photoshop refuses too, "the current canvas size does not match that of the history state"
-/// (its message as users report it; Adobe's help doesn't document the case).
-pub fn paint_source(st: &DocState, p: &Value, cmd: &str) -> Result<Arc<Document>> {
-    checked_source(st, p, cmd)?.map_err(|why| {
-        EngineError::Other(match why {
-            SourceRefusal::NoSource => "the History Brush source was deleted: set a new source in the History panel".into(),
-            SourceRefusal::CanvasSize { source } => format!(
-                "the current canvas size ({}×{}) does not match that of the History Brush source ({}×{}): set a source of this size in the History panel",
-                st.doc.size.width, st.doc.size.height, source.width, source.height
-            ),
-        })
-    })
-}
-
-/// Why [`checked_source`] found no source to paint from, so each tool can word it (#12638).
-#[derive(Debug)]
-pub enum SourceRefusal {
-    /// No `state` or `snapshot` passed, and the History panel's source was deleted.
-    NoSource,
-    /// The source has another canvas size than the document.
-    CanvasSize { source: photocraft_geom::Size },
-}
-
-/// [`paint_source`] with the refusal left to the caller: bad params and a `state` or `snapshot`
-/// that is gone are errors, the two refusals the tools word themselves are the inner `Err`.
-pub fn checked_source(st: &DocState, p: &Value, cmd: &str) -> Result<std::result::Result<Arc<Document>, SourceRefusal>> {
-    let doc = match history_source_cmds::parse(st, p, cmd)? {
-        Some(src) => history_source_cmds::source_of(st, src).ok_or_else(|| EngineError::Other("that history state or snapshot is gone".into()))?,
-        None => match history_source_cmds::source(st).and_then(|src| history_source_cmds::source_of(st, src)) {
-            Some(doc) => doc,
-            None => return Ok(Err(SourceRefusal::NoSource)),
-        },
-    };
-    if doc.size != st.doc.size {
-        return Ok(Err(SourceRefusal::CanvasSize { source: doc.size }));
-    }
-    Ok(Ok(doc))
-}
+use crate::{DocState, EngineError, Result};
 
 /// Only a canvas-size refusal, for the Eraser's temporary availability rule. A missing source,
 /// invalid source reference, colour-mode difference or missing target keeps its own handling.
@@ -65,20 +25,56 @@ pub fn eraser_source_lacks_layer(st: &DocState, id: LayerId) -> bool {
     matches!(checked_source(st, &Value::Null, "paint.historyBrush"), Ok(Ok(source)) if source.mode == st.doc.mode && source.layers.len() >= 2 && source.layer(id).is_none())
 }
 
-/// Whether Fill › History has a source to paint from: the History panel's source, set, of this canvas size and of
-/// the document's colour mode and bit depth. The Fill dialog greys History in Contents when not (#17464); asking the
-/// checks `edit.fill` runs ([`checked_source`], [`same_mode_and_depth`]) keeps the dropdown and the command from
-/// disagreeing.
-pub fn fill_source_usable(st: &DocState) -> bool {
-    matches!(checked_source(st, &Value::Null, "edit.fill"), Ok(Ok(source)) if same_mode_and_depth(st, &source))
+/// What a history source lacks of the mask the Eraser targets ([`eraser_source_lacks_mask`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissingMask {
+    /// The layer or group itself is not in the source.
+    Layer,
+    /// The mask is not in the source.
+    Mask,
 }
 
-/// Fill › History's rule beyond the canvas size: the source must have the document's colour mode
-/// and bit depth, whatever happened in between (8 to 16 to 8 bit fills again). Document modes are
-/// compared, so an Indexed document refuses its RGB source. Unlike [`refuse_other_format`], every
-/// pair was measured for Fill.
-pub fn same_mode_and_depth(st: &DocState, source: &Document) -> bool {
-    source.mode == st.doc.mode && source.depth == st.doc.depth
+/// The Eraser's availability rule on a layer's or group's mask (#28521), or with `filter` on a smart object's filter
+/// mask (#28514): what a source of this canvas size and colour mode lacks of layer `id`'s mask. A smart object that is
+/// not in the source reads as a missing filter mask, as measured. `None` when the source has the mask, and for a
+/// source whose filter mask was never painted ([`photocraft_doc::SmartObject::filter_mask_deleted`]), which includes a
+/// smart object that has no smart filters in the source: that keeps the command's own handling.
+pub fn eraser_source_lacks_mask(st: &DocState, id: LayerId, filter: bool) -> Option<MissingMask> {
+    let source = checked_source(st, &Value::Null, "paint.historyBrush").ok()?.ok()?;
+    if source.mode != st.doc.mode {
+        return None;
+    }
+    let layer = source.layer(id);
+    if !filter {
+        return match layer {
+            None => Some(MissingMask::Layer),
+            Some(layer) => layer.mask.is_none().then_some(MissingMask::Mask),
+        };
+    }
+    let missing = match layer.map(|layer| &layer.content) {
+        Some(LayerContent::Smart(smart)) if smart.filter_mask.is_some() => false,
+        // No smart filters in the source: its filter mask was never painted either, so it keeps the command's refusal.
+        Some(LayerContent::Smart(smart)) if smart.smart_filters.is_empty() => false,
+        Some(LayerContent::Smart(smart)) => smart.filter_mask_deleted,
+        _ => true,
+    };
+    missing.then_some(MissingMask::Mask)
+}
+
+/// The same rule on an alpha channel or the Quick Mask, whichever `target` (a command's `target` parameter) names
+/// (#28521): whether a source of this canvas size and colour mode has none. An alpha channel is matched by its
+/// position, as the restore reads it. Spot channels were not measured and keep the command's own handling.
+pub fn eraser_source_lacks_channel(st: &DocState, target: &Value) -> bool {
+    use crate::channel_cmds::{Target, target_of};
+    let Ok(Ok(source)) = checked_source(st, &Value::Null, "paint.historyBrush") else { return false };
+    if source.mode != st.doc.mode {
+        return false;
+    }
+    match target_of(&serde_json::json!({ "target": target })) {
+        Target::Alpha(i) => st.doc.channels.get(i).is_some_and(|channel| channel.spot.is_none()) && source.channels.get(i).is_none(),
+        Target::QuickMask => source.quick_mask.is_none(),
+        Target::Pixels | Target::Mask | Target::FilterMask => false,
+    }
 }
 
 /// Shown by the Eraser when its history source is in another document colour mode.
@@ -103,11 +99,35 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
+/// `p` for reading `source`, an older state or a snapshot of `current`: a saved or spot channel target names its place
+/// there ([`Document::channel_in`]). New Spot Channel puts one in front of the alpha channels (#27562), so the index in
+/// `current` can be another channel's, and `source` holds no channel made since.
+pub fn source_params<'a>(current: &Document, source: &Document, p: &'a Value) -> std::borrow::Cow<'a, Value> {
+    use crate::channel_cmds::{Target, target_of};
+    if let Target::Alpha(i) = target_of(p) {
+        let at = current.channel_in(i, source).unwrap_or(source.channels.len());
+        if at != i {
+            let mut moved = p.clone();
+            moved["target"]["channel"] = serde_json::json!(at);
+            return std::borrow::Cow::Owned(moved);
+        }
+    }
+    std::borrow::Cow::Borrowed(p)
+}
+
+/// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
+/// a snapshot of `current`: a saved or spot channel target is read from its place there ([`source_params`]).
+pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
+    crate::channel_cmds::read_target_surface(source, layer, &source_params(current, source, p))
+}
+
 /// The History Brush's source layer of an Indexed document, repainted with the current colour table
 /// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,
-/// else the nearest entry of the source's own table. An index past the end of `to` reads as black,
-/// and the flag says one was written. Pixels that were transparent stay as they are. The second
+/// else the nearest opaque entry of the source's own table. Where that index is `to`'s transparent
+/// entry, the opaque pixel takes the opaque entry of `to` nearest its source colour instead. An
+/// index past the end of `to` reads as black, and the flag says one was written. Pixels that were
+/// transparent stay as they are. The second
 /// surface holds each mapped pixel's index ([`ColorIndices`](photocraft_doc::ColorIndices)'s gray
 /// 8-bit form), so what is painted can keep it (#22247). `None` if
 /// either document has no colour table, or the layer's pixels are not RGB(A) (a damaged file can
@@ -129,6 +149,8 @@ pub fn indexed_with_current_table(
     let alpha = fmt.alpha.then_some(n - 1);
     let known = source.color_indices.as_ref().filter(|c| c.holds(layer.id, surface));
     let mut cache = std::collections::HashMap::<[u8; 3], usize>::new();
+    // The opaque entry of `to` for a colour whose index is `to`'s transparent entry.
+    let mut replaced = std::collections::HashMap::<[u8; 3], usize>::new();
     let mut past_end = false;
     let mut out = surface.clone();
     let mut map = Surface::new(photocraft_color::PixelFormat::GRAY8);
@@ -147,7 +169,13 @@ pub fn indexed_with_current_table(
             let key = [0, 1, 2].map(|c| (q[c].clamp(0.0, 1.0) * 255.0).round() as u8);
             let index = match indices.as_ref().and_then(|v| v.get(i)) {
                 Some(&k) => usize::from(k),
-                None => *cache.entry(key).or_insert_with(|| from.nearest(key.map(|v| f32::from(v) / 255.0))),
+                None => *cache.entry(key).or_insert_with(|| from.nearest_paint(key.map(|v| f32::from(v) / 255.0))),
+            };
+            // The transparent entry holds the matte colour: an opaque pixel never takes it.
+            let index = if to.transparent.map(usize::from) == Some(index) {
+                *replaced.entry(key).or_insert_with(|| to.nearest_paint(key.map(|v| f32::from(v) / 255.0)))
+            } else {
+                index
             };
             past_end |= index >= to.colors.len();
             if let Some(m) = mapped.get_mut(i) {

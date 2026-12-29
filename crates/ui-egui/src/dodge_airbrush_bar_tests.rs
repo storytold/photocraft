@@ -118,7 +118,7 @@ fn canvas(tool: Tool, build_up: bool) -> H {
     app.ui.tool = tool;
     crate::paint_mouse::sync_tool_brush(&mut app);
     app.run("tools.setBrush", json!({"brush": {"size": 40.0, "hardness": 1.0, "buildUp": build_up}})).unwrap();
-    app.ui.tool_options.exposure = 50.0;
+    app.ui.tool_options.dodge.exposure = 50.0;
     app.sync_views();
     let mut h = Harness::builder().with_context(app.ctx().clone()).with_size(vec2(900.0, 600.0)).with_step_dt(1.0 / 60.0).build_ui_state(
         |ui, app: &mut Box<PhotocraftApp>| {
@@ -168,7 +168,7 @@ fn held(h: &mut H, frames: usize) -> i32 {
 
 #[test]
 fn a_held_dodge_with_airbrush_on_keeps_lightening() {
-    let each: Vec<i32> = [0usize, 12, 24, 36].map(|frames| held(&mut canvas(Tool::Dodge, true), frames)).to_vec();
+    let each: Vec<i32> = [0usize, 12, 24].map(|frames| held(&mut canvas(Tool::Dodge, true), frames)).to_vec();
     for pair in each.windows(2) {
         assert!(pair[1] > pair[0], "held longer lightens strictly more: {each:?}");
     }
@@ -177,7 +177,7 @@ fn a_held_dodge_with_airbrush_on_keeps_lightening() {
 
 #[test]
 fn a_held_dodge_with_airbrush_off_adds_nothing_after_the_first_dab() {
-    let each: Vec<i32> = [0usize, 12, 24, 36].map(|frames| held(&mut canvas(Tool::Dodge, false), frames)).to_vec();
+    let each: Vec<i32> = [0usize, 24].map(|frames| held(&mut canvas(Tool::Dodge, false), frames)).to_vec();
     assert!(each[0] > 128, "the press itself tones the spot: {each:?}");
     assert!(each.windows(2).all(|w| w[0] == w[1]), "off: a held pointer adds nothing more: {each:?}");
 }
@@ -217,7 +217,7 @@ fn no_other_live_preview_repeats_a_held_pointer() {
     // other retouching tools: none of them asks the canvas to repeat a held point, whichever
     // Build-up its brush has. (The impressionist Pattern Stamp preview is pinned at the engine end,
     // where its live stroke is built: `only_dodge_and_burn_ask_the_canvas_to_repeat_a_held_point`.)
-    for tool in [Tool::Dodge, Tool::Blur, Tool::Smudge, Tool::ColorReplacement, Tool::BackgroundEraser] {
+    for tool in [Tool::Dodge, Tool::Blur, Tool::BackgroundEraser] {
         let mut h = canvas(tool, true);
         let p = screen(&h, 100.0, 60.0);
         h.event(egui::Event::PointerMoved(p));

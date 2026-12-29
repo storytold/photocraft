@@ -201,6 +201,24 @@ fn the_toolbar_footer_runs_when_what_it_shows_changes() {
     assert!(views_ran(&h, "toolbar::FooterProps<") > 0, "Quick Mask on runs the footer");
 }
 
+/// Letting a tool's key go runs no panel body, no toolbar grid and no options bar: the press already showed the tool.
+/// Before, the release counted as a command and ran them all again.
+#[test]
+fn the_release_of_a_tool_key_runs_no_panel_and_no_bar() {
+    let mut h = harness();
+    let key = |h: &mut H, pressed| h.event(Event::Key { key: Key::B, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE });
+    key(&mut h, true);
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, crate::state::Tool::Brush);
+    key(&mut h, false);
+    for step in 1..=4 {
+        h.run_steps(1);
+        let ran = [views_ran(&h, "region_versions::PanelBody<"), views_ran(&h, "tool::GridProps<"), slot_views(&h, ShellSlot::Options).0];
+        assert_eq!(ran, [0; 3], "step {step} after the release: panel bodies, toolbar grid, options bar");
+    }
+    assert!(h.state().ui.spring.is_none(), "the release was handled");
+}
+
 #[test]
 fn a_hover_over_the_canvas_runs_no_dock_chrome_and_no_title_bar() {
     let mut h = harness();
@@ -547,4 +565,49 @@ fn a_tool_switch_a_layer_click_and_an_opacity_step_replay_the_library_panels_and
     let st = h.state_mut().session.active_mut().unwrap();
     st.saved_revision = st.revision;
     assert!(title_runs_over(&mut h, 2) > 0, "the document saved: the title bar drops the unsaved mark");
+}
+
+/// One short Brush stroke over the canvas, by the mouse, and whether the Layers panel ran in it or in the frames after.
+fn stroke_runs_layers(h: &mut H, frames_after: usize) -> bool {
+    let at = h.state().last_canvas_rect.center();
+    let _ = crate::panels::region_versions::take_panel_runs();
+    for (x, pressed) in [(0.0, Some(true)), (15.0, None), (30.0, None), (30.0, Some(false))] {
+        let pos = at + vec2(x, 0.0);
+        h.event(match pressed {
+            Some(pressed) => Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+            None => Event::PointerMoved(pos),
+        });
+        h.run_steps(1);
+    }
+    h.run_steps(frames_after);
+    crate::panels::region_versions::take_panel_runs().iter().any(|id| id == "layers")
+}
+
+/// The panels show a stroke once the brush rests, not between strokes in quick succession, where they would delay the
+/// next one's first paint. Strokes that keep coming still show in between, and an edit that is no stroke shows at once.
+#[test]
+fn the_panels_wait_until_the_brush_rests() {
+    let mut h = harness();
+    h.key_press(Key::B);
+    h.run_steps(8);
+    let before = h.state().session.active().unwrap().revision;
+    assert!(!stroke_runs_layers(&mut h, 4), "the Layers panel ran right after a stroke");
+    assert!(h.state().session.active().unwrap().revision > before, "the stroke was painted");
+    let canvas = crate::panels::region_versions::canvas(h.state());
+    h.run_steps(30);
+    assert_eq!(crate::panels::region_versions::canvas(h.state()), canvas, "the canvas showed the stroke at once and has nothing new");
+    let ran = crate::panels::region_versions::take_panel_runs();
+    assert!(ran.iter().any(|id| id == "layers"), "the brush rests: the Layers panel shows the stroke: {ran:?}");
+    assert!(!stroke_runs_layers(&mut h, 4), "a stroke after a short rest does not bring the older picture back");
+
+    let ran: Vec<bool> = (0..20).map(|_| stroke_runs_layers(&mut h, 4)).collect();
+    let runs = ran.iter().filter(|ran| **ran).count();
+    assert!(runs >= 1 && runs < ran.len() / 2, "strokes without a rest show now and then: {ran:?}");
+
+    h.run_steps(60);
+    assert!(!stroke_runs_layers(&mut h, 2), "the wait has begun");
+    h.state_mut().run("layer.new.layer", json!({})).unwrap();
+    h.run_steps(2);
+    let ran = crate::panels::region_versions::take_panel_runs();
+    assert!(ran.iter().any(|id| id == "layers"), "a new layer shows at once: {ran:?}");
 }
