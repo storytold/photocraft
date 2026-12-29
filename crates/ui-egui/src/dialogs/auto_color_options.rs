@@ -1,6 +1,7 @@
 //! Auto Color Correction Options (#25743): the dialog the Levels dialog's Options… button opens over it. It picks
-//! the algorithm Auto runs with and the share of the samples each end leaves out; OK hands the options back to the
-//! dialog that opened it, which runs Auto with them. The dialog itself changes nothing in the document.
+//! the algorithm Auto runs with and the share of the samples each end leaves out. Auto runs as soon as it opens and
+//! again on every change, so the dialog that opened it shows the result while it stays open (#28031); OK keeps the
+//! last result and Cancel puts back what the dialog showed before. The dialog itself changes nothing in the document.
 //!
 //! The Curves dialog's Options… (#14380) opens the same dialog: it knows nothing about Levels but [`levels_auto`].
 
@@ -219,6 +220,8 @@ pub(crate) struct AutoOptionsDialog {
     empty: bool,
     /// A Clip value typed past the range, until the host shows its alert ([`take_range_alert`]).
     range_alert: Option<PastRange>,
+    /// The options Auto last ran with while the dialog is open ([`live_change`]), without Save as defaults.
+    ran: Option<AutoOptions>,
 }
 
 /// What the range alert of a Clip field says: the number typed, the one kept and the range.
@@ -231,6 +234,11 @@ struct PastRange {
 impl AutoOptionsDialog {
     fn is_available(&self, algorithm: AutoAlgorithm) -> bool {
         AutoAlgorithm::ALL.iter().zip(self.available).any(|(each, on)| *each == algorithm && on)
+    }
+
+    /// The options Auto runs with now: inside their range, without Save as defaults (which changes no result).
+    fn running(&self) -> AutoOptions {
+        AutoOptions { save_as_defaults: false, ..self.options.clone().normalized() }
     }
 }
 
@@ -362,7 +370,7 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
 
     Checkbox::new(Bind::bound(&mut options.save_as_defaults)).label(tl!("Save as defaults")).show(ui);
     let note = if available.iter().any(|on| *on) {
-        tl!("Greyed options are not supported yet. OK runs Auto with the chosen algorithm.")
+        tl!("Greyed options are not supported yet. Auto runs with the chosen algorithm as you change it.")
     } else if empty {
         tl!("Auto has nothing to measure: the target has no pixels.")
     } else {
@@ -383,7 +391,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: DialogId, setup: &EditorSetu
     {
         options.algorithm = first;
     }
-    app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None }, parent)
+    app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None, ran: None }, parent)
 }
 
 /// Shows the alert of a Clip value typed past its range, as a child of the options dialog (#28045).
@@ -401,17 +409,44 @@ pub(crate) fn take_range_alert(app: &mut PhotocraftApp) {
     let _ = super::alerts::show_under(app, alert, Some(parent));
 }
 
-/// The options an OK of the dialog `parent` opened answered with, once; Save as defaults is stored on the way.
-pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<AutoOptions> {
+/// Whether the dialog is open over `parent`.
+pub(crate) fn is_open_for(app: &PhotocraftApp, parent: DialogId) -> bool {
+    app.framework.dialogs.get::<AutoOptionsDialog>().is_some_and(|dialog| dialog.parent == parent)
+}
+
+/// The options Auto runs with again over `parent` while the dialog stays open (#28031): once when it opens and then
+/// after each change of the algorithm or a Clip value, and only for an algorithm that can run for the target. `None`
+/// when nothing changed since the last run, or the dialog is not open over `parent`.
+pub(crate) fn live_change(app: &mut PhotocraftApp, parent: DialogId) -> Option<AutoOptions> {
+    let dialog = app.framework.dialogs.get_mut::<AutoOptionsDialog>().filter(|dialog| dialog.parent == parent)?;
+    let running = dialog.running();
+    if !dialog.is_available(running.algorithm) || dialog.ran.as_ref() == Some(&running) {
+        return None;
+    }
+    dialog.ran = Some(running.clone());
+    Some(running)
+}
+
+/// How the dialog over a parent ended.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Answer {
+    /// OK with these options.
+    Ok(AutoOptions),
+    /// Cancel or Esc: the parent puts back what it showed before the dialog opened.
+    Cancel,
+}
+
+/// How the dialog `parent` opened ended, once; Save as defaults is stored on the way.
+pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<Answer> {
     let open_for_other = app.framework.dialogs.get::<AutoOptionsDialog>().is_some_and(|dialog| dialog.parent != parent);
     if open_for_other {
         return None;
     }
-    let DialogResult::Ok((asked, options)) = app.framework.dialogs.take::<AutoOptionsDialog>()? else { return None };
+    let DialogResult::Ok((asked, options)) = app.framework.dialogs.take::<AutoOptionsDialog>()? else { return Some(Answer::Cancel) };
     if options.save_as_defaults {
         save(app, &options);
     }
-    (asked == parent).then_some(options)
+    (asked == parent).then_some(Answer::Ok(options))
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 
 use craft::imaging::ui::adjust::{
-    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
+    AdjustDialogCx, ColorBalanceTone, CurvesPanel, HostedAdjustDialog as FrameworkDialog, Levels, LevelsPanel, ToneChannels, TonePicker, TonePickerRow,
 };
 use craft::theme::Srgba;
 use craft::ui::choice::Checkbox;
@@ -264,6 +264,9 @@ pub(crate) struct OpenAdjust {
     remember_choices: bool,
     /// The captured parameters a Smart Filter edit lays over the recorded ones through the engine's normal form.
     normalized: Option<Value>,
+    /// The Levels rows from before Auto Color Correction Options opened over the dialog, which its Cancel puts back
+    /// (#28031).
+    auto_before: Option<Vec<Levels>>,
 }
 
 /// The conversion context of a value in `mode` with the parameters `base` and the isolated plane `isolated`.
@@ -1083,6 +1086,7 @@ fn open_hosted(
         recorded,
         remember_choices,
         normalized,
+        auto_before: None,
     });
     Ok(id)
 }
@@ -1258,19 +1262,50 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
             AdjustAsk::WhiteBalance(_) => {}
             AdjustAsk::AutoRan => clear_auto_error(app),
             AdjustAsk::AutoOptions => {
+                // A second request while the options dialog is open would replace it and lose the rows its Cancel
+                // puts back.
+                if super::auto_color_options::is_open_for(app, id) {
+                    continue;
+                }
                 // The request can come in the pass right after a conversion, before the dialog followed it: the
                 // options dialog keeps what it opens with.
                 follow_target(app, id);
                 feed_levels_depth(app);
                 if let Some(setup) = levels_setup(app, id) {
+                    let before = match hosted(app, id).map(|dialog| &dialog.value().value) {
+                        Some(AdjustValue::Levels { levels }) => Some(levels.clone()),
+                        _ => None,
+                    };
+                    if let Some(open) = app.adjust_open.as_mut().filter(|open| open.id == id) {
+                        open.auto_before = before;
+                    }
                     super::auto_color_options::open(app, id, &setup);
                 }
             }
         }
     }
     super::auto_color_options::take_range_alert(app);
-    if let Some(options) = super::auto_color_options::answer_for(app, id) {
-        levels_auto_with(app, id, &options);
+    // Auto runs as the options dialog opens and on each change in it; OK keeps the last result, Cancel and Esc put
+    // back the rows from before it opened (#28031). Each run only changes the dialog's value, which the preview
+    // follows as it follows a typed value; the document changes once, with the Levels dialog's OK.
+    match super::auto_color_options::answer_for(app, id) {
+        Some(super::auto_color_options::Answer::Ok(options)) => {
+            take_auto_before(app, id);
+            levels_auto_with(app, id, &options);
+        }
+        Some(super::auto_color_options::Answer::Cancel) => {
+            if let Some(levels) = take_auto_before(app, id)
+                && let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id)
+            {
+                dialog.value_mut().value = AdjustValue::Levels { levels };
+                clear_auto_error(app);
+            }
+        }
+        None => {
+            if let Some(options) = super::auto_color_options::live_change(app, id) {
+                levels_auto_with(app, id, &options);
+            }
+        }
     }
     while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
         if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<HostedAdjustDialog>(id) {
@@ -1279,14 +1314,19 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
     }
 }
 
+/// The Levels rows from before the options dialog opened over the dialog `id`, once.
+fn take_auto_before(app: &mut PhotocraftApp, id: DialogId) -> Option<Vec<Levels>> {
+    app.adjust_open.as_mut().filter(|open| open.id == id).and_then(|open| open.auto_before.take())
+}
+
 /// What the open Levels dialog `id` shows: its channels and their histograms.
 fn levels_setup(app: &PhotocraftApp, id: DialogId) -> Option<EditorSetup> {
     let open = app.adjust_open.as_ref().filter(|open| open.id == id && open.kind == "levels")?;
     open.setup.lock().ok().map(|setup| setup.clone())
 }
 
-/// Auto Color Correction Options' OK over the Levels dialog `id` (#25743): Auto runs again with `options` over the
-/// histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
+/// Auto Color Correction Options over the Levels dialog `id` (#25743), as it opens, on each change and on OK (#28031):
+/// Auto runs again with `options` over the histograms the dialog shows and its rows go into the dialog's value, as the Auto button's do. An algorithm that
 /// cannot run for this target is reported and leaves the value as it is. The target is the document as it is now: after
 /// a conversion to another colour mode under the dialog, the histograms counted before it are not used, and a target
 /// that is gone is reported like an algorithm that cannot run.
@@ -1676,3 +1716,7 @@ mod threshold_histogram_selection_tests;
 #[cfg(test)]
 #[path = "adjust_editors/levels_auto_options_tests.rs"]
 mod levels_auto_options_tests;
+
+#[cfg(test)]
+#[path = "adjust_editors/auto_options_live_tests.rs"]
+mod auto_options_live_tests;
