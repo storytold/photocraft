@@ -1483,9 +1483,10 @@ fn mode_and_depth_conversions() {
     assert_eq!(doc(&s).layers[1].surface().unwrap().format().sample, SampleType::U16);
     assert_eq!(doc(&s).layers[1].mask.as_ref().unwrap().surface.format().sample, SampleType::U16);
     s.execute("image.mode.cmyk", json!({})).unwrap();
-    s.execute("image.mode.bits32", json!({})).unwrap();
     s.execute("image.mode.lab", json!({})).unwrap();
     s.execute("image.mode.rgb", json!({})).unwrap();
+    // CMYK and Lab have no 32 Bits/Channel (#25415): the depth changes in RGB.
+    s.execute("image.mode.bits32", json!({})).unwrap();
     s.execute("image.mode.bits8", json!({})).unwrap();
     let d = doc(&s);
     assert_eq!((d.mode, d.depth), (ColorMode::Rgb, SampleType::U8));

@@ -163,3 +163,33 @@ fn an_empty_layer_refusal_leaves_a_floating_selection_floating() {
     assert_eq!(steps(&s), before, "no history state");
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
 }
+
+fn selected(s: &Session) -> Vec<f32> {
+    let sel = s.active().unwrap().doc.selection.as_ref().unwrap();
+    (0..8).flat_map(|y| (0..8).map(move |x| (x, y))).map(|(x, y)| sel.rgba(x, y)[0]).collect()
+}
+
+/// The layer passes admission, then loses all its visible pixels when the piece drops off canvas (#34355).
+#[test]
+fn a_refusal_after_the_drop_restores_the_floating_piece() {
+    for start_job in [false, true] {
+        let mut s = painted(8);
+        // With an opaque default, emptiness is judged inside the canvas even when the piece lands outside it.
+        s.edit("opaque default, painted over", |doc, active| {
+            let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            *surf = photocraft_raster::Surface::with_default(surf.format(), &[1.0, 1.0, 1.0, 1.0]);
+            surf.fill_rect(photocraft_geom::Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.float", json!({"dx": 16})).unwrap();
+        let (before, layer_pixel, selection) = (steps(&s), pixel(&s), selected(&s));
+        let err = if start_job { s.start(THRESHOLD, json!({})).err() } else { s.execute(THRESHOLD, json!({})).err() }.expect("empty layer is refused");
+        assert_eq!(err.to_string(), "Could not complete the Threshold command because the active layer is empty.");
+        assert_eq!(steps(&s), before, "no Move history state");
+        assert_eq!(pixel(&s), layer_pixel, "the layer is unchanged");
+        assert_eq!(selected(&s), selection, "the selection has not moved");
+        assert_eq!(crate::float_cmds::floating(s.active().unwrap()).unwrap().offset, (16, 0), "the piece still floats off canvas");
+    }
+}

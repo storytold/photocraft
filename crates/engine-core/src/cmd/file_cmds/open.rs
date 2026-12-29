@@ -11,6 +11,10 @@ mod place_locked_frame_tests;
 #[path = "place_into_frame_tests.rs"]
 mod place_into_frame_tests;
 
+#[cfg(test)]
+#[path = "place_linked_into_frame_tests.rs"]
+mod place_linked_into_frame_tests;
+
 /// Replace only the file choice before either authorization gate; malformed params stay invalid.
 pub(crate) fn batch_open_params(s: &Session, id: &str, params: &Value) -> Option<Value> {
     let binding = s.batch_open.as_ref()?;
@@ -141,7 +145,9 @@ pub(super) fn revert(s: &mut Session) -> Result<Value> {
 /// read authority is read through it again).
 pub fn revert_with(s: &mut Session, bytes: &[u8]) -> Result<Value> {
     let path = s.active().and_then(|d| d.path.clone()).ok_or(EngineError::Other("the document has never been saved".into()))?;
-    let fresh = import_opened(s, &file_name(&path), bytes)?;
+    let mut fresh = import_opened(s, &file_name(&path), bytes)?;
+    // The file has the canvas it was saved with.
+    fresh.canvas_state = s.active().map(|d| d.before.saved).unwrap_or_default();
     s.edit("Revert", |doc, active| {
         let (id, name) = (doc.id, doc.name.clone());
         *doc = fresh;
@@ -305,7 +311,7 @@ const OPEN_AS_EXTRA: &[&str] =
     &["raw", "pdn", "ora", "xcf", "xcf.gz", "xcfgz", "kra", "krz", "psd", "psb", "psdt", "pcraft", "svg", "svgz", "pdf", "ai", "eps"];
 
 /// Whether `ext` (the `as` value of Open As) names a format PhotoCraft reads.
-fn is_open_as_format(ext: &str) -> bool {
+pub(crate) fn is_open_as_format(ext: &str) -> bool {
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
     let ext = ext.as_str();
     OPEN_AS_EXTRA.contains(&ext)
@@ -722,10 +728,14 @@ fn page_param(p: &Value, cmd: &str) -> Result<Option<u32>> {
     }
 }
 
-/// Why nothing can be placed into `doc`, if it can't: an Indexed Color document refuses File ›
-/// Place Embedded, Place Linked and a file dropped on its canvas (#19764).
+/// Why nothing can be placed into `doc`, if it can't: Indexed Color (#19764) and Bitmap (#30967)
+/// documents refuse File › Place Embedded, Place Linked and a file dropped on the canvas.
 pub fn place_refusal(doc: &Document) -> Option<&'static str> {
-    (doc.mode == ColorMode::Indexed).then_some("Placing is not available for Indexed Color documents.")
+    match doc.mode {
+        ColorMode::Indexed => Some("Placing is not available for Indexed Color documents."),
+        ColorMode::Bitmap => Some("Placing is not available for Bitmap documents."),
+        _ => None,
+    }
 }
 
 /// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
@@ -780,7 +790,8 @@ pub(crate) fn apply_place(s: &mut Session, p: Prepared) -> Result<Value> {
     } else {
         label
     };
-    let frame_name = embedded_frame.map(|_| format!("{layer_name} Frame"));
+    // The frame is named after the file and the new content is active for a linked placement too (#31357).
+    let frame_name = frame.filter(|_| matches!(&content, LayerContent::Smart(_))).map(|_| format!("{layer_name} Frame"));
     let layer = Layer::new(layer_name, content);
     let id = layer.id;
     s.edit(label, move |doc, active| {

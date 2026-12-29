@@ -60,11 +60,11 @@ fn shaped_tips_keep_the_traced_outline() {
         (rings(false), rings(true))
     };
     let (normal, full) = traced(&brush);
-    match &super::build(&brush, None).outline {
+    match &super::build(&brush, None, 0.0).outline {
         BrushTipOutline::Traced { normal: n, full: f, .. } => assert_eq!((n.rings(), f.rings()), (&normal[..], &full[..])),
         other => panic!("a flattened, turned tip is traced: {other:?}"),
     }
     brush.roundness = 1.0;
     brush.angle = 0.0;
-    assert!(matches!(super::build(&brush, None).outline, BrushTipOutline::Round { .. }), "a plain round tip is two circles");
+    assert!(matches!(super::build(&brush, None, 0.0).outline, BrushTipOutline::Round { .. }), "a plain round tip is two circles");
 }

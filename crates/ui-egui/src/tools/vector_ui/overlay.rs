@@ -63,7 +63,7 @@ fn editing_tool(app: &PhotocraftApp, mods: Mods, lent: bool) -> Option<BezierToo
 }
 
 /// The paths a non-editing tool shows in the canvas of `doc`: the Work Path when shown, the
-/// selected saved path, the active shape layer's path, a targeted vector mask, a type path, the
+/// selected saved path, the active shape layer's path (unless a click deselected it), a targeted vector mask, a type path, the
 /// Path Selection drag's moved copy and the open Pen draft. The Paths-panel selection and the
 /// targets belong to the active document. `anchors`: the tool draws the paths' anchor squares. The Path Selection `lent`
 /// by another tool can move the Work Path, so it shows then too (#25464).
@@ -94,8 +94,11 @@ pub(super) fn shown_paths(app: &PhotocraftApp, doc: &Document, anchors: bool, le
             // Hide the stale shape path while its transform preview is active.
             let transforming_this_shape =
                 app.ui.transform.as_ref().is_some_and(|t| t.layer == l.id.0 && !t.selection && t.target.is_none() && t.path.is_none());
-            if !transforming_this_shape {
-                add(PathRef::Layer(l.id.0), moved(MovedPath::Shape(l.id.0)).unwrap_or(&sh.path));
+            // A click that deselected the path hides it; a drag from there still shows what it moves (#27735).
+            let moved = moved(MovedPath::Shape(l.id.0));
+            let unselected = active && moved.is_none() && crate::vector_ui::shape_path_unselected(app);
+            if !transforming_this_shape && !unselected {
+                add(PathRef::Layer(l.id.0), moved.unwrap_or(&sh.path));
             }
         }
         // An ⌥-drag of a shape that is not the active layer yet (Select: All Layers): its release selects it (#13280).
@@ -153,8 +156,14 @@ fn plan(app: &PhotocraftApp, doc: DocId, mods: Mods, lent: bool) -> (BezierTool,
     (BezierTool::Anchors, shown_paths(app, &state.doc, squares, lent).into_iter().map(|(r, p)| (r, p, anchors)).collect())
 }
 
-/// The overlay can hide one path's anchors through its selection while keeping its pointer targets.
-fn overlay_selection(app: &PhotocraftApp, tool: BezierTool) -> PathSelection {
+/// The overlay of `doc` can hide one path's anchors through its selection while keeping its pointer targets. The
+/// Freeform Pen's Escape hides the Work Path's anchors of the active document only: another document's canvas keeps
+/// its own, though its Work Path has the same key.
+fn overlay_selection(app: &PhotocraftApp, doc: DocId, tool: BezierTool) -> PathSelection {
+    let active = app.session.active().is_some_and(|st| st.doc.id == doc);
+    if active && tool == BezierTool::Anchors && crate::direct_select::work_anchors_hidden(app) {
+        return PathSelection::new(Some(PathRef::Work.key()), Vec::new(), None).shown(Some(Vec::new()));
+    }
     let mut selection = crate::direct_select::selection(app, tool);
     if app.ui.tool != Tool::ConvertPoint || tool != BezierTool::Convert {
         return selection;
@@ -227,7 +236,7 @@ pub(crate) fn show_paths(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::R
         ui.ctx().data_mut(|data| data.insert_temp(held_id, on_handle && pointer.buttons.contains(Buttons::PRIMARY)));
         picked
     } else {
-        overlay_selection(app, tool)
+        overlay_selection(app, doc, tool)
     };
     // Given, not bound: the paths come from the document each pass and only an edit's end (`Commit`, `Set`) changes
     // the document, so a drag's own updates are no outside change that cancels it.
@@ -255,7 +264,7 @@ pub(crate) fn overlay_paths(app: &PhotocraftApp, doc: DocId) -> Vec<(PathRef, Ed
 #[cfg(test)]
 pub(crate) fn overlay_paths_with(app: &PhotocraftApp, doc: DocId, mods: Mods) -> Vec<(PathRef, EditPath, AnchorsShown)> {
     let (tool, mut paths) = plan(app, doc, mods, crate::direct_select::lends_path_selection(app.ui.tool, mods));
-    let selection = overlay_selection(app, tool);
+    let selection = overlay_selection(app, doc, tool);
     for (_, path, anchors) in &mut paths {
         if !path.subpaths.is_empty() && (0..path.subpaths.len()).all(|subpath| !selection.shows(path.key, subpath)) {
             *anchors = AnchorsShown::Hidden;

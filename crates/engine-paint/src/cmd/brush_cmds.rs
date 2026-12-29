@@ -266,6 +266,10 @@ pub fn resolve_brush(s: &Session, p: &Value, cmd: &str) -> Result<BrushSettings>
     if !has_smoothing(cmd) {
         b.smoothing.enabled = false;
     }
+    // Only the Brush and the Eraser were measured in a rotated view (#28481).
+    if cmd == "paint.stroke" {
+        b.view_angle = num(p, "viewAngle").filter(|v| v.is_finite()).unwrap_or(0.0) % 360.0;
+    }
     b.color = color(p.get("color"), s.tools.foreground);
     let rgb = [b.color[0], b.color[1], b.color[2]];
     b.color_cmyk =
@@ -318,7 +322,7 @@ fn mask_rgb_gray_deep(c: [f32; 4]) -> [f32; 4] {
 /// RGB formula in an RGB document ([`mask_rgb_gray`] in 8 bit, else [`mask_rgb_gray_deep`]) and by colour
 /// management ([`pencil_managed_mask_gray`]) in a CMYK, Lab or Grayscale one. `None`, the colour stays, on other
 /// targets, in other modes, in 32-bit CMYK and Lab, which were not measured, and when the transform can't be built.
-fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
+pub(crate) fn pencil_gray_on_target(s: &Session, p: &Value) -> Option<TargetColor> {
     use photocraft_color::{ColorMode, SampleType};
     let st = s.active().filter(|_| is_measured_mask_target(s, p))?;
     match st.doc.mode {
@@ -367,15 +371,21 @@ fn rgb_to_gray_profile(s: &Session, dst: &std::sync::Arc<craft_cms::Profile>) ->
 /// the foreground gets there, so the stroke after a colour swap still finds it. With Color Dynamics
 /// (`target_color`) it stays as picked, as the foreground does, and each dab takes the grey. On every ink of a
 /// Multichannel document it is ink density, as the foreground is (#27178).
-fn auto_erase_background_color(s: &Session, p: &Value, brush: &BrushSettings) -> [f32; 4] {
+fn auto_erase_background_color(s: &Session, p: &Value, brush: &BrushSettings) -> Result<[f32; 4]> {
     let bg = s.tools.background;
     if brush.erase || brush.target_color.is_some() {
-        return bg;
+        return Ok(bg);
     }
     if paints_density(s, p, brush) {
-        return ink_density(s, bg);
+        return Ok(ink_density(s, bg));
     }
-    pencil_gray_on_target(s, p).map_or(bg, |gray| gray.apply(bg))
+    if let Some(gray) = pencil_gray_on_target(s, p) {
+        return Ok(gray.apply(bg));
+    }
+    // One RGB component takes the level as a colour. In Lab and CMYK `component_level` converts either colour.
+    let one = crate::color_channels::stroke_target(s, p)?.is_some_and(|colors| colors.len() == 1);
+    let rgb = s.active().map(|st| &st.doc).filter(|doc| one && doc.mode == photocraft_color::ColorMode::Rgb && !flag(p, "block", false));
+    Ok(rgb.map_or(bg, |doc| one_component_luma(doc).apply(bg)))
 }
 
 /// Whether `p` targets a mask or channel whose painted grey level was measured (#17637, #28555,
@@ -582,7 +592,8 @@ pub(super) fn stroke_into(s: &mut Session, cmd: &str, p: &Value, label: &str, br
 fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushSettings, pts: Vec<StrokePoint>, auto_erase: bool) -> Result<Value> {
     let brush_clear = clear_mode(p);
     let raw_bg = s.tools.background;
-    let auto_erase_bg = auto_erase_background_color(s, p, &brush);
+    let auto_erase_bg = auto_erase_background_color(s, p, &brush)?;
+    let auto_erase_colors = auto_erase_components(s, p)?;
     let bg_inks = s.tools.picked_role_cmyk(1);
     let bg_lab = if auto_erase { pencil_picked_lab(s, p, 1)? } else { None };
     let bg = stroke_background(s, p, &brush, raw_bg);
@@ -658,6 +669,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
                     (surf, sel.is_some()),
                     pts.first(),
                     fg,
+                    auto_erase_colors,
                     AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
                     p.get("autoEraseBackground").and_then(Value::as_bool),
                 ));
@@ -841,16 +853,18 @@ struct AutoEraseBackground {
 /// those of its RGB stand-in, as Fill and the Brush write it. An 8- or 16-bit Lab layer compares
 /// 8-bit levels (#28550, #32220); in 16 bit only for the strokes #32220 measured, so one with a
 /// selection (`selected`), in Behind or Clear mode, or started with a pen below full pressure keeps
-/// the exact match.
+/// the exact match. With one or two colour components targeted (`colors`) only those are
+/// compared, as stored (#28558).
 fn apply_auto_erase(
     brush: &mut BrushSettings,
     (surf, selected): (&Surface, bool),
     start: Option<&StrokePoint>,
     fg: [f32; 4],
+    colors: Option<crate::color_channels::ColorChannels>,
     bg: AutoEraseBackground,
     background: Option<bool>,
 ) -> bool {
-    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg)));
+    let background = background.unwrap_or_else(|| start.is_some_and(|point| matches_auto_erase_foreground(brush, surf, selected, point, fg, colors)));
     if background {
         let rgb = [bg.color[0], bg.color[1], bg.color[2]];
         brush.color = bg.color;
@@ -860,8 +874,16 @@ fn apply_auto_erase(
     background
 }
 
-fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected: bool, p0: &StrokePoint, fg: [f32; 4]) -> bool {
-    let c = surf.rgba(p0.x.floor() as i32, p0.y.floor() as i32);
+fn matches_auto_erase_foreground(
+    brush: &BrushSettings,
+    surf: &Surface,
+    selected: bool,
+    p0: &StrokePoint,
+    fg: [f32; 4],
+    colors: Option<crate::color_channels::ColorChannels>,
+) -> bool {
+    let (x, y) = (p0.x.floor() as i32, p0.y.floor() as i32);
+    let c = surf.rgba(x, y);
     let format = surf.format();
     let mut px = photocraft_raster::from_rgba(&format, [fg[0], fg[1], fg[2], 1.0]);
     // The renderer's condition for painting the picked inks (`StrokeRenderer::composite`), keyed
@@ -871,6 +893,18 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected
         && let Some(channels) = px.get_mut(..4)
     {
         channels.copy_from_slice(&inks);
+    }
+    // Far below one 8-bit level: only the float noise of the conversion.
+    let same = |a: f32, b: f32| (a - b).abs() < 1e-5;
+    if let Some(colors) = colors {
+        // One component holds the level the Pencil stores there (#28557).
+        if let Some(level) = brush.stored_level(fg) {
+            px.iter_mut().take(format.mode.color_channels()).for_each(|v| *v = level);
+        }
+        // Compared as stored: a CMYK or Lab pixel converted to RGB mixes in the untargeted components.
+        let mut probe = Surface::new(format);
+        probe.write_pixel(0, 0, &px);
+        return c[3] > 0.0 && colors.indices().all(|i| same(surf.sample_channel(x, y, i), probe.sample_channel(0, 0, i)));
     }
     // An 8- or 16-bit Lab layer compares 8-bit levels, with the one nearest to the foreground. In 8 bit the Pencil may
     // store another level (`photocraft_color::lab8`), and then its own pixel does not match (#28550). In 16 bit about
@@ -917,8 +951,13 @@ fn matches_auto_erase_foreground(brush: &BrushSettings, surf: &Surface, selected
         return c[3] > 0.0 && (0..2).any(|x| pixel.iter().zip(probe.pixel(x, 0)).take(3).all(|(v, stored)| (v - stored).abs() < 1e-5));
     }
     let stored = probe.rgba(0, 0);
-    // Far below one 8-bit level: only the float noise of the conversion.
-    c[3] > 0.0 && (0..3).all(|i| (c[i] - stored[i]).abs() < 1e-5)
+    c[3] > 0.0 && (0..3).all(|i| same(c[i], stored[i]))
+}
+
+/// The colour components Pencil Auto Erase compares: the one or two targeted ones (#28558). `None` compares
+/// the whole pixel: on the composite, on masks and channels, and with more components, which were not measured.
+fn auto_erase_components(s: &Session, p: &Value) -> Result<Option<crate::color_channels::ColorChannels>> {
+    Ok(crate::color_channels::stroke_target(s, p)?.filter(|colors| colors.len() <= 2))
 }
 
 /// The L, a and b the foreground (`role` 0) or background (1) was picked as, when the Pencil stroke `p` paints them
@@ -988,11 +1027,15 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
     } else if let Some(set) = colors.filter(|set| set.len() == 1)
         && !brush.erase
         && !block
-        && !flag(p, "autoErase", false)
     {
         pencil_one_component(s, &mut brush, set);
     }
     Ok(brush)
+}
+
+/// The RGB formula for the Pencil's level on one colour component of `doc`, in 8-bit steps in an 8-bit document.
+fn one_component_luma(doc: &photocraft_doc::Document) -> TargetColor {
+    TargetColor::new(if doc.depth == photocraft_color::SampleType::U8 { mask_rgb_gray } else { mask_rgb_gray_deep })
 }
 
 /// The Pencil's grey level on one targeted colour component (#17566, #28557); the channel writeback keeps the
@@ -1003,7 +1046,7 @@ fn pencil_brush(s: &Session, p: &Value) -> Result<BrushSettings> {
 fn pencil_one_component(s: &Session, brush: &mut BrushSettings, component: crate::color_channels::ColorChannels) {
     use photocraft_color::{ColorMode, SampleType};
     let Some(doc) = s.active().map(|st| &st.doc) else { return };
-    let luma = TargetColor::new(if doc.depth == SampleType::U8 { mask_rgb_gray } else { mask_rgb_gray_deep });
+    let luma = one_component_luma(doc);
     match doc.mode {
         ColorMode::Rgb if brush.color_dynamics.enabled => brush.target_color = Some(luma),
         ColorMode::Rgb => brush.color = luma.apply(brush.color),
@@ -1590,7 +1633,7 @@ impl LiveStroke {
         };
         let brush = if pencil { pencil_brush(s, p)? } else { mask_gray_in_doc(s, p, with_brush_blend_mode(s, resolve_brush(s, p, cmd)?, p)) };
         let (seed, fg) = (brush.seed, brush.on_target(brush.color));
-        let auto_erase_bg = auto_erase_background_color(s, p, &brush);
+        let auto_erase_bg = auto_erase_background_color(s, p, &brush)?;
         // An Eraser stroke on a Multichannel document's inks has no layer to preview on; it is drawn on release.
         if ink_erase_grey(s, p, &brush, s.tools.background)?.is_some() {
             return Err(EngineError::Other("an Eraser stroke in a Multichannel document has no live preview".into()));
@@ -1632,16 +1675,16 @@ impl LiveStroke {
         }
         threshold_indexed_erase(mode, table.as_ref(), lock, &mut brush);
         erase_locked(&mut brush, lock, bitmap_bg.unwrap_or(bg), bg_inks);
+        let cmyk = doc_cmyk_space(s);
         let auto_erase_background = if pencil && flag(p, "autoErase", false) {
             let fg = bitmap_fg.unwrap_or_else(|| table.as_ref().map_or(fg, |t| table_color(t, fg)));
-            Some(apply_auto_erase(
-                &mut brush,
-                (surf, sel.is_some()),
-                pts.first(),
-                fg,
-                AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab },
-                p.get("autoEraseBackground").and_then(Value::as_bool),
-            ))
+            let colors = auto_erase_components(s, p)?;
+            let bg = AutoEraseBackground { color: bitmap_raw_bg.unwrap_or(auto_erase_bg), inks: bg_inks, lab: bg_lab };
+            let background = p.get("autoEraseBackground").and_then(Value::as_bool);
+            // The foreground is probed in the inks the commit stores, those of the document's own profile.
+            Some(photocraft_color::convert::with_cmyk_space(cmyk.as_ref(), || {
+                apply_auto_erase(&mut brush, (surf, sel.is_some()), pts.first(), fg, colors, bg, background)
+            }))
         } else {
             None
         };
@@ -1679,7 +1722,7 @@ impl LiveStroke {
             layer,
             params: p.clone(),
             tail: Rect::EMPTY,
-            cmyk: doc_cmyk_space(s),
+            cmyk,
             points: Vec::new(),
             base,
             gradient_damage,
@@ -3394,6 +3437,10 @@ mod brush_indexed_transparent_slot_tests;
 #[cfg(test)]
 #[path = "brush_bitmap_threshold_tests.rs"]
 mod brush_bitmap_threshold_tests;
+
+#[cfg(test)]
+#[path = "../pencil_auto_erase_channel_target_tests.rs"]
+mod pencil_auto_erase_channel_target_tests;
 
 #[cfg(test)]
 #[path = "../pencil_native_channel_multiply_tests.rs"]
