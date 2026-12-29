@@ -1,5 +1,8 @@
 //! #30898: Minimum on a pixel layer with nothing on it stops with a message and changes nothing.
 
+use std::sync::Arc;
+
+use photocraft_color::PixelFormat;
 use photocraft_doc::LayerId;
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
@@ -100,4 +103,63 @@ fn a_layer_its_default_pixel_covers_is_not_empty() {
     })
     .unwrap();
     runs(&mut s, json!({"radius": 1}));
+}
+
+/// Runs `id` as `execute` or as `start` and checks the refusal leaves the document, history and journal as they were.
+fn refused_unchanged(s: &mut Session, params: Value, start_job: bool) {
+    let st = s.active().unwrap();
+    let (doc, steps, revision, journal) = (st.doc.clone(), st.history.past_len(), st.revision, s.journal.clone());
+    let error = if start_job { s.start(MINIMUM, params.clone()).err() } else { s.execute(MINIMUM, params.clone()).err() }.expect("the layer is empty");
+    assert!(error.to_string().ends_with(MINIMUM_EMPTY), "{params}: {error}");
+    let st = s.active().unwrap();
+    assert!(Arc::ptr_eq(&st.doc, &doc) && (st.history.past_len(), st.revision) == (steps, revision), "{params}: nothing changed");
+    assert_eq!(s.journal, journal, "{params}: Last Filter's source is unchanged");
+}
+
+/// The Eraser clears alpha and keeps the colour bytes: such a layer shows nothing, so Minimum refuses it and neither
+/// adds a history step nor takes Last Filter's place.
+#[test]
+fn a_layer_with_colour_under_no_alpha_is_empty() {
+    for start_job in [false, true] {
+        let (mut s, paint, empty) = session();
+        s.execute("filter.blur.gaussianBlur", json!({"radius": 1, "layer": paint.0})).unwrap();
+        s.edit("erased", |doc, _| {
+            doc.layer_mut(empty).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 12, 12), &[0.8, 0.2, 0.1, 0.0]);
+            Ok(())
+        })
+        .unwrap();
+        let layer = s.active().unwrap().doc.layer(empty).unwrap().surface().unwrap().clone();
+        assert!(!layer.content_bounds().is_empty(), "the colour bytes are stored");
+        assert_eq!(layer.rgba(5, 5)[3], 0.0);
+        refused_unchanged(&mut s, json!({"radius": 1}), start_job);
+        assert_eq!(crate::filters::last_filter(&s).unwrap().0, "filter.blur.gaussianBlur");
+    }
+}
+
+/// A piece cut from the layer can leave it empty only once it is placed (the tiles it needs can't be allocated). The
+/// refusal then takes the drop back and the piece floats again, as a command and as a background job. The piece is
+/// swapped for one cut from an erased copy of the layer, which holds nothing, to stand in for that failure.
+#[test]
+fn a_refusal_after_the_drop_puts_the_floating_piece_back() {
+    for start_job in [false, true] {
+        let (mut s, paint, _) = session();
+        s.edit("an imported background", |doc, _| {
+            let mut surface = photocraft_raster::Surface::with_default(PixelFormat::RGBA8, &[1.0; 4]);
+            surface.fill_rect(doc.bounds(), &[0.8, 0.2, 0.1, 1.0]);
+            *doc.layer_mut(paint).unwrap().surface_mut().unwrap() = surface;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.select", json!({"layer": paint.0})).unwrap();
+        s.execute("select.all", json!({})).unwrap();
+        s.execute("select.float", json!({"dx": 40})).unwrap();
+        let st = s.active().unwrap();
+        let mut erased = (*st.doc).clone();
+        let canvas = erased.bounds();
+        erased.layer_mut(paint).unwrap().surface_mut().unwrap().fill_rect(canvas, &[0.0; 4]);
+        let lost = crate::float_cmds::CutParts::new(&erased, paint, false, [1.0; 4], false).unwrap();
+        s.active_mut().unwrap().floating.as_mut().unwrap().parts = Arc::new(lost);
+        refused_unchanged(&mut s, json!({"radius": 1}), start_job);
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    }
 }

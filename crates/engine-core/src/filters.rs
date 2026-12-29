@@ -132,7 +132,8 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// does (#27243).
 pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
-/// What Minimum says on a pixel layer with nothing on it, with or without a selection (#30898).
+/// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
+/// cleared keep their colour bytes and count as nothing.
 pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
 
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
@@ -610,6 +611,12 @@ pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because 
 /// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY)
+}
+
+/// Refuses with `message` when the pixel layer `p` targets shows nothing (see [`diffuse_empty_refusal`] for what that
+/// counts). A tile that cannot be read from scratch storage is that error, not an empty layer.
+fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -621,7 +628,7 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         && surface.format().alpha
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
     {
-        return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -756,7 +763,7 @@ pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result
 pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
     match id {
         BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
-        MINIMUM_ID => empty_raster_refusal(s, p, MINIMUM_EMPTY),
+        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY),
         _ => Ok(()),
     }
 }
