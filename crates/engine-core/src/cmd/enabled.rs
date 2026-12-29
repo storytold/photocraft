@@ -94,6 +94,8 @@ pub(crate) fn filter_several_layers_refusal(s: &Session, id: &str, p: &Value) ->
     let mode = match id {
         crate::lens_cmds::RAW => crate::lens_cmds::raw_mode(s),
         crate::lens_cmds::WIDE => crate::lens_cmds::wide_angle_depth(s),
+        crate::lens_cmds::LENS => crate::lens_cmds::lens_correction_mode(s),
+        crate::vp_cmds::VP => crate::vp_cmds::mode_and_depth(s),
         crate::color_to_alpha_cmds::ID => crate::color_to_alpha_cmds::mode(s),
         _ => Ok(()),
     };

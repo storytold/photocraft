@@ -588,6 +588,12 @@ pub(crate) fn wide_angle_depth(s: &Session) -> std::result::Result<(), String> {
 /// were not measured and keep it. Adaptive Wide Angle has its own check.
 fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
     // First the mode: `lens_enabled`'s reason on a type layer makes the menu offer to rasterize the layer, here for nothing.
+    lens_correction_mode(s)?;
+    lens_enabled(s)
+}
+
+/// The document-mode and depth part of [`lens_correction_enabled`], which a refusal that comes before it can give first.
+pub(crate) fn lens_correction_mode(s: &Session) -> std::result::Result<(), String> {
     if let Some(d) = s.active() {
         match (d.doc.mode, d.doc.depth) {
             (ColorMode::Rgb, SampleType::F32) => return Err("not available in 32-bit documents".into()),
@@ -597,7 +603,7 @@ fn lens_correction_enabled(s: &Session) -> std::result::Result<(), String> {
             _ => {}
         }
     }
-    lens_enabled(s)
+    Ok(())
 }
 
 fn raw_enabled(s: &Session) -> std::result::Result<(), String> {

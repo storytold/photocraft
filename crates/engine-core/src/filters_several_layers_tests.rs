@@ -128,6 +128,20 @@ fn the_document_mode_and_depth_reasons_come_before_the_layer_count() {
     let wide = s.disabled_reason(crate::lens_cmds::WIDE).unwrap_or_default();
     assert!(wide.contains("32-bit"), "{wide}");
     assert!(s.execute(crate::lens_cmds::WIDE, json!({})).unwrap_err().to_string().contains("32-bit"));
+
+    // Lens Correction and Vanishing Point keep their mode checks in their own `enabled` functions.
+    let mut s = both_selected();
+    s.execute("layer.select", json!({"name": "Background"})).unwrap();
+    s.execute(crate::lens_cmds::LENS, json!({"profile": "none", "distortion": 10})).unwrap();
+    s.execute("layer.select", json!({"name": "Top", "mode": "add"})).unwrap();
+    s.execute("image.mode.cmyk", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+    for id in [crate::lens_cmds::LENS, crate::vp_cmds::VP, "filter.lastFilter"] {
+        let why = s.disabled_reason(id).unwrap_or_default();
+        assert!(why.contains("CMYK"), "{id}: {why}");
+        let run = s.execute(id, json!({})).unwrap_err().to_string();
+        assert!(run.contains("CMYK"), "{id}: {run}");
+    }
 }
 
 /// Last Filter is judged on the filter it repeats and the target that filter runs with: with a smart
