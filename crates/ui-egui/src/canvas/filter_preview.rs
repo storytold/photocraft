@@ -37,7 +37,7 @@ mod tests;
 /// divisor above 1 (293) keeps the document's factor instead of dropping to full size: that preview rounds
 /// its cells, and OK does not.
 pub(crate) fn filter_preview_factor(app: &PhotocraftApp, doc: &Document, cmd: &str, params: &serde_json::Value) -> u32 {
-    // A smart filter edit re-renders the whole stack: every stage constrains the factor.
+    // Only the smart filters rendered by this preview constrain the factor.
     // The view's cap comes first: a filter that wants a divisor of its cell size (Mosaic, Crystallize) must
     // pick it at the factor the preview runs at, not before a cap that does not divide it lowers it (#27718).
     let k = filter_preview_view_limit(app, doc, crate::proxy::app_factor(app, doc));
@@ -116,10 +116,11 @@ pub(crate) fn ensure_filter_preview(app: &mut PhotocraftApp, idx: usize, ctx: &e
     } else {
         let (id, key, dialog_fields, fields) = {
             let d = app.framework.dialogs.get::<HostedParamDialog>()?;
-            if !d.is_previewing() {
+            let key = d.key()?.to_owned();
+            // Justification draws its preview through the font preview, and its key is no command.
+            if !d.is_previewing() || crate::type_tool::justification_dialog::owns(&key) {
                 return None;
             }
-            let key = d.key()?.to_owned();
             // The values OK runs: a document choice is its index, a colour its hex.
             let serde_json::Value::Object(fields) = crate::filter_dialog::command_params(&key, d.fields()) else { return None };
             (d.id(), key, d.fields().clone(), fields)
