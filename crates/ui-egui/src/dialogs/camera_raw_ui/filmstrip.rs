@@ -119,11 +119,12 @@ fn camera_name(make: Option<&str>, model: Option<&str>) -> String {
     [make, model].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
-/// The filmstrip tile of `raw`: its name, its sidecar's rating and label, its deletion mark, and
+/// The filmstrip tile of `raw`: its name, its sidecar's rating, rejection and label, its deletion mark, and
 /// what its EXIF and its size tell the dialog's sort and filter (left out where the file has none).
 pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
     let mut item = RawFilmItem::new(raw.name.clone());
     item.rating = raw.marks.rating.min(5);
+    item.rejected = raw.marks.rejected;
     item.label = raw.marks.label.as_deref().and_then(RawLabel::from_xmp);
     item.delete = raw.trash;
     let Some(doc) = super::open::document_index(app, raw.document).and_then(|i| app.session.documents().get(i)).map(|st| &st.doc) else {
@@ -152,13 +153,14 @@ pub(super) fn film_item(app: &PhotocraftApp, raw: &RawOpen) -> RawFilmItem {
     item
 }
 
-/// Copies the dialog's ratings, labels and deletion marks onto the raws they belong to: each
+/// Copies the dialog's ratings, rejections, labels and deletion marks onto the raws they belong to: each
 /// tile is a raw of the shelf, in order, and a shown raw that isn't on the shelf is the tile after
 /// them. Open and Done write what this copied.
 pub(super) fn sync_marks(app: &mut PhotocraftApp) {
     let Some(items) = hosted(app).map(|shown| shown.workspace().items().to_vec()) else { return };
     let mark = |raw: &mut RawOpen, item: &RawFilmItem| {
         raw.marks.rating = item.rating.min(5);
+        raw.marks.rejected = item.rejected;
         // A label the tile has no colour for shows as none there: it stays until another one is chosen.
         if raw.marks.label.as_deref().and_then(RawLabel::from_xmp) != item.label {
             raw.marks.label = item.label.map(|label| label.xmp_name().to_owned());

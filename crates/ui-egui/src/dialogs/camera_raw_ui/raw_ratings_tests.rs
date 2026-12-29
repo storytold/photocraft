@@ -43,6 +43,35 @@ fn done_writes_the_rating_and_label_and_the_next_open_shows_them() {
 }
 
 #[test]
+fn done_keeps_a_rejected_raw_rejected_until_it_is_taken_back() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("rejected", None);
+    let ctx = app.ctx().clone();
+    let mut review = |set: serde_json::Value| {
+        open_dialog_at(&mut app, &ctx, &dng, &raw_path);
+        let before = describe(&app)["photos"][0].clone();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": set}})).unwrap().unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        // The window closes on the frame after its answer.
+        frame(&mut app);
+        assert_eq!(r["saved"], json!(["IMG_0100.xmp"]), "{r}");
+        let bytes = written.lock().unwrap().last().map(|(_, b)| b.clone()).expect("the sidecar was written");
+        std::fs::write(sidecar_path(&raw_path), &bytes).unwrap();
+        (before, bytes)
+    };
+    // Rejecting alone is worth a sidecar; the file has one number for the stars and the rejection.
+    let (_, bytes) = review(json!({"rejected": true, "rating": 3}));
+    let marks = marks_of(&bytes);
+    assert_eq!((marks.rejected, marks.rating), (true, 0));
+    assert!(String::from_utf8_lossy(&bytes).contains("xmp:Rating=\"-1\""), "as other applications write it");
+    let (before, bytes) = review(json!({"rejected": false}));
+    assert_eq!(before["rejected"], json!(true), "the next open shows it: {before}");
+    assert!(!marks_of(&bytes).rejected);
+    let (before, _) = review(json!({"rating": 1}));
+    assert_eq!(before["rejected"], json!(false), "{before}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn done_moves_a_raw_marked_for_deletion_to_the_trash_and_keeps_no_sidecar_for_it() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("trash", None);
     let ctx = app.ctx().clone();
@@ -141,7 +170,11 @@ fn open_keeps_a_rating_given_without_changing_any_setting() {
 fn own_sidecar(contrast: f32, rating: u8, label: Option<&str>) -> String {
     let mut settings = CameraRaw::default();
     settings.contrast = contrast;
-    photocraft_io::camera_raw_xmp::save_sidecar(&settings, None, &photocraft_io::camera_raw_xmp::Marks { rating, label: label.map(str::to_owned) })
+    photocraft_io::camera_raw_xmp::save_sidecar(
+        &settings,
+        None,
+        &photocraft_io::camera_raw_xmp::Marks { rating, label: label.map(str::to_owned), ..Default::default() },
+    )
 }
 
 #[test]
