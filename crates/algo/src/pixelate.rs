@@ -230,10 +230,20 @@ fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f3
     let strokes = |len: i32| {
         let by = y.div_euclid(3);
         let phase = (hash01(0, by, c + 50, seed) * len as f32) as i32;
-        let bx = (x + phase).div_euclid(len);
+        // Widened so `x + phase` cannot overflow near the coordinate limit; `len >= 3`, so the cell index fits in `i32`.
+        let bx = (i64::from(x) + i64::from(phase)).div_euclid(i64::from(len)) as i32;
         let cell = hash01(bx, by, c + 60, seed);
         let row = hash01(bx, y, c + 70, seed);
-        0.6 * cell + 0.4 * row
+        // The blend of two uniforms is trapezoid-distributed; its CDF maps it back to a uniform threshold, so the
+        // tone response matches the other patterns while the cell/row correlation is kept.
+        let s = 0.6 * cell + 0.4 * row;
+        if s < 0.4 {
+            s * s / 0.48
+        } else if s < 0.6 {
+            (2.0 * s - 0.4) / 1.2
+        } else {
+            1.0 - (1.0 - s) * (1.0 - s) / 0.48
+        }
     };
     match kind {
         MezzotintType::FineDots => hash01(x, y, c, seed),
