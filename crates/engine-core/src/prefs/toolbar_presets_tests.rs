@@ -61,11 +61,7 @@ fn a_saved_preset_holds_the_tools_their_letters_and_the_default_toggles() {
     assert_eq!(preset.toolbar[0][0], tool(b"arwT", Some("V")));
     let blur = preset.toolbar.iter().flatten().find(|t| t.key == *b"blur");
     assert_eq!(blur.map(|t| &t.shortcut), Some(&Shortcut::Absent), "a tool without a letter has no shortcut");
-    assert_eq!(
-        ToolbarPreset { toolbar: Vec::new(), extras: Vec::new(), ..preset },
-        ToolbarPreset::default(),
-        "settings PhotoCraft has none of yet keep their defaults"
-    );
+    assert_eq!(ToolbarPreset { toolbar: Vec::new(), extras: Vec::new(), ..preset }, ToolbarPreset::default(), "the default toolbar saves the default settings");
 }
 
 /// `write` leaves out a tool with no key, so a saved preset must hold Outline Fill, with its letter, to keep it.
@@ -93,6 +89,24 @@ fn a_preset_round_trips_the_lists_their_groups_and_the_letters() {
     for id in [MOVE, "tools.select.blur", "tools.select.brush", "tools.select.artboard", "tools.select.lasso"] {
         assert_eq!(key(&t, id), key(&s, id), "{id}");
     }
+}
+
+/// #12594: Disable Shortcuts for Hidden Toolbar Extras is off by default, kept by a preset, given over it by the param,
+/// and turned off by `reset`.
+#[test]
+fn a_preset_and_the_command_carry_disabled_extra_shortcuts() {
+    let mut s = crate::session();
+    assert!(!s.prefs().toolbar.disable_hidden_shortcuts, "off by default");
+    let r = s.execute("edit.toolbar", json!({"disableHiddenShortcuts": true})).unwrap();
+    assert_eq!(r["disableHiddenShortcuts"], true);
+    let bytes = save(&mut s);
+
+    let mut t = crate::session();
+    load(&mut t, &bytes).unwrap();
+    assert!(t.prefs().toolbar.disable_hidden_shortcuts, "the preset turned it on");
+    let r = t.execute("edit.toolbar", json!({"reset": true})).unwrap();
+    assert_eq!(r["disableHiddenShortcuts"], false);
+    assert!(!t.prefs().toolbar.disable_hidden_shortcuts, "reset turned it off");
 }
 
 #[test]
