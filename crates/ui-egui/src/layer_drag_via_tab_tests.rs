@@ -271,3 +271,41 @@ fn a_layer_dragged_across_a_visible_pane_s_tab_keeps_the_grabbed_point() {
     assert_eq!(*docs[0].doc, *before, "the source document does not change");
     assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
 }
+
+/// Stacked panes, a second view of "dest-doc" behind the source in the upper pane and its first view in the lower
+/// pane: a drag that passes the hidden view's tab and then the shown view's tab, and is released on the shown view's
+/// canvas, keeps the grabbed point under the pointer. The tab that brought a view into view counts only for that view
+/// (review on #33837).
+#[test]
+fn a_layer_that_passes_one_view_s_tab_and_is_released_on_another_shown_view_keeps_the_grabbed_point() {
+    let (mut h, _, _) = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().session.set_active(1);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.newWindowForDocument", json!({})).unwrap();
+    h.run_steps(2);
+    crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpHorizontal", json!({})).unwrap();
+    h.run_steps(3);
+    let (source, dest) = (h.state().session.documents()[0].doc.id, h.state().session.documents()[1].doc.id);
+    let (first, second) = (crate::state::ViewKey::first(dest), crate::state::ViewKey { doc: dest, view: 1 });
+    crate::canvas::document_windows::activate_view(h.state_mut(), crate::state::ViewKey::first(source));
+    h.run_steps(4);
+    let docked = &h.state().ui.document_windows.docked;
+    assert_eq!(docked.len(), 2, "two panes");
+    assert!(docked[0].documents.contains(&second) && docked[1].documents == [first], "the second view shares the upper pane: {docked:?}");
+    assert!(crate::canvas::document_windows::host_of(h.state(), second).is_none(), "the second view is hidden");
+    assert!(crate::canvas::document_windows::host_of(h.state(), first).is_some(), "the first view is shown");
+    let view = |d, v| ToolHost::shown_space(&h.ctx, CanvasHost { view: v, ..CanvasHost::main(d) }.canvas_id()).unwrap().view;
+    let (grab, drop) = (to_screen(&view(0, 0), 5.0, 7.0), to_screen(&view(1, 0), 25.0, 35.0));
+    let at = to_doc(&view(1, 0), drop);
+    let mut tabs: Vec<Pos2> =
+        h.get_all_by(|n| n.role() == egui::accesskit::Role::Tab && n.label().is_some_and(|l| l.starts_with("dest-doc"))).map(|n| n.rect().center()).collect();
+    tabs.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let [over_second, over_first] = tabs[..] else { panic!("two tabs of dest-doc: {tabs:?}") };
+    assert!(over_second.y < grab.y && over_first.y > grab.y && over_first.y < drop.y, "the upper strip, then the lower pane's strip");
+    let before = h.state().session.documents()[0].doc.clone();
+    drag_along(&mut h, &[grab, over_second, over_first, drop], Modifiers::NONE);
+    let docs = h.state().session.documents();
+    assert_eq!(docs[1].doc.layers.len(), 2, "the layer is copied");
+    assert_eq!(*docs[0].doc, *before, "the source document does not change");
+    assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
+}

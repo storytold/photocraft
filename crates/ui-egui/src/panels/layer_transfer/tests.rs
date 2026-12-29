@@ -779,7 +779,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab, false);
+    let dest_view = crate::state::ViewKey::first(h.state().session.documents()[1].doc.id);
+    super::drop(h.state_mut(), &ctx, 1, dest_view, super::DropTarget::Tab, false);
     assert_eq!(h.state().jobs.focus, None, "jobs.focus should be cleared after cross-doc drop even when dest is already active");
 
     // 2. Same-document drop with dest already active:
@@ -799,7 +800,8 @@ fn drop_clears_jobs_focus_when_destination_already_active() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t_same));
 
-    super::drop(h.state_mut(), &ctx, 0, super::DropTarget::Canvas([10.0, 10.0]), false);
+    let dest_view = crate::state::ViewKey::first(h.state().session.documents()[0].doc.id);
+    super::drop(h.state_mut(), &ctx, 0, dest_view, super::DropTarget::Canvas([10.0, 10.0]), false);
     assert_eq!(h.state().jobs.focus, None, "jobs.focus should be cleared after same-doc drop when dest is already active");
 }
 
@@ -904,7 +906,8 @@ fn frame_drop_always_centres_layer_even_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Frame, false);
+    let dest_view = crate::state::ViewKey::first(h.state().session.documents()[1].doc.id);
+    super::drop(h.state_mut(), &ctx, 1, dest_view, super::DropTarget::Frame, false);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -928,7 +931,8 @@ fn tab_drop_preserves_position_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Tab, false);
+    let dest_view = crate::state::ViewKey::first(h.state().session.documents()[1].doc.id);
+    super::drop(h.state_mut(), &ctx, 1, dest_view, super::DropTarget::Tab, false);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -954,7 +958,8 @@ fn shift_canvas_drop_preserves_position_on_same_size_documents() {
     };
     ctx.data_mut(|d| d.insert_temp(super::key(), t));
 
-    super::drop(h.state_mut(), &ctx, 1, super::DropTarget::Canvas([30.0, 20.0]), true);
+    let dest_view = crate::state::ViewKey::first(h.state().session.documents()[1].doc.id);
+    super::drop(h.state_mut(), &ctx, 1, dest_view, super::DropTarget::Canvas([30.0, 20.0]), true);
 
     let (name, r) = copy(&h);
     assert_eq!(name, "paint");
@@ -1293,7 +1298,8 @@ fn a_background_edited_during_its_transfer_is_neither_copied_nor_called_locked()
         let background = h.state().session.documents()[0].doc.layers[0].id;
         assert!(super::begin(h.state(), &ctx, vec![background], [9.0, 11.0], Some(LockedRelease::Alert), true));
         h.state_mut().run(edit, json!({})).unwrap();
-        super::drop(h.state_mut(), &ctx, dest, super::DropTarget::Tab, false);
+        let dest_view = crate::state::ViewKey::first(h.state().session.documents()[dest].doc.id);
+        super::drop(h.state_mut(), &ctx, dest, dest_view, super::DropTarget::Tab, false);
         assert_eq!(h.state().session.documents()[1].doc.layers.len(), 1, "{edit} to {dest}: nothing is copied");
         assert!(!h.state().dialog_open(), "{edit} to {dest}: no stale lock alert");
     }
