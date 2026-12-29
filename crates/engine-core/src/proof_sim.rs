@@ -262,6 +262,7 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
     let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
+    crate::color_cmds::settle_proof(s, id);
     let pv = s.color_mut().proof_mut(id);
     if let Some(w) = working {
         pv.setup.profile = w;

@@ -496,7 +496,12 @@ impl ColorState {
             Some(spec) => self.configured_working_profile(mode, spec),
             None => Some(working_profile(mode)),
         };
-        let converter = profile.and_then(|profile| CmykConverter::new(profile).ok()).unwrap_or_else(|| CmykConverter::coated().clone());
+        let usable = profile.and_then(|profile| CmykConverter::new(profile).ok());
+        // A file that can't be read right now may be the next time, with the same stamp: only what it holds is final.
+        if usable.is_none() && spec.is_some_and(|spec| spec_is_path(spec) && std::fs::read(spec).is_err()) {
+            return CmykConverter::coated().clone();
+        }
+        let converter = usable.unwrap_or_else(|| CmykConverter::coated().clone());
         *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, revision, converter: converter.clone() });
         converter
     }
@@ -2396,7 +2401,7 @@ pub(crate) fn session_proof(s: &Session, id: DocId) -> ProofView {
 }
 
 /// Gives the document the proofing state a command starts from ([`session_proof`]), when it has none.
-fn settle_proof(s: &mut Session, id: DocId) {
+pub(crate) fn settle_proof(s: &mut Session, id: DocId) {
     if s.color().proof_ref(id).is_none() {
         let proof = session_proof(s, id);
         s.color_mut().proofs.insert(id, proof);

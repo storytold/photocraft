@@ -14,7 +14,9 @@ fn set_working_cmyk(s: &mut Session, spec: &str) {
 }
 
 fn reported(s: &mut Session, command: &str) -> Value {
-    s.execute(command, json!({"on": true})).unwrap()["profile"].clone()
+    // The simulated proofs take no parameters and are always switched on.
+    let params = if command.starts_with("view.proofSetup.") { json!({}) } else { json!({"on": true}) };
+    s.execute(command, params).unwrap()["profile"].clone()
 }
 
 fn description(profile: Builtin) -> Value {
@@ -86,6 +88,20 @@ fn an_unusable_working_file_is_read_once() {
     assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedFogra39.profile().description);
 }
 
+/// A file that can't be read for a moment is tried again, though its stamp stays the same.
+#[test]
+fn a_working_file_that_could_not_be_read_is_tried_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    // A folder has a stamp too, and reading it fails.
+    std::fs::create_dir(&file).unwrap();
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    let id = new_document(&mut s);
+    assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedCmyk.profile().description);
+    assert!(s.color().working_cmyk.lock().unwrap().is_none(), "nothing is kept");
+}
+
 /// Automation holds directory capabilities, which do not cover a working space stored as a file.
 #[test]
 fn automation_does_not_read_a_working_cmyk_file() {
@@ -93,7 +109,7 @@ fn automation_does_not_read_a_working_cmyk_file() {
     let file = dir.path().join("working.icc");
     std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
     for (automated, expected) in [(false, Builtin::CoatedFogra39), (true, Builtin::CoatedCmyk)] {
-        for command in ["view.gamutWarning", "view.proofColors"] {
+        for command in ["view.gamutWarning", "view.proofColors", "view.proofSetup.colorBlindnessProtanopia"] {
             let mut s = crate::session();
             s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
             new_document(&mut s);
