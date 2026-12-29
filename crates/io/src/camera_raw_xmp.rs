@@ -268,13 +268,31 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
     }
 }
 
+/// Fields of a raw-file crop, which the RAW Develop Filter does not have.
+fn is_crop_key(name: &str) -> bool {
+    name == "HasCrop" || CROP_KEYS.contains(&name) || name.starts_with("Crop")
+}
+
 /// Apply a Camera Raw settings file over `params`. Fails on input that isn't XMP or holds no
 /// Camera Raw settings; never panics on malformed input.
 pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
+    load_inner(params, bytes, true)
+}
+
+/// [`load`] for a RAW Develop Filter step: crop fields the filter does not have are skipped
+/// instead of applied or reported as unsupported.
+pub fn load_filter(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
+    load_inner(params, bytes, false)
+}
+
+fn load_inner(params: &mut CameraRaw, bytes: &[u8], include_crop: bool) -> Result<LoadReport, String> {
     let settings = Settings::parse(bytes).map_err(|e| e.to_string())?;
     let mut next = params.clone();
     let mut report = LoadReport::default();
     for (name, val) in &settings.entries {
+        if !include_crop && is_crop_key(name) {
+            continue;
+        }
         if let Some((_, field)) = CURVES.iter().find(|(n, _)| *n == name.as_str()) {
             match val {
                 Value::Seq(items) => match curve(items) {
@@ -309,14 +327,16 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     }
     drop_idle_parts(&mut report, &settings, &next);
     report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
-    match settings.crop() {
-        CropState::None => {}
-        CropState::Crop(c) => {
-            report.crop = Some(c);
-            report.applied += 1;
-        }
-        CropState::Unusable(keys) => {
-            report.ignored.extend(keys.into_iter().map(str::to_string));
+    if include_crop {
+        match settings.crop() {
+            CropState::None => {}
+            CropState::Crop(c) => {
+                report.crop = Some(c);
+                report.applied += 1;
+            }
+            CropState::Unusable(keys) => {
+                report.ignored.extend(keys.into_iter().map(str::to_string));
+            }
         }
     }
     *params = next;
