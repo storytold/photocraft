@@ -1113,17 +1113,64 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             unsharp(win, 1.0, g("sharpness") / 20.0 * 3.0);
         }
         F::DarkStrokes => {
+            const RADIUS: usize = 8;
+            const SAMPLES: usize = 2 * RADIUS + 1;
             let (bal, bi, wi) = (g("balance") / 10.0, g("blackIntensity") / 10.0, g("whiteIntensity") / 10.0);
-            let l = win.lum();
-            let mut a = win.c.clone();
-            line_blur3(&mut a, w, h, (1, 1), 3);
-            line_blur3(&mut win.c, w, h, (1, -1), 8);
             let t = 0.25 + bal * 0.5;
-            for i in 0..win.c.len() {
-                let d = map(a[i], |v| v * (1.0 - bi * 0.85));
-                let li = map(win.c[i], |v| v + (1.0 - v) * wi * 0.5);
-                win.c[i] = mix(d, li, smoothstep(t - 0.1, t + 0.1, l[i]));
-            }
+            let bars = smoothstep(0.5, 1.0, bal);
+            let src = win.c.clone();
+            // The column average picks up sustained vertical borders but
+            // cancels out fine alternating shapes such as checks.
+            let columns = (bars > 0.0).then(|| {
+                let mut col = src.clone();
+                line_blur3(&mut col, w, h, (0, 1), RADIUS);
+                col
+            });
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let mut lo = *p;
+                    let mut hi = *p;
+                    let mut sum = [0.0; 3];
+                    let mut variation = [0.0; 3];
+                    let mut prev = *p;
+                    for k in 0..SAMPLES {
+                        let xx = (x + k).saturating_sub(RADIUS).min(w - 1);
+                        let yy = (y + RADIUS).saturating_sub(k).min(h - 1);
+                        let q = src[yy * w + xx];
+                        for c in 0..3 {
+                            lo[c] = lo[c].min(q[c]);
+                            hi[c] = hi[c].max(q[c]);
+                            sum[c] += q[c];
+                            if k > 0 {
+                                variation[c] += (q[c] - prev[c]).abs();
+                            }
+                        }
+                        prev = q;
+                    }
+                    // Restore the two sides of a single edge. When the stroke
+                    // crosses several edges, let dark runs join into stripes.
+                    let stroke = std::array::from_fn(|c| {
+                        let span = hi[c] - lo[c];
+                        if span <= 0.08 {
+                            return p[c];
+                        }
+                        let level = (sum[c] / SAMPLES as f32 - lo[c]) / span;
+                        let repeated = variation[c] > 2.5 * span;
+                        let weight = if repeated { smoothstep(0.46, 0.79, level) } else { smoothstep(0.44, 0.56, level) };
+                        let amount = if repeated { 1.0 } else { 1.0 - bars };
+                        p[c] + (lo[c] + span * weight - p[c]) * amount
+                    });
+                    let d = map(stroke, |v| v * (1.0 - bi * 0.85));
+                    let li = map(stroke, |v| v + (1.0 - v) * wi * 0.5);
+                    *p = mix(d, li, smoothstep(t - 0.1, t + 0.1, lum(&stroke)));
+                    if let Some(col) = &columns {
+                        let a = col[y * w + x.saturating_sub(2)];
+                        let b = col[y * w + (x + 2).min(w - 1)];
+                        let edge = (0..3).map(|c| (a[c] - b[c]).abs()).fold(0.0, f32::max);
+                        *p = mix(*p, grey(0.05), bars * smoothstep(0.1, 0.4, edge));
+                    }
+                }
+            });
         }
         F::InkOutlines => {
             let (di, li) = (g("darkIntensity") / 50.0, g("lightIntensity") / 50.0);
