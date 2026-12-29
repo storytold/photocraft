@@ -17,7 +17,7 @@
 //! Stamps are kept per document: one in the background is looked at when it comes to the front.
 //! A file seen for the first time is only remembered; one that can't be read (another app is still
 //! writing it) is tried again once it changes again, not on every look. One that is too large for
-//! Memory Usage (a Stack Mode past it) keeps its old pixels and is reported in the look's
+//! Memory Usage (a Stack Mode or a placed result past it) keeps its old pixels and is reported in the look's
 //! `warnings`; it is tried again when the file changes again or Memory Usage does.
 //!
 //! The document itself records the stamp of each file as its layers last read it
@@ -349,7 +349,7 @@ fn apply_link_stamps(s: &mut Session, doc: u64, now: Vec<(String, Vec<u64>, Opti
             // Too large for Memory Usage: the edit left nothing behind and the old pixels stay.
             // Say so, and try again once the setting changes or the file changes again, not on
             // every look: the refusal comes after the file is decoded.
-            Err(e) if crate::allocation::is_memory_refusal(&e) => {
+            Err(e) if crate::allocation::is_memory_usage_refusal(&e) => {
                 warnings.push(format!("{path} was not updated: {e}"));
                 s.link_refused.insert((doc_id, path), budget);
             }
@@ -522,6 +522,39 @@ mod tests {
         save(&path, svg(40, 4).as_bytes());
         assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": [id]}));
         assert!(!s.link_refused.contains_key(&key));
+    }
+
+    /// The placed result of a changed file can pass Memory Usage too (an image scaled up, saved
+    /// larger): it is reported and tried again like a Stack Mode refusal.
+    #[test]
+    fn a_placement_refused_for_memory_is_reported_and_tried_again_when_the_setting_changes() {
+        let d = dir("placement-refused");
+        let path = d.join("art.png");
+        std::fs::write(&path, png(10, 10, "#ff0000")).unwrap();
+        let (mut s, id) = placed(&path);
+        // Scaled to 1000 x 1000 px, which fits; a 40 x 40 px file at that scale does not.
+        s.edit("scale", |doc, _| {
+            let Some(super::LayerContent::Smart(sm)) = doc.layer_mut(super::LayerId(id)).map(|l| &mut l.content) else {
+                return Err(EngineError::Other("no smart object".into()));
+            };
+            sm.transform.m[0] = 100.0;
+            sm.transform.m[3] = 100.0;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        save(&path, &png(40, 40, "#0000ff"));
+        let first = s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        assert_eq!(first["updated"], json!([]));
+        let said = first["warnings"].to_string();
+        assert!(said.contains("was not updated") && said.contains("Memory Usage allows"), "{first}");
+        // Not looked at again while neither the file nor Memory Usage changes.
+        assert_eq!(s.execute("layer.smartObjects.updateChanged", json!({})).unwrap(), json!({"updated": []}));
+        let key = (s.active().unwrap().doc.id.0, super::linked_files(&s.active().unwrap().doc)[0].0.clone());
+        s.link_refused.insert(key.clone(), 0);
+        let again = s.execute("layer.smartObjects.updateChanged", json!({})).unwrap();
+        assert!(again["warnings"].to_string().contains("Memory Usage allows"), "{again}");
+        assert_eq!(s.link_refused.get(&key), Some(&crate::transform_cmds::budget()));
     }
 
     #[test]

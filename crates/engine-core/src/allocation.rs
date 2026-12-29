@@ -180,6 +180,15 @@ pub(crate) fn is_memory_refusal(e: &EngineError) -> bool {
     matches!(e, EngineError::Other(m) if m.starts_with("not enough memory for "))
 }
 
+/// Whether `e` refuses work for lack of memory or for Memory Usage: one of this module's refusals
+/// ([`is_memory_refusal`]) or a transform or placement larger than Memory Usage allows
+/// (`transform_cmds::check_budget`), which words it as "too large to transform". Such a refusal
+/// can pass once the setting is raised; one for a placement's reach past the farthest a transform
+/// places pixels cannot, so it is not matched.
+pub(crate) fn is_memory_usage_refusal(e: &EngineError) -> bool {
+    is_memory_refusal(e) || matches!(e, EngineError::Other(m) if m.starts_with("too large to transform: ") && m.contains(" Memory Usage allows "))
+}
+
 pub fn error(purpose: &str, detail: &str) -> EngineError {
     EngineError::Other(format!("not enough memory for {purpose} ({detail}); the document was not changed"))
 }
