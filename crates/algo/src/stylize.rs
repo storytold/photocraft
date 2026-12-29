@@ -1,6 +1,6 @@
 //! Mosaic, Emboss, Find Edges, Solarize/Invert (per pixel), Desaturate.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba, to_rgba};
 
@@ -182,8 +182,12 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32,
 /// there the edge strength is the ink itself). At full strength, as Photoshop's: a 60-level step
 /// darkens by 240 (Photoshop 27.11; a quarter of that was 4× too pale).
 /// Empty neighbors supply the model's white, regardless of their hidden color.
-pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
+///
+/// In Lab the picture is neutral: the edges of the lightness on white, with a and b at 128/255 (#30261).
+/// `one_channel` says that the filter runs on a single channel; a or b on its own is then filtered like any other.
+pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx, one_channel: bool) -> Vec<f32> {
     let n = src.ch;
+    let neutral_ab = ctx.mode == ColorMode::Lab && !one_channel;
     let cc = if ctx.alpha { n - 1 } else { n };
     let sub = subtractive(ctx);
     let white = if sub { vec![0.0; cc] } else { from_rgba(&fmt(ctx), [1.0; 4]) };
@@ -192,6 +196,10 @@ pub(crate) fn find_edges(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         for (c, v) in px.iter_mut().enumerate().take(cc) {
+            if neutral_ab && c > 0 {
+                *v = 128.0 / 255.0;
+                continue;
+            }
             let g = |dx: i32, dy: i32| {
                 if ctx.alpha && src.get(x + dx, y + dy, cc) == 0.0 { white[c] } else { src.get(x + dx, y + dy, c) }
             };

@@ -966,7 +966,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::Offset { horizontal, vertical, undefined } => other::offset(src, out, ctx, *horizontal, *vertical, *undefined),
         FilterParams::Mosaic { cell_size } => stylize::mosaic(src, out, ctx, *cell_size),
         FilterParams::Emboss { angle, height, amount } => stylize::emboss(src, out, ctx, *angle, *height, *amount),
-        FilterParams::FindEdges => stylize::find_edges(src, out, ctx),
+        FilterParams::FindEdges => stylize::find_edges(src, out, ctx, false),
         FilterParams::Solarize => stylize::solarize(src, out, ctx),
         FilterParams::Invert => stylize::per_pixel(src, out, ctx, |v| 1.0 - v),
         FilterParams::Desaturate => stylize::desaturate(src, out, ctx),
@@ -1676,6 +1676,7 @@ fn apply_tiled_with_impl(
     let ab_mid = sharpen::lab_ab_mid(fmt.mode, fmt.sample);
     // Read here, on the calling thread: the tiles below may run on other threads.
     let rgb_document = paint::in_rgb_document();
+    let one_channel = sharpen::on_one_channel();
     // Prepare the immutable sample transforms once for all output tiles. If the
     // optional table allocation fails, use the existing sampler; only a real
     // cancellation returns None. Source reads keep their upstream semantics.
@@ -1839,6 +1840,7 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                FilterParams::FindEdges => Some(stylize::find_edges(src, *t, &ctx, one_channel)),
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
@@ -2233,6 +2235,8 @@ mod filter_gallery_patchwork_squares_tests;
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;
+#[cfg(test)]
+mod find_edges_lab_tests;
 #[cfg(test)]
 mod high_pass_lab16_neutral_tests;
 #[cfg(test)]

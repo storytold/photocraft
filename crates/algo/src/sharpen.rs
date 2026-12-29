@@ -87,7 +87,13 @@ pub(crate) fn with_one_channel<R>(f: impl FnOnce() -> R) -> R {
 /// measured.
 pub(crate) fn lab_ab_mid(mode: photocraft_color::ColorMode, sample: photocraft_color::SampleType) -> Option<f32> {
     let lab16 = mode == photocraft_color::ColorMode::Lab && sample == photocraft_color::SampleType::U16;
-    (lab16 && !ONE_CHANNEL.with(std::cell::Cell::get)).then_some(128.0 / 255.0)
+    (lab16 && !on_one_channel()).then_some(128.0 / 255.0)
+}
+
+/// Whether this thread runs a filter on one channel alone ([`with_one_channel`]). Tiles may run on
+/// other threads, so read it on the calling thread.
+pub(crate) fn on_one_channel() -> bool {
+    ONE_CHANNEL.with(std::cell::Cell::get)
 }
 
 /// The value a residual is added to for channel `c`.
