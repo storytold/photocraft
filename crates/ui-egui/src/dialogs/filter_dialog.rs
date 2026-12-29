@@ -765,6 +765,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
+    let opened = command;
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -905,7 +906,8 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
-            if command == "filter.sharpen.smartSharpen" {
+            // Only Smart Sharpen's own dialog: its New Filter Layer sliders were not measured and keep their precision (#32034).
+            if opened == "filter.sharpen.smartSharpen" {
                 p = match p.key.as_str() {
                     "amount" | "reduceNoise" => p.decimals(0),
                     "radius" => p.decimals(1).typed_decimals(1),
