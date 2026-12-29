@@ -149,30 +149,7 @@ git("commit", "-qm", "counts")
 git("update-ref", "refs/remotes/origin/main", "HEAD")
 put(COUNT, "**6 of 9 menu items live (66.7%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
-put("crates/ui-egui/src/x.rs", """fn a() -> Result<(), String> {
-    Err("the text is in another document".into())
-}
-fn b(ui: &mut Ui) -> Result<(), String> {
-    ui.button(tl!("Apply (now)")).on_hover_text("Apply it");
-    Err(tl!("The text is translated").into())
-}
-fn c() -> Result<(), String> {
-    return Err(
-        format!("{name} is locked"),
-    );
-}
-fn d() {
-    if app.status == "Nothing to undo" {}
-    if let Err(e) = e() { log::warn!("could not read it"); }
-    // Err("a text in a comment")
-    calls_far();
-}
-#[cfg(test)]
-mod tests {
-    fn t() { assert_eq!(a(), Err("no document open".into())); }
-}
-""")
-put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn farther() {}\n")
+put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\npub fn farther() {}\n")
 
 
 def hits(name):
@@ -180,19 +157,36 @@ def hits(name):
 
 
 ch, pack = prep(os.path.join(d, "o8"))
-check("texts without tl! are named, also on a line of their own, and nothing else is", hits("untranslated") == [("crates/ui-egui/src/x.rs", n) for n in (2, 5, 10)])
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
 left = []
 got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"], left=left)
 check("the code a change plugs into is found, exact places first and once", got.index("## show") < got.index("## readers far") and got.count("## show") == 1
       and "far.rs:2 in fn calls_far" in got and not left)
-check("a search for a name does not find longer names", "(2 lines hold it)" in got)
+check("a search for a name does not find longer names", "lines hold it" in got and "farther" not in got)
 rp.fetch(ch, ["fn calls_far"], cap=5, left=left)
+check("a shortened range says so", "(cut after line 161)" in rp.fetch(ch, ["show crates/a/src/far.rs 1-200"]))
 check("a search that did not fit is reported", left == ["fn calls_far"])
-put("docs/scorecard.md", "**6 of 9**\n")
+put("docs/scorecard.md", "**6 of 9 menu items live**\n")
 put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
 ch, pack = prep(os.path.join(d, "o9"))
 check("counts that moved together are fine", hits("generated-counts") == [])
+real, asked = rp.ask, {}
+
+
+def answer(out, text, key, *_):
+    """Stands for the model: names one place the change plugs into and has no findings."""
+    asked[text[:40]] = text
+    place = {"path": A, "line": 1, "title": "far is used", "trigger": "always", "why": "it returns 2", "need": ["fn calls_far"], "kind": "behaviour"}
+    return [place] if text.startswith(rp.JOINS[:40]) else [], {"cost": 0, "write": 0, "read": 0, "out": 0, "sec": 0}
+
+
+rp.ask, ch.left = answer, []
+try:
+    rp.one_part(ch, os.path.join(d, "o9"), "low", "none", True)
+finally:
+    rp.ask = real
+second = asked.get(rp.JOINED[:40], "")
+check("the code of a place the change plugs into reaches the question that judges it", "far is used" in second and "pub fn calls_far" in second)
 git("add", "-A")
 git("commit", "-qm", "texts")
 git("update-ref", "refs/remotes/origin/main", "main")

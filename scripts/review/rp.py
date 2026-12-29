@@ -696,48 +696,21 @@ def r_early(ch):
                     wrote = k
 
 
-# a text handed to the user: an error, the status bar, or a widget. `[^")]`: the text stands inside the call, not after `Err(e) =>`
-USER_TEXT = re.compile(r'(?:\bErr\(|\breport_error\(|\.status\s*=(?!=)|\b(?:Button|RichText)::new\(|\.(?:label|heading|button|checkbox|on_hover_text)\()[^");]*"((?:[^"\\]|\\.)*)"')
-
-
-@rule("untranslated")
-def r_untranslated(ch):
-    """A text of the shell that goes to the user as it stands, without `tl!`."""
-    for p in ch.rs:
-        if is_test(p) or not p.startswith("crates/ui-egui/"):
-            continue
-        tests = re.search(r"^#\[cfg\(test\)\]\s*(?:pub(?:\(\w+\))? )?mod \w+ \{", ch.src.text(p), re.M)
-        end = ch.src.text(p).count("\n", 0, tests.start()) if tests else 10 ** 9
-        runs = []  # lines that follow each other: rustfmt puts a long text on a line of its own
-        for n, t in ch.added(p):
-            if n > end:
-                break
-            t = "" if t.strip().startswith("//") else t
-            if runs and runs[-1][0] + len(runs[-1][1]) == n:
-                runs[-1][1].append(t)
-            else:
-                runs.append((n, [t]))
-        for n, rows in runs:
-            text = re.sub(r'\btl!\((?:[^()"]|"(?:[^"\\]|\\.)*")*\)', lambda m: "\n" * m.group().count("\n"), "\n".join(rows))
-            for m in USER_TEXT.finditer(text):
-                if re.search(r"[A-Z][a-z]|[A-Za-z]{2} [A-Za-z]| [a-z]{2}", re.sub(r"\{[^}]*\}", "", m.group(1))):
-                    yield p, n + text.count("\n", 0, m.start(1)), f"text for the user without `tl!`? `{m.group(1)[:110]}`"
-
-
 @rule("generated-counts")
 def r_counts(ch):
-    """The parity checklist counts other menu items than before, and what is derived from it did not move with it."""
+    """The parity checklist counts other menu items than before, and what is derived from it does not say the same."""
     p, base = "docs/parity-checklist.md", ch.src.meta["merge_base"]
     was, now = [re.search(r"(\d+) of \d+ menu items live", ch.src.text(p, r)) for r in (base, None)]
     if not was or not now or was.group() == now.group():
         return
     went = f"the count went from {was.group()} to {now.group()}"
-    if ch.src.text("docs/scorecard.md") == ch.src.text("docs/scorecard.md", base):  # generated files are not in `ch.files`
-        yield p, 0, f"{went}, docs/scorecard.md did not change: run `cargo xtask scorecard`"
+    card = ch.src.text("docs/scorecard.md")  # generated files are not in `ch.files`
+    if card and now.group() not in card:
+        yield p, 0, f"{went}, docs/scorecard.md does not say so: run `cargo xtask scorecard`"
     f = "crates/ui-egui/src/menus/parity.rs"
-    floor = [re.search(r"\bFLOOR: usize = \w+", ch.src.text(f, r)) for r in (base, None)]
-    if int(now.group(1)) > int(was.group(1)) and all(floor) and floor[0].group() == floor[1].group():
-        yield f, 0, f"{went}, `FLOOR` did not change: does it have to rise with it?"
+    floor = [re.search(r"\bFLOOR: usize = (\d+)", ch.src.text(f, r)) for r in (base, None)]
+    if all(floor) and int(floor[1].group(1)) - int(floor[0].group(1)) != int(now.group(1)) - int(was.group(1)):
+        yield f, 0, f"{went}, `FLOOR` did not move by the same number ({floor[0].group(1)} to {floor[1].group(1)})"
 
 
 def check(ch):
@@ -857,12 +830,14 @@ def pack(ch, rules, only=None):
     b.add("rules", "The repository's rules, as main has them",
           [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m.get("main") or m["merge_base"])]
            if t.strip() and not re.fullmatch(r"@\S*AGENTS\.md", t.strip())])
-    def whole(text, limit=12_000):
-        return text if len(text) <= limit else f"{text[:limit]}\n(cut: {len(text) - limit} more characters are not shown)"
+    def whole(text, start=12_000, end=6_000):  # "Done when" stands at the end of an issue
+        rest = len(text) - start - end
+        return text if rest <= 0 else f"{text[:start]}\n(cut: {rest} characters are not shown)\n{text[-end:]}"
 
     b.add("pr", "The change in the author's words (claims to check)",
           [f"Title: {m['title']}\n\n{whole(m['body'])}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{whole(i['body'])}\n"
-                                                             for i in m["issues"][:2]])
+                                                             for i in m["issues"][:2]]
+          + [f"\nIssue #{i['number']}: {i['title']} (its text is not shown)\n" for i in m["issues"][2:]])
     prod = [p for p in ch.rs if not is_test(p)]
     tests = [p for p in ch.rs if is_test(p)]
 
@@ -1267,10 +1242,22 @@ def ask(out, prompt, key, effort, model):
     return got
 
 
+def ends(text):
+    """`text` as a pattern that does not match inside a longer name."""
+    return (r"\b" if re.match(r"\w", text) else "") + re.escape(text) + (r"\b" if re.search(r"\w$", text) else "")
+
+
+def places(s, asked, **kw):
+    """The lines a search asks for: the text with its quotes, else without them, else also inside longer names."""
+    bare = asked.strip().strip("\"'`")
+    quoted = re.fullmatch(r'"[^"]+"', asked.strip())
+    return (s.grep([asked.strip()], **kw) if quoted else []) or s.grep([ends(bare)], fixed=False, names=[bare], **kw) or s.grep([bare], **kw)
+
+
 def readers(ch, text, most=12):
     """Lines that hold `text`, outside tests first, each with its function's head and surroundings."""
     s, out, last = ch.src, [], None
-    hits = sorted((h for h in s.grep([text], word=bool(re.fullmatch(r"\w+", text))) if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
+    hits = sorted((h for h in places(s, text) if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
     for path, ln, _ in [h for h in hits if not is_test(h[0])][:most] or hits[:3]:
         if last and last[0] == path and ln <= last[1]:
             continue
@@ -1294,15 +1281,15 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
         asked.add(q)
         t = ""
         m = re.match(r"show\s+(\S+?)[\s:]+(\d+)\s*[-,]\s*(\d+)", q)
-        if m and any(p == m.group(1) and a <= int(m.group(2)) and int(m.group(3)) <= z for p, a, z in shown):
+        first, last = (int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160)) if m else (0, 0)
+        if m and any(p == m.group(1) and a <= first and last <= z for p, a, z in shown):
             continue
         if m:
-            a, z = int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160)
             path = m.group(1)
             if not s.text(path):
                 c = [f for f in rv.run("git", "ls-files", check=False).splitlines() if f.endswith("/" + path)]
                 path = c[0] if len(c) == 1 else path
-            t = excerpt(ch, path, a, z, mark=False)
+            t = excerpt(ch, path, first, last, mark=False)
         elif q.startswith("fn "):
             name = re.sub(r"\W.*", "", q[3:].strip().split("::")[-1])
             for path, ln, _ in s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])[:2]:
@@ -1310,17 +1297,17 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
                 if it:
                     t += f"{path}:{it[2]}-{it[3]}\n" + excerpt(ch, path, it[2], min(it[3], it[2] + 130), mark=False) + "\n"
         elif q.startswith("grep "):
-            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in s.grep([q[5:].strip().strip("\"'")], paths=("crates", "apps", "docs"))[:25])
+            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in places(s, q[5:], paths=("crates", "apps", "docs"))[:25])
         elif q.startswith("readers "):
-            t = readers(ch, q[8:].strip().strip("\"'`"))
+            t = readers(ch, q[8:])
         if not t.strip():  # not in this repository: look in craft-libs at the pinned rev
             libs = s.libs()
             if m:
-                t = libs.show(m.group(1), int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160))
+                t = libs.show(m.group(1), first, last)
             elif q.startswith("fn "):
                 t = lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3)
             elif q.startswith("readers "):
-                t = lib_code(libs, libs.grep(re.escape(q[8:].strip().strip("\"'`"))), 8)
+                t = lib_code(libs, libs.grep(ends(q[8:].strip().strip("\"'`"))), 8)
             else:
                 t = "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in
                               libs.grep(re.escape(q.split(" ", 1)[-1].strip().strip("\"'`")))[:15])
@@ -1341,7 +1328,8 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
             continue
         seen.add(q)
         if m:
-            shown.append((m.group(1), int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160)))
+            shown.append((m.group(1), first, last))
+            t += f"\n(cut after line {last})" if last < int(m.group(3)) else ""
         used += len(t)
         out.append(f"\n## {q}\n{t}")
     return "".join(out)
