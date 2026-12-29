@@ -1102,6 +1102,7 @@ fn every_mapped_command_exports_and_imports_back() {
         ("filter.pixelate.mosaic", json!({"cellSize":31.5})),
         ("filter.pixelate.pointillize", json!({"cellSize":19})),
         ("filter.blur.gaussianBlur", json!({"radius": 3.5})),
+        ("filter.blur.lensBlur", json!({"depthMap":"channel","depthChannel":2,"shape":"pentagon","radius":7.5,"invert":true})),
         ("filter.sharpen.unsharpMask", json!({"amount": 120, "radius": 1.5, "threshold": 3})),
         ("filter.noise.addNoise", json!({"amount": 12.5, "distribution": "gaussian", "monochromatic": true, "seed": 7})),
         ("filter.noise.median", json!({"radius": 2})),

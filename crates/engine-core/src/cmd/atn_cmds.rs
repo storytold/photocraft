@@ -55,6 +55,7 @@ mod steps_gradient;
 mod steps_image;
 mod steps_layer;
 mod steps_layer_style;
+mod steps_lens_blur;
 mod steps_lookup;
 mod steps_make;
 mod steps_measurement;
@@ -222,6 +223,9 @@ mod caf_action_values_tests;
 
 #[cfg(test)]
 mod layer_props_tests;
+
+#[cfg(test)]
+mod lens_blur_step_tests;
 
 #[cfg(test)]
 mod layer_effects_set_tests;
