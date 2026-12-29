@@ -368,7 +368,7 @@ fn warp_gray_in(s: &Surface, h: &Homography, interp: Interp, canvas: Option<Rect
     // Certify the actual bilinear output of an integral move of a proven rectangle.
     let preserve_proof = interp == Interp::Bilinear
         && matches!(h.0, [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] if dx.fract() == 0.0 && dy.fract() == 0.0)
-        && s.known_solid_selection().is_some()
+        && s.readable_solid_selection().is_some()
         && default == 0.0;
     // Clear the old content region, then composite the warped content over it. These are written as
     // two sparse regions rather than one dense `src ∪ warped` block: a transform that moves the
@@ -779,6 +779,17 @@ pub fn transform_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
     ids.iter()
         .filter_map(|id| doc.layer(*id))
         .map(|l| paragraph_frame(l).unwrap_or_else(|| content_frame(doc, l)))
+        .filter(|b| !b.is_empty())
+        .fold(Rect::EMPTY, |a, b| a.union(&b))
+}
+
+/// [`transform_frame_of`] for several layers (#25373): their whole bounds joined, which a selection
+/// does not clip, as the reference application's Free Transform opens its box over them. A linked
+/// mask still cuts each layer to what it shows, so without a selection the two frames agree.
+pub fn whole_frame_of(doc: &Document, ids: &[LayerId]) -> Rect {
+    ids.iter()
+        .filter_map(|id| doc.layer(*id))
+        .map(|l| paragraph_frame(l).unwrap_or_else(|| shown_through_mask(l, whole_layer_bounds(doc, l))))
         .filter(|b| !b.is_empty())
         .fold(Rect::EMPTY, |a, b| a.union(&b))
 }

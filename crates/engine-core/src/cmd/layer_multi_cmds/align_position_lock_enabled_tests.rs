@@ -178,3 +178,31 @@ fn lock_position_inherited_from_a_group_greys_the_entries_too() {
         assert!(!s.is_enabled(entry), "{entry}");
     }
 }
+
+/// #10337: an align with `to: "canvas"` is enabled for one layer, but a selected layer with Lock Position or Lock All
+/// greys it, alone or with others, as the command refuses it by name; other locks do not.
+#[test]
+fn a_locked_layer_greys_the_entries_for_an_align_to_the_canvas_too() {
+    let canvas = json!({"to": "canvas"});
+    for (locks, case) in [(POSITION, "Lock Position"), (ALL, "Lock All")] {
+        for together in [false, true] {
+            let (mut s, held, free) = two_layers();
+            select(&mut s, &if together { vec![held, free] } else { vec![held] });
+            for entry in ENTRIES {
+                assert!(s.is_enabled_with(entry, &canvas), "{entry}, {case}: enabled without a lock");
+            }
+            lock(&mut s, held, locks);
+            for entry in ENTRIES {
+                let reason = s.disabled_reason_with(entry, &canvas).unwrap_or_else(|| panic!("{entry} stays enabled: {case}, together: {together}"));
+                assert!(reason.contains(HELD), "{entry}, {case}: {reason}");
+                assert!(s.execute(entry, canvas.clone()).is_err(), "{entry}, {case}: the command refuses it too");
+            }
+        }
+    }
+    let (mut s, held, _) = two_layers();
+    select(&mut s, &[held]);
+    lock(&mut s, held, PIXELS);
+    for entry in ENTRIES {
+        assert!(s.is_enabled_with(entry, &canvas), "{entry}: Lock Image Pixels does not block");
+    }
+}
