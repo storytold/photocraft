@@ -77,16 +77,26 @@ fn the_brush_and_the_eraser_keep_their_soft_edge() {
     assert!(eraser == brush, "the Eraser erases with the same tip");
 }
 
-/// Not measured, so as before: curved and closed paths still stroke like a hard Brush, partly covered pixels included.
+/// Curves and closed subpaths were measured separately from straight lines (#29158).
 #[test]
-fn curved_and_closed_paths_keep_the_pencils_earlier_edge() {
+fn curved_and_closed_paths_get_hard_pencil_pixels_unless_simulating_pressure() {
     let curved = json!([{"closed": false, "knots": [[10.5, 10.5], {"anchor": [70.5, 43.5], "in": [40.5, 10.5]}]}]);
     let closed = json!([{"closed": true, "knots": [[10.5, 10.5], [70.5, 20.5], [30.5, 50.5]]}]);
     for (what, subpaths) in [("curved", curved), ("closed", closed)] {
-        let pencil = stroke_subpaths(subpaths.clone(), json!({"tool": "pencil", "size": 4}), |_| ());
-        let hard_brush = stroke_subpaths(subpaths, json!({"tool": "brush", "size": 4, "hardness": 1.0}), |_| ());
-        assert!(grey(&pencil) > 0, "{what}: the earlier edge has partly covered pixels");
-        assert!(pencil == hard_brush, "{what}: {} pixels; hard Brush {}", pencil.len(), hard_brush.len());
+        let stroke = |tool: &str, size: u32, hardness: f32, simulate: bool| {
+            let params = json!({"tool": tool, "size": size, "hardness": hardness, "simulatePressure": simulate});
+            stroke_subpaths(subpaths.clone(), params, |_| ())
+        };
+        for (size, hardness) in [(4, 1.0), (9, 0.5), (9, 0.0)] {
+            let pencil = stroke("pencil", size, hardness, false);
+            assert!(!pencil.is_empty(), "{what}, {size} px");
+            assert_eq!(grey(&pencil), 0, "{what}, {size} px at hardness {hardness}");
+        }
+        let hard_brush = stroke("brush", 4, 1.0, false);
+        assert!(grey(&hard_brush) > 0, "{what}: the hard Brush keeps its partly covered pixels");
+        assert!(stroke("eraser", 4, 1.0, false) == hard_brush, "{what}: Eraser");
+        let simulated = stroke("pencil", 4, 1.0, true);
+        assert!(grey(&simulated) > 0 && simulated == stroke("brush", 4, 1.0, true), "{what}: simulated pressure");
     }
 }
 
