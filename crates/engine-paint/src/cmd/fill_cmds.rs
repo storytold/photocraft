@@ -374,15 +374,22 @@ pub fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(format!("unknown contents `{contents}`"))),
     };
     // The reference writes a colour's one grey into every ink channel; it is not split into inks. One ink
-    // or spot channel takes one grey too (#28466).
-    let ink_grey = |c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::brush_cmds::ink_grey(s, p, c) };
+    // or spot channel takes one grey too (#28466), of the colour as picked, not of a Grayscale document's swatch
+    // grey (#28467).
+    let picked = match contents {
+        "foreground" => Some(s.tools.foreground),
+        "background" => Some(s.tools.background),
+        "color" => Some(color_param(CMD, p, "color", s.tools.foreground)?),
+        _ => None,
+    };
+    let ink_grey = picked.and_then(|c| if inks { Some(crate::channel_cmds::multichannel_grey(s, c)) } else { crate::channel_cmds::ink_grey(s, p, c) });
     let remembered = if contents == "color" { remembered_color(s, p, &source) } else { None };
     // A colour filled into the Quick Mask of a Grayscale, CMYK or Lab document becomes its grey through the grey
     // profile, as the reference writes it: (200,30,30) gives 104, not the RGB weights' 81 (#17487); RGB takes 0.30/0.59/0.11
     // (#17485), on the 0..=255 grid at 8 bit and the 0..=32768 grid at 16 bit (#28220).
     let source = match source {
         Source::Color(c) | Source::Cmyk { rgba: c, .. } | Source::Lab { rgba: c, .. } if matches!(contents, "foreground" | "background" | "color") => {
-            ink_grey(c).or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
+            ink_grey.or_else(|| quick_mask_gray(s, p, c)).map_or(source, Source::Color)
         }
         source => source,
     };
@@ -454,8 +461,16 @@ fn apply(s: &mut Session, id: Option<photocraft_doc::LayerId>, p: &Value, area: 
             let float_quick_mask = target == crate::channel_cmds::Target::QuickMask && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
             let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             if spot {
-                let blend =
-                    Blend { mode: how.mode, opacity: how.opacity, keep_alpha: false, restore: how.restore, threshold: false, mask_target, opacity_steps };
+                // The channel stores density, not tone, so the mask's half-down rule does not apply (as on every ink).
+                let blend = Blend {
+                    mode: how.mode,
+                    opacity: how.opacity,
+                    keep_alpha: false,
+                    restore: how.restore,
+                    threshold: false,
+                    mask_target: false,
+                    opacity_steps,
+                };
                 return ink_fill(surf, area, source, sel.as_ref(), blend);
             }
             let pre = how.table.as_ref().map(|_| surf.clone());

@@ -382,7 +382,7 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, path)) {
+    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
         raw.crop = report.crop;
         raw.original_from_sidecar = true;
         return (loaded.clone(), Some(loaded));

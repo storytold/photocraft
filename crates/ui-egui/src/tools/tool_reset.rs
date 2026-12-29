@@ -18,8 +18,9 @@
 //! [`reset_options`] lists the fields of each tool. The selection tools also go back to New
 //! Selection, and the painting tools (the ones with a brush in the options bar) get their starting
 //! brush (`paint_mouse::fresh_brush`: the Brush tool's 13 px soft round, the default brush for the
-//! others), keeping the colours. Tools without options (Ruler, Note, …) have
-//! nothing to reset.
+//! others), keeping the colours. The one exception: on an adjustment layer's mask the Adjustment Brush's
+//! mode is the colours, so resetting it there, as the current tool, sets Add's. Tools without options
+//! (Ruler, Note, …) have nothing to reset.
 
 use craft::behavior::IconId;
 use craft::ui::dialog::{PromptAnswer, PromptChoice, StandardPrompt};
@@ -97,6 +98,9 @@ fn reset_tool(app: &mut PhotocraftApp, tool: Tool) {
         app.ui.artboard_tool = Default::default();
     }
     reset_options(&mut app.ui.tool_options, tool);
+    if tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
     // Resize Windows to Fit is Preferences › Zoom Resizes Windows, not a ToolOptions field; Reset
     // Tool on Zoom turns it off as in the reference (#18192). Other tools leave it alone.
     if tool == Tool::Zoom {
@@ -159,6 +163,10 @@ fn reset_all(app: &mut PhotocraftApp) {
     app.ui.frame_tool = Default::default();
     let zoom_in = app.ui.tool_options.zoom_in;
     *app.ui.tool_options = ToolOptions { zoom_in, ..ToolOptions::default() };
+    // Under another tool the colours are that tool's, and stay.
+    if app.ui.tool == Tool::AdjustmentBrush {
+        crate::adjustment_brush::apply_stored_mode(app);
+    }
     app.ui.tool_options.sync_shape_stroke(app.ui.tool);
     // Resize Windows to Fit (Preferences › Zoom Resizes Windows) goes back to off (#18192).
     app.session.prefs.edit(|p| p.general.zoom_resizes_windows = false);
@@ -451,7 +459,8 @@ pub fn option_keys(tool: Tool) -> &'static [&'static str] {
         Tool::Blur => reset!(strength, blur_mode),
         Tool::Sharpen => reset!(sharpen_strength, protect_detail, sharpen_mode),
         Tool::Smudge => reset!(smudge_strength, finger_painting, smudge_mode),
-        Tool::Dodge | Tool::Burn => reset!(tone_range, exposure, protect_tones),
+        Tool::Dodge => reset!(dodge),
+        Tool::Burn => reset!(burn),
         Tool::Sponge => reset!(sponge_mode, sponge_flow, vibrance),
         Tool::Slice => reset!(slice_style, slice_width, slice_height),
         Tool::Pen => reset!(vector_mode, align_edges, pen_path_op, pen_path_mode_op, pen_auto_add_delete, path_options),

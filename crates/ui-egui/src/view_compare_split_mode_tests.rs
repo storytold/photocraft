@@ -764,7 +764,7 @@ mod gpu_tests {
         h.state_mut().ui.views[0].rotation = 30.0;
         h.run_steps(4);
         looks(&mut h, "turned");
-        h.state_mut().ui.view.flip_horizontal = true;
+        h.state_mut().ui.views[0].flip_horizontal = true;
         h.run_steps(4);
         looks(&mut h, "flipped");
         let (right, y) = (canvas(&h).right(), canvas(&h).center().y + 40.0);
@@ -813,7 +813,7 @@ mod gpu_tests {
         h.state_mut().run("select.deselect", json!({})).unwrap();
         h.state_mut().run("image.imageRotation.90cw", json!({})).unwrap();
         h.run_steps(6);
-        h.state_mut().ui.view.flip_horizontal = true;
+        h.state_mut().ui.views.last_mut().unwrap().flip_horizontal = true;
         h.state_mut().ui.views.last_mut().unwrap().rotation = 20.0;
         h.run_steps(4);
         let ink = |h: &mut H, at: [f64; 2]| {
