@@ -112,14 +112,17 @@ impl PhotocraftApp {
         }
     }
 
-    /// A digest of the SVG on the OS clipboard right now, `None` when there is none or it can't be read.
-    /// The Paste dialog keeps the one it was opened for and refuses OK when it differs (#11158).
-    pub(crate) fn os_svg_digest(&mut self) -> Option<u64> {
+    /// A digest of the SVG on the OS clipboard right now: `None` when it can't be read (nothing is
+    /// known then), `Some(None)` when the read found no SVG. The Paste dialog keeps the one it was
+    /// opened for and refuses OK when a read that succeeded differs (#11158).
+    pub(crate) fn os_svg_digest(&mut self) -> Option<Option<u64>> {
         use std::hash::{Hash, Hasher};
-        let svg = self.os_svg_now()??;
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        svg.hash(&mut hasher);
-        Some(hasher.finish())
+        let svg = self.os_svg_now()?;
+        Some(svg.map(|svg| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            svg.hash(&mut hasher);
+            hasher.finish()
+        }))
     }
 
     /// A read found no SVG on the OS clipboard: any SVG there later was copied after every copy

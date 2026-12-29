@@ -215,6 +215,62 @@ fn ok_refuses_a_changed_clipboard_or_document() {
     assert_eq!(app.session.documents().iter().find(|st| st.doc.id == first).unwrap().doc.layers.len(), layers_first);
 }
 
+/// A clipboard read that fails says nothing about the clipboard: OK does not report it as "The clipboard changed", and a
+/// failed read while the dialog opens does not leave OK refused until the dialog is reopened.
+#[test]
+fn a_failed_clipboard_read_is_not_reported_as_a_changed_clipboard() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let busy = Arc::new(AtomicBool::new(false));
+    // Reads that still succeed before the next failing one; `None` fails none.
+    let fail_after: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+    let (busy_read, fail_read) = (busy.clone(), fail_after.clone());
+    let services = crate::Services {
+        clipboard_get_svg: Some(Box::new(move || {
+            let mut next = fail_read.lock().unwrap();
+            let fails = match next.as_mut() {
+                Some(0) => {
+                    *next = None;
+                    true
+                }
+                Some(n) => {
+                    *n -= 1;
+                    false
+                }
+                None => false,
+            };
+            if fails || busy_read.load(Ordering::SeqCst) { Err("the clipboard is busy".to_string()) } else { Ok(Some(SVG.to_vec())) }
+        })),
+        clipboard_get_image: Some(Box::new(|| Ok(Some(bitmap())))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 20, "height": 16})).unwrap();
+    let ctx = app.ctx().clone();
+    let layers = layer_count(&app);
+
+    // The read at OK fails: whatever it answers, it is not that the clipboard changed.
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    busy.store(true, Ordering::SeqCst);
+    if let Err(error) = crate::dialogs::confirm(&mut app, &ctx, id) {
+        assert!(!error.contains("clipboard changed"), "a failed read is not a change: {error}");
+        assert_eq!(layer_count(&app), layers, "a refused OK pastes nothing");
+    }
+    busy.store(false, Ordering::SeqCst);
+    if app.framework.dialogs.is_open::<HostedParamDialog>() {
+        crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    }
+    assert_eq!(layer_count(&app), layers + 1, "OK pastes once the read works");
+
+    // Only the dialog's own read fails (the second one, after Paste's): nothing is captured, so OK is not refused for it.
+    *fail_after.lock().unwrap() = Some(1);
+    crate::menus::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
+    let id = app.framework.dialogs.stack().top().unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    assert_eq!(layer_count(&app), layers + 2, "OK pastes although the dialog's read failed");
+}
+
 /// The dialog drawn, as a user sees it after Edit › Paste of the rectangle.
 fn harness() -> (H, DialogId) {
     let mut app = setup(true);

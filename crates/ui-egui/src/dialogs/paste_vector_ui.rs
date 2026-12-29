@@ -63,7 +63,11 @@ fn build() -> impl for<'b> Fn(&'b mut DialogFields) -> ParamDialog<'b> + Send + 
 /// ([`check`]), so another app's newer copy or a switch of document while it is open pastes nothing.
 pub fn open(app: &mut PhotocraftApp) -> DialogId {
     let document = app.session.active().map(|st| st.doc.id.0);
-    let captured = json!({ "frameDocument": document, "svg": app.os_svg_digest() });
+    let mut captured = json!({ "frameDocument": document });
+    // A read that fails here says nothing about the clipboard, so no SVG is captured and OK does not compare one.
+    if let Some(digest) = app.os_svg_digest() {
+        captured["svg"] = json!(digest);
+    }
     params::open_param(app, COMMAND, DialogFields::new(), captured, build())
 }
 
@@ -77,8 +81,11 @@ pub fn open(app: &mut PhotocraftApp) -> DialogId {
 pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(), Label> {
     let mode = result.fields.text(KEY).unwrap_or(SMART).to_string();
     // The clipboard may have changed while the dialog was open; the paste reads it again, so judge it first.
+    // Only a read that succeeded can tell: when the read at OK fails (a busy clipboard), the paste reports
+    // its own error or, for Pixels, falls back to the bitmap; when none was captured, nothing is compared.
     if let Some(offered) = params::captured(app, COMMAND).get("svg")
-        && offered.as_u64() != app.os_svg_digest()
+        && let Some(now) = app.os_svg_digest()
+        && offered.as_u64() != now
     {
         return Err(Label::from(tl!("The clipboard changed. Close this dialog and choose Paste again to paste what it holds now.")));
     }
