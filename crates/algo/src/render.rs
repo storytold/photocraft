@@ -642,9 +642,8 @@ mod clouds_tests {
         for (w, h) in [(2u32, 2u32), (2, 4), (4, 2), (2, 5)] {
             let scale = cloud_scale(w, h);
             let lattice = Lattice::new(scale, (tile_period(w), tile_period(h)));
-            for o in 0..lattice.octaves as usize {
-                let (wx, wy) = lattice.wraps[o];
-                assert!(wx != Some(1) && wy != Some(1), "{w} × {h}, octave {o}: one cell along an axis ({wx:?}, {wy:?})");
+            for (o, (wx, wy)) in lattice.wraps.iter().take(lattice.octaves as usize).enumerate() {
+                assert!(*wx != Some(1) && *wy != Some(1), "{w} × {h}, octave {o}: one cell along an axis ({wx:?}, {wy:?})");
             }
             let v = |x: u32, y: u32| clouds_at(x as f32, y as f32, &lattice, 7);
             if w == 2 {
