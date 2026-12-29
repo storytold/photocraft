@@ -2094,6 +2094,9 @@ mod wave_sine_shape_tests;
 mod tests;
 
 #[cfg(test)]
+mod filter_gallery_sumi_e_ink_tests;
+
+#[cfg(test)]
 mod zigzag_mapping_tests;
 
 #[cfg(test)]

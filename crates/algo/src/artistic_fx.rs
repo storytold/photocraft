@@ -471,7 +471,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::InkOutlines => (g("strokeLength") / 2.0) as i32 + 3,
         F::Spatter => (g("sprayRadius") * 1.5).ceil() as i32 + 2,
         F::SprayedStrokes => g("sprayRadius").ceil() as i32 + (g("strokeLength") / 2.0) as i32 + 3,
-        F::SumiE => gs(g("strokeWidth") * 0.2) + (g("strokeWidth") / 2.0) as i32 + 2,
+        F::SumiE => 5 + gs(0.36 * g("strokeWidth")),
         F::Glass => glass_limit(e).ceil() as i32 + 2,
         F::OceanRipple => {
             let (amplitude, drift) = ocean_ripple_shift(g("rippleMagnitude"));
@@ -1167,14 +1167,24 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
             line_blur3(&mut win.c, w, h, direction(e.choice("strokeDirection")), (g("strokeLength") / 2.0) as usize);
         }
         F::SumiE => {
-            let sw = g("strokeWidth");
-            let (pr, con) = (g("strokePressure") / 15.0, g("contrast") / 40.0);
-            blur3(&mut win.c, w, h, sw * 0.2);
-            line_blur3(&mut win.c, w, h, (1, 1), (sw / 2.0) as usize);
-            for p in &mut win.c {
-                let l = lum(p);
-                let ink = smoothstep(0.65, 0.15, l).powf(1.0 - pr * 0.5);
-                *p = map(*p, |v| clamp01((v - 0.5) * (1.0 + con) + 0.5) * (1.0 - ink * 0.9 * (0.5 + con)));
+            let width = g("strokeWidth");
+            let pressure = g("strokePressure");
+            let con = g("contrast") / 40.0;
+            // Average the peaks separately: mixing two equally bright colours
+            // can lower the peak of the mix, but should not draw a rim.
+            let mut tone: Vec<_> = win.c.iter().map(brightness).collect();
+            line_blur(&mut tone, 1, w, h, (1, -1), 5);
+            line_blur3(&mut win.c, w, h, (1, -1), 5);
+            // Width spreads the ink alone. Pressure deepens it without
+            // widening the neighbourhood or darkening the rest of the picture.
+            let mut surround = tone.clone();
+            blur1(&mut surround, w, h, 0.36 * width);
+            let density = pressure.sqrt() * (5.0 + 1.4 * width);
+            for (i, p) in win.c.iter_mut().enumerate() {
+                let edge = (surround[i] - tone[i] - 0.004).max(0.0);
+                let rim = clamp01(edge * density);
+                let ink = smoothstep(0.65, 0.15, lum(p));
+                *p = map(*p, |v| clamp01((v - 0.5) * (1.0 + con) + 0.5) * (1.0 - ink * 0.9 * (0.5 + con)) * (1.0 - rim));
             }
         }
         _ => return false,
