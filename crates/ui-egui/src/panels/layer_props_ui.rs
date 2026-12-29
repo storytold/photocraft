@@ -438,7 +438,7 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// pass that reruns inside the frame gets no input events, so it applies nothing a second time.
 ///
 /// The section is a memoized view keyed by everything it shows: the layer, its box, the unit, the document's size
-/// and resolution, the link and the language. A command that changes none of them (a layer's opacity, its blend
+/// and resolution, the disclosure, the link and the language. A command that changes none of them (a layer's opacity, its blend
 /// mode) replays it while the rest of the panel runs. It applies its edits in its run, so a replay applies none.
 ///
 /// While a transform box is open (Free Transform, Edit › Transform, the Move tool's handles) the section only reads:
@@ -462,7 +462,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let open = ui.ctx().data(|data| data.get_temp(egui::Id::unique("properties.transform.open"))).unwrap_or(true);
+    let body = TransformBody { key: key.finish(), open, app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -483,6 +484,8 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
 #[derive(MemoProps)]
 struct TransformBody<'a> {
     key: u128,
+    // Another layer can change the shared disclosure while this layer's view is cached.
+    open: bool,
     #[memo_props(covered_by = "key", reason = "the key holds the layer, its box, the unit, the document, the link and whether a transform box is open")]
     app: &'a mut PhotocraftApp,
     #[memo_props(covered_by = "key", reason = "the key holds the layer's id and the tolerance its kind sets")]
@@ -504,7 +507,7 @@ struct TransformBody<'a> {
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, open, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -528,7 +531,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
     let key = egui::Id::unique("properties.transform.open");
-    let mut open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+    let mut open = *open;
     let shown = Section::new(tl!("Transform")).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let linked = if is_line { Bind::bound(&mut unlinked) } else { Bind::bound(&mut app.ui.properties_linked) };
         let (fields, flip) = craft::ui::runtime::env::with_env(
