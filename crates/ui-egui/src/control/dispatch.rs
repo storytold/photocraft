@@ -40,6 +40,15 @@ fn u64_param(p: &Value, key: &str) -> Option<u64> {
     p.get(key).and_then(Value::as_u64)
 }
 
+/// `app.save`'s `documentSave`: a document save unless `false` (the MCP bridge's `doc_export`, #16838).
+fn document_save_param(p: &Value) -> std::result::Result<bool, String> {
+    match p.get("documentSave") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err("expected boolean for `documentSave`".into()),
+    }
+}
+
 pub(super) fn wait_param(p: &Value) -> bool {
     p.get("wait").and_then(Value::as_bool).unwrap_or(true)
 }
@@ -244,7 +253,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         && crate::menu_catalog::CATALOG.iter().any(|item| item.3 == id)
         && !available(app, id)
     {
-        let reason = crate::enable_rules::refusal(app, id, &Value::Null).unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
+        // The path of a missing file is for a client the policy lets revert, and so is the look at the disk.
+        let allowed = || id == "file.revert" && app.services.automation_command.as_ref().is_none_or(|authorize| authorize(id, &params).is_ok());
+        let reason = crate::enable_rules::refusal(app, id, &Value::Null)
+            .or_else(|| allowed().then(|| crate::menus::missing_file_refusal(app, id)).flatten())
+            .unwrap_or_else(|| crate::shortcut_dispatch::disabled_reason(app, id));
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: reason });
     }
     // A Snap To row the menu greys, or any of them while the submenu is greyed with no document open, refuses a
@@ -253,11 +266,11 @@ fn execute_command(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRe
         return control_error(EngineError::Automation { code: AutomationErrorCode::CommandDisabled, message: format!("{id} is not available now") });
     }
     // A Type › OpenType row the menu greys because the run's face does not offer its feature for the run's script
-    // and language, or because a pixel layer is selected beside the type layer (#32344), refuses a control-channel
-    // click too, as the menus and shortcuts do (#18314). Only a click bound to the selection, which the menu's state
-    // describes: a request that names its `layer`, `layers` or `range` is a formatting request for that target and,
-    // like `engine.execute`, goes to the engine (a JSON null names nothing, as the engine reads it). An unregistered id
-    // takes the unknown-command path.
+    // and language, or at all for a run with no language (#32343), or because a pixel layer is selected beside the type
+    // layer (#32344), refuses a control-channel click too, as the menus and shortcuts do (#18314). Only a click bound
+    // to the selection, which the menu's state describes: a request that names its `layer`, `layers` or `range` is a
+    // formatting request for that target and, like `engine.execute`, goes to the engine (a JSON null names nothing, as
+    // the engine reads it). An unregistered id takes the unknown-command path.
     let targeted = ["layer", "layers", "range"].iter().any(|key| params.get(key).is_some_and(|value| !value.is_null()));
     if req.method == "ui.menu.invoke"
         && id.starts_with("type.openType.")
@@ -369,6 +382,9 @@ fn shell_methods(app: &mut PhotocraftApp, ctx: &egui::Context, req: &ControlRequ
             {
                 return Some(err(format!("no document {d}")));
             }
+            // A file opened next in the same batch, with no frame in between, starts with this document's Snap To
+            // targets and Pattern Preview (#19610, #32397).
+            crate::view_cmds::sync_snap_to(app);
             Reply::from_result(crate::menus::invoke(app, ctx, "window.newWindowForDocument", json!({})))
         }
         "ui.window.close" => {
@@ -616,7 +632,7 @@ struct ToolSet {
     pen_path_op: Option<String>,
     /// The marquees `marqueeStyle` and `marqueeSize` set, each with its new options.
     marquees: Vec<(Tool, crate::state::MarqueeOptions)>,
-    /// Path Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
+    /// Path Selection's and Direct Selection's Select: `"all"` (All Layers) or `"active"` (Active Layers), #13272.
     path_select_all_layers: Option<bool>,
 }
 
@@ -687,19 +703,23 @@ impl ToolSet {
         if let Some(sides) = self.frame_sides {
             app.ui.frame_tool.sides = sides;
         }
+        if let Some(t) = self.tool {
+            crate::tool_memory::select(app, t);
+            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
+            // sets the new tool's size.
+            crate::paint_mouse::sync_tool_brush(app);
+        }
         if let Some(stroke) = &self.shape_stroke {
+            // A preceding request can have changed the tool before frame reconciliation.
+            if app.ui.tool_options.needs_shape_stroke_sync(app.ui.tool) {
+                app.ui.tool_options.sync_shape_stroke(app.ui.tool);
+            }
             if let Some(stroke) = stroke {
                 app.ui.tool_options.stroke_width = stroke.width;
                 app.ui.tool_options.shape_stroke = crate::shape_stroke_ui::StrokeOptions::from(stroke);
             } else {
                 app.ui.tool_options.stroke_width = 0.0;
             }
-        }
-        if let Some(t) = self.tool {
-            crate::tool_memory::select(app, t);
-            // Each tool keeps its own brush (#218), so switch it in before `brushSize`
-            // sets the new tool's size.
-            crate::paint_mouse::sync_tool_brush(app);
         }
         if let Some(value) = self.use_aligned_rendering {
             app.ui.tool_options.align_edges = value;
@@ -898,7 +918,10 @@ fn shape_stroke_param(app: &PhotocraftApp, p: &Value) -> std::result::Result<Opt
             return Err(format!("unknown shapeStroke field `{key}`"));
         }
     }
-    let o = &app.ui.tool_options;
+    // Parse against the destination group's options without mutating either group before validation succeeds.
+    let mut destination = (*app.ui.tool_options).clone();
+    destination.sync_shape_stroke(tool_param(p)?.unwrap_or(app.ui.tool));
+    let o = &destination;
     let base = o.shape_stroke.stroke(o.stroke_width, photocraft_doc::Fill::Solid(photocraft_doc::Color::BLACK));
     Ok(Some(photocraft_engine::vector_cmds::parse_stroke(v, Some(base), photocraft_doc::Color::BLACK)?))
 }
@@ -1942,11 +1965,15 @@ fn app_save(app: &mut PhotocraftApp, params: &Value) -> Reply {
         Ok(choices) => choices,
         Err(error) => return err(error),
     };
+    let document_save = match document_save_param(params) {
+        Ok(document_save) => document_save,
+        Err(error) => return invalid_params(error),
+    };
     let path = str_param(params, "path").map(str::to_string);
     run_waiting_command(app, wait_param(params), move |app| {
         // Saving bypasses `menus::invoke`: a Type box drag in progress applies its box first.
         crate::type_box_preview::end_drag(app);
-        app.save_automation_typed(path, choices, quality_percent)
+        app.save_automation_typed(path, choices, quality_percent, document_save)
     })
 }
 

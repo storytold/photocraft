@@ -91,6 +91,7 @@ const TABLES: &[Table] = &[
     ("generative_cmds", crate::generative_cmds::specs),
     ("analysis_cmds", crate::analysis_cmds::specs),
     ("font_library_cmds", crate::font_library_cmds::specs),
+    ("before_image_cmds", crate::before_image_cmds::specs),
     ("history_cmds", crate::history_cmds::specs),
     ("history_options_cmds", crate::history_options_cmds::specs),
     ("history_menu_cmds", crate::history_menu_cmds::specs),
@@ -172,6 +173,9 @@ pub fn register(install: &mut Install) {
     hooks.before_command.push(crate::float_cmds::before_dispatch);
     hooks.admit.push(crate::channel_cmds::admit_quick_mask);
     hooks.admit.push(crate::gradient_fill_cmds::admit_create);
+    hooks.admit.push(crate::smart_cmds::admit_transfer);
+    hooks.admit.push(crate::extra_cmds::admit_hiding_index_layer);
+    hooks.admit.push(crate::vector_cmds::admit_stroke_tool);
     hooks.recorded_steps.push(("layer.newFillLayer.gradient", |s, id, p, pre_selected| {
         Some(crate::gradient_fill_cmds::recorded_new_layer(s, crate::layer_multi_cmds::recorded_step(s, id, p.clone(), pre_selected)))
     }));
@@ -180,6 +184,8 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(crate::vector_cmds::check_params);
     hooks.check_params.push(crate::type_dynamic_cmds::check_params);
     hooks.check_params.push(crate::type_cmds::check_params);
+    hooks.check_params.push(crate::type_spell_cmds::check_params);
+    hooks.check_params.push(crate::selection_cmds::check_wand_mode);
     hooks.admit.push(crate::transform_cmds::admit_greyed_transform);
     hooks.admit.push(crate::extra_cmds::admit_transform_preset);
     hooks.prefs_applied.push(|s| crate::transform_cmds::set_budget(u64::from(s.prefs().performance.effective_memory_usage_mb()) << 20));
@@ -193,11 +199,12 @@ pub fn register(install: &mut Install) {
     hooks.check_params.push(|_, id, p| crate::filters::validate_params(id, p));
     hooks.check_params.push(crate::mode_cmds::check_duotone_inks);
     hooks.run_params.push(crate::filters_ext::journal_shape_path);
+    hooks.run_params.push(crate::filters_ext::journal_drawn_seed);
     hooks.run_params.push(crate::filters_ext::journal_halftone_radius);
     hooks.run_params.push(crate::print_cmds::journal_params);
     hooks.start_params.push(crate::layer_copy_cmds::journal_names);
     hooks.run_params.push(crate::presets::tools::journal_params);
-    hooks.run_params.push(crate::filters_ext::supply_cell_size);
+    hooks.run_params.push(crate::filters_ext::supply_last_values);
     hooks.after_edit.push(crate::edit_menu_cmds::after_command);
     hooks.prefs_applied.push(|s| crate::plugin_cmds::sync_prefs(s));
     hooks.document_closing.push(|s, index| {
@@ -223,6 +230,7 @@ pub fn register(install: &mut Install) {
     hooks.flush_recording.push(crate::actions_cmds::flush_recording);
 
     // store
+    hooks.admit.push(crate::presets::styles::admit_apply);
     hooks.check_params.push(|s, id, p| if id == "file.new" { crate::document_preset_cmds::validate_new_params(s, p) } else { Ok(()) });
     hooks.after_command.push(|s, _, _| s.sync_preset_store());
     // Clone sources set in a closing document are emptied (#27622). One in an open document keeps

@@ -8,6 +8,15 @@ fn session() -> Session {
     s
 }
 
+/// A dot on the active video layer's current frame, as a brush leaves it.
+pub(super) fn paint(s: &mut Session) {
+    s.edit("Paint", |doc, active| {
+        doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap().write_pixel(1, 1, &[0.0, 0.0, 1.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+}
+
 fn frames(s: &Session, id: LayerId) -> usize {
     s.active().unwrap().doc.layer(id).unwrap().video.as_ref().unwrap().frames.len()
 }
@@ -22,6 +31,7 @@ fn new_blank_insert_duplicate_delete_frames() {
     let start = frames(&s, id);
     s.execute("layer.videoLayers.insertBlankFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 1);
+    paint(&mut s);
     s.execute("layer.videoLayers.duplicateFrame", json!({})).unwrap();
     assert_eq!(frames(&s, id), start + 2);
     s.execute("layer.videoLayers.deleteFrame", json!({})).unwrap();
@@ -67,14 +77,14 @@ fn scrub_keeps_content_a_raster() {
     assert!(matches!(s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Raster(_)));
 }
 
-fn write_png(path: &str, w: u32, h: u32, color: &str) {
+pub(super) fn write_png(path: &str, w: u32, h: u32, color: &str) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": w, "height": h, "background": color})).unwrap();
     let bytes = photocraft_io::export(&s.active().unwrap().doc, "png", &photocraft_io::ExportOptions::default()).unwrap().bytes;
     std::fs::write(path, bytes).unwrap();
 }
 
-fn tmpdir(name: &str) -> String {
+pub(super) fn tmpdir(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("pc-video-{}-{name}", std::process::id()));
     let _ = std::fs::create_dir_all(&d);
     d.to_string_lossy().into_owned()
@@ -309,6 +319,24 @@ fn video_frames_to_layers_uses_the_footage_limit_for_a_single_page_layered_tiff(
     let r = s.execute("file.import.videoFramesToLayers", json!({"path": path})).unwrap();
     assert_eq!(r["layers"], 1, "one page is one frame");
     assert_eq!(s.active().unwrap().doc.layers.len(), before_layers + 1);
+}
+
+#[test]
+fn radiance_frames_load_in_filename_order() {
+    let dir = tmpdir("radiance");
+    // One RGBE pixel per frame. Widths below eight use the flat Radiance encoding.
+    for (name, pixel) in [("02.HDR", [0, 128, 0, 129]), ("01.hdr", [128, 0, 0, 129])] {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n".to_vec();
+        bytes.extend_from_slice(&pixel);
+        std::fs::write(format!("{dir}/{name}"), bytes).unwrap();
+    }
+    std::fs::write(format!("{dir}/notes.txt"), "not a frame").unwrap();
+    let fmt = photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::F32, true);
+    let frames = load_frames(&dir, fmt, &photocraft_io::ImportOptions::default()).unwrap().frames;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(frames.len(), 2);
+    assert!(frames[0].pixel(0, 0)[0] > frames[0].pixel(0, 0)[1]);
+    assert!(frames[1].pixel(0, 0)[1] > frames[1].pixel(0, 0)[0]);
 }
 
 #[test]
@@ -866,6 +894,7 @@ fn video_edits_keep_a_narrowed_work_area() {
         s.execute("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
         s.execute("timeline.setProps", json!({"workStart": 2, "workEnd": 10})).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30));
+        paint(&mut s);
         s.execute(cmd, params).unwrap();
         assert_eq!(work_area(&s), (2, 10, 30), "{cmd} moved the work area");
     }
@@ -1030,3 +1059,6 @@ fn moving_a_video_layer_moves_every_frame() {
     }
     assert_eq!(frames(&s, id), 3, "still a video layer of 3 frames");
 }
+
+#[path = "replace_footage_rate_tests.rs"]
+mod replace_footage_rate_tests;

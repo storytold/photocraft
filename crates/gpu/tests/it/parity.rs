@@ -2284,6 +2284,16 @@ fn bevel(style: BevelStyle, up: bool, size: f32, soften: f32) -> Bevel {
     }
 }
 
+/// Inner Bevel, Smooth, Soften 0, no Contour, textured with "checker": the case that takes the
+/// texture gain of #14841.
+fn own_slope_texture(depth: f32, scale: f32, link: bool) -> Bevel {
+    Bevel {
+        depth: 1.0,
+        texture: Some(photocraft_doc::BevelTexture { name: "checker".into(), id: String::new(), scale, depth, invert: false, link, phase: (0.0, 0.0) }),
+        ..bevel(BevelStyle::InnerBevel, true, 7.0, 0.0)
+    }
+}
+
 fn stroke(size: f32, position: StrokePosition, paint: FxPaint) -> StrokeFx {
     StrokeFx { common: FxCommon::new(BlendMode::Normal, 0.9), size, position, paint, overprint: false, fill: Default::default() }
 }
@@ -2454,6 +2464,13 @@ fn effect_cases() -> Vec<(&'static str, Vec<Effect>)> {
                 ..bevel(BevelStyle::InnerBevel, true, 7.0, 1.0)
             })],
         ),
+        // #14841: an Inner Smooth bevel with no Soften and no Contour shades its texture at the
+        // bevel's own slope; the four settings the issue lists (Depth +1, -1, +10, Scale 2).
+        ("bevel texture own slope", vec![Effect::BevelEmboss(own_slope_texture(1.0, 1.0, true))]),
+        ("bevel texture own slope negative depth", vec![Effect::BevelEmboss(own_slope_texture(-1.0, 1.0, true))]),
+        ("bevel texture own slope deep", vec![Effect::BevelEmboss(own_slope_texture(10.0, 1.0, true))]),
+        ("bevel texture own slope scale 2", vec![Effect::BevelEmboss(own_slope_texture(1.0, 2.0, true))]),
+        ("bevel texture own slope scale 2 unlinked", vec![Effect::BevelEmboss(own_slope_texture(1.0, 2.0, false))]),
         (
             "bevel contour",
             vec![Effect::BevelEmboss(Bevel {
@@ -4154,13 +4171,25 @@ fn pattern_fill_layers() {
 
 fn quarter_turn_pattern_fills_match_the_cpu() {
     let Some(mut g) = gpu() else { return };
-    let pat = checker_pattern();
-    for angle in [90.0, -90.0] {
-        let mut d = base_doc(22, 22);
-        d.patterns.push(pat.clone());
-        let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
-        d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
-        check(&mut g, &d, &format!("pattern fill angle {angle}"));
+    // #26332: which texel a quarter turn reads depends on whether each tile side is even or odd,
+    // so every parity pair is here, with a colour of its own in every texel.
+    let distinct = |w: u32, h: u32| {
+        let mut s = photocraft_raster::Surface::new(PixelFormat::RGBA8);
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                s.write_pixel(x, y, &[(x + 1) as f32 / 32.0, (y + 1) as f32 / 32.0, 0.5, 1.0]);
+            }
+        }
+        Pattern::new(format!("distinct {w} x {h}"), s, w, h)
+    };
+    for pat in [checker_pattern(), distinct(8, 6), distinct(8, 5), distinct(7, 6), distinct(7, 5)] {
+        for angle in [90.0, -90.0] {
+            let mut d = base_doc(22, 22);
+            d.patterns.push(pat.clone());
+            let fill = Fill::Pattern { name: pat.name.clone(), id: pat.id.clone(), scale: 1.0, angle, link: false, phase: (0.0, 0.0) };
+            d.layers.push(Layer::new("Pattern Fill", LayerContent::Fill(fill)));
+            check(&mut g, &d, &format!("{} pattern fill angle {angle}", pat.name));
+        }
     }
 }
 

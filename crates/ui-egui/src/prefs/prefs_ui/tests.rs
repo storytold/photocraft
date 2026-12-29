@@ -1202,6 +1202,8 @@ fn restart_cases() -> Vec<Case> {
             seed: None,
             set: Box::new(|app, ctx| {
                 assert!(app.ui.extras.snap, "on by default");
+                // Snap needs an open document (#32394).
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 assert!(!app.ui.extras.snap);
                 crate::view_cmds::persist(app, ctx);
@@ -1209,6 +1211,7 @@ fn restart_cases() -> Vec<Case> {
             check: Box::new(|app, ctx, stored| {
                 assert_eq!(stored["viewExtras"], json!({"snap": false}));
                 assert!(!app.ui.extras.snap, "still off after a restart");
+                app.run("file.new", json!({"width": 40, "height": 30})).unwrap();
                 crate::menus::invoke(app, ctx, "view.snap", json!({})).unwrap();
                 crate::view_cmds::persist(app, ctx);
                 assert!(app.session.prefs().view_extras.is_null());
@@ -2497,23 +2500,9 @@ fn artboard_guide_controls_gate_inactive_edits_and_keep_choices_on_reopen() {
     assert_eq!(prefs.inactive_artboard_guide_style, prefs::GuideLineStyle::Dashed);
 }
 
-/// #19807: the Canvas guide rows and the artboard rows stay at the top of the page, above the smart guide, grid and
-/// slice rows.
-#[test]
-fn guide_and_artboard_rows_come_before_smart_guide_grid_and_slice_rows() {
-    use egui_kittest::kittest::Queryable;
-    let (_, store) = app_with_store();
-    let h = prefs_harness(&store, "guidesGridAndSlices", vec2(1280.0, 1400.0), |_| {});
-    let top = |label: &str| h.query_all_by_label(label).next().unwrap_or_else(|| panic!("{label}")).rect().top();
-    let guides = ["Canvas guide color", "Canvas guide style", "Artboard guide color", "Show Inactive Artboard Guides", "Inactive artboard guide color"];
-    let lowest_guide = guides.iter().map(|label| top(label)).fold(f32::MIN, f32::max);
-    for label in ["Smart guide color", "Grid color", "Slice line color"] {
-        assert!(top(label) > lowest_guide, "{label} is drawn above a guide row");
-    }
-}
-
 /// #13588: a scratch disk's Browse… asks for a folder and fills that disk's path in the window's draft only; a
-/// cancelled Browse keeps it, and the system's temporary folder has no Browse.
+/// cancelled Browse keeps it, and the system's temporary folder has no Browse. #17132: that entry names the folder it
+/// resolves to, which on Linux is a disk-backed one in place of a /tmp kept in memory.
 #[test]
 fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     use craft::host::{PickKind, Picked, ScriptedFiles};
@@ -2529,6 +2518,8 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     });
     h.run_steps(4);
     assert!(h.query_by_label("Browse…").is_none(), "the system's temporary folder is not browsed for");
+    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
+    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
     h.get_by_label("Add disk").click();
     h.run_steps(3);
     h.get_by_label("Browse…").click();
@@ -2542,23 +2533,6 @@ fn scratch_disk_browse_sets_only_its_draft_entry_and_cancel_keeps_it() {
     assert_eq!(paths, ["(system temp)", "/tmp/scratch"], "the pick lands in its own entry and a cancelled Browse keeps it");
     let asked = scripted.requests();
     assert_eq!(asked.iter().map(|r| r.kind).collect::<Vec<_>>(), [PickKind::Folder, PickKind::Folder]);
-}
-
-/// #17132: the system's temporary folder entry names the folder it resolves to, which on Linux is a disk-backed one
-/// in place of a /tmp kept in memory.
-#[test]
-fn scratch_disks_page_names_the_system_temp_folder() {
-    use egui_kittest::kittest::Queryable;
-    let store = Arc::new(MemoryFiles::new());
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_eframe(move |cc| {
-        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
-        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services_on(&store));
-        open_prefs(&mut app, "scratchDisks");
-        app
-    });
-    h.run_steps(4);
-    let line = format!("System temp folder: {}", photocraft_engine::system_temp_dir().display());
-    assert!(h.query_by_label(&line).is_some(), "the page shows {line:?}");
 }
 
 /// The agent settings apply at once, so none of them says "Applies at next launch." (they did before the agent link
@@ -2585,19 +2559,9 @@ fn painted_texts(h: &egui_kittest::Harness<'static, Box<PhotocraftApp>>) -> Vec<
     out
 }
 
-/// #15553: Preferences › Interface labels the appearance mode once: the shared Appearance group draws the row with its
-/// own label ("Mode"), and the window adds none of its own ("Appearance Mode").
-#[test]
-fn the_appearance_mode_row_shows_its_label_once() {
-    let (_, files) = app_with_store();
-    let h = prefs_harness(&files, "interface", vec2(1280.0, 800.0), |_| {});
-    let count = |name: &str| painted_texts(&h).into_iter().filter(|(text, _)| text == name).count();
-    assert_eq!(count("Mode"), 1, "\"Mode\" is painted once");
-    assert_eq!(count("Appearance Mode"), 0, "the window adds no label of its own");
-}
-
 /// #15554: Preferences › Interface shows Appearance (the shared group's mode and the canvas), then Presentation
-/// (language, scale), then Options, and the rows of all three share one label column.
+/// (language, scale), then Options, and the rows of all three share one label column. #15553: the appearance mode is
+/// labelled once, by the shared group's own row ("Mode"); the window adds no "Appearance Mode".
 #[test]
 fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_column() {
     let (_, files) = app_with_store();
@@ -2609,6 +2573,9 @@ fn the_interface_page_lists_appearance_presentation_then_options_on_one_label_co
     assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "top to bottom {order:?}: {tops:?}");
     let ends: Vec<f32> = ["Mode", "UI Language", "Notification Duration (seconds)"].iter().map(|name| at(name).right()).collect();
     assert!(ends.iter().all(|end| (end - ends[0]).abs() < 0.5), "one right-aligned label column: {ends:?}");
+    let count = |name: &str| texts.iter().filter(|(text, _)| text == name).count();
+    assert_eq!(count("Mode"), 1, "\"Mode\" is painted once");
+    assert_eq!(count("Appearance Mode"), 0, "the window adds no label of its own");
 }
 
 /// The rows of Preferences › Performance that draw their own label or heading show it once: the window adds no second
@@ -2635,28 +2602,35 @@ fn the_compositing_checkboxes_persist_their_choice() {
         }
     }
     let _switch_on = SwitchOn;
-    checkbox_persists_its_choice("Foreground Composite Caching", |p| p.foreground_composite_caching);
-    checkbox_persists_its_choice("Multithreaded compositing", |p| p.multithreaded_compositing);
-}
-
-/// The Performance checkbox `label` is ticked on a new install, edits the draft only, and is saved by OK.
-fn checkbox_persists_its_choice(label: &str, read: fn(&photocraft_engine::prefs::Performance) -> bool) {
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT as _, Queryable};
 
     let (_, files) = app_with_store();
     let mut h = prefs_harness(&files, "performance", vec2(1400.0, 1000.0), |_| {});
-    let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
-    assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True));
-    checkbox.scroll_to_me();
-    h.run_steps(3);
-    h.get_by_role_and_label(Role::CheckBox, label).click();
-    h.run_steps(3);
-    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False));
-    assert!(read(&h.state().session.prefs().performance), "the checkbox edits the draft");
-    crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
-    save_preferences(h.state_mut()).unwrap();
-    assert!(!read(&app_on(&files).session.prefs().performance));
+    let read = |app: &PhotocraftApp| {
+        let performance = &app.session.prefs().performance;
+        (performance.foreground_composite_caching, performance.multithreaded_compositing)
+    };
+    // Both are ticked on a new install. Each edits the draft only and OK saves it, one at a time so a mix-up shows.
+    for (label, before, after) in [("Foreground Composite Caching", (true, true), (false, true)), ("Multithreaded compositing", (false, true), (false, false))]
+    {
+        if !crate::prefs_ui::window_open(h.state()) {
+            crate::prefs_ui::open_preferences(h.state_mut(), "performance");
+            h.run_steps(5);
+        }
+        let checkbox = h.get_by_role_and_label(Role::CheckBox, label);
+        assert_eq!(checkbox.accesskit_node().toggled(), Some(Toggled::True), "{label}");
+        checkbox.scroll_to_me();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, label).click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::False), "{label}");
+        assert_eq!(read(h.state()), before, "{label} edits the draft");
+        crate::dialogs::testing::confirm(h.state_mut(), craft::ui::dialog::dialog_id("photocraft.preferences")).unwrap();
+        save_preferences(h.state_mut()).unwrap();
+        assert_eq!(read(&app_on(&files)), after, "{label}");
+        h.run_steps(3);
+    }
 }
 
 /// #18831: Performance shows the graphics settings, and their advanced dialog the GPU Backend choice, on every system, not

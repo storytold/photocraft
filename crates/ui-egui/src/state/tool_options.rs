@@ -12,6 +12,8 @@ use craft::ui::contract::PlainData;
 use super::tool::Tool;
 use super::{Deserialize, Serialize};
 
+mod stroke_memory;
+
 /// Object Selection › gear › Object Finder Mode (#12857).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, PlainData)]
 pub enum ObjectFinderMode {
@@ -641,10 +643,9 @@ pub struct ToolOptions {
     /// default (#12185); a saved `false` stays off.
     #[serde(default = "yes")]
     pub cam_transform_on_drop: bool,
-    /// Dodge/Burn: shadows | midtones | highlights, exposure %, protect tones.
-    pub tone_range: String,
-    pub exposure: f32,
-    pub protect_tones: bool,
+    /// Dodge's and Burn's own Range, Exposure and Protect Tones (#33244).
+    pub dodge: ToneOptions,
+    pub burn: ToneOptions,
     /// Sponge: desaturate | saturate, vibrance.
     pub sponge_mode: String,
     /// Sponge: Flow %, whole numbers 1..100 (#12976). Settings saved before it load as 50.
@@ -714,6 +715,9 @@ pub struct ToolOptions {
     /// tab) instead of the foreground / background colour; `None` = the colour.
     pub shape_fill_gradient: Option<photocraft_doc::Fill>,
     pub shape_stroke_gradient: Option<photocraft_doc::Fill>,
+    /// The stroke of the group (the Pen tools, or all other tools) that is not active.
+    /// `None`: settings from a build with one stroke for all tools, kept until a shape tool is reset.
+    pub(crate) shape_stroke_memory: Option<stroke_memory::StrokeMemory>,
     pub corner_radius: f32,
     /// The unit the Shape bar's stroke width shows, picked from its units menu or named by a typed length (#16812);
     /// the width itself stays in pixels.
@@ -794,7 +798,17 @@ pub struct ToolOptions {
     pub move_target: String,
     #[serde(default)]
     pub move_show_transform: bool,
-    /// Path Selection's Select: All Layers (true, today's picking) or Active Layers (#13272). Reset Tool keeps it.
+    /// Move tool and Properties › Align To: Canvas aligns the selected layers to the canvas;
+    /// off (Selection) to their own bounds, or an active selection's (#10337).
+    #[serde(default)]
+    pub move_align_to_canvas: bool,
+    /// Content-Aware Scale: Amount, the Protect channel (by name) and Protect Skin Tones, as the last session left
+    /// them, also after Cancel (#30921). The W/H link is not one of them: it is on at every start.
+    pub content_aware_amount: f32,
+    pub content_aware_protect: Option<String>,
+    pub content_aware_skin_tones: bool,
+    /// Path Selection's and Direct Selection's Select: All Layers (true) or Active Layers (#13272, #33164). Reset Tool
+    /// keeps it.
     #[serde(default = "yes")]
     pub path_select_all_layers: bool,
     /// Move tool options bar, gear menu (#11381), all on by default: outline the layer under the
@@ -973,6 +987,23 @@ pub(super) fn default_brush_tool() -> Tool {
     Tool::Brush
 }
 
+/// The toning options of Dodge or of Burn: each tool keeps its own set (#33244).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, PlainData)]
+#[serde(default)]
+pub struct ToneOptions {
+    /// shadows | midtones | highlights
+    pub range: String,
+    /// Exposure %, 1..100.
+    pub exposure: f32,
+    pub protect_tones: bool,
+}
+
+impl Default for ToneOptions {
+    fn default() -> Self {
+        Self { range: "midtones".into(), exposure: 50.0, protect_tones: true }
+    }
+}
+
 /// Each tool's Sample All Layers (the Paint Bucket calls it All Layers). Photoshop keeps one per
 /// tool, all off by default except the Patch tool's Content-Aware Sample All Layers (#5524,
 /// #12125): turning it on for the Magic Wand must not leave Blur or Smudge copying the composite
@@ -1052,6 +1083,11 @@ impl SampleAllLayers {
 }
 
 impl ToolOptions {
+    /// The toning options of `tool`: Burn's for Burn, else Dodge's.
+    pub(crate) fn tone(&self, tool: Tool) -> &ToneOptions {
+        if tool == Tool::Burn { &self.burn } else { &self.dodge }
+    }
+
     /// Tools whose options bars offer New, Add, Subtract and Intersect.
     pub(crate) fn has_selection_mode(tool: Tool) -> bool {
         matches!(
@@ -1235,9 +1271,8 @@ impl Default for ToolOptions {
             cam_structure: 4.0,
             cam_color: 0.0,
             cam_transform_on_drop: true,
-            tone_range: "midtones".into(),
-            exposure: 50.0,
-            protect_tones: true,
+            dodge: ToneOptions::default(),
+            burn: ToneOptions::default(),
             sponge_mode: "desaturate".into(),
             sponge_flow: 50.0,
             vibrance: true,
@@ -1258,13 +1293,14 @@ impl Default for ToolOptions {
             shape_mode: VectorMode::Shape,
             shape_fill: true,
             shape_fill_color: [0.0, 0.0, 0.0, 1.0],
-            stroke_width: 0.0,
-            shape_stroke_color: [1.0, 1.0, 1.0, 1.0],
+            stroke_width: 1.0,
+            shape_stroke_color: [0.0, 0.0, 0.0, 1.0],
             shape_fill_cmyk: None,
             shape_stroke_cmyk: None,
             shape_stroke: Default::default(),
             shape_fill_gradient: None,
             shape_stroke_gradient: None,
+            shape_stroke_memory: Some(Default::default()),
             corner_radius: 0.0,
             shape_stroke_width_unit: UnitKind::Pixels,
             shape_radius_unit: UnitKind::Pixels,
@@ -1297,6 +1333,10 @@ impl Default for ToolOptions {
             move_auto_select: true,
             move_target: default_move_target(),
             move_show_transform: false,
+            move_align_to_canvas: false,
+            content_aware_amount: 100.0,
+            content_aware_protect: None,
+            content_aware_skin_tones: false,
             path_select_all_layers: true,
             move_show_hover_bounds: true,
             move_expand_group_on_click: true,

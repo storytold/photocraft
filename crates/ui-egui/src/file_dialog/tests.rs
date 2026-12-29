@@ -463,6 +463,24 @@ fn plain_save_of_a_flat_jpeg_asks_jpeg_options_and_records_a_plain_save() {
     assert_eq!(app.session.actions().list.action(0).unwrap().steps, [ActionStep::new("file.save", json!({}))]);
 }
 
+/// #32920: a plain Save that waited in JPEG Options does not write the file it was parked for once that is no longer the
+/// document's file: the document lost its file, was given another one, or its file is in question.
+#[test]
+fn a_plain_save_waiting_for_its_options_does_not_write_a_file_it_lost() {
+    for (path, in_question) in [(None, false), (Some("/pics/other.jpg"), false), (Some("/pics/photo.jpg"), true)] {
+        let ctx = egui::Context::default();
+        let (mut app, _files, written) = jpeg_app(Some("/pics/photo.jpg"), false);
+        menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+        assert!(parked(&app).is_some());
+        let st = app.session.active_mut().unwrap();
+        st.path = path.map(str::to_owned);
+        st.file_in_question = in_question;
+        confirm_options(&mut app);
+        assert!(written.borrow().is_empty(), "{path:?}, in question: {in_question}: {:?}", written.borrow());
+        assert!(app.ui.status_error, "{path:?}, in question: {in_question}: {}", app.ui.status);
+    }
+}
+
 /// A plain Save confirmed in the dialog keeps a changed JPEG Options answer in its recorded step,
 /// and playing it writes the active flat JPEG with that answer, without asking.
 #[test]
@@ -1013,6 +1031,39 @@ fn replace_contents_picks_a_file_for_every_instance() {
     assert!(matches!(smart_source(&app, ids[1]), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "art.png"));
 }
 
+/// A file picked on the desktop arrives by its full path, but the contents and the layer names that follow the
+/// source file take only its file name.
+#[test]
+fn replace_contents_from_a_desktop_path_names_layers_by_the_file_name() {
+    let (mut app, files, _, ids) = smart_app();
+    let ctx = egui::Context::default();
+    let png = photocraft_io::export(&app.session.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, Picked::Contents(vec![("art.png".into(), png.clone())]));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    app.session
+        .edit("name", |doc, _| {
+            for id in ids {
+                doc.layer_mut(photocraft_doc::LayerId(id)).unwrap().name = "art copy".into();
+            }
+            Ok(())
+        })
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fresh.png");
+    std::fs::write(&path, &png).unwrap();
+    menus::invoke(&mut app, &ctx, "layer.smartObjects.replaceContents", json!({})).unwrap();
+    answer(&files, chose(&path.to_string_lossy()));
+    app.poll_file_dialog();
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let doc = &app.session.active().unwrap().doc;
+    for id in ids {
+        assert!(matches!(smart_source(&app, id), photocraft_doc::SmartSource::Embedded { ref file_name, .. } if file_name == "fresh.png"));
+        assert_eq!(doc.layer(photocraft_doc::LayerId(id)).unwrap().name, "fresh copy");
+    }
+}
+
 #[test]
 fn replace_contents_opens_no_picker_for_several_selected_smart_objects() {
     let (mut app, files, _, [a, b]) = smart_app();
@@ -1413,6 +1464,43 @@ fn save_as_openraster_of_what_it_cannot_hold_is_refused() {
     let err = app.save_automation(None).unwrap_err();
     assert!(err.contains("OpenRaster"), "{err}");
     assert!(written.borrow().is_empty());
+}
+
+/// A PSD keeps one frame of a video layer, so File › Save on the document's own PSD doesn't
+/// overwrite it: a notice says what the file can't keep and Save As opens on a .pcraft file. A
+/// save to a PSD or PSB path, given with the command or by an automation save, writes a copy: the document
+/// keeps its file and its unsaved state. An automation save without a path is refused.
+#[test]
+fn a_psd_save_never_counts_as_saving_the_frames_of_video_layers() {
+    let (mut app, files, written) = app();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.session.active_mut().unwrap().path = Some("/pics/clip.psd".into());
+    let ctx = egui::Context::default();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd"], "without a video layer the PSD holds the document");
+    app.run("layer.videoLayers.newBlankVideoLayer", json!({})).unwrap();
+    let notices = app.ui.notices.len();
+    menus::invoke(&mut app, &ctx, "file.save", json!({})).unwrap();
+    assert_eq!(written.borrow().len(), 1, "the PSD is not overwritten");
+    assert_eq!(asked_save(&files), "/pics/clip.pcraft", "Save As offers the format that keeps the frames");
+    assert_eq!(app.ui.notices.len(), notices + 1);
+    assert!(app.ui.notices.last().unwrap().lines.len() > 1, "the notice names what the PSD can't keep: {:?}", app.ui.notices.last().unwrap().lines);
+    cancel(&files);
+    app.poll_file_dialog();
+    assert!(app.save_automation(None).is_err(), "an automation save without a path is refused");
+    assert_eq!(written.borrow().len(), 1);
+
+    let automation = written.clone();
+    app.services.automation_write = Some(Box::new(move |path: &str, _: &[u8]| {
+        automation.borrow_mut().push(path.to_string());
+        Ok(())
+    }));
+    menus::invoke(&mut app, &ctx, "file.save", json!({"path": "/pics/copy.psd"})).unwrap();
+    app.save_automation(Some("/pics/automation.psb".into())).unwrap();
+    assert_eq!(*written.borrow(), ["/pics/clip.psd", "/pics/copy.psd", "/pics/automation.psb"]);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.path.as_deref(), Some("/pics/clip.psd"), "the document keeps its file");
+    assert!(st.is_dirty(), "the frames are still unsaved");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

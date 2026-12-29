@@ -67,6 +67,8 @@ impl PhotocraftApp {
             self.automation_pass_dialogs = Some(crate::automation_preview::snapshot(self));
         }
         i18n::set_current(i18n::Lang::from_pref(&self.session.prefs().interface.language));
+        // Before this pass's shortcuts and requests act on a document a save is still asking about.
+        self.poll_other_files();
         // Caps Lock once per frame: the state injected input holds (`ui.capsLock`), else the OS's
         // (`Services::caps_lock`); the canvas cursor block needs it before the frame renders.
         // `None` (web) keeps `false`.
@@ -83,6 +85,9 @@ impl PhotocraftApp {
         if !shortcuts::measuring(self) {
             crate::brush_picker::note_recent(self);
         }
+        // A preset picked while Brush Settings is closed or on another page still scrolls its grid later (#28355).
+        crate::brush_sections::note_preset_change(self);
+        crate::canvas::compare_split::settle(self);
         // A selection gone by any route puts the Selection Brush's bar back on Add (#16848).
         crate::retouch_ui::settle_selection_brush_mode(self);
         // An Enter that asked for the Selection Brush's Opacity field lapses with the tool (#20341).
@@ -275,6 +280,8 @@ impl PhotocraftApp {
         // The shell binds a copy of the mode, since `show` takes the app too; the copy goes back
         // to the view after the pass.
         let mut mode = self.ui.view.screen_mode;
+        // The dock records in each pass whether it asks for the Properties panel (`panels::properties_shown`).
+        panels::properties_frame_start(&ctx);
         // Read before the shell can leave Standard this pass: a maximized window is restored before it goes full screen.
         if mode == craft::ui::shell::ScreenMode::Standard {
             let (full_screen, maximized) = ctx.input(|i| (i.viewport().fullscreen, i.viewport().maximized));
@@ -302,9 +309,10 @@ impl PhotocraftApp {
                 },
             )
             .options_bar_layout(|app| Some(panels::region_versions::options_bar_layout(app)))
-            // The grip floats the bar and only the band under the menu bar docks it again.
+            // The grip floats the bar and only a drop less than 12 points below the menu bar docks it again.
             .options_place(Bind::bound(&mut options_place))
             .options_bottom_dock(false)
+            .options_dock_band(12)
             .fixed_floating_options_bar(1100, 14, 34)
             .body(|ui, cx, app| {
                 app.full_screen_bars = cx.shell().is_some_and(|shell| crate::view_cmds::tab_shows_bars(&shell));
@@ -334,9 +342,14 @@ impl PhotocraftApp {
         crate::dialogs::full_screen_notice::finish_cycle(self, &ctx);
         // The Properties Reset session starts anew once the panel was not shown (`properties_hidden`).
         // Home shows no dock, so no Properties panel either.
-        if home || !crate::panel_docking::is_front(self, "properties") {
+        let not_front = home || !crate::panel_docking::is_front(self, "properties");
+        if not_front {
             self.properties_hidden = self.properties_hidden.saturating_add(2);
         }
+        // No selection made while the panel is out of sight is Auto-Select Parameter's to answer later: a tab behind
+        // another, Home, and every dock the shell hides (Tab, Shift+Tab, Full Screen) leave the dock layout's front panel
+        // as it was, so the frame's own record of what the dock asked for decides.
+        panels::properties_frame_end(self, &ctx);
         if home || !crate::blend_preview::layers_shown(self) {
             crate::blend_preview::clear(self);
         }
