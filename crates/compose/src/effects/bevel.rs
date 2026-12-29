@@ -24,6 +24,10 @@ pub fn horizon_lit(altitude: f32) -> bool {
     (0.0..=1e-3_f32.asin().to_degrees()).contains(&altitude)
 }
 
+/// The only size at which an outer Smooth bevel was measured to shade `size` pixels outside the
+/// shape (#25694), one more than its tent blur raises.
+const OUTER_SMOOTH_REACH_SIZE: f32 = 7.0;
+
 /// Bevel geometry shared by the CPU maps and the GPU programs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BevelGeom {
@@ -38,9 +42,9 @@ pub struct BevelGeom {
     /// Chisel Soft: extra tent width over the chiselled height map.
     pub chisel_soft: f32,
     /// A pixel takes the shading one step past the last raised height (a raised 4-neighbour: it
-    /// still slopes). Emboss styles and outer Chisel bevels; an outer Smooth bevel only where
-    /// its blur falls short of `size` pixels (odd sizes, and not once softened), and then only
-    /// away from anti-aliased edges (see `reach_hard_radius`).
+    /// still slopes). Emboss styles and outer Chisel bevels; an outer Smooth bevel only in the
+    /// measured configuration (Size 7, no Soften, Contour or Texture), and then only away from
+    /// anti-aliased edges (see `reach_hard_radius`).
     pub reach_past: bool,
     /// When above 0, `reach_past` holds only for a pixel with no partially covered shape pixel
     /// within this many pixels (a square window): the outer Smooth band reaches past hard edges
@@ -66,9 +70,10 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
     let reach_past = match paint {
         BevelPaint::Both => true,
         BevelPaint::Inner => false,
-        // The tent blur raises `2 × ceil(width / 2 - ½)` pixels: one short of an odd size, the
-        // whole of an even one. Soften widens the band by its own blur, not measured.
-        BevelPaint::Outer if smooth => b.soften < 1.0 && (tent_radius as f32) < size.ceil(),
+        // #25694 measured Size 7, Soften 0, with no Contour or Texture (both reshape the height
+        // map), where the tent blur raises 6 pixels, one short of the size. Other sizes, Soften
+        // and those elements are not measured and keep the blur's band.
+        BevelPaint::Outer if smooth => size == OUTER_SMOOTH_REACH_SIZE && b.soften < 1.0 && b.contour.is_none() && b.texture.is_none(),
         BevelPaint::Outer => true,
     };
     // Only hard edges are measured for an outer Smooth bevel: a partially covered pixel (an
@@ -330,9 +335,9 @@ pub(super) fn bevel_maps_for(
     // past the blur's reach (a raised 4-neighbour: it still slopes; psd-tools layer_effects'
     // emboss shadow runs one row past it).
     // Outer bevels too: the pixel where the ramp reaches zero still slopes, so an outer chisel
-    // bevel shades it at half strength, at `size + 1½` px out; an outer Smooth
-    // bevel whose blur raises fewer than `size` pixels shades `size` pixels outside the shape,
-    // away from anti-aliased edges (see `BevelGeom::reach_past`).
+    // bevel shades it at half strength, at `size + 1½` px out; a measured outer Smooth bevel
+    // (Size 7, whose blur raises 6 pixels) shades `size` pixels outside the shape, away from
+    // anti-aliased edges (see `BevelGeom::reach_past`).
     // An outer Smooth bevel reaches past only away from partially covered pixels (anti-aliased
     // edges), which are not measured.
     let reach_past = g.reach_past && !(stroke_band && b.technique == BevelTechnique::Smooth);

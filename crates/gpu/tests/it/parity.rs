@@ -2653,6 +2653,42 @@ fn precise_outer_glow_spread_range_ramp_matches_the_cpu_across_pages() {
     }
 }
 
+/// An outer Smooth bevel of Size 7 shades its last pixel (#25694) only away from partially covered
+/// shape pixels: the GPU's two-pass window must give the CPU's pixels at a hard edge, with an
+/// anti-aliased top row, and with one partial pixel at the window's edge (7 px from the reach
+/// pixel) and just past it (8 px). Other sizes keep the blur's band on both sides.
+fn outer_smooth_bevel_reach_matches_the_cpu() {
+    let Some(mut g) = gpu() else { return };
+    let layer_with = |edit: &dyn Fn(&mut photocraft_raster::Surface)| {
+        let mut doc = Document::new("bevel reach", Size::new(64, 64), ColorMode::Rgb, SampleType::U8);
+        let mut layer = Layer::raster("Square", doc.pixel_format());
+        let s = layer.surface_mut().unwrap();
+        s.fill_rect(Rect::new(20, 20, 44, 44), &[0.9, 0.4, 0.1, 1.0]);
+        edit(s);
+        doc.layers.push(layer);
+        doc
+    };
+    let mut failures = Vec::new();
+    let mut run = |doc: &mut Document, size: f32, what: &str| {
+        doc.layers[0].effects.items =
+            vec![Effect::BevelEmboss(Bevel { angle: 90.0, use_global_light: false, ..bevel(BevelStyle::OuterBevel, true, size, 0.0) })];
+        if let Err(e) = fx_diff(&mut g, doc, what) {
+            failures.push(e);
+        }
+    };
+    let mut hard = layer_with(&|_| {});
+    run(&mut hard, 7.0, "outer smooth size 7, hard edge");
+    run(&mut hard, 5.0, "outer smooth size 5, hard edge");
+    let mut aa_row = layer_with(&|s| s.fill_rect(Rect::new(20, 20, 44, 21), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut aa_row, 7.0, "outer smooth size 7, anti-aliased top row");
+    // Row 13 is the reach pixel above the square's top edge (y = 20): row 20 is 7 away, row 21 is 8.
+    let mut near = layer_with(&|s| s.fill_rect(Rect::new(32, 20, 33, 21), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut near, 7.0, "outer smooth size 7, partial pixel at the window edge");
+    let mut far = layer_with(&|s| s.fill_rect(Rect::new(32, 21, 33, 22), &[0.9, 0.4, 0.1, 0.5]));
+    run(&mut far, 7.0, "outer smooth size 7, partial pixel past the window");
+    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+}
+
 fn layer_effects_every_kind() {
     let Some(mut g) = gpu() else { return };
     let mut failures = Vec::new();
@@ -5609,6 +5645,7 @@ const LAYER_EFFECTS_MATCH_THE_CPU: &[(&str, fn())] = cases![
     unaligned_gradient_stroke_on_a_reveal_all_group_spans_the_canvas,
     semi_transparent_normal_stroke_knocks_out_the_layer_beneath_it,
     stroke_on_partial_raster_alpha_matches_on_gpu_across_page_boundaries,
+    outer_smooth_bevel_reach_matches_the_cpu,
     exterior_effects_merge_from_the_shape_at_any_fill,
     layer_effects_opacity_fill_blend_and_off_canvas,
     layer_effects_on_groups_clipping_and_fills,

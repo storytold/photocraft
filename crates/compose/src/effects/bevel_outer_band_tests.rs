@@ -1,8 +1,9 @@
 //! #25694 – BUG-BEVEL-EMBOSS-OUTER-BAND-ONE-PIXEL-SHORT.
 //!
-//! Our rule: an outer Smooth bevel shades `size` pixels outside the shape, reaching one pixel past
-//! the last pixel the blur raised, as an outer Chisel bevel does. Anti-aliased edges are not
-//! measured and keep the band the blur raises.
+//! Our rule: an outer Smooth bevel of Size 7 (the measured size, no Soften, Contour or Texture)
+//! shades `size` pixels outside the shape, reaching one pixel past the last pixel the blur raised,
+//! as an outer Chisel bevel does. Other sizes and anti-aliased edges are not measured and keep the
+//! band the blur raises.
 
 use super::bevel::bevel_maps_for;
 use super::*;
@@ -77,6 +78,29 @@ fn softened_outer_smooth_bevel_does_not_reach_past() {
     let soft = Bevel { soften: 2.0, ..outer_smooth() };
     assert!(!bevel_geom(&soft).reach_past);
     assert!(bevel_geom(&outer_smooth()).reach_past);
+}
+
+#[test]
+fn unmeasured_odd_sizes_keep_the_band_the_blur_raises() {
+    // The blur raises `size - 1` rows of an odd size: those stay the band.
+    for size in [5.0, 9.0] {
+        let b = Bevel { size, ..outer_smooth() };
+        assert!(!bevel_geom(&b).reach_past, "size {size}");
+        assert_eq!(bevel_geom(&b).reach_hard_radius, 0, "size {size}");
+        assert_eq!(highlight_rows(&b, false), size as usize - 1, "size {size}");
+    }
+}
+
+#[test]
+fn contour_and_texture_keep_the_band_the_blur_raises() {
+    let contour = photocraft_doc::BevelContour { contour: Contour::Linear, range: 1.0, anti_alias: false };
+    let texture = photocraft_doc::BevelTexture { name: "t".into(), id: String::new(), scale: 1.0, depth: 1.0, invert: false, link: true, phase: (0.0, 0.0) };
+    let contoured = Bevel { contour: Some(contour), ..outer_smooth() };
+    let textured = Bevel { texture: Some(texture), ..outer_smooth() };
+    for b in [contoured, textured] {
+        assert!(!bevel_geom(&b).reach_past);
+        assert_eq!(bevel_geom(&b).reach_hard_radius, 0);
+    }
 }
 
 #[test]

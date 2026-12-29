@@ -939,12 +939,31 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
     let hard = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0);
     assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 7), ([1.0, 7.0, 0.0, 0.0], 7)]);
     assert_eq!(shading(&hard), vec![([1.0, 0.0, 0.0, 1.0], 1); 2]);
-    // Chisel, softened and even-size Smooth bevels have no window (or no reach to restrict).
+    // Chisel, softened, other-size, contoured and textured Smooth bevels have no window (or no
+    // reach to restrict): only the measured Size 7 configuration reaches past.
+    let Effect::BevelEmboss(base) = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0) else { unreachable!() };
+    let contoured =
+        Effect::BevelEmboss(Bevel { contour: Some(photocraft_doc::BevelContour { contour: Contour::Linear, range: 1.0, anti_alias: false }), ..base.clone() });
+    let textured = Effect::BevelEmboss(Bevel {
+        texture: Some(photocraft_doc::BevelTexture {
+            name: "t".into(),
+            id: String::new(),
+            scale: 1.0,
+            depth: 1.0,
+            invert: false,
+            link: true,
+            phase: (0.0, 0.0),
+        }),
+        ..base
+    });
     for e in [
         bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0),
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 2.0),
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 5.0, 0.0),
         bevel(BevelStyle::Emboss, BevelTechnique::Smooth, 7.0, 0.0),
+        contoured,
+        textured,
     ] {
         assert!(window(&e).is_empty(), "{e:?}");
         for (p3, _) in shading(&e) {
