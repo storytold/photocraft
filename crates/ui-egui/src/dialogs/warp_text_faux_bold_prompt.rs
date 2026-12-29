@@ -18,7 +18,7 @@ pub(crate) struct WarpFauxBold {
 
 impl WarpFauxBold {
     /// The one selected layer, when its text is all Faux Bold. Some Faux Bold, several layers and text being edited were
-    /// not measured, and a layer that is locked can't be warped: none of them asks.
+    /// not measured, and a layer that Lock All or its own position lock stops can't be warped: none of them asks.
     fn of_active(app: &PhotocraftApp) -> Option<Self> {
         if app.ui.text_edit.is_some() {
             return None;
@@ -26,8 +26,10 @@ impl WarpFauxBold {
         let st = app.session.active()?;
         let &[layer] = st.selected_layers() else { return None };
         let LayerContent::Text(text) = &st.doc.layer(layer)?.content else { return None };
-        let locks = st.doc.effective_locks(layer);
-        let asks = !locks.all && !locks.position && !text.text.is_empty() && text.char_runs().iter().all(|run| run.style.faux_bold);
+        // Only the locks that refuse the warp: Lock All of the layer or a group around it, and the layer's own position
+        // lock. A group's position lock lets the warp pass.
+        let refused = st.doc.effective_locks(layer).all || st.doc.layer(layer)?.locks.position;
+        let asks = !refused && !text.text.is_empty() && text.char_runs().iter().all(|run| run.style.faux_bold);
         asks.then_some(Self { document: st.doc.id, layer })
     }
 }

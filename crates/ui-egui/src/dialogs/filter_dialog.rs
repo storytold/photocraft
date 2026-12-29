@@ -587,7 +587,8 @@ const REMOVE_FAUX_BOLD: &str = "removeFauxBold";
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
 /// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
-/// step hides the recorded descriptor it is saved back from. A Warp Text step that removed Faux Bold still removes it.
+/// step hides the recorded descriptor it is saved back from. (A Warp Text step that removed Faux Bold holds it in the
+/// editor's own fields, [`open_recorded_warp_text`].)
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -599,21 +600,16 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
         "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
-        "type.warpText" => &[REMOVE_FAUX_BOLD],
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
 }
 
-/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key. An answer with
-/// Warp Text's Style None takes no Faux Bold removal back.
+/// Add the `hidden` values to the editor's answer `params`, unless the answer already has the key.
 pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>) {
     if let Some(object) = params.as_object_mut() {
         for (key, value) in hidden {
             object.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-        if hidden.contains_key(REMOVE_FAUX_BOLD) {
-            keep_faux_bold_without_a_style(object);
         }
     }
 }
@@ -2017,10 +2013,13 @@ pub(crate) fn refuse_recorded_warp_text(app: &mut PhotocraftApp, command: &str, 
     refuse_locked_warp_text(app, menu.as_ref().unwrap_or(params))
 }
 
-/// Opens Warp Text for a recorded step on the layers its own `params` name.
+/// Opens Warp Text for a recorded step on the layers its own `params` name. A step that removed Faux Bold opens with
+/// that in the dialog's own values, so the preview and OK use it and Style None drops it (#32432).
 pub(crate) fn open_recorded_warp_text(app: &mut PhotocraftApp, params: &Value) -> Result<DialogId, String> {
     refuse_recorded_warp_text(app, "type.warpText", params)?;
-    open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &Map::new())
+    let removes = params.get(REMOVE_FAUX_BOLD).and_then(Value::as_bool) == Some(true);
+    let fixed = if removes { Map::from_iter([(REMOVE_FAUX_BOLD.to_owned(), json!(true))]) } else { Map::new() };
+    open_as(app, "type.warpText", previews("type.warpText"), None, Some(params), &fixed)
 }
 
 /// [`open`] for a recorded step that names its `layer`: Convert to Frame's Width and Height read

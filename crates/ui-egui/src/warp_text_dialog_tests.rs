@@ -291,6 +291,32 @@ fn removing_faux_bold_is_refused_while_another_document_is_active() {
     assert!(!faux_bold(&app) && warp(&app).is_some(), "OK is taken back on the question's document");
 }
 
+/// #32432: only the locks that refuse the warp skip the question. A position lock held by the enclosing group lets the
+/// warp pass, so Faux Bold text in it is asked about; the layer's own position lock gives the alert, Lock All nothing.
+#[test]
+fn only_a_lock_that_refuses_the_warp_skips_the_faux_bold_question() {
+    use crate::dialogs::{alerts, warp_text_faux_bold_prompt::WarpFauxBold};
+
+    let mut app = app_with_type();
+    app.run("type.setStyle", json!({"fauxBold": true})).unwrap();
+    let text = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    let group = app.session.active().unwrap().active_layer.unwrap();
+    assert_ne!(group, text);
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    app.run("layer.select", json!({"layer": text.0})).unwrap();
+    assert!(app.session.active().unwrap().doc.effective_locks(text).position);
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).unwrap();
+    let question = alerts::prompt_tagged::<WarpFauxBold>(&app).expect("a group's position lock still asks");
+    app.framework.dialogs.cancel_by_id(&ctx, question);
+    crate::dialogs::take_results(&mut app, &ctx);
+
+    app.run("layer.lockLayers", json!({"position": true})).unwrap();
+    assert!(crate::menus::invoke(&mut app, &ctx, "type.warpText", json!({})).is_err());
+    assert!(alerts::prompt_tagged::<WarpFauxBold>(&app).is_none(), "the layer's own position lock gives the alert only");
+}
+
 /// #32434: with Lock Position on a selected type layer the entry stays enabled and answers with an alert, not the
 /// dialog. The run is refused with the same words.
 #[test]

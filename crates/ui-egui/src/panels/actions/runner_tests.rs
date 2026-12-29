@@ -2800,8 +2800,8 @@ fn a_recorded_artboard_from_layers_step_keeps_its_background_through_its_editor(
     assert_eq!(only_artboard_background(&app), green, "Record Again makes the custom artboard");
 }
 
-/// Warp Text's editor has no row for `removeFauxBold`: the recorded value travels with it, except when its answer is
-/// Style None, which keeps Faux Bold as in the menu's dialog (#32432).
+/// Warp Text's editor has no row for `removeFauxBold`: the recorded value is one of the editor's own values, so its
+/// preview and OK share it, except when its answer is Style None, which keeps Faux Bold as in the menu's dialog (#32432).
 #[test]
 fn a_recorded_warp_text_step_keeps_faux_bold_when_its_editor_answers_style_none() {
     for (style, record) in [("arc", false), ("arc", true), ("none", false), ("none", true)] {
