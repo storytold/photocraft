@@ -210,15 +210,29 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
 }
 
 /// Random threshold for Mezzotint pattern `kind` at a pixel.
-fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
+pub(crate) fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f32 {
     let lines = |len: i32| {
         let phase = (hash01(0, y, c + 40, seed) * len as f32) as i32;
         hash01((x + phase).div_euclid(len), y, c, seed)
     };
     let strokes = |len: i32| {
-        let d = x - y;
-        let phase = (hash01(d, 0, c + 50, seed) * len as f32) as i32;
-        hash01((x + y + phase).div_euclid(len), d, c + 60, seed)
+        let by = y.div_euclid(3);
+        let phase = (hash01(0, by, c + 50, seed) * len as f32) as i32;
+        // Widened so `x + phase` cannot overflow near the coordinate limit; `len >= 3`, so the cell index fits in `i32`.
+        let bx = (i64::from(x) + i64::from(phase)).div_euclid(i64::from(len)) as i32;
+        let cell = hash01(bx, by, c + 60, seed);
+        let row = hash01(bx, y, c + 70, seed);
+        // The blend of two uniforms is trapezoid-distributed; its CDF maps it back to a uniform threshold, so the
+        // tone response matches the other patterns while the cell/row correlation is kept.
+        let s = 0.6 * cell + 0.4 * row;
+        if s < 0.4 {
+            s * s / 0.48
+        } else if s < 0.6 {
+            (2.0 * s - 0.4) / 1.2
+        } else {
+            // Keep the threshold below 1.0 even when subtraction rounds up, so a pure-white channel stays white.
+            (1.0 - (1.0 - s) * (1.0 - s) / 0.48).min(1.0_f32.next_down())
+        }
     };
     match kind {
         MezzotintType::FineDots => hash01(x, y, c, seed),
@@ -228,9 +242,9 @@ fn mezzo_threshold(kind: MezzotintType, x: i32, y: i32, c: u32, seed: u32) -> f3
         MezzotintType::ShortLines => lines(6),
         MezzotintType::MediumLines => lines(14),
         MezzotintType::LongLines => lines(32),
-        MezzotintType::ShortStrokes => strokes(5),
-        MezzotintType::MediumStrokes => strokes(10),
-        MezzotintType::LongStrokes => strokes(20),
+        MezzotintType::ShortStrokes => strokes(3),
+        MezzotintType::MediumStrokes => strokes(5),
+        MezzotintType::LongStrokes => strokes(9),
     }
 }
 
