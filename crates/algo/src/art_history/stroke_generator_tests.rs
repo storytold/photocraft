@@ -259,3 +259,27 @@ fn strokes_of_large_tips_grow_more_slowly_and_without_a_jump() {
         last = len;
     }
 }
+
+#[test]
+fn tapered_strokes_fit_the_dab_budget_when_pressure_steps_shorten_the_spacing() {
+    use std::cmp::Ordering;
+
+    let tip = Tip { size: 20.0, spacing: 0.25, across: 1.0 };
+    let scales = PressureFor { size: true, opacity: false };
+    // The first path can still pack more strokes into the taper. The second needs full spacing.
+    for (high, low, density) in [(1.125, 2.125, Ordering::Greater), (29.0, 0.015625, Ordering::Equal)] {
+        let mut points = vec![[10.0, 30.0, 0.1]];
+        let mut x = 10.0;
+        for _ in 0..1400 {
+            x += high;
+            points.push([x, 30.0, 1.0]);
+            x += low;
+            points.push([x, 30.0, 0.1]);
+        }
+        let full = generate_strokes(&points, tip, 3.125, Style::Dab, 1, scales, flat).unwrap();
+        let tapered = generate_tapered_strokes(&points, tip, 3.125, Style::Dab, 1, scales, flat).unwrap();
+        assert!(tapered.dabs.len() <= MAX_DABS);
+        assert_eq!(tapered.dabs.len().cmp(&full.dabs.len()), density);
+        assert!(tapered.dabs.iter().any(|d| d.radius < tip.size / 2.0));
+    }
+}

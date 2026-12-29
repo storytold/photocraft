@@ -262,6 +262,7 @@ mod smart_object_tones;
 mod smart_psd;
 mod smart_psd_transform;
 mod smart_rerender_fallback;
+mod stroke_path_art_history;
 mod stroke_path_mask;
 mod style_and_align;
 mod svg_smart_object;

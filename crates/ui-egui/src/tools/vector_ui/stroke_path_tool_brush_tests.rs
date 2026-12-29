@@ -121,3 +121,19 @@ fn stroke_path_journals_the_selected_spot_healing_mode() {
     assert_eq!(params["tool"], "brush");
     assert!(params.get("mode").is_none(), "other tools do not inherit Spot Healing's mode");
 }
+
+/// The recorded step carries the Art History Brush's size and hardness, not the live brush's, so a
+/// replay paints with them.
+#[test]
+fn stroke_path_journals_the_art_history_brushs_size_and_hardness() {
+    let mut app = app();
+    pick(&mut app, Tool::ArtHistoryBrush, Some(7.0));
+    let hardness = f64::from(app.session.tools.brush.hardness) * 100.0;
+    pick(&mut app, Tool::Eraser, Some(80.0));
+    pick(&mut app, Tool::Pen, None);
+    stroke_path(&mut app, "artHistoryBrush");
+    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let (_, params) = app.session.journal.iter().rev().find(|(id, _)| id == "path.stroke").expect("the dialog applied a Stroke Path command");
+    assert_eq!(params["size"].as_f64(), Some(7.0));
+    assert_eq!(params["hardness"].as_f64(), Some(hardness));
+}

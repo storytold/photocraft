@@ -1,7 +1,7 @@
 //! #29320: Simulate Pressure rises in a straight line from 0 at a subpath's start to full at half its length and falls
 //! back to 0 at its end.
 
-use super::stroke_points;
+use super::{ART_HISTORY_MAX_POINTS, simplify, stroke_points};
 
 /// Each point's pressure must lie on the straight ramp for its distance along the path. The paths below are 200 px long
 /// with whole-pixel sides, so the points are 1 px apart and a point's index is its distance.
@@ -27,4 +27,17 @@ fn simulated_pressure_tapers_a_closed_path_from_its_first_point() {
 #[test]
 fn without_simulated_pressure_every_point_is_full() {
     assert!(stroke_points(&[(0.0, 0.0), (200.0, 0.0)], false, false).iter().all(|p| p.pressure == 1.0));
+}
+
+#[test]
+fn art_history_simplification_keeps_points_along_a_long_zigzag() {
+    let line: Vec<_> = (0..6000).map(|i| (f64::from(i), f64::from(i % 2))).collect();
+    let cap = ART_HISTORY_MAX_POINTS;
+    assert_eq!(simplify(line[..cap].to_vec(), cap), line[..cap]);
+
+    let reduced = simplify(line.clone(), cap);
+    assert!(reduced.len() <= cap);
+    assert_eq!(reduced.first(), line.first());
+    assert_eq!(reduced.last(), line.last());
+    assert!(reduced.windows(2).all(|pair| (0.0..=4.0).contains(&(pair[1].0 - pair[0].0))));
 }
