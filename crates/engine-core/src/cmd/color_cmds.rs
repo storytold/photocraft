@@ -1959,9 +1959,12 @@ fn proofs_own_inks(doc: &Document, own: &Profile, setup: &ProofSetup) -> bool {
     doc.mode == ColorMode::Cmyk && crate::file_cmds::same_profile(own, &setup.profile)
 }
 
-/// [`gamut_mask`] for a document with no pixel out of gamut.
+/// [`gamut_mask`] for a document with no pixel out of gamut. Empty past [`photocraft_compose::MAX_RENDER_PIXELS`], where
+/// the composite a mask is made from is empty too.
 fn in_gamut(doc: &Document) -> (Vec<u8>, usize) {
-    (vec![0; doc.size.width as usize * doc.size.height as usize], 0)
+    let pixels = u64::from(doc.size.width) * u64::from(doc.size.height);
+    let len = if pixels > photocraft_compose::MAX_RENDER_PIXELS { 0 } else { usize::try_from(pixels).unwrap_or(0) };
+    (vec![0; len], 0)
 }
 
 fn gamut_mask_against(doc: &Document, source: &Profile, setup: &ProofSetup, threshold: f32) -> Result<(Vec<u8>, usize)> {

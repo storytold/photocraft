@@ -54,3 +54,16 @@ fn a_count_against_another_profile_is_still_judged() {
     let r = s.execute("view.gamutWarning", json!({"on": true, "profile": "coated-cmyk"})).unwrap();
     assert!(r["outOfGamut"].as_u64().unwrap() > 0, "{r}");
 }
+
+/// Over the render cap there is no composite to judge: the mask is empty, as in another profile, not one byte per pixel.
+#[test]
+fn a_document_too_large_to_render_gets_an_empty_mask() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 40000, "height": 30000, "mode": "cmyk", "background": "transparent"})).unwrap();
+    s.execute("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    s.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let setup = s.color().proof(doc.id).setup;
+    assert!(proofs_own_inks(&doc, &s.color().document_profile(&doc), &setup));
+    assert_eq!(s.color().gamut_mask(&doc, &setup, 4.0).unwrap(), (Vec::new(), 0));
+}
