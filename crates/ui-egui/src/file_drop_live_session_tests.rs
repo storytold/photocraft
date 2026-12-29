@@ -48,9 +48,37 @@ fn a_drop_still_applies_a_plain_free_transform() {
     let t = app.ui.transform.as_mut().unwrap();
     assert_eq!(t.made, None);
     t.edit_box(|b| *b = b.moved((2.0, 1.0).into()));
-    let layers = layer_count(&app);
+    let (layers, steps) = (layer_count(&app), history_steps(&app));
     app.open_dropped(&ctx, vec![dropped("next.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
+    assert_eq!(history_steps(&app), steps + 1, "the move was applied before placing the next file");
     app.place_next_dropped(&ctx);
     assert_eq!(layer_count(&app), layers + 1);
     assert_eq!(app.ui.transform.as_ref().unwrap().made, Some(crate::state::MadeLayer::Place));
+}
+
+#[test]
+fn a_drop_on_another_pane_finishes_the_previous_documents_place() {
+    let mut app = app_with_canvas();
+    let ctx = app.ctx().clone();
+    app.open_bytes("other.psd", b"x").unwrap();
+    app.last_canvas_rect = app.drop_canvas_rect.unwrap();
+    menus::invoke(&mut app, &ctx, "window.arrange.tile", json!({})).unwrap();
+    let cells = crate::canvas::document_area::arranged_view_cells(&app, app.last_canvas_rect).unwrap();
+    let point = cells.iter().find(|(_, d, _)| *d == 0).unwrap().2.center();
+    assert_eq!(app.session.active_index(), Some(1));
+    let first = app.session.documents()[0].doc.layers.len();
+    let second = layer_count(&app);
+    app.open_dropped(&ctx, vec![dropped("a.png", Ok(png_bytes(4, 4)))], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    assert_eq!(app.ui.transform.as_ref().unwrap().made, Some(crate::state::MadeLayer::Place));
+    assert!(crate::canvas::window_drop::activate_shown(&mut app, point));
+    assert_eq!(app.session.active_index(), Some(0));
+    app.open_dropped(&ctx, vec![dropped("b.png", Ok(png_bytes(2, 2)))], DropTo::Canvas { at: None });
+    app.place_next_dropped(&ctx);
+    assert_eq!(layer_count(&app), first + 1);
+    assert_eq!(app.session.documents()[1].doc.layers.len(), second + 1);
+    assert_eq!(app.ui.transform.as_ref().unwrap().made, Some(crate::state::MadeLayer::Place));
+    crate::transform_tool::cancel(&mut app);
+    assert_eq!(layer_count(&app), first);
+    assert_eq!(app.session.documents()[1].doc.layers.len(), second + 1);
 }
