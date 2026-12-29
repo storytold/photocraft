@@ -771,3 +771,178 @@ fn an_ignored_sidecar_does_not_replace_the_edit_of_a_reopened_raw() {
     assert_eq!(on_disk(&first), Some((0.0, 5)));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// How a photo can't be reached for a while: its folder is away, or (Windows) another program holds the file.
+enum Unreachable {
+    Away(std::path::PathBuf, std::path::PathBuf),
+    #[cfg(windows)]
+    Locked(#[allow(dead_code)] std::fs::File),
+}
+
+const UNREACHABLE: &[&str] = if cfg!(windows) { &["away", "locked"] } else { &["away"] };
+
+impl Unreachable {
+    fn new(how: &str, dir: &std::path::Path, _path: &str) -> Self {
+        #[cfg(windows)]
+        if how == "locked" {
+            use std::os::windows::fs::OpenOptionsExt;
+            return Self::Locked(std::fs::File::options().read(true).share_mode(0).open(_path).unwrap());
+        }
+        assert_eq!(how, "away");
+        let away = dir.with_extension("away");
+        let _ = std::fs::remove_dir_all(&away);
+        std::fs::rename(dir, &away).unwrap();
+        Self::Away(away, dir.to_path_buf())
+    }
+
+    fn end(self) {
+        if let Self::Away(away, dir) = self {
+            std::fs::rename(away, dir).unwrap();
+        }
+    }
+}
+
+/// A writer that keeps what it is asked to write, also where the disk would refuse it.
+fn recording_writer(app: &mut PhotocraftApp) -> Written {
+    let written: Written = Default::default();
+    let sink = written.clone();
+    app.services.write = Some(Box::new(move |path: &str, bytes: &[u8]| {
+        sink.lock().unwrap().push((path.to_string(), bytes.to_vec()));
+        Ok(())
+    }));
+    written
+}
+
+/// A raw with PhotoCraft's own sidecar (exposure 0, rating 2), given exposure 1 and the deletion mark in the dialog.
+fn edited_and_marked(tag: &str) -> (Box<PhotocraftApp>, egui::Context, std::path::PathBuf, String, Written) {
+    let (mut app, dng, dir, path, written) = raw_with_sidecar(tag, Some(&own_sidecar(0.0, 2, None)));
+    let ctx = app.ctx().clone();
+    app.open_file(&path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0, "markedForDeletion": true}}})).unwrap().unwrap();
+    (app, ctx, dir, path, written)
+}
+
+/// The marked photo was removed before Done, its sidecar was not: nothing tells whose sidecar that is.
+#[test]
+fn done_keeps_the_edit_in_the_dialog_when_the_marked_photo_was_removed() {
+    let (mut app, ctx, dir, path, written) = edited_and_marked("removed-before-done");
+    let moved = recording_trash(&mut app);
+    std::fs::remove_file(&path).unwrap();
+    let r = done(&mut app, &ctx).unwrap();
+    assert_eq!((r["saved"].clone(), r["notTrashed"].clone()), (json!([]), json!(["IMG_0100.cr2"])), "{r}");
+    assert!(written.lock().unwrap().is_empty() && moved.lock().unwrap().is_empty());
+    assert_eq!(on_disk(&path), Some((0.0, 2)), "the sidecar is as it was");
+    assert!(told(&app, "Settings of IMG_0100.cr2 not saved") && app.ui.status_error, "{}", app.ui.status);
+    frame(&mut app);
+    assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["markedForDeletion"].clone()), (1.0, json!(true)), "the dialog is back with it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn done_again_succeeds_once_the_marked_photo_is_back() {
+    for how in UNREACHABLE {
+        for marked in [true, false] {
+            let (mut app, ctx, dir, path, written) = edited_and_marked(&format!("back-for-done-{how}-{marked}"));
+            let moved = recording_trash(&mut app);
+            let gone = Unreachable::new(how, &dir, &path);
+            done(&mut app, &ctx).unwrap();
+            assert!(written.lock().unwrap().is_empty() && moved.lock().unwrap().is_empty(), "{how}");
+            frame(&mut app);
+            gone.end();
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": marked}}})).unwrap().unwrap();
+            let r = done(&mut app, &ctx).unwrap();
+            frame(&mut app);
+            if marked {
+                assert_eq!(*moved.lock().unwrap(), [path], "{how}: {r}");
+            } else {
+                assert_eq!(r["saved"], json!(["IMG_0100.xmp"]), "{how}: {r}");
+            }
+            assert_eq!(written.lock().unwrap().len(), usize::from(!marked), "{how}");
+            assert!(app.raw.is_none() && app.session.documents().is_empty(), "{how}: Done closed it");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// A marked photo nobody edited, removed before Done: there is nothing to keep the dialog open for.
+#[test]
+fn done_closes_a_removed_photo_without_an_edit() {
+    let (mut app, dng, dir, path, written) = raw_with_sidecar("removed-unedited", None);
+    let ctx = app.ctx().clone();
+    recording_trash(&mut app);
+    app.open_file(&path, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    std::fs::remove_file(&path).unwrap();
+    done(&mut app, &ctx).unwrap();
+    frame(&mut app);
+    assert!(app.raw.is_none() && app.session.documents().is_empty() && written.lock().unwrap().is_empty());
+    assert!(told(&app, "Kept IMG_0100.cr2") && !told(&app, "not saved"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The marked photo can't be reached as the last raw opens. Its edit waits until the photo is opened again.
+#[test]
+fn a_marked_photo_out_of_reach_as_the_last_raw_opens_gets_its_edit_once_it_is_back() {
+    for how in UNREACHABLE {
+        for dialog in [true, false] {
+            let (mut app, ctx, dir, [first, _], moved) = one_closed_while_another_develops(&format!("back-for-open-{how}-{dialog}"));
+            let written = recording_writer(&mut app);
+            let gone = Unreachable::new(how, &dir, &first);
+            end_develop(&mut app);
+            frame(&mut app);
+            assert!(written.lock().unwrap().iter().all(|(path, _)| *path != sidecar_path(&first)), "{how}: no sidecar");
+            let notices = app.ui.notices.iter().filter(|n| n.title.contains("Settings of IMG_0100.cr2 not saved")).count();
+            assert_eq!(notices, 1, "{how}: the person is told, once");
+            gone.end();
+            frame(&mut app);
+            assert!(!moved.lock().unwrap().contains(&first), "{how}: it was said to be kept");
+            write_to_disk(&mut app);
+            app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": dialog})).unwrap();
+            app.open_path(&first).unwrap();
+            wait_for_opens(&mut app, &ctx, 0);
+            frame(&mut app);
+            if dialog {
+                assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["markedForDeletion"].clone()), (1.0, json!(true)), "{how}");
+            }
+            assert_eq!(on_disk(&first), Some((1.0, 3)), "{how} {dialog}: written now");
+            assert!(app.raw_trash.iter().all(|marked| !marked.is_of(&first)), "{how} {dialog}: nothing waits any more");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// Another photo came back in place of the one out of reach: it keeps its own sidecar.
+#[test]
+fn another_photo_that_comes_back_does_not_get_the_waiting_edit() {
+    let (mut app, ctx, dir, [first, _], _) = one_closed_while_another_develops("another-back");
+    std::fs::remove_file(&first).unwrap();
+    end_develop(&mut app);
+    std::fs::copy(dir.join("IMG_0101.cr2"), &first).unwrap();
+    std::fs::write(sidecar_path(&first), own_sidecar(30.0, 5, None)).unwrap();
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 0);
+    frame(&mut app);
+    assert_eq!((shown(&app).exposure, on_disk(&first)), (0.0, Some((0.0, 5))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A system that can't tell files apart at all still saves; one that could, and can't now, does not.
+#[test]
+fn only_a_system_without_file_identity_saves_unidentified() {
+    use super::super::trash_after_open::{AtPath, judge};
+    let dir = std::env::temp_dir().join(format!("photocraft-judge-{}", std::process::id()));
+    std::fs::write(&dir, b"photo").unwrap();
+    let file = photocraft_io::FileIdentity::of_path(&dir).unwrap();
+    let _ = std::fs::remove_file(&dir);
+    let error = |kind: std::io::ErrorKind| Err(std::io::Error::from(kind));
+    use std::io::ErrorKind::{NotFound, PermissionDenied, Unsupported};
+    assert!(matches!(judge(None, error(Unsupported)), AtPath::Same));
+    assert!(matches!(judge(Some(&file), Ok(file.clone())), AtPath::Same));
+    assert!(matches!(judge(None, Ok(file.clone())), AtPath::Another));
+    for kind in [NotFound, PermissionDenied, Unsupported] {
+        assert!(matches!(judge(Some(&file), error(kind)), AtPath::Unknown(_)), "{kind:?}");
+    }
+    assert!(matches!(judge(None, error(PermissionDenied)), AtPath::Unknown(_)));
+}
