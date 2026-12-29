@@ -569,10 +569,7 @@ impl ColorState {
         if !self.working_file_answers(space, spec) {
             return None;
         }
-        resolve_profile(spec, None, Some(mode)).ok().filter(|p| {
-            p.color_space == space
-                && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
-        })
+        resolve_profile(spec, None, Some(mode)).ok().filter(|p| self.works_as_working(p, space))
     }
 
     /// Whether resolving `spec` (as [`Self::resolve`] does with `mode`; `None` is the mode's
@@ -693,7 +690,7 @@ impl ColorState {
         if exif_srgb {
             doc.icc_profile = Some(Builtin::Srgb.profile().to_bytes());
         }
-        let report = self.apply_open_policy(doc, space);
+        let report = self.apply_open_policy(doc, space, self.working(doc.mode));
         if exif_srgb { merge(report, json!({"exif": true})) } else { report }
     }
 
@@ -727,9 +724,22 @@ impl ColorState {
         differs
     }
 
-    /// [`ColorState::open_policy`] once the document's profile is known.
-    fn apply_open_policy(&self, doc: &mut Document, space: ColorSpace) -> Value {
-        let working = self.working(doc.mode);
+    /// [`ColorState::open_policy`] for a document with a usable embedded profile, whose working space is a profile file:
+    /// `file` holds what a caller with limited file access read of it. The file itself is not read here.
+    pub fn open_policy_with_file(&self, doc: &mut Document, file: &[u8]) -> Value {
+        let space = mode_space(doc.mode);
+        let working = Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, space));
+        self.apply_open_policy(doc, space, working.unwrap_or_else(|| working_profile(doc.mode)))
+    }
+
+    /// Whether a profile can be the working space of `space`; an RGB one must convert both ways.
+    fn works_as_working(&self, p: &Profile, space: ColorSpace) -> bool {
+        p.color_space == space
+            && (space != ColorSpace::Rgb || (p.pcs_to_device(self.settings.intent()).is_ok() && p.device_to_pcs(self.settings.intent()).is_ok()))
+    }
+
+    /// [`ColorState::open_policy`] once the document's profile and the working space are known.
+    fn apply_open_policy(&self, doc: &mut Document, space: ColorSpace, working: Arc<Profile>) -> Value {
         let policy = self.settings.policy(doc.mode);
         let embedded = doc.icc_profile.as_ref().and_then(|b| profile_from_bytes(b).ok()).filter(|p| p.color_space == space);
         match embedded {

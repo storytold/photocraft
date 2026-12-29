@@ -25,7 +25,12 @@ fn app(policy: &str, root: &std::path::Path) -> Box<PhotocraftApp> {
             if asked.is_absolute() && !asked.starts_with(&root) {
                 return Err(photocraft_engine::EngineError::Other("outside the read root".into()));
             }
-            Ok(crate::AutomationReadResult { name: path.into(), bytes: b"x".to_vec(), save_path: None })
+            let bytes = std::fs::read(asked).unwrap_or_else(|_| b"x".to_vec());
+            // The path leads elsewhere right after the read: only what was read may count.
+            if asked.extension().is_some_and(|ext| ext == "icc") {
+                std::fs::write(asked, Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
+            }
+            Ok(crate::AutomationReadResult { name: path.into(), bytes, save_path: None })
         })),
         ..Default::default()
     };
@@ -94,8 +99,8 @@ fn a_working_space_file_is_used_only_from_the_read_folder() {
     let (inside, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     for (dir, readable) in [(&inside, true), (&outside, false)] {
         let file = dir.path().join("working.icc");
-        std::fs::write(&file, Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
         for policy in ["off", "preserve", "convert"] {
+            std::fs::write(&file, Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
             let mut app = app(policy, inside.path());
             app.session.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
             let reply = open(&mut app, "adobe-rgb-compat.psd");

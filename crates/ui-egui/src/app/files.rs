@@ -283,26 +283,30 @@ impl PhotocraftApp {
         };
         let policy = self.session.color().settings.policy(doc.mode);
         let file = self.session.color().working_reads_file(None, doc.mode).then(|| self.session.color().working_space_spec(doc.mode).map(str::to_owned));
-        if let Some(file) = file.flatten()
-            && !self.automation_may_read(&file)
-        {
+        let file = file.flatten().map(|path| self.automation_read_profile(&path));
+        if matches!(file, Some(None)) {
             // Preserve changes only a profile a document can't be in, which it converts.
             if policy != photocraft_engine::color_cmds::Policy::Preserve || !embedded.can_be_destination() {
-                warnings
-                    .push("The color policy was not applied: the working space in Color Settings is a profile file outside the automation read folder".into());
+                let refused = tl!("The color policy was not applied: the working space in Color Settings is a profile file outside the automation read folder");
+                warnings.push(refused.to_string());
             }
             return json!({"action": "kept", "embedded": embedded.description, "policy": policy.id()});
         }
-        let mut report = self.session.color().open_policy(doc, true);
+        // The bytes just read: opening the path again could reach another file by now.
+        let mut report = match file.flatten() {
+            Some(bytes) => self.session.color().open_policy_with_file(doc, &bytes),
+            None => self.session.color().open_policy(doc, true),
+        };
         if let Some(report) = report.as_object_mut() {
             report.remove("ask");
         }
         report
     }
 
-    /// Whether the automation read folders hold the file at the absolute path `path`.
-    fn automation_may_read(&mut self, path: &str) -> bool {
-        std::path::Path::new(path).is_absolute() && self.services.automation_read.as_mut().is_some_and(|read| read(path).is_ok())
+    /// The file at the absolute path `path`, when the automation read folders hold it.
+    fn automation_read_profile(&mut self, path: &str) -> Option<Vec<u8>> {
+        let read = self.services.automation_read.as_mut().filter(|_| std::path::Path::new(path).is_absolute())?;
+        read(path).ok().map(|file| file.bytes)
     }
 
     /// Save the active document to `path`, or to a path chosen in the save dialog (which
