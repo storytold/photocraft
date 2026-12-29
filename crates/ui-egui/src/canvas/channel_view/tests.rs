@@ -556,7 +556,7 @@ fn printed_inks_follow_the_display_transform() {
     v.set_alpha_visible(0, true);
     let plain = render(&doc, &v, doc.bounds(), 1, Look::default(), None).unwrap();
     let t = craft::cms::transform::cached(Builtin::Srgb.profile(), Builtin::DisplayP3.profile(), TransformOptions::default()).unwrap();
-    let screen = Screen { encode_srgb: false, transform: Some(t.clone()), desaturate: 0.0 };
+    let screen = Screen { encode_srgb: false, transform: Some(t.clone()), desaturate: 0.0, beyond_transform: false };
     let shown = render_with_source(&doc, &v, doc.bounds(), 1, Look::default(), None, CompositeSource { screen: &screen, sampled: false }).unwrap();
     // x 0: solid teal; x 2: no ink of channel 0, so transparent either way.
     let mut teal = [0.0f32, 0.6, 0.65, 1.0];
@@ -575,7 +575,7 @@ fn printed_inks_keep_their_colour_in_a_linear_document() {
     doc.icc_profile = Some(craft::cms::Builtin::LinearSrgb.profile().to_bytes());
     let mut v = ChannelView::default();
     v.set_alpha_visible(0, true);
-    let encoded = Screen { encode_srgb: true, transform: None, desaturate: 0.0 };
+    let encoded = Screen { encode_srgb: true, transform: None, desaturate: 0.0, beyond_transform: false };
     let shown = render_with_source(&doc, &v, doc.bounds(), 1, Look::default(), None, CompositeSource { screen: &encoded, sampled: false }).unwrap();
     let (got, want) = ([shown[0].r(), shown[0].g(), shown[0].b()], [0, q(0.6), q(0.65)]);
     assert!(got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 1), "{got:?} vs the stored {want:?}");

@@ -83,6 +83,9 @@ pub struct Screen {
     pub transform: Option<std::sync::Arc<craft::cms::Transform>>,
     /// Color Settings › Desaturate Monitor Colors By (0 off, to 1), which the canvas applies after `transform`.
     pub desaturate: f32,
+    /// The canvas shows more than `transform` holds: a plate, RGB display or colour-blindness proof, or the Gamut
+    /// Warning, which it applies through its display LUT.
+    pub beyond_transform: bool,
 }
 
 impl Screen {
@@ -91,9 +94,11 @@ impl Screen {
         let color = app.session.color();
         let display = display.or(color.main_display);
         let Ok(d) = color.canvas_display_for(doc, display) else { return Screen::default() };
-        let proof = color.proof_ref(doc.id).is_some_and(|p| p.enabled);
+        let pv = color.proof_ref(doc.id);
+        let proof = pv.is_some_and(|p| p.enabled);
         let transform = if proof || d.transform.is_some() { color.display_transform_for(doc, display).ok() } else { None };
-        Screen { encode_srgb: d.encode_srgb, transform, desaturate: d.desaturate }
+        let beyond_transform = pv.is_some_and(|p| p.gamut_warning || (p.enabled && p.setup.kind != photocraft_engine::proof_sim::ProofKind::Profile));
+        Screen { encode_srgb: d.encode_srgb, transform, desaturate: d.desaturate, beyond_transform }
     }
 
     /// A key that changes with [`Screen::of`].
@@ -578,8 +583,9 @@ fn mix_quick_mask(doc: &Document, v: &ChannelView, r: Rect, factor: u32, source:
     // Opaque, through the canvas display transform as printed spot inks are. Partly masked pixels keep the tint
     // already in `out` (not measured). The picture is read as the canvas shows it (averaged zoomed out, or sampled
     // under Pixel Art Preview), and only where it is opaque: a clear or translucent pixel keeps the tint, so the
-    // checkerboard still shows. While the canvas desaturates its picture (Color Settings), so does the tint over it.
-    let mixes = source.screen.desaturate <= 0.0 && mixes_quick_mask_in_linear_light(doc, v);
+    // checkerboard still shows. While the canvas desaturates its picture (Color Settings), or shows a plate or
+    // colour-blindness proof or the Gamut Warning that the display transform does not hold, so does the tint over it.
+    let mixes = source.screen.desaturate <= 0.0 && !source.screen.beyond_transform && mixes_quick_mask_in_linear_light(doc, v);
     if let Some(quick) = doc.quick_mask.as_ref().filter(|_| mixes) {
         let masked: Vec<usize> = sample(&quick.surface, r, factor)
             .into_iter()

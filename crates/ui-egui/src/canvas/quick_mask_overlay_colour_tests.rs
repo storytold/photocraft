@@ -317,3 +317,30 @@ fn monitor_desaturation_keeps_the_translucent_tint() {
     let px = render_with_source(&st.doc, &st.channel_view, r, 1, Look::default(), st.active_layer, source).unwrap();
     assert_eq!(px[r.width() as usize + 6], today(RED, 0.5), "masked");
 }
+
+/// The canvas applies a plate or colour-blindness proof and the Gamut Warning through its display LUT, which the
+/// overlay's display transform does not hold: the masked pixels keep the translucent tint over that picture rather
+/// than an opaque mix that would hide it (review on #34188). A proof through the proof profile itself still mixes.
+#[test]
+fn proofs_the_display_transform_cannot_show_keep_the_translucent_tint() {
+    let overlay_at = |commands: &[(&str, serde_json::Value)]| {
+        let mut app = crate::PhotocraftApp::new(small(|_| {}), crate::Services::default());
+        for (id, p) in commands {
+            app.session.execute(id, p.clone()).unwrap();
+        }
+        let st = app.session.active().unwrap();
+        let doc = st.doc.clone();
+        let overlay = Overlay::of(&app, 0, &doc, None).expect("the Quick Mask draws an overlay");
+        let px = overlay.render(&doc, doc.bounds(), 1).unwrap();
+        px[doc.bounds().width() as usize + 6]
+    };
+    for (what, commands) in [
+        ("cyan plate", vec![("view.proofSetup.workingCyanPlate", json!({})), ("view.proofColors", json!({"on": true}))]),
+        ("protanopia", vec![("view.proofSetup.colorBlindnessProtanopia", json!({})), ("view.proofColors", json!({"on": true}))]),
+        ("gamut warning", vec![("view.gamutWarning", json!({"on": true}))]),
+    ] {
+        assert_eq!(overlay_at(&commands), today(RED, 0.5), "{what}: masked");
+    }
+    let profile = overlay_at(&[("view.proofColors", json!({"on": true}))]);
+    assert_eq!(profile.a(), 255, "a profile proof still mixes opaque: {profile:?}");
+}
