@@ -217,6 +217,32 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
     out
 }
 
+/// Only Content-Aware Scale needs a non-collapsed box for the pixel-size command.
+/// A zero field can end a gesture after a valid update, so finish the gesture at
+/// the current box instead of leaving it open or reverting to the starting size.
+pub(crate) fn keep_valid_size<W>(t: &FreeTransform, edit: &mut TransformEdit<W>) -> bool {
+    use craft::behavior::EditEvent;
+    let TransformEdit::Fields(event) = edit else { return true };
+    let committing = matches!(event, EditEvent::Commit { .. });
+    let row = match event {
+        EditEvent::Update { value, .. } => value,
+        EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => after,
+        _ => return true,
+    };
+    let quad = row.state.quad;
+    let current = t.session.quad();
+    let collapsed_width = current[0] != current[1] && quad[0] == quad[1];
+    let collapsed_height = current[0] != current[3] && quad[0] == quad[3];
+    if !collapsed_width && !collapsed_height {
+        return true;
+    }
+    if committing {
+        row.state = *t.session.state();
+        return true;
+    }
+    false
+}
+
 /// The box's size, document px (its bounding box: the box only scales and moves).
 fn box_size(t: &FreeTransform) -> [f64; 2] {
     let (x0, y0, x1, y1) = bounds(t);
@@ -366,25 +392,44 @@ pub fn fields(app: &mut PhotocraftApp, ui: &mut egui::Ui, t: &FreeTransform) {
         option_cells::range_alert(app, ui, &alert);
     }
     Divider::vertical().show(ui);
+    // The session previews the entry the open list is on and goes back on Escape; only a pick is remembered, also a
+    // pick of None where the remembered channel is missing (#30921).
+    let mut picked_protect: Option<Option<String>> = None;
     Field::new(tl!("Protect")).layout(caption).sizing(Sizing::Content).show(ui, |ui, _| {
         let channels: Vec<String> = app.session.active().map(|st| st.doc.channels.iter().map(|c| c.name.clone()).collect()).unwrap_or_default();
         let mut entries: Vec<Entry<Option<String>>> = vec![Entry::new(None, tl!("None"))];
         entries.extend(channels.iter().map(|name| Entry::new(Some(name.clone()), name.clone())));
         let pick = Select::new(tl!("Protect"), Bind::given(o.protect.clone()), &entries).sizing(Sizing::Content).show(ui);
-        if let Some(protect) = pick.value() {
+        if let Some(protect) = pick.events.landed() {
             next.protect = protect.clone();
         }
+        picked_protect = pick.events.committed().cloned();
     });
     let skin = Checkbox::new(Bind::given(o.protect_skin_tones)).label(tl!("Protect skin tones")).show(ui);
     if let Some(on) = skin.value().copied() {
         next.protect_skin_tones = on;
     }
-    if next != o
-        && let Some(s) = app.ui.transform.as_mut()
-    {
-        s.content_aware = Some(next);
+    if next != o {
+        // The next session starts with what was left here, after Commit and after Cancel (#30921).
+        let remembered = &mut app.ui.tool_options;
+        if next.amount != o.amount {
+            remembered.content_aware_amount = next.amount;
+        }
+        if next.protect_skin_tones != o.protect_skin_tones {
+            remembered.content_aware_skin_tones = next.protect_skin_tones;
+        }
+        if let Some(s) = app.ui.transform.as_mut() {
+            s.content_aware = Some(next);
+        }
+    }
+    if let Some(protect) = picked_protect {
+        app.ui.tool_options.content_aware_protect = protect;
     }
 }
+
+#[cfg(test)]
+#[path = "cas_options_remembered_tests.rs"]
+mod cas_options_remembered_tests;
 
 #[cfg(test)]
 #[path = "cas_link_default_tests.rs"]
@@ -408,6 +453,10 @@ mod cas_context_menu_tests;
 #[cfg(test)]
 #[path = "cas_menu_escape_tests.rs"]
 mod cas_menu_escape_tests;
+
+#[cfg(test)]
+#[path = "cas_zero_size_tests.rs"]
+mod cas_zero_size_tests;
 
 #[cfg(test)]
 mod tests {

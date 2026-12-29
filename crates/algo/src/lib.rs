@@ -70,6 +70,8 @@ mod lens_flare_data;
 pub mod liquify;
 pub mod magnetic;
 pub mod matting;
+#[cfg(test)]
+mod median_square_window_tests;
 mod noise;
 pub mod nonlocal;
 #[cfg(test)]
@@ -94,6 +96,10 @@ mod relight;
 pub mod remove;
 mod render;
 pub mod render2;
+#[cfg(test)]
+mod render2_flame_candle_tests;
+#[cfg(test)]
+mod render2_flame_direction_tests;
 #[cfg(test)]
 mod render2_flame_strength_tests;
 pub mod resample;
@@ -1288,6 +1294,27 @@ pub fn try_apply_in_with(
         .ok_or_else(|| if ctl.cancelled() { ApplyError::Cancelled } else { ApplyError::WorkingData })
 }
 
+/// [`try_apply_in_with`] for a filter run on a layer's own pixels: Average takes the mean of a CMYK or Lab layer's own
+/// channels (#30049). A Smart Object's render keeps [`try_apply_in_with`], whose Average is the mean of the RGB conversion.
+/// Every other filter runs as in [`try_apply_in_with`].
+pub fn try_apply_native_in_with(
+    surface: &Surface,
+    params: &FilterParams,
+    area: Rect,
+    bounds: Rect,
+    selection: Option<&Surface>,
+    extent: Rect,
+    ctl: &photocraft_raster::Interrupt,
+) -> Result<Surface, ApplyError> {
+    if !matches!(params, FilterParams::Average) {
+        return try_apply_in_with(surface, params, area, bounds, selection, extent, ctl);
+    }
+    if ctl.cancelled() {
+        return Err(ApplyError::Cancelled);
+    }
+    average::apply_native_preserving_alpha_with(surface, area.intersect(&extent), extent, selection, ctl).map_err(ApplyError::Native)
+}
+
 /// A temporary interactive frame, at full output resolution. Filters without a
 /// low-frequency approximation use the same kernel as Apply.
 pub fn try_apply_preview_in_with(
@@ -2053,6 +2080,9 @@ mod wind_step_edge_tests;
 #[cfg(test)]
 mod wind_stagger_tests;
 
+#[cfg(test)]
+mod fragment_result_tests;
+
 /// The current upstream sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -2213,3 +2243,6 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+
+#[cfg(test)]
+mod find_edges_transparency_tests;

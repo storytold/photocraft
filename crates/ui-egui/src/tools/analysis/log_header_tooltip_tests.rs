@@ -148,7 +148,7 @@ fn the_count_length_and_scale_factor_tips_say_what_the_cells_hold() {
 fn a_log_with_fewer_columns_shows_just_those_headers() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
     app.run("file.new", json!({"width": 160, "height": 120})).unwrap();
-    app.run("image.analysis.selectDataPoints", json!({"ruler": ["label", "length"]})).unwrap();
+    app.run("image.analysis.selectDataPoints", json!({"selection": [], "ruler": ["label", "length"], "count": []})).unwrap();
     let ctx = app.ctx().clone();
     app.run("image.analysis.rulerTool", json!({"start": [10, 50], "end": [60, 50]})).unwrap();
     app.ui.tool = crate::state::Tool::Ruler;

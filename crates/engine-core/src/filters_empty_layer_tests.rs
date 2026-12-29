@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::Session;
 
-const FILTERS: [&str; 19] = [
+const FILTERS: &[&str] = &[
     "filter.blur.radialBlur",
     "filter.blur.smartBlur",
     "filter.distort.pinch",
@@ -75,7 +75,7 @@ fn runs(s: &mut Session, id: &str, params: Value) {
 
 #[test]
 fn filters_that_need_pixels_stop_on_an_empty_layer() {
-    for id in FILTERS {
+    for &id in FILTERS {
         let (mut s, painted, empty) = session();
         refused(&mut s, id, id, json!({}));
         // The layer the call names decides, and Last Filter follows the same rule.
@@ -90,7 +90,7 @@ fn filters_that_need_pixels_stop_on_an_empty_layer() {
 
 #[test]
 fn filters_that_need_pixels_still_run_as_smart_filters() {
-    for id in FILTERS {
+    for &id in FILTERS {
         let (mut s, painted, _) = session();
         s.execute("layer.select", json!({"layer": painted.0})).unwrap();
         s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
