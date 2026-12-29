@@ -451,10 +451,28 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let opacity = p.get("opacity").and_then(Value::as_f64).map(|o| if o > 1.0 { o / 100.0 } else { o } as f32);
     let sm = smart(&s.active().ok_or(EngineError::NoDocument)?.doc, layer_param(s, p)?)?;
     let i = filter_index(CMD, p, sm)?;
-    // Dialog filters carry the menu ellipsis. Keep the existing history name for immediate filters.
-    let installed = crate::commands::find(&sm.smart_filters[i].command);
-    let name = installed.and_then(|spec| spec.label.strip_suffix('…'));
-    let label = name.map(|name| format!("Edit Filter Blending Options( {name} )"));
+    let filter = &sm.smart_filters[i];
+    let installed = crate::commands::find(&filter.command);
+    let label = installed
+        .filter(|spec| {
+            // The Smart Filter editor uses the filter's schema. Clouds are immediate in the menu
+            // but still have editable parameters here. Keep the named custom editors as before.
+            spec.id.starts_with("filter.") && crate::param_schema::of(spec).is_some_and(|schema| schema.own().params().next().is_some())
+                || spec.label.ends_with('…')
+        })
+        .map(|spec| {
+            // Match the Layers row, including the captions that differ from the menu or editor.
+            let name = if filter.params["__mockupSurface"] == true {
+                "Mockup Settings"
+            } else {
+                match spec.id {
+                    "image.adjustments.vibrance" => "Color and vibrance",
+                    "filter.blurGallery.pathBlur" => "Blur Gallery",
+                    _ => spec.label.trim_end_matches('…'),
+                }
+            };
+            format!("Edit Filter Blending Options( {name} )")
+        });
     edit_filters(s, p, label.as_deref().unwrap_or("Smart Filter Blending Options"), |sm| {
         let f = &mut sm.smart_filters[i];
         // A hidden imported effect without an installed command can still store blending but cannot be rendered.
