@@ -2,7 +2,7 @@
 //! that develop in the background. If one fails, no file is moved, and a file opened again meanwhile stays.
 
 use super::filmstrip::{first_settings, trash_marked};
-use super::sidecar::write_sidecar;
+use super::sidecar::{edited, sidecar_path, write_sidecar};
 use super::{CameraRaw, PhotocraftApp, RawOpen, hosted};
 use crate::file_open::names_same_file;
 use photocraft_io::FileIdentity;
@@ -13,6 +13,8 @@ pub(crate) struct Marked {
     /// Its settings and the ones they started from: its sidecar keeps them if the file stays.
     settings: CameraRaw,
     loaded: Option<CameraRaw>,
+    /// The sidecar as it was at Open: one changed since then holds a newer edit.
+    sidecar: Option<FileIdentity>,
     /// A raw opened with it failed: the file stays.
     keep: bool,
     again: Again,
@@ -31,15 +33,15 @@ enum Again {
 pub(super) fn marked(app: &PhotocraftApp, shown: &RawOpen, settings: &CameraRaw, original: &CameraRaw) -> Vec<Marked> {
     // The file's bytes and its decode are not needed any more.
     let light = |raw: RawOpen| RawOpen { bytes: None, decoded: None, ..raw };
-    let shown_mark =
-        shown.trash.then(|| Marked { raw: light(shown.clone()), settings: settings.clone(), loaded: Some(original.clone()), keep: false, again: Again::No });
+    let mark = |raw: RawOpen, settings, loaded| Marked { sidecar: sidecar_now(&raw), raw: light(raw), settings, loaded, keep: false, again: Again::No };
+    let shown_mark = shown.trash.then(|| mark(shown.clone(), settings.clone(), Some(original.clone())));
     let held = app.raw_shelf.iter().filter(|held| held.raw.trash && held.raw.document != shown.document).map(|held| {
         let mut raw = held.raw.clone();
         let (settings, loaded) = match &held.kept {
             Some((settings, original)) => (settings.clone(), Some(original.clone())),
             None => first_settings(app, &mut raw),
         };
-        Marked { raw: light(raw), settings, loaded, keep: false, again: Again::No }
+        mark(raw, settings, loaded)
     });
     shown_mark.into_iter().chain(held).collect()
 }
@@ -88,8 +90,23 @@ pub(super) fn replaced(raw: &RawOpen) -> bool {
     raw.file.is_none() || FileIdentity::of_path(path.as_ref()).is_ok_and(|now| Some(&now) != raw.file.as_ref())
 }
 
+fn sidecar_now(raw: &RawOpen) -> Option<FileIdentity> {
+    FileIdentity::of_path(sidecar_path(raw.path.as_deref()?).as_ref()).ok()
+}
+
+/// Whether something else changed the sidecar of `marked` since Open: its newer edit stays, and a notice tells of the
+/// older one. Not while sidecars are ignored: nothing reads or writes it then.
+fn newer_sidecar(app: &mut PhotocraftApp, marked: &Marked) -> bool {
+    let newer = !app.session.prefs().raw_defaults.ignore_xmp_sidecars && sidecar_now(&marked.raw) != marked.sidecar;
+    if newer && edited(&marked.raw, &marked.settings, marked.loaded.as_ref()) {
+        let name = sidecar_path(marked.raw.path.as_deref().unwrap_or(&marked.raw.name));
+        notice(app, tl!("Kept {name}: it was changed after Open"), &crate::file_open::display_name(&name));
+    }
+    newer
+}
+
 /// A raw still to be moved that was opened again is back with its mark and the settings, rating and label it had, which
-/// its sidecar now keeps. Another photo opened from its path keeps its own.
+/// its sidecar now keeps, unless that holds a newer edit. Another photo opened from its path keeps its own.
 pub(super) fn take_back(app: &mut PhotocraftApp) {
     // An automation request can't write the settings to the sidecar: the next pass does.
     if app.raw_trash.is_empty() || app.automation_input || app.session.authorize.is_some() {
@@ -99,14 +116,20 @@ pub(super) fn take_back(app: &mut PhotocraftApp) {
         let Some(document) = app.raw_shelf.get(place).filter(|held| held.kept.is_none()).map(|held| held.raw.document) else { continue };
         let (mut again, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut app.raw_trash).into_iter().partition(|marked| marked.again == Again::Opened(document));
         app.raw_trash = waiting;
-        let Some(Marked { raw, settings, loaded, .. }) = again.pop() else { continue };
-        if raw.file.is_none() || app.raw_shelf.get(place).is_none_or(|held| held.raw.file != raw.file) {
-            notice(app, tl!("Kept {name}: it is not the file that was marked"), &raw.name);
+        let Some(marked) = again.pop() else { continue };
+        if marked.raw.file.is_none() || app.raw_shelf.get(place).is_none_or(|held| held.raw.file != marked.raw.file) {
+            notice(app, tl!("Kept {name}: it is not the file that was marked"), &marked.raw.name);
             continue;
         }
+        if let Some(held) = app.raw_shelf.get_mut(place) {
+            held.raw.trash = true;
+        }
+        if newer_sidecar(app, &marked) {
+            continue;
+        }
+        let Marked { raw, settings, loaded, .. } = marked;
         let written = !replaced(&raw) && write_sidecar(app, &raw, &settings, loaded.as_ref());
         let Some(held) = app.raw_shelf.get_mut(place) else { continue };
-        held.raw.trash = true;
         held.raw.crop = raw.crop;
         held.raw.demosaic = raw.demosaic;
         held.raw.marks = raw.marks.clone();
@@ -151,9 +174,10 @@ fn notice(app: &mut PhotocraftApp, template: &str, name: &str) {
     crate::notices::error(app, crate::i18n::fmt(template, &[("name", name)]));
 }
 
-/// Whether the file of `marked` is still being opened again, or waits for that.
+/// Whether the file of `marked` is still being opened again, also by an open that began before it was marked, or waits
+/// for that.
 fn opening_again(app: &PhotocraftApp, marked: &Marked) -> bool {
-    let Some(path) = marked.raw.path.as_deref().filter(|_| marked.again == Again::Opening) else { return false };
+    let Some(path) = marked.raw.path.as_deref().filter(|_| !matches!(marked.again, Again::Opened(_))) else { return false };
     let opens = app.jobs.opens.iter().filter_map(|open| open.path.as_deref().or(open.error_source.as_deref()));
     let queued = app.jobs.pending_opens.iter().map(|open| open.path.as_str());
     let behind_a_prompt = app.held_opens.iter().filter_map(|held| held.path.as_deref());
@@ -161,7 +185,8 @@ fn opening_again(app: &PhotocraftApp, marked: &Marked) -> bool {
 }
 
 /// Moves the marked files once no raw is opening any more. One that stays keeps its settings in its sidecar, unless
-/// another file took its place or its open failed: that raw is back in the filmstrip, marked as it was.
+/// another file took its place, the sidecar holds a newer edit or its open failed: that raw is back in the filmstrip,
+/// marked as it was.
 pub(super) fn settle(app: &mut PhotocraftApp) {
     // At once, also while others develop: the settings of a raw that is back can change from now on.
     let shelf = &app.raw_shelf;
@@ -180,7 +205,9 @@ pub(super) fn settle(app: &mut PhotocraftApp) {
     let raws: Vec<RawOpen> = go.iter().map(|marked| marked.raw.clone()).collect();
     let (moved, kept) = trash_marked(app, &raws);
     let refused = go.into_iter().filter(|marked| kept.iter().any(|raw| raw.document == marked.raw.document));
-    for marked in stay.into_iter().chain(refused).filter(|marked| !replaced(&marked.raw)) {
+    // Judged before the first one is written: a file marked twice has one sidecar.
+    let to_write: Vec<_> = stay.into_iter().chain(refused).filter(|marked| !replaced(&marked.raw) && !newer_sidecar(app, marked)).collect();
+    for marked in to_write {
         write_sidecar(app, &marked.raw, &marked.settings, marked.loaded.as_ref());
     }
     if !moved.is_empty() {

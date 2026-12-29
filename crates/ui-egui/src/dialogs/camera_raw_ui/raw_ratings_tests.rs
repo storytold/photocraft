@@ -693,3 +693,81 @@ fn another_photo_at_the_marked_path_keeps_its_own_edit() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// After Open, something else writes a newer edit to the sidecar of a marked raw whose file then stays.
+#[test]
+fn a_sidecar_changed_since_open_keeps_its_newer_edit() {
+    for case in ["opened again", "a failed open"] {
+        let (mut app, ctx, dir, [first, _], moved) = one_closed_while_another_develops(&format!("newer-{}", case.replace(' ', "-")));
+        std::fs::write(sidecar_path(&first), own_sidecar(30.0, 5, None)).unwrap();
+        if case == "a failed open" {
+            super::super::trash_after_open::open_failed(&mut app);
+        } else {
+            app.open_path(&first).unwrap();
+            wait_for_opens(&mut app, &ctx, 1);
+            take(&mut app, &ctx);
+            assert_eq!((shown(&app).exposure, shown(&app).contrast), (0.0, 30.0), "the dialog shows the newer edit");
+            assert_eq!(describe(&app)["photos"][0]["markedForDeletion"], json!(true));
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": false}}})).unwrap().unwrap();
+            done(&mut app, &ctx).unwrap();
+        }
+        end_develop(&mut app);
+        assert_eq!(on_disk(&first), Some((0.0, 5)), "{case}");
+        assert!(told(&app, "Kept IMG_0100.xmp"), "{case}: the person is told of the edit that was not written");
+        assert!(!moved.lock().unwrap().contains(&first), "{case}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Open as Smart Object began reading a marked file before Open: the file moves only once it was read.
+#[test]
+fn a_marked_raw_is_not_moved_while_an_earlier_open_reads_it() {
+    let (mut app, ctx, dir, [first, second], _) = open_two_marked("read-before", false);
+    let moved = moving_trash(&mut app, &dir);
+    let name = "IMG_0100.cr2".to_string();
+    let job = photocraft_engine::jobs::JobId(u64::MAX);
+    app.jobs.opens.push(crate::jobs_ui::OpenTab { job, name, path: None, error_source: Some(first.clone()), slot: None, order: None });
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    take(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), std::slice::from_ref(&second), "the other one moves");
+    app.jobs.opens.clear();
+    take(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), [second, first]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same, for a marked raw nobody edited: there is no edit to tell of.
+#[test]
+fn a_marked_raw_without_an_edit_leaves_a_changed_sidecar_alone() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("newer-unedited", None);
+    let ctx = app.ctx().clone();
+    write_to_disk(&mut app);
+    let moved = moving_trash(&mut app, &dir);
+    app.open_file(&first, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    let job = photocraft_engine::jobs::JobId(u64::MAX);
+    app.jobs.opens.push(crate::jobs_ui::OpenTab { job, name: "IMG_0100.cr2".into(), path: None, error_source: Some(first.clone()), slot: None, order: None });
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    std::fs::write(sidecar_path(&first), own_sidecar(30.0, 5, None)).unwrap();
+    super::super::trash_after_open::open_failed(&mut app);
+    app.jobs.opens.clear();
+    take(&mut app, &ctx);
+    assert_eq!(on_disk(&first), Some((0.0, 5)));
+    assert!(moved.lock().unwrap().is_empty() && told(&app, "Kept IMG_0100.cr2") && !told(&app, "Kept IMG_0100.xmp"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While sidecars are ignored, one changed meanwhile does not take the place of the edit of a raw opened again.
+#[test]
+fn an_ignored_sidecar_does_not_replace_the_edit_of_a_reopened_raw() {
+    let (mut app, ctx, dir, [first, _], _) = one_closed_while_another_develops("newer-ignored");
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    std::fs::write(sidecar_path(&first), own_sidecar(30.0, 5, None)).unwrap();
+    app.open_path(&first).unwrap();
+    wait_for_opens(&mut app, &ctx, 1);
+    take(&mut app, &ctx);
+    assert_eq!((shown(&app).exposure, shown(&app).contrast), (1.0, 0.0));
+    assert_eq!(on_disk(&first), Some((0.0, 5)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
