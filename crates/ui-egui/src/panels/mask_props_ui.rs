@@ -4,7 +4,7 @@ use craft::keymap::CommandRef;
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
-use craft::ui::form::SliderField;
+use craft::ui::form::{FieldDecimals, SliderField};
 use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
 use craft::ui::text::RangeAlert;
@@ -85,9 +85,19 @@ fn feather_scale(key: &str) -> SliderScale {
     }
 }
 
+/// The decimals Feather shows and keeps in the section `key`; `None` leaves the field whole numbers (#31689). Density and
+/// a vector mask's Feather stay whole: only the layer mask's was measured.
+fn typed_decimals(key: &str, field: &str) -> Option<usize> {
+    (key == "pixel-mask" && field == "feather").then_some(1)
+}
+
 #[cfg(test)]
 #[path = "mask_feather_curve_tests.rs"]
 mod mask_feather_curve_tests;
+
+#[cfg(test)]
+#[path = "mask_feather_decimal_tests.rs"]
+mod mask_feather_decimal_tests;
 
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
 /// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
@@ -126,6 +136,10 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                 ];
                 for (field, label, tip, value, max, reset, unit, scale) in rows {
                     let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
+                    // The keys, the step buttons and the wheel still move by whole pixels.
+                    if let Some(decimals) = typed_decimals(section.key, field) {
+                        slider = slider.typed_decimals(decimals).field_decimals(FieldDecimals::Fixed(decimals)).whole_steps();
+                    }
                     if section.tooltips {
                         slider = slider.controls_tooltip(tip);
                     }

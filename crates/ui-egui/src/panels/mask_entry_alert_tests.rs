@@ -2,7 +2,7 @@
 //! shows one alert with the range and applies the closest value as one history step; text that is no number shows an
 //! alert, keeps the old value and adds no step; an entry with the other decimal sign, or digits followed by text, is
 //! refused the same way: the old value comes back and one alert is shown; a slider drag to its end shows none. The Feather range is worded as the
-//! field counts today ("0 px and 1000 px"); its decimals are #31689.
+//! field counts ("0.0 px and 1000.0 px", #31689).
 use super::*;
 use egui::{Key, Modifiers, pos2, vec2};
 use egui_kittest::{
@@ -81,9 +81,10 @@ fn messages(h: &H) -> Vec<String> {
     h.state().framework.dialogs.open_dialogs().iter().filter_map(|d| d.fields.as_ref()?.get("message")?.as_str().map(str::to_owned)).collect()
 }
 
-/// The numbers in `message`, in order.
+/// The numbers in `message`, in order and without a zero decimal, whichever sign the region writes it with.
 fn numbers(message: &str) -> Vec<String> {
-    message.split(|c: char| !(c.is_ascii_digit() || c == '.')).filter(|s| s.chars().any(|c| c.is_ascii_digit())).map(str::to_owned).collect()
+    let words = message.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','));
+    words.filter(|s| s.chars().any(|c| c.is_ascii_digit())).map(|n| n.replace(',', ".").trim_end_matches(".0").to_owned()).collect()
 }
 
 #[test]
