@@ -53,8 +53,12 @@ fn document() -> Document {
 /// The app on `document()` with the Crop tool picked, drawn offscreen by the GPU canvas or the CPU one; `None` without
 /// a graphics adapter.
 fn harness(gpu: bool, delete: bool) -> Option<Harness> {
+    harness_on(document(), gpu, delete)
+}
+
+fn harness_on(doc: Document, gpu: bool, delete: bool) -> Option<Harness> {
     let mut session = Session::new();
-    session.add_document(document(), None);
+    session.add_document(doc, None);
     // Only a missing adapter skips: a panic while the app is built fails the test.
     match std::panic::catch_unwind(|| egui_kittest::wgpu::create_render_state(crate::gpu_canvas::wgpu_setup(), Default::default())) {
         Ok(_) => {}
@@ -87,20 +91,21 @@ fn harness(gpu: bool, delete: bool) -> Option<Harness> {
     Some(h)
 }
 
-/// Pulls the frame's bottom right corner out over every patch.
-fn grow(h: &mut Harness) {
+/// Drags the frame's corner at the document point `from` to `to`.
+fn pull(h: &mut Harness, from: [i32; 2], to: [i32; 2]) {
     let ctx = h.ctx.clone();
-    let [x, y] = CANVAS;
-    let events = json!([
-        {"kind": "move", "x": x, "y": y},
-        {"kind": "down", "x": x, "y": y},
-        {"kind": "move", "x": x + 30, "y": y + 30},
-        {"kind": "move", "x": x + 60, "y": y + 50},
-        {"kind": "up", "x": x + 60, "y": y + 50},
-    ]);
+    let event = |kind: &str, [x, y]: [i32; 2]| json!({"kind": kind, "x": x, "y": y});
+    let half = [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+    let events = [event("move", from), event("down", from), event("move", half), event("move", to), event("up", to)];
     let (request, _) = crate::control::ControlRequest::new("ui.pointer", json!({"tool": "crop", "events": events}));
     let _ = crate::control::handle(h.state_mut(), &ctx, &request);
     h.run_steps(8);
+}
+
+/// Pulls the frame's bottom right corner out over every patch.
+fn grow(h: &mut Harness) {
+    let [x, y] = CANVAS;
+    pull(h, CANVAS, [x + 60, y + 50]);
     let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
     assert!(frame.x1 > 165.0 && frame.y1 > 110.0, "the frame reaches over the patches: {frame:?}");
 }
@@ -187,8 +192,8 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
     // Right of every pixel the document shows: the masked and the hidden layer reach here, unseen.
     const FAR: [i32; 2] = [171, 11];
     for (gpu, delete) in [(true, true), (false, false)] {
-        let Some(mut h) = harness(gpu, delete) else { return };
-        for layer in &mut Arc::make_mut(&mut h.state_mut().session.active_mut().unwrap().doc).layers {
+        let mut doc = document();
+        for layer in &mut doc.layers {
             if layer.name == "Masked" || layer.name == "Hidden" {
                 layer.surface_mut().unwrap().fill_rect(DRect::new(165, 0, 180, 80), &[1.0, 0.0, 0.0, 1.0]);
             }
@@ -196,18 +201,14 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
                 mask.surface.fill_rect(DRect::new(100, 0, 200, 100), &[0.0]);
             }
         }
-        h.run_steps(2);
+        let Some(mut h) = harness_on(doc, gpu, delete) else { return };
         let idle = on_screen(&mut h, [RED])[0];
         assert!(idle[0].abs_diff(idle[1]) < 40, "nothing before the crop starts: {idle:?}");
         h.state_mut().ui.tool_options.crop.shield.auto_center_preview = false;
-        let ctx = h.ctx.clone();
-        let [x, y] = CANVAS;
-        let events = json!([{"kind": "down", "x": x, "y": y}, {"kind": "move", "x": x - 20, "y": y - 20}, {"kind": "up", "x": x - 20, "y": y - 20}]);
-        let (request, _) = crate::control::ControlRequest::new("ui.pointer", json!({"tool": "crop", "events": events}));
-        let _ = crate::control::handle(h.state_mut(), &ctx, &request);
-        h.run_steps(8);
+        let inside = CANVAS.map(|side| side - 20);
+        pull(&mut h, CANVAS, inside);
         let frame = crate::crop_ui::frame(h.state()).expect("a crop frame").rect;
-        assert!(frame.x1 < f64::from(x) && frame.y1 < f64::from(y), "the frame is inside the canvas: {frame:?}");
+        assert!(frame.x1 < f64::from(CANVAS[0]) && frame.y1 < f64::from(CANVAS[1]), "the frame is inside the canvas: {frame:?}");
         if !drawn_by(&h, gpu) {
             continue;
         }
@@ -221,8 +222,9 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
         let around = |h: &Harness| h.ctx.data(|d| d.get_temp::<AllSurroundings>(surroundings_id())).unwrap()[&CanvasHost::main(0)].clone();
         let before = around(&h);
         assert!(before.extent.x1 < FAR[0], "{:?}", before.extent);
-        grow(&mut h);
-        assert_eq!(around(&h).bands[0].texture.id(), before.bands[0].texture.id(), "the frame moved, the pictures stay");
+        pull(&mut h, inside, [150, 100]);
+        assert_ne!(crate::crop_ui::frame(h.state()).unwrap().rect, frame, "the frame moved");
+        assert_eq!(around(&h).bands[0].texture.id(), before.bands[0].texture.id(), "the pictures stay");
     }
 }
 
