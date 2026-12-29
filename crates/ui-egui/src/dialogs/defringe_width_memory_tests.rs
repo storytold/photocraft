@@ -17,6 +17,14 @@ fn new_app() -> Box<PhotocraftApp> {
     app
 }
 
+/// The Matting commands are refused on the Background (#30578), so the tests that apply them
+/// turn it into a normal layer first.
+fn new_app_on_a_normal_layer() -> Box<PhotocraftApp> {
+    let mut app = new_app();
+    app.run("layer.new.layerFromBackground", json!({})).unwrap();
+    app
+}
+
 fn passes(app: &mut PhotocraftApp, n: usize) {
     let ctx = app.ctx().clone();
     for _ in 0..n {
@@ -61,7 +69,7 @@ fn cancel(app: &mut PhotocraftApp, id: DialogId) {
 
 #[test]
 fn defringe_reopens_at_width_1_after_ok() {
-    let mut app = new_app();
+    let mut app = new_app_on_a_normal_layer();
     let id = open(&mut app, DEFRINGE);
     assert_eq!(number(&app, id, "width"), Some(1.0));
     set(&mut app, id, "width", json!(7));
@@ -106,7 +114,10 @@ fn a_width_saved_by_an_earlier_version_is_ignored() {
 #[test]
 fn color_decontaminate_and_other_dialogs_keep_remembering() {
     const BLUR: &str = "filter.blur.gaussianBlur";
-    let mut app = new_app();
+    let mut app = new_app_on_a_normal_layer();
+    // Color Decontaminate needs an enabled layer mask (#27198). Adding one targets it, so target the colours again.
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    app.run("channel.target.composite", json!({})).unwrap();
     let id = open(&mut app, DECONTAMINATE);
     set(&mut app, id, "amount", json!(60));
     ok(&mut app, id, DECONTAMINATE);
