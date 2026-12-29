@@ -1099,7 +1099,7 @@ pub(crate) fn desaturate(s: &mut Session, p: &Value) -> Result<Value> {
     use photocraft_color::{ColorMode, SampleType};
     let rgb8 = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb && d.doc.depth == SampleType::U8 && d.doc.selection.is_none());
     if !rgb8 || !targets_whole_pixels(s, p) {
-        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new());
+        return crate::cmd::destructive_adjust(s, "Desaturate", super::table::image::image_menu::desaturate_adjustment(), p, Vec::new(), None);
     }
     let id = crate::commands::layer_param(s, p)?;
     let p = p.clone();

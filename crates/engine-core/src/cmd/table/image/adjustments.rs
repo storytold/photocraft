@@ -482,15 +482,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 // re-runs from the source instead of baking into a copy of the pixels.
                 // The filter takes the layer name ("Color and vibrance"), while pixels keep "Vibrance".
                 let label = adj.label().to_string();
-                let result = if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
-                    crate::adjust_params::with_warnings(Value::Null, warnings)
+                if crate::adjust_cmds::adjust_as_smart_filter(s, &kind, adj.layer_label(), recorded.as_ref().unwrap_or(p))? {
+                    if let Some(choice) = color_balance_choice {
+                        s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    }
+                    Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
                 } else {
-                    destructive_adjust(s, &label, adj, p, warnings)?
-                };
-                if let Some(choice) = color_balance_choice {
-                    s.edit_state.color_balance_preserve_luminosity = Some(choice);
+                    // The destructive edit saves the choice when it lands.
+                    destructive_adjust(s, &label, adj, p, warnings, color_balance_choice)
                 }
-                Ok(result)
             },
             journal: true,
         });

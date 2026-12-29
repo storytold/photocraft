@@ -67,7 +67,16 @@ pub(super) fn new_adjustment(s: &mut Session, adj: Adjustment, kind_label: &str,
 /// Apply `adj` in place to the targeted layer mask, the targeted alpha channel or Quick Mask, or else the active layer's pixels, as one history step named `label`.
 /// A background job from the desktop app; `warnings` go into the result either way. A target that can't be written
 /// (a lock, a missing mask or channel, a generative layer) is refused at once, before any job starts.
-pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, p: &Value, warnings: Vec<String>) -> Result<Value> {
+/// `color_balance_choice` is the Preserve Luminosity choice a Color Balance command saves for the next dialog: it is
+/// saved when the edit lands, so a cancelled or failed job does not change it.
+pub(super) fn destructive_adjust(
+    s: &mut Session,
+    label: &str,
+    adj: Adjustment,
+    p: &Value,
+    warnings: Vec<String>,
+    color_balance_choice: Option<bool>,
+) -> Result<Value> {
     let colors = crate::color_channels::target(s, p)?;
     let mask = is_mask_target(p);
     // An alpha channel and the Quick Mask belong to no layer.
@@ -115,7 +124,13 @@ pub(super) fn destructive_adjust(s: &mut Session, label: &str, adj: Adjustment, 
         }
         Ok(())
     };
-    crate::jobs::edit_job(s, label, edit, move |()| crate::adjust_params::with_warnings(Value::Null, warnings))
+    crate::jobs::edit_job_then(s, label, edit, move |s, ()| {
+        // The shared Color Balance choice follows the edit: a job that is cancelled or fails leaves it alone.
+        if let Some(choice) = color_balance_choice {
+            s.edit_state.color_balance_preserve_luminosity = Some(choice);
+        }
+        Ok(crate::adjust_params::with_warnings(Value::Null, warnings))
+    })
 }
 
 /// Lenient adjustment from params for previews: bad params fall back to the kind's defaults.
