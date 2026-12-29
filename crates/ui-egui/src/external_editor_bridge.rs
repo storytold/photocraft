@@ -79,9 +79,15 @@ pub(crate) fn run_manifest(app: &mut PhotocraftApp, ctx: &Context, result: Param
     }
 }
 
+/// Per-process counter so every round trip gets its own history coalesce key.
+static PENDING_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) struct Pending {
     document: DocId,
     revision: u64,
+    /// Per-process sequence number assigned at `begin()`. Two consecutive runs of the same tool
+    /// must not share a history coalesce key, or one Undo would revert both runs.
+    seq: u64,
     size: photocraft_geom::Size,
     depth: SampleType,
     /// The document selection captured at `begin()`. When `Some`, the returned result layer is
@@ -142,7 +148,7 @@ fn begin_with_params(app: &mut PhotocraftApp, ctx: &Context, tool: &'static Tool
         return Ok(json!({"started": true, "format": "tiff", "source": "visible composite", "return_mode": "manual_import"}));
     }
     let return_instructions = session.return_instructions();
-    app.external_editor_bridge = Some(Pending { document, revision, size, depth, selection, tool, session });
+    app.external_editor_bridge = Some(Pending { document, revision, seq: PENDING_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), size, depth, selection, tool, session });
     app.ui.status = if return_instructions.is_some() {
         format!("Editing in {} — use Save As to return the edited TIFF", tool.name)
     } else {
@@ -186,8 +192,12 @@ pub(crate) fn poll(app: &mut PhotocraftApp, ctx: &Context) {
 }
 
 fn import_result(app: &mut PhotocraftApp, pending: &Pending, bytes: Vec<u8>) -> Result<u64, String> {
-    let state = app.session.active().ok_or_else(|| "The source document was closed while the external editor was open; no result was imported".to_string())?;
-    if state.doc.id != pending.document || state.revision != pending.revision {
+    // The result belongs to the document the session started from, not to whichever tab is
+    // active now: switching tabs while the editor runs must not discard the edited result.
+    let source_index = app.session.documents().iter()
+        .position(|st| st.doc.id == pending.document)
+        .ok_or_else(|| "The source document was closed while the external editor was open; no result was imported".to_string())?;
+    if app.session.documents()[source_index].revision != pending.revision {
         return Err("The source document changed while the external editor was open; no result was imported".into());
     }
     let import = app.services.import.as_ref().ok_or_else(|| "TIFF import is unavailable".to_string())?;
@@ -207,29 +217,44 @@ fn import_result(app: &mut PhotocraftApp, pending: &Pending, bytes: Vec<u8>) -> 
     }
     // Coalesce the whole import (place + rename + mask) into one history step, so a single Undo
     // reverts the entire plug-in effect and Redo restores it (the pasteInto pattern from extra_cmds.rs).
-    let coalesce = format!("external-editor-{}", pending.tool.id);
-    app.session.coalesce_request = Some(coalesce.clone());
-    let placed = photocraft_engine::file_cmds::place_bytes(&mut app.session, TIFF_NAME, bytes, None, &json!({"fit": false, "smartObject": false}))
-        .map_err(|error| error.to_string())?;
-    let layer = placed.get("layer").and_then(Value::as_u64).ok_or_else(|| "PhotoCraft did not return the new external-editor layer id".to_string())?;
-    app.session.execute("layer.renameLayer", json!({"layer": layer, "name": pending.tool.name, "coalesce": coalesce.clone()})).map_err(|error| error.to_string())?;
-    // When the source document had a selection, attach it to the returned layer as an editable
-    // mask (the ai_cmds.rs pattern). Pixels outside the selection then composite from the layers
-    // below, so the plug-in effect cannot touch them, and the mask stays adjustable. No selection
-    // leaves the layer unmasked (whole-canvas) as before.
-    if let Some(selection) = pending.selection.clone() {
-        let layer_id = LayerId(layer);
+    // The sequence number keeps two consecutive runs of the same tool in separate history steps.
+    //
+    // `place_bytes` and the layer commands operate on the *active* document, so switch to the
+    // source document for the duration of the import and restore the previous tab afterwards.
+    let prev_active = app.session.active_index();
+    app.session.set_active(source_index);
+    let outcome = (|| -> Result<u64, String> {
+        let coalesce = format!("external-editor-{}-{}", pending.tool.id, pending.seq);
         app.session.coalesce_request = Some(coalesce.clone());
-        app.session
-            .edit("Add Layer Mask", move |doc, _| {
-                let layer = doc.layer_mut(layer_id).ok_or(photocraft_engine::EngineError::NoLayer(layer_id))?;
-                layer.mask = Some(LayerMask { surface: selection, ..LayerMask::reveal_all() });
-                Ok(())
-            })
+        // `frame: false` opts out of the implicit place-into-the-active-layer's-frame behaviour: the
+        // returned image is a free layer, honouring the manifest's smartObject:false (a frame would
+        // force Smart Object content regardless of that flag).
+        let placed = photocraft_engine::file_cmds::place_bytes(&mut app.session, TIFF_NAME, bytes, None, &json!({"fit": false, "smartObject": false, "frame": false}))
             .map_err(|error| error.to_string())?;
+        let layer = placed.get("layer").and_then(Value::as_u64).ok_or_else(|| "PhotoCraft did not return the new external-editor layer id".to_string())?;
+        app.session.execute("layer.renameLayer", json!({"layer": layer, "name": pending.tool.name, "coalesce": coalesce.clone()})).map_err(|error| error.to_string())?;
+        // When the source document had a selection, attach it to the returned layer as an editable
+        // mask (the ai_cmds.rs pattern). Pixels outside the selection then composite from the layers
+        // below, so the plug-in effect cannot touch them, and the mask stays adjustable. No selection
+        // leaves the layer unmasked (whole-canvas) as before.
+        if let Some(selection) = pending.selection.clone() {
+            let layer_id = LayerId(layer);
+            app.session.coalesce_request = Some(coalesce.clone());
+            app.session
+                .edit("Add Layer Mask", move |doc, _| {
+                    let layer = doc.layer_mut(layer_id).ok_or(photocraft_engine::EngineError::NoLayer(layer_id))?;
+                    layer.mask = Some(LayerMask { surface: selection, ..LayerMask::reveal_all() });
+                    Ok(())
+                })
+                .map_err(|error| error.to_string())?;
+        }
+        app.session.coalesce_request = None;
+        Ok(layer)
+    })();
+    if let Some(prev) = prev_active {
+        app.session.set_active(prev);
     }
-    app.session.coalesce_request = None;
-    Ok(layer)
+    outcome
 }
 
 pub(crate) fn enabled(app: &PhotocraftApp, tool: &Tool) -> bool {
@@ -469,5 +494,83 @@ mod tests {
         // The whole canvas should now be the red result (corner pixel (0,0)).
         let after = photocraft_compose::flatten_to_surface(&doc, doc.pixel_format(), None).read_region(bounds);
         assert!(after[0] > 0.99 && after[1] < 0.01 && after[2] < 0.01, "whole canvas should be the red result");
+    }
+
+    /// A round-trip harness: an app with a fresh 8×6 RGB document, real TIFF import/export, and a
+    /// mock editor session that returns a red-filled copy of the document once per launch.
+    fn round_trip_harness() -> Box<PhotocraftApp> {
+        let mut app = PhotocraftApp::new(
+            Session::new(),
+            crate::Services {
+                import: Some(Box::new(|name, bytes, opts| {
+                    photocraft_io::import_with_options(name, bytes, opts)
+                        .map(|r| (r.document, r.warnings))
+                        .map_err(|e| e.to_string())
+                })),
+                export: Some(Box::new(|doc, path, _| {
+                    photocraft_io::export(doc, path, &Default::default())
+                        .map(|r| (r.bytes, r.warnings))
+                        .map_err(|e| e.to_string())
+                })),
+                ..Default::default()
+            },
+        );
+        app.run("file.new", json!({"width": 8, "height": 6, "depth": 8, "mode": "rgb", "background": "#207080"})).unwrap();
+        let original = app.session.active().unwrap().doc.clone();
+        let mut result_doc = (*original).clone();
+        let bounds = original.bounds();
+        for layer in result_doc.layers.iter_mut() {
+            if let Some(surface) = layer.surface_mut() {
+                surface.fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+            }
+        }
+        let result_tiff = photocraft_io::export(&result_doc, "result.tif", &Default::default()).unwrap().bytes;
+        struct MockSession { result: Option<Result<Vec<u8>, String>> }
+        impl crate::ExternalEditorSession for MockSession {
+            fn poll(&mut self) -> Option<Result<Vec<u8>, String>> {
+                self.result.take()
+            }
+        }
+        app.services.external_editor = Some(Box::new(move |_tool, _bytes, _params, _selection| Ok(Box::new(MockSession { result: Some(Ok(result_tiff.clone())) }))));
+        app
+    }
+
+    /// Switching tabs while the editor runs must not discard the edited result: the result belongs
+    /// to the document the session started from, wherever that document sits in the tab order.
+    #[test]
+    fn result_imports_into_its_source_document_when_another_tab_is_active() {
+        let mut app = round_trip_harness();
+        let source_id = app.session.active().unwrap().doc.id;
+        let tool = test_tool();
+        let ctx = egui::Context::default();
+        begin(&mut app, &ctx, tool).unwrap();
+        // Switch to a second document while the editor is running. `file.new` gives it a background
+        // layer, so "untouched" below means it still has exactly that one layer (no result leaked in).
+        app.run("file.new", json!({"width": 8, "height": 6, "depth": 8, "mode": "rgb", "background": "#207080"})).unwrap();
+        assert_ne!(app.session.active().unwrap().doc.id, source_id, "the second document must be active");
+        poll(&mut app, &ctx);
+        let source = app.session.documents().iter().find(|st| st.doc.id == source_id).expect("source document still open");
+        assert_eq!(source.doc.layers.len(), 2, "the result must be imported into its source document even when another tab is active");
+        let other = app.session.active().unwrap();
+        assert_eq!(other.doc.layers.len(), 1, "the active document must be untouched");
+    }
+
+    /// Two consecutive runs of the same tool must stay separate history steps: one Undo reverts
+    /// only the second run, not both.
+    #[test]
+    fn consecutive_runs_of_the_same_tool_stay_separate_history_steps() {
+        let mut app = round_trip_harness();
+        let tool = test_tool();
+        let ctx = egui::Context::default();
+        begin(&mut app, &ctx, tool).unwrap();
+        poll(&mut app, &ctx);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), 2, "run 1 adds its layer");
+        begin(&mut app, &ctx, tool).unwrap();
+        poll(&mut app, &ctx);
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), 3, "run 2 adds its layer");
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), 2, "one undo must revert only the second run");
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.layers.len(), 3, "redo must restore the second run");
     }
 }

@@ -230,14 +230,23 @@ fn tiff_outputs(dir: &Path, input: &Path, started: SystemTime) -> Vec<(PathBuf, 
 /// `WatchedOutput`: wait for the editor to close, then watch the fixed folder until a new TIFF is
 /// stable (unchanged across [`OUTPUT_STABLE_POLLS`] polls) and return it.
 fn wait_for_watched_output(mut child: Child, dir: PathBuf, input: PathBuf) -> Result<Vec<u8>, String> {
+    wait_for_watched_output_with(child, dir, input, OUTPUT_WAIT_TIMEOUT)
+}
+
+/// The wait timeout counts from the moment the editor closes, not from the moment the session
+/// starts: editing time must not eat into the post-exit wait for the saved TIFF.
+fn wait_for_watched_output_with(mut child: Child, dir: PathBuf, input: PathBuf, timeout: Duration) -> Result<Vec<u8>, String> {
     let started = SystemTime::now();
-    let deadline = std::time::Instant::now() + OUTPUT_WAIT_TIMEOUT;
+    let mut deadline: Option<std::time::Instant> = None;
     let mut previous: Option<(PathBuf, u64, Option<SystemTime>)> = None;
     let mut stable_polls = 0usize;
     let mut child_status = None;
     loop {
         if child_status.is_none() {
-            child_status = child.try_wait().ok().flatten();
+            if let Some(status) = child.try_wait().ok().flatten() {
+                child_status = Some(status);
+                deadline = Some(std::time::Instant::now() + timeout);
+            }
         }
         let candidates = tiff_outputs(&dir, &input, started);
         let candidate = candidates.first().cloned();
@@ -255,7 +264,7 @@ fn wait_for_watched_output(mut child: Child, dir: PathBuf, input: PathBuf) -> Re
             }
             return Err("The editor closed without saving a new TIFF in its work folder".into());
         }
-        if child_status.is_some() && std::time::Instant::now() >= deadline {
+        if child_status.is_some() && deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             return Err("No saved TIFF appeared in the work folder within the wait timeout".into());
         }
         thread::sleep(RETURN_POLL_INTERVAL);
@@ -362,5 +371,34 @@ mod tests {
         let bytes = result.expect("a result arrived within 10s").expect("the round trip reported no error");
         assert_eq!(bytes, result_bytes, "the returned bytes must be exactly what the launcher wrote");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The wait timeout counts from the moment the editor closes, not from the moment the session
+    /// starts: an edit longer than the timeout must not eat the post-exit wait for the saved TIFF.
+    #[test]
+    fn watched_output_timeout_counts_from_editor_exit_not_session_start() {
+        let root = std::env::temp_dir().join(format!("photocraft-timeout-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test folder");
+        let input = root.join("input.tif");
+        fs::write(&input, b"input").expect("input TIFF");
+        let result_file = root.join("result.tif");
+        fs::write(&result_file, b"edited result").expect("result file");
+        // The launcher "edits" for longer than the wait timeout, then saves a new TIFF beside the
+        // input and exits.
+        let launcher = root.join("launcher.sh");
+        fs::write(&launcher, format!("#!/bin/sh\nsleep 2.5\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result_file.display())).expect("launcher");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
+        }
+        let child = Command::new(&launcher).arg(&input).spawn().expect("launcher starts");
+        // Timeout 2s < the 2.5s edit: before the fix the deadline expired during editing and the
+        // saved TIFF was rejected; now the wait starts when the editor closes.
+        let result = wait_for_watched_output_with(child, root.clone(), input.clone(), Duration::from_secs(2));
+        let _ = fs::remove_dir_all(&root);
+        let bytes = result.expect("the saved TIFF must be imported despite the long edit");
+        assert_eq!(bytes, b"edited result");
     }
 }
