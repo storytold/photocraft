@@ -53,3 +53,31 @@ fn the_toggle_is_no_edit_of_the_document() {
     s.execute("view.lockSlices", json!({"on": true})).unwrap();
     assert_eq!(state(&s), before);
 }
+
+/// A saved file keeps the id of its document: opening it again finds no lock left behind.
+#[test]
+fn a_closed_document_opens_unlocked_again() {
+    let mut s = crate::session();
+    new_document(&mut s);
+    s.execute("view.lockSlices", json!({"on": true})).unwrap();
+    let index = s.active_index().unwrap();
+    let doc = Document::clone(&s.close(index).unwrap().doc);
+    let id = doc.id;
+    s.add_document(doc, None);
+    assert_eq!(s.active().unwrap().doc.id, id);
+    expect_locked(&mut s, false);
+}
+
+/// Not measured, so as before: the copy of a locked document is locked too, but not together with it.
+#[test]
+fn a_duplicate_starts_with_the_lock_of_its_source() {
+    let mut s = crate::session();
+    let source = new_document(&mut s);
+    s.execute("view.lockSlices", json!({"on": true})).unwrap();
+    s.execute("image.duplicate", json!({})).unwrap();
+    assert_ne!(s.active().unwrap().doc.id, source);
+    expect_locked(&mut s, true);
+    s.execute("view.lockSlices", json!({"on": false})).unwrap();
+    show(&mut s, source);
+    expect_locked(&mut s, true);
+}
