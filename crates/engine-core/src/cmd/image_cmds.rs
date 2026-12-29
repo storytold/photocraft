@@ -1284,8 +1284,7 @@ fn crop(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Image › Reveal All's crop: as `image.crop` with Delete Cropped Pixels off, but the Background
-/// stays a Background and an extension takes the background colour (Reveal All keeps its own
-/// behaviour; only the Crop tool's was measured, #10867).
+/// stays a Background and an RGB extension takes white (#30428).
 pub(crate) fn crop_keeping_background(s: &mut Session, p: &Value) -> Result<Value> {
     crop_with(s, p, true)
 }
@@ -1370,7 +1369,7 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
         return Err(EngineError::Other("nothing to crop: pass x/y/width/height or make a selection".into()));
     }
     s.set_sampler_map(target.sampler_map(r));
-    let extension = crop_extension(s);
+    let extension = if keep_background && s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb) { [1.0; 4] } else { crop_extension(s) };
     // Only the Crop tool's frame (an explicit rectangle) resizes a canvas-sized artboard; a
     // selection crop leaves boards as they are.
     let tool_frame = explicit.is_some();
@@ -2408,7 +2407,13 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     // channels, guides and paths are copied.
     doc.selection = None;
     doc.id = photocraft_doc::DocId::fresh();
-    doc.name = p.get("name").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| format!("{} copy", d.doc.name));
+    let untitled = || crate::file_cmds::untitled_name("Untitled", |n| s.documents().iter().any(|d| d.doc.name == n) || s.held_open_named(n));
+    // An empty name is named like a new document, as File > New does.
+    doc.name = match p.get("name").and_then(Value::as_str) {
+        Some("") => untitled(),
+        Some(name) => name.to_string(),
+        None => format!("{} copy", d.doc.name),
+    };
     if p.get("mergedOnly").and_then(Value::as_bool).unwrap_or(false) {
         let buf = flatten_whole(&doc, "image.duplicate")?;
         let fmt = doc.pixel_format();
@@ -2427,6 +2432,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // Don't carry dangling comp state into a single-layer flattened document.
         doc.layer_comps.clear();
         doc.last_applied_comp = None;
+        doc.layout_comp = None;
         doc.last_document_state = None;
         // Likewise, variables drove template layers that no longer exist: drop the whole
         // binding set (defs, data sets and the active index) on the flattened copy.

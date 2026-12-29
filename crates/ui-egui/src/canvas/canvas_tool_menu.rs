@@ -2379,7 +2379,14 @@ pub fn engine_call(app: &PhotocraftApp, menu: &CanvasToolMenu, command: &str) ->
         let selected = crate::guide_select::selected(app);
         return match command {
             GUIDE_EDIT => ("view.editGuide".into(), json!({})),
-            GUIDE_CLEAR => ("view.deleteGuide".into(), selected.map_or(json!({}), |(v, i)| crate::guide_select::delete_params(v, i))),
+            GUIDE_CLEAR => {
+                let params = selected.map_or(json!({}), |(v, i)| {
+                    let mut params = crate::guide_select::delete_params(v, i);
+                    params["selected"] = json!(true);
+                    params
+                });
+                ("view.deleteGuide".into(), params)
+            }
             _ => (command.into(), json!({})),
         };
     }
@@ -3525,6 +3532,9 @@ pub fn entries(app: &PhotocraftApp, menu: &CanvasToolMenu) -> Vec<Entry<String>>
         // The same label as Edit › Fade (#13803).
         let text = if shown == "Fade…" {
             crate::menus::fade_label(app)
+        } else if command == "filter.lastFilter" {
+            // The name of the filter it repeats, as Filter › Last Filter reads (#30205).
+            crate::menus::last_filter_label(app)
         } else {
             match shown {
                 // Spelled out so `cargo xtask i18n-coverage` lists the new label.
@@ -3799,6 +3809,9 @@ mod path_selection_nothing_selected_tests;
 
 #[cfg(test)]
 mod make_selection_dialog_tests;
+
+#[cfg(test)]
+mod last_filter_row_tests;
 
 #[cfg(test)]
 mod make_selection_labels_tests;
