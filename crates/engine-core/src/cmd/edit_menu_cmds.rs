@@ -271,13 +271,51 @@ fn pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
     pixel_layer_id(s, id)
 }
 
-/// [`pixel_layer`] that is also not hidden by its own eye (#29665): Content-Aware Scale's precondition for a call
-/// with no named layer, which the menu and the plan behind the command and its preview share. A layer its group
-/// hides was not measured.
+/// The active layer if Content-Aware Scale can take it, a precondition for a call with no named layer that the menu
+/// and the plan behind the command and its preview share: a pixel layer that its locks allow
+/// ([`content_aware_scale_locked`]), not hidden by its own eye (#29665), with its pixels targeted rather than its
+/// mask, in a document that is not Indexed Color ([`content_aware_scale_target`]). A layer its group hides was not
+/// measured.
 pub(crate) fn visible_pixel_layer(s: &Session) -> std::result::Result<LayerId, String> {
-    let id = pixel_layer(s)?;
-    let hidden = s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| !l.visible);
-    if hidden { Err("the active layer is hidden".into()) } else { Ok(id) }
+    let d = s.active().ok_or("no document open")?;
+    let id = d.active_layer.ok_or("no active layer")?;
+    any_pixel_layer_id(s, id)?;
+    if let Some(why) = content_aware_scale_locked(&d.doc, id) {
+        return Err(why);
+    }
+    if d.doc.layer(id).is_some_and(|l| !l.visible) {
+        return Err("the active layer is hidden".into());
+    }
+    content_aware_scale_target(s, id)?;
+    Ok(id)
+}
+
+/// Content-Aware Scale's lock rule, measured (#30944): Lock all refuses. Without a selection the layer's content is
+/// scaled and moves, so Lock position refuses and Lock image pixels doesn't; with a selection only the selected pixels
+/// change in place, so Lock image pixels refuses and Lock position doesn't, as for Warp and Free Transform (#28136).
+/// Lock transparent pixels doesn't refuse. Locks a group passes down count; the Background's own position lock
+/// doesn't (it takes Content-Aware Scale only with a selection). `Some(reason)` when refused.
+pub(crate) fn content_aware_scale_locked(doc: &Document, id: LayerId) -> Option<String> {
+    let l = doc.layer(id)?;
+    let mut locks = doc.effective_locks(id);
+    if doc.is_background(id) {
+        locks.position = crate::transform_cmds::group_locks(doc, id).position;
+    }
+    let refused = locks.all || if doc.selection.is_some() { locks.pixels } else { locks.position };
+    refused.then(|| format!("the layer \"{}\" is locked", l.name))
+}
+
+/// Content-Aware Scale scales a layer's pixels: not while the active layer's mask is targeted, and not in an Indexed
+/// Color document, with or without a selection (#30944, measured).
+fn content_aware_scale_target(s: &Session, id: LayerId) -> std::result::Result<(), String> {
+    let d = s.active().ok_or("no document open")?;
+    if d.active_layer == Some(id) && crate::pattern_cmds::layer_mask_targeted(s) {
+        return Err("a layer mask is the target: Content-Aware Scale works on the layer's pixels".into());
+    }
+    if d.doc.mode == photocraft_doc::ColorMode::Indexed {
+        return Err("Content-Aware Scale is not available in an Indexed Color document".into());
+    }
+    Ok(())
 }
 
 /// `id` if it is an unlocked pixel layer of the active document.
@@ -292,12 +330,18 @@ pub(crate) fn pixel_layer_id(s: &Session, id: LayerId) -> std::result::Result<La
     Ok(id)
 }
 
-/// `id` if Content-Aware Scale can scale it: an unlocked pixel layer, and on the Background only selected pixels, as the
-/// Edit menu has it (#30946). A run is refused by this. The command's `enabled` check leaves the Background's selection
-/// out: the app greys the entry itself, and tells by that check that a selection or a normal layer is all that is missing.
+/// `id` if Content-Aware Scale can scale it: a pixel layer its locks allow ([`content_aware_scale_locked`]), its
+/// pixels targeted in a document that is not Indexed Color ([`content_aware_scale_target`]), and on the Background
+/// only selected pixels, as the Edit menu has it (#30946). A run is refused by this. The command's `enabled` check
+/// leaves the Background's selection out: the app greys the entry itself, and tells by that check that a selection or
+/// a normal layer is all that is missing.
 pub(crate) fn content_aware_scale_layer(s: &Session, id: LayerId) -> std::result::Result<LayerId, String> {
-    let id = pixel_layer_id(s, id)?;
+    let id = any_pixel_layer_id(s, id)?;
     let doc = &s.active().ok_or("no document open")?.doc;
+    if let Some(why) = content_aware_scale_locked(doc, id) {
+        return Err(why);
+    }
+    content_aware_scale_target(s, id)?;
     if doc.is_background(id) && doc.selection.is_none() {
         return Err("the Background needs a selection to scale".into());
     }
@@ -706,3 +750,7 @@ mod fade_smart_filter_tests;
 #[cfg(test)]
 #[path = "edit_menu_cmds/content_aware_scale_selection_follows_tests.rs"]
 mod content_aware_scale_selection_follows_tests;
+
+#[cfg(test)]
+#[path = "edit_menu_cmds/content_aware_scale_availability_tests.rs"]
+mod content_aware_scale_availability_tests;
