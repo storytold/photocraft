@@ -299,7 +299,8 @@ pub struct VariablesDialog {
     apply: Option<usize>,
     /// The values the dialog opened with, which Alt+Reset restores; handed to the form on its first pass.
     opening: Option<VariablesState>,
-    /// The document's layers as they were when the dialog opened, for a new data set's starting values.
+    /// The document's layers as they were when the dialog opened, or after its last successful Apply, for a new data
+    /// set's starting values.
     now: HashMap<u64, LayerNow>,
     /// The names of the variables the document held when the dialog opened.
     saved: HashSet<String>,
@@ -846,11 +847,12 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     if let Some((index, state)) = pending {
         match save(app, &state, Some(index)) {
             Ok(()) => {
-                let applied = app.session.active().map(|st| VariablesState::from_doc(&st.doc, state.page));
-                if let (Some(mut fresh), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
+                let applied = app.session.active().map(|st| (VariablesState::from_doc(&st.doc, state.page), layer_states(&st.doc)));
+                if let (Some((mut fresh, now)), Some(dialog)) = (applied, app.framework.dialogs.get_mut::<VariablesDialog>()) {
                     fresh.cur = state.cur;
                     fresh.clamp();
                     dialog.state = fresh;
+                    dialog.now = now;
                 }
             }
             Err(error) => app.ui.status = error,

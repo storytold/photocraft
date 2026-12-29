@@ -211,3 +211,24 @@ fn layer_states_lists_visibility_and_text() {
     assert_eq!(now[&photo], LayerNow { visible: true, text: None });
     assert_eq!(now[&title], LayerNow { visible: true, text: Some("Hi\nthere".into()) });
 }
+
+/// Review of #34224: Apply changes the document while the dialog stays open, so a variable added after an Apply
+/// starts from the document as Apply left it (here: the layer Apply hid), not as it was when the dialog opened.
+#[test]
+fn a_variable_added_after_apply_starts_from_the_applied_document() {
+    let (mut app, [_, badge, _]) = app("Hello", true);
+    define(&mut app, vec![def("Badge", badge, "visibility")]);
+    app.session
+        .execute("image.variables.dataSets", json!({"dataSets": [{"name": "Hide", "values": [{"variable": "Badge", "kind": "visibility", "value": false}]}]}))
+        .unwrap();
+    let mut h = open(app);
+    h.state_mut().framework.dialogs.get_mut::<VariablesDialog>().expect("the Variables dialog is open").apply = Some(0);
+    let ctx = h.ctx.clone();
+    take(h.state_mut(), &ctx);
+    h.run_steps(2);
+    assert!(!layer_states(&h.state().session.active().unwrap().doc)[&badge].visible, "Apply hid the layer");
+    state(&mut h).defs.push(VarDef { name: "Shown".into(), layer: badge, ty: "visibility".into(), method: fit(), align: center(), clip: false });
+    h.run_steps(3);
+    let got = values(&mut h, 0);
+    assert_eq!(got.iter().find(|(n, _)| n == "Shown").map(|(_, v)| v.clone()), Some(flag(false)));
+}
