@@ -98,7 +98,7 @@ fn clone_source_toggle_uses_the_existing_panel_command_in_both_directions() {
     assert!(!crate::panel_docking::is_shown(h.state(), "brushSettings"));
     h.get_by_role_and_label(Role::Button, PANEL).click();
     h.run_steps(3);
-    assert!(!crate::panel_docking::is_shown(h.state(), "cloneSource"));
+    assert!(!crate::panel_docking::is_front(h.state(), "cloneSource"), "the button collapses it to its icon");
     assert!(!clone_source_is_on(&h));
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.panel.cloneSource", json!({"show": true})).unwrap();
@@ -106,7 +106,7 @@ fn clone_source_toggle_uses_the_existing_panel_command_in_both_directions() {
     assert!(clone_source_is_on(&h));
     h.get_by_role_and_label(Role::Button, PANEL).click();
     h.run_steps(3);
-    assert!(!crate::panel_docking::is_shown(h.state(), "cloneSource"), "the button reads the panel's current state");
+    assert!(!crate::panel_docking::is_front(h.state(), "cloneSource"), "the button reads the panel's current state");
     assert!(!clone_source_is_on(&h));
     assert!(!h.state().ui.status_error, "{}", h.state().ui.status);
 }

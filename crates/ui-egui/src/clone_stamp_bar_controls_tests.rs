@@ -49,7 +49,8 @@ fn clone_stamp_toggle_tracks_clone_source_without_changing_brush_settings() {
     for (shown, expected) in [(true, Toggled::True), (false, Toggled::False)] {
         h.get_by_role_and_label(Role::Button, SOURCE).click();
         h.run_steps(3);
-        assert_eq!(crate::panel_docking::is_shown(h.state(), "cloneSource"), shown);
+        // The panel opens from its icon; the button closing it collapses it and the icon stays.
+        assert_eq!(crate::panel_docking::is_front(h.state(), "cloneSource"), shown);
         assert_eq!(toggled(&h, SOURCE), Some(expected));
         assert_eq!(toggled(&h, BRUSH), Some(Toggled::True));
     }
@@ -68,6 +69,8 @@ fn clone_stamp_toggle_matches_window_menu_for_a_collapsed_flyout() {
         ("window.panel.cloneSource", json!({"show": true})),
         ("window.panel.dock", json!({"panel": ID, "side": "start"})),
         ("window.panel.iconic", json!({"panel": ID, "iconic": true})),
+        // It opens from its icon now, so the flyout starts open: close it to start from the collapsed icon.
+        ("window.panel.cloneSource", json!({"show": false})),
     ] {
         crate::menus::invoke(h.state_mut(), &ctx, command, params).unwrap();
     }
