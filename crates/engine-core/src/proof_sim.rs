@@ -322,7 +322,7 @@ impl InkProof {
         let mut shown = vec![0.0f32; texels.len()];
         let done = match self.plate {
             Some(plate) => {
-                for (ink, px) in inks.chunks_exact(INK_PIXEL).zip(shown.chunks_exact_mut(4)) {
+                for (ink, px) in inks.as_chunks::<INK_PIXEL>().0.iter().zip(shown.as_chunks_mut::<4>().0) {
                     px[..3].fill((1.0 - ink[usize::from(plate)]).clamp(0.0, 1.0));
                     px[3] = ink[4];
                 }
@@ -356,7 +356,7 @@ fn reduce_inks(inks: &[f32], width: usize, factor: usize, sampled: bool) -> Vec<
             }
             let (mut sum, mut count) = ([0.0f32; INK_PIXEL], 0);
             for line in rows.chunks_exact(row) {
-                for px in line[x * INK_PIXEL..].chunks_exact(INK_PIXEL).take(factor) {
+                for px in line[x * INK_PIXEL..].as_chunks::<INK_PIXEL>().0.iter().take(factor) {
                     for (s, ink) in sum.iter_mut().zip(&px[..4]) {
                         *s += ink * px[4];
                     }
