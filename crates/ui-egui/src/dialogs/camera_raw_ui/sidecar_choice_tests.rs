@@ -369,17 +369,17 @@ fn enabling_sidecars_after_queueing_applies_and_preserves_the_unshown_crop() {
         app.run("prefs.set", json!({"values": {"rawDefaults.writeXmpSidecars": true, "rawDefaults.ignoreXmpSidecars": false}})).unwrap();
 
         if save_only {
-            // Edited, so that Done writes it.
-            filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
-            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 17}}})).unwrap().unwrap();
+            // Rated with the shown one, so that Done writes it though it was never shown.
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}}})).unwrap().unwrap();
+            menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
             let reply = done(&mut app, &ctx).unwrap();
-            assert_eq!(reply["saved"], json!(["IMG_0101.xmp"]));
+            assert_eq!(reply["saved"], json!(["IMG_0100.xmp", "IMG_0101.xmp"]));
             let writes = written.lock().unwrap();
-            let [(path, bytes)] = writes.as_slice() else { panic!("expected one sidecar write") };
+            let [_, (path, bytes)] = writes.as_slice() else { panic!("expected two sidecar writes") };
             assert_eq!(path, &second_sidecar);
             let mut saved = CameraRaw::default();
             assert_eq!(load(&mut saved, bytes).unwrap().crop, Some(crop));
-            assert_eq!((saved.exposure, saved.contrast), (settings.exposure, 17.0));
+            assert_eq!(saved.exposure, settings.exposure);
         } else {
             let opened = menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
             assert_eq!(opened["opened"].as_array().map(Vec::len), Some(2));

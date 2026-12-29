@@ -251,6 +251,8 @@ pub struct Redevelop {
     /// The dialog's Open started this, from these settings: if the re-develop fails, the raw goes
     /// back to the filmstrip to be tried again or cancelled.
     back_to_filmstrip: Option<CameraRaw>,
+    /// Its sidecar was written before the re-develop: back in the filmstrip, the raw still knows.
+    saved: bool,
     /// The raw was the one the dialog showed at Open: once the re-develop lands, its settings are
     /// the ones Apply Previous Settings gives.
     remember: bool,
@@ -339,6 +341,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
         }
         photocraft_engine::jobs::Started::Job(job) => {
             let defaults = app.session.prefs().raw_defaults.clone();
+            let saved = super::filmstrip::sidecar_saved(app, raw.document);
             app.raw_redevelop.push(Redevelop {
                 job,
                 params: params.clone(),
@@ -346,6 +349,7 @@ pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: 
                 filter_step: false,
                 defaults,
                 back_to_filmstrip: None,
+                saved,
                 remember: false,
                 notify_open: false,
             });
@@ -487,6 +491,7 @@ fn finish_open_raw(
                 filter_step: true,
                 defaults: d.clone(),
                 back_to_filmstrip: None,
+                saved: false,
                 remember: false,
                 notify_open: false,
             });
@@ -671,6 +676,7 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
             {
                 let mut held = super::filmstrip::HeldRaw::new(app, pending.raw);
                 held.kept = Some((pending.params, original));
+                held.saved = pending.saved;
                 app.raw_shelf.push(held);
             }
             app.sync_views();

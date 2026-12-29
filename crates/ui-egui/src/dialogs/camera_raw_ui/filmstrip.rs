@@ -24,8 +24,9 @@ pub struct HeldRaw {
     /// Its settings and the settings it started from (its sidecar's, or the defaults) once it
     /// has been shown and left for another (`None`: not edited yet).
     pub(super) kept: Option<(CameraRaw, CameraRaw)>,
-    /// A Done that stayed open wrote its sidecar: the next one writes it again, also when the edit was taken back.
-    saved: bool,
+    /// A Done that stayed open or an Open that failed wrote its sidecar: the next one writes it again, also when the edit
+    /// was taken back.
+    pub(super) saved: bool,
     /// The filmstrip thumbnail until it is first handed to the workspace, then its texture.
     pub(super) thumb: Option<egui::ColorImage>,
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
@@ -564,6 +565,11 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.sync_views();
 }
 
+/// Whether this dialog already wrote the sidecar of the raw `document`: what it read from there is not on disk any more.
+pub(super) fn sidecar_saved(app: &PhotocraftApp, document: photocraft_doc::DocId) -> bool {
+    app.raw_shelf.iter().any(|held| held.saved && held.raw.document == document)
+}
+
 /// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
     use super::sidecar::{Stored, marks_changed, store_sidecar};
@@ -576,7 +582,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
-    let shown_saved = app.raw_shelf.iter().any(|held| held.saved && held.raw.document == raw.document);
+    let shown_saved = sidecar_saved(app, raw.document);
     let mut raws = vec![(raw.clone(), settings.clone(), shown_edited || shown_saved)];
     for held in others {
         let mut held_raw = held.raw.clone();
@@ -595,11 +601,6 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
             .filter(|(raw, _, _)| !raw.trash)
             .map(|(raw, p, edited)| {
                 let result = store_sidecar(app, raw, p, *edited || marks_changed(raw));
-                if matches!(result, Stored::Written(_))
-                    && let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == raw.document)
-                {
-                    held.saved = true;
-                }
                 skipped_edits |= *edited && result == Stored::Skipped;
                 result
             })

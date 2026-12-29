@@ -58,7 +58,7 @@ pub(super) fn read_configured_sidecar(
 /// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
 /// written when the settings aren't the defaults or PhotoCraft's own sidecar is there, so a
 /// file reopens as it was developed. `loaded` are the settings the open started from: nothing
-/// is written when they didn't change, nor the rating and label the open read. Not for DNGs, never over a sidecar another application
+/// is written when they didn't change, nor the rating and label the open read, unless this dialog wrote it before. Not for DNGs, never over a sidecar another application
 /// wrote (Lightroom's and Bridge's hold crops, masks, ratings and keywords PhotoCraft can't keep),
 /// never for a control or MCP request (it has no authority to write beside the user's files), and
 /// never fatal: a folder that can't be written to is reported in a notice.
@@ -70,7 +70,7 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     // A rating or label given in the dialog is kept even when no setting moved. The marks the
     // open read are compared as the dialog's tile shows them, so a label it has no colour for isn't
     // a change, and a sidecar saved elsewhere since the open isn't overwritten.
-    if loaded == Some(params) && !marks_changed(raw) {
+    if loaded == Some(params) && !marks_changed(raw) && !super::filmstrip::sidecar_saved(app, raw.document) {
         return;
     }
     store_sidecar(app, raw, params, true);
@@ -136,6 +136,9 @@ pub(super) fn store_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
     if let Err(e) = write(&sidecar, &bytes) {
         crate::notices::error(app, crate::i18n::fmt(tl!("Could not write {name}: {error}"), &[("name", &name), ("error", &e)]));
         return Stored::Failed;
+    }
+    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == raw.document) {
+        held.saved = true;
     }
     Stored::Written(name)
 }
