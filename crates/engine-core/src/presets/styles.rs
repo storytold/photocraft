@@ -221,7 +221,46 @@ fn targets(s: &Session, p: &Value) -> Vec<photocraft_doc::LayerId> {
     if let Some(id) = p.get("layer").and_then(Value::as_u64) {
         return vec![photocraft_doc::LayerId(id)];
     }
+    if let Some(id) = drop_layer(s, p) {
+        return vec![id];
+    }
     crate::layer_multi_cmds::selected(s)
+}
+
+/// The document pixel a canvas drop's `at` names: `None` without one, an error when it is not two whole numbers.
+fn drop_point(p: &Value) -> Result<Option<(i32, i32)>> {
+    let Some(at) = p.get("at").filter(|at| !at.is_null()) else { return Ok(None) };
+    let pixel = |coord: &Value| coord.as_i64().and_then(|n| i32::try_from(n).ok());
+    match at.as_array().map(Vec::as_slice) {
+        Some([x, y]) => pixel(x).zip(pixel(y)).map(Some),
+        _ => None,
+    }
+    .ok_or_else(|| bad("style.presets.apply", "`at` must be [x, y] in whole document pixels"))
+}
+
+/// The layer a style dropped on the canvas at `at` goes to: the uppermost one with content under the drop point, as for a
+/// dropped pattern or gradient (#32112). `None` keeps the selected layers, as before: no `at` or `layer`/`layers` given,
+/// a point outside the canvas, several layers selected, or a hit on an adjustment layer, an artboard or a layer with Lock
+/// All (those cases were not measured).
+fn drop_layer(s: &Session, p: &Value) -> Option<photocraft_doc::LayerId> {
+    if p.get("layers").is_some() || p.get("layer").is_some() {
+        return None;
+    }
+    let (x, y) = drop_point(p).ok().flatten()?;
+    let st = s.active()?;
+    if st.selected_layers().len() > 1 || !st.doc.bounds().contains(x, y) {
+        return None;
+    }
+    let id = super::gradients::drop_target(&st.doc, x, y)?;
+    let layer = st.doc.layer(id)?;
+    let styleable = !matches!(layer.content, photocraft_doc::LayerContent::Adjustment(_)) && layer.artboard().is_none() && !layer.locks.all;
+    styleable.then_some(id)
+}
+
+/// Whether a drop at `at` lands where only the Background is: the Background then becomes active and takes nothing.
+fn drops_on_background(s: &Session, p: &Value) -> Option<photocraft_doc::LayerId> {
+    let id = drop_layer(s, p)?;
+    s.active().is_some_and(|st| st.doc.is_background(id)).then_some(id)
 }
 
 /// Resolves each effect's pattern, plus the patterns that strokes and bevels name, copied from the library.
@@ -282,7 +321,7 @@ fn apply_to_layer(l: &mut Layer, style: &StylePreset, effects: &[Effect], add: b
 /// The Background alone takes no style (#32106), also when it is named more than once. Among several layers, or with `add`, it
 /// still becomes a normal one. Asked before a floating selection drops, so that a refused style changes nothing.
 pub(crate) fn admit_apply(s: &Session, id: &str, p: &Value) -> Result<()> {
-    if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) {
+    if id != "style.presets.apply" || p.get("add").and_then(Value::as_bool) == Some(true) || drops_on_background(s, p).is_some() {
         return Ok(());
     }
     let ids = targets(s, p);
@@ -306,6 +345,9 @@ fn check_locks(s: &Session, ids: &[photocraft_doc::LayerId]) -> Result<()> {
 /// [`check_locks`] for a call that has not run yet: `Session::admit` asks before a floating selection drops, so a
 /// refused call leaves it floating.
 pub(crate) fn locked_refusal(s: &Session, p: &Value) -> Result<()> {
+    if drops_on_background(s, p).is_some() {
+        return Ok(());
+    }
     check_locks(s, &targets(s, p))
 }
 
@@ -313,6 +355,13 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "style.presets.apply";
     let style = find_style(s, p, CMD)?.clone();
     let add = p.get("add").and_then(Value::as_bool).unwrap_or(false);
+    drop_point(p)?;
+    // A drop where only the Background is selects it and applies nothing (#32112).
+    if let Some(background) = drops_on_background(s, p) {
+        s.select_layer(background)?;
+        return Ok(json!({"layers": [], "style": style.name}));
+    }
+    let dropped = drop_layer(s, p);
     let ids = targets(s, p);
     if ids.is_empty() {
         return Err(bad(CMD, "no target layers"));
@@ -320,7 +369,11 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     check_locks(s, &ids)?;
     // Pattern overlays name their pattern; resolve to library patterns copied into the document.
     let (effects, pats) = resolve_style_effects(s, &style.effects)?;
-    s.edit("Apply Style", |doc, _| {
+    s.edit("Apply Style", |doc, active| {
+        // The layer a drop styles becomes the active one, in the same History step.
+        if dropped.is_some() {
+            *active = dropped;
+        }
         for pat in &pats {
             crate::pattern_cmds::ensure_in_doc(doc, pat);
         }
@@ -558,7 +611,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Apply Style",
             menu: &[],
             shortcut: None,
-            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects)} → {layers,style}"##,
+            params: r##"{"preset":name,"group":name?,"layers":[ids]? (takes precedence over layer),"layer":id? (default: the selected layers),"add":bool=false (⇧-click: add to the existing effects),"at":[x,y]? (a drop on the canvas at this document pixel: the uppermost layer with content there takes the style and becomes active; where only the Background is, the Background becomes active and nothing is applied (layers: []); layers/layer take precedence, and outside the canvas, with several layers selected, or on an adjustment layer, an artboard or a layer with Lock All the selected layers take it)} → {layers,style}"##,
             enabled: has_layer,
             run: apply,
             journal: true,

@@ -2425,8 +2425,15 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
         "shapes" => Act::Run("shape.presets.place".into(), shape_place(app, key, at)),
         "toolPresets" if at.is_some() => return None,
         "toolPresets" => Act::ToolPreset(key.clone()),
-        // A drop styles the active layer; a click the selected layers, Shift adding the effects.
-        _ if at.is_some() => Act::Run("style.presets.apply".into(), json!({"preset": key})),
+        // A drop on the canvas styles the layer under the pointer and makes it active (#32112); a click the selected
+        // layers, Shift adding the effects.
+        _ if at.is_some() => {
+            let mut params = json!({"preset": key});
+            if let Some(pixel) = at.and_then(|at| canvas_pixel(app, at)) {
+                params["at"] = json!(pixel);
+            }
+            Act::Run("style.presets.apply".into(), params)
+        }
         _ => Act::Run("style.presets.apply".into(), json!({"preset": key, "add": add})),
     })
 }
@@ -3486,6 +3493,9 @@ mod pattern_thumbnail_shape_tests;
 #[cfg(test)]
 #[path = "pattern_drop_tests.rs"]
 mod pattern_drop_tests;
+#[cfg(test)]
+#[path = "styles_panel_canvas_drop_tests.rs"]
+mod styles_panel_canvas_drop_tests;
 
 #[cfg(test)]
 #[path = "pattern_double_click_tests.rs"]
