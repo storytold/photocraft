@@ -440,6 +440,34 @@ fn assert_matches_reference(d: &Document) {
 
 // ---- directed tests ---------------------------------------------------------------------------
 
+thread_local! {
+    pub(super) static LAYER_PIXELS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn moving_an_opaque_photo_only_reads_the_backdrop_at_exposed_edges() {
+    let mut d = doc(40, 16);
+    d.layers.push(paper(40, 16, [0.0, 1.0, 0.0, 0.0]));
+    let cover = Rect::new(7, 0, 40, 16);
+    d.layers.push(layer(&[(cover, [1.0, 0.0, 0.0, 0.0, 1.0])]));
+    // Each render fits in a single tile on this thread.
+    let render = |doc: &Document, r: Rect| {
+        LAYER_PIXELS.set(0);
+        let pixels = crate::render(doc, r);
+        (pixels, LAYER_PIXELS.get())
+    };
+    let (covered, work) = render(&d, cover);
+    let (edge, both) = render(&d, cover.translate(-7, 0));
+    assert_ne!(edge.get(0, 0), covered.get(7, 0));
+    assert_eq!(edge.get(7, 0), covered.get(7, 0));
+    assert!(work < both, "covered {work}, exposed {both}");
+    d.layers[1].surface_mut().unwrap().write_pixel(31, 8, &[1.0, 0.0, 0.0, 0.0, 0.5]);
+    let (mixed, partial) = render(&d, cover);
+    assert!(partial > work);
+    assert_ne!(mixed.get(31, 8), covered.get(31, 8));
+    assert_matches_reference(&d);
+}
+
 #[test]
 fn opaque_pixels_keep_their_exact_inks() {
     let mut d = doc(6, 4);

@@ -37,7 +37,6 @@ mod preview;
 mod sharp_type;
 mod warp;
 
-pub(crate) use begin::moving_layers;
 #[cfg(test)]
 pub(crate) use begin::moving_texel;
 pub(crate) use begin::{HeldNotice, refuse_locked, show_held_notice};
@@ -45,7 +44,8 @@ pub use begin::{
     WARP_ONE_LAYER, begin, begin_copy, begin_distorting, begin_from_frame, begin_placed, begin_rotating, begin_scaling, begin_selection, begin_symmetry,
     begin_warp, enter_warp, hold_warp, leave_warp, warps_active_layer, warps_type,
 };
-pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_path_target};
+pub(crate) use begin::{begin_content_aware, begin_from_controls, begin_layer_warp, begin_path_target};
+pub(crate) use begin::{moving_layers, several_box};
 use clip::ClipSource;
 pub(crate) use commit::apply_waiting_warp;
 pub(crate) use commit::{
@@ -564,6 +564,9 @@ struct Follow {
     /// The Layers panel's selection when the box opened, sorted; `None` when the box doesn't
     /// follow it. Any change to it applies the box (`end_if_left`, #11101).
     selected: Option<Vec<LayerId>>,
+    /// The layer View › Show Active Layer Only showed when the covering layers were built; a change of it builds them
+    /// again, as the view's command makes no new revision.
+    view: Option<LayerId>,
 }
 
 /// Photoshop's alert when Free Transform (⌘T, Edit › Transform, the Move tool's transform controls)
@@ -670,6 +673,10 @@ pub(crate) fn settings(app: &PhotocraftApp) -> TransformSettings {
     let mut settings = app.ui.tool_options.transform.clone();
     settings.legacy = app.session.prefs().general.use_legacy_free_transform;
     settings.show_reference_point = app.session.prefs().tools.show_reference_point;
+    // A Content-Aware Scale session has a link of its own (#30922).
+    if let Some(options) = app.ui.transform.as_ref().and_then(|t| t.content_aware.as_ref()) {
+        settings.aspect_linked = options.aspect_linked;
+    }
     settings
 }
 
@@ -713,6 +720,9 @@ mod tests;
 mod background_selection_preview_tests;
 
 #[cfg(test)]
+mod selection_preview_tests;
+
+#[cfg(test)]
 mod locked_alert_text_tests;
 
 #[cfg(test)]
@@ -746,6 +756,9 @@ mod smart_object_reopen_bar_tests;
 mod position_decimals_tests;
 
 #[cfg(test)]
+mod distorted_box_fields_tests;
+
+#[cfg(test)]
 mod distorted_box_position_tests;
 
 #[cfg(test)]
@@ -756,3 +769,6 @@ mod bar_mode_key_tests;
 
 #[cfg(test)]
 mod warp_split_escape_tests;
+
+#[cfg(test)]
+mod image_rotation_tests;
