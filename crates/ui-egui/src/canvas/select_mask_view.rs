@@ -8,8 +8,9 @@
 
 use std::sync::Arc;
 
-use craft::imaging::ui::mask_view::{MaskCoverage, MaskViewRecipe, VeilMask};
-use photocraft_color::{Color, PixelFormat};
+use craft::imaging::ui::mask_view::{MaskCoverage, MaskViewMode, MaskViewRecipe, VeilMask};
+use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+use photocraft_color::{Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Fill, Layer, LayerContent, LayerId, LayerMask};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
@@ -257,17 +258,74 @@ fn veil(name: &str, color: Color, opacity: f32, mask: Option<Surface>) -> Layer 
     l
 }
 
+/// Linear-light overlay veil for opaque 8-bit RGB backdrops (#31866), keeping translucent
+/// pixels as a translucent tint so the checkerboard stays visible behind them.
+fn linear_veil_layer(doc: &Document, color: [f32; 3], opacity: f32, kind: VeilMask, coverage: &Coverage) -> Layer {
+    let bounds = doc.bounds();
+    if bounds.is_empty() {
+        return veil("Select and Mask view", Color::rgb(color[0], color[1], color[2]), opacity, None);
+    }
+    let backdrop = photocraft_compose::flatten_to_surface(doc, PixelFormat::RGBA8, None);
+    let src_lin = color.map(srgb_to_linear);
+    let mut surf = Surface::new(PixelFormat::RGBA8);
+    for tc in bounds.tiles() {
+        let rect = tc.rect().intersect(&bounds);
+        if rect.is_empty() {
+            continue;
+        }
+        let cov = coverage.values.read_region(rect);
+        let weight = |c: f32| match kind {
+            VeilMask::Everywhere => 1.0,
+            VeilMask::Coverage => c,
+            _ => 1.0 - c,
+        };
+        if cov.iter().all(|&c| (weight(c).clamp(0.0, 1.0) * opacity) <= 0.0) {
+            continue;
+        }
+        let bg = backdrop.read_region(rect);
+        let mut out = vec![0.0f32; cov.len() * 4];
+        for (i, &c) in cov.iter().enumerate() {
+            let alpha = (weight(c).clamp(0.0, 1.0) * opacity).clamp(0.0, 1.0);
+            if alpha <= 0.0 {
+                continue;
+            }
+            let bg_px = &bg[i * 4..i * 4 + 4];
+            let dst = &mut out[i * 4..i * 4 + 4];
+            if bg_px[3] >= 1.0 - 1e-4 {
+                for ch in 0..3 {
+                    let lin = srgb_to_linear(bg_px[ch].clamp(0.0, 1.0)) * (1.0 - alpha) + src_lin[ch] * alpha;
+                    dst[ch] = linear_to_srgb(lin.clamp(0.0, 1.0));
+                }
+                dst[3] = 1.0;
+            } else {
+                dst.copy_from_slice(&[color[0], color[1], color[2], alpha]);
+            }
+        }
+        surf.write_region(rect, &out);
+    }
+    Layer::new("Select and Mask view", LayerContent::Raster(surf))
+}
+
 /// Turn `doc` into the view `recipe` names of `coverage`.
 fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, coverage: &Coverage) {
     doc.selection = Some(coverage.surface(|v| v));
+    let linear_rgb8 = matches!(recipe.mode, MaskViewMode::Overlay | MaskViewMode::OnBlack | MaskViewMode::OnWhite)
+        && doc.mode == ColorMode::Rgb
+        && doc.depth == SampleType::U8;
     for v in &recipe.veils {
-        let mask = match v.mask {
-            VeilMask::Everywhere => None,
-            VeilMask::Coverage => Some(coverage.surface(|c| c)),
-            // The unselected area, and any mask the framework adds later: the veil covers the masked part.
-            _ => Some(coverage.surface(|c| 1.0 - c)),
+        let opacity = v.opacity * v.color.a;
+        let layer = if linear_rgb8 && opacity > 0.0 && opacity < 1.0 {
+            linear_veil_layer(doc, [v.color.r, v.color.g, v.color.b], opacity, v.mask, coverage)
+        } else {
+            let mask = match v.mask {
+                VeilMask::Everywhere => None,
+                VeilMask::Coverage => Some(coverage.surface(|c| c)),
+                // The unselected area, and any mask the framework adds later: the veil covers the masked part.
+                _ => Some(coverage.surface(|c| 1.0 - c)),
+            };
+            veil("Select and Mask view", Color::rgb(v.color.r, v.color.g, v.color.b), opacity, mask)
         };
-        doc.layers.push(veil("Select and Mask view", Color::rgb(v.color.r, v.color.g, v.color.b), v.opacity * v.color.a, mask));
+        doc.layers.push(layer);
     }
     if recipe.layer_floor.is_none() && !recipe.hide_other_layers {
         return;
@@ -291,6 +349,10 @@ fn show(doc: &mut Document, active: Option<LayerId>, recipe: &MaskViewRecipe, co
         }
     }
 }
+
+#[cfg(test)]
+#[path = "select_mask_blend_tests.rs"]
+mod select_mask_blend_tests;
 
 #[cfg(test)]
 mod tests {
@@ -334,10 +396,11 @@ mod tests {
         selected_overlay.apply(MaskViewChange::Mode(MaskViewMode::Overlay));
         selected_overlay.apply(MaskViewChange::Opacity(MaskViewMode::Overlay, 50.0));
         selected_overlay.overlay_indicates = ColorIndicates::SelectedAreas;
+        let half_linear = linear_to_srgb(0.5);
         let cases = [
-            (recipe(MaskViewMode::Overlay), white, [1.0, 0.5, 0.5, 1.0]),
-            (selected_overlay.recipe(), [1.0, 0.5, 0.5, 1.0], white),
-            (recipe(MaskViewMode::OnBlack), white, [0.5, 0.5, 0.5, 1.0]),
+            (recipe(MaskViewMode::Overlay), white, [1.0, half_linear, half_linear, 1.0]),
+            (selected_overlay.recipe(), [1.0, half_linear, half_linear, 1.0], white),
+            (recipe(MaskViewMode::OnBlack), white, [half_linear, half_linear, half_linear, 1.0]),
             (recipe(MaskViewMode::OnWhite), white, white),
             (recipe(MaskViewMode::BlackAndWhite), white, [0.0, 0.0, 0.0, 1.0]),
             (recipe(MaskViewMode::OnLayers), white, [0.0, 0.0, 0.0, 0.0]),
