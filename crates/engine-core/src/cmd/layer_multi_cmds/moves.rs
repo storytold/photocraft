@@ -582,10 +582,17 @@ pub fn moved_target(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl
 pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: impl Into<MoveAim>, wrap: Option<photocraft_geom::Rect>) -> Result<Document> {
     let aim = aim.into();
     let mut out = doc.clone();
+    // Commit skips a whole tile only for an entirely wrapping move. In a mixed group
+    // the raw delta still moves geometry, so it must still invalidate redrawable fills.
+    let stationary = wrap.is_some_and(|tile| wrapped_delta(dx, dy, tile) == (0, 0))
+        && ids.iter().all(|id| doc.layer(*id).is_some_and(|l| moves_mask_alone(l, aim) || subtree_wraps_only(l, 0)));
     for &id in ids {
         let l = out.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
         if position_locked(doc, id) {
             return Err(EngineError::Other(format!("layer \"{}\" is position-locked", l.name)));
+        }
+        if stationary {
+            continue;
         }
         if moves_mask_alone(l, aim) {
             shift_mask_alone(l, aim, dx, dy, wrap);
@@ -597,6 +604,9 @@ pub fn moved_wrapping(doc: &Document, ids: &[LayerId], dx: i32, dy: i32, aim: im
         } else if wrap.is_none() && background_moves_freely(doc, id) {
             fill_uncovered_white(l, doc.bounds(), dx, dy);
         }
+    }
+    if stationary {
+        return Ok(out);
     }
     refresh_moved_mockups(&mut out, ids, false)?;
     crate::smart_cmds::mockup::refresh_changed_calibration(doc, &mut out, &crate::jobs::JobCtx::new())?;
@@ -812,7 +822,8 @@ fn shift_shown(doc: &Document, l: &mut Layer, dx: i32, dy: i32, wrap: Option<pho
             }
             g.children.iter_mut().for_each(|c| shift_shown(doc, c, dx, dy, wrap));
         }
-        LayerContent::Adjustment(_) | LayerContent::Fill(_) | LayerContent::Filter(_) => {}
+        LayerContent::Fill(_) => crate::commands::ops::move_fill_cache(doc, l, dx, dy, mask_wrap),
+        LayerContent::Adjustment(_) | LayerContent::Filter(_) => {}
     }
 }
 

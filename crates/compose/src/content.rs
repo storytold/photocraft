@@ -326,8 +326,15 @@ pub fn render_fill_content(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pa
 /// document's fill layers in [`pattern::PatternSpace::of_pixels`] of the document, so they are
 /// what the compositor shows for the layer.
 pub fn render_fill_content_in(layer: &Layer, f: &Fill, canvas: Rect, patterns: &[Pattern], space: pattern::PatternSpace) -> Buffer {
+    let render = fill_content_renderer(f, fill_frame(layer, canvas), patterns, space);
+    render(canvas)
+}
+
+/// Like [`render_fill_content_in`], but draw successive regions in document coordinates.
+/// Keep the full mask or canvas frame and the prepared pattern tile across regions.
+pub fn fill_content_renderer<'a>(f: &'a Fill, frame: Rect, patterns: &'a [Pattern], space: pattern::PatternSpace) -> impl Fn(Rect) -> Buffer + 'a {
     let prepared = pattern::PreparedPatterns::new(patterns, pattern::PREPARED_PATTERN_BYTES).in_space(space);
-    render_fill(f, canvas, fill_frame(layer, canvas), &prepared, None)
+    move |rect| render_fill(f, rect, frame, &prepared, None)
 }
 
 /// [`render_fill_content_in`] over `rect` alone, the fill still laid out as it is over `canvas`:

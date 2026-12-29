@@ -18,6 +18,7 @@ mod moves;
 mod selection;
 mod structure;
 
+pub use crate::commands::ops::moving_fill_surface;
 pub use crate::damage::{SHAPE_BOUNDS_MAX_PX, layer_bounds, same_pixels, selection_only_change, shape_pixel_bounds, shape_pixel_bounds_with, step_damage};
 use align::{align, distribute, position_locked};
 pub(crate) use moves::MOCKUP_CYCLE;

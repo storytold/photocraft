@@ -173,7 +173,8 @@ fn live_bytes(doc: &Document, ids: &[LayerId], aim: MoveAim) -> u64 {
             with_descendants(doc, &[*id])
         };
         for l in moving.iter().filter_map(|d| doc.layer(*d)) {
-            let content = l.surface().map_or(0, shift_bytes);
+            let surface = l.surface().or_else(|| photocraft_engine::layer_multi_cmds::moving_fill_surface(doc, l));
+            let content = surface.map_or(0, shift_bytes);
             let mask = l.mask.as_ref().filter(|m| m.linked).map_or(0, |m| shift_bytes(&m.surface));
             // `shift_smart` shifts a smart object's filter mask too, linked or not.
             let filter_mask = match &l.content {

@@ -428,6 +428,84 @@ pub(super) fn mask_destination(s: &Session, p: &Value, cmd: &str) -> Result<Laye
     }
 }
 
+/// The PSD importer uses a placeholder ramp for gradients without readable stops (#6272).
+/// Check the retained descriptor too: a real black-to-white gradient can be redrawn.
+fn needs_fill_pixels(doc: &Document, fill: &photocraft_doc::Fill, blocks: &[([u8; 4], std::sync::Arc<Vec<u8>>)]) -> bool {
+    use craft_psd::descriptor::{Value, VersionedDescriptor};
+    use photocraft_color::Color;
+    use photocraft_doc::Fill;
+
+    match fill {
+        Fill::Solid(_) => false,
+        // Only an id match survives pattern.rename. A tile found by name alone can
+        // disappear on the next rename, leaving no way to reproduce the imported pixels.
+        Fill::Pattern { id, .. } => photocraft_doc::pattern::find(&doc.patterns, id, "").is_none_or(|p| !p.is_paintable()),
+        Fill::Gradient { stops, .. } => {
+            if stops.as_slice() != [(0.0, Color::BLACK), (1.0, Color::WHITE)] {
+                return false;
+            }
+            let Some((_, data)) = blocks.iter().find(|(key, _)| key == b"GdFl") else { return false };
+            let Ok((block, _)) = VersionedDescriptor::parse_prefix(data) else { return false };
+            let Some(Value::Descriptor(grad) | Value::GlobalObject(grad)) = block.descriptor.get("Grad") else { return true };
+            // A variable noise gradient (GrdF = ClNs) has no colour stops. The importer also
+            // falls back to this ramp when none of the stored colours can be read.
+            let Some(Value::List(colors)) = grad.get("Clrs") else { return true };
+            !colors.iter().any(|stop| {
+                let Value::Descriptor(stop) = stop else { return false };
+                let Some(Value::Descriptor(c) | Value::GlobalObject(c)) = stop.get("Clr ") else { return false };
+                photocraft_io::blocks::color_from_desc(c).is_some()
+            })
+        }
+    }
+}
+
+enum FillMotion {
+    Redraw,
+    Canvas,
+    Layer,
+}
+
+fn fill_motion(doc: &Document, layer: &Layer, cache: &photocraft_doc::FillCache) -> FillMotion {
+    use photocraft_doc::Fill;
+
+    let LayerContent::Fill(fill) = &layer.content else { return FillMotion::Redraw };
+    if cache.fill != *fill || !needs_fill_pixels(doc, fill, &layer.psd_blocks) {
+        return FillMotion::Redraw;
+    }
+    match fill {
+        Fill::Pattern { link: true, .. } | Fill::Gradient { align: true, .. } => FillMotion::Layer,
+        _ => FillMotion::Canvas,
+    }
+}
+
+/// Imported pixels a whole-layer drag will shift, for the live preview's memory budget.
+pub fn moving_fill_surface<'a>(doc: &Document, layer: &'a Layer) -> Option<&'a photocraft_raster::Surface> {
+    let cache = layer.fill_cache.as_ref()?;
+    matches!(fill_motion(doc, layer, cache), FillMotion::Layer).then_some(&cache.surface)
+}
+
+/// Both drag and commit redraw beyond the old import bounds (#34353), unless the cache is
+/// the only rendering we have. Only a layer-relative fill follows the linked mask.
+pub(super) fn move_fill_cache(doc: &Document, layer: &mut Layer, dx: i32, dy: i32, wrap: Option<photocraft_geom::Rect>) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    let Some(cache) = &layer.fill_cache else { return };
+    match fill_motion(doc, layer, cache) {
+        FillMotion::Redraw => layer.fill_cache = None,
+        FillMotion::Canvas => {}
+        FillMotion::Layer => {
+            let surface = match wrap {
+                Some(tile) => crate::layer_multi_cmds::wrap_surface(&cache.surface, dx, dy, tile),
+                None => crate::layer_multi_cmds::shift_surface(&cache.surface, dx, dy),
+            };
+            if let Some(cache) = &mut layer.fill_cache {
+                cache.surface = surface;
+            }
+        }
+    }
+}
+
 /// Move a layer's pixels, linked mask and type by whole pixels (vectors move via
 /// `vector_cmds::translate_vectors`).
 pub fn translate_layer(doc: &Document, l: &mut Layer, dx: i32, dy: i32) {
@@ -469,6 +547,7 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
+        LayerContent::Fill(_) => move_fill_cache(doc, l, dx, dy, mask_wrap),
         LayerContent::Text(t) => {
             t.transform = photocraft_geom::Affine::translate(dx as f64, dy as f64).mul(&t.transform);
             // A whole-pixel move shifts the rendered text and its PSD position as they are.
@@ -628,6 +707,219 @@ mod tests {
 
     use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerId, StrokeFx, StrokePosition};
     use photocraft_geom::Rect;
+
+    fn preview_and_commit(doc: &photocraft_doc::Document, dx: i32, wrap: Option<Rect>) -> [photocraft_doc::Document; 2] {
+        let preview = crate::layer_multi_cmds::moved_wrapping(doc, &[doc.layers[0].id], dx, 0, false, wrap).unwrap();
+        let mut committed = doc.clone();
+        super::translate_layer_wrapped(doc, &mut committed.layers[0], dx, 0, wrap);
+        [preview, committed]
+    }
+
+    #[test]
+    fn a_moved_mask_reveals_the_fill_outside_its_imported_pixels() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, SampleType, Size};
+
+        let mut doc = Document::new("Fill", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let fill = Fill::Solid(photocraft_color::Color::BLACK);
+        let mut layer = Layer::new("Black", LayerContent::Fill(fill.clone()));
+        let bounds = Rect::new(12, 2, 16, 6);
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(bounds, &[0.0, 0.0, 0.0, 1.0]);
+        layer.fill_cache = Some(FillCache { fill, surface });
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(bounds, &[1.0]);
+        layer.mask = Some(mask);
+        let id = layer.id;
+        doc.layers.push(Layer::group("Group", vec![layer]));
+        let alpha = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 3, 1, 1)).px[0][3];
+        let visible = alpha(&doc, 13);
+        assert!(visible > 0.0);
+        for stationary in preview_and_commit(&doc, 0, None) {
+            assert_eq!(stationary.layer(id).unwrap().fill_cache, doc.layer(id).unwrap().fill_cache, "a zero move keeps the imported pixels");
+        }
+
+        for (dx, wrap, destination) in [(-8, None, 5), (6, Some(doc.bounds()), 3)] {
+            for moved in preview_and_commit(&doc, dx, wrap) {
+                assert_eq!(alpha(&moved, 13), 0.0, "the linked mask left the old position");
+                assert_eq!(alpha(&moved, destination), visible, "the fill shows through the moved mask");
+            }
+        }
+
+        let mut unlinked = doc.clone();
+        unlinked.layer_mut(id).unwrap().mask.as_mut().unwrap().linked = false;
+        super::translate_layer(&doc, &mut unlinked.layers[0], 0, 8);
+        assert!(unlinked.layer(id).unwrap().fill_cache.is_none(), "the fill moved even though its mask stayed put");
+        assert_eq!(alpha(&unlinked, 13), visible, "an unlinked mask stays put");
+    }
+
+    #[test]
+    fn a_whole_tile_preview_keeps_the_import_only_when_the_whole_group_wraps() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, SampleType, Size};
+
+        let mut doc = Document::new("Tile", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let fill = Fill::Solid(photocraft_color::Color::BLACK);
+        let mut layer = Layer::new("Imported", LayerContent::Fill(fill.clone()));
+        layer.fill_cache = Some(FillCache { fill, surface: photocraft_raster::Surface::new(doc.pixel_format()) });
+        let id = layer.id;
+        let mut sibling = Layer::raster("Pixels", doc.pixel_format());
+        let other = sibling.id;
+        doc.layers.push(Layer::group("Group", vec![layer.clone(), sibling.clone()]));
+        let preview = |d: &Document, wrap| crate::layer_multi_cmds::moved_wrapping(d, &[d.layers[0].id], -16, 16, false, wrap).unwrap();
+        let tile = Some(doc.bounds());
+        assert!(preview(&doc, tile).layer(id).unwrap().fill_cache.is_some());
+        assert!(preview(&doc, None).layer(id).unwrap().fill_cache.is_none(), "a free move uses the raw delta");
+
+        sibling.effects.reference = Some((3.0, 2.0));
+        doc.layers = vec![Layer::group("Mixed", vec![layer, sibling])];
+        let mut session = crate::session();
+        let root = doc.layers[0].id;
+        session.add_document(doc.clone(), None);
+        session.execute("layer.translate", json!({"layer":root, "dx":-16, "dy":16, "wrap":true})).unwrap();
+        for mixed in [&preview(&doc, tile), &session.active().unwrap().doc] {
+            assert_eq!(mixed.layer(other).unwrap().effects.reference, Some((-13.0, 18.0)));
+            assert!(mixed.layer(id).unwrap().fill_cache.is_none(), "the mixed group still moves");
+        }
+    }
+
+    #[test]
+    fn a_noise_fill_moves_its_imported_pixels_with_its_mask() {
+        use craft_psd::descriptor::{Descriptor, Id, Value, VersionedDescriptor};
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, SampleType, Size};
+
+        let doc = Document::new("Noise", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let noise = Descriptor::new("Grdn")
+            .with("GrdF", Value::Enumerated { type_id: Id::new("GrdF"), value: Id::new("ClNs") })
+            .with("ClrS", Value::Enumerated { type_id: Id::new("ClrS"), value: Id::new("RGBC") })
+            .with("Mnm ", Value::List(vec![Value::Integer(0); 4]))
+            .with("Mxm ", Value::List(vec![Value::Integer(100); 4]));
+        let data = VersionedDescriptor::new(Descriptor::new("null").with("Grad", Value::Descriptor(noise))).to_bytes();
+        let fill = photocraft_io::blocks::parse_fill(b"GdFl", &data).unwrap();
+        let mut layer = Layer::new("Noise", LayerContent::Fill(fill.clone()));
+        layer.psd_blocks.push((*b"GdFl", data.into()));
+        let bounds = Rect::new(12, 2, 16, 6);
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(bounds, &[1.0, 0.0, 0.0, 1.0]);
+        layer.fill_cache = Some(FillCache { fill: fill.clone(), surface });
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(bounds, &[1.0]);
+        layer.mask = Some(mask);
+        let id = layer.id;
+        let pixel = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 3, 1, 1)).px[0];
+
+        for (dx, wrap, destination) in [(-8, None, 5), (6, Some(doc.bounds()), 3)] {
+            let mut source = doc.clone();
+            source.layers.push(if wrap.is_some() { Layer::group("Group", vec![layer.clone()]) } else { layer.clone() });
+            for moved in preview_and_commit(&source, dx, wrap) {
+                assert_eq!(pixel(&moved, 13), [0.0; 4]);
+                assert_eq!(pixel(&moved, destination), [1.0, 0.0, 0.0, 1.0], "the imported red pixel, not a sample of the placeholder ramp");
+                assert_eq!(moved.layer(id).unwrap().psd_blocks, layer.psd_blocks);
+            }
+        }
+
+        // The same noise descriptor with Align with Layer turned off stays on the canvas.
+        let mut fixed = layer.clone();
+        let (block, _) = VersionedDescriptor::parse_prefix(&fixed.psd_blocks[0].1).unwrap();
+        let raw = VersionedDescriptor::new(block.descriptor.with("Algn", Value::Boolean(false))).to_bytes();
+        let fixed_fill = photocraft_io::blocks::parse_fill(b"GdFl", &raw).unwrap();
+        fixed.psd_blocks[0].1 = raw.into();
+        fixed.content = LayerContent::Fill(fixed_fill.clone());
+        fixed.fill_cache.as_mut().unwrap().fill = fixed_fill;
+        let mut source = doc.clone();
+        source.layers.push(fixed);
+        for moved in preview_and_commit(&source, 6, Some(doc.bounds())) {
+            let after = moved.layer(id).unwrap();
+            assert_eq!(after.fill_cache, source.layer(id).unwrap().fill_cache);
+            assert_eq!(after.mask.as_ref().unwrap().value(3, 3), 1.0, "only the linked mask wrapped");
+            assert_eq!(pixel(&moved, 3), [0.0; 4]);
+        }
+
+        // A real ramp can have exactly the same stops. It should redraw beyond its old bounds.
+        let mut ramp = layer.clone();
+        let (key, raw) = photocraft_io::blocks::write_fill(&fill);
+        ramp.psd_blocks = vec![(key, raw.into())];
+        super::translate_layer(&doc, &mut ramp, -8, 0);
+        assert!(ramp.fill_cache.is_none());
+
+        layer.content = LayerContent::Fill(Fill::Solid(photocraft_color::Color::BLACK));
+        super::translate_layer(&doc, &mut layer, -8, 0);
+        assert!(layer.fill_cache.is_none(), "edited fills cannot reuse the old pixels");
+    }
+
+    #[test]
+    fn a_missing_pattern_tile_needs_its_pixels_until_its_id_can_be_painted() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, Pattern, SampleType, Size};
+
+        let mut doc = Document::new("Patterns", Size::new(16, 16), ColorMode::Rgb, SampleType::U8);
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+        let tile = Pattern::new("Tile", surface.clone(), 1, 1);
+        let pattern = |link| {
+            let fill = Fill::Pattern { name: tile.name.clone(), id: tile.id.clone(), scale: 1.0, angle: 0.0, link, phase: (0.0, 0.0) };
+            let mut layer = Layer::new("Pattern", LayerContent::Fill(fill.clone()));
+            layer.fill_cache = Some(FillCache { fill, surface: surface.clone() });
+            layer
+        };
+        let mut layer = pattern(true);
+        let mut fixed = pattern(false);
+        fixed.fill_cache.as_mut().unwrap().surface.fill_rect(Rect::new(2, 0, 3, 1), &[0.0, 1.0, 0.0, 1.0]);
+        let mut mask = photocraft_doc::LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+        fixed.mask = Some(mask);
+        doc.layers.push(fixed);
+        let pixel = |d: &Document, x| photocraft_compose::render(d, Rect::from_xywh(x, 0, 1, 1)).px[0];
+        assert_eq!(pixel(&doc, 0), [1.0, 0.0, 0.0, 1.0]);
+        for moved in preview_and_commit(&doc, 2, None) {
+            assert_eq!(moved.layers[0].fill_cache, doc.layers[0].fill_cache, "an unlinked missing tile stays on the canvas");
+            assert_eq!(pixel(&moved, 0), [0.0; 4]);
+            assert_eq!(pixel(&moved, 2), [0.0, 1.0, 0.0, 1.0], "the moved mask shows the green pixel already there");
+        }
+        super::translate_layer(&doc, &mut layer, 2, 3);
+        assert_eq!(layer.fill_cache.as_ref().unwrap().surface.rgba(2, 3), [1.0, 0.0, 0.0, 1.0]);
+        doc.patterns.push(tile);
+        super::translate_layer(&doc, &mut layer, 2, 3);
+        assert!(layer.fill_cache.is_none());
+    }
+
+    #[test]
+    fn moving_a_pattern_found_only_by_name_keeps_its_pixels_after_a_rename() {
+        use photocraft_doc::{ColorMode, Document, Fill, FillCache, LayerMask, Pattern, SampleType, Size};
+
+        let mut doc = Document::new("Patterns", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let red = [1.0, 0.0, 0.0, 1.0];
+        let green = [0.0, 1.0, 0.0, 1.0];
+        let mut surface = photocraft_raster::Surface::new(doc.pixel_format());
+        surface.fill_rect(Rect::new(0, 0, 1, 1), &green);
+        surface.fill_rect(Rect::new(1, 0, 2, 1), &red);
+        let tile = Pattern::new("Imported", surface, 2, 1);
+        doc.patterns.push(tile.clone());
+
+        // The one-pixel phase puts red, green, red under the old and new mask bounds.
+        let mut samples = photocraft_raster::Surface::new(doc.pixel_format());
+        samples.fill_rect(Rect::new(0, 0, 3, 1), &red);
+        samples.fill_rect(Rect::new(1, 0, 2, 1), &green);
+        let mut mask = LayerMask::hide_all();
+        mask.surface.fill_rect(Rect::new(0, 0, 2, 1), &[1.0]);
+
+        for (id, link) in [("missing", true), ("", false), (tile.id.as_str(), true)] {
+            let fill = Fill::Pattern { name: tile.name.clone(), id: id.into(), scale: 1.0, angle: 0.0, link, phase: (1.0, 0.0) };
+            let mut layer = Layer::new("Pattern", LayerContent::Fill(fill.clone()));
+            layer.fill_cache = Some(FillCache { fill, surface: samples.clone() });
+            layer.mask = Some(mask.clone());
+            doc.layers = vec![layer];
+            let expected = if link { [red, green] } else { [green, red] };
+            for moved in preview_and_commit(&doc, 1, None) {
+                assert_eq!(moved.layers[0].fill_cache.is_none(), id == tile.id.as_str(), "only a stable tile can redraw");
+                let mut s = crate::session();
+                s.patterns.items.push(tile.clone());
+                s.add_document(moved, None);
+                s.execute("pattern.rename", json!({"pattern": tile.id, "name": "Renamed"})).unwrap();
+                let after = &s.active().unwrap().doc;
+                assert_eq!(after.patterns[0].name, "Renamed");
+                let pixels = photocraft_compose::render(after, Rect::new(0, 0, 3, 1));
+                assert_eq!(pixels.px, [[0.0; 4], expected[0], expected[1]], "old position, overlap and new edge for id {id:?}, link {link}");
+            }
+        }
+    }
 
     /// A 40 × 200 canvas whose artboard holds a group (a gradient stroke) over a white rectangle at
     /// y 170..190. Returns the session and the group's id.

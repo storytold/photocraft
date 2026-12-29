@@ -8,6 +8,7 @@ use craft_psd::{
 };
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerMask, SmartContentsId};
+use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
 use crate::adjust_map;
@@ -203,6 +204,8 @@ struct Ex<'c> {
     background: Option<photocraft_doc::LayerId>,
     /// Where encoded channels go instead of memory ([`PsdExportOptions::stage_on_scratch_from`]).
     stage: Option<std::sync::Arc<stage::Stage>>,
+    /// Remaining in-memory channel bytes for regenerated banded fills across this document.
+    fill_bytes_left: Option<u64>,
 }
 
 /// The layer Photoshop should open as its Background: the bottom top-level layer when it is a
@@ -358,12 +361,39 @@ impl Ex<'_> {
         }
     }
 
+    /// Raster pixels and regenerated fills share the same cropping and stored-margin rules.
+    fn layer_rect(&self, content: Rect, stored: Option<Rect>, name: &str, warnings: &mut Vec<String>) -> Option<Rect> {
+        if content.is_empty() {
+            return None;
+        }
+        // A stored rect is only reused while it holds the content and stays gatherable: a
+        // hostile record rect (import keeps it even when it refused to decode the layer) would
+        // otherwise make the save gather a huge empty area.
+        let fits = |k: &Rect| {
+            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(self.fmt.bytes_per_pixel() as u64);
+            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+        };
+        let r = stored.filter(fits).unwrap_or(content);
+        // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
+        // would reopen empty. Said once here, before either path tries to write it (#8612).
+        if !within_psd_limit(r) {
+            warnings.push(format!("layer \"{name}\" spans {}×{} px, too large to write: saved without its pixels", r.width(), r.height()));
+            return None;
+        }
+        Some(r)
+    }
+
     /// A layer's pixels as PSD channels: the rect its content spans, one encoded plane per
     /// channel, and the warnings to show the user (a rect past what a PSD layer may span, or a
     /// plane that would not encode, writes an empty layer and says why — #8612).
     /// `stored` is the rect the layer was read with (see `Layer::psd_rect`): kept while the
     /// pixels fit inside it, so margins of untouched pixels aren't cropped on resave.
-    fn pixel_channels(&self, s: &Surface, stored: Option<photocraft_geom::Rect>, name: &str) -> (PsdRect, Vec<ChannelData>, Vec<String>) {
+    fn pixel_channels(
+        &self,
+        s: &Surface,
+        stored: Option<photocraft_geom::Rect>,
+        name: &str,
+    ) -> Result<(PsdRect, Vec<ChannelData>, Vec<String>), crate::IoError> {
         let mut warnings = Vec::new();
         let s = if s.format() != self.fmt {
             warnings.push(format!("layer \"{name}\": pixels converted from {:?} to {:?}", s.format(), self.fmt));
@@ -371,30 +401,12 @@ impl Ex<'_> {
         } else {
             s.clone()
         };
-        let content = s.content_bounds();
-        if content.is_empty() {
-            return (PsdRect::default(), self.empty_channels(), warnings);
-        }
-        // A layer record is one dense rectangle, so a few pixels far apart make a box of mostly
-        // nothing, gathered and then copied again. Past `banded_from` the layer is gathered and
-        // encoded a band of rows at a time instead (#5333).
-        // A stored rect is only reused while it holds the content and stays gatherable: a
-        // hostile record rect (import keeps it even when it refused to decode the layer) would
-        // otherwise make the save gather a huge empty area.
-        let fits = |k: &photocraft_geom::Rect| {
-            let bytes = u64::from(k.width()).saturating_mul(u64::from(k.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-            k.contains_rect(&content) && bytes <= banded::MAX_LAYER_GATHER_BYTES
+        let Some(r) = self.layer_rect(s.content_bounds(), stored, name, &mut warnings) else {
+            return Ok((PsdRect::default(), self.empty_channels(), warnings));
         };
-        let r = stored.filter(fits).unwrap_or(content);
-        let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(s.format().bytes_per_pixel() as u64);
-        // Wider or taller than a PSD layer may be: the reader refuses such a rect, so the layer
-        // would reopen empty. Said once here, before either path tries to write it (#8612).
-        if !within_psd_limit(r) {
-            warnings.push(format!("layer \"{name}\" spans {}×{} px, too large to write: saved without its pixels", r.width(), r.height()));
-            return (PsdRect::default(), self.empty_channels(), warnings);
-        }
+        let dense = u64::from(r.width()).saturating_mul(u64::from(r.height())).saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if dense > banded::banded_from() {
-            return (to_psd_rect(r), self.banded_channels(&s, r), warnings);
+            return Ok((to_psd_rect(r), self.banded_channels(&s, r)?, warnings));
         }
         // The interleaved gather is the sequential pass for full-canvas layers, so it runs
         // in row bands on all cores and the band results concatenate in order.
@@ -420,24 +432,25 @@ impl Ex<'_> {
         let order: Vec<(i16, &Vec<u8>)> =
             std::iter::once((-1, &planes[self.cc])).chain(planes.iter().take(self.cc).enumerate().map(|(c, p)| (c as i16, p))).collect();
         let ch = crate::pixels::par_map(order, |(id, plane)| self.encode(id, plane, w, h));
-        match ch.into_iter().collect::<Result<Vec<_>, _>>() {
+        Ok(match ch.into_iter().collect::<Result<Vec<_>, _>>() {
             Ok(ch) => (to_psd_rect(r), ch, warnings),
             Err(e) => {
                 warnings.push(format!("layer \"{name}\": its pixels could not be encoded ({e}): saved without its pixels"));
                 (PsdRect::default(), self.empty_channels(), warnings)
             }
-        }
+        })
     }
 
     /// A layer mask as PSD writes it: its rect and the encoded plane, or the vector mask's
     /// density and feather where it has one. An error when the plane will not encode, so the
     /// caller can say so instead of writing a mask that reopens empty (#8612).
-    fn mask(&self, m: &LayerMask, vector: Option<(f32, f32)>) -> Result<(MaskData, Option<ChannelData>), String> {
+    fn mask(&self, m: &LayerMask, vector: Option<(f32, f32)>) -> craft_psd::Result<(MaskData, Option<ChannelData>)> {
         let s = if m.surface.format() != self.mask_fmt { m.surface.convert(self.mask_fmt) } else { m.surface.clone() };
         let default = s.default_pixel().first().copied().unwrap_or(0.0);
         let r = s.content_bounds();
         if !within_psd_limit(r) {
-            return Err(format!("it spans {}×{} px, past the PSD limit of {} px", r.width(), r.height(), craft_psd::header::MAX_DIMENSION));
+            let why = format!("it spans {}×{} px, past the PSD limit of {} px", r.width(), r.height(), craft_psd::header::MAX_DIMENSION);
+            return Err(craft_psd::PsdError::Invalid(why));
         }
         // Past the gather size a mask is written band by band, as a layer is (`banded`), however
         // sparse: empty tiles read as the default pixel, so dense, edge-only and sparse masks all
@@ -466,7 +479,7 @@ impl Ex<'_> {
             real: None,
             real_first: true,
         };
-        let channel = if banded { self.banded_mask(&s, r)? } else { self.encode(-2, &plane, w, h)? };
+        let channel = if banded { self.banded_mask(&s, r)? } else { self.encode(-2, &plane, w, h).map_err(craft_psd::PsdError::Invalid)? };
         Ok((MaskData::Mask(pm), Some(channel)))
     }
 
@@ -487,11 +500,12 @@ impl Ex<'_> {
         }
     }
 
-    fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> LayerRecord {
+    fn record(&mut self, l: &Layer, extra: Vec<TaggedBlock>, pixels: Option<&Surface>) -> Result<LayerRecord, crate::IoError> {
         let id = self.layer_id(l);
-        let (rect, mut channels, warnings) = match pixels {
-            Some(s) => self.pixel_channels(s, l.psd_rect, &l.name),
-            None => (PsdRect::default(), self.empty_channels(), Vec::new()),
+        let (rect, mut channels, warnings) = match (pixels, &l.content) {
+            (Some(s), _) => self.pixel_channels(s, l.psd_rect, &l.name)?,
+            (None, LayerContent::Fill(f)) => self.fill_channels(l, f)?,
+            (None, _) => (PsdRect::default(), self.empty_channels(), Vec::new()),
         };
         self.warnings.extend(warnings);
         let mut mask = MaskData::None;
@@ -509,6 +523,7 @@ impl Ex<'_> {
                     channels.extend(ch);
                     user_mask = true;
                 }
+                Err(e @ craft_psd::PsdError::LimitExceeded(stage::CHANNEL_ALLOCATION)) => return Err(crate::IoError::Unsupported(e.to_string())),
                 Err(e) => self.warnings.push(format!("layer \"{}\": its layer mask could not be encoded ({e}): saved without it", l.name)),
             }
         }
@@ -608,7 +623,7 @@ impl Ex<'_> {
                 l.blend.label()
             ));
         }
-        LayerRecord {
+        Ok(LayerRecord {
             rect,
             channels,
             blend_mode: PsdBlend::from_key(l.blend.psd_key()),
@@ -621,7 +636,7 @@ impl Ex<'_> {
             name: legacy_name(&l.name),
             blocks,
             extra_trailing: Vec::new(),
-        }
+        })
     }
 
     /// The adjustment part of [`Self::content_blocks`] for layer `l` holding `a`: keeps a preserved
@@ -1365,34 +1380,46 @@ impl Ex<'_> {
         Ok(Source { uuid, size, dpi })
     }
 
-    /// Pixels for a fill layer: Photoshop's cached rendering while valid,
-    /// otherwise our own rendering of the fill over the canvas.
-    fn fill_pixels(&self, l: &Layer, f: &photocraft_doc::Fill) -> Surface {
-        if let Some(c) = &l.fill_cache
-            && c.fill == *f
+    /// Reuse a valid imported rendering. Otherwise render the unmasked fill in document
+    /// coordinates: PSD stores the masks separately but they still set the fill's frame.
+    fn fill_channels(&mut self, layer: &Layer, fill: &photocraft_doc::Fill) -> Result<(PsdRect, Vec<ChannelData>, Vec<String>), crate::IoError> {
+        if let Some(cache) = &layer.fill_cache
+            && cache.fill == *fill
         {
-            return c.surface.clone();
+            return self.pixel_channels(&cache.surface, layer.psd_rect, &layer.name);
         }
-        if self.cmyk
-            && let Some(s) =
-                photocraft_compose::gradient_fill::render_cmyk_fill(f, self.canvas, photocraft_compose::fill_frame(l, self.canvas), self.fmt.sample)
-        {
-            return s;
+        let frame = photocraft_compose::fill_frame(layer, self.canvas);
+        let rgba = photocraft_compose::fill_content_renderer(fill, frame, &self.patterns, self.pattern_space);
+        let render = |rect: Rect| {
+            if self.cmyk
+                && let Some(surface) = photocraft_compose::gradient_fill::render_cmyk_fill(fill, rect, frame, self.fmt.sample)
+            {
+                return surface;
+            }
+            let buf = rgba(rect);
+            let mut surface = Surface::new(self.fmt);
+            let n = self.fmt.channels();
+            let mut vals = vec![0.0; buf.px.len() * n];
+            for (pixel, out) in buf.px.iter().zip(vals.chunks_exact_mut(n)) {
+                photocraft_raster::from_rgba_into(&self.fmt, *pixel, out);
+            }
+            drop(buf);
+            surface.write_region(rect, &vals);
+            surface.prune();
+            surface
+        };
+        if banded::fits_fill(self.canvas) {
+            return self.pixel_channels(&render(self.canvas), layer.psd_rect, &layer.name);
         }
-        // In the frame the layer's masks give it, like the compositor (masks are stored apart).
-        // Readers composite these pixels (ours keeps them as the fill's rendering), so a pattern
-        // fill must be rendered from the document's patterns, not left transparent (#1907).
-        let buf = photocraft_compose::render_fill_content_in(l, f, self.canvas, &self.patterns, self.pattern_space);
-        let mut s = Surface::new(self.fmt);
-        let vals: Vec<f32> = buf.px.iter().flat_map(|p| photocraft_raster::from_rgba(&self.fmt, *p)).collect();
-        s.write_region(self.canvas, &vals);
-        s.prune();
-        s
+        let mut left = self.fill_bytes_left.unwrap_or_else(banded::fill_budget);
+        let result = self.banded_fill(layer, render, &mut left)?;
+        self.fill_bytes_left = Some(left);
+        Ok(result)
     }
 
     /// Write the records of `layers` (and their groups' children). `tick` runs after each one:
     /// it reports progress and returns `false` to stop early (a cancelled save, #3389).
-    fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) {
+    fn emit(&mut self, layers: &[Layer], tick: &mut dyn FnMut() -> bool) -> Result<(), crate::IoError> {
         // The layers clipped to a filter layer that was left out: saved unclipped, or they would
         // clip to the layer beneath it.
         let mut released = false;
@@ -1407,7 +1434,7 @@ impl Ex<'_> {
                     released = true;
                 }
                 if !tick() {
-                    return;
+                    return Ok(());
                 }
                 continue;
             }
@@ -1472,34 +1499,29 @@ impl Ex<'_> {
                         ],
                         ..Default::default()
                     });
-                    self.emit(&g.children, tick);
+                    self.emit(&g.children, tick)?;
                     let kind = if g.expanded { SectionType::OpenFolder } else { SectionType::ClosedFolder };
                     let lsct = TaggedBlock::section_divider(kind, Some(PsdBlend::from_key(l.blend.psd_key())), None);
-                    let r = self.record(l, std::iter::once(lsct).chain(extra).collect(), None);
+                    let r = self.record(l, std::iter::once(lsct).chain(extra).collect(), None)?;
                     self.records.push(r);
                 }
                 LayerContent::Raster(s) => {
                     let written = if l.generative.is_some() { self.default_written(s, &l.name) } else { None };
-                    let r = self.record(l, extra, Some(written.as_ref().unwrap_or(s)));
+                    let r = self.record(l, extra, Some(written.as_ref().unwrap_or(s)))?;
                     self.records.push(r);
                 }
-                LayerContent::Adjustment(_) => {
-                    let r = self.record(l, extra, None);
+                LayerContent::Adjustment(_) | LayerContent::Fill(_) => {
+                    let r = self.record(l, extra, None)?;
                     self.records.push(r);
                 }
                 // Left out above.
                 LayerContent::Filter(_) => {}
-                LayerContent::Fill(f) => {
-                    let px = self.fill_pixels(l, f);
-                    let r = self.record(l, extra, Some(&px));
-                    self.records.push(r);
-                }
                 LayerContent::Text(t) => {
-                    let r = self.record(l, extra, t.cache.as_ref());
+                    let r = self.record(l, extra, t.cache.as_ref())?;
                     self.records.push(r);
                 }
                 LayerContent::Shape(sh) => {
-                    let r = self.record(l, extra, sh.cache.as_ref());
+                    let r = self.record(l, extra, sh.cache.as_ref())?;
                     self.records.push(r);
                 }
                 LayerContent::Smart(sm) => {
@@ -1508,14 +1530,15 @@ impl Ex<'_> {
                         (Some(u), Some(c), Some(m)) if masked(sm) => Some(photocraft_compose::filter_mask::unmix(u, c, m)),
                         _ => None,
                     };
-                    let r = self.record(l, extra, unmixed.as_ref().or(sm.cache.as_ref()));
+                    let r = self.record(l, extra, unmixed.as_ref().or(sm.cache.as_ref()))?;
                     self.records.push(r);
                 }
             }
             if !tick() {
-                return;
+                return Ok(());
             }
         }
+        Ok(())
     }
 }
 

@@ -204,6 +204,7 @@ fn export_supported_document(
         patterns: doc.patterns.clone(),
         pattern_space: photocraft_compose::pattern::PatternSpace::of_pixels(doc),
         background: psd_background(doc),
+        fill_bytes_left: None,
         stage: {
             let raw = doc.size.area().saturating_mul(fmt.bytes_per_pixel() as u64).saturating_mul(doc.walk().len() as u64 + 1);
             super::stage::Stage::for_document(raw, opts.stage_on_scratch_from)
@@ -222,7 +223,7 @@ fn export_supported_document(
         !ctl.cancelled()
     };
     let space = photocraft_compose::cmyk_space(doc);
-    photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick));
+    photocraft_color::convert::with_cmyk_space(space.as_ref(), || ex.emit(&doc.layers, &mut tick))?;
     ctl.progress(layers_share);
 
     let merged = prepare_merged_planes(doc, &mut ex, opts, ctl, fmt, duotone_inks.is_some(), layers_share);

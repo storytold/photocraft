@@ -15,6 +15,9 @@ use craft_psd::source::{ReadAt, Source, Stored};
 use craft_psd::{ChannelData, ImageData, PsdError};
 use photocraft_raster::stage_file::StageFile;
 
+pub(super) const CHANNEL_ALLOCATION: &str = "could not reserve memory for a banded channel";
+pub(super) const FILL_LIMIT: &str = "regenerated fill channels exceed the in-memory export budget";
+
 /// Encoded data shorter than this stays in memory: a range costs more than it saves.
 const MIN_STAGED_BYTES: usize = 64 << 10;
 /// Raw pixel bytes (layers and composite, as sampled) from which a save made by
@@ -25,6 +28,8 @@ pub(crate) const STAGE_DOCUMENTS_FROM: u64 = 1 << 30;
 thread_local! {
     /// Where this thread's exports stage, instead of the process-wide scratch directory.
     pub(crate) static DIR_FOR_TESTS: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(super) static FAIL_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static FAIL_RESERVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 struct Backing(StageFile);
@@ -43,6 +48,8 @@ impl ReadAt for Backing {
 pub(crate) struct Stage {
     file: Arc<Backing>,
     source: Source,
+    #[cfg(test)]
+    fail_append: bool,
 }
 
 impl Stage {
@@ -62,7 +69,12 @@ impl Stage {
     fn new(file: StageFile) -> Arc<Self> {
         let file = Arc::new(Backing(file));
         let source = Source::from_arc(file.clone());
-        Arc::new(Self { file, source })
+        Arc::new(Self {
+            file,
+            source,
+            #[cfg(test)]
+            fail_append: FAIL_APPEND.get(),
+        })
     }
 
     /// Moves `data` to the stage; `None` (the data kept by the caller) when it is short or the
@@ -97,6 +109,10 @@ impl Stage {
 
     /// Appends one part of a channel written band by band; `None` when the write fails.
     fn append(&self, data: &[u8]) -> Option<u64> {
+        #[cfg(test)]
+        if self.fail_append {
+            return None;
+        }
         self.file.0.append(data).ok()
     }
 
@@ -116,6 +132,8 @@ pub(crate) struct Parts {
     head_len: usize,
     /// Without a stage: the head's room and the parts so far.
     joined: Vec<u8>,
+    #[cfg(test)]
+    fail_reserve: bool,
     /// With a stage: the parts, staged or (when a write failed) kept.
     parts: Vec<Part>,
     len: u64,
@@ -138,22 +156,56 @@ impl Part {
 impl Parts {
     pub(crate) fn new(stage: Option<Arc<Stage>>, head_len: usize) -> Self {
         let joined = if stage.is_none() { vec![0; head_len] } else { Vec::new() };
-        Parts { stage, head_len, joined, parts: Vec::new(), len: head_len as u64 }
+        Parts {
+            stage,
+            head_len,
+            joined,
+            parts: Vec::new(),
+            len: head_len as u64,
+            #[cfg(test)]
+            fail_reserve: FAIL_RESERVE.get(),
+        }
     }
 
-    /// Adds the next encoded part.
-    pub(crate) fn push(&mut self, data: Vec<u8>) {
+    /// Adds the next encoded part and returns the bytes kept in memory, including failed writes.
+    pub(crate) fn push(&mut self, data: Vec<u8>, room: u64) -> craft_psd::Result<u64> {
         if data.is_empty() {
-            return;
+            return Ok(0);
         }
-        self.len += data.len() as u64;
-        match &self.stage {
-            None => self.joined.extend_from_slice(&data),
-            Some(stage) => self.parts.push(match stage.append(&data) {
-                Some(offset) => Part::Staged { offset, len: data.len() as u64 },
-                None => Part::Kept(data),
-            }),
-        }
+        let len = data.len() as u64;
+        self.len += len;
+        let kept = match &self.stage {
+            None => {
+                let before = self.joined.capacity();
+                let spare = before - self.joined.len();
+                if data.len().saturating_sub(spare) as u64 > room {
+                    return Err(PsdError::LimitExceeded(FILL_LIMIT));
+                }
+                // Don't grow geometrically past the remaining allowance. Reserve before the
+                // copy so a failed allocation can abort the save without dropping the layer.
+                let additional = data.len();
+                #[cfg(test)]
+                let additional = if self.fail_reserve { usize::MAX } else { additional };
+                self.joined.try_reserve_exact(additional).map_err(|_| PsdError::LimitExceeded(CHANNEL_ALLOCATION))?;
+                self.joined.extend_from_slice(&data);
+                (self.joined.capacity() - before) as u64
+            }
+            Some(stage) => match stage.append(&data) {
+                Some(offset) => {
+                    self.parts.push(Part::Staged { offset, len });
+                    0
+                }
+                None => {
+                    let retained = data.capacity() as u64;
+                    if retained > room {
+                        return Err(PsdError::LimitExceeded(FILL_LIMIT));
+                    }
+                    self.parts.push(Part::Kept(data));
+                    retained
+                }
+            },
+        };
+        Ok(kept)
     }
 
     /// The channel: `head` (of the length given to [`Parts::new`]) and then the parts.
@@ -163,7 +215,6 @@ impl Parts {
         }
         let Some(stage) = self.stage else {
             self.joined[..head.len()].copy_from_slice(head);
-            self.joined.shrink_to_fit();
             return Ok(ChannelData::new(id, Some(compression), self.joined));
         };
         let mut parts = Vec::with_capacity(self.parts.len() + 1);
