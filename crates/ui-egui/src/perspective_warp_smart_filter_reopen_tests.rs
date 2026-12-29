@@ -309,6 +309,38 @@ fn commit_refuses_when_the_filter_stack_changed_meanwhile() {
     assert!(app.ui.status_error, "the refusal is shown as an error: {}", app.ui.status);
 }
 
+/// The same refusal through the control channel: the caller gets the error, not `{"committed": true}` (review on
+/// #33897).
+#[test]
+fn a_refused_commit_through_the_control_channel_returns_the_error() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    app.session.execute("layer.smartObjects.perspectiveWarp", json!({"planes": other_planes(), "layer": layer.0})).unwrap();
+    double_click(&mut app, layer, 1);
+    assert!(app.distort.perspective.is_some(), "the second filter re-opens ({})", app.ui.status);
+    drag_pin_up(&mut app);
+    app.session.execute("layer.smartFilter.move", json!({"layer": layer.0, "index": 1, "to": 0})).unwrap();
+    let before = filters(&app, layer);
+    let past = past_len(&app);
+    let r = control(&mut app, &json!({"commit": true}));
+    assert!(r.is_err(), "the refusal reaches the caller: {r:?}");
+    assert!(app.distort.perspective.is_none());
+    assert_eq!(filters(&app, layer), before, "no filter is overwritten");
+    assert_eq!(past_len(&app), past, "no History step");
+}
+
+/// With no planes left a commit through the control channel still runs nothing and succeeds, as before.
+#[test]
+fn an_empty_commit_through_the_control_channel_still_succeeds() {
+    let (mut app, layer) = warped_app("layer.smartObjects.perspectiveWarp");
+    let before = filters(&app, layer);
+    let past = past_len(&app);
+    double_click(&mut app, layer, 0);
+    let _ = control(&mut app, &json!({"planes": []}));
+    assert_eq!(control(&mut app, &json!({"commit": true})).unwrap(), json!({"committed": true}));
+    assert_eq!(filters(&app, layer), before);
+    assert_eq!(past_len(&app), past);
+}
+
 /// A double-click while a warp session is open keeps that session and its edits.
 #[test]
 fn reopen_is_refused_while_another_warp_is_open() {

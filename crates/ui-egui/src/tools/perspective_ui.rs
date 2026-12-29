@@ -127,16 +127,22 @@ pub fn begin(app: &mut PhotocraftApp, _ctx: &egui::Context, command: &str) -> Re
 /// run no command. A reopened smart filter is updated in one `layer.smartFilter.setParams` step
 /// ([`commit_smart_filter`]), planes that map onto themselves included; with no planes it runs nothing.
 pub fn commit(app: &mut PhotocraftApp) {
-    let Some(s) = app.distort.perspective.take() else { return };
+    let _ = commit_checked(app);
+}
+
+/// [`commit`], with the refusal of a reopened smart filter's update returned (the control channel's commit).
+fn commit_checked(app: &mut PhotocraftApp) -> Result<(), String> {
+    let Some(s) = app.distort.perspective.take() else { return Ok(()) };
     if let Some((index, target)) = &s.smart_filter {
         let planes = s.warp.planes();
         if planes.is_empty() {
-            return;
+            return Ok(());
         }
         return commit_smart_filter(app, &s, *index, target, planes);
     }
-    let Some(planes) = s.warp.result() else { return };
+    let Some(planes) = s.warp.result() else { return Ok(()) };
     let _ = app.run(&s.command, json!({"planes": to_algo(planes), "layer": s.layer.0}));
+    Ok(())
 }
 
 /// Re-opens Perspective Warp smart filter `index` of smart object `layer` (#31112): in Warp mode with the filter's
@@ -198,31 +204,32 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
 /// Commit of a reopened smart filter: `layer.smartFilter.setParams` with the new planes, one History step, keeping
 /// the filter's blending and its other parameters (a PSD filter's template too). The `straighten` already baked into
 /// the planes the session opened with is dropped, so it is not applied twice. A document or filter stack changed since
-/// the session opened (`target` no longer matches) refuses with a message and runs nothing.
-fn commit_smart_filter(app: &mut PhotocraftApp, s: &PerspSession, index: usize, target: &Value, planes: &[Plane]) {
+/// the session opened (`target` no longer matches) refuses with a message and runs nothing; the refusal is returned.
+fn commit_smart_filter(app: &mut PhotocraftApp, s: &PerspSession, index: usize, target: &Value, planes: &[Plane]) -> Result<(), String> {
     if let Err(e) = crate::smart_filter_dialog::validate_target(app, target) {
-        app.ui.status = e;
+        app.ui.status = e.clone();
         app.ui.status_error = true;
-        return;
+        return Err(e);
     }
     let stored = app.session.active().filter(|st| st.doc.id == s.document).and_then(|st| match st.doc.layer(s.layer).map(|l| &l.content) {
         Some(photocraft_doc::LayerContent::Smart(sm)) => sm.smart_filters.get(index).filter(|f| f.command == s.command).map(|f| f.params.clone()),
         _ => None,
     });
     let Some(Value::Object(mut params)) = stored else {
-        app.ui.status = tl!("Could not update the Perspective Warp filter: it is no longer there").into();
+        let e: String = tl!("Could not update the Perspective Warp filter: it is no longer there").into();
+        app.ui.status = e.clone();
         app.ui.status_error = true;
-        return;
+        return Err(e);
     };
     params.remove("straighten");
     params.insert("planes".into(), json!(to_algo(planes)));
-    let _ = app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true}));
+    app.run("layer.smartFilter.setParams", json!({"layer": s.layer.0, "index": index, "params": params, "replace": true})).map(|_| ())
 }
 
 /// Control channel: `edit.perspectiveWarp {"ui": {...}}` while the mode is active.
 pub fn control(app: &mut PhotocraftApp, ui: &Value) -> Result<Value, String> {
     if ui.get("commit").and_then(Value::as_bool) == Some(true) {
-        commit(app);
+        commit_checked(app)?;
         return Ok(json!({"committed": true}));
     }
     if ui.get("cancel").and_then(Value::as_bool) == Some(true) {
