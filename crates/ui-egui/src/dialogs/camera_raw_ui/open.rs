@@ -688,11 +688,12 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
 }
 
 /// Cancel: closes the dialog; for the open-time dialog also the documents it was opening (every
-/// raw in its filmstrip).
+/// raw in its filmstrip). A raw that opened after the dialog has no tile in it and waits for the next one.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
-        let mut opening: Vec<_> = std::mem::take(&mut app.raw_shelf).into_iter().map(|h| h.raw.document).collect();
+        let shown = d.tiles.min(app.raw_shelf.len());
+        let mut opening: Vec<_> = app.raw_shelf.drain(..shown).map(|h| h.raw.document).collect();
         opening.push(raw.document);
         for id in opening {
             if let Some(index) = document_index(app, id) {

@@ -919,10 +919,10 @@ fn a_raw_that_fails_to_open_stays_in_the_filmstrip_with_its_settings() {
     assert!(menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().is_err());
     assert_eq!(app.raw_shelf.len(), 2, "both raws stay in the filmstrip");
     assert!(app.raw.is_some(), "and the dialog stays open");
-    // Cancel still closes every raw in it.
+    // Cancel closes the raw it shows; four opened after the dialog, has no tile and waits for the next one.
     menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"cancel": true}})).unwrap().unwrap();
-    assert!(app.raw_shelf.is_empty());
-    assert_eq!(app.session.documents().len(), 2, "one and three stay open");
+    assert_eq!(app.raw_shelf.iter().map(|h| h.raw.name.as_str()).collect::<Vec<_>>(), ["four.dng"]);
+    assert_eq!(app.session.documents().len(), 3, "one and three stay open, four waits");
 }
 
 /// A raw that can't be shown leaves things as they were: the dialog stays on the raw being left,

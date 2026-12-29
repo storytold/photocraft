@@ -124,3 +124,26 @@ fn open_replies_with_the_tab_the_raw_has_after_the_others_close() {
     assert_eq!(app.session.documents().len(), 1, "the two raws not selected closed");
     assert_eq!(app.session.documents().get(index as usize).map(|st| st.doc.id), Some(third), "{reply}");
 }
+
+/// A raw that opened after the dialog has no tile in it. Done, Open and Cancel leave it alone, and it gets the next
+/// dialog.
+#[test]
+fn a_raw_the_dialog_does_not_show_waits_for_the_next_one() {
+    for action in ["done", "commit", "cancel"] {
+        let (mut app, dng) = super::tests::raw_app();
+        let ctx = app.ctx().clone();
+        app.open_bytes("one.dng", &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        app.open_bytes("late.dng", &dng).unwrap();
+        let late = app.raw_shelf[1].raw.document;
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {(action): true}})).unwrap().unwrap();
+        // Done is answered, and the next dialog opened, on the frames after.
+        for _ in 0..4 {
+            crate::canvas::testing::frame(&mut app);
+        }
+        assert_eq!(app.raw_shelf.iter().map(|h| h.raw.document).collect::<Vec<_>>(), [late], "{action}");
+        assert!(super::open::document_index(&app, late).is_some(), "{action}: still open");
+        let shown = app.raw.as_ref().and_then(|session| session.raw_open.as_ref()).map(|raw| raw.document);
+        assert_eq!(shown, Some(late), "{action}: the next dialog shows it");
+    }
+}
