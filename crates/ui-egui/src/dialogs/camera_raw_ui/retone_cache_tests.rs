@@ -10,7 +10,7 @@ use photocraft_algo::camera_raw::DevelopInputs;
 use photocraft_algo::histogram::RgbHistogram;
 
 use super::open::raw_stage;
-use super::proxy::{ProxyBase, ProxyJob};
+use super::proxy::{ProxyBase, ProxyJob, RawStage};
 use super::*;
 
 /// A 96 × 64 proxy with tonal variation and an open-time dialog's camera tone curve.
@@ -31,7 +31,7 @@ fn base(retoned: Arc<Mutex<Option<proxy::Retoned>>>) -> ProxyBase {
         full_w: w,
         gpu: None,
         source_key: crate::camera_raw_gpu::source_key(),
-        inputs: DevelopInputs::default(),
+        inputs: DevelopInputs { encoding_gamma: 1.8, ..Default::default() },
         retoned,
         toned: Arc::default(),
     }
@@ -43,15 +43,28 @@ fn settings(f: impl FnOnce(&mut CameraRaw)) -> CameraRaw {
     s
 }
 
-/// The develop as every job made it before the re-tone was kept: a fresh copy of the proxy re-toned, then the rest.
+/// Apply the raw stage and then the RGB adjustments without a cache.
 fn reference(base: &ProxyBase, p: &CameraRaw) -> Vec<[f32; 4]> {
     let (w, h) = base.size;
     let mut px = base.proxy.to_vec();
-    photocraft_io::raw::retone(&mut px, w, h, base.raw_curve.as_ref().unwrap(), raw_stage(p));
+    raw_stage(p).retone_with_exposure(&mut px, w, h, base.raw_curve.as_ref().unwrap(), p.exposure);
     let mut rest = p.clone();
+    rest.exposure = 0.0;
     (rest.shadows, rest.highlights, rest.clarity, rest.texture, rest.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
     photocraft_algo::camera_raw::develop(&mut px, w, h, &rest, &base.inputs, false);
     px
+}
+
+#[test]
+fn exposure_stays_in_the_rgb_stage_without_a_usable_camera_curve() {
+    let decreasing = vec![[0.0, 0.0], [0.5, 0.7], [1.0, 0.6]];
+    let converted = vec![[0.0, 0.0], [0.5, 0.7], [1.0, 1.0]];
+    for (gamma, curve) in [(1.8, None), (1.8, Some(vec![])), (1.8, Some(decreasing)), (1.0, Some(converted))] {
+        let mut p = settings(|s| s.exposure = 2.0);
+        let stage = RawStage::take(&mut p, curve.map(Arc::new).as_ref(), gamma);
+        assert!(stage == RawStage::default());
+        assert_eq!(p.exposure, 2.0);
+    }
 }
 
 /// A change of a setting outside the raw stage reuses the re-toned proxy and its upload key; a raw-stage change makes a
@@ -61,12 +74,17 @@ fn the_retoned_proxy_is_kept_while_the_raw_stage_stays() {
     let kept = Arc::new(Mutex::new(None));
     let base = base(kept.clone());
     let lifted = |exposure: f32| settings(|s| (s.shadows, s.exposure) = (60.0, exposure));
-    let (first, key) = base.retoned(raw_stage(&lifted(0.2)));
-    let (again, same_key) = base.retoned(raw_stage(&lifted(0.7)));
-    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "another exposure keeps the re-tone and its upload");
-    let (other, other_key) = base.retoned(raw_stage(&settings(|s| s.shadows = 20.0)));
-    assert!(!Arc::ptr_eq(&first, &other) && other_key != key, "a raw-stage change re-tones again");
-    let (neutral, neutral_key) = base.retoned(raw_stage(&settings(|s| s.exposure = 0.5)));
+    let run = |mut p: CameraRaw| base.retoned(RawStage::take(&mut p, base.raw_curve.as_ref(), base.inputs.encoding_gamma));
+    let (first, key) = run(lifted(0.2));
+    let mut saturated = lifted(0.2);
+    saturated.saturation = 25.0;
+    let (again, same_key) = run(saturated);
+    assert!(Arc::ptr_eq(&first, &again) && key == same_key, "a saturation change keeps the re-tone and its upload");
+    let (brighter, brighter_key) = run(lifted(0.7));
+    assert!(brighter != first && brighter_key != key, "an exposure change needs new pixels and a new upload");
+    let (other, other_key) = run(settings(|s| (s.shadows, s.exposure) = (20.0, 0.7)));
+    assert!(!Arc::ptr_eq(&brighter, &other) && other_key != brighter_key, "a shadow change re-tones again");
+    let (neutral, neutral_key) = run(settings(|s| s.saturation = 25.0));
     assert!(Arc::ptr_eq(&neutral, &base.proxy) && neutral_key == base.source_key, "neutral raw-stage sliders use the proxy itself");
     for p in [lifted(0.2), lifted(0.7), settings(|s| (s.highlights, s.saturation) = (-40.0, 25.0))] {
         let frame = ProxyJob { base: base.clone(), params: p.clone() }.run();

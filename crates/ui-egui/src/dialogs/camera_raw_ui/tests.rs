@@ -728,6 +728,36 @@ fn the_demosaic_method_is_chosen_at_open() {
 }
 
 #[test]
+fn raw_exposure_preview_matches_open_with_a_nonlinear_camera_curve() {
+    use photocraft_raw::testgen::{DngSpec, Val};
+
+    // A synthetic grey patch at 1/16 reaches 1/4 at +2 EV. The DNG ProfileToneCurve
+    // maps those levels to 0.02 and 0.32, so applying exposure after it looks much darker.
+    let mut spec = DngSpec::cfa(48, 32, vec![4096; 48 * 32]);
+    spec.as_shot_neutral = Some([1.0; 3]);
+    spec.ifd0_extra.push((50940, Val::Double(vec![0.0, 0.0, 0.0625, 0.02, 0.25, 0.32, 1.0, 1.0])));
+    let (mut app, _) = raw_app();
+    let ctx = app.ctx().clone();
+    app.open_bytes("curve.dng", &spec.build()).unwrap();
+    let raw = take_queued(&mut app).unwrap();
+    open_raw(&mut app, &ctx, raw).unwrap();
+    let curve = session(&app).raw_open.as_ref().unwrap().curve.as_ref().unwrap();
+    assert!(!curve.is_empty(), "the dialog read the DNG profile curve");
+    let before = mean_red(&app);
+    develop(&mut app, &ctx, json!({"ui": {"set": {"exposure": 2.0}}}));
+    let preview = processed(&app);
+    let reply = develop(&mut app, &ctx, json!({"ui": {"commit": true}}));
+    assert_eq!(reply["redeveloped"], true, "{reply}");
+    assert!(mean_red(&app) > before + 0.2, "Open brightened the grey patch");
+
+    let opened = pixels(&app);
+    assert_eq!(preview.len() * 4, opened.len());
+    for (a, b) in preview.iter().flatten().zip(&opened) {
+        assert!((a - b).abs() < 0.005, "preview {a} differs from Open {b} at +2 EV");
+    }
+}
+
+#[test]
 fn shadows_of_a_raw_open_act_on_the_raw_data_and_the_preview_shows_it() {
     let (mut app, dng) = raw_app();
     let ctx = app.ctx().clone();

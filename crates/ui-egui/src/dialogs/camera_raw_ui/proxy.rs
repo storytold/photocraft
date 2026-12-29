@@ -29,11 +29,36 @@ pub(crate) struct ProxyBase {
     pub(crate) toned: Arc<Mutex<Option<Toned>>>,
 }
 
-/// The proxy re-toned for one raw-stage setting ([`raw_stage`]) under one camera tone curve: kept while
+/// Settings applied in linear light in both the proxy and the detail preview.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct RawStage {
+    pub(crate) tone: Tone,
+    exposure: f32,
+}
+
+impl RawStage {
+    /// Leave the RGB adjustments in `p`. A filter has no camera curve.
+    pub(crate) fn take(p: &mut CameraRaw, curve: Option<&Arc<Vec<[f32; 2]>>>, encoding_gamma: f32) -> Self {
+        let Some(curve) = curve else { return Self::default() };
+        let tone = raw_stage(p);
+        (p.shadows, p.highlights, p.clarity, p.texture, p.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        // The inverse assumes the original ProPhoto encoding. Keep RGB exposure after
+        // profile conversion or if the camera curve is missing or decreases.
+        let exposure =
+            if encoding_gamma == 1.8 && curve.len() >= 2 && curve.windows(2).all(|w| w[0][1] <= w[1][1]) { std::mem::take(&mut p.exposure) } else { 0.0 };
+        Self { tone, exposure }
+    }
+
+    pub(crate) fn apply(self, px: &mut [[f32; 4]], w: usize, h: usize, curve: &[[f32; 2]]) {
+        self.tone.retone_with_exposure(px, w, h, curve, self.exposure);
+    }
+}
+
+/// The proxy re-toned for one raw-stage setting under one camera tone curve: kept while
 /// those stay, so a change of another setting neither copies nor re-tones the proxy, and the GPU reuses
 /// the upload `key` names.
 pub(crate) struct Retoned {
-    tone: Tone,
+    tone: RawStage,
     curve: Arc<Vec<[f32; 2]>>,
     px: Arc<Vec<[f32; 4]>>,
     key: u64,
@@ -99,15 +124,15 @@ impl ProxyBase {
     /// The pixels a develop with the raw-stage setting `tone` starts from, and the key of their GPU
     /// upload: the proxy itself outside the open-time dialog and for a neutral `tone` (re-toning
     /// changes nothing then), else the proxy re-toned, kept for the next job with the same `tone`.
-    pub(crate) fn retoned(&self, tone: Tone) -> (Arc<Vec<[f32; 4]>>, u64) {
-        let Some(curve) = self.raw_curve.as_ref().filter(|_| !tone.is_neutral()) else { return (self.proxy.clone(), self.source_key) };
+    pub(crate) fn retoned(&self, tone: RawStage) -> (Arc<Vec<[f32; 4]>>, u64) {
+        let Some(curve) = self.raw_curve.as_ref().filter(|_| tone != RawStage::default()) else { return (self.proxy.clone(), self.source_key) };
         let mut kept = self.retoned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(r) = kept.as_ref().filter(|r| r.tone == tone && Arc::ptr_eq(&r.curve, curve)) {
             return (r.px.clone(), r.key);
         }
         let (pw, ph) = self.size;
         let mut px = self.proxy.to_vec();
-        photocraft_io::raw::retone(&mut px, pw, ph, curve, tone);
+        tone.apply(&mut px, pw, ph, curve);
         let r = Retoned { tone, curve: curve.clone(), px: Arc::new(px), key: crate::camera_raw_gpu::source_key() };
         let out = (r.px.clone(), r.key);
         *kept = Some(r);
@@ -165,11 +190,8 @@ impl ProxyJob {
         let inputs = DevelopInputs { pixel_scale: (pw as f32 / base.full_w.max(1) as f32).min(1.0), ..base.inputs };
         // The open-time dialog applies the raw-stage sliders to the proxy by re-toning it (kept per
         // raw-stage setting); the develop then leaves them out.
-        let tone = raw_stage(&p);
+        let tone = RawStage::take(&mut p, base.raw_curve.as_ref(), inputs.encoding_gamma);
         let (input, key) = base.retoned(tone);
-        if base.raw_curve.is_some() {
-            (p.shadows, p.highlights, p.clarity, p.texture, p.dehaze) = (0.0, 0.0, 0.0, 0.0, 0.0);
-        }
         let develop_start = crate::gpu_canvas::now_ms();
         let (mut px, backend) = match base
             .gpu
