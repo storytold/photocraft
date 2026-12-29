@@ -297,12 +297,12 @@ fn automatic_spot_name(name: &str) -> bool {
     name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): a custom
-/// name stays, trimmed as the channel gets it, an automatic one is left out. `solidity` is the key the confirmed values
-/// hold the percentage under.
-fn remember_for_new_spot(ctx: &egui::Context, confirmed: &DialogFields, solidity: &str) {
-    let name = confirmed.text("name").map(str::trim).filter(|name| !automatic_spot_name(name));
-    let kept = name
+/// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): `name` is
+/// the one the channel has after the OK (the command trims a typed name and ignores an empty one); a custom one stays,
+/// an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
+fn remember_for_new_spot(ctx: &egui::Context, name: &str, confirmed: &DialogFields, solidity: &str) {
+    let kept = Some(name)
+        .filter(|name| !automatic_spot_name(name))
         .map(|name| ("name", FieldValue::Text(name.to_owned())))
         .into_iter()
         .chain(confirmed.get("color").map(|value| ("color", value.clone())))
@@ -352,13 +352,23 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
             // A channel turned into a spot one, or an OK without a change, was not measured: nothing is kept then.
             changed_spot = opening.get("indicates") == Some(&json!("spot")) && values.len() > 1 && !turned;
         }
+        // The spot channel's name and ink: an OK the command takes without changing them (a name only padded with
+        // spaces, which it trims away) keeps nothing either.
+        let spot_channel = |app: &PhotocraftApp| {
+            let ch = app.session.active()?.doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
+            Some((ch.name.clone(), ch.spot))
+        };
+        let before = spot_channel(app);
         let done = app.run(captured.get("command").and_then(Value::as_str).unwrap_or(&result.key), command);
         let alpha = channel.is_u64() && result.fields.text("indicates") != Some("spot");
         if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
             remember_for_new_channel(ctx, &result.fields);
         }
-        if done.is_ok() && changed_spot {
-            remember_for_new_spot(ctx, &result.fields, "opacity");
+        if done.is_ok()
+            && changed_spot
+            && let Some((name, _)) = spot_channel(app).filter(|after| Some(after) != before.as_ref())
+        {
+            remember_for_new_spot(ctx, &name, &result.fields, "opacity");
         }
         done
     };
