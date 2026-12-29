@@ -131,6 +131,9 @@ pub(crate) struct CharacterStyleOptions {
     opening: CharacterStyleDef,
     /// The style as edited so far.
     pending: CharacterStyleDef,
+    /// The identity of the style this dialog opened: a different style with the same id (the
+    /// opened one deleted and a new one made) is not edited by OK (#34351).
+    uid: u64,
     page: Page,
     /// Whether the document's window shows the pending style. On at every opening.
     preview: bool,
@@ -195,6 +198,11 @@ impl CharacterStyleOptions {
     /// The id of the edited style.
     pub(super) fn style(&self) -> u32 {
         self.pending.id
+    }
+
+    /// The identity of the style this dialog opened (#34351).
+    pub(super) fn uid(&self) -> u64 {
+        self.uid
     }
 
     /// The pending style's own attributes.
@@ -400,6 +408,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
     if let Some(open) = current(app).filter(|open| open.document == document && open.style() == id) {
         return Ok(open.id());
     }
+    // A style read from a file (or built without asking for a fresh identity) keeps uid 0; the
+    // dialog's own identity then never matches a style made in this session, which always has a
+    // fresh one (#34351).
+    let uid = if opening.uid != photocraft_doc::text_styles::UNSET_CHAR_UID { opening.uid } else { photocraft_doc::text_styles::fresh_char_uid() };
     if app.dialog_open() {
         return Err("close the current dialog before opening the options of a character style".into());
     }
@@ -413,6 +425,7 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
         styles,
         pending: opening.clone(),
         opening,
+        uid,
         page: Page::default(),
         preview: true,
         unit: crate::type_tool::doc_unit(app),
@@ -425,16 +438,24 @@ pub(crate) fn open(app: &mut PhotocraftApp, id: u32) -> Result<DialogId, String>
     Ok(app.framework.dialogs.open(dialog))
 }
 
-/// Whether `document` is the active one and still has character style `style`: what an open dialog stands on.
-pub(super) fn holds(app: &PhotocraftApp, document: DocId, style: u32) -> bool {
-    app.session.active().is_some_and(|st| st.doc.id == document && st.doc.text_styles.char_style(style).is_some())
+/// Whether `document` is the active one and still has the character style `style` with identity
+/// `uid`: what an open dialog stands on. A style deleted and replaced by another with the same id
+/// does not match (#34351).
+pub(super) fn holds(app: &PhotocraftApp, document: DocId, style: u32, uid: u64) -> bool {
+    app.session.active().is_some_and(|st| {
+        st.doc.id == document
+            && st.doc.text_styles.char_style(style).is_some_and(|d| match d.uid {
+                photocraft_doc::text_styles::UNSET_CHAR_UID => true,
+                existing => existing == uid,
+            })
+    })
 }
 
 /// Once per pass before the host runs: hands the dialog the font picker's settings and the type unit, or cancels it
 /// when its document is no longer the active one or its style is gone.
 pub(crate) fn check(app: &mut PhotocraftApp, ctx: &egui::Context) {
-    let Some((document, style)) = current(app).map(|open| (open.document, open.style())) else { return };
-    if !holds(app, document, style) {
+    let Some((document, style, uid)) = current(app).map(|open| (open.document, open.style(), open.uid)) else { return };
+    if !holds(app, document, style, uid) {
         app.framework.dialogs.cancel_by_id(ctx, dialog_id(KEY));
         return;
     }
@@ -480,8 +501,20 @@ pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
             show_error(app, error);
         }
     }
-    let filed = app.framework.dialogs.get_mut::<CharacterStyleOptions>().and_then(|open| open.held.take().map(|_| (open.document, open.params())));
-    if let Some((document, params)) = filed {
+    let filed = app
+        .framework
+        .dialogs
+        .get_mut::<CharacterStyleOptions>()
+        .and_then(|open| open.held.take().map(|_| (open.document, open.style(), open.uid, open.params())));
+    if let Some((document, style, uid, params)) = filed {
+        // An OK held for a style that has since been deleted and replaced by another with the same
+        // id changes nothing and closes the dialog (#34351).
+        if !holds(app, document, style, uid) {
+            let ctx = ctx.clone();
+            app.framework.dialogs.cancel_by_id(&ctx, dialog_id(KEY));
+            ctx.request_repaint();
+            return;
+        }
         let fault = name_fault(app, document, &params);
         let ran = if fault.is_none() { app.with_document(document, |app| app.run(SET, params)).map(|_| ()) } else { Ok(()) };
         if let Some(open) = app.framework.dialogs.get_mut::<CharacterStyleOptions>() {

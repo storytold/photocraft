@@ -84,7 +84,7 @@ fn the_face_name_of_basic_paragraph_does_not_replace_a_styles_font() {
     let (none, whole) = (json!({"font_family": "Verdana", "postscript_name": null}), json!({"font_family": "Arial", "weight": 400, "italic": false}));
     styles.paragraph.push(ParagraphStyleDef { id: 3, name: "None".into(), char_attrs: attrs(none), ..Default::default() });
     styles.paragraph.push(ParagraphStyleDef { id: 4, name: "Whole".into(), char_attrs: attrs(whole), ..Default::default() });
-    styles.character.push(CharacterStyleDef { id: 1, name: "Arial".into(), attrs: font("Arial") });
+    styles.character.push(CharacterStyleDef { id: 1, name: "Arial".into(), attrs: font("Arial"), ..Default::default() });
     let saved = crate::export(&document(styles.clone(), None), "t.psd", &crate::ExportOptions::default()).unwrap();
     let once = crate::import("t.psd", &saved.bytes).unwrap().document;
     // Loading the styles of the file gives the ones opening it gives, with the reset of the face name.

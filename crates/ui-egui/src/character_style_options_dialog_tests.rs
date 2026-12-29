@@ -495,3 +495,42 @@ fn paragraph_styles_keep_their_form_and_a_step_per_edit() {
 }
 
 mod name_alert;
+
+/// #34351: with the opened style deleted and a new style given its id, OK changes nothing and
+/// closes the dialog; an outside edit of the same style still leaves the options open.
+#[test]
+fn ok_after_the_style_is_replaced_by_one_with_the_same_id_changes_nothing() {
+    let (mut h, layer, style) = opened();
+    set(&mut h, "name", json!("Replaced")).unwrap();
+    set(&mut h, "attrs", json!({"size_pt": 44.0})).unwrap();
+    // Delete and recreate with the same id without a frame in between: the held OK runs first.
+    h.state_mut().run("type.characterStyle.delete", json!({"id": style})).unwrap();
+    let new = h.state_mut().run("type.characterStyle.new", json!({"name": "Replacer", "fromSelection": false, "attrs": {"size": 12}})).unwrap();
+    assert_eq!(new["id"], json!(style), "the new style takes the deleted style's id");
+    let reply = call(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(reply.get("error").is_none(), "{reply}");
+    h.run_steps(SETTLE);
+    assert!(!is_open(&h), "OK closes the dialog");
+    let st = h.state().session.active().unwrap();
+    let replaced = st.doc.text_styles.char_style(style).expect("the replacement stays");
+    assert_eq!(replaced.name, "Replacer", "the replacement is not renamed");
+    assert_eq!(replaced.attrs, json!({"size_pt": 12.0}).as_object().unwrap().clone(), "and not restyled");
+    let LayerContent::Text(text) = &st.doc.layer(LayerId(layer)).unwrap().content else { panic!("a type layer") };
+    assert_eq!(text.runs[0].style.size_pt, 20.0, "the text keeps its size");
+}
+
+/// An outside edit of the style keeps the options open, so the identity is not the content.
+#[test]
+fn an_outside_edit_of_the_open_style_keeps_the_dialog() {
+    let (mut h, layer, style) = opened();
+    h.state_mut().run("type.characterStyle.set", json!({"id": style, "attrs": {"size": 33}})).unwrap();
+    h.run_steps(SETTLE);
+    assert!(is_open(&h), "an outside edit leaves the options open");
+    let before = state(&h, layer);
+    set(&mut h, "name", json!("Loud")).unwrap();
+    click(&mut h, "OK");
+    h.run_steps(SETTLE);
+    assert!(!is_open(&h), "OK closes it");
+    assert_eq!(h.state().session.active().unwrap().doc.text_styles.char_style(style).unwrap().name, "Loud");
+    assert_ne!(state(&h, layer).0, before.0);
+}

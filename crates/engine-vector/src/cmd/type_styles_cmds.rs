@@ -682,7 +682,7 @@ fn new_style(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         id
     } else {
         let id = st.next_char_id().ok_or_else(|| exhausted_id(false))?;
-        st.character.push(CharacterStyleDef { id, name: name.clone(), attrs: ca });
+        st.character.push(CharacterStyleDef { id, name: name.clone(), attrs: ca, uid: ts::fresh_char_uid() });
         id
     };
     let apply = p.get("apply").and_then(Value::as_bool).unwrap_or(false);
@@ -736,7 +736,7 @@ fn duplicate(s: &mut Session, p: &Value, paragraph: bool) -> Result<Value> {
         let name = format!("{} copy", src.name);
         let nid = st.next_char_id().ok_or_else(|| exhausted_id(false))?;
         let pos = st.character.iter().position(|d| d.id == id).map_or(0, |i| i + 1);
-        st.character.insert(pos, CharacterStyleDef { id: nid, name: name.clone(), ..src });
+        st.character.insert(pos, CharacterStyleDef { id: nid, name: name.clone(), uid: ts::fresh_char_uid(), ..src });
         (nid, name)
     };
     commit_style_list(s, "Duplicate Style", st)?;

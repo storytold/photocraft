@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 fn document(paragraph: &[(&str, Value, Value)]) -> Document {
     let mut doc = Document::new("t", Size::new(400, 200), ColorMode::Rgb, SampleType::U8);
     doc.resolution_dpi = 72.0;
-    doc.text_styles.character.push(CharacterStyleDef { id: 1, name: "Loud".into(), attrs: object(&json!({"underline": true})) });
+    doc.text_styles.character.push(CharacterStyleDef { id: 1, name: "Loud".into(), attrs: object(&json!({"underline": true})), ..Default::default() });
     for (i, (name, chars, para)) in paragraph.iter().enumerate() {
         let def = ParagraphStyleDef { id: i as u32 + 1, name: (*name).into(), para_attrs: object(para), char_attrs: object(chars) };
         doc.text_styles.paragraph.push(def);

@@ -12,6 +12,7 @@ fn styles() -> TextStyles {
         id: 3,
         name: "Loud".into(),
         attrs: diff_attrs(&CharStyle { size_pt: 30.0, underline: true, ..Default::default() }, &CharStyle::default()),
+        ..Default::default()
     });
     s.paragraph.push(ParagraphStyleDef {
         id: 1,

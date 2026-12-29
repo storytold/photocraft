@@ -80,7 +80,7 @@ fn merge_character_sheets(
             *next_id = id.checked_add(1);
             let mut attrs = set.clone().unwrap_or_else(|| diff_attrs(st, &sh.normal_char));
             drop_face_name(&mut attrs, &styles.basic);
-            styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs });
+            styles.character.push(CharacterStyleDef { id, name: name.clone(), attrs, ..Default::default() });
             ids.insert(name.clone(), id);
             id
         };

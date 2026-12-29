@@ -714,7 +714,7 @@ fn a_type_style_turns_gray_with_the_gray_text_that_uses_it() {
     s.edit("style", |doc, _| {
         let color = photocraft_doc::Color::rgb(0.75, 0.25, 0.5);
         let attrs = json!({"color": color}).as_object().unwrap().clone();
-        doc.text_styles.character.push(photocraft_doc::text_styles::CharacterStyleDef { id: 1, name: "Pink".into(), attrs });
+        doc.text_styles.character.push(photocraft_doc::text_styles::CharacterStyleDef { id: 1, name: "Pink".into(), attrs, ..Default::default() });
         let Some(LayerContent::Text(text)) = doc.layer_mut(t).map(|l| &mut l.content) else { panic!("a type layer") };
         text.runs[0].style.color = color;
         text.runs[0].style.style_sheet = Some(1);

@@ -34,7 +34,7 @@ fn set_styles(s: &mut Session, styles: TextStyles) {
 fn named(name: &str) -> TextStyles {
     let attrs = |v: Value| v.as_object().unwrap().clone();
     TextStyles {
-        character: vec![CharacterStyleDef { id: 1, name: name.into(), attrs: attrs(json!({"size_pt": 40.5, "underline": true})) }],
+        character: vec![CharacterStyleDef { id: 1, name: name.into(), attrs: attrs(json!({"size_pt": 40.5, "underline": true})), ..Default::default() }],
         paragraph: vec![ParagraphStyleDef {
             id: 1,
             name: name.into(),
