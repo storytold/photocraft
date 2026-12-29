@@ -1,6 +1,7 @@
-//! The pre-optimization prefix implementation remains an exact scalar oracle.
+//! A run-by-run convolution is the scalar oracle for the built-in shapes, which sum a row's runs in one pass.
 //! A separate point-by-point convolution also checks normalization and sampling.
 use super::*;
+use crate::shape_blur::{Prepared, coverage};
 use crate::{FilterParams, apply_tiled, kernel};
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_raster::Surface;
@@ -46,17 +47,26 @@ fn exact(a: &[f32], b: &[f32]) {
     }
 }
 
+/// [`exact`] up to the rounding of sums added in another order, for values around `scale`. Infinite and undefined
+/// samples only have to stay visible: which of the two a sum gives depends on its order.
+fn close(a: &[f32], b: &[f32], scale: f32) {
+    assert_eq!(a.len(), b.len());
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        assert!(a == b || !(a.is_finite() || b.is_finite()) || (a - b).abs() <= 1e-6 * scale, "sample {i}: {a} != {b}");
+    }
+}
+
 #[test]
-fn scalar_prefix_exact_all_shapes_radii_channels_subrects() {
+fn scalar_prefix_agrees_all_shapes_radii_channels_subrects() {
     for shape in SHAPES {
         for radius in [0.0, 0.49, 0.5, 0.75, 1.0, 1.1, 2.5, 5.0, 25.0, 100.0] {
-            let spans = Spans::new(radius, shape_inside(shape));
+            let spans = Prepared::new(radius, shape);
             for n in 1..=MAXC {
                 for alpha in [false, true] {
                     let src = image(Rect::new(-5, -3, 9, 7), n, alpha);
                     let ctx = Ctx { bounds: src.rect, mode: ColorMode::Multichannel, alpha };
                     for out in [src.rect, Rect::new(-2, 1, 3, 2), Rect::new(-8, -7, 12, 10), Rect::EMPTY] {
-                        exact(&shape_blur(&src, out, &ctx, radius, shape), &conv_spans(&src, out, &ctx, &spans));
+                        close(&shape_blur(&src, out, &ctx, radius, shape), &conv_spans(&src, out, &ctx, &spans), 1.0);
                     }
                 }
             }
@@ -72,39 +82,36 @@ fn point_convolution_independent_of_prefix_and_span_accumulation() {
             let ctx = Ctx { bounds: src.rect, mode: ColorMode::Rgb, alpha: true };
             let out = Rect::new(-5, -4, 6, 5);
             let actual = shape_blur(&src, out, &ctx, radius, shape);
-            let inside = shape_inside(shape);
-            let ri = radius.ceil() as i32;
-            let mut points: Vec<(i32, i32)> = (-ri..=ri)
-                .flat_map(|y| (-ri..=ri).map(move |x| (x, y)))
-                .filter(|&(x, y)| radius >= 0.5 && inside(x as f32 / radius, y as f32 / radius))
-                .collect();
-            if points.is_empty() {
-                points.push((0, 0));
-            }
+            // Below half a pixel the kernel is the pixel itself.
+            let ri = if radius < 0.5 { 0 } else { radius.ceil() as i32 };
+            let mask = if ri == 0 { Image { rect: Rect::new(0, 0, 1, 1), ch: 1, data: vec![1.0] } } else { coverage(radius, shape_inside(shape)) };
+            // The shape stands upright where a dot spreads, so the pixel reads its neighbours point-mirrored.
+            let points: Vec<(i32, i32, f64)> =
+                (-ri..=ri).flat_map(|y| (-ri..=ri).map(move |x| (x, y))).map(|(x, y)| (x, y, f64::from(mask.get(ri - x, ri - y, 0)))).collect();
+            let total: f64 = points.iter().map(|(.., weight)| weight).sum();
             let mut reference = Vec::new();
             for y in out.y0..out.y1 {
                 for x in out.x0..out.x1 {
                     let mut sums = [0.0f64; 4];
-                    for &(dx, dy) in &points {
+                    for &(dx, dy, weight) in &points {
                         let a = src.get(x + dx, y + dy, 3);
                         for (c, sum) in sums.iter_mut().enumerate() {
                             let v = src.get(x + dx, y + dy, c);
-                            *sum += f64::from(if c < 3 { v * a } else { v });
+                            *sum += f64::from(if c < 3 { v * a } else { v }) * weight;
                         }
                     }
-                    let mut px = sums.map(|s| (s / points.len() as f64) as f32);
+                    let mut px = sums.map(|s| (s / total) as f32);
                     unpremul_px(&mut px, true);
                     reference.extend(px);
                 }
             }
-            // Finite f32 inputs are exactly representable in these short f64 sums.
-            exact(&actual, &reference);
+            close(&actual, &reference, 1.0);
         }
     }
 }
 
 #[test]
-fn surfaces_exact_depth_models_alpha_selection_and_tile_boundaries() {
+fn surfaces_agree_depth_models_alpha_selection_and_tile_boundaries() {
     let bounds = Rect::new(-2, -1, 263, 5);
     let area = Rect::new(0, 0, 260, 4);
     let mut selection = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
@@ -127,14 +134,14 @@ fn surfaces_exact_depth_models_alpha_selection_and_tile_boundaries() {
                                 None => Image::read(&surface, area.inflate(reach)),
                                 Some(e) => Image::read_clamped(&surface, area.inflate(reach), e),
                             };
-                            let spans = Spans::new(radius, shape_inside(shape));
+                            let spans = Prepared::new(radius, shape);
                             let mut expected = conv_spans(&src, area, &ctx, &spans);
                             crate::mix_selection(&mut expected, area, &selection, &src, alpha);
                             let mut reference = surface.clone();
                             reference.write_region(area, &expected);
                             for tile in [17, 256] {
                                 let actual = apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
-                                exact(&actual.read_region(bounds), &reference.read_region(bounds));
+                                close(&actual.read_region(bounds), &reference.read_region(bounds), 1.0);
                             }
                         }
                     }
@@ -150,8 +157,8 @@ fn largest_supported_radius_and_fraction_keep_scalar_kernel() {
     let ctx = Ctx { bounds: src.rect, mode: ColorMode::Rgb, alpha: true };
     for shape in SHAPES {
         for radius in [999.25, 1000.0] {
-            let spans = Spans::new(radius, shape_inside(shape));
-            exact(&shape_blur(&src, src.rect, &ctx, radius, shape), &conv_spans(&src, src.rect, &ctx, &spans));
+            let spans = Prepared::new(radius, shape);
+            close(&shape_blur(&src, src.rect, &ctx, radius, shape), &conv_spans(&src, src.rect, &ctx, &spans), 1.0);
         }
     }
 }
@@ -170,8 +177,8 @@ fn degenerate_hdr_and_nonfinite_samples_keep_scalar_behavior() {
             }
             let ctx = Ctx { bounds: rect, mode: ColorMode::Lab, alpha };
             for shape in SHAPES {
-                let spans = Spans::new(2.5, shape_inside(shape));
-                exact(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans));
+                let spans = Prepared::new(2.5, shape);
+                close(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans), f32::MAX);
             }
         }
     }
@@ -180,8 +187,13 @@ fn degenerate_hdr_and_nonfinite_samples_keep_scalar_behavior() {
         let src = Image { rect, ch: 4, data: [1e20, -17.0, 0.0, alpha].repeat(6) };
         let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
         for shape in SHAPES {
-            let spans = Spans::new(2.5, shape_inside(shape));
-            exact(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans));
+            let spans = Prepared::new(2.5, shape);
+            let (actual, reference) = (shape_blur(&src, rect, &ctx, 2.5, shape), conv_spans(&src, rect, &ctx, &spans));
+            for (actual, reference) in actual.chunks(4).zip(reference.chunks(4)) {
+                // An infinite alpha leaves no color to compare.
+                let from = if reference[3].is_finite() { 0 } else { 3 };
+                close(&actual[from..], &reference[from..], 1e20);
+            }
         }
     }
 }

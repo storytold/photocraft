@@ -1482,18 +1482,27 @@ fn tile_buffers(params: &FilterParams) -> u64 {
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
-/// halo-expanded tile and its f64 row accumulator, and for a custom shape the kernel mask kept
-/// for the whole run plus its prepared coverage runs (at most [`shape_blur::max_spans`], 20 bytes
-/// each).
+/// halo-expanded tile and its f64 row accumulator, and the kernel mask plus its prepared coverage
+/// runs (at most [`shape_blur::max_spans`], 20 bytes each). A custom shape keeps its mask for the
+/// whole run; a built-in one is drawn into a mask first, with one byte per pixel corner.
 fn shape_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
     let (FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) = params else { return 0 };
     let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };
     let side = tile.min(2048).saturating_add((r.max(0) as u64).saturating_mul(2)).saturating_add(1);
     let prefix = side.saturating_mul(side).saturating_add(tile.min(2048)).saturating_mul(channels).saturating_mul(8).saturating_mul(threads);
-    let FilterParams::CustomShapeBlur { kernel: Some(mask), .. } = params else { return prefix };
-    let size = (mask.rect.width() as usize).max(mask.rect.height() as usize);
+    let (size, mask) = match params {
+        FilterParams::CustomShapeBlur { kernel: Some(mask), .. } => {
+            ((mask.rect.width() as usize).max(mask.rect.height() as usize), (mask.data.len() as u64).saturating_mul(4))
+        }
+        FilterParams::ShapeBlur { radius, .. } => {
+            let size = 2 * shape_blur::radius(*radius).ceil() as usize + 1;
+            let (pixels, corners) = ((size as u64).saturating_mul(size as u64), (size as u64 + 1).saturating_mul(size as u64 + 1));
+            (size, pixels.saturating_mul(4).saturating_add(corners))
+        }
+        _ => return prefix,
+    };
     let spans = (shape_blur::max_spans(size) as u64).saturating_mul(20);
-    prefix.saturating_add((mask.data.len() as u64).saturating_mul(4)).saturating_add(spans)
+    prefix.saturating_add(mask).saturating_add(spans)
 }
 
 /// What [`global_source`] allocates for `area`: the bounds and the area as floats, or for
@@ -2246,3 +2255,6 @@ mod twirl_mapping_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+
+#[cfg(test)]
+mod shape_blur_built_in_edges_tests;
