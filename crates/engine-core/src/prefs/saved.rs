@@ -344,8 +344,8 @@ impl SavedPrefsExt for Session {
             alternates.retain(|id, _| !id.starts_with("file.openRecent."));
         }
         invalid.extend(settle_tool_keys(&mut prefs));
-        self.color_mut().settings = color_settings;
-        self.color().release_unnamed_holds();
+        // Also a merge of another window's save: documents that are open keep their proof profile.
+        crate::color_cmds::replace_settings(self, color_settings);
         // A number outside 0..MAX reads, but `validate_settings` would then refuse every later
         // Color Settings edit: reset it like an unreadable value.
         let gain = self.color().settings.spot_dot_gain;
@@ -430,8 +430,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     let mut candidate = Candidate::of(s);
     let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
     if color_changed {
-        s.color_mut().settings = candidate.color;
-        s.color().release_unnamed_holds();
+        crate::color_cmds::replace_settings(s, candidate.color);
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     Ok(color_changed)
