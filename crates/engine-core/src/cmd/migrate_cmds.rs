@@ -12,9 +12,11 @@ use crate::{EngineError, Result, Session};
 
 /// The incoming groups whose name neither the library nor an earlier incoming group has.
 fn new_groups<T>(cur: &[Group<T>], incoming: Vec<Group<T>>) -> Vec<Group<T>> {
+    // Names seen so far: a file of many distinct groups must not rescan the growing library.
+    let mut names: std::collections::HashSet<String> = cur.iter().map(|e| e.name.clone()).collect();
     let mut fresh: Vec<Group<T>> = Vec::new();
     for g in incoming {
-        if !cur.iter().chain(&fresh).any(|e| e.name == g.name) {
+        if names.insert(g.name.clone()) {
             fresh.push(g);
         }
     }
@@ -45,7 +47,7 @@ fn migrate(s: &mut Session, p: &Value) -> Result<Value> {
     // is added: a write through `&mut` moves their revision, and every view that shows them runs again.
     let ps: &PresetState = s.presets();
     let gradients = new_groups(&ps.gradients, groups(&v, "gradients"));
-    let styles = new_groups(&ps.styles, groups(&v, "styles"));
+    let styles = new_groups(&ps.styles, crate::presets::styles::upgrade_saved(groups(&v, "styles"), v.get("styles_version").and_then(Value::as_u64)));
     let shapes = new_groups(&ps.shapes, groups(&v, "shapes"));
     let pattern_groups = new_groups(&ps.pattern_groups, groups(&v, "pattern_groups"));
     // Tool presets are a flat list. Read them like the launch loader does (entry by entry, checked

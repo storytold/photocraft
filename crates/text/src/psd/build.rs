@@ -104,6 +104,7 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
         ("Zone".into(), real(p.hyphenation_zone)),
         ("AutoLeading".into(), real(p.auto_leading)),
         ("LeadingType".into(), E::Int(0)),
+        ("Hanging".into(), E::Bool(p.hanging_punctuation)),
     ];
     items.extend(super::spacing::engine_items(p));
     E::Dict(items)
@@ -990,7 +991,7 @@ fn fresh_point_text_object(frame: usize, text: &str) -> E {
 /// is kept, and a block whose content comes out unchanged is returned byte for byte (#2374:
 /// Photoshop refused files whose `Txt2` an unedited save had stripped).
 pub fn build_txt2(objects: &[(i32, &TextLayer)], previous: Option<&[u8]>) -> Vec<u8> {
-    // A refused restyle keeps the file's block, with the hyphenation settings brought up to date.
+    // A refused restyle keeps the file's block, with the hyphenation settings and spacing brought up to date.
     build_txt2_at(objects, previous, 72.0).unwrap_or_else(|_| keep_txt2(objects, previous))
 }
 

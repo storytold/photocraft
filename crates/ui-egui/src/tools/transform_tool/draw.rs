@@ -9,7 +9,7 @@ use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::behavior::overlay::Side;
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
-    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+    ApplyBy, BoundsReach, ControlZones, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledFrame, StyledPreview, StyledSource, TransformPreview};
@@ -24,10 +24,11 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
-use super::options_bar::hides_interpolation_menu;
+use super::options_bar::shows_smart_object_bar;
 use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
+use crate::canvas::MeasuredBands;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
 use crate::transform_fx::LayerStyleSource;
 
@@ -221,6 +222,12 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                     } else {
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH))).inside_arrow_pointer(true)
                     };
+                    let overlay = match box_bands(ui, t) {
+                        Some(MeasuredBands { line, edge, corner, rotate, handle }) => {
+                            overlay.control_bands(ControlZones::new().inside(-line).outside(edge).corner(corner).rotate(rotate).handles(handle))
+                        }
+                        None => overlay,
+                    };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
                 let shown = match box_menu_words(t, pv) {
@@ -243,6 +250,16 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 /// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
 /// (#19616), a click within it leaves the box open (#28323) and a plain press past it is an outside click.
 const OUTSIDE_ROTATION_REACH: f32 = 200.0;
+
+/// The measured zones of the box's handles and edges (#28327), in the mode they were measured in; frame geometry and
+/// the other modes keep the box's own.
+fn box_bands(ui: &egui::Ui, t: &FreeTransform) -> Option<MeasuredBands> {
+    if t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) {
+        return None;
+    }
+    let view = canvas_space(&Env::of(ui).view())?.view;
+    crate::canvas::session_bands(&view, t.session.applied_state().quad, ui.ctx().pixels_per_point())
+}
 
 /// Use the initial press and the box's own hit result so a covered press or a drag that starts
 /// nearby and crosses the boundary cannot apply the transform.
@@ -368,11 +385,11 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     mark.take_after(ui.ctx())
 }
 
-/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except where a smart object's bar
-/// has no Interpolation menu (Free Transform, Skew, Distort, Perspective and the Warp phase), whose preview is the same
-/// for every method (#28340). Scale and Rotate show the menu, so their preview follows it.
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except for a lone smart object,
+/// whose bar has no Interpolation menu in any mode of the box, so its preview is the same for every method (#28340,
+/// #28339).
 pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    t.session.interpolation() == Interpolation::NearestNeighbor && !hides_interpolation_menu(app, t)
+    t.session.interpolation() == Interpolation::NearestNeighbor && !shows_smart_object_bar(app, t)
 }
 
 /// The mesh and frame of the warp held under a box mode, which moves with the box (#12493).

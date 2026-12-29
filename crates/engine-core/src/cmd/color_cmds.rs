@@ -1458,11 +1458,15 @@ fn widened_gray_colour_transform(
     }
     let linear_dst = dst.trc.as_ref().is_some_and(|t| t.iter().all(craft_cms::Curve::is_identity));
     let from_record = widened_gray_record(doc).filter(|_| dst_colours.is_some() || !linear_dst).map(recorded_gray_profile);
-    // Copies of a widened RGB document: its colours stay encoded at every depth while its pixels
-    // are linear, so they land from the encoded variant of its tag, not from the tag.
+    // RGB model colours stay encoded at every depth. Only reconstruct an encoded profile
+    // for a linear tag. A 32-bit document can already carry the original curves (#34810).
     let from_record = from_record.map(|p| (*p).clone()).or_else(|| {
-        let encoded = dst_colours.is_some() && doc.mode == ColorMode::Rgb && doc.depth == SampleType::F32;
-        encoded.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
+        let linear_rgb = dst_colours.is_some()
+            && doc.mode == ColorMode::Rgb
+            && doc.depth == SampleType::F32
+            && src.trc.as_ref().is_some_and(|curves| curves.iter().all(curve_is_linear))
+            && src.a2b.iter().chain(&src.b2a).all(Option::is_none);
+        linear_rgb.then(|| crate::image_cmds::encoded_colour_profile(doc.icc_profile.as_deref().map(Vec::as_slice))).flatten()
     });
     let transform = match (from_record, dst_colours) {
         (None, None) => None,
@@ -1794,10 +1798,9 @@ fn clear_indexed_only_locks(doc: &mut Document, mode: ColorMode) {
 /// (default relative), `bpc` (default true).
 pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value> {
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
-    if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
-        return crate::multichannel_cmds::convert_from(s, mode, p);
-    }
     // Grayscale, CMYK and Lab flatten first when asked, as the menu's Flatten answer does (#23482, #28453).
+    // The choice is validated before any route, so a malformed value is refused from a
+    // Multichannel source too.
     let flatten_command = match mode {
         ColorMode::Grayscale => Some("image.mode.grayscale"),
         ColorMode::Cmyk => Some("image.mode.cmyk"),
@@ -1808,6 +1811,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         Some(command) if crate::image_cmds::mode_change_flatten(p, command)? => Some(command),
         _ => None,
     };
+    if doc.mode == ColorMode::Multichannel && mode != ColorMode::Multichannel {
+        return crate::multichannel_cmds::convert_from(s, mode, flatten);
+    }
     if doc.mode == mode && p.get("profile").is_none() {
         // A document already in the mode still flattens when the step asks for it; without
         // Flatten the same-mode step stays a no-op (#23494).
@@ -1893,6 +1899,7 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         })?;
         Ok(reply)
     } else {
+        let dither = mode == ColorMode::Grayscale && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && s.color().settings.dither;
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
             if let Some(command) = flatten {
@@ -1906,7 +1913,11 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
                 ink_duotone(doc);
             }
             let lost = crate::adjust_params::light_loss(doc, mode);
-            convert_document_from(doc, &untagged, &dst, intent, bpc)?;
+            if dither {
+                profile_dither::grayscale(doc, &untagged, &dst, intent, bpc)?;
+            } else {
+                convert_document_from(doc, &untagged, &dst, intent, bpc)?;
+            }
             Ok(lost)
         };
         crate::jobs::edit_job(s, label, edit, |lost| crate::adjust_params::with_warnings(reply, lost))
@@ -3248,3 +3259,6 @@ mod convert_profile_adjustment_tests;
 
 #[cfg(test)]
 mod extract_channel_tests;
+
+#[cfg(test)]
+mod mode_grayscale_dither_tests;
