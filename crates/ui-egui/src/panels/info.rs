@@ -924,6 +924,8 @@ fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 
     let line = match state {
         TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
         TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Move if mac => tl!("Drag to move the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Move => tl!("Drag to move the box. Enter applies the transform; Escape cancels it."),
         TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
         TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
         TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
@@ -935,10 +937,24 @@ fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 
     [Some(line), spacebar]
 }
 
+fn point_in_quad(q: [craft::behavior::kurbo::Point; 4], p: craft::behavior::kurbo::Point) -> bool {
+    let signs: [f64; 4] = [0, 1, 2, 3].map(|i| (q[(i + 1) % 4] - q[i]).cross(p - q[i]));
+    signs.iter().all(|&s| s > 0.0) || signs.iter().all(|&s| s < 0.0)
+}
+
 /// The hint of an open transform box: `None` without a box, `Some(None)` for a box that has no hint of its own. An
 /// applied transform that still commits in the background counts as no box: it is off the canvas and Enter does nothing.
 pub(crate) fn open_transform_hint(app: &PhotocraftApp) -> Option<Option<crate::state::TransformHint>> {
-    app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(crate::state::FreeTransform::hint_state)
+    app.ui.transform.as_ref().filter(|_| crate::transform_tool::committing(app).is_none()).map(|t| {
+        let state = t.hint_state()?;
+        if state == crate::state::TransformHint::Idle
+            && t.content_aware.is_some()
+            && app.hover_doc.is_some_and(|[x, y]| point_in_quad(t.session.quad(), craft::behavior::kurbo::Point::new(x, y)))
+        {
+            return Some(crate::state::TransformHint::Move);
+        }
+        Some(state)
+    })
 }
 
 /// The Info panel's hint with the Perspective Crop tool (#27203): how a quad is drawn, or what a drag from the
@@ -1108,6 +1124,10 @@ mod info_perspective_crop_tests;
 #[cfg(test)]
 #[path = "info_free_transform_hint_tests.rs"]
 mod info_free_transform_hint_tests;
+
+#[cfg(test)]
+#[path = "info_cas_hint_tests.rs"]
+mod info_cas_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]

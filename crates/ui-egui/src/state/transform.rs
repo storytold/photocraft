@@ -276,8 +276,10 @@ pub struct FreeTransform {
 /// What the Info panel's hint says about an open box ([`FreeTransform::hint_state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum TransformHint {
-    /// No drag runs on the box.
+    /// No drag runs on the box, or Content-Aware Scale with the pointer outside it.
     Idle,
+    /// Content-Aware Scale with the pointer inside the box.
+    Move,
     /// A corner or an edge is dragged in Skew, Distort or Perspective mode.
     Skew,
     /// A corner is dragged to scale the box.
@@ -300,13 +302,17 @@ impl FreeTransform {
         self.drag = held.map(|part| (part, self.session.box_rules(settings).drag_kind(part, mods)));
     }
 
-    /// What the Info panel's hint describes (#25382). `None` for what was not measured in the reference application,
-    /// which leaves the line to the active tool: Warp, Content-Aware Scale and the other drags (an edge scale, a
-    /// move, the reference point, a corner or edge that Ctrl or Command distorts or skews in Free mode). Where the box
-    /// refuses to distort (editable type) those keys do nothing and the corner drag is a plain scale, so it is named so.
+    /// What the Info panel's hint describes (#25382, #30956). `None` for what was not measured in the reference
+    /// application, which leaves the line to the active tool: Warp, Content-Aware Scale during a drag, and the other
+    /// drags (an edge scale, a move, the reference point, a corner or edge that Ctrl or Command distorts or skews in
+    /// Free mode). Where the box refuses to distort (editable type) those keys do nothing and the corner drag is a
+    /// plain scale, so it is named so.
     pub(crate) fn hint_state(&self) -> Option<TransformHint> {
-        if self.session.phase() == TransformPhase::Warp || self.content_aware.is_some() {
+        if self.session.phase() == TransformPhase::Warp {
             return None;
+        }
+        if self.content_aware.is_some() {
+            return (!self.session.dragging()).then_some(TransformHint::Idle);
         }
         // A press that has not moved is not a drag yet, and a field's scrub holds no part of the box.
         let Some((part, kind)) = self.drag.filter(|_| self.session.dragging()) else { return Some(TransformHint::Idle) };
