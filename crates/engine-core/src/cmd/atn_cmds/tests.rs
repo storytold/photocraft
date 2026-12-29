@@ -5484,6 +5484,37 @@ fn content_aware_transform_refusal_keeps_the_moved_piece_floating() {
 }
 
 #[test]
+fn content_aware_transform_of_an_empty_area_keeps_another_layers_float() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let target = s.active().unwrap().active_layer.unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        for (id, rect) in [(target, photocraft_geom::Rect::new(10, 1, 12, 6)), (active.unwrap(), photocraft_geom::Rect::new(1, 1, 8, 6))] {
+            doc.layer_mut(id).unwrap().surface_mut().unwrap().fill_rect(rect, &[0.3, 0.7, 0.0, 1.0]);
+        }
+        Ok(())
+    })
+    .unwrap();
+    s.execute("select.rect", json!({"x": 1, "y": 1, "width": 4, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx":2, "dy":1})).unwrap();
+    let snapshot = |s: &crate::Session| {
+        let st = s.active().unwrap();
+        (st.revision, st.history.past_len(), crate::float_cmds::floating(st).map(|f| (f.layer, f.offset)))
+    };
+    let before = snapshot(&s);
+    assert!(before.2.is_some());
+    let error = match s.start("edit.contentAwareScale", json!({"layer":target.0,"scaleX":50,"reference":"center"})) {
+        Ok(crate::jobs::Started::Job(id)) => s.wait_job(id).unwrap_err(),
+        Err(e) => e,
+        Ok(_) => panic!("scaled an empty area"),
+    };
+    assert!(error.to_string().contains("no layer pixels"), "{error}");
+    assert_eq!(snapshot(&s), before);
+}
+
+#[test]
 fn content_aware_transform_rounds_moves_up_and_names_invalid_params() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();

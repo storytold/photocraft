@@ -64,6 +64,18 @@ fn check_relative_target(s: &Session, p: &Value, doc: &Document, id: LayerId) ->
     Ok(())
 }
 
+// Refuse while dispatch can still restore a floating selection. Read at most
+// one tile at a time and stop as soon as the first visible pixel is found.
+fn check_selected_pixels(surf: &Surface, region: Rect) -> Result<()> {
+    for tile in region.tiles() {
+        let pixels = surf.try_read_region(tile.rect().intersect(&region))?;
+        if pixels.chunks_exact(surf.format().channels()).any(|px| px.last().is_some_and(|a| *a > 0.0)) {
+            return Ok(());
+        }
+    }
+    Err(EngineError::Other("There are no layer pixels in the selection to scale.".into()))
+}
+
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
@@ -153,6 +165,9 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
         let identity = crate::smart_cmds::affine_homography(&photocraft_geom::Affine::IDENTITY);
         crate::transform_cmds::check_budget(region, &identity, "scale source", format)?;
         crate::transform_cmds::check_budget(dst, &identity, "scale result", format)?;
+        if doc.selection.is_some() && surf.format().alpha {
+            check_selected_pixels(surf, region)?;
+        }
     }
     let amount = f32_or(p, "amount", 100.0).clamp(0.0, 100.0) / 100.0;
     // Protection: an alpha channel and/or skin tones.
@@ -220,9 +235,6 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
             ctx.progress(0.0, label);
             let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
             let img = surf.try_read_region(region)?;
-            if selected_transform && surf.format().alpha && !img.chunks_exact(surf.format().channels()).any(|px| px.last().is_some_and(|a| *a > 0.0)) {
-                return Err(EngineError::Other("There are no layer pixels in the selection to scale.".into()));
-            }
             let protect: Option<Vec<f32>> =
                 protect_mask.map(|m| (0..w * h).map(|i| m.sample_channel(region.x0 + (i % w) as i32, region.y0 + (i / w) as i32, 0)).collect());
             cas_pixels(ctx, label, &img, (w, h), surf.format(), protect, skin_tones, (nw, nh), amount)
