@@ -88,9 +88,26 @@ fn rows() -> Vec<Param> {
         })
         .opens_with("")
         .on_set(set_path),
-        // The command currently reads UTF-8 as before. Additional encoding choices belong to
-        // the encoding item; exposing a choice here must not imply it has been implemented.
-        Param::new("encoding", tl!("Encoding:"), ParamKind::choice(vec![("automatic".into(), Label::from(tl!("Automatic")))], Some("automatic".into()))),
+        // The command's `encoding` ids, grouped as the reference application groups them
+        // (#13935). Automatic keeps its own key, the one remembered before the other choices.
+        Param::new(
+            "encoding",
+            tl!("Encoding:"),
+            ParamKind::choice(
+                vec![
+                    ("automatic".into(), Label::from(tl!("Automatic"))),
+                    ("latin1".into(), Label::from(tl!("Western (ISO Latin 1)"))),
+                    ("macRoman".into(), Label::from(tl!("Western (Mac OS Roman)"))),
+                    ("utf8".into(), Label::from(tl!("Unicode (UTF-8)"))),
+                    ("utf16".into(), Label::from(tl!("Unicode (UTF-16)"))),
+                    ("cjk".into(), Label::from(tl!("Native (CJK)"))),
+                ],
+                Some("automatic".into()),
+            ),
+        )
+        .separated_at(1)
+        .separated_at(3)
+        .separated_at(5),
         Param::new("useFirstColumn", tl!("Use First Column For Data Set Names"), ParamKind::bool(false)),
         Param::new("replaceExisting", tl!("Replace Existing Data Sets"), ParamKind::bool(true)),
     ]
@@ -176,9 +193,7 @@ fn choose(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId) -> Result<
 }
 
 fn unsupported(settings: &Settings) -> Option<String> {
-    if settings.encoding != "automatic" {
-        Some(tl!("This data set encoding is not supported yet.").to_string())
-    } else if settings.first_column {
+    if settings.first_column {
         Some(tl!("Using the first column for data set names is not supported yet.").to_string())
     } else if !settings.replace {
         Some(tl!("Keeping existing data sets during import is not supported yet.").to_string())
@@ -200,6 +215,10 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
     // Remember an attempted OK before parsing or dispatch, including a failed import. Cancel
     // never writes this state, and the state is intentionally absent from persisted UiState.
     app.ui.import_data_set_dialog.remembered = settings.clone();
+    let encoding = match settings.encoding.as_str() {
+        "automatic" => "auto",
+        other => other,
+    };
     let outcome = match unsupported(&settings) {
         Some(error) => Err(error),
         None => app.with_document(open.document, |app| {
@@ -207,12 +226,13 @@ pub(crate) fn run(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamRe
                 if let Some(why) = app.session.disabled_reason(COMMAND) {
                     return Err(why);
                 }
-                let text = std::str::from_utf8(bytes.as_slice()).map_err(|error| format!("{}: {error}", tl!("The data set file is not valid UTF-8")))?;
-                let reply = photocraft_engine::import_data_sets_text(&mut app.session, text, &json!({})).map_err(|error| error.to_string())?;
+                let params = json!({"encoding": encoding});
+                let text = photocraft_engine::decode_data_sets(bytes.as_slice(), &params).map_err(|error| error.to_string())?;
+                let reply = photocraft_engine::import_data_sets_text(&mut app.session, &text, &params).map_err(|error| error.to_string())?;
                 app.sync_views();
                 Ok(reply)
             } else {
-                app.run(COMMAND, json!({"path": settings.file.path}))
+                app.run(COMMAND, json!({"path": settings.file.path, "encoding": encoding}))
             }
         }),
     };

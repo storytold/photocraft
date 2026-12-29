@@ -1,10 +1,14 @@
 //! #14200: Edit › Auto-Align Layers from the menu, with nothing to align, opens an alert with the message, OK and a
 //! "Don't show again" checkbox (off), instead of only a status-bar message and a notice. The document is unchanged.
 //! Once "Don't show again" was ticked, the message shows in the status bar only. Engine callers still get the error.
+//! #16708: the alert and the status bar say the layers don't overlap enough and give the ~40% overlap hint, not the
+//! engine's error text.
 
 use serde_json::json;
 
-use super::filter_dialog::AUTO_ALIGN_NO_MATCH;
+use craft::ui::dialog::StandardPrompt;
+
+use super::filter_dialog::{AUTO_ALIGN_NO_MATCH, auto_align_no_match_message};
 use crate::PhotocraftApp;
 
 /// Two layers with nothing to match: a full red layer and a small blue rectangle, both selected.
@@ -51,7 +55,7 @@ fn after_dont_show_again_the_status_bar_says_it_alone() {
     super::alerts::remember_skip(&mut app, AUTO_ALIGN_NO_MATCH);
     auto_align_from_the_menu(&mut app);
     assert!(super::alerts::alerts(&app).is_empty(), "no alert once ticked");
-    assert_eq!(app.ui.status, photocraft_engine::photo_cmds::NO_DETAIL);
+    assert_eq!(app.ui.status, auto_align_no_match_message(), "the overlap hint, not the engine text");
     assert!(!crate::notices::shown_titled(&app, photocraft_engine::photo_cmds::NO_DETAIL), "the status bar only, no notice");
 }
 
@@ -59,4 +63,15 @@ fn after_dont_show_again_the_status_bar_says_it_alone() {
 fn engine_callers_still_get_the_error() {
     let mut app = app();
     assert_eq!(app.run("edit.autoAlignLayers", json!({})).unwrap_err(), photocraft_engine::photo_cmds::NO_DETAIL);
+}
+
+#[test]
+fn the_alert_says_the_layers_do_not_overlap_and_gives_the_40_percent_hint() {
+    let mut app = app();
+    auto_align_from_the_menu(&mut app);
+    let prompt = app.framework.dialogs.get::<StandardPrompt>().unwrap();
+    let shown = prompt.shown_message(app.framework.host());
+    assert_eq!(shown, auto_align_no_match_message());
+    assert!(shown.contains("overlap enough") && shown.contains("40%"), "{shown}");
+    assert!(!shown.contains(photocraft_engine::photo_cmds::NO_DETAIL), "not the engine text: {shown}");
 }

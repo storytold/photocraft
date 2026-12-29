@@ -37,7 +37,7 @@ const RES_MAX: f64 = 10_000.0;
 
 /// The dialog's defaults in the command's shape, under the values Save… writes.
 fn defaults() -> Value {
-    json!({"input": "", "units": "inches", "width": 8.0, "height": 10.0, "resolution": 300.0, "mode": "rgb", "depth": 8, "columns": 5, "rows": 6, "placeAcrossFirst": true, "autoSpacing": true, "rotateForBestFit": false, "caption": true, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontSize": 12.0, "flatten": false, "includeSubfolders": true, "groupByFolder": false})
+    json!({"input": "", "units": "cm", "width": 20.32, "height": 25.4, "resolution": 300.0, RES_UNIT: "cm", "mode": "rgb", "depth": 8, "columns": 5, "rows": 6, "placeAcrossFirst": true, "autoSpacing": true, "rotateForBestFit": false, "caption": true, "font": photocraft_text::fonts::DEFAULT_FAMILY, "fontSize": 12.0, "flatten": true, "includeSubfolders": true, "groupByFolder": false})
 }
 
 fn text(f: &Map<String, Value>, key: &str, d: &str) -> String {
@@ -169,8 +169,11 @@ pub(super) fn read(xml: &str, current: &Map<String, Value>) -> Result<Map<String
     if let (Some(units), Some(width), Some(height)) = size {
         f.extend([("units".into(), json!(units)), ("width".into(), json!(width)), ("height".into(), json!(height))]);
     }
-    put(&mut f, RES_UNIT, attr("document", "resUnits").and_then(|l| id_of(&RES_UNITS, l)).map(|id| json!(id)));
-    let per = if text(&f, RES_UNIT, "in") == "cm" { CM } else { 1.0 };
+    let stored_unit = attr("document", "resUnits");
+    put(&mut f, RES_UNIT, stored_unit.and_then(|label| id_of(&RES_UNITS, label)).map(|id| json!(id)));
+    // Older files without resUnits store pixels/inch even when the form displays pixels/cm.
+    // An explicit but unknown unit retains the existing current-unit fallback.
+    let per = if stored_unit.is_some() && text(&f, RES_UNIT, "in") == "cm" { CM } else { 1.0 };
     put(&mut f, "resolution", attr("document", "resolution").and_then(parse).and_then(|r| finite(r * per)));
     put(&mut f, "mode", attr("document", "mode").and_then(|l| id_of(&MODES, l)).map(|id| json!(id)));
     put(&mut f, "depth", attr("document", "bitDepth").and_then(|l| id_of(&DEPTHS, l)).map(|d| json!(d)));

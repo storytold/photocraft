@@ -21,11 +21,11 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 
-use crate::AutomationError;
 use crate::budgets::MAX_RESPONSE_BYTES;
 use crate::security::{
     AUTH_METHOD, CHALLENGE_METHOD, IO_TIMEOUT, MAX_REQUEST_BYTES, ProofRole, generate_nonce, handshake_proof, is_hex256, proof_matches, validate_token,
 };
+use crate::{AutomationError, AutomationErrorCode};
 
 type Conn = (BufReader<tokio::net::tcp::OwnedReadHalf>, tokio::net::tcp::OwnedWriteHalf);
 
@@ -218,9 +218,10 @@ impl BridgeClient {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let challenge = match exchange(conn, id, &request_line(id, CHALLENGE_METHOD, &json!({"clientNonce": client_nonce}))?).await? {
             Ok(challenge) => challenge,
-            Err(AutomationError::App(e)) => {
+            Err(AutomationError::App(_) | AutomationError::ReportedApp { .. }) => {
+                // The listener's own text is not repeated: it may be any process on that port.
                 return Ok(Err(AutomationError::Bridge(format!(
-                    "{} refused challenge authentication ({e}): it is not PhotoCraft, or a PhotoCraft too old to support it (update the app); the control token was not sent",
+                    "{} refused challenge authentication: it is not PhotoCraft, or a PhotoCraft too old to support it (update the app); the control token was not sent",
                     self.addr
                 ))));
             }
@@ -238,7 +239,13 @@ impl BridgeClient {
         };
         let proof = handshake_proof(&self.token, ProofRole::Client, &client_nonce, server_nonce)?;
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        Ok(exchange(conn, id, &request_line(id, AUTH_METHOD, &json!({"proof": proof}))?).await?.map(|_| ()))
+        // A refusal of the proof is its own error, not the app's reply to a command: no request
+        // was sent, and the app's text is not kept.
+        Ok(match exchange(conn, id, &request_line(id, AUTH_METHOD, &json!({"proof": proof}))?).await? {
+            Ok(_) => Ok(()),
+            Err(AutomationError::App(_) | AutomationError::ReportedApp { .. }) => Err(AutomationError::AuthRefused(self.addr.clone())),
+            Err(e) => Err(e),
+        })
     }
 }
 
@@ -308,11 +315,33 @@ fn reply_result(v: &Value) -> Result<Value, AutomationError> {
     if v.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(v.get("result").cloned().unwrap_or(Value::Null));
     }
-    let error = v.get("error").and_then(Value::as_str).unwrap_or("unknown error");
-    Err(AutomationError::App(match v.get("result") {
-        Some(result) if !result.is_null() => format!("{error}; partial result: {result}"),
+    Err(app_reply_error(v, None, "unknown error"))
+}
+
+/// The immediate control reply and its polled job status carry the same failure fields.
+pub(crate) fn app_reply_error(v: &Value, known_code: Option<AutomationErrorCode>, default_message: &str) -> AutomationError {
+    let error = v.get("error").and_then(Value::as_str).filter(|error| !error.is_empty()).unwrap_or(default_message);
+    let partial_result = v.get("result").filter(|result| !result.is_null());
+    let message = match partial_result {
+        Some(result) => format!("{error}; partial result: {result}"),
         _ => error.to_owned(),
-    }))
+    };
+    let code = known_code.or_else(|| v.get("errorCode").filter(|value| value.is_string()).and_then(|value| serde_json::from_value(value.clone()).ok()));
+    if let Some(code) = code {
+        let reason = v.get("reason").and_then(Value::as_str).map(str::to_owned);
+        let memory = if code == AutomationErrorCode::BudgetExceeded {
+            v["required"].as_u64().zip(v["hardLimit"].as_u64()).map(|(required, hard_limit)| photocraft_engine::error::AutomationMemoryError {
+                required,
+                soft_limit: v["softLimit"].as_u64(),
+                hard_limit,
+                available_ram: v["availableRam"].as_u64(),
+            })
+        } else {
+            None
+        };
+        return AutomationError::ReportedApp { code, message, reason, memory: memory.map(Box::new), partial_result: partial_result.cloned() };
+    }
+    AutomationError::App(message)
 }
 
 #[cfg(test)]
@@ -329,6 +358,25 @@ mod tests {
         assert!(message.starts_with("cancelled; partial result: ") && message.contains("a.png"), "{message}");
         let Err(AutomationError::App(message)) = reply_result(&json!({"ok": false, "error": "cancelled"})) else { panic!("a failed reply is an app error") };
         assert_eq!(message, "cancelled");
+    }
+
+    #[test]
+    fn a_coded_reply_keeps_its_type_independently_of_the_message() {
+        use crate::AutomationErrorCode;
+
+        let partial = json!({"files": ["a.png"], "cancelled": true});
+        let error = reply_result(&json!({"ok": false, "errorCode": "cancelled", "error": "Annulé", "result": partial})).unwrap_err();
+        assert_eq!(error.to_string(), format!("app: Annulé; partial result: {partial}"));
+        assert!(matches!(error, AutomationError::ReportedApp {
+            code: AutomationErrorCode::Cancelled, partial_result: Some(result), ..
+        } if result == partial));
+
+        let old = reply_result(&json!({"ok": false, "error": "cancelled"})).unwrap_err();
+        let future = reply_result(&json!({"ok": false, "errorCode": "future_code", "error": "cancelled"})).unwrap_err();
+        for error in [old, future] {
+            assert_eq!(error.code(), AutomationErrorCode::InternalError);
+            assert_eq!(error.to_string(), "app: cancelled");
+        }
     }
 
     #[test]

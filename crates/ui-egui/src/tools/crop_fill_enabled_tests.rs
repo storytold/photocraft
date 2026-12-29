@@ -1,6 +1,6 @@
 //! #17686: the Crop options bar's Fill entry Content-Aware Fill is greyed unless a plain pixel layer is active, or the
 //! Background while it is the only layer; `ui.set {cropFill: "contentAware"}` is refused with the reason while it is.
-//! A selection of several layers was not measured and keeps the entry enabled.
+//! It also needs exactly one selected layer (#28492, `crop_ui_fill_multi_layer_tests`).
 
 use egui::accesskit::Role;
 use egui::vec2;
@@ -141,16 +141,16 @@ fn a_document_of_one_smart_object_greys_it() {
     expect(&mut h, false, "document of one smart object");
 }
 
-/// Not measured: a selection of several layers keeps today's behaviour, even with a smart object among them.
+/// A selection of several layers greys it, even with a pixel layer active (#28492).
 #[test]
-fn a_selection_of_several_layers_keeps_it() {
+fn a_selection_of_several_layers_greys_it() {
     let mut h = bar();
     run(&mut h, "layer.new.layer", json!({}));
     let paint = active(&h);
     run(&mut h, "type.create", json!({"x": 4, "y": 20, "text": "A", "size": 12}));
     run(&mut h, "layer.select", json!({"layer": paint, "mode": "add"}));
     assert!(h.state().session.active().unwrap().selected_layers().len() > 1);
-    expect(&mut h, true, "several layers");
+    expect(&mut h, false, "several layers");
 }
 
 /// Switching the active layer re-greys the entry without another change to the options.

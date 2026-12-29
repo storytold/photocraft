@@ -36,6 +36,21 @@ impl ColorTable {
         best.1
     }
 
+    /// Nearest entry to an 8-bit colour that is not the transparent one: plain squared RGB
+    /// distance in whole levels, so exact ties go to the lower index. `None` when no entry is
+    /// opaque.
+    pub fn nearest_opaque(&self, c: [u8; 3]) -> Option<usize> {
+        let dist = |e: &[u8; 3]| (0..3).map(|k| (i32::from(c[k]) - i32::from(e[k])).pow(2)).sum::<i32>();
+        self.colors.iter().enumerate().filter(|&(i, _)| self.transparent.map(usize::from) != Some(i)).min_by_key(|&(_, e)| dist(e)).map(|(i, _)| i)
+    }
+
+    /// The entry an opaque pixel of colour `c` (0..=1) takes: the [nearest opaque](Self::nearest_opaque)
+    /// one to its 8-bit levels, never the transparent entry, which holds the matte colour. A table
+    /// with no opaque entry gives the plain [nearest](Self::nearest).
+    pub fn nearest_paint(&self, c: [f32; 3]) -> usize {
+        self.nearest_opaque(c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)).unwrap_or_else(|| self.nearest(c))
+    }
+
     /// Entry `i` as RGB in 0..=1 (black past the end).
     pub fn rgb(&self, i: usize) -> [f32; 3] {
         self.colors.get(i).map_or([0.0; 3], |e| e.map(|v| f32::from(v) / 255.0))
@@ -49,10 +64,13 @@ impl ColorTable {
 /// places. One tile can't prove where its pixels came from: a move shares tiles, and a solid tile
 /// can stand in for another solid tile of the same colour. A move or a paint stroke changes the
 /// tiles at the layer's edges or under the stroke, though, so after any change but Color Table's
-/// the indices are unknown and Color Table falls back to the nearest entry. Recording costs no
-/// pixel copy while the layer is unchanged. A save keeps the indices only while they hold, and an
-/// open pairs them with the layer it loads: identical tiles load as one, so loaded pixels can't
-/// prove they are unchanged.
+/// the indices are unknown and Color Table falls back to the nearest entry (an opaque one for an
+/// opaque pixel). Recording costs no pixel copy while the layer is unchanged. A save keeps the
+/// indices only while they hold, and an open pairs them with the layer it loads: identical tiles
+/// load as one, so loaded pixels can't prove they are unchanged. Indices that no longer hold are
+/// saved as the [marker](Self::unknown) of lost indices, so a reopened document is as unsure of
+/// its pixels' origin as it was (Color Table keeps a clear pixel clear that a black transparent
+/// entry equals).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ColorIndices {
     /// The layer the indices are for.
@@ -81,6 +99,14 @@ impl ColorIndices {
             && pixels.format() == self.pixels.format()
             && pixels.tile_count() == self.pixels.tile_count()
             && pixels.tiles().zip(self.pixels.tiles()).all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
+    }
+
+    /// The marker that `layer` was indexed once but its indices are unknown now: an empty map of
+    /// another format than the gray 8-bit one the indices have, so it [holds](Self::holds) for no
+    /// pixels, as the indices of a changed layer don't. A save writes it for indices that no
+    /// longer hold, and an open reads it back as it is.
+    pub fn unknown(layer: LayerId) -> Self {
+        ColorIndices { layer, pixels: Surface::new(PixelFormat::GRAYA8), indices: Surface::new(PixelFormat::GRAYA8) }
     }
 
     /// The recorded indices over `r`, one byte per pixel row by row, while they
