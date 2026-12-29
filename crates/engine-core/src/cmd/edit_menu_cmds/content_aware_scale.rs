@@ -125,6 +125,9 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let (nw, nh) = (dst.width() as usize, dst.height() as usize);
     let label = "Content-Aware Scale";
     let background = s.tools.background;
+    // With a selection only the selected pixels are scaled, and the rest of the layer stays (#30947).
+    let selection = doc.selection.clone();
+    let picked = selection.clone();
     // A background job when started with `Session::start` (#210): seam carving runs on a worker
     // against the document snapshot and checks for cancellation before every seam.
     crate::jobs::run(
@@ -134,23 +137,24 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
         move |ctx| {
             ctx.progress(0.0, label);
             let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
-            let img = surf.read_region(region);
+            let (img, fmt) = match &picked {
+                Some(sel) => lift(&surf.read_region(region), surf.format(), &sel.read_region(region)),
+                None => (surf.read_region(region), surf.format()),
+            };
             let protect: Option<Vec<f32>> =
                 protect_mask.map(|m| (0..w * h).map(|i| m.sample_channel(region.x0 + (i % w) as i32, region.y0 + (i / w) as i32, 0)).collect());
-            cas_pixels(ctx, label, &img, (w, h), surf.format(), protect, skin_tones, (nw, nh), amount)
+            cas_pixels(ctx, label, &img, (w, h), fmt, protect, skin_tones, (nw, nh), amount)
         },
         move |s, out| {
             s.edit(label, |doc, _| {
-                // The scaled area is vacated as Delete leaves it: transparent, or on the Background,
-                // which can't hold transparency, the background colour (Photoshop).
-                let on_background = doc.is_background(id);
+                scaled_surface(doc, id)?;
+                vacate(doc, id, region, selection.as_ref(), background)?;
                 let surf = scaled_surface(doc, id)?;
-                if on_background {
-                    crate::pixels::try_fill_surface(surf, region, background, None, true)?;
-                } else {
-                    crate::pixels::try_clear_surface(surf, region, None)?;
+                match &selection {
+                    // The scaled piece goes over what is left: its transparent parts erase nothing (#30947).
+                    Some(_) => place_over(surf, dst, &out)?,
+                    None => surf.write_region(dst, &out),
                 }
-                surf.write_region(dst, &out);
                 surf.prune();
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
                 // solid rectangle does; any other selection stays as it was. An unreadable scratch
@@ -175,6 +179,91 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"from": [w, h], "to": [nw, nh], "bounds": [dst.x0, dst.y0, nw, nh]}))
         },
     )
+}
+
+/// Vacates the area Content-Aware Scale scales, as Delete leaves it: transparent, or on the Background, which can't
+/// hold transparency, the background colour (Photoshop). With a selection only the selected pixels go, by their
+/// coverage (#30947).
+fn vacate(doc: &mut Document, id: LayerId, region: Rect, selection: Option<&Surface>, background: [f32; 4]) -> Result<()> {
+    let on_background = doc.is_background(id);
+    let surf = doc.layer_mut(id).and_then(|l| l.surface_mut()).ok_or(EngineError::NoLayer(id))?;
+    if on_background {
+        crate::pixels::try_fill_surface(surf, region, background, selection, true)
+    } else {
+        crate::pixels::try_clear_surface(surf, region, selection)
+    }
+}
+
+/// The layer `id` of `doc` with the area `region` vacated as Content-Aware Scale's commit vacates it, under the
+/// document's selection, for the transform box's preview. `background` is the background colour, straight RGBA.
+pub fn content_aware_scale_vacate(doc: &mut Document, id: LayerId, region: Rect, background: [f32; 4]) -> Result<()> {
+    let selection = doc.selection.clone();
+    vacate(doc, id, region, selection.as_ref(), background)?;
+    if let Some(surf) = doc.layer_mut(id).and_then(|l| l.surface_mut()) {
+        surf.prune();
+    }
+    Ok(())
+}
+
+/// The pixels the transform box of Content-Aware Scale starts from when the document has a selection: the layer's
+/// selected pixels in `region`, lifted as the command lifts them ([`lift`]), at their place. `None` without a
+/// selection, where the layer's own pixels are the source.
+pub fn content_aware_scale_source(doc: &Document, id: LayerId, region: Rect) -> Option<Surface> {
+    let sel = doc.selection.as_ref()?;
+    let surf = doc.layer(id)?.surface()?;
+    let (px, fmt) = lift(&surf.read_region(region), surf.format(), &sel.read_region(region));
+    let mut out = Surface::new(fmt);
+    out.try_write_region(region, &px).ok()?;
+    Some(out)
+}
+
+/// The selected pixels of `img` (`fmt`, one pixel per value of `cov`): each pixel's alpha times its selection
+/// coverage `cov`, in `fmt` with alpha. A format without alpha takes the coverage as its alpha, so the piece's
+/// unselected pixels are transparent there too (#30947).
+fn lift(img: &[f32], fmt: PixelFormat, cov: &[f32]) -> (Vec<f32>, PixelFormat) {
+    let n = fmt.channels().max(1);
+    let lifted = PixelFormat { alpha: true, ..fmt };
+    let mut out = Vec::with_capacity(cov.len().saturating_mul(lifted.channels()));
+    for (px, &k) in img.chunks_exact(n).zip(cov) {
+        let k = if k.is_nan() { 0.0 } else { k.clamp(0.0, 1.0) };
+        match px.split_last() {
+            Some((a, colour)) if fmt.alpha => {
+                out.extend_from_slice(colour);
+                out.push(a * k);
+            }
+            _ => {
+                out.extend_from_slice(px);
+                out.push(k);
+            }
+        }
+    }
+    (out, lifted)
+}
+
+/// Puts `piece` (the scaled lifted pixels, the layer's format with alpha as [`lift`] makes it) over `surf` at `dst`:
+/// straight-alpha "over" on a layer with transparency, a blend by the piece's alpha on one without.
+fn place_over(surf: &mut Surface, dst: Rect, piece: &[f32]) -> Result<()> {
+    let fmt = surf.format();
+    let n = fmt.channels().max(1);
+    let pn = PixelFormat { alpha: true, ..fmt }.channels();
+    let mut under = surf.read_region(dst);
+    for (u, p) in under.chunks_exact_mut(n).zip(piece.chunks_exact(pn)) {
+        let Some((&sa, colour)) = p.split_last() else { continue };
+        let sa = if sa.is_nan() { 0.0 } else { sa.clamp(0.0, 1.0) };
+        if fmt.alpha {
+            let Some((da, under_colour)) = u.split_last_mut() else { continue };
+            let oa = sa + *da * (1.0 - sa);
+            for (d, &c) in under_colour.iter_mut().zip(colour) {
+                *d = if oa > 0.0 { (c * sa + *d * *da * (1.0 - sa)) / oa } else { 0.0 };
+            }
+            *da = oa;
+        } else {
+            for (d, &c) in u.iter_mut().zip(colour) {
+                *d += (c - *d) * sa;
+            }
+        }
+    }
+    surf.try_write_region(dst, &under).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// The pixels the commit scales, under Content-Aware Scale's own lock rule ([`content_aware_scale_locked`]): Lock
@@ -247,12 +336,24 @@ impl ContentAwareScalePreview {
             }
         }
         let protect = protect.as_ref().map(|m| (0..pw * ph).map(|i| m.sample_channel(src_x[i % pw], src_y(i / pw), 0)).collect());
+        // With a selection only the selected pixels, as the command scales them (#30947).
+        let (img, fmt) = match &doc.selection {
+            Some(sel) => {
+                let cov: Vec<f32> = (0..pw * ph).map(|i| sel.sample_channel(src_x[i % pw], src_y(i / pw), 0)).collect();
+                lift(&img, fmt, &cov)
+            }
+            None => (img, fmt),
+        };
         let out = cas_pixels(ctx, "Content-Aware Scale", &img, (pw, ph), fmt, protect, *skin_tones, (pnw, pnh), *amount)?;
         let mut s = Surface::new(fmt);
         s.write_region(Rect::from_xywh(0, 0, pnw as u32, pnh as u32), &out);
         Ok(s)
     }
 }
+
+#[cfg(test)]
+#[path = "content_aware_scale_selection_shape_tests.rs"]
+mod content_aware_scale_selection_shape_tests;
 
 #[cfg(test)]
 #[path = "content_aware_scale_background_tests.rs"]
