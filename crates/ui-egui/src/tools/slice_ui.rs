@@ -163,11 +163,14 @@ fn hex(s: &str, fallback: Srgba) -> Srgba {
 pub(crate) fn tool<'a>(scope: &'a ToolScope<'a>, state: &'a mut SliceTool, host: CanvasHost) -> FamilyTool<'a> {
     let knife = scope.with_app(|app| {
         let mode = if app.ui.tool == Tool::SliceSelect { SliceMode::Select } else { SliceMode::Slice };
-        let locked = app.session.slices_locked();
+        // A press on another window's document comes before that document is the active one, so the tool goes by the
+        // document it is over (#30832).
+        let over = app.session.documents().get(host.idx).filter(|_| app.session.active_index() != Some(host.idx));
+        let locked = over.map_or_else(|| app.session.slices_locked(), |st| app.session.slices_locked_in(st.doc.id));
         state
             .mode(mode)
-            .items(&items(app))
-            .selected(app.ui.slices.selected)
+            .items(&over.map_or_else(|| items(app), |st| items_of(&st.doc, None)))
+            .selected(app.ui.slices.selected.filter(|_| over.is_none()))
             .locked(locked)
             .settings(settings(app))
             .rules(SliceRules::PHOTOSHOP)

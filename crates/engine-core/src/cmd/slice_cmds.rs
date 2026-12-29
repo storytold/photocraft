@@ -35,7 +35,12 @@ fn has_doc(s: &Session) -> std::result::Result<(), String> {
 impl Session {
     /// Whether View › Lock Slices is on for the active document.
     pub fn slices_locked(&self) -> bool {
-        self.active().is_some_and(|d| self.file_menu.slices_locked.contains(&d.doc.id))
+        self.active().is_some_and(|d| self.slices_locked_in(d.doc.id))
+    }
+
+    /// Whether View › Lock Slices is on for `document`.
+    pub fn slices_locked_in(&self, document: photocraft_doc::DocId) -> bool {
+        self.file_menu.slices_locked.contains(&document)
     }
 
     /// The documents with View › Lock Slices on.
