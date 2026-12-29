@@ -1,5 +1,5 @@
 //! The small square of lines a distortion dialog shows beside the image preview (#31629): a regular grid drawn where
-//! the filter moves it. Pinch shows 16 cells; Spherize, Twirl and ZigZag can use the same drawing with their own mapping
+//! the filter moves it. Pinch and Spherize (#32044) show 16 cells; Twirl and ZigZag can use the same drawing with their own mapping
 //! (Twirl's and one of ZigZag's styles show two crossing lines instead, a variant of [`GridLines`] to add with them).
 //!
 //! A filter maps each output point to the point it reads from. The drawing takes that same mapping, so it follows the
@@ -125,16 +125,50 @@ pub(crate) const PINCH_GRID: &str = "__pinchGrid";
 
 /// Pinch's row: the grid bent by the dialog's Amount, through the filter's own mapping, under the Amount row.
 pub(crate) fn add_pinch(params: &mut Vec<Param>) {
-    let at = params.iter().position(|p| p.key == "amount").map_or(params.len(), |i| i + 1);
     let grid = Param::custom(PINCH_GRID, Label::Empty, |ui, fields, _| {
         let amount = fields.number("amount").filter(|v| v.is_finite()).unwrap_or(50.0) as f32;
         show(ui, tl!("Pinch preview"), GridLines::Cells(16), move |u, v| pinch_source(u, v, amount))
     })
     .not_remembered();
-    params.insert(at, grid);
+    insert_after(params, "amount", grid);
+}
+
+/// Puts `row` right after the row `key`, or last if the dialog has none.
+fn insert_after(params: &mut Vec<Param>, key: &str, row: Param) {
+    let at = params.iter().position(|p| p.key == key).map_or(params.len(), |i| i + 1);
+    params.insert(at, row);
 }
 
 /// Where Pinch at `amount` reads the point `(u, v)` of the square from.
 pub(crate) fn pinch_source(u: f32, v: f32, amount: f32) -> (f32, f32) {
     photocraft_algo::pinch_source(u, v, amount).unwrap_or((u, v))
+}
+
+/// The key of Spherize's grid row. It starts with `__`, so the command never gets it.
+pub(crate) const SPHERIZE_GRID: &str = "__spherizeGrid";
+
+/// Spherize's row: the grid bent by the dialog's Amount and Mode, through the filter's own mapping, under the Mode row.
+pub(crate) fn add_spherize(params: &mut Vec<Param>) {
+    let grid = Param::custom(SPHERIZE_GRID, Label::Empty, |ui, fields, _| {
+        let amount = fields.number("amount").filter(|v| v.is_finite()).unwrap_or(100.0) as f32;
+        let mode = spherize_mode(fields.text("mode"));
+        show(ui, tl!("Spherize preview"), GridLines::Cells(16), move |u, v| spherize_source(u, v, amount, mode))
+    })
+    .not_remembered();
+    let after = if params.iter().any(|p| p.key == "mode") { "mode" } else { "amount" };
+    insert_after(params, after, grid);
+}
+
+/// The mode the command reads from the dialog's `mode` value: Normal for anything it doesn't know, as the command does.
+pub(crate) fn spherize_mode(mode: Option<&str>) -> photocraft_algo::SpherizeMode {
+    match mode {
+        Some("horizontalOnly") => photocraft_algo::SpherizeMode::HorizontalOnly,
+        Some("verticalOnly") => photocraft_algo::SpherizeMode::VerticalOnly,
+        _ => photocraft_algo::SpherizeMode::Normal,
+    }
+}
+
+/// Where Spherize at `amount` in `mode` reads the point `(u, v)` of the square from.
+pub(crate) fn spherize_source(u: f32, v: f32, amount: f32, mode: photocraft_algo::SpherizeMode) -> (f32, f32) {
+    photocraft_algo::spherize_source(u, v, amount, mode).unwrap_or((u, v))
 }

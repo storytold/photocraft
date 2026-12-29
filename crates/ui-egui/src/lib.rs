@@ -2149,3 +2149,6 @@ mod guide_layout_preview_color_tests;
 
 #[cfg(test)]
 mod pinch_grid_preview_tests;
+
+#[cfg(test)]
+mod spherize_grid_preview_tests;
