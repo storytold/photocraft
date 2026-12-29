@@ -1274,6 +1274,8 @@ pub mod equalize_ui;
 pub mod export_dialog;
 pub(crate) mod fade_modes;
 pub(crate) mod fade_opacity;
+#[cfg(test)]
+mod feather_selection_warning_tests;
 pub mod file_forms;
 pub mod file_ui;
 pub mod fill_script_ui;

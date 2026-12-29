@@ -790,7 +790,22 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         // The reference names Feather's step "Feather"; "Feather Selection" is its dialog's title only (#29826).
         _ => "Feather",
     };
-    set_selection(s, label, area, out, SelectionMode::Replace)
+    let mut reply = set_selection(s, label, area, out, SelectionMode::Replace)?;
+    if op == "feather" {
+        report_weak_selection(s, &mut reply);
+    }
+    Ok(reply)
+}
+
+/// Reports `"noPixelsAbove50Percent": true` on `reply` when the active selection is nonempty but has no pixel above
+/// 50 % coverage (#18107, #29830, #34064), without opening modal UI.
+fn report_weak_selection(s: &Session, reply: &mut Value) {
+    let weak = s
+        .active()
+        .is_some_and(|st| st.doc.selection.as_ref().is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds())));
+    if weak {
+        reply["noPixelsAbove50Percent"] = json!(true);
+    }
 }
 
 /// The largest padded mask Modify works on (a 300000 × 300000 canvas is 9e10 pixels; this caps a
@@ -948,13 +963,7 @@ fn lasso(s: &mut Session, p: &Value) -> Result<Value> {
     let step = if b(p, "polygonal", false) { "Polygonal Lasso" } else { named.unwrap_or("Lasso") };
     let mut reply = polygon_selection(s, "select.lasso", step, &pts, p)?;
     // Automation reports what the Lasso gesture warns about, without opening UI (#34064).
-    let weak = s.active().is_some_and(|st| {
-        let mask = st.doc.selection.as_ref();
-        mask.is_some_and(|mask| crate::cmd::table::core::select_menu::no_pixels_above_half(mask, st.doc.bounds()))
-    });
-    if weak {
-        reply["noPixelsAbove50Percent"] = json!(true);
-    }
+    report_weak_selection(s, &mut reply);
     Ok(reply)
 }
 
