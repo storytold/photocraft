@@ -1,5 +1,5 @@
 use super::resources::{CanvasStyle, Resources, ViewGpu, f32_bytes};
-use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIEW_UNIFORM_SIZE, ViewParams, wgpu};
+use super::{CallbackResources, CallbackTrait, CheckerUnder, ScreenDescriptor, VIEW_FLOATS, VIEW_UNIFORM_SIZE, ViewParams, wgpu};
 
 // ---------------------------------------------------------------------------------------------
 // Per-frame callback
@@ -7,6 +7,8 @@ use super::{CallbackResources, CallbackTrait, ScreenDescriptor, VIEW_FLOATS, VIE
 pub(super) struct CanvasCallback {
     pub(super) rect: egui::Rect,
     pub(super) params: ViewParams,
+    /// The checkerboard under the picture, which the shader mixes with it.
+    pub(super) checker: Option<CheckerUnder>,
 }
 
 /// Sampling mode: 0 trilinear, 1 bilinear, 2 anti-aliased nearest, 3 nearest on the full-resolution level
@@ -81,6 +83,13 @@ impl CanvasCallback {
         let shift = [exact[0] - origin[0], exact[1] - origin[1]].map(|v| if v.is_finite() { v.clamp(-0.5, 0.5) } else { 0.0 });
         let (mode, lod) = filter_mode(scale, p.unfiltered);
         let g = style.gamut_color;
+        let (cell, at, light, dark) = match self.checker {
+            Some(c) if c.cell > 0.0 && c.origin.is_finite() => {
+                let rgb = |c: [u8; 3]| c.map(|v| f32::from(v) / 255.0);
+                (c.cell, [c.origin.x * ppp, c.origin.y * ppp], rgb(c.light), rgb(c.dark))
+            }
+            _ => (0.0, [0.0; 2], [0.0; 3], [0.0; 3]),
+        };
         // 32-bit preview: linear-light gain 2^exposure (0 = off) and 1 / gamma.
         let (gain, inv_gamma) = match p.hdr {
             Some([e, gm]) if e.is_finite() && gm.is_finite() && gm > 0.0 => (2f32.powf(e.clamp(-20.0, 20.0)), 1.0 / gm.max(0.01)),
@@ -90,7 +99,7 @@ impl CanvasCallback {
             screen[0] as f32,
             screen[1] as f32,
             scale,
-            ppp,
+            cell,
             origin[0],
             origin[1],
             p.doc_size[0] as f32,
@@ -99,17 +108,17 @@ impl CanvasCallback {
             lod,
             shift[0],
             shift[1],
-            0.0,
-            0.0,
+            at[0],
+            at[1],
             p.display as f32,
             if out_linear { 1.0 } else { 0.0 },
-            0.0,
-            0.0,
-            0.0,
+            light[0],
+            light[1],
+            light[2],
             style.gamut_opacity,
-            0.0,
-            0.0,
-            0.0,
+            dark[0],
+            dark[1],
+            dark[2],
             gain,
             g[0],
             g[1],

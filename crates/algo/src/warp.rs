@@ -972,7 +972,7 @@ fn triangles(
                         }
                     }
                 }
-                Interp::Bicubic => {
+                Interp::Bicubic | Interp::BicubicSmoother | Interp::BicubicSharper | Interp::BicubicAutomatic => {
                     // Snap to the pixel grid when within float noise, so identity is exact.
                     let snap = |t: f64| if (t - t.round()).abs() < 1e-7 { t.round() } else { t };
                     let (u, v) = (snap(u), snap(v));
@@ -1669,18 +1669,16 @@ mod tests {
         // The left quarter folded over the next: a quarter of the tiles hold two layers.
         let fold = |x: f64, y: f64| (if x < 512.0 { 1024.0 - x } else { x }, y);
         let (tx, rx) = std::sync::mpsc::channel();
-        let pools = [8, 16];
-        // Pools of its own, so a stall can't take the other tests' pool with it.
+        // A pool of its own, so a stall can't take the other tests' pool with it. With a parallel sort,
+        // on one Windows PC, 11 of 24 warps stalled on 16 threads and at most 1 of 24 on 8 or on a smaller canvas.
         std::thread::spawn(move || {
-            for threads in pools {
-                let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() else { return };
-                for _ in 0..WARPS {
-                    pool.install(|| warp_mesh_surface_with(&src, r, &fold, Fold::IN_PLACE, Interp::Nearest, &Interrupt::NONE));
-                    let _ = tx.send(());
-                }
+            let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(16).build() else { return };
+            for _ in 0..WARPS {
+                pool.install(|| warp_mesh_surface_with(&src, r, &fold, Fold::IN_PLACE, Interp::Nearest, &Interrupt::NONE));
+                let _ = tx.send(());
             }
         });
-        for n in 0..pools.len() * WARPS {
+        for n in 0..WARPS {
             match rx.recv_timeout(std::time::Duration::from_secs(120)) {
                 Ok(()) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("warp {n} stalled"),
