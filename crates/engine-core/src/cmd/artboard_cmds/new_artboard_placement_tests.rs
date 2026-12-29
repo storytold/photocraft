@@ -56,6 +56,12 @@ fn odd_overhang_rounds_up_then_grows_both_sides_and_moves_existing_pixels() {
     assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(10, 20, 12, 22));
     assert_eq!(s.active().unwrap().color_samplers, [[10.5, 20.5]]);
     s.execute("edit.redo", json!({})).unwrap();
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.size, Size::new(2400, 600));
+    assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(810, 20, 812, 22));
+    let artboards = doc.artboards();
+    assert_eq!(artboards.len(), 1);
+    assert_eq!(xywh(artboards[0].2.rect), [700, 298, 1001, 5]);
     assert_eq!(s.active().unwrap().color_samplers, [[810.5, 20.5]]);
 }
 
