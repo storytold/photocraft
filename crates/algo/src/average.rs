@@ -343,14 +343,18 @@ fn outside_weights(outer: Rect, area: Rect, selection: Option<&Surface>, ctl: &I
     if channels == 0 {
         return Err(Error::InvalidGeometry);
     }
+    // Where the selection stores no tiles its coverage is its default. A default of 0 adds nothing, so only the stored
+    // tiles are read: a small selection on a large canvas doesn't scan the whole canvas.
+    let scan = if selection.default_pixel().first().is_none_or(|&d| d == 0.) { outer.intersect(&selection.tile_bounds()) } else { outer };
     // Rows are read in pieces, so that a wide selection needs no more scratch than this.
     const PIECE: i32 = 4096;
     let (mut all, mut half) = (0., 0.);
     let mut row = Vec::new();
     row.try_reserve_exact(PIECE as usize * channels).map_err(|_| Error::Allocation)?;
-    for y in outer.y0..outer.y1 {
+    for y in scan.y0..scan.y1 {
         check(ctl)?;
-        let spans = if (area.y0..area.y1).contains(&y) { [(outer.x0, area.x0), (area.x1, outer.x1)] } else { [(outer.x0, outer.x1), (0, 0)] };
+        let spans =
+            if (area.y0..area.y1).contains(&y) { [(scan.x0, area.x0.min(scan.x1)), (area.x1.max(scan.x0), scan.x1)] } else { [(scan.x0, scan.x1), (0, 0)] };
         for (start, end) in spans {
             let mut x = start;
             while x < end {
@@ -649,6 +653,34 @@ mod tests {
         let before = source.clone();
         assert_eq!(apply_with(&source, b, b, None, &Interrupt::NONE).unwrap_err(), Error::NonFiniteSample);
         assert_eq!(source, before);
+    }
+
+    #[test]
+    /// The empty pixels around a layer under a small selection on a large canvas: only the rows of the selection's
+    /// stored tiles are read, and the weights are those of the selected pixels. A selection whose default coverage is
+    /// not 0 still counts every pixel outside its tiles.
+    fn outside_weights_read_only_the_selections_tiles() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let outer = Rect::new(0, 0, 5000, 5000);
+        let area = Rect::new(0, 0, 10, 10);
+        let gray = PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false);
+        let mut selection = Surface::new(gray);
+        selection.fill_rect(Rect::new(0, 0, 20, 10), &[1.]);
+        let rows = AtomicUsize::new(0);
+        let count = || {
+            rows.fetch_add(1, SeqCst);
+            false
+        };
+        let ctl = Interrupt::cancel_only(&count);
+        assert_eq!(outside_weights(outer, area, Some(&selection), &ctl).unwrap(), (100., 100.));
+        let tile = photocraft_geom::TILE_SIZE as usize;
+        assert!(rows.load(SeqCst) <= tile, "{} rows read for a selection one tile high", rows.load(SeqCst));
+
+        let mut inverse = Surface::with_default(gray, &[1.]);
+        inverse.fill_rect(Rect::new(0, 0, 20, 10), &[0.]);
+        let (all, half) = outside_weights(outer, area, Some(&inverse), &Interrupt::NONE).unwrap();
+        let want = 5000. * 5000. - 200.;
+        assert_eq!((all, half), (want, want));
     }
 
     #[test]
