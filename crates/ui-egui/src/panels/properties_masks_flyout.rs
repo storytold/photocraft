@@ -1,8 +1,6 @@
 //! The Properties panel's dock menu: the layer-mask commands at its top, the entries of a Levels adjustment
 //! layer (#25709), and when its closing rows are greyed.
 
-use std::sync::Arc;
-
 use craft::layers::ui::panel::{LayersEvent, MenuTarget};
 use craft::layers::ui::tree::{LayerPart, LayerRowKey};
 use craft::ui::menu::PanelRow;
@@ -12,12 +10,12 @@ use photocraft_engine::presets::levels as levels_cmds;
 use serde_json::json;
 
 use crate::PhotocraftApp;
-use crate::app::framework::{SourceStates, derived_states};
+use crate::app::framework::SourceStates;
 use crate::panels::{layers_events, layers_tree};
 
 const MASK_LOADS: [&str; 3] = ["add", "subtract", "intersect"];
 
-fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
+pub(super) fn mask_layer(app: &PhotocraftApp) -> Option<LayerId> {
     let state = app.session.active()?;
     let layer = state.doc.layer(state.active_layer?)?;
     crate::mask_props_ui::targeted(app, layer).then_some(layer.id)
@@ -50,16 +48,16 @@ const LEVELS_ROWS: [Option<&str>; 10] = [
 
 /// What the Levels rows read of the active layer.
 #[derive(Clone, Copy)]
-struct LevelsFacts {
+pub(super) struct LevelsFacts {
     layer: LayerId,
     /// Every channel is at input 0 / 1.00 / 255 and output 0 / 255: nothing to reset.
-    at_defaults: bool,
+    pub(super) at_defaults: bool,
     /// `levels.auto` can measure the document and the layer (RGB document, RGB channels).
-    auto: bool,
+    pub(super) auto: bool,
 }
 
 /// The active layer when it is a Levels adjustment layer whose settings the panel shows (not its mask).
-fn levels_layer(app: &PhotocraftApp) -> Option<LevelsFacts> {
+pub(super) fn levels_layer(app: &PhotocraftApp) -> Option<LevelsFacts> {
     let state = app.session.active()?;
     let layer = state.doc.layer(state.active_layer?)?;
     if crate::mask_props_ui::targeted(app, layer) || crate::mask_props_ui::vector_targeted(app, layer) {
@@ -186,15 +184,10 @@ fn labelled_commands() -> [(CommandRef, &'static str); 4] {
     ]
 }
 
-pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> Arc<SourceStates> {
-    let targeted = mask_layer(app).is_some();
-    let levels = levels_layer(app);
-    let facts = (targeted, levels.map(|facts| (facts.layer.0, facts.at_defaults, facts.auto)), crate::i18n::current().code());
-    derived_states(app, name, &facts, || {
-        let masks = labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)));
-        // The Levels rows have states only while they are listed.
-        masks.into_iter().chain(levels.into_iter().flat_map(levels_commands)).collect()
-    })
+pub(super) fn command_states(targeted: bool, levels: Option<LevelsFacts>) -> SourceStates {
+    let masks = labelled_commands().map(|(command, label)| (command, CommandState::new().enabled(targeted).title(label)));
+    // The Levels rows have states only while they are listed.
+    masks.into_iter().chain(levels.into_iter().flat_map(levels_commands)).collect()
 }
 
 pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
