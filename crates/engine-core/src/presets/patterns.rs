@@ -85,14 +85,43 @@ fn active_pattern_fill(s: &Session) -> Option<photocraft_doc::LayerId> {
     matches!(d.doc.layer(id)?.content, LayerContent::Fill(Fill::Pattern { .. })).then_some(id)
 }
 
+/// What a click on a pattern does to the active layer (#31571, measured), `None` where it only selects the pattern: on the
+/// Background and a fully locked layer, and where the click was not measured (a frame, an artboard, another fill layer,
+/// other colour modes).
+fn click_effect(s: &Session) -> Option<(LayerId, Drop)> {
+    use photocraft_doc::ColorMode;
+    let st = s.active()?;
+    let (doc, id) = (&st.doc, st.active_layer?);
+    let layer = doc.layer(id)?;
+    let measured = matches!(doc.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Grayscale | ColorMode::Lab) && layer.frame.is_none();
+    if !measured || doc.is_background(id) {
+        return None;
+    }
+    let effect = match &layer.content {
+        LayerContent::Group(group) if group.artboard.is_some() => None,
+        LayerContent::Raster(_) | LayerContent::Smart(_) | LayerContent::Group(_) | LayerContent::Adjustment(_) => {
+            (!doc.effective_locks(id).all).then_some(Drop::NewFill { clipped: true })
+        }
+        _ => drop_effect(doc, id),
+    };
+    effect.map(|effect| (id, effect))
+}
+
 fn select(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "pattern.presets.select";
     let pat = pattern_key(s, p, CMD)?;
+    let apply = p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true);
+    let click = if apply { click_effect(s) } else { None };
+    if let (Some((id, effect)), Some(gate)) = (&click, s.authorize) {
+        // The click answers to the session's authorization hook like the command that makes the same edit.
+        gate(effect.command(), &json!({"pattern": pat.id, "layer": id.0}))?;
+    }
     s.presets_mut().pattern = Some(pat.id.clone());
     let mut out = json!({"pattern": pat.id, "name": pat.display_name()});
-    if p.get("applyToLayer").and_then(Value::as_bool).unwrap_or(true)
-        && let Some(id) = active_pattern_fill(s)
-    {
+    if let Some((id, effect)) = click {
+        out["layer"] = json!(drop_on(s, id, &effect, &pat, &json!({}))?.0);
+    } else if apply && let Some(id) = active_pattern_fill(s) {
+        // A locked fill layer, or a colour mode, that was not measured.
         s.edit("Change Pattern Fill", |doc, _| replace_pattern(doc, id, &pat))?;
         out["layer"] = json!(id.0);
     }
@@ -113,7 +142,8 @@ fn replace_pattern(doc: &mut Document, id: LayerId, pat: &Pattern) -> Result<()>
 
 const APPLY: &str = "pattern.presets.apply";
 
-/// What a pattern dropped on the canvas does to the layer under the pointer (#31572, measured).
+/// What a pattern dropped on the canvas does to the layer under the pointer (#31572, measured), or a click in the Patterns
+/// panel to the active one (#31571).
 enum Drop {
     /// A new Pattern Fill layer directly above it, clipped to it or, above the Background and a fully locked layer, not.
     NewFill { clipped: bool },
@@ -394,7 +424,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Select Pattern",
             menu: &[],
             shortcut: None,
-            params: r##"{"pattern":id|name,"applyToLayer":bool=true (also changes a selected Pattern Fill layer)} (Fill and new Pattern Fill layers default to it)"##,
+            params: r##"{"pattern":id|name,"applyToLayer":bool=true (also applies it to the active layer, as a click in the Patterns panel: a pixel layer, smart object, group or adjustment layer gets a clipped Pattern Fill layer above it, a Pattern Fill layer and a shape take the pattern, a type layer gets a Pattern Overlay; the Background and a fully locked layer stay as they are)} → {pattern,name,layer?} (Fill and new Pattern Fill layers default to it)"##,
             enabled: always,
             run: select,
             journal: true,
@@ -436,3 +466,6 @@ pub fn specs() -> Vec<CommandSpec> {
 #[cfg(test)]
 #[path = "pattern_insert_position_tests.rs"]
 mod pattern_insert_position_tests;
+#[cfg(test)]
+#[path = "pattern_panel_click_tests.rs"]
+mod pattern_panel_click_tests;
