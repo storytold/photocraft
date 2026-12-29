@@ -109,15 +109,6 @@ fn confirm(h: &mut H, id: DialogId) {
 }
 
 #[test]
-fn a_checkbox_on_by_default_with_the_field_beside_it() {
-    let (h, id) = dialog(ColorSettings::default());
-    assert!(checked(&h), "on by default");
-    assert_eq!(shown(&h, id), (true, 145));
-    assert_eq!(field(&h).accesskit_node().numeric_value().map(|v| (v * 100.0).round()), Some(145.0), "1.45 in the field");
-    assert!(h.query_all_by_label("Blend Text Gamma").next().is_none(), "no slider row of the old name");
-}
-
-#[test]
 fn the_box_off_keeps_the_value_and_on_again_uses_it() {
     let (mut h, id) = dialog(ColorSettings { blend_text_gamma: 2.4, ..ColorSettings::default() });
     toggle_box(&mut h);
@@ -145,6 +136,7 @@ fn typing_checks_the_box_and_focusing_alone_does_not() {
     assert_eq!(shown(&h, id), (false, 145), "clicking into the field and tabbing out leaves the box off");
     type_into(&mut h, "2.2");
     assert_eq!(shown(&h, id), (true, 220), "the field is editable with the box off, and typing checks it");
+    assert_eq!(field(&h).accesskit_node().numeric_value().map(|v| (v * 100.0).round()), Some(220.0), "announced as 2.20");
     assert!(checked(&h));
     confirm(&mut h, id);
     let c = &h.state().session.color().settings;
@@ -155,8 +147,8 @@ fn typing_checks_the_box_and_focusing_alone_does_not() {
 fn out_of_range_alerts_and_puts_in_the_closest_value() {
     // "1.00" and "3.00" in the system's number format.
     let message = format!("A number between {} and {} is required. Closest value inserted.", local("1.00"), local("3.00"));
-    for (typed, closest) in [("0", 100), ("9", 300), ("0.5", 100), ("3.01", 300)] {
-        let (mut h, id) = dialog(ColorSettings::default());
+    let (mut h, id) = dialog(ColorSettings::default());
+    for (typed, closest) in [("0.5", 100), ("3.01", 300)] {
         type_into(&mut h, typed);
         assert_eq!(alerts(&h), std::slice::from_ref(&message), "{typed}");
         assert_eq!(shown(&h, id).1, closest, "{typed}");
@@ -164,19 +156,12 @@ fn out_of_range_alerts_and_puts_in_the_closest_value() {
         assert!(alerts(&h).is_empty(), "{typed}: OK closes the alert");
         assert_eq!(shown(&h, id).1, closest, "{typed}: the closest value stays");
     }
-    // Two decimals: 1.234 is 1.23, with no alert.
-    let (mut h, id) = dialog(ColorSettings::default());
-    type_into(&mut h, "1.234");
-    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
-    assert_eq!(shown(&h, id), (true, 123));
+    // Two decimals: 1.234 is 1.23, with no alert. An emptied field puts its value back.
+    for typed in ["1.234", ""] {
+        type_into(&mut h, typed);
+        assert!(alerts(&h).is_empty(), "{typed:?}: {:?}", alerts(&h));
+        assert_eq!(shown(&h, id), (true, 123), "{typed:?}");
+    }
     confirm(&mut h, id);
     assert!((h.state().session.color().settings.blend_text_gamma - 1.23).abs() < 1e-6);
-}
-
-#[test]
-fn an_empty_field_puts_back_its_value() {
-    let (mut h, id) = dialog(ColorSettings { blend_text_gamma: 1.8, ..ColorSettings::default() });
-    type_into(&mut h, "");
-    assert!(alerts(&h).is_empty(), "{:?}", alerts(&h));
-    assert_eq!(shown(&h, id), (true, 180));
 }

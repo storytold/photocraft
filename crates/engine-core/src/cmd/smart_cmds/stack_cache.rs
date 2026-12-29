@@ -56,6 +56,10 @@ pub(super) fn filter_key(below: &StageKey, f: &SmartFilter, mask: Option<&photoc
     h.update(&[u8::from(rgb_document)]);
     h.update(format!("{}\0{}\0{:?}\0", f.command, f.params, f.blend).as_bytes());
     h.update(&f.opacity.to_bits().to_le_bytes());
+    // A plug-in that is not installed leaves the pixels as they are; its folder may answer after this render.
+    if f.command == crate::plugin_cmds::RUN {
+        h.update(&photocraft_plugins::registry::revision().to_le_bytes());
+    }
     // Equalize's histogram depends on coverage; downstream stages inherit this key.
     if f.command == "image.adjustments.equalize"
         && let Some(mask) = mask.filter(|m| m.enabled)
@@ -68,6 +72,10 @@ pub(super) fn filter_key(below: &StageKey, f: &SmartFilter, mask: Option<&photoc
             h.update(format!("{coord:?}").as_bytes());
             h.update(&tile.bytes());
         }
+    }
+    // Desaturate rounds differently under a filter mask that limits it; downstream stages inherit this key.
+    if f.command == "image.adjustments.desaturate" {
+        h.update(&[u8::from(super::rendering::mask_limits(mask))]);
     }
     *h.finalize().as_bytes()
 }
