@@ -1706,8 +1706,13 @@ fn invoke_view_command(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, p
         "image.mode.indexedColor" if params.as_object().is_none_or(|object| object.is_empty()) && gray_converts_directly(app) => {
             // The engine refuses some gray documents (Exact with transparency needs 255 or fewer colours): the
             // dialog opens as before, with no error left in the status bar.
+            // It runs inline, not as a background job, so the refusal is known here (a flat Grayscale 8 image
+            // converts quickly).
             let status = (app.ui.status.clone(), app.ui.status_error);
-            match app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"})) {
+            let background = std::mem::replace(&mut app.background_jobs, false);
+            let ran = app.run(id, json!({"palette": "exact", "dither": "none", "forced": "none"}));
+            app.background_jobs = background;
+            match ran {
                 Ok(reply) => Some(Ok(reply)),
                 // Only the engine's own refusal of the exact palette falls back; the app's refusals (such as an
                 // open question) keep their message.

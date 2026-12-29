@@ -26,6 +26,17 @@ fn app(mode: &str) -> Box<PhotocraftApp> {
     app
 }
 
+/// Lets a background job finish and its result land, as the frame loop does.
+fn settle(app: &mut PhotocraftApp) {
+    let ctx = app.ctx().clone();
+    // A busy test runner can take long; its own time limit catches a job that never ends.
+    while app.session.has_jobs() {
+        crate::jobs_ui::tick(app, &ctx);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    crate::jobs_ui::tick(app, &ctx);
+}
+
 fn click(app: &mut PhotocraftApp) {
     let ctx = app.ctx().clone();
     let item = Fired::new(CommandRef::new("image.mode.indexedColor"), FireSource::Menu, FirePhase::Press, 0.0);
@@ -110,4 +121,41 @@ fn an_open_question_keeps_its_message_and_opens_no_dialog() {
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.mode, ColorMode::Grayscale);
     assert_eq!(st.history.past_len(), past);
+}
+
+#[test]
+fn with_background_jobs_a_refused_direct_conversion_still_opens_the_dialog() {
+    // The desktop app runs Indexed Color as a background job; the refusal must still reach the menu.
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("edit.colorSettings", json!({"workingGray": "gray-gamma-2.2"})).unwrap();
+    app.run("file.new", json!({"width": 256, "height": 2, "mode": "gray", "depth": 8})).unwrap();
+    app.session
+        .edit("grays", |doc, _| {
+            let surface = doc.layers[0].surface_mut().unwrap();
+            for x in 0..256i32 {
+                surface.write_pixel(x, 0, &[x as f32 / 255.0, 1.0]);
+                surface.write_pixel(x, 1, &[0.5, 0.0]);
+            }
+            Ok(())
+        })
+        .unwrap();
+    app.background_jobs = true;
+    let past = app.session.active().unwrap().history.past_len();
+    click(&mut app);
+    settle(&mut app);
+    assert!(app.dialog_open(), "the dialog opens instead of an error");
+    assert!(!app.ui.status_error, "no error in the status bar: {}", app.ui.status);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.doc.mode, ColorMode::Grayscale);
+    assert_eq!(st.history.past_len(), past);
+}
+
+#[test]
+fn with_background_jobs_a_flat_gray_document_still_converts_at_once() {
+    let mut app = app("gray");
+    app.background_jobs = true;
+    click(&mut app);
+    settle(&mut app);
+    assert!(!app.dialog_open(), "no dialog");
+    assert_eq!(app.session.active().unwrap().doc.mode, ColorMode::Indexed);
 }
