@@ -537,6 +537,7 @@ pub use content_aware::{
 use content_aware::{can_caf, can_caf_workspace, content_aware_fill, delete_and_fill};
 pub use content_aware_scale::ContentAwareScalePreview;
 use content_aware_scale::content_aware_scale;
+pub(crate) use content_aware_scale::relative_content_aware_scale;
 pub use fade::{FadePreview, fade_preview, fade_surface};
 use fade::{can_fade, fade};
 pub use find_replace::{

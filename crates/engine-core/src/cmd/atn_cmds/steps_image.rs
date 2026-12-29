@@ -153,6 +153,8 @@ pub(super) fn transform_to(id: &str, p: &Value) -> Option<Descriptor> {
         // be represented by the relative transform that we import.
         let allowed = ["layer", "target", "reference", "dx", "dy", "scaleX", "scaleY", "amount", "protectSkinTones"];
         if !p.as_object()?.keys().all(|k| allowed.contains(&k.as_str()))
+            // Adding an anchor to a native scale would change its lock and selection policy on reload.
+            || !crate::edit_menu_cmds::relative_content_aware_scale(p)
             || !["scaleX", "scaleY"].iter().any(|k| p.get(*k).is_some())
             || ["dx", "dy", "scaleX", "scaleY", "amount"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_number()))
             || p.get("protectSkinTones").is_some_and(|v| !v.is_boolean())

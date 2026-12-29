@@ -23,6 +23,12 @@ struct CasPlan {
     skin_tones: bool,
 }
 
+/// A recorded transform uses a relative placement. The native command can also
+/// supply scale percentages without opting into transform playback.
+pub(crate) fn relative_content_aware_scale(p: &Value) -> bool {
+    ["reference", "dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
+}
+
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
@@ -37,7 +43,11 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let doc = st.doc.clone();
     // Relative action playback used to go through Free Transform. Preserve its position lock
     // and refuse a mask that the rectangular scale operation would erase outside the selection.
-    if ["reference", "dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null())) {
+    if relative_content_aware_scale(p) {
+        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+        if layer.mask.as_ref().is_some_and(|mask| mask.linked) || layer.vector_mask.as_ref().is_some_and(|mask| mask.linked) {
+            return Err(EngineError::Other("Relative Content-Aware Scale cannot transform a linked mask.".into()));
+        }
         match &doc.selection {
             None if doc.effective_locks(id).position => return Err(EngineError::Other("The layer position is locked.".into())),
             Some(mask) if mask.readable_solid_selection().is_none() => {
@@ -150,6 +160,7 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let (nw, nh) = (dst.width() as usize, dst.height() as usize);
     let label = "Content-Aware Scale";
     let background = s.tools.background;
+    let selected_transform = doc.selection.is_some() && relative_content_aware_scale(p);
     // A background job when started with `Session::start` (#210): seam carving runs on a worker
     // against the document snapshot and checks for cancellation before every seam.
     crate::jobs::run(
@@ -171,7 +182,14 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 writable_surface(doc, id)?;
                 crate::edit_cmds::clear_area(doc, id, region, None, background)?;
                 let surf = writable_surface(doc, id)?;
-                surf.write_region(dst, &out);
+                if selected_transform && surf.format().alpha {
+                    // A transformed selection floats over the remaining layer pixels.
+                    let mut moved = Surface::new(surf.format());
+                    moved.try_write_region(dst, &out)?;
+                    crate::transform_cmds::composite_over_checked(surf, &moved, &Default::default())?;
+                } else {
+                    surf.try_write_region(dst, &out)?;
+                }
                 surf.prune();
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
                 // solid rectangle does; any other selection stays as it was. An unreadable scratch

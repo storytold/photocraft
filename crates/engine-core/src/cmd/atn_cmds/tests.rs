@@ -5314,6 +5314,64 @@ fn content_aware_transform_refuses_a_locked_layer_or_a_hole_in_the_selection_bef
 }
 
 #[test]
+fn content_aware_scale_keeps_native_placement_and_lock_semantics_across_reload() {
+    let scale = ActionStep::new("edit.contentAwareScale", json!({"scaleX": 50}));
+    let placed = ActionStep::new("edit.contentAwareScale", json!({"width": 5, "height": 8, "x": 1, "y": 2, "protect": "none"}));
+    let action = Action::new("Native", vec![scale, placed]);
+    let (bytes, _) = export("Native", &[&action], &[], false).unwrap();
+    let restored = import(&bytes).unwrap().actions.remove(0);
+    assert_eq!(restored.steps, action.steps);
+    for step in [&action.steps[0], &restored.steps[0]] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 12, "height": 8})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        s.edit("paint", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            layer.surface_mut().unwrap().fill_rect(photocraft_geom::Rect::new(1, 1, 11, 7), &[0.8, 0.6, 0.5, 1.0]);
+            layer.locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+        s.execute(&step.command, step.params.clone()).unwrap();
+    }
+}
+
+#[test]
+fn content_aware_transform_keeps_destination_pixels_under_transparency_and_refuses_linked_masks() {
+    use photocraft_geom::Rect;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 16, "height": 8})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s
+        .edit("paint", |doc, active| {
+            let id = active.unwrap();
+            let pixels = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            pixels.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
+            pixels.fill_rect(Rect::new(11, 0, 12, 1), &[0.0, 0.0, 1.0, 1.0]);
+            Ok(id)
+        })
+        .unwrap();
+    let d = desc("null")
+        .with("contentAware", D::Boolean(true))
+        .with("Wdth", pct(100.0))
+        .with("Hght", pct(100.0))
+        .with("Amnt", pct(0.0))
+        .with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(10.0)).with("Vrtc", px(0.0))));
+    let action = mapped_recording("Trnf", d).actions.remove(0);
+    let step = &action.steps[0];
+    s.execute("select.rect", json!({"x":0,"y":0,"width":2,"height":1})).unwrap();
+    s.execute(&step.command, step.params.clone()).unwrap();
+    let pixels = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(pixels.pixel(10, 0), [1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(pixels.pixel(11, 0), [0.0, 0.0, 1.0, 1.0]);
+    s.execute("select.deselect", json!({})).unwrap();
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let revision = s.active().unwrap().revision;
+    assert!(s.execute(&step.command, step.params.clone()).is_err());
+    assert_eq!(s.active().unwrap().revision, revision);
+}
+
+#[test]
 fn content_aware_transform_never_falls_back_to_plain_transform() {
     let d = desc("null").with("Wdth", pct(50.0)).with("Angl", ang(15.0));
     let plain = mapped_recording("Trnf", d.clone().with("contentAware", D::Boolean(false)));
