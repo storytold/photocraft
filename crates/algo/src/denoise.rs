@@ -19,6 +19,9 @@ pub(crate) struct DenoiseSpec {
     pub color: f32,
     pub sharpen: f32,
     pub jpeg: bool,
+    /// Square the unfiltered share of the colour planes. Only 8-bit RGB was measured (#30179);
+    /// the context carries no sample depth, so the caller says whether it applies.
+    pub squared_chroma: bool,
 }
 
 const MAX_LUMA_R: usize = 5;
@@ -288,7 +291,11 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
     if col > 0.0 && model != Model::Gray {
         let r = (1.0 + col * 8.0).round() as usize;
         let eps = (0.01 + 0.05 * col).powi(2);
-        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
+        // In 8-bit RGB the middle settings left too much of the original chroma in the mix
+        // (#30179): square the unfiltered share, keeping the same reach and endpoints. Other
+        // modes and depths were not measured and keep the slider fraction.
+        let amount = if spec.squared_chroma { 1.0 - (1.0 - col).powi(2) } else { col };
+        guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, amount);
     }
     if sh > 0.0 {
         let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
@@ -420,8 +427,15 @@ mod tests {
             px[2] = (i * 29 % 83) as f32 / 41.0 - 1.0;
         }
         let ctx = Ctx { bounds: rect, mode: ColorMode::Lab, alpha: false };
-        let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false };
-        let out = reduce_noise(&src, rect, &ctx, &spec);
+        // The unmeasured modes and depths blend by the slider fraction; 8-bit RGB squares the share.
+        for squared_chroma in [false, true] {
+            let spec = DenoiseSpec { strength: 6.0, preserve: 30.0, color: 50.0, sharpen: 0.0, jpeg: false, squared_chroma };
+            check_chroma_planes(&src, rect, &ctx, &spec, (w, h));
+        }
+    }
+
+    fn check_chroma_planes(src: &Image, rect: Rect, ctx: &Ctx, spec: &DenoiseSpec, (w, h): (usize, usize)) {
+        let out = reduce_noise(src, rect, ctx, spec);
 
         let plane = |c: usize| -> Vec<f32> { src.data.as_chunks::<3>().0.iter().map(|px| px[c]).collect() };
         let (luma, chroma) = (plane(0), [plane(1), plane(2)]);
@@ -435,7 +449,8 @@ mod tests {
         let mut expected = vec![cleaned];
         for p in &chroma {
             let filtered = reference_guided(&expected[0], p, w, h, chroma_r, chroma_eps);
-            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * col).collect());
+            let amount = if spec.squared_chroma { 1.0 - (1.0 - col).powi(2) } else { col };
+            expected.push(p.iter().zip(filtered).map(|(&v, f)| v + (f - v) * amount).collect());
         }
         for (c, expected) in expected.iter().enumerate() {
             let actual: Vec<f32> = out.as_chunks::<3>().0.iter().map(|px| px[c]).collect();
