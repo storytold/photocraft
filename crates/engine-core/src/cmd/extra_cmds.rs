@@ -2094,5 +2094,9 @@ mod reveal_all_enabled_tests;
 mod paste_style_resolution_tests;
 
 #[cfg(test)]
+#[path = "reveal_all_fill_tests.rs"]
+mod reveal_all_fill_tests;
+
+#[cfg(test)]
 #[path = "equalize_formula_tests.rs"]
 mod equalize_formula_tests;
