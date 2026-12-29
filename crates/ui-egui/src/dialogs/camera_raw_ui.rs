@@ -770,6 +770,9 @@ pub(crate) struct RawSession {
     pub(crate) target: Target,
     /// Set for the open-time dialog ([`Target::OpenRaw`]).
     pub(crate) raw_open: Option<RawOpen>,
+    /// How many tiles the open-time dialog got: the first places of the shelf. A raw that opened later has none and
+    /// waits for the next dialog.
+    pub(crate) tiles: usize,
     /// Settings when the dialog opened (stored settings of an edited smart filter): what OK validates against.
     pub(crate) original: CameraRaw,
     /// The develop the workspace reads.

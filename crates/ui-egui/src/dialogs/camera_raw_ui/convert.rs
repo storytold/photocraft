@@ -341,6 +341,11 @@ fn open_session(
         Target::OpenRaw => RawTarget::OpenRaw,
     };
     let dyn_source: Arc<dyn RawDevelopSource> = source.clone();
+    // A raw shown in place of another keeps the tiles the dialog opened with.
+    let tiles = match &app.raw {
+        Some(open) if showing_another => open.tiles,
+        _ => app.raw_shelf.len(),
+    };
     if showing_another {
         let (_, current) = film.unwrap_or_default();
         if let Some(hosted) = hosted_mut(app) {
@@ -369,6 +374,7 @@ fn open_session(
         layer,
         target,
         raw_open,
+        tiles,
         original,
         source,
         #[cfg(test)]

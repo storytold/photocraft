@@ -282,13 +282,13 @@ fn take_document(app: &mut PhotocraftApp, document: photocraft_doc::DocId) -> Op
 
 /// Keeps where the file of `document` belongs while the dialog holds it: `slot`, the place in the tabs it was dropped at,
 /// and `order`, its place among the files opened with it. Those load in any order: the filmstrip has them in the order they
-/// were opened. While the dialog shows, its tiles are the raws by their places: a raw that comes then stays at the end.
+/// were opened. While the dialog shows, its tiles are the first raws by their places: a raw that comes then goes after them.
 pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocId, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) {
     let Some(at) = app.raw_shelf.iter().position(|held| held.raw.document == document) else { return };
     let key = |order: crate::jobs_ui::OpenOrder| (order.batch, order.seq);
-    let shows = app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw);
+    let tiles = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw).map_or(0, |session| session.tiles);
     let later = |held: &super::filmstrip::HeldRaw| held.order.zip(order).is_some_and(|(held, new)| key(held) > key(new));
-    let place = if shows { None } else { app.raw_shelf.iter().take(at).position(later) };
+    let place = app.raw_shelf.iter().take(at).skip(tiles).position(later).map(|place| place + tiles);
     let mut held = app.raw_shelf.remove(at);
     held.raw.slot = slot;
     held.order = order;
@@ -837,11 +837,13 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
     true
 }
 
-/// Cancel: closes the dialog; for the open-time dialog also lets go of every raw in its filmstrip.
+/// Cancel: closes the dialog; for the open-time dialog also lets go of every raw in its filmstrip. A raw that opened after
+/// the dialog has no tile in it and waits for the next one.
 pub(super) fn cancel(app: &mut PhotocraftApp) {
     let Some(d) = app.raw.take() else { return };
     if let (Target::OpenRaw, Some(raw)) = (d.target, &d.raw_open) {
-        app.raw_shelf.clear();
+        let shown = d.tiles.min(app.raw_shelf.len());
+        app.raw_shelf.drain(..shown);
         app.ui.status = crate::i18n::fmt(tl!("Canceled opening {name}"), &[("name", &raw.name)]);
         app.ui.status_error = false;
     }
