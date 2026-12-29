@@ -352,6 +352,13 @@ impl Compositor {
         (n, freed)
     }
 
+    /// Free the resident layer pages. When the CPU draws a refresh on a GPU that shares the
+    /// system's memory, they are an unused second copy of the layers, in the room the document's
+    /// own tiles need; the next edit in the view uploads what it shows again.
+    pub fn release_pages(&mut self) {
+        self.evict_residents(0, 0, None);
+    }
+
     /// Drop least recently used resident pages until `incoming` more bytes fit in `budget`.
     /// Never drops what the current cell uses, nor `keep`. Returns how many pages were dropped
     /// and their bytes.

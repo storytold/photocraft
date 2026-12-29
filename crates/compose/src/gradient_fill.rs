@@ -202,24 +202,110 @@ pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quan
     render_ramp_into(f, rect, frame, Some(ramp), quantum, px);
 }
 
+/// How far a Classic gradient at 100 % Smoothness is from its first stop to its second at `u`
+/// (`0..=1`): half straight, half smoothstep. The reference application's weights, within 0.0012,
+/// and the same for every ink (#28532).
+pub fn classic_weight(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    0.5 * u + 0.5 * u * u * (3.0 - 2.0 * u)
+}
+
+/// The ink ramp of a Classic gradient in a CMYK document with its own profile (#28532): the two stops
+/// become inks, and each ink runs on its own between them. `None` for every gradient this was not
+/// measured for, which blends as its render stops do: Dither on, another Smoothness, a moved midpoint,
+/// transparency, more than two stops, stops given in inks, or render stops that replaced the kept gradient.
+fn classic_ink_ramp(f: &Fill, native: impl Fn(photocraft_doc::Color) -> [f32; 5]) -> Option<Ramp<5>> {
+    let Fill::Gradient { stops, opacity_stops, midpoints, dither: false, interpolation: Some(src), .. } = f else { return None };
+    let halfway = |mids: &[f32]| mids.iter().all(|m| (m - 0.5).abs() < 1e-3);
+    let opaque = |o: &[(f32, f32)]| o.iter().all(|o| o.1 >= 1.0 - 1e-4);
+    let [(t0, c0), (t1, c1)] = src.stops[..] else { return None };
+    let ((t0, c0), (t1, c1)) = if t0 <= t1 { ((t0, c0), (t1, c1)) } else { ((t1, c1), (t0, c0)) };
+    let measured = src.method.eq_ignore_ascii_case("classic")
+        && src.smoothness >= 100.0
+        && halfway(midpoints)
+        && halfway(&src.midpoints)
+        && opaque(opacity_stops)
+        && opaque(&src.opacity_stops)
+        && [c0, c1].iter().all(|c| c.mode == photocraft_color::ColorMode::Rgb && c.alpha >= 1.0 - 1e-4)
+        && t0 < t1
+        && stops.len() > 2;
+    if !measured {
+        return None;
+    }
+    let (a, b) = (native(c0), native(c1));
+    let mix = |a: f32, b: f32, w: f32| a + (b - a) * w;
+    let color = stops
+        .iter()
+        .map(|(t, c)| {
+            let w = classic_weight((t - t0) / (t1 - t0));
+            let kept = (0..3).all(|i| (c.c[i] - mix(c0.c[i], c1.c[i], w)).abs() <= 1e-3);
+            (kept && c.mode == photocraft_color::ColorMode::Rgb).then(|| (*t, std::array::from_fn(|i| mix(a[i], b[i], w))))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ramp { color, mids: Vec::new(), opacity: Vec::new() })
+}
+
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
 /// Use the same samples for rendering and PSD caches to avoid a lossy RGB separation.
 pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_color::SampleType) -> Option<photocraft_raster::Surface> {
-    let native = |c: photocraft_doc::Color| {
-        let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
-        [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
-    };
     let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Cmyk, depth, true));
     match f {
-        Fill::Solid(c) => surface.fill_rect(rect, &native(*c)),
+        Fill::Solid(c) => surface.fill_rect(rect, &native_cmyk(*c)),
         Fill::Gradient { .. } => {
-            let px = render_ramp(f, rect, frame, Ramp::with_colors(f, native), None);
+            let px = render_ramp(f, rect, frame, cmyk_ramp(f, depth), None);
             surface.write_region(rect, px.as_flattened());
         }
         Fill::Pattern { .. } => return None,
     }
     surface.prune();
     Some(surface)
+}
+
+/// The ink ramp [`render_cmyk_fill`] draws gradient `f` with at `depth`.
+fn cmyk_ramp(f: &Fill, depth: photocraft_color::SampleType) -> Option<Ramp<5>> {
+    // 32 bit and the built-in conversion were not measured: they keep the ramp of the render stops.
+    let own_profile = depth != photocraft_color::SampleType::F32 && photocraft_color::convert::active_cmyk_space().is_some();
+    let inks = if own_profile { classic_ink_ramp(f, native_cmyk) } else { None };
+    inks.or_else(|| Ramp::with_colors(f, native_cmyk))
+}
+
+/// The native CMYK samples (C, M, Y, K, alpha per pixel, row-major) of gradient `f` over `rect`,
+/// as [`render_cmyk_fill`] writes them; `Ok(None)` for a solid colour or a pattern. For callers
+/// that write the samples into their own surface with a fallible write; fails rather than aborts
+/// when the samples cannot be allocated.
+pub fn try_render_cmyk_gradient(
+    f: &Fill,
+    rect: Rect,
+    frame: Rect,
+    depth: photocraft_color::SampleType,
+) -> Result<Option<Vec<[f32; 5]>>, photocraft_raster::AllocationError> {
+    let Fill::Gradient { .. } = f else { return Ok(None) };
+    let mut px = try_pixels::<5>(rect)?;
+    render_ramp_into(f, rect, frame, cmyk_ramp(f, depth).as_ref(), None, &mut px);
+    Ok(Some(px))
+}
+
+/// [`render_quantized`] that fails rather than aborts when the pixels cannot be allocated.
+pub fn try_render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>) -> Result<Vec<[f32; 4]>, photocraft_raster::AllocationError> {
+    let mut px = try_pixels::<4>(rect)?;
+    render_quantized_into(f, rect, frame, quantum, &mut px);
+    Ok(px)
+}
+
+/// Zeroed pixels of `N` samples over `rect`, allocated fallibly.
+fn try_pixels<const N: usize>(rect: Rect) -> Result<Vec<[f32; N]>, photocraft_raster::AllocationError> {
+    use photocraft_raster::AllocationError::{NotEnoughMemory, SizeOverflow};
+    let len = usize::try_from(rect.width()).ok().and_then(|w| usize::try_from(rect.height()).ok().and_then(|h| w.checked_mul(h))).ok_or(SizeOverflow)?;
+    let bytes = len.checked_mul(std::mem::size_of::<[f32; N]>()).ok_or(SizeOverflow)?;
+    let mut px = Vec::new();
+    px.try_reserve_exact(len).map_err(|_| NotEnoughMemory { bytes })?;
+    px.resize(len, [0.0f32; N]);
+    Ok(px)
+}
+
+fn native_cmyk(c: photocraft_doc::Color) -> [f32; 5] {
+    let c = c.in_mode(photocraft_color::ColorMode::Cmyk);
+    [c.c[0], c.c[1], c.c[2], c.c[3], c.alpha]
 }
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
@@ -268,15 +354,7 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
             }
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        px.par_chunks_mut(w).enumerate().for_each(|(j, out)| row(rect.y0 + j as i32, out));
-    }
-    #[cfg(target_arch = "wasm32")]
-    for (j, out) in px.chunks_mut(w).enumerate() {
-        row(rect.y0 + j as i32, out);
-    }
+    crate::par::for_each_chunk(px, w, |j, out| row(rect.y0 + j as i32, out));
 }
 
 fn frame_dims(frame: Rect) -> (f32, f32) {

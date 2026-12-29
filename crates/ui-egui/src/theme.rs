@@ -18,11 +18,11 @@
 //!
 //! Widgets read [`Tokens::get`] instead of hard-coding colours, so every theme applies everywhere.
 
-use craft::theme::{ColorToken, ThemeDef, ThemeId};
+use craft::theme::{ColorToken, Rgba, ThemeDef, ThemeId};
 use craft::ui::fonts::UiFonts;
 use egui::{Color32, CornerRadius, FontData, FontFamily, FontId, Stroke, TextStyle, Visuals};
-use photocraft_engine::prefs::UiFontSize;
-use std::sync::Arc;
+use photocraft_engine::prefs::{HighlightColor, UiFontSize};
+use std::sync::{Arc, LazyLock};
 
 /// PhotoCraft's own palettes: the suite themes it draws itself, each in the mode it has one for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,6 +230,23 @@ impl AppTheme {
         self.library.as_ref()
     }
 
+    /// The definition the runtime draws this theme from where it is not the built-in of its id: a library theme's own,
+    /// or Pro (Medium Gray) with the blue Highlight Color. The other themes keep their own selected rows under Blue,
+    /// as the reference application's colour on them is not measured (#25950).
+    pub(crate) fn definition(&self, highlight: HighlightColor) -> Option<Arc<ThemeDef>> {
+        /// One `Arc`, so the runtime resolves its tokens once.
+        static MEDIUM_BLUE: LazyLock<Option<Arc<ThemeDef>>> = LazyLock::new(|| {
+            let (id, _) = Palette::ProMedium.theme();
+            let mut def = craft::theme::builtins().iter().find(|def| def.id.as_str() == id)?.clone();
+            def.pins.dark.colors.insert(ColorToken::StateSelected, Rgba::rgb(0x50, 0x66, 0x7c));
+            Some(Arc::new(def))
+        });
+        if self.library.is_none() && highlight == HighlightColor::Blue && Palette::of(&self.id, self.is_dark()) == Some(Palette::ProMedium) {
+            return MEDIUM_BLUE.clone();
+        }
+        self.library.clone()
+    }
+
     pub fn tokens(&self) -> Tokens {
         self.tokens
     }
@@ -378,7 +395,7 @@ impl Tokens {
                 icon: Color32::from_rgb(226, 226, 226),
                 accent_soft: Color32::from_rgb(110, 110, 110),
                 separator: Color32::from_rgb(62, 62, 62),
-                tab_strip: Color32::from_rgb(74, 74, 74),
+                tab_strip: Color32::from_rgb(66, 66, 66),
                 row_selected: Color32::from_rgb(107, 107, 107),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -402,7 +419,7 @@ impl Tokens {
                 accent_text: Color32::from_rgb(0, 66, 150),
                 separator: Color32::from_rgb(158, 158, 158),
                 shadow: Color32::from_black_alpha(70),
-                tab_strip: Color32::from_rgb(170, 170, 170),
+                tab_strip: Color32::from_rgb(163, 163, 163),
                 row_selected: Color32::from_rgb(212, 212, 212),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -426,7 +443,7 @@ impl Tokens {
                 accent_text: Color32::from_rgb(16, 98, 196),
                 separator: Color32::from_rgb(214, 214, 214),
                 shadow: Color32::from_black_alpha(50),
-                tab_strip: Color32::from_rgb(226, 226, 226),
+                tab_strip: Color32::from_rgb(219, 219, 219),
                 row_selected: Color32::from_rgb(204, 204, 204),
                 ..Tokens::for_palette(Palette::Pro)
             },
@@ -962,6 +979,15 @@ pub fn install_fonts(ctx: &egui::Context) {
     install_font_stack(ctx, &fonts);
 }
 
+/// Apply a committed language to this context. Font caches are rebuilt only on a language
+/// change, so Han glyphs follow the selected script even when the previous font covered them.
+pub(crate) fn sync_language(ctx: &egui::Context, language: &str) {
+    if crate::i18n::set_context_language(ctx, language) {
+        install_fonts(ctx);
+        ctx.request_repaint();
+    }
+}
+
 /// PhotoCraft's faces as the craft framework's font stack: Inter for the interface with its
 /// `medium` and `semibold` families, JetBrains Mono for numbers. The framework puts egui's default
 /// faces after them, for symbols Inter lacks, and orders the craft-fonts faces this build embeds
@@ -1268,6 +1294,8 @@ pub fn canvas_bg(t: &Tokens) -> Color32 {
 
 #[cfg(test)]
 mod pasteboard_per_theme_tests;
+#[cfg(test)]
+mod pro_shades_tests;
 #[cfg(test)]
 mod tests;
 

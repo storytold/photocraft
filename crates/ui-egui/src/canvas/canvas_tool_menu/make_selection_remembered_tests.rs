@@ -86,6 +86,9 @@ fn the_load_button_and_a_script_without_a_feather_use_the_last_one() {
     assert_eq!(photocraft_engine::vector_cmds::make_selection_values(&app.session), (6.0, true));
     app.run("path.toSelection", json!({"feather": 0})).unwrap();
     assert_eq!(bounds(&app), hard);
+    // A feather out of range is kept as the one used.
+    app.run("path.toSelection", json!({"feather": 300})).unwrap();
+    assert_eq!(photocraft_engine::vector_cmds::make_selection_values(&app.session), (250.0, true));
 }
 
 #[test]
