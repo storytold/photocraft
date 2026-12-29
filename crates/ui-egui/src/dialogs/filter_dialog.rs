@@ -2449,6 +2449,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
     }
 }
 
+/// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
+fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.stylize.tiles" {
+        for key in TILES_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
+    }
+}
+
 /// The export-to-files options of `command`'s dialog values `map`, as [`command_params`] sends them.
 fn export_to_files_params(command: &str, map: &mut Map<String, Value>) {
     // The exports to files take the JPEG quality only for a JPEG (a quality would make a WebP lossy); Layer Comps to
@@ -2556,14 +2567,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
-    // An older Tiles dialog could remember a fraction the field no longer shows (#32174).
-    if command == "filter.stylize.tiles" {
-        for key in TILES_SLIDERS {
-            if let Some(value) = fields.number(key) {
-                map.insert(key.into(), json!(value.round_ties_even()));
-            }
-        }
-    }
+    apply_whole_tiles_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
