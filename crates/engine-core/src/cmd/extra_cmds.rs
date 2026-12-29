@@ -1497,7 +1497,7 @@ fn content_pixels_in(doc: &Document, l: &Layer, tiles: i32) -> Result<photocraft
     let mut data = crate::allocation::filled(len(widest).ok_or_else(overflow)?, 0.0f32, RASTERIZE)?;
     in_bands(canvas, fmt, tiles, |band| {
         let samples = len(band).and_then(|l| data.get_mut(..l)).ok_or_else(overflow)?;
-        let buf = photocraft_compose::render_layer_within(&tmp, canvas, band);
+        let buf = photocraft_compose::try_render_layer_within(&tmp, canvas, band)?;
         if buf.rect != band {
             return Err(EngineError::Other(format!(
                 "{RASTERIZE}: a {} x {} px band could not be rendered; the document was not changed",

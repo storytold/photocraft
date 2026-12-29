@@ -892,19 +892,27 @@ pub fn flatten(doc: &Document) -> Buffer {
 /// Render an arbitrary subset: a single layer (e.g. for thumbnails), isolated.
 /// Rects past [`MAX_RENDER_PIXELS`] give an empty buffer.
 pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
-    render_layer_within(layer, rect, rect)
+    match render_layer_with(layer, rect, rect, &InfallibleBufferAlloc) {
+        Ok(buffer) => buffer,
+        Err(never) => match never {},
+    }
 }
 
 /// [`render_layer`] over `rect`, one part of `canvas`: fill layers and gradients are laid out on
 /// `canvas`, so bands rendered one by one give the pixels of one render over the whole of it.
-/// Rects past [`MAX_RENDER_PIXELS`] give an empty buffer.
-pub fn render_layer_within(layer: &Layer, canvas: Rect, rect: Rect) -> Buffer {
+/// Reports a failed RGBA buffer allocation instead of aborting. Rects past [`MAX_RENDER_PIXELS`]
+/// give an empty buffer.
+pub fn try_render_layer_within(layer: &Layer, canvas: Rect, rect: Rect) -> Result<Buffer, photocraft_raster::AllocationError> {
+    render_layer_with(layer, canvas, rect, &FallibleBufferAlloc)
+}
+
+fn render_layer_with<A: BufferAlloc>(layer: &Layer, canvas: Rect, rect: Rect, alloc: &A) -> Result<Buffer, A::Error> {
     if u64::from(rect.width()) * u64::from(rect.height()) > MAX_RENDER_PIXELS {
-        return Buffer::transparent(Rect::EMPTY);
+        return alloc.filled(Rect::EMPTY, [0.0; 4]);
     }
-    let mut buf = Buffer::transparent(rect);
+    let mut buf = alloc.filled(rect, [0.0; 4])?;
     let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
-    composite_stack_at(
+    composite_stack_at_with(
         std::slice::from_ref(layer),
         &mut buf,
         &Ctx {
@@ -931,8 +939,9 @@ pub fn render_layer_within(layer: &Layer, canvas: Rect, rect: Rect) -> Buffer {
             haze: Default::default(),
         },
         advanced::Scope::ROOT,
-    );
-    buf
+        alloc,
+    )?;
+    Ok(buf)
 }
 
 /// [`render_layer`] in `doc`'s context: the layer alone over `rect`, with the document's patterns,
