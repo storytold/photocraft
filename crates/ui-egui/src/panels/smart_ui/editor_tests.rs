@@ -659,3 +659,51 @@ fn a_color_lookup_smart_filter_with_its_data_cleared_uses_the_chosen_lut() {
     assert!(params.get("data").is_none(), "the removed data is not stored: {params}");
     assert_eq!(params.get("lut"), Some(&json!("warm")));
 }
+
+/// Auto Color Correction Options' OK over a Levels Smart Filter whose document left the front (#25743): the dialog
+/// shows no rows then, and the answer must not write rows into it from the histograms it kept.
+#[test]
+fn auto_options_answered_over_a_stale_levels_filter_are_refused() {
+    use crate::adjust_editors::AdjustValue;
+    let (mut app, id) = adjustment_filter("rgb", "image.adjustments.levels", json!({"gamma": 2}));
+    app.run("file.new", json!({"width": 32, "height": 24, "mode": "rgb"})).unwrap();
+    assert!(app.session.set_active(0));
+    let mut h = edit_first_filter(app, id);
+    let gammas = |h: &Harness<'static, Box<PhotocraftApp>>| {
+        let open = crate::adjust_dialog::open_value(h.state()).expect("the Levels dialog is open");
+        let AdjustValue::Levels { levels } = &crate::adjust_dialog::hosted(h.state(), open.id).expect("hosted").value().value else { panic!("a Levels value") };
+        levels.iter().map(|row| row.gamma).collect::<Vec<_>>()
+    };
+    let before = gammas(&h);
+    assert!(before.contains(&2.0), "the filter's gamma is shown: {before:?}");
+    let options = h.get_by_role_and_label(egui::accesskit::Role::Button, "Options…").rect().center();
+    click(&mut h, options);
+    h.run_steps(2);
+    let child = h.state().framework.dialogs.stack().top().expect("the options dialog is on top");
+    let ctx = h.ctx.clone();
+    h.state_mut().framework.dialogs.set_json_field(&ctx, child, "algorithm", json!("monochromatic")).expect("an algorithm that runs here");
+    h.run_steps(2);
+    // The other document takes the front, then the options dialog is confirmed.
+    assert!(h.state_mut().session.set_active(1));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(gammas(&h), before, "the rows the dialog no longer shows stay as they were");
+    assert!(h.state().ui.status_error, "the refusal is reported");
+    assert!(h.state().ui.status.contains("missing or unavailable"), "{}", h.state().ui.status);
+}
+
+/// #31333: on a smart object in a group with Lock All the filter's editor doesn't open and the user is told why; unlocked it opens.
+#[test]
+fn a_locked_smart_objects_filter_editor_says_why_it_stays_closed() {
+    let (mut app, layer) = app(8, "rgb");
+    let ctx = egui::Context::default();
+    let sm = smart(&app, layer).clone();
+    app.run("layer.groupLayers", json!({})).unwrap();
+    app.run("layer.lockLayers", json!({"all":true})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
+    assert!(app.ui.status_error && app.ui.status.contains("locked"), "{}", app.ui.status);
+    app.run("layer.lockLayers", json!({"all":false})).unwrap();
+    super::open_editor(&mut app, &ctx, layer.0, &sm, 0);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
+}

@@ -7,7 +7,7 @@ use photocraft_doc::{AlphaChannel, Artboard, Group, Layer, LayerContent, Size};
 use photocraft_geom::Rect;
 use photocraft_raster::{Interrupt, Surface};
 
-fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
+pub(super) fn solid(fmt: PixelFormat, x0: i32, y0: i32, x1: i32, y1: i32, px: &[f32]) -> Surface {
     let mut s = Surface::new(fmt);
     let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
     let data: Vec<f32> = px.iter().copied().cycle().take(w * h * px.len()).collect();
@@ -24,7 +24,7 @@ fn paper(mode: ColorMode) -> Vec<f32> {
     }
 }
 
-fn doc(mode: ColorMode) -> Document {
+pub(super) fn doc(mode: ColorMode) -> Document {
     let fmt = PixelFormat::new(mode, SampleType::F32, true);
     let bg = paper(mode);
     let mut d = Document::new("t.pdf", Size { width: 4, height: 2 }, mode, SampleType::F32);
@@ -33,7 +33,7 @@ fn doc(mode: ColorMode) -> Document {
 }
 
 /// The bytes of the stream following `marker` (e.g. "/Subtype /Image"), inflated.
-fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
+pub(super) fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     let at = pdf.windows(marker.len()).position(|w| w == marker.as_bytes()).expect("marker");
     let body = &pdf[at..];
     let len_at = body.windows(8).position(|w| w == b"/Length ").expect("length") + 8;
@@ -45,11 +45,11 @@ fn stream_after(pdf: &[u8], marker: &str) -> Vec<u8> {
     out
 }
 
-fn has(pdf: &[u8], needle: &str) -> bool {
+pub(super) fn has(pdf: &[u8], needle: &str) -> bool {
     pdf.windows(needle.len()).any(|w| w == needle.as_bytes())
 }
 
-fn check_structure(pdf: &[u8]) {
+pub(super) fn check_structure(pdf: &[u8]) {
     assert!(pdf.starts_with(b"%PDF-1."), "PDF header");
     assert!(pdf.ends_with(b"%%EOF\n"), "EOF marker");
     let start = pdf.windows(9).rposition(|w| w == b"startxref").unwrap() + 9;
@@ -95,22 +95,25 @@ fn layers_composite_over_white_before_the_page() {
 
 #[test]
 fn topmost_solid_shape_is_exported_as_a_vector_path() {
-    use photocraft_doc::{Fill, Path, ShapeLayer, Subpath};
-    let mut d = doc(ColorMode::Rgb);
-    let shape = ShapeLayer {
-        path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)])]),
-        fill: Some(Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
-        ..Default::default()
-    };
-    d.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
-    let out = export(&d, true, &Interrupt::NONE).unwrap();
-    check_structure(&out.bytes);
-    let content = stream_after(&out.bytes, "/Contents 4 0 R");
-    let content = String::from_utf8(content).unwrap();
-    assert!(content.contains("1 0 0 rg\n"));
-    assert!(content.contains("0 0 m\n"));
-    assert!(content.contains("h\nf\n"));
-    assert_eq!(stream_after(&out.bytes, "/Subtype /Image"), vec![255; 4 * 2 * 3]);
+    use photocraft_doc::{Fill, Path, PathOp, ShapeLayer, Subpath};
+    // A shape made from a traced selection outline stores exclude on its only subpath.
+    for op in [PathOp::Combine, PathOp::Exclude] {
+        let mut d = doc(ColorMode::Rgb);
+        let shape = ShapeLayer {
+            path: Path::new(vec![Subpath::polygon(&[(0.0, 0.0), (2.0, 0.0), (2.0, 1.0)]).with_op(op)]),
+            fill: Some(Fill::Solid(photocraft_color::Color::rgb(1.0, 0.0, 0.0))),
+            ..Default::default()
+        };
+        d.layers.push(Layer::new("Shape", LayerContent::Shape(shape)));
+        let out = export(&d, true, &Interrupt::NONE).unwrap();
+        check_structure(&out.bytes);
+        let content = stream_after(&out.bytes, "/Contents 4 0 R");
+        let content = String::from_utf8(content).unwrap();
+        assert!(content.contains("1 0 0 rg\n"));
+        assert!(content.contains("0 0 m\n"));
+        assert!(content.contains("h\nf\n"));
+        assert_eq!(stream_after(&out.bytes, "/Subtype /Image"), vec![255; 4 * 2 * 3]);
+    }
 }
 
 #[test]

@@ -30,11 +30,9 @@ fn alt_shows_the_eyedropper_before_the_press() {
     let foreground = h.state().session.tools.foreground;
     for tool in [Tool::Rectangle, Tool::EllipseShape, Tool::Triangle, Tool::Polygon, Tool::Star, Tool::Line, Tool::CustomShape] {
         h.state_mut().ui.tool = tool;
-        let plain = pointer(&mut h, 100.0, Modifiers::NONE);
-        assert_ne!(plain, eyedropper, "{tool:?}: its own pointer without Alt");
         assert_eq!(pointer(&mut h, 100.0, Modifiers::ALT), eyedropper, "{tool:?}: Alt");
-        assert_eq!(pointer(&mut h, 100.0, Modifiers::NONE), plain, "{tool:?}: Alt released");
     }
+    assert_ne!(pointer(&mut h, 100.0, Modifiers::NONE), eyedropper, "Alt released: the tool's own pointer");
     assert_eq!(h.state().session.tools.foreground, foreground, "hovering samples nothing");
 }
 

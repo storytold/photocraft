@@ -68,10 +68,18 @@ fn open(h: &mut H) {
     assert!(h.state().ui.transform.as_ref().is_some_and(|t| t.untouched()), "the initial box is already sufficient");
 }
 
+/// The pixel locks stay greyed where no selected layer holds pixels of its own (#32061).
+fn no_pixel_locks(h: &H) -> bool {
+    let st = h.state().session.active().unwrap();
+    !st.selected_layers.iter().chain(&st.active_layer).any(|&id| matches!(st.doc.layer(id).unwrap().content, LayerContent::Raster(_)))
+}
+
 fn header(h: &H, disabled: bool) {
+    let no_pixel_locks = no_pixel_locks(h);
     let panel = h.get_by_role_and_label(Role::TabPanel, "Layers");
     for &(role, name) in HEADER {
-        assert_eq!(panel.get_by_role_and_label(role, name).accesskit_node().is_disabled(), disabled, "{name}");
+        let expected = disabled || (no_pixel_locks && matches!(name, "Lock transparent pixels" | "Lock image pixels"));
+        assert_eq!(panel.get_by_role_and_label(role, name).accesskit_node().is_disabled(), expected, "{name}");
     }
     for (name, expected) in [("Opacity", 63.0), ("Fill", 47.0)] {
         let value = panel.get_by_role_and_label(Role::SpinButton, name).accesskit_node().numeric_value().unwrap();
