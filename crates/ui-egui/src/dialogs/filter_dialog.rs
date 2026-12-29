@@ -765,6 +765,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             _ => p,
         }
     }
+    let zigzag = command == "filter.distort.zigZag";
     let filter = filter_of(command);
     let command = filter.as_ref();
     let documents = document_keys(spec);
@@ -905,6 +906,12 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            p = match (zigzag, p.key.as_str()) {
+                (true, "amount") => p.access_key('A'),
+                (true, "ridges") => p.access_key('R'),
+                (true, "style") => p.access_key('S'),
+                _ => p,
+            };
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
