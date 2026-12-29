@@ -762,6 +762,29 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
     Ok(())
 }
 
+/// New Motion Blur commands clamp the angle (the dialog already folded it) and use
+/// whole pixels for distance. Record the same values for Last Filter and action playback.
+/// Unversioned actions may hold a previously valid angle or fractional distance. Keep
+/// those on playback, just as stored smart filters keep their original decoder (#31164).
+pub(crate) fn motion_blur_values(s: &Session, id: &str, params: &mut Value) {
+    if id != "filter.blur.motionBlur" {
+        return;
+    }
+    let playing = s.recording.playing > 0;
+    for key in ["angle", "distance"] {
+        let Some(value) = params.get_mut(key) else { continue };
+        let Some(n) = value.as_f64() else { continue };
+        let used = match key {
+            "angle" if !playing || !(-360.0..=360.0).contains(&n) => n.clamp(-90.0, 90.0),
+            "distance" if !playing || !(1.0..=2000.0).contains(&n) => n.round().clamp(1.0, 2000.0),
+            _ => continue,
+        };
+        if used != n {
+            *value = json!(used);
+        }
+    }
+}
+
 pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> {
     if id == "filter.distort.displace" {
         crate::smart_cmds::mockup::validate_filter_edit(&Value::Null, p, false)?;
@@ -770,6 +793,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     smart_halftone_refusal(s, id, p)?;
     // Session state some filters read (colours) becomes explicit params; external inputs resolve here.
     let mut prepared = crate::filters_ext::prepare(s, id, p);
+    motion_blur_values(s, id, &mut prepared);
     // Clouds with seed 0 draw new clouds on every run; a smart filter records the drawn seed.
     crate::filters_ext::resolve_render_seed(id, &mut prepared);
     if id == "filter.distort.displace" {
