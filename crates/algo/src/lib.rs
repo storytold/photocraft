@@ -1484,7 +1484,8 @@ fn tile_buffers(params: &FilterParams) -> u64 {
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
 /// halo-expanded tile and its f64 row accumulator, and the kernel mask plus its prepared coverage
 /// runs (at most [`shape_blur::max_spans`], 20 bytes each). A custom shape keeps its mask for the
-/// whole run; a built-in one is drawn into a mask first, with one byte per pixel corner.
+/// whole run; a built-in one is drawn into a mask first, with one byte per pixel corner, and
+/// holds the sums its runs read too: it has so few runs that all of it fits in the same allowance.
 fn shape_blur_bytes(params: &FilterParams, bounds: Rect, tile: u64, channels: u64, threads: u64) -> u64 {
     let (FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) = params else { return 0 };
     let Halo::Radius(r) = params.halo_for(bounds) else { return 0 };

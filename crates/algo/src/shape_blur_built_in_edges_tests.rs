@@ -5,10 +5,23 @@ use photocraft_geom::Rect;
 
 use crate::blur2::shape_blur;
 use crate::image::Image;
+use crate::shape_blur::{Prepared, max_spans};
 use crate::{BlurShape, Ctx};
 
 const RADIUS: i32 = 5;
 const SIDE: usize = 2 * RADIUS as usize + 1;
+
+const SHAPES: [BlurShape; 9] = [
+    BlurShape::Circle,
+    BlurShape::Ring,
+    BlurShape::Square,
+    BlurShape::Diamond,
+    BlurShape::Triangle,
+    BlurShape::Hexagon,
+    BlurShape::Star,
+    BlurShape::Heart,
+    BlurShape::Cross,
+];
 
 /// What a white dot becomes: the kernel as the user sees it, row by row from the top.
 fn dot(shape: BlurShape) -> Vec<Vec<f32>> {
@@ -47,17 +60,7 @@ fn the_top_of_a_shape_stays_at_the_top() {
 
 #[test]
 fn outlines_are_soft_and_the_weights_add_up_to_one() {
-    for shape in [
-        BlurShape::Circle,
-        BlurShape::Ring,
-        BlurShape::Square,
-        BlurShape::Diamond,
-        BlurShape::Triangle,
-        BlurShape::Hexagon,
-        BlurShape::Star,
-        BlurShape::Heart,
-        BlurShape::Cross,
-    ] {
+    for shape in SHAPES {
         let kernel = dot(shape);
         let total: f32 = sums(&kernel).iter().sum();
         assert!((total - 1.0).abs() < 1e-5, "{shape:?}: {total}");
@@ -76,4 +79,15 @@ fn a_ring_of_one_pixel_still_spreads_a_dot() {
     let ctx = Ctx { bounds: rect, mode: ColorMode::Grayscale, alpha: false };
     let out = shape_blur(&src, rect, &ctx, 1.0, BlurShape::Ring);
     assert!(out[7] > 0.0 && out[12] < out[7], "{out:?}");
+}
+
+/// The memory check before a run allows 20 bytes for each of `max_spans` runs.
+#[test]
+fn a_built_in_kernel_fits_into_what_the_memory_check_allows() {
+    for shape in SHAPES {
+        for radius in [5.0, 100.0, 1000.0] {
+            let held = Prepared::new(radius, shape).held_bytes();
+            assert!(held <= 20 * max_spans(2 * radius as usize + 1), "{shape:?} at {radius}: {held} bytes");
+        }
+    }
 }

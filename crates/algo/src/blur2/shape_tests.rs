@@ -47,12 +47,11 @@ fn exact(a: &[f32], b: &[f32]) {
     }
 }
 
-/// [`exact`] up to the rounding of sums added in another order, for values around `scale`. Infinite and undefined
-/// samples only have to stay visible: which of the two a sum gives depends on its order.
-fn close(a: &[f32], b: &[f32], scale: f32) {
+/// [`exact`] up to the rounding of sums added in another order, for values up to 1.
+fn close(a: &[f32], b: &[f32]) {
     assert_eq!(a.len(), b.len());
     for (i, (a, b)) in a.iter().zip(b).enumerate() {
-        assert!(a == b || !(a.is_finite() || b.is_finite()) || (a - b).abs() <= 1e-6 * scale, "sample {i}: {a} != {b}");
+        assert!((a - b).abs() <= 1e-6, "sample {i}: {a} != {b}");
     }
 }
 
@@ -66,7 +65,7 @@ fn scalar_prefix_agrees_all_shapes_radii_channels_subrects() {
                     let src = image(Rect::new(-5, -3, 9, 7), n, alpha);
                     let ctx = Ctx { bounds: src.rect, mode: ColorMode::Multichannel, alpha };
                     for out in [src.rect, Rect::new(-2, 1, 3, 2), Rect::new(-8, -7, 12, 10), Rect::EMPTY] {
-                        close(&shape_blur(&src, out, &ctx, radius, shape), &conv_spans(&src, out, &ctx, &spans), 1.0);
+                        close(&shape_blur(&src, out, &ctx, radius, shape), &conv_spans(&src, out, &ctx, &spans));
                     }
                 }
             }
@@ -105,7 +104,7 @@ fn point_convolution_independent_of_prefix_and_span_accumulation() {
                     reference.extend(px);
                 }
             }
-            close(&actual, &reference, 1.0);
+            close(&actual, &reference);
         }
     }
 }
@@ -141,7 +140,7 @@ fn surfaces_agree_depth_models_alpha_selection_and_tile_boundaries() {
                             reference.write_region(area, &expected);
                             for tile in [17, 256] {
                                 let actual = apply_tiled(&surface, &p, area, bounds, Some(&selection), tile, extent);
-                                close(&actual.read_region(bounds), &reference.read_region(bounds), 1.0);
+                                close(&actual.read_region(bounds), &reference.read_region(bounds));
                             }
                         }
                     }
@@ -158,7 +157,7 @@ fn largest_supported_radius_and_fraction_keep_scalar_kernel() {
     for shape in SHAPES {
         for radius in [999.25, 1000.0] {
             let spans = Prepared::new(radius, shape);
-            close(&shape_blur(&src, src.rect, &ctx, radius, shape), &conv_spans(&src, src.rect, &ctx, &spans), 1.0);
+            close(&shape_blur(&src, src.rect, &ctx, radius, shape), &conv_spans(&src, src.rect, &ctx, &spans));
         }
     }
 }
@@ -178,7 +177,7 @@ fn degenerate_hdr_and_nonfinite_samples_keep_scalar_behavior() {
             let ctx = Ctx { bounds: rect, mode: ColorMode::Lab, alpha };
             for shape in SHAPES {
                 let spans = Prepared::new(2.5, shape);
-                close(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans), f32::MAX);
+                exact(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans));
             }
         }
     }
@@ -188,13 +187,20 @@ fn degenerate_hdr_and_nonfinite_samples_keep_scalar_behavior() {
         let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
         for shape in SHAPES {
             let spans = Prepared::new(2.5, shape);
-            let (actual, reference) = (shape_blur(&src, rect, &ctx, 2.5, shape), conv_spans(&src, rect, &ctx, &spans));
-            for (actual, reference) in actual.chunks(4).zip(reference.chunks(4)) {
-                // An infinite alpha leaves no color to compare.
-                let from = if reference[3].is_finite() { 0 } else { 3 };
-                close(&actual[from..], &reference[from..], 1e20);
-            }
+            exact(&shape_blur(&src, rect, &ctx, 2.5, shape), &conv_spans(&src, rect, &ctx, &spans));
         }
+    }
+}
+
+/// Samples the kernel does not reach leave no trace, however large they are.
+#[test]
+fn a_huge_sample_out_of_reach_leaves_no_trace() {
+    let mut src = Image { rect: Rect::new(0, 0, 40, 1), ch: 1, data: vec![0.0; 40] };
+    src.data[..2].copy_from_slice(&[1e20, 1e10]);
+    let ctx = Ctx { bounds: src.rect, mode: ColorMode::Grayscale, alpha: false };
+    for shape in SHAPES {
+        let result = shape_blur(&src, Rect::new(20, 0, 30, 1), &ctx, 5.0, shape);
+        assert!(result.iter().all(|v| *v == 0.0), "{shape:?}: {result:?}");
     }
 }
 
