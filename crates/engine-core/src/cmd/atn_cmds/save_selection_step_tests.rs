@@ -122,6 +122,24 @@ fn save_selection_steps_export_and_reimport_unchanged() {
     }
 }
 
+/// The event the first step of a saved action is stored as.
+fn saved_event_is_photoshop(params: &Value) -> bool {
+    // A session installs the command registry, which decides what a library event may hold.
+    let _session = crate::session();
+    let action = Action::new("Probe", vec![ActionStep::new("select.saveSelection", params.clone())]);
+    let (bytes, skipped) = export("Set", &[&action], &[], false).unwrap_or_else(|e| panic!("{params}: {e}"));
+    assert!(skipped.is_empty(), "{params}");
+    let archive = atn::parse(&bytes).unwrap();
+    let photoshop = ["Dplc", "setd", "Add ", "Sbtr", "Intr"].iter().any(|code| archive.actions[0].items[0].event.is(code));
+    // Whichever way it is stored, it loads back as the recorded step.
+    let imported = import(&bytes).unwrap();
+    if !photoshop {
+        assert!(imported.unsupported.is_empty(), "{params}");
+        assert_eq!(imported.actions[0].steps, vec![ActionStep::new("select.saveSelection", params.clone())], "{params}");
+    }
+    photoshop
+}
+
 #[test]
 fn unexportable_save_selection_destinations_are_reported_as_not_exportable() {
     let cases: [Value; 8] = [
@@ -135,12 +153,166 @@ fn unexportable_save_selection_destinations_are_reported_as_not_exportable() {
         json!({"channel": "new", "operation": "new", "indicates": "selected", "opacity": 50}),
     ];
     for params in cases {
+        assert!(!saved_event_is_photoshop(&params), "{params}");
+        // Leaving out the steps with no Photoshop equivalent is still reported, not silent.
         let action = Action::new("Probe", vec![ActionStep::new("select.saveSelection", params.clone())]);
-        let err = export("Set", &[&action], &[], false).unwrap_err();
-        assert!(err.contains("`select.saveSelection`"), "{params}: {err}");
         let (_, skipped) = export("Set", &[&action], &[], true).unwrap();
         assert_eq!(skipped, vec![Skipped { action: "Probe".into(), step: 0, id: "select.saveSelection".into() }], "{params}");
     }
+}
+
+#[test]
+fn save_selection_literal_channel_names_that_collide_with_selectors_replay_on_that_channel() {
+    let reserved = ["Mask", "Red", "new"];
+    let mut s = session_with_selection(0, 0, 2, 2);
+    for name in reserved {
+        s.execute("select.saveSelection", json!({"channel": "new", "name": name})).unwrap();
+    }
+    let (ops, codes): (Vec<_>, Vec<_>) = [("replace", "setd"), ("add", "Add "), ("subtract", "Sbtr"), ("intersect", "Intr")].into_iter().unzip();
+    for name in reserved {
+        let selectors: Vec<Value> = ops.iter().map(|op| json!({"channel": {"name": name}, "operation": op})).collect();
+        // Imports as the literal-name selector, and writes back as the same event.
+        let descriptors = [
+            desc("null").with("null", channel_ref(name)).with("T   ", fsel_ref()),
+            desc("null").with("null", fsel_ref()).with("T   ", channel_ref(name)),
+            desc("null").with("null", fsel_ref()).with("From", channel_ref(name)),
+            desc("null").with("null", fsel_ref()).with("With", channel_ref(name)),
+        ];
+        let imported = import_items(codes.iter().zip(descriptors).map(|(code, d)| item(code, "Step", d)).collect());
+        assert!(imported.unsupported.is_empty(), "{name}");
+        let steps = &imported.actions[0].steps;
+        assert_eq!(steps.iter().map(|s| s.params.clone()).collect::<Vec<_>>(), selectors, "{name}");
+        let (bytes, skipped) = export("Set", &[&imported.actions[0]], &[], false).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(import(&bytes).unwrap().actions[0].steps, *steps, "{name}");
+        // And a replay updates that channel, none else, and makes none.
+        let before = s.active().unwrap().doc.channels.len();
+        s.execute("select.rect", json!({"x": 4, "y": 0, "width": 2, "height": 2})).unwrap();
+        s.execute(&steps[0].command, steps[0].params.clone()).unwrap();
+        let doc = &s.active().unwrap().doc;
+        assert_eq!(doc.channels.len(), before, "{name}");
+        let channel = |n: &str| doc.channels.iter().find(|c| c.name == n).unwrap().surface.read_region(doc.bounds());
+        assert!(channel(name)[4] > 0.99, "{name} is replaced");
+        assert!(reserved.iter().filter(|other| **other != name).all(|other| channel(other)[4] < 0.01), "{name}: no other channel changes");
+        s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+        s.execute(&steps[0].command, steps[0].params.clone()).unwrap();
+    }
+    // A plain string for a special name is not a channel the step can name.
+    for name in ["Mask", "Red", "new"] {
+        let params = json!({"channel": name, "operation": "replace"});
+        assert!(!saved_event_is_photoshop(&params), "{params}");
+    }
+    // Neither is an empty name.
+    assert!(import_items(vec![item("setd", "Set", desc("null").with("null", channel_ref("")).with("T   ", fsel_ref()))]).unsupported.len() == 1);
+    assert!(!saved_event_is_photoshop(&json!({"channel": {"name": ""}, "operation": "replace"})));
+}
+
+#[test]
+fn save_selection_descriptors_with_more_than_the_command_takes_stay_unsupported() {
+    let extra_opacity = desc("null").with("null", fsel_ref()).with("Opct", D::Integer(30));
+    let twice_named = desc("null").with("null", fsel_ref()).with("Nm  ", text("Alpha A")).with("Nm  ", text("Alpha B"));
+    let twice_null = desc("null").with("null", fsel_ref()).with("null", fsel_ref());
+    let second_destination = desc("null").with("null", fsel_ref()).with("T   ", channel_ref("Alpha A")).with("T   ", name_ref("Dcmn", "Other.psd"));
+    let extra_setting = desc("null").with("null", channel_ref("Alpha A")).with("T   ", fsel_ref()).with("Clr ", enm("Clr ", "Rd  "));
+    let replace_twice = desc("null").with("null", channel_ref("Alpha A")).with("T   ", fsel_ref()).with("T   ", fsel_ref());
+    let subtract_extra = desc("null").with("null", fsel_ref()).with("From", channel_ref("Alpha A")).with("With", channel_ref("Alpha B"));
+    let intersect_extra = desc("null").with("null", fsel_ref()).with("With", channel_ref("Alpha A")).with("Nm  ", text("Alpha B"));
+    for (code, label, d) in [
+        ("Dplc", "Duplicate", extra_opacity),
+        ("Dplc", "Duplicate", twice_named),
+        ("Dplc", "Duplicate", twice_null),
+        ("Add ", "Add", second_destination),
+        ("setd", "Set", extra_setting),
+        ("setd", "Set", replace_twice),
+        ("Sbtr", "Subtract", subtract_extra),
+        ("Intr", "Intersect", intersect_extra),
+    ] {
+        let imported = import_items(vec![item(code, label, d.clone())]);
+        assert_eq!(imported.unsupported.len(), 1, "{code}");
+        assert_eq!(imported.actions[0].steps[0].command, PHOTOSHOP_STEP, "{code}");
+        // The descriptor is written back whole.
+        let (bytes, _) = export("Set", &[&imported.actions[0]], &[], false).unwrap();
+        assert_eq!(atn::parse(&bytes).unwrap().actions[0].items[0].descriptor, Some(d), "{code}");
+    }
+}
+
+#[test]
+fn save_selection_new_channel_keeps_its_default_overlay_and_refuses_a_custom_one() {
+    // What accepting the New Channel dialog unchanged records.
+    let default = json!({"indicates": "masked", "color": "#ff0000", "opacity": 50});
+    assert!(saved_event_is_photoshop(&default));
+    assert!(saved_event_is_photoshop(&json!({"channel": "new", "name": "Mask A", "indicates": "maskedAreas", "color": [1, 0, 0], "opacity": 50.0})));
+    let action = Action::new("Save", vec![ActionStep::new("select.saveSelection", default)]);
+    let (bytes, _) = export("Set", &[&action], &[], false).unwrap();
+    assert_eq!(import(&bytes).unwrap().actions[0].steps, vec![ActionStep::new("select.saveSelection", json!({"channel": "new", "operation": "new"}))]);
+    // Each setting changed on its own.
+    for changed in [
+        json!({"indicates": "selected"}),
+        json!({"indicates": "other"}),
+        json!({"color": "#ff0001"}),
+        json!({"color": "#f00"}),
+        json!({"color": [0, 0, 1]}),
+        json!({"opacity": 51}),
+        json!({"opacity": "50"}),
+    ] {
+        let mut params = json!({"indicates": "masked", "color": "#ff0000", "opacity": 50});
+        params.as_object_mut().unwrap().extend(changed.as_object().unwrap().clone());
+        assert!(!saved_event_is_photoshop(&params), "{params}");
+    }
+    // The settings of an existing channel are not given a default: they are not part of what that step does.
+    assert!(!saved_event_is_photoshop(&json!({"channel": "Mask A", "operation": "add", "opacity": 50})));
+}
+
+#[test]
+fn save_selection_rename_is_compared_after_the_name_limit() {
+    let long = "n".repeat(256);
+    let limit: String = long.chars().take(255).collect();
+    // A 256-character channel name is cut to 255 by the rename, so it is one.
+    assert!(!saved_event_is_photoshop(&json!({"channel": long, "operation": "replace", "name": long})));
+    // A name the limit cuts to the channel's own name leaves it as it is.
+    assert!(saved_event_is_photoshop(&json!({"channel": limit, "operation": "replace", "name": long})));
+    assert!(saved_event_is_photoshop(&json!({"channel": limit, "operation": "replace", "name": limit})));
+    assert!(!saved_event_is_photoshop(&json!({"channel": limit, "operation": "replace", "name": format!("{limit}x").replace("nx", "xn")})));
+    // The command does so, too.
+    let mut s = session_with_selection(0, 0, 2, 2);
+    s.execute("select.saveSelection", json!({"channel": "new", "name": limit})).unwrap();
+    s.execute("select.saveSelection", json!({"channel": limit, "operation": "replace", "name": long})).unwrap();
+    assert_eq!(s.active().unwrap().doc.channels[0].name, limit);
+}
+
+#[test]
+fn save_selection_names_that_do_not_read_back_the_same_stay_apart() {
+    let units = |text: &str, tail: &[u16]| UnicodeString(text.encode_utf16().chain(tail.iter().copied()).collect());
+    let bad_names = [units("Q", &[0, 0]), units("Q", &[0, u16::from(b'R'), 0]), UnicodeString(vec![0xD800, 0]), UnicodeString(vec![u16::from(b'Q'), 0xDC00])];
+    for name in bad_names {
+        let new = desc("null").with("null", fsel_ref()).with("Nm  ", D::Text(name.clone()));
+        let by_name = || D::Reference(vec![ReferenceItem::Name { class: class("Chnl"), name: name.clone() }]);
+        let replace = desc("null").with("null", by_name()).with("T   ", fsel_ref());
+        let add = desc("null").with("null", fsel_ref()).with("T   ", by_name());
+        for (code, label, d) in [("Dplc", "Duplicate", new), ("setd", "Set", replace), ("Add ", "Add", add)] {
+            let imported = import_items(vec![item(code, label, d.clone())]);
+            assert_eq!(imported.unsupported.len(), 1, "{code} {name:?}");
+            let (bytes, _) = export("Set", &[&imported.actions[0]], &[], false).unwrap();
+            assert_eq!(atn::parse(&bytes).unwrap().actions[0].items[0].descriptor, Some(d), "{code} {name:?}");
+        }
+    }
+    // A name with a NUL is never written into a descriptor, but kept whole as a library event, apart from the one without.
+    let _session = crate::session();
+    let steps = vec![
+        ActionStep::new("select.saveSelection", json!({"channel": "Q", "operation": "replace"})),
+        ActionStep::new("select.saveSelection", json!({"channel": "Q\u{0}", "operation": "replace"})),
+        ActionStep::new("select.saveSelection", json!({"channel": {"name": "Q\u{0}"}, "operation": "add"})),
+        ActionStep::new("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Q\u{0}"})),
+        ActionStep::new("select.saveSelection", json!({"channel": "new", "operation": "new", "name": "Q"})),
+    ];
+    let action = Action::new("Save", steps.clone());
+    let (bytes, skipped) = export("Set", &[&action], &[], false).unwrap();
+    assert!(skipped.is_empty());
+    let imported = import(&bytes).unwrap();
+    assert!(imported.unsupported.is_empty());
+    assert_eq!(imported.actions[0].steps, steps);
+    let codes = atn::parse(&bytes).unwrap().actions[0].items.iter().map(|i| i.event.is("setd") || i.event.is("Dplc")).collect::<Vec<_>>();
+    assert_eq!(codes, [true, false, false, false, true], "{:?}", atn::parse(&bytes).unwrap().actions[0].items.iter().map(|i| i.event.id()).collect::<Vec<_>>());
 }
 
 #[test]

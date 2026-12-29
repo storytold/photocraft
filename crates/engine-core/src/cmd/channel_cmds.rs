@@ -263,9 +263,11 @@ pub use planes::{
     GraySurface, IsolatedCurveChannel, channel_format, color_count, curve_channel_for_colors, filter_mask_curve_channel, isolated_curve_channel,
     isolated_curve_channel_for, isolated_curve_channel_with_params, layer_mask_curve_channel, next_alpha_name,
 };
+pub(crate) use refs::reserved_channel_name;
 pub(crate) use refs::source_spec;
 pub use refs::{Blending, ChanRef, calculations_proxy_faithful, has_native_source_pixels, parse_ref};
 pub use selection::BITMAP_QUICK_MASK_REFUSAL;
+pub(crate) use selection::MAX_CHANNEL_NAME;
 pub(crate) use selection::admit_quick_mask;
 pub(crate) use selection::loads_nothing;
 use selection::{load_channel, load_selection, quick_mask, save_selection};

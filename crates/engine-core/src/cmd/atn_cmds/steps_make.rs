@@ -1288,24 +1288,49 @@ fn is_fsel(r: &[ReferenceItem]) -> bool {
     r.len() == 1 && ref_class(r).as_deref() == Some("Chnl") && matches!(target(r), Target::Property(p) if p == "fsel")
 }
 
-fn named_channel(r: &[ReferenceItem]) -> Option<String> {
-    if r.len() != 1 || ref_class(r).as_deref() != Some("Chnl") {
+/// A channel or channel name text that saves back unchanged: valid UTF-16 with at most the one
+/// terminating NUL, and none inside. A name read lossily could stand for a different channel.
+fn strict_name(t: &UnicodeString) -> Option<String> {
+    let content = t.0.strip_suffix(&[0]).unwrap_or(&t.0);
+    if content.contains(&0) {
         return None;
     }
-    match target(r) {
-        Target::Name(n) => Some(n),
-        _ => None,
+    String::from_utf16(content).ok()
+}
+
+/// The name of a reference to one alpha channel by name: not empty and not lossy to read.
+fn named_channel(r: &[ReferenceItem]) -> Option<String> {
+    let [ReferenceItem::Name { class, name }] = r else { return None };
+    if trimmed(&class.class_id) != "Chnl" {
+        return None;
     }
+    strict_name(name).filter(|n| !n.is_empty())
+}
+
+/// Whether `d` holds every key of `required` once, the keys of `optional` at most once, and no other:
+/// a step that holds more than its command takes would lose it on the way back.
+fn has_exact_keys(d: &Descriptor, required: &[&str], optional: &[&str]) -> bool {
+    let count = |key: &str| d.items.iter().filter(|(k, _)| k.is(key)).count();
+    required.iter().all(|key| count(key) == 1)
+        && optional.iter().all(|key| count(key) <= 1)
+        && d.items.iter().all(|(k, _)| required.iter().chain(optional).any(|key| k.is(key)))
+}
+
+/// The `channel` param naming the alpha channel `name`: the plain name, or the literal-name selector
+/// where a plain string would select a special or colour channel (`Mask`, `Red`) or make a new one (`new`).
+fn channel_param(name: String) -> Value {
+    if crate::channel_cmds::reserved_channel_name(&name) { json!({"name": name}) } else { json!(name) }
 }
 
 /// `Dplc` with `null = Chnl(fsel)` and no destination `T` creates a new alpha channel.
 pub(super) fn save_selection_new_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
-    if !is_fsel(r) || d.get("T   ").is_some() {
+    if !is_fsel(r) || !has_exact_keys(d, &["null"], &["Nm  "]) {
         return Mapped::Unsupported { harmless: false };
     }
     let mut p = json!({"channel": "new", "operation": "new"});
-    if d.get("Nm  ").is_some() {
-        let Some(name) = get_text(d, "Nm  ") else { return Mapped::Unsupported { harmless: false } };
+    if let Some(name) = d.get("Nm  ") {
+        let D::Text(name) = name else { return Mapped::Unsupported { harmless: false } };
+        let Some(name) = strict_name(name) else { return Mapped::Unsupported { harmless: false } };
         if !name.trim().is_empty() {
             p["name"] = json!(name);
         }
@@ -1317,20 +1342,40 @@ pub(super) fn save_selection_new_from(d: &Descriptor, r: &[ReferenceItem]) -> Ma
 pub(super) fn save_selection_op_from(d: &Descriptor, op: &str, chan_key: &str) -> Mapped {
     let Some(null_ref) = get_ref(d, "null") else { return Mapped::Unsupported { harmless: false } };
     let Some(chan) = get_ref(d, chan_key).and_then(named_channel) else { return Mapped::Unsupported { harmless: false } };
-    if !is_fsel(null_ref) {
+    if !is_fsel(null_ref) || !has_exact_keys(d, &["null", chan_key], &[]) {
         return Mapped::Unsupported { harmless: false };
     }
-    step("select.saveSelection", json!({"channel": chan, "operation": op}))
+    step("select.saveSelection", json!({"channel": channel_param(chan), "operation": op}))
+}
+
+/// `setd` of a named alpha channel (`null`) to the active selection (`T   = fsel`).
+fn save_selection_replace_from(d: &Descriptor, r: &[ReferenceItem]) -> Mapped {
+    match named_channel(r) {
+        Some(chan) if get_ref(d, "T   ").is_some_and(is_fsel) && has_exact_keys(d, &["null", "T   "], &[]) => {
+            step("select.saveSelection", json!({"channel": channel_param(chan), "operation": "replace"}))
+        }
+        _ => Mapped::Unsupported { harmless: false },
+    }
+}
+
+/// Whether `value` of the `color`, `opacity` or `indicates` param of a new channel is what the
+/// channel has when it is left out: red, 50% and Masked Areas.
+fn is_default_overlay(key: &str, value: &Value) -> bool {
+    match key {
+        "indicates" => matches!(value.as_str(), Some("masked" | "maskedAreas")),
+        "opacity" => value.as_f64() == Some(50.0),
+        "color" => match value {
+            Value::String(hex) => crate::cmd::parse_hex(hex).is_some_and(|c| c[..3] == [1.0, 0.0, 0.0]),
+            Value::Array(components) => components.len() >= 3 && components.iter().take(3).map(Value::as_f64).eq([Some(1.0), Some(0.0), Some(0.0)]),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 /// Encode `select.saveSelection` back into `Dplc`, `setd`, `Add `, `Sbtr`, or `Intr`.
 pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descriptor> {
     let obj = p.as_object()?;
-    for (k, v) in obj {
-        if !v.is_null() && !matches!(k.as_str(), "channel" | "name" | "operation") {
-            return None;
-        }
-    }
     let op = match obj.get("operation").filter(|v| !v.is_null()) {
         Some(Value::String(s)) => s.as_str(),
         Some(_) => return None,
@@ -1339,11 +1384,21 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
     if op != expected_op {
         return None;
     }
+    // A new channel's overlay settings at their defaults are what the channel has without them.
+    for (k, v) in obj {
+        if !v.is_null() && !matches!(k.as_str(), "channel" | "name" | "operation") && !(op == "new" && is_default_overlay(k, v)) {
+            return None;
+        }
+    }
     let name = match obj.get("name").filter(|v| !v.is_null()) {
         Some(Value::String(s)) => Some(s.as_str()).filter(|s| !s.trim().is_empty()),
         Some(_) => return None,
         None => None,
     };
+    // A NUL cannot be written into a name: the file reads it back as the name's end.
+    if name.is_some_and(|n| n.contains('\0')) {
+        return None;
+    }
     let chan_val = obj.get("channel").filter(|v| !v.is_null());
     if op == "new" {
         if chan_val.is_some_and(|v| v.as_str() != Some("new")) {
@@ -1355,8 +1410,19 @@ pub(super) fn save_selection_to(p: &Value, expected_op: &str) -> Option<Descript
         }
         return Some(d);
     }
-    let ch = chan_val.and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "new")?;
-    if name.is_some_and(|n| n != ch) {
+    // The plain name, or the literal-name selector, which is the only form that can name a channel
+    // called like a special one. A plain special name selects something else than the alpha channel.
+    let ch = match chan_val? {
+        Value::String(s) if !crate::channel_cmds::reserved_channel_name(s) => s.as_str(),
+        Value::Object(selector) if selector.len() == 1 => selector.get("name")?.as_str()?,
+        _ => return None,
+    };
+    if ch.is_empty() || ch.contains('\0') {
+        return None;
+    }
+    // The command keeps no more than its limit of a new name: a rename that is no more than the
+    // channel's own name leaves it as it is.
+    if name.is_some_and(|n| n.chars().take(crate::channel_cmds::MAX_CHANNEL_NAME).ne(ch.chars())) {
         return None;
     }
     let chan_ref = name_ref("Chnl", ch);
@@ -1375,9 +1441,7 @@ pub(super) fn set_from(d: &Descriptor) -> Mapped {
     match (ref_class(r).as_deref(), target(r)) {
         (Some("Path"), Target::Property(p)) if p == "WrPt" => super::steps_path::from(d),
         (Some("Chnl"), Target::Property(p)) if p == "fsel" => selection_from(d),
-        (Some("Chnl"), Target::Name(n)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => {
-            step("select.saveSelection", json!({"channel": n, "operation": "replace"}))
-        }
+        (Some("Chnl"), Target::Name(_)) if r.len() == 1 && get_ref(d, "T   ").is_some_and(is_fsel) => save_selection_replace_from(d, r),
         // Quick Mask mode on (`set` of the document's quick-mask property); `clearEvent` turns it off.
         (Some("Prpr"), Target::Property(p)) if p == "QucM" => step("select.editInQuickMaskMode", json!({"on": true})),
         // Image › Analysis › Set Measurement Scale › Custom (#10723).
