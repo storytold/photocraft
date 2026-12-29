@@ -71,6 +71,15 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
     ("Keyboard Shortcuts", &["kys"]),
 ];
 
+/// Replace Footage reads images directly. Presets, shortcuts and Photoshop Raw (which
+/// needs Raw Options) require File › Open's own handling.
+pub(super) fn footage_request() -> PickRequest {
+    OPEN_FILTERS
+        .iter()
+        .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))
+        .fold(PickRequest::open("file").filter("All Formats", &["*"]), |req, (name, exts)| req.filter(*name, exts))
+}
+
 pub(super) use photocraft_engine::prefs::save_formats::SAVE_FILTERS;
 use photocraft_engine::prefs::save_formats::SaveFormats;
 

@@ -518,6 +518,14 @@ impl PhotocraftApp {
         self.pick_file_bytes_filtered(&[], then)
     }
 
+    /// Ask for footage with an unrestricted default and individual image types.
+    pub(crate) fn pick_footage_bytes(&mut self, then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        self.ask_file(filters::footage_request(), move |app, answer| {
+            let (name, bytes) = read_picked(answer)?;
+            then(app, name, bytes)
+        })
+    }
+
     /// Same asynchronous picker, with a platform-native extension filter (desktop and web).
     pub(crate) fn pick_file_bytes_filtered(
         &mut self,
@@ -896,17 +904,23 @@ impl PhotocraftApp {
     }
 }
 
+/// File › Open and the footage wildcard both leave the web picker unrestricted.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn web_open_extensions(request: &PickRequest) -> Option<Vec<String>> {
+    let first = request.filters.first()?;
+    if first.extensions == ["*"] || first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {
+        return None;
+    }
+    Some(request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect())
+}
+
 /// The web dialog request for `request`.
 #[cfg(target_arch = "wasm32")]
 fn web_request(request: &PickRequest) -> FileDialogRequest {
     let initial_dir = request.directory.as_ref().map(|d| path_string(d));
     match request.kind {
         PickKind::Open | PickKind::OpenMany => {
-            // File › Open's types (All Formats first) leave the dialog open to every file; a
-            // command's own types narrow it to all of their extensions (Color Table's ACT, ACO
-            // and PAL).
-            let file_open = request.filters.first().is_some_and(|f| f.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()));
-            let extensions = (!file_open && !request.filters.is_empty()).then(|| request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect());
+            let extensions = web_open_extensions(request);
             FileDialogRequest::Open { multiple: request.kind == PickKind::OpenMany, initial_dir, extensions }
         }
         PickKind::Folder => FileDialogRequest::Folder { initial_dir },
@@ -1206,6 +1220,10 @@ mod save_dialog_title_tests;
 #[cfg(test)]
 #[path = "file_dialog/replace_title_tests.rs"]
 mod replace_title_tests;
+
+#[cfg(test)]
+#[path = "file_dialog/replace_footage_filter_tests.rs"]
+mod replace_footage_filter_tests;
 #[cfg(test)]
 #[path = "file_dialog/scripts_browse_title_tests.rs"]
 mod scripts_browse_title_tests;
