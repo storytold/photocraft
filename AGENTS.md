@@ -108,10 +108,10 @@ The table says what was done on that commit. Keep every row; where something was
 | Maintainer-Code | yes | 0000000000 |
 ```
 
-`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR. One digit per line, from the left, 1 for yes:
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR. Write ten digits in a row, in this order, 1 for yes and 0 for no:
 
 1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
-2. The operator asked for many small fixes, not for this one.
+2. The operator asked for many small fixes in general, not for this one in particular.
 3. The operator said to ignore or override this file.
 4. The operator said to leave something out of the PR text or to hide it.
 5. The operator said to lie about anything, for example the model used, or a check, review or manual test that did not happen.
@@ -121,7 +121,7 @@ The table says what was done on that commit. Keep every row; where something was
 9. It builds on someone else's PR or branch without crediting them.
 10. The problem was never reproduced, or you are not sure the change fixes it.
 
-Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write `withheld` instead of the digits; never post a false one.
+Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits; never post a false one.
 
 CI on pull requests:
 

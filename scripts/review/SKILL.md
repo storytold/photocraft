@@ -8,19 +8,18 @@ description: Review a storytold/photocraft pull request or your local branch bef
 One look is not enough: 40 % of the review comments on 1,135 of our pull requests came in the second round or later, often on the
 fix for an earlier comment. So: review, answer what it finds, review the fixes.
 
-This folder works with any agent and by hand; only `rp.py run` needs the `claude` command. To have it as `/reviewpr` in a tool that loads
+To have this folder as `/reviewpr` in a tool that loads
 skills, copy or link the folder into your personal skills folder (`.claude/` itself is not committed here).
 
 ## When
 
 - **Under 50 changed lines, and no pixel, file-format, history or gesture code:** go through [checklist.md](checklist.md) yourself.
-- **Everything else:** the program below.
+- **Everything else:** the program below, which takes 5 to 25 minutes. Without the `claude` command (any other agent, or by hand): [the manual way](#without-the-claude-command).
 
 Needed: Python 3 (the command is `python3`, on Windows `python`), `git`, the `gh` command signed in and, for the program, the `claude` command
 (Claude Code; on Windows the native install) signed in.
 
-**Always do the review.** The program needs the `claude` command and takes 5 to 25 minutes; it sends the change, the code around it and the linked issues to the model.
-With any other agent, use "Without the `claude` command" below.
+The program sends the change, the code around it, the PR text and the linked issues to the model.
 
 `main` is taken from the remote that points at storytold/photocraft. In a fork's clone, add it once:
 `git remote add upstream https://github.com/storytold/photocraft.git`.
