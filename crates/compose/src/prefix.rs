@@ -44,6 +44,10 @@ struct Inner {
     context: Option<Document>,
     /// Whether the cached tiles hold CMYK ink composites (`CmykBuffer`) rather than display RGBA.
     inks: bool,
+    /// Bits of `psblend::text_gamma()` when the cached tiles were rendered.
+    text_gamma: u32,
+    /// Bits of `multichannel::spot_dot_gain()` when the cached tiles were rendered.
+    spot_dot_gain: u32,
     /// The root layers of the last render.
     layers: Vec<Layer>,
     /// Where renders capture: a root layer index, the tiles then holding layers `..checkpoint`.
@@ -73,6 +77,10 @@ pub(crate) struct Prepared {
     scratch: u64,
     /// Whether this render caches CMYK ink composites rather than display RGBA.
     inks: bool,
+    /// Bits of `psblend::text_gamma()` when the render prepared.
+    text_gamma: u32,
+    /// Bits of `multichannel::spot_dot_gain()` when the render prepared.
+    spot_dot_gain: u32,
 }
 
 enum CachedBuffer {
@@ -120,6 +128,8 @@ impl PrefixCache {
         let inner = Inner {
             context: None,
             inks: false,
+            text_gamma: super::psblend::text_gamma().to_bits(),
+            spot_dot_gain: super::multichannel::spot_dot_gain().to_bits(),
             layers: Vec::new(),
             checkpoint: None,
             tiles: HashMap::new(),
@@ -228,7 +238,9 @@ impl PrefixCache {
         context.measurement = Default::default();
         context.name = String::new();
         let layers: Vec<Layer> = std::mem::take(&mut context.layers).into_iter().collect();
-        let same = inner.context.as_ref() == Some(&context) && inner.inks == inks;
+        let text_gamma = super::psblend::text_gamma().to_bits();
+        let spot_dot_gain = super::multichannel::spot_dot_gain().to_bits();
+        let same = inner.context.as_ref() == Some(&context) && inner.inks == inks && inner.text_gamma == text_gamma && inner.spot_dot_gain == spot_dot_gain;
         // The lowest root layer changed since the last render (a layer added or removed changes
         // the stack from where the counts part).
         let changed = inner
@@ -268,9 +280,11 @@ impl PrefixCache {
         });
         inner.context = Some(context);
         inner.inks = inks;
+        inner.text_gamma = text_gamma;
+        inner.spot_dot_gain = spot_dot_gain;
         inner.layers = layers;
         inner.checkpoint = checkpoint;
-        checkpoint.map(|at| Prepared { at, generation: inner.generation, scratch, inks })
+        checkpoint.map(|at| Prepared { at, generation: inner.generation, scratch, inks, text_gamma, spot_dot_gain })
     }
 
     /// The cached RGBA composite of tile `t` for render `p` and the root layer index it holds the
@@ -330,6 +344,8 @@ impl PrefixCache {
         let mut inner = self.lock();
         if p.generation != inner.generation
             || p.inks != inner.inks
+            || p.text_gamma != super::psblend::text_gamma().to_bits()
+            || p.spot_dot_gain != super::multichannel::spot_dot_gain().to_bits()
             || photocraft_raster::spill::any_failed()
             || photocraft_raster::spill::read_error_generation() != p.scratch
         {
