@@ -459,7 +459,7 @@ fn new_blank(s: &mut Session, _p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("the timeline is {n} frames; a video layer is limited to {} frames", crate::timeline_cmds::MAX_DURATION)));
         }
         let frames: Vec<Surface> = (0..n).map(|_| Surface::new(fmt)).collect();
-        let name = doc.next_layer_name("Video Layer");
+        let name = doc.next_layer_suggestion();
         let mut l = Layer::raster(name, fmt);
         l.video = Some(VideoData::new(frames, fps));
         let place = place_beside_group(doc, *active);
@@ -1303,6 +1303,8 @@ pub fn specs() -> Vec<CommandSpec> {
 mod blank_group_tests;
 #[cfg(test)]
 mod blank_modes_tests;
+#[cfg(test)]
+mod blank_name_tests;
 #[cfg(test)]
 mod blank_rate_tests;
 #[cfg(test)]
