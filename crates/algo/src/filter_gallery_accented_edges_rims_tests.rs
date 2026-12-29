@@ -1,0 +1,86 @@
+//! Accented Edges on steps, an 8 px checker and a ramp (#28528).
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+
+const B: Rect = Rect::new(0, 0, 80, 80);
+
+fn accent(source: &Surface, width: f32, brightness: f32, smoothness: f32, tile: i32) -> Vec<f32> {
+    let mut e = GalleryEffect::new(GalleryFilter::AccentedEdges);
+    e.set("edgeWidth", width);
+    e.set("edgeBrightness", brightness);
+    e.set("smoothness", smoothness);
+    let params = FilterParams::FilterGallery { effects: vec![e] };
+    apply_tiled(source, &params, B, B, None, tile, Some(B)).read_region(B)
+}
+
+#[test]
+fn wider_rims_fill_the_checker_without_a_haze_in_the_middle() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    for y in 0..10 {
+        for x in 0..10 {
+            if (x + y) % 2 == 1 {
+                s.fill_rect(Rect::new(8 * x, 8 * y, 8 * x + 8, 8 * y + 8), &[1.0]);
+            }
+        }
+    }
+    let white = |out: &[f32]| out.iter().filter(|&&v| v == 1.0).count();
+    let thin = accent(&s, 1.0, 38.0, 5.0, 80);
+    let usual = accent(&s, 2.0, 38.0, 5.0, 80);
+    let wide = accent(&s, 14.0, 38.0, 5.0, 80);
+    let dark = accent(&s, 2.0, 0.0, 5.0, 80);
+    assert!(usual.iter().all(|&v| v == 0.0 || v == 1.0));
+    assert_eq!(usual[20 * 80 + 20], 0.0);
+    assert!(white(&thin) < white(&usual) && white(&usual) < white(&wide));
+    assert!(white(&wide) * 100 > wide.len() * 98);
+    assert!(white(&dark) < dark.len() / 2);
+}
+
+#[test]
+fn smoothing_moves_the_corner_in_but_leaves_the_straight_rim_bright() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    s.fill_rect(Rect::new(24, 24, 56, 56), &[0.5]);
+    let square = accent(&s, 2.0, 38.0, 1.0, 80);
+    let rounded = accent(&s, 2.0, 38.0, 15.0, 80);
+    let diagonal = |v: &[f32]| (20..40).find(|&x| v[x * 80 + x] == 1.0).expect("bright corner");
+    assert!(diagonal(&rounded) > diagonal(&square));
+    for out in [square, rounded] {
+        assert_eq!(out[40 * 80..41 * 80].iter().filter(|&&v| v == 1.0).count(), 4);
+    }
+    assert!(accent(&s, 14.0, 38.0, 15.0, 80) == accent(&s, 14.0, 38.0, 15.0, 13));
+}
+
+#[test]
+fn equal_peaks_make_no_rim_and_a_bright_rim_keeps_hue_and_alpha() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    s.fill_rect(B, &[0.8, 0.2, 0.2, 0.5]);
+    s.fill_rect(Rect::new(28, 0, 56, 80), &[0.2, 0.8, 0.2, 1.0]);
+    s.fill_rect(Rect::new(56, 0, 80, 80), &[0.0, 0.0, 0.0, 0.25]);
+    let src = s.read_region(B);
+    let out = accent(&s, 2.0, 38.0, 5.0, 80);
+    for (i, (a, b)) in src.as_chunks::<4>().0.iter().zip(out.as_chunks::<4>().0).enumerate() {
+        assert_eq!(a[3], b[3]);
+        match i % 80 {
+            55 => assert!(b[1] == 1.0 && (b[0] - 0.25).abs() < 0.01 && b[0] == b[2]),
+            56 => assert_eq!(&b[..3], &[1.0; 3]),
+            _ => assert_eq!(a, b),
+        }
+    }
+}
+
+#[test]
+fn brighter_rims_lift_a_shallow_ramp_more() {
+    let mut s = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::U8, false));
+    for x in 0..80 {
+        s.fill_rect(Rect::new(x, 0, x + 1, 80), &[(x + 80) as f32 / 255.0]);
+    }
+    let src = s.read_region(B);
+    let usual = accent(&s, 2.0, 38.0, 5.0, 80);
+    let bright = accent(&s, 2.0, 50.0, 5.0, 80);
+    for x in 10..70 {
+        assert!(src[x] < usual[x] && usual[x] < bright[x] && bright[x] - src[x] < 0.1);
+    }
+}
