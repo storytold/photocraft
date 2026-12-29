@@ -97,8 +97,11 @@ fn spherize_mnemonic_is_inactive_on_macos_and_absent_from_other_dialogs() {
     press_alt_a(&mut mac);
     assert!(!mac.get_by_role_and_label(Role::SpinButton, "Amount").is_focused(), "macOS Option+A must not focus Amount");
 
-    let mut gaussian = open_dialog(Os::Windows, "filter.blur.gaussianBlur");
-    gaussian.event(Event::ModifiersChanged(Modifiers::ALT));
-    gaussian.run_steps(2);
-    assert!(underlined(&gaussian).is_empty(), "other dialogs keep no underline");
+    // Pinch has an Amount row too, so only the command check keeps the binding off it.
+    for cmd in ["filter.blur.gaussianBlur", "filter.distort.pinch"] {
+        let mut other = open_dialog(Os::Windows, cmd);
+        other.event(Event::ModifiersChanged(Modifiers::ALT));
+        other.run_steps(2);
+        assert!(underlined(&other).is_empty(), "{cmd} keeps no underline while Alt is held");
+    }
 }
