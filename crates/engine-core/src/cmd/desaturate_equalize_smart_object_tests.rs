@@ -120,3 +120,39 @@ fn stored_desaturate_and_equalize_filters_still_render_and_round_trip() {
     assert_eq!(smart_filters(&s, smart), filters, "the filters reopen unchanged");
     assert_eq!(composite(&s), shown, "and render the same");
 }
+
+#[test]
+fn a_layer_mask_the_call_names_on_a_smart_object_is_still_adjusted() {
+    for id in [DESATURATE, EQUALIZE] {
+        let (mut s, smart, _) = smart_session();
+        // A soft-edged mask: grey levels between hidden and shown, so Equalize has levels to spread.
+        s.execute("select.rect", json!({"x": 2, "y": 1, "width": 4, "height": 4})).unwrap();
+        s.execute("select.modify.feather", json!({"radius": 1})).unwrap();
+        // Reveal Selection turns the selection into the mask and leaves none, so Equalize asks nothing.
+        s.execute("layer.layerMask.revealSelection", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.selection.is_none());
+        let mask = |s: &Session| {
+            let m = s.active().unwrap().doc.layer(smart).unwrap().mask.clone().unwrap();
+            let mut v = Vec::new();
+            for y in 0..6 {
+                for x in 0..8 {
+                    v.push(m.value(x, y));
+                }
+            }
+            v
+        };
+        let before = mask(&s);
+        assert!(before.iter().any(|v| *v > 0.01 && *v < 0.99), "premise: the mask has grey levels: {before:?}");
+        s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+        let past = s.active().unwrap().history.past_len();
+        s.execute(id, json!({"target": "mask"})).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1, "{id}");
+        assert!(smart_filters(&s, smart).is_empty(), "{id}: the mask was adjusted, no smart filter added");
+        let after = mask(&s);
+        if id == EQUALIZE {
+            assert_ne!(after, before, "Equalize spreads the mask's levels");
+        } else {
+            assert_eq!(after, before, "the mask is grey already: Desaturate keeps it");
+        }
+    }
+}
