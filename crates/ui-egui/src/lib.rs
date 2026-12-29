@@ -418,6 +418,8 @@ pub struct PhotocraftApp {
     /// The unreadable-tile message the status bar last showed, until a healthy frame clears it.
     blocked_scratch_status: Option<String>,
     pub services: Services,
+    /// One dialog-owned discovery ticket; closing/reopening never queues another blocked resolver.
+    printer_discovery: Option<(std::sync::mpsc::Sender<Vec<craft_print::ui::Printer>>, file_ui::PrinterDiscovery)>,
     /// Canvas caches per (document, display): CPU textures hold monitor values; the GPU
     /// canvas state is shared (`canvas::GPU_OUTPUT`).
     canvases: HashMap<(DocId, u32), canvas::CanvasCache>,
@@ -490,6 +492,8 @@ pub struct PhotocraftApp {
     pub(crate) preset_art: panels::preset_browser::PresetArt,
     /// Move tool drag shown live (`move_ui`).
     pub(crate) move_preview: Option<move_ui::MovePreview>,
+    /// A click's snapshot render that has not arrived yet, for the drag that follows (`move_ui::MoveSpare`).
+    pub(crate) move_spare: Option<move_ui::MoveSpare>,
     /// The last Move drag's release, to redraw only what differs from its previews (`move_ui::MoveDrop`).
     pub(crate) move_drop: Option<move_ui::MoveDrop>,
     /// Move tool › Show Highlight on Rollover: the last hover answer (`move_hover`).
@@ -619,7 +623,7 @@ pub struct PhotocraftApp {
     view_docs: Vec<DocId>,
     /// The document `ui.selected_path` belongs to, as of the last [`Self::sync_views`]: a Paths
     /// panel selection never carries over to a same-named path in another tab.
-    path_document: Option<(DocId, u64, std::sync::Weak<Document>)>,
+    path_document: Option<(DocId, u64, std::sync::Weak<Document>, Option<u64>)>,
     pub fps: f32,
     pub(crate) last_frame_time: f64,
     /// Content bounds cached per (key, revision): scanning a 36 MP layer every frame cost ~77 ms.
@@ -714,6 +718,9 @@ pub struct PhotocraftApp {
     pub(crate) color_range: Option<color_range_ui::Preview>,
     /// Image › Adjustments dialog preview through a temporary clipped adjustment layer.
     pub(crate) adjust_preview: Option<adjust_preview::AdjustPreview>,
+    /// The background job, and the dialog, an adjustment dialog's OK holds its CPU proxy preview (`filter_preview`) for,
+    /// until the job ends.
+    pub(crate) adjust_cpu_job: Option<(photocraft_engine::jobs::JobId, craft::ui::dialog::DialogId)>,
     /// The Properties panel's live adjustment-layer drag: its damage region and coverage
     /// (`adjust_preview::live_key`), and how fast its steps draw, which decides what a slow drag's canvas keeps while
     /// the pointer moves (`adjust_preview::live_shown`, #6978).
@@ -885,6 +892,9 @@ pub struct PhotocraftApp {
     /// Pen paths finished, which Undo back to their finish gives back to the Pen
     /// (`vector_ui::pen_resume_on_undo`).
     pub(crate) finished_pens: Vec<vector_ui::FinishedPen>,
+    /// Curvature Pen paths a switch to another document ended, which the next press there carries on
+    /// (`vector_ui::resume_interrupted`).
+    pub(crate) interrupted_pens: Vec<vector_ui::InterruptedPen>,
     /// Type tool layout cache: the layouts of one document revision and shared font generation, ((doc, revision, font
     /// generation), layer id -> layout). The hit test
     /// and the claimed regions of an open edit visit every type layer each frame, so one entry would lay them all out
