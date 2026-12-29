@@ -341,7 +341,7 @@ fn camera_raw_range(key: &str) -> std::ops::RangeInclusive<f64> {
 
 /// The hidden param an imported Camera Raw Filter step keeps its recorded descriptor in, so
 /// Save Actions writes the step back unchanged while its settings are the ones it imported with.
-const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
+pub(crate) const CAMERA_RAW_DESCRIPTOR: &str = "__atnDescriptor";
 
 /// The colour grading wheels' keys, the tone curve splits and the vignette style.
 const CAMERA_RAW_GRADES: &[&str] =
@@ -364,25 +364,11 @@ fn format_ignored_settings(ignored: &[String]) -> String {
     out
 }
 
-/// Keep an unplayable `XMPp` step as a Photoshop step whose name states the exact reason when it
-/// runs, while preserving the original `.atn` event and panel label on save (and the recorded
-/// descriptor when bounded).
-fn camera_raw_refused(d: &Descriptor, reason: &str, keep_descriptor: bool) -> Mapped {
-    let name = super::convert::clip_name(&format!("RAW Develop Filter: {reason}"));
-    let mut params = json!({
-        "event": "Adobe Camera Raw Filter",
-        "eventKind": "name",
-        "name": name,
-        "nameBytes": photocraft_paint::tile::b64_encode(b"Camera Raw Filter"),
-        "nameBytesLabel": name,
-    });
-    if keep_descriptor {
-        let raw = d.to_bytes();
-        if raw.len() <= photocraft_io::camera_raw_xmp::MAX_XMP_BYTES * 2 {
-            params["descriptor"] = json!(photocraft_paint::tile::b64_encode(&raw));
-        }
-    }
-    step(super::PHOTOSHOP_STEP, params)
+/// Refuse an unplayable `XMPp` step through the unsupported-step path so `actions.load` reports
+/// it, the original panel-name bytes and bounded descriptor are preserved on save, and playback
+/// fails naming `reason`.
+fn camera_raw_refused(reason: impl Into<String>) -> Mapped {
+    Mapped::UnsupportedReason { reason: reason.into() }
 }
 
 /// Non-default `filter.cameraRaw` params from loaded `CameraRaw` settings.
@@ -407,42 +393,41 @@ fn camera_raw_xmp_params(settings: &photocraft_algo::camera_raw::CameraRaw) -> O
 fn camera_raw_from_xmp(d: &Descriptor, value: &D) -> Mapped {
     let max_bytes = photocraft_io::camera_raw_xmp::MAX_XMP_BYTES;
     let D::Text(text) = value else {
-        return camera_raw_refused(d, "settings text is not text", true);
+        return camera_raw_refused("settings text is not text");
     };
     if text.0.len() > max_bytes.saturating_add(1) {
-        return camera_raw_refused(d, "settings text is too large", false);
+        return camera_raw_refused("settings text is too large");
     }
     let units = match text.0.iter().rposition(|&u| u != 0) {
         Some(last) => &text.0[..=last],
         None => &[],
     };
     if units.len() > max_bytes {
-        return camera_raw_refused(d, "settings text is too large", false);
+        return camera_raw_refused("settings text is too large");
     }
     if units.contains(&0) {
-        return camera_raw_refused(d, "settings text contains a NUL character", true);
+        return camera_raw_refused("settings text contains a NUL character");
     }
     let Ok(xmp) = String::from_utf16(units) else {
-        return camera_raw_refused(d, "settings text is not valid UTF-16", true);
+        return camera_raw_refused("settings text is not valid UTF-16");
     };
     if xmp.len() > max_bytes {
-        return camera_raw_refused(d, "settings text is too large", false);
+        return camera_raw_refused("settings text is too large");
     }
     let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
     let report = match photocraft_io::camera_raw_xmp::load_filter(&mut settings, xmp.as_bytes()) {
         Ok(report) => report,
-        Err(error) => return camera_raw_refused(d, &format!("invalid settings text: {error}"), true),
+        Err(error) => return camera_raw_refused(format!("invalid settings text: {error}")),
     };
     if !report.ignored.is_empty() {
         let names = format_ignored_settings(&report.ignored);
-        return camera_raw_refused(d, &format!("unsupported settings: {names}"), true);
+        return camera_raw_refused(format!("unsupported settings: {names}"));
     }
     let Some(mut m) = camera_raw_xmp_params(&settings) else {
-        return camera_raw_refused(d, "cannot encode RAW Develop settings", true);
+        return camera_raw_refused("cannot encode RAW Develop settings");
     };
-    let raw = d.to_bytes();
-    if raw.len() <= max_bytes * 2 {
-        m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(photocraft_paint::tile::b64_encode(&raw)));
+    if let Some(encoded) = super::convert::encode_bounded_descriptor(d) {
+        m.insert(CAMERA_RAW_DESCRIPTOR.into(), json!(encoded));
     }
     step(crate::lens_cmds::RAW, Value::Object(m))
 }
@@ -458,7 +443,7 @@ pub(super) fn camera_raw_from(d: &Descriptor) -> Mapped {
     let mut xmpp = d.items.iter().filter(|(k, _)| k.is("XMPp"));
     if let Some((_, value)) = xmpp.next() {
         if xmpp.next().is_some() {
-            return camera_raw_refused(d, "settings text appears more than once", false);
+            return camera_raw_refused("settings text appears more than once");
         }
         return camera_raw_from_xmp(d, value);
     }

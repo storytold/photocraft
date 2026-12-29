@@ -268,9 +268,85 @@ fn apply_text(params: &mut CameraRaw, report: &mut LoadReport, name: &str, value
     }
 }
 
+/// Verified Camera Raw process versions whose slider math matches PhotoCraft's filter
+/// (PV5 = 11.0 / `PrVe` 184549376 and PV6 = 15.4 / `PrVe` 251920384).
+const VERIFIED_FILTER_PROCESS_VERSIONS: &[&str] = &["11.0", "15.4"];
+
 /// Fields of a raw-file crop, which the RAW Develop Filter does not have.
 fn is_crop_key(name: &str) -> bool {
     name == "HasCrop" || CROP_KEYS.contains(&name) || name.starts_with("Crop")
+}
+
+/// Parse a non-negative integer grain seed (rejecting negative numbers, fractions and text).
+fn parse_grain_seed(value: &str) -> Option<u64> {
+    let v = value.trim();
+    v.strip_prefix('+').unwrap_or(v).parse::<u64>().ok()
+}
+
+/// Validate a filter XMP packet with the bounded strict XML reader before the lenient sidecar
+/// parser reads it: rejects unclosed or mismatched tags, trailing garbage, NUL bytes and any
+/// `<!DOCTYPE` declaration while accepting a leading UTF-8 BOM and `<?xpacket ...?>` wrappers.
+fn validate_filter_xml(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_XMP_BYTES {
+        return Err("the settings file is too large".into());
+    }
+    if std::str::from_utf8(bytes).is_err() {
+        return Err("not a Camera Raw settings file (not UTF-8 text)".into());
+    }
+    if bytes.contains(&0) {
+        return Err("not a Camera Raw settings file (contains NUL byte)".into());
+    }
+    let stripped = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..craft_xml::Options::default() }
+        .with_limits(craft_xml::Limits { max_input: MAX_XMP_BYTES, ..craft_xml::Limits::DEFAULT })
+        .strict();
+    options.parse(stripped).map_err(|e| format!("not a Camera Raw settings file ({e})"))?;
+    Ok(())
+}
+
+/// Filter-only handling of processing modes and dependent settings that raw sidecar [`load`]
+/// tolerates as metadata or neutral: returns `true` when `name` was handled here.
+fn apply_filter_setting(report: &mut LoadReport, name: &str, val: &Value) -> bool {
+    match name {
+        "ProcessVersion" => {
+            if !matches!(val, Value::Text(v) if VERIFIED_FILTER_PROCESS_VERSIONS.contains(&v.trim())) {
+                report.ignored.push(name.to_string());
+            }
+            true
+        }
+        "CameraProfile" => {
+            report.ignored.push(name.to_string());
+            true
+        }
+        "WhiteBalance" => {
+            // "As Shot" is only neutral when Temperature and Tint stay 0; checked after scalars load.
+            if !matches!(val, Value::Text(v) if v.trim() == "Custom") {
+                report.ignored.push(name.to_string());
+            }
+            true
+        }
+        "GrainSeed" => {
+            // `filter.cameraRaw` develops with `DevelopInputs::default().seed == 0`; any other
+            // numeric seed is idle only when GrainAmount is 0 (checked after scalars load).
+            if !matches!(val, Value::Text(v) if parse_grain_seed(v) == Some(0)) {
+                report.ignored.push(name.to_string());
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Drop filter-only settings that proved neutral after all scalars loaded: `"As Shot"` white
+/// balance with zero incremental Temperature and Tint, and a valid integer `GrainSeed` while grain is off.
+fn drop_idle_filter_parts(report: &mut LoadReport, settings: &Settings, params: &CameraRaw) {
+    let wb_neutral = params.temperature == 0.0 && params.tint == 0.0 && settings.text("WhiteBalance").is_some_and(|v| v.trim() == "As Shot");
+    let grain_seed_idle = params.grain_amount == 0.0 && settings.text("GrainSeed").is_some_and(|v| parse_grain_seed(v).is_some());
+    report.ignored.retain(|name| match name.as_str() {
+        "WhiteBalance" => !wb_neutral,
+        "GrainSeed" => !grain_seed_idle,
+        _ => true,
+    });
 }
 
 /// Apply a Camera Raw settings file over `params`. Fails on input that isn't XMP or holds no
@@ -279,18 +355,25 @@ pub fn load(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> 
     load_inner(params, bytes, true)
 }
 
-/// [`load`] for a RAW Develop Filter step: crop fields the filter does not have are skipped
-/// instead of applied or reported as unsupported.
+/// [`load`] for a RAW Develop Filter step: validates well-formed XML (no DOCTYPE), requires at
+/// least one `crs:` entry, skips raw-file crop fields, and reports unverified `ProcessVersion`,
+/// active unsupported `WhiteBalance`, `CameraProfile`, and active non-default `GrainSeed` values.
 pub fn load_filter(params: &mut CameraRaw, bytes: &[u8]) -> Result<LoadReport, String> {
     load_inner(params, bytes, false)
 }
 
 fn load_inner(params: &mut CameraRaw, bytes: &[u8], include_crop: bool) -> Result<LoadReport, String> {
+    if !include_crop {
+        validate_filter_xml(bytes)?;
+    }
     let settings = Settings::parse(bytes).map_err(|e| e.to_string())?;
+    if !include_crop && settings.entries.is_empty() {
+        return Err("no Camera Raw settings in the file".into());
+    }
     let mut next = params.clone();
     let mut report = LoadReport::default();
     for (name, val) in &settings.entries {
-        if !include_crop && is_crop_key(name) {
+        if !include_crop && (is_crop_key(name) || apply_filter_setting(&mut report, name, val)) {
             continue;
         }
         if let Some((_, field)) = CURVES.iter().find(|(n, _)| *n == name.as_str()) {
@@ -326,6 +409,9 @@ fn load_inner(params: &mut CameraRaw, bytes: &[u8], include_crop: bool) -> Resul
         }
     }
     drop_idle_parts(&mut report, &settings, &next);
+    if !include_crop {
+        drop_idle_filter_parts(&mut report, &settings, &next);
+    }
     report.marks = Marks { rating: settings.rating.and_then(|r| u8::try_from(r).ok()).unwrap_or(0), label: settings.label.clone() };
     if include_crop {
         match settings.crop() {
@@ -678,6 +764,77 @@ mod tests {
         assert_eq!((back, r.crop), (p.clone(), Some(crop)));
         assert!(r.ignored.is_empty(), "{:?}", r.ignored);
         assert_eq!(load(&mut CameraRaw::default(), save(&p).as_bytes()).unwrap().crop, None);
+    }
+
+    #[test]
+    fn load_filter_rejects_damaged_xml_even_with_valid_exposure() {
+        let truncated = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></rdf:RDF>"#
+        );
+        let mismatched = format!(
+            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></x:xmpmeta></rdf:RDF>"#
+        );
+        let doctype = format!(
+            r#"<!DOCTYPE x [<!ENTITY e "1">]><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></rdf:RDF></x:xmpmeta>"#
+        );
+        let trailing = format!("{}trailing", with(r#"crs:Exposure2012="+1.00""#));
+        for bad in [&truncated, &mismatched, &doctype, &trailing] {
+            let mut p = CameraRaw::default();
+            assert!(load_filter(&mut p, bad.as_bytes()).is_err(), "{bad}");
+            assert_eq!(p, CameraRaw::default());
+        }
+        // Valid packet with UTF-8 BOM and xpacket wrapper still loads cleanly.
+        let own = save(&cr! { exposure: 1.0 });
+        let wrapped = format!("\u{feff}<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n{own}\n<?xpacket end=\"w\"?>");
+        let mut p = CameraRaw::default();
+        let r = load_filter(&mut p, wrapped.as_bytes()).unwrap();
+        assert!(r.ignored.is_empty(), "{:?}", r.ignored);
+        assert_eq!(p.exposure, 1.0);
+    }
+
+    #[test]
+    fn load_filter_refuses_rating_and_label_only_while_sidecar_load_keeps_them() {
+        let rating_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#;
+        let label_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="Select"/></rdf:RDF></x:xmpmeta>"#;
+        for marks_only in [rating_only, label_only] {
+            assert!(load_filter(&mut CameraRaw::default(), marks_only.as_bytes()).is_err(), "{marks_only}");
+            let sidecar = load(&mut CameraRaw::default(), marks_only.as_bytes()).unwrap();
+            assert!(!sidecar.marks.is_empty());
+        }
+    }
+
+    #[test]
+    fn load_filter_reports_unverified_modes_profile_and_active_grain_seed() {
+        let filter_report = |attrs: &str| load_filter(&mut CameraRaw::default(), with(attrs).as_bytes()).unwrap();
+        // Verified process versions and Custom / neutral As Shot white balance pass.
+        for ok in [
+            r#"crs:ProcessVersion="11.0" crs:Exposure2012="+0.5""#,
+            r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:IncrementalTemperature="+10""#,
+            r#"crs:ProcessVersion="15.4" crs:WhiteBalance="As Shot" crs:Exposure2012="+0.5""#,
+            r#"crs:GrainAmount="0" crs:GrainSeed="2834497962" crs:Exposure2012="+0.5""#,
+            r#"crs:GrainAmount="15" crs:GrainSeed="0""#,
+        ] {
+            let r = filter_report(ok);
+            assert!(r.ignored.is_empty(), "{ok}: {:?}", r.ignored);
+        }
+        // Unverified process version, unsupported WB, CameraProfile, and active/damaged GrainSeed are named.
+        for (attrs, expected) in [
+            (r#"crs:ProcessVersion="6.7" crs:Exposure2012="+0.5""#, "ProcessVersion"),
+            (r#"crs:WhiteBalance="Auto" crs:Exposure2012="+0.5""#, "WhiteBalance"),
+            (r#"crs:WhiteBalance="Daylight" crs:Exposure2012="+0.5""#, "WhiteBalance"),
+            (r#"crs:WhiteBalance="As Shot" crs:IncrementalTemperature="+10""#, "WhiteBalance"),
+            (r#"crs:CameraProfile="Default Color" crs:Exposure2012="+0.5""#, "CameraProfile"),
+            (r#"crs:CameraProfile="Adobe Monochrome" crs:Exposure2012="+0.5""#, "CameraProfile"),
+            (r#"crs:GrainAmount="15" crs:GrainSeed="2834497962""#, "GrainSeed"),
+            (r#"crs:GrainAmount="0" crs:GrainSeed="abc""#, "GrainSeed"),
+        ] {
+            let r = filter_report(attrs);
+            assert_eq!(r.ignored, vec![expected.to_string()], "{attrs}: {r:?}");
+        }
+        // Raw sidecar `load` keeps tolerating these metadata/neutral keys.
+        let sidecar =
+            report(r#"crs:ProcessVersion="6.7" crs:WhiteBalance="Auto" crs:CameraProfile="Adobe Monochrome" crs:GrainAmount="15" crs:GrainSeed="2834497962""#);
+        assert!(sidecar.ignored.is_empty(), "{:?}", sidecar.ignored);
     }
 }
 

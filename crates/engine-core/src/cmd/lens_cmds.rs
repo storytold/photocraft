@@ -832,13 +832,16 @@ pub fn encoding_gamma(doc: &Document) -> f32 {
 }
 
 fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
-    // The document's transfer curve goes with the settings, so a Smart Filter keeps it.
+    // The document's transfer curve goes with the settings, so a Smart Filter keeps it;
+    // an action's export-only descriptor must never be stored in document Smart Filter data.
     let mut p = p.clone();
-    if p.get("encodingGamma").is_none()
-        && let Some(g) = s.active().map(|d| encoding_gamma(&d.doc)).filter(|g| *g > 0.0)
-        && let Value::Object(m) = &mut p
-    {
-        m.insert("encodingGamma".into(), json!((f64::from(g) * 1e4).round() / 1e4));
+    if let Value::Object(m) = &mut p {
+        m.remove(crate::atn_cmds::CAMERA_RAW_DESCRIPTOR);
+        if m.get("encodingGamma").is_none()
+            && let Some(g) = s.active().map(|d| encoding_gamma(&d.doc)).filter(|g| *g > 0.0)
+        {
+            m.insert("encodingGamma".into(), json!((f64::from(g) * 1e4).round() / 1e4));
+        }
     }
     let p = &p;
     let cr = raw_params(RAW, p)?;

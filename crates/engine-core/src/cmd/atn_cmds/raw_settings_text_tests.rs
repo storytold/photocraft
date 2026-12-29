@@ -226,7 +226,8 @@ fn xmpp_active_unsupported_settings_fail_with_names_and_leave_pixels_unchanged()
         let descriptor = v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(xmp)));
         let mut s = test_session();
         let before = center_px(&s);
-        let (_, played) = load_and_play(&mut s, descriptor.clone());
+        let (loaded, played) = load_and_play(&mut s, descriptor.clone());
+        assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "refused XMPp must appear in actions.load unsupported report: {loaded}");
         let error = played["failed"]["error"].as_str().unwrap_or("");
         assert!(!error.is_empty(), "step with unsupported settings must not pass as complete: {played}");
         for name in *expected_names {
@@ -244,9 +245,67 @@ fn xmpp_active_unsupported_settings_fail_with_names_and_leave_pixels_unchanged()
 }
 
 #[test]
-fn xmpp_damaged_text_is_refused_with_message_without_crash() {
+fn xmpp_processing_modes_camera_profile_and_grain_seed_are_checked_in_filter_mode() {
+    // Active unsupported modes/profile/grain-seed must refuse naming the key and leave pixels alone.
+    let refused_cases: &[(&str, &str)] = &[
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:WhiteBalance="Auto""#), "WhiteBalance"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:WhiteBalance="Daylight""#), "WhiteBalance"),
+        (&xmp_attrs(r#"crs:IncrementalTemperature="+10" crs:WhiteBalance="As Shot""#), "WhiteBalance"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:ProcessVersion="6.7""#), "ProcessVersion"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Default Color""#), "CameraProfile"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:CameraProfile="Adobe Monochrome""#), "CameraProfile"),
+        (&xmp_attrs(r#"crs:GrainAmount="25" crs:GrainSeed="2834497962""#), "GrainSeed"),
+        (&xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="abc""#), "GrainSeed"),
+    ];
+    for (xmp, expected_name) in refused_cases {
+        let mut s = test_session();
+        let before = center_px(&s);
+        let (loaded, played) = load_and_play(&mut s, v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(xmp))));
+        assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "{xmp}: {loaded}");
+        let error = played["failed"]["error"].as_str().unwrap_or("");
+        assert!(error.contains(expected_name), "{xmp}: error must name `{expected_name}`: {error}");
+        assert_eq!(center_px(&s), before, "{xmp}: refused step must leave pixels unchanged");
+    }
+
+    // Verified process versions, neutral As Shot WB (Temp=0, Tint=0), idle GrainSeed with GrainAmount=0,
+    // and default GrainSeed=0 with active grain all play cleanly.
+    let allowed_cases: &[&str] = &[
+        &xmp_attrs(r#"crs:ProcessVersion="11.0" crs:WhiteBalance="As Shot" crs:Exposure2012="+1.00""#),
+        &xmp_attrs(r#"crs:ProcessVersion="15.4" crs:WhiteBalance="Custom" crs:Exposure2012="+1.00""#),
+        &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="0" crs:GrainSeed="2834497962""#),
+        &xmp_attrs(r#"crs:Exposure2012="+1.00" crs:GrainAmount="25" crs:GrainSeed="0""#),
+    ];
+    for xmp in allowed_cases {
+        let mut s = test_session();
+        let before = center_px(&s);
+        let (loaded, played) = load_and_play(&mut s, desc("null").with("XMPp", D::Text(UnicodeString::new_nul(xmp))));
+        assert!(loaded["unsupported"].as_array().unwrap().is_empty(), "{xmp}: {loaded}");
+        assert!(played.get("failed").is_none(), "{xmp}: {played}");
+        assert!(center_px(&s)[0] > before[0] + 0.05, "{xmp}: expected exposure to brighten");
+    }
+}
+
+#[test]
+fn xmpp_damaged_text_and_marks_only_packets_are_refused_with_message_without_crash() {
+    let truncated_with_exposure = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></rdf:RDF>"#
+    );
+    let mismatched_with_exposure = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></x:xmpmeta></rdf:RDF>"#
+    );
+    let doctype_with_exposure = format!(
+        r#"<!DOCTYPE x [<!ENTITY e "1">]><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.00"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let rating_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="5"/></rdf:RDF></x:xmpmeta>"#;
+    let label_only = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Label="Select"/></rdf:RDF></x:xmpmeta>"#;
+
     let cases: Vec<(&str, Descriptor)> = vec![
         ("unclosed xml", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul("<x:xmpmeta><unclosed")))),
+        ("truncated xml with valid exposure", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&truncated_with_exposure)))),
+        ("mismatched tags with valid exposure", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&mismatched_with_exposure)))),
+        ("doctype with valid exposure", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&doctype_with_exposure)))),
+        ("rating-only packet", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(rating_only)))),
+        ("label-only packet", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(label_only)))),
         ("plain text", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul("not a settings file")))),
         ("empty text", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul("")))),
         ("no crs settings", v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"/>"#)))),
@@ -265,49 +324,191 @@ fn xmpp_damaged_text_is_refused_with_message_without_crash() {
     for (label, descriptor) in cases {
         let mut s = test_session();
         let before = center_px(&s);
-        let (_, played) = load_and_play(&mut s, descriptor);
+        let (loaded, played) = load_and_play(&mut s, descriptor.clone());
+        assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "{label}: must be reported in unsupported: {loaded}");
         let error = played["failed"]["error"].as_str().unwrap_or("");
         assert!(!error.is_empty(), "{label}: damaged XMPp must fail with a message: {played}");
         assert_eq!(center_px(&s), before, "{label}: damaged XMPp must not fall back to sibling exposure");
+        // Bounded refused steps preserve their exact descriptor on save and reimport.
+        let saved = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+        let saved_bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+        let back = atn::parse(&saved_bytes).unwrap();
+        assert_eq!(back.actions[0].items[0].descriptor, Some(descriptor), "{label}: descriptor must round-trip intact");
     }
 
     // Deeply nested XML must be refused cleanly without overflowing a small stack.
     let nested = format!("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\">{}{}</x:xmpmeta>", "<a>".repeat(20_000), "</a>".repeat(20_000));
     let nested_desc = v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&nested)));
     let mapped = std::thread::Builder::new().stack_size(512 * 1024).spawn(move || camera_raw_from(&nested_desc)).unwrap().join().unwrap();
-    let Mapped::Steps(steps) = mapped else { panic!("expected refused step") };
-    assert_eq!(steps.len(), 1);
-    assert_eq!(steps[0].0, PHOTOSHOP_STEP);
-    assert!(steps[0].1["name"].as_str().is_some_and(|n| n.contains("nested")), "{}", steps[0].1);
+    let Mapped::UnsupportedReason { reason } = mapped else { panic!("expected refused step") };
+    assert!(reason.contains("nested"), "{reason}");
 }
 
 #[test]
-fn xmpp_very_large_text_is_refused_with_message_without_crash() {
-    // 1) ASCII text exceeding MAX_XMP_BYTES through full ATN import + playback.
-    let oversized_ascii = " ".repeat(MAX_XMP_BYTES + 1);
+fn xmpp_refused_steps_report_unsupported_when_disabled_and_preserve_localized_panel_name() {
+    // Non-ASCII legacy Mac Roman / localized panel name bytes (`Filtre Camera Raw é` -> 0x8E in Mac Roman)
+    // plus a disabled refused step.
+    let localized_bytes = b"Filtre Camera Raw \x8e".to_vec();
+    let malformed = v6_with_exposure(1.0).with("XMPp", D::Text(UnicodeString::new_nul("<x:xmpmeta><unclosed")));
+    let unsupported_setting = v6_with_exposure(1.0).with("XMPp", D::Text(UnicodeString::new_nul(&xmp_attrs(r#"crs:Glow="40""#))));
+    let items = vec![
+        AtnItem {
+            enabled: false,
+            event: AtnEvent::name("Adobe Camera Raw Filter"),
+            dictionary: localized_bytes.clone(),
+            descriptor: Some(malformed.clone()),
+            ..Default::default()
+        },
+        AtnItem {
+            enabled: true,
+            event: AtnEvent::name("Adobe Camera Raw Filter"),
+            dictionary: localized_bytes.clone(),
+            descriptor: Some(unsupported_setting.clone()),
+            ..Default::default()
+        },
+    ];
+    let mut s = test_session();
+    let loaded = s.execute("actions.load", json!({"data": b64(&atn_bytes(items))})).unwrap();
+    let unsupported = loaded["unsupported"].as_array().unwrap();
+    assert_eq!(unsupported.len(), 2, "both disabled and enabled refused steps must be reported: {loaded}");
+    assert_eq!(unsupported[0]["step"], 0);
+    assert_eq!(unsupported[1]["step"], 1);
+
+    // Playing skips the disabled step 0 and fails at step 1 naming Glow.
+    let played = s.execute("actions.play", json!({"action": "Run"})).unwrap();
+    assert_eq!(played["failed"]["step"], 1, "{played}");
+    assert!(played["failed"]["error"].as_str().unwrap_or("").contains("Glow"), "{played}");
+
+    // Saving preserves the original localized dictionary bytes and descriptors verbatim.
+    let saved = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+    let back = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(back.actions[0].items[0].dictionary, localized_bytes);
+    assert_eq!(back.actions[0].items[0].descriptor, Some(malformed));
+    assert!(!back.actions[0].items[0].enabled);
+    assert_eq!(back.actions[0].items[1].dictionary, localized_bytes);
+    assert_eq!(back.actions[0].items[1].descriptor, Some(unsupported_setting));
+}
+
+#[test]
+fn xmpp_at_exact_max_xmp_bytes_loads_plays_and_round_trips() {
+    let prefix = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:Exposure2012="+1.25"/>"#
+    );
+    let suffix = "</rdf:RDF></x:xmpmeta>";
+    let pad = MAX_XMP_BYTES - prefix.len() - suffix.len();
+    let exact_xmp = format!("{prefix}{}{suffix}", " ".repeat(pad));
+    assert_eq!(exact_xmp.len(), MAX_XMP_BYTES);
+
+    let descriptor = v6_with_exposure(-2.0).with("XMPp", D::Text(UnicodeString::new_nul(&exact_xmp)));
     let mut s = test_session();
     let before = center_px(&s);
-    let (_, played) = load_and_play(&mut s, v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&oversized_ascii))));
+    let (loaded, played) = load_and_play(&mut s, descriptor.clone());
+    assert!(loaded["unsupported"].as_array().unwrap().is_empty(), "{loaded}");
+    assert!(played.get("failed").is_none(), "{played}");
+    assert!(center_px(&s)[0] > before[0] + 0.05, "exact MAX_XMP_BYTES packet must apply exposure");
+
+    // Strict save preserves the complete descriptor (UTF-16BE + framing + sibling fields).
+    let saved = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+    assert_eq!(saved["skipped"], json!([]), "{saved}");
+    let back = atn::parse(&photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(back.actions[0].items[0].descriptor, Some(descriptor));
+}
+
+#[test]
+fn xmpp_oversized_text_and_unretainable_descriptors_handle_export_safely() {
+    // 1) ASCII text exceeding MAX_XMP_BYTES (~8 MiB UTF-16BE) is refused on playback,
+    //    reported in unsupported, AND still preserved verbatim on save + reimport.
+    let oversized_ascii = " ".repeat(MAX_XMP_BYTES + 1);
+    let ascii_desc = v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&oversized_ascii)));
+    let mut s = test_session();
+    let before = center_px(&s);
+    let (loaded, played) = load_and_play(&mut s, ascii_desc.clone());
+    assert_eq!(loaded["unsupported"].as_array().unwrap().len(), 1, "{loaded}");
     let error = played["failed"]["error"].as_str().unwrap_or("");
     assert!(error.contains("too large"), "oversized XMPp must report size refusal: {played}");
     assert_eq!(center_px(&s), before, "oversized XMPp must not apply sibling exposure");
+    let saved = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+    let saved_bytes = photocraft_paint::tile::b64_decode(saved["data"].as_str().unwrap()).unwrap();
+    let back = atn::parse(&saved_bytes).unwrap();
+    assert_eq!(back.actions[0].items[0].descriptor, Some(ascii_desc));
 
-    // 2) Multi-byte UTF-8 whose UTF-16 length is <= MAX_XMP_BYTES but UTF-8 byte length exceeds it.
+    // 2) Multi-byte UTF-8 whose UTF-16 length <= MAX_XMP_BYTES (~4 MiB UTF-16BE) but UTF-8 > MAX_XMP_BYTES
+    //    is refused on playback and preserved on save.
     let multibyte = "é".repeat(MAX_XMP_BYTES / 2 + 1);
     assert!(multibyte.encode_utf16().count() <= MAX_XMP_BYTES);
     assert!(multibyte.len() > MAX_XMP_BYTES);
-    let mapped = camera_raw_from(&v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&multibyte))));
-    let Mapped::Steps(steps) = mapped else { panic!("expected refused step") };
-    assert_eq!(steps[0].0, PHOTOSHOP_STEP);
-    assert!(steps[0].1["name"].as_str().is_some_and(|n| n.contains("too large")), "{}", steps[0].1);
+    let mb_desc = v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString::new_nul(&multibyte)));
+    let mut s_mb = test_session();
+    let (loaded_mb, played_mb) = load_and_play(&mut s_mb, mb_desc.clone());
+    assert_eq!(loaded_mb["unsupported"].as_array().unwrap().len(), 1, "{loaded_mb}");
+    assert!(played_mb["failed"]["error"].as_str().unwrap_or("").contains("too large"), "{played_mb}");
+    let saved_mb = s_mb.execute("actions.save", json!({"action": "Run"})).unwrap();
+    let back_mb = atn::parse(&photocraft_paint::tile::b64_decode(saved_mb["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(back_mb.actions[0].items[0].descriptor, Some(mb_desc));
 
-    // 3) Oversized trailing-NUL UTF-16 buffer must be rejected without encoding the descriptor.
-    let nuls = UnicodeString(vec![0u16; MAX_XMP_BYTES + 100]);
-    let mapped = camera_raw_from(&v6_with_exposure(2.0).with("XMPp", D::Text(nuls)));
-    let Mapped::Steps(steps) = mapped else { panic!("expected refused step") };
-    assert_eq!(steps[0].0, PHOTOSHOP_STEP);
-    assert!(steps[0].1["name"].as_str().is_some_and(|n| n.contains("too large")), "{}", steps[0].1);
-    assert!(steps[0].1.get("descriptor").is_none(), "oversized refusal must not clone the giant descriptor");
+    // 3) Truly huge descriptor exceeding the action descriptor retention budget (> 11 MiB):
+    //    refused on playback, marked unexportable (never silently saved as descriptor: None),
+    //    fails strict save explicitly, and is reported in `skipped` with `skipUnsupported: true`.
+    let huge_units = super::super::convert::MAX_RETAINED_DESCRIPTOR_BYTES / 2 + 1024;
+    let huge_desc = v6_with_exposure(2.0).with("XMPp", D::Text(UnicodeString(vec![b' ' as u16; huge_units])));
+    let mut s_huge = test_session();
+    let (loaded_huge, played_huge) = load_and_play(&mut s_huge, huge_desc);
+    assert_eq!(loaded_huge["unsupported"].as_array().unwrap().len(), 1, "{loaded_huge}");
+    assert!(played_huge["failed"]["error"].as_str().unwrap_or("").contains("too large"), "{played_huge}");
+    assert_eq!(s_huge.actions().list.actions()[0].steps[0].params["unexportable"], json!(true));
+    assert!(s_huge.actions().list.actions()[0].steps[0].params["descriptor"].is_null());
+
+    let strict_err = s_huge.execute("actions.save", json!({"action": "Run"})).unwrap_err().to_string();
+    assert!(strict_err.contains("oversized descriptor") || strict_err.contains("skipUnsupported"), "{strict_err}");
+
+    let skipped_save = s_huge.execute("actions.save", json!({"action": "Run", "skipUnsupported": true})).unwrap();
+    let skipped = skipped_save["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 1, "{skipped_save}");
+    assert_eq!(skipped[0]["id"], PHOTOSHOP_STEP);
+    let saved_empty = atn::parse(&photocraft_paint::tile::b64_decode(skipped_save["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(saved_empty.actions[0].items.is_empty(), "unexportable step must be omitted, never written descriptorless");
+}
+
+#[test]
+fn xmpp_smart_filter_playback_strips_atn_descriptor_and_xmp_metadata_from_document() {
+    let xmp = xmp_attrs(r#"crs:Exposure2012="+1.00" crs:ContactInfo="alice@example.com" crs:RawFileName="SECRET_SHOOT_0042.CR3""#);
+    let descriptor = v6_with_exposure(-2.0).with("XMPp", D::Text(UnicodeString::new_nul(&xmp)));
+
+    let mut s = test_session();
+    s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let (loaded, played) = load_and_play(&mut s, descriptor.clone());
+    assert!(loaded["unsupported"].as_array().unwrap().is_empty(), "{loaded}");
+    assert!(played.get("failed").is_none(), "{played}");
+
+    // The action step itself still keeps __atnDescriptor so actions.save round-trips verbatim.
+    let saved_atn = s.execute("actions.save", json!({"action": "Run"})).unwrap();
+    let back_atn = atn::parse(&photocraft_paint::tile::b64_decode(saved_atn["data"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!(back_atn.actions[0].items[0].descriptor, Some(descriptor));
+
+    // The Smart Filter attached to the Smart Object must NOT contain __atnDescriptor or XMP metadata.
+    let doc = &s.active().unwrap().doc;
+    let layer_id = s.active().unwrap().active_layer.unwrap();
+    let photocraft_doc::LayerContent::Smart(so) = &doc.layer(layer_id).unwrap().content else {
+        panic!("expected smart object");
+    };
+    assert_eq!(so.smart_filters.len(), 1);
+    let filter_params = &so.smart_filters[0].params;
+    assert!(filter_params.get("__atnDescriptor").is_none(), "Smart Filter must not store __atnDescriptor: {filter_params}");
+    let filter_json = serde_json::to_string(filter_params).unwrap();
+    for secret in ["__atnDescriptor", "alice@example.com", "SECRET_SHOOT_0042.CR3"] {
+        assert!(!filter_json.contains(secret), "Smart Filter params leaked `{secret}`: {filter_json}");
+    }
+
+    // Saving and reloading the `.pcraft` document also keeps the metadata absent from stored Smart Filters.
+    let pcraft_bytes = photocraft_format::save_to_bytes(doc, &photocraft_format::SaveOptions::default()).unwrap();
+    let reloaded = photocraft_format::load_from_bytes(&pcraft_bytes).unwrap();
+    let photocraft_doc::LayerContent::Smart(reloaded_so) = &reloaded.layer(layer_id).unwrap().content else {
+        panic!("expected smart object after reload");
+    };
+    let reloaded_json = serde_json::to_string(&reloaded_so.smart_filters).unwrap();
+    for secret in ["__atnDescriptor", "alice@example.com", "SECRET_SHOOT_0042.CR3"] {
+        assert!(!reloaded_json.contains(secret), "reloaded .pcraft Smart Filter leaked `{secret}`: {reloaded_json}");
+    }
 }
 
 #[test]

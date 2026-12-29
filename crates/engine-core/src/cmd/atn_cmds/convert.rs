@@ -30,13 +30,119 @@ pub struct Imported {
     pub encoding: Option<String>,
 }
 
-fn photoshop_step(item: &AtnItem, label: String) -> (String, Value) {
-    let descriptor = item.descriptor.as_ref().map(|d| photocraft_paint::tile::b64_encode(&d.to_bytes()));
+/// Largest serialized descriptor retained inside an action step (11 MiB raw -> at most ~14.7 MiB
+/// base64, leaving headroom inside `preset_store::MAX_ACTIONS_BYTES` = 16 MiB). Separate from XMP
+/// text parsing limits (`MAX_XMP_BYTES` = 4 MiB): an ASCII XMP at `MAX_XMP_BYTES` encodes to ~8 MiB
+/// of UTF-16BE plus framing and sibling fields, so valid steps at the text limit still round-trip.
+pub(super) const MAX_RETAINED_DESCRIPTOR_BYTES: usize = 11 << 20;
+
+fn descriptor_serialized_len(root: &Descriptor, limit: usize) -> Option<usize> {
+    enum Node<'a> {
+        Desc(&'a Descriptor),
+        Val(&'a D),
+    }
+    let unicode_len = |s: &UnicodeString| s.0.len().checked_mul(2)?.checked_add(4);
+    let id_len = |id: &craft_psd::descriptor::Id| id.as_bytes().len().checked_add(4);
+    let class_len = |c: &craft_psd::descriptor::Class| unicode_len(&c.name)?.checked_add(id_len(&c.class_id)?);
+    let ref_item_len = |it: &ReferenceItem| -> Option<usize> {
+        match it {
+            ReferenceItem::Property { class, key } => 4usize.checked_add(class_len(class)?)?.checked_add(id_len(key)?),
+            ReferenceItem::Class(c) => 4usize.checked_add(class_len(c)?),
+            ReferenceItem::Enumerated { class, type_id, value } => {
+                4usize.checked_add(class_len(class)?)?.checked_add(id_len(type_id)?)?.checked_add(id_len(value)?)
+            }
+            ReferenceItem::Offset { class, .. } | ReferenceItem::Identifier { class, .. } | ReferenceItem::Index { class, .. } => {
+                8usize.checked_add(class_len(class)?)
+            }
+            ReferenceItem::Name { class, name } => 4usize.checked_add(class_len(class)?)?.checked_add(unicode_len(name)?),
+        }
+    };
+    let mut total = 0usize;
+    let mut add = |n: usize| -> Option<()> {
+        total = total.checked_add(n)?;
+        (total <= limit).then_some(())
+    };
+    let mut stack = vec![Node::Desc(root)];
+    while let Some(node) = stack.pop() {
+        match node {
+            Node::Desc(d) => {
+                add(unicode_len(&d.name)?)?;
+                add(id_len(&d.class_id)?)?;
+                add(4)?;
+                for (k, v) in &d.items {
+                    add(id_len(k)?)?;
+                    stack.push(Node::Val(v));
+                }
+            }
+            Node::Val(v) => {
+                add(4)?;
+                match v {
+                    D::Reference(items) => {
+                        add(4)?;
+                        for it in items {
+                            add(ref_item_len(it)?)?;
+                        }
+                    }
+                    D::Descriptor(sub) | D::GlobalObject(sub) => stack.push(Node::Desc(sub)),
+                    D::List(items) => {
+                        add(4)?;
+                        for it in items {
+                            stack.push(Node::Val(it));
+                        }
+                    }
+                    D::Double(_) | D::LargeInteger(_) => add(8)?,
+                    D::UnitFloat { .. } => add(12)?,
+                    D::UnitFloats { values, .. } => add(values.len().checked_mul(8)?.checked_add(8)?)?,
+                    D::Text(s) => add(unicode_len(s)?)?,
+                    D::Enumerated { type_id, value } => {
+                        add(id_len(type_id)?)?;
+                        add(id_len(value)?)?;
+                    }
+                    D::Integer(_) => add(4)?,
+                    D::Boolean(_) => add(1)?,
+                    D::Class(c) | D::GlobalClass(c) => add(class_len(c)?)?,
+                    D::Alias(b) | D::Path(b) | D::RawData(b) => add(b.len().checked_add(4)?)?,
+                    D::ObjectArray(oa) => {
+                        add(4)?;
+                        stack.push(Node::Desc(&oa.body));
+                    }
+                }
+            }
+        }
+    }
+    Some(total)
+}
+
+/// Base64-encoded bytes of `d` when its serialized size fits inside [`MAX_RETAINED_DESCRIPTOR_BYTES`].
+pub(super) fn encode_bounded_descriptor(d: &Descriptor) -> Option<String> {
+    descriptor_serialized_len(d, MAX_RETAINED_DESCRIPTOR_BYTES)?;
+    let raw = d.to_bytes();
+    (raw.len() <= MAX_RETAINED_DESCRIPTOR_BYTES).then(|| photocraft_paint::tile::b64_encode(&raw))
+}
+
+fn photoshop_step(item: &AtnItem, label: String, reason: Option<&str>) -> (String, Value) {
+    let mut unexportable = false;
+    let descriptor = match &item.descriptor {
+        Some(d) => match encode_bounded_descriptor(d) {
+            Some(encoded) => Some(encoded),
+            None => {
+                unexportable = true;
+                None
+            }
+        },
+        None => None,
+    };
     let event_kind = match &item.event {
         AtnEvent::Code(_) => "code",
         AtnEvent::Name(_) => "name",
     };
     let mut params = json!({"event": item.event.id(), "eventKind": event_kind, "name": label, "descriptor": descriptor});
+    if let Some(reason) = reason {
+        params["reason"] = json!(clip_name(reason));
+    }
+    if unexportable {
+        params["unexportable"] = json!(true);
+    }
     // The panel name is kept as text in `name`, so a legacy code page's bytes would be written
     // back as UTF-8. Keep the stored bytes, tied to the label they read as, when they differ.
     if item.dictionary != label.as_bytes() {
@@ -304,7 +410,12 @@ fn convert_action(file: &AtnFile, a: &AtnAction, set: &str, unsupported: &mut Ve
             Mapped::Unsupported { harmless } => {
                 let label = file.item_label(item);
                 unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
-                (vec![photoshop_step(item, label)], item.enabled && !harmless)
+                (vec![photoshop_step(item, label, None)], item.enabled && !harmless)
+            }
+            Mapped::UnsupportedReason { reason } => {
+                let label = file.item_label(item);
+                unsupported.push(Unsupported { action: name.clone(), step: i, event: item.event.id(), name: label.clone() });
+                (vec![photoshop_step(item, label, Some(&reason))], item.enabled)
             }
         };
         for mut s in new_steps {
@@ -410,6 +521,9 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
         return super::menu_item::export(params);
     }
     if id == PHOTOSHOP_STEP {
+        if super::jbool(params, "unexportable").unwrap_or(false) {
+            return None;
+        }
         let event = jstr(params, "event")?;
         let event = match params.get("eventKind") {
             Some(Value::String(kind)) if kind == "code" => AtnEvent::Code(event.as_bytes().try_into().ok()?),
@@ -422,9 +536,10 @@ pub(super) fn export_item(id: &str, params: &Value, set: &str) -> Option<AtnItem
                 _ => AtnEvent::name(event),
             },
         };
-        let descriptor = match jstr(params, "descriptor") {
-            Some(b64) => Some(Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(b64)?).ok()?),
-            None => None,
+        let descriptor = match params.get("descriptor") {
+            Some(Value::String(b64)) => Some(Descriptor::from_bytes(&photocraft_paint::tile::b64_decode(b64)?).ok()?),
+            None | Some(Value::Null) => None,
+            Some(_) => return None,
         };
         return Some(AtnItem { event, dictionary: dictionary_bytes(params), descriptor, ..Default::default() });
     }
@@ -621,6 +736,13 @@ pub fn export(
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
                     // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
+                    if id == PHOTOSHOP_STEP && super::jbool(params, "unexportable").unwrap_or(false) {
+                        return Err(format!(
+                            "step {} of `{}` (`{id}`) omitted an oversized descriptor on import and cannot be exported faithfully; pass \"skipUnsupported\": true to leave it out",
+                            i + 1,
+                            a.name
+                        ));
+                    }
                     if has_photoshop_adapter(id) && !super::steps_flame::refused_stays_native(id) {
                         let step_name = match params.get("layer") {
                             Some(Value::Number(n)) => format!("`{id}` with numeric layer {n}"),

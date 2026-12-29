@@ -203,6 +203,11 @@ pub fn playback_params(s: &Session, id: &str, p: &Value) -> Result<Value> {
     {
         object.remove("__atnCustom");
     }
+    if id == crate::lens_cmds::RAW
+        && let Some(object) = p.as_object_mut()
+    {
+        object.remove(crate::atn_cmds::CAMERA_RAW_DESCRIPTOR);
+    }
     if id == "edit.contentAwareFill" {
         crate::atn_cmds::caf_remembered(&mut p, s.prefs())?;
     }
