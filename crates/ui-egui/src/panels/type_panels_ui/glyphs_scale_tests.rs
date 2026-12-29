@@ -11,6 +11,8 @@ const DOWN: &str = "Scale down glyphs";
 const UP: &str = "Scale up glyphs";
 
 fn panel(saved: TypePanelsUi) -> Harness<'static, Box<PhotocraftApp>> {
+    // Finish the font scan before the harness looks for the grid and its scale buttons.
+    let _ = photocraft_text::shared();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.ui.type_panels = saved;
     let mut h = Harness::builder()
