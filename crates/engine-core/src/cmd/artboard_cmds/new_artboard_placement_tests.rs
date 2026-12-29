@@ -17,6 +17,19 @@ fn place(s: &mut Session, params: Value) -> [i64; 4] {
     placed
 }
 
+fn paint_mark(s: &mut Session) -> LayerId {
+    s
+        .edit("Paint", |doc, active| {
+            let fmt = doc.pixel_format();
+            let mut layer = Layer::raster("Red", fmt);
+            layer.surface_mut().unwrap().fill_rect(Rect::new(10, 20, 12, 22), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
+            let id = doc.insert_above(None, layer);
+            *active = Some(id);
+            Ok(id)
+        })
+        .unwrap()
+}
+
 #[test]
 fn first_board_centres_on_the_canvas_at_the_requested_size() {
     for (w, h, x, y) in [(300, 72, 250, 264), (4, 4, 398, 298), (301, 73, 250, 264)] {
@@ -29,25 +42,21 @@ fn first_board_centres_on_the_canvas_at_the_requested_size() {
 #[test]
 fn odd_overhang_rounds_up_then_grows_both_sides_and_moves_existing_pixels() {
     let mut s = session();
-    let id = s
-        .edit("Paint", |doc, active| {
-            let fmt = doc.pixel_format();
-            let mut layer = Layer::raster("Red", fmt);
-            layer.surface_mut().unwrap().fill_rect(Rect::new(10, 20, 12, 22), &photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]));
-            let id = doc.insert_above(None, layer);
-            *active = Some(id);
-            Ok(id)
-        })
-        .unwrap();
+    let id = paint_mark(&mut s);
+    s.active_mut().unwrap().color_samplers.push([10.5, 20.5]);
     assert_eq!(place(&mut s, json!({"width": 1001, "height": 5})), [700, 298, 1001, 5]);
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.size, Size::new(2400, 600));
     assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(810, 20, 812, 22));
+    assert_eq!(s.active().unwrap().color_samplers, [[810.5, 20.5]]);
     s.execute("edit.undo", json!({})).unwrap();
     let doc = &s.active().unwrap().doc;
     assert_eq!(doc.size, Size::new(800, 600));
     assert!(doc.artboards().is_empty());
     assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(10, 20, 12, 22));
+    assert_eq!(s.active().unwrap().color_samplers, [[10.5, 20.5]]);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().color_samplers, [[810.5, 20.5]]);
 }
 
 #[test]
@@ -55,6 +64,25 @@ fn one_pixel_of_overhang_still_grows_both_sides() {
     let mut s = session();
     assert_eq!(place(&mut s, json!({"width": 801, "height": 601})), [800, 600, 801, 601]);
     assert_eq!(s.active().unwrap().doc.size, Size::new(2400, 1800));
+}
+
+#[test]
+fn one_pixel_overhang_grows_only_the_oversized_axis() {
+    let mut s = session();
+    assert_eq!(place(&mut s, json!({"width": 801, "height": 5})), [800, 298, 801, 5]);
+    assert_eq!(s.active().unwrap().doc.size, Size::new(2400, 600));
+}
+
+#[test]
+fn over_limit_width_uses_the_real_board_on_both_axes() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 120_000, "height": 600})).unwrap();
+    let id = paint_mark(&mut s);
+    // Three width steps exceed the limit. Fit both axes exactly, even though the height could grow in steps.
+    assert_eq!(place(&mut s, json!({"width": 120_001, "height": 602})), [0, 0, 120_001, 602]);
+    let doc = &s.active().unwrap().doc;
+    assert_eq!(doc.size, Size::new(120_001, 602));
+    assert_eq!(doc.layer(id).unwrap().surface().unwrap().content_bounds(), Rect::new(10, 21, 12, 23));
 }
 
 #[test]

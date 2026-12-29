@@ -121,6 +121,9 @@ flags are present; explicit flags replace it, preserving CLI order. Similarly, o
 write-root flag overrides `PHOTOCRAFT_AUTOMATION_WRITE_ROOT`. These variables do not grant
 headless CLI file access.
 
+In the desktop app, Paste, Paste in Place, and New from Clipboard can read native SVG artwork
+from the system clipboard. `edit.paste` with `as: "path"` or `as: "shape"` can use the same source.
+
 A client has the full rights of the roots it is given: it can read any file below the read
 root, and `doc_save`, `doc_export` and the export tools can create files anywhere below the
 write root. `doc_save` and `doc_export` replace an existing file only when its extension is an
@@ -136,7 +139,7 @@ flags on `photocraft-cli mcp --bridge` are rejected. Explicit `--control-token` 
 `--control-token-file` flags require `--bridge` (or `PHOTOCRAFT_CONTROL_PORT`) and are mutually
 exclusive. Bridge credentials can also come from `PHOTOCRAFT_CONTROL_TOKEN` or `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
 
-MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu` and `--help`/`-h` take no
+MCP and `serve` switches such as `--headless`, `--gpu`, `--no-gpu`, `--no-system-fonts` and `--help`/`-h` take no
 value. Value options take one non-empty value each; `--automation-read-root` may repeat to
 add ordered read directories, while other launch options cannot be repeated. Missing values, stray positional arguments and options for the wrong mode are
 usage errors (exit 2), reported on stderr before the server starts; stdout stays available for
@@ -175,7 +178,11 @@ After a failed batch, `completed` and per-step `results` report successful steps
 rolled-back transaction. Inspect the document and its history with `doc_inspect`; commands
 do not necessarily add one history entry each. For undoable edits, use `command_run` with
 `{"id":"edit.undo","params":{}}` once per undoable history entry added, inspecting history
-as you recover. Undo does not roll back files written to disk. If a reply-budget error says
+as you recover. In the desktop app an open transform, crop or dropped-patch box takes
+`edit.undo` for its own step and leaves the history unchanged; when the history did not
+change, use `history.undo` (and `history.redo`) to step the document, but that discards the
+box's uncommitted change and `history.redo` does not bring it back, so commit or deliberately
+cancel the box first. Undo does not roll back files written to disk. If a reply-budget error says
 the current step may have completed, inspect its effects before retrying or undoing it.
 
 Before experiments, use `command_run` with `image.duplicate` and `{}` params, or
@@ -217,9 +224,18 @@ are not jobs still run to the end.
 
 A filter refuses a shape, type or fill layer ("filters need a pixel layer"). With
 `"rasterize": true` in its params it first runs that layer's `layer.rasterize.*` command, then
-the filter, as two history steps (#8490). A filter refused before it starts leaves the layer as
-it was; a filter job cancelled or failing after it started leaves the rasterize step, which
+the filter, as two history steps (#8490). `filter.lastFilter` on a type layer is one step named
+after the filter, and a job of it that is cancelled or fails brings the type layer back, unless the
+document was closed or changed meanwhile, a history step was recorded on it meanwhile (even one that
+leaves the pixels as they are, such as `view.colorSamplers.add`), or the action being recorded took in
+the rasterize step meanwhile (an edit of its steps, or stopping the recording): then the layer stays
+rasterized, in the history, the journal and the action. A filter refused before it starts leaves the layer as
+it was; any other filter's job cancelled or failing after it started leaves the rasterize step, which
 `edit.undo` takes back.
+
+`file.printOneCopy`, while another print is in the printer driver, may wait for it inside
+the job to list the printers before sending. If that nonempty list omits the remembered
+printer, the job sends to the default printer, or to the printer the call names.
 
 Headless, the session runs the job itself (#8129). In bridge mode (#8130) the app runs it: the
 server starts it with `engine.execute {wait: false}` (sent once, never resent) and polls

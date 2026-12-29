@@ -51,7 +51,7 @@ class Selector(unittest.TestCase):
         self.assertFalse(legs_out['windows'])
 
     def test_the_windows_paths_keep_selecting_windows(self):
-        for path in ['apps/photocraft/src/main.rs', 'crates/ui-egui/src/canvas.rs',
+        for path in ['apps/photocraft/src/main.rs', 'crates/ui-egui/src/canvas.rs', 'crates/ui-base/src/i18n.rs',
                      'crates/gpu/build.rs', 'Cargo.lock', 'craft-i18n.rev',
                      '.config/nextest.toml', 'xtask/src/main.rs',
                      'scripts/ci-test-shard.sh', '.github/workflows/ci.yml']:
@@ -158,7 +158,7 @@ class Entry(unittest.TestCase):
             shallow = Path(tmp) / 'shallow'
             git(Path(tmp), 'clone', '--no-local', '--depth', '2', '-q', origin.as_uri(), str(shallow))
             diff_base, changed = legs.resolve_diff_base(base_sha, gpu_select, cwd=shallow)
-            self.assertEqual(diff_base, 'HEAD^1')
+            self.assertEqual(diff_base, git(shallow, 'rev-parse', 'HEAD^1'))
             self.assertEqual(changed, ['README.md'])
 
     def test_a_failing_helper_prints_stderr_and_fails_open(self):

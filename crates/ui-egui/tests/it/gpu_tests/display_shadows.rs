@@ -159,6 +159,7 @@ fn gpu_display_shadows_match_independent_icc_reference_at_all_depths() {
         egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).with_pixels_per_point(1.0).with_max_steps(64).renderer(renderer).build_eframe(
             move |cc| {
                 PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+                crate::longer_scratch_wait();
                 let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default());
                 app.set_wgpu(cc.wgpu_render_state.as_ref().expect("render state").clone());
                 app.session.color_mut().set_displays(Ok(vec![Display {
@@ -253,6 +254,7 @@ fn compare_display_paths_24mp() {
         display: 1,
         output: 1,
         hdr: None,
+        unfiltered: false,
     };
     let mut harness =
         egui_kittest::Harness::builder().with_size(egui::vec2(SIZE[0] as f32, SIZE[1] as f32)).with_pixels_per_point(1.0).renderer(renderer).build_ui_state(
