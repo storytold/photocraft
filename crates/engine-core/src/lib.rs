@@ -706,4 +706,7 @@ mod median_lock_transparency_tests;
 mod wind_modes_tests;
 
 #[cfg(test)]
+mod raw_filter_selection_area_tests;
+
+#[cfg(test)]
 mod smart_sharpen_zero_tests;
