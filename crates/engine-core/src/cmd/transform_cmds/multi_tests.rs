@@ -517,8 +517,8 @@ fn a_locked_linked_layer_refuses_the_edit_transform_presets_before_a_floating_se
     }
 }
 
-/// A linked layer that would land past the warp's reach refuses the flips and rotations of its partner only in the
-/// transform itself, after the moved floating piece has dropped: the drop is undone, so the piece stays floating and
+/// A linked layer too large to turn (past the warp's reach, or more memory than its selected pixels may take) refuses
+/// the flips and rotations of its partner only in the transform itself, after the moved floating piece has dropped: the drop is undone, so the piece stays floating and
 /// History gains no step (#34698).
 #[test]
 fn a_linked_layer_past_the_budget_leaves_a_floating_selection_floating() {
@@ -539,7 +539,8 @@ fn a_linked_layer_past_the_budget_leaves_a_floating_selection_floating() {
         assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece floats");
         let (before, steps) = (st.doc.clone(), st.history.past_len());
         let err = s.execute(id, json!({})).unwrap_err().to_string();
-        assert!(err.contains("too large to transform"), "{id}: {err}");
+        // Refused for its size (the budget, or the memory the selected pixels of B would take), after the drop.
+        assert!(err.ends_with("the document was not changed"), "{id}: {err}");
         let st = s.active().unwrap();
         assert!(crate::float_cmds::floating(st).is_some(), "{id}: the piece still floats");
         assert!(st.doc == before && st.history.past_len() == steps, "{id}: nothing changed");
