@@ -262,11 +262,16 @@ fn parse_brush_timed(s: &Session, p: &Value, cmd: &str, timed: bool) -> Result<(
     let points = p.get("points").and_then(Value::as_array).ok_or_else(|| bad(cmd, "missing `points`"))?;
     // A History Brush stroke carries the brush it was pressed with (`"brush"`, deep-merged onto the
     // session brush as `paint.stroke`'s is): a tool key mid-stroke changes the session brush, and
-    // the commit, its fallback and a replayed action must all paint what the press began.
+    // the commit, its fallback and a replayed action must all paint what the press began. So does a
+    // recorded Art History Brush stroke with its tip (#29342); a stored tip that cannot be loaded
+    // does not stop it, as the command keeps painting with the tip's preview.
     let base = match p.get("brush").filter(|v| v.is_object()) {
-        Some(patch) if cmd == "paint.historyBrush" => {
+        Some(patch) if cmd == "paint.historyBrush" || cmd == "paint.artHistoryBrush" => {
             let mut b = crate::brush_cmds::merge_brush(&s.tools.brush, patch, cmd)?;
-            s.load_brush_tips(&mut b).map_err(|e| bad(cmd, e))?;
+            let loaded = s.load_brush_tips(&mut b);
+            if cmd == "paint.historyBrush" {
+                loaded.map_err(|e| bad(cmd, e))?;
+            }
             b
         }
         _ => (*s.tools.brush).clone(),
@@ -642,7 +647,7 @@ pub fn specs() -> Vec<CommandSpec> {
             menu: &[],
             shortcut: None,
             params: brush_params!(
-                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"seed":0..4294967295=0 (the random series the strokes are drawn from: the same seed paints the same strokes, for one `state` row; the tool sends a new one with every press),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
+                r#","state":row (a History panel row, as history.setSource),"snapshot":id (a history.newSnapshot id; default: the History panel's source, as paint.historyBrush; a source of another canvas size or colour mode is an error),"style":"tightShort|tightMedium|tightLong|looseMedium|looseLong|dab|tightCurl|looseCurl"="tightShort","area":0..500=50,"tolerance":0..100=0,"opacity":0..100=100 (overrides the common 1..100: how strongly the history state is painted; 0 changes nothing; no flow, mode is Normal),"brush":{…}? (BrushSettings fields, deep-merged onto the session brush as paint.historyBrush's; only the tip counts: its picture, roundness, angle, flips and spacingEnabled. Stroke Path records the tip it painted with),"seed":0..4294967295=0 (the random series the strokes are drawn from: the same seed paints the same strokes, for one `state` row; the tool sends a new one with every press),"pressureOpacity":bool=false (hard RGB/8 pixel strokes: multiply opacity by point pressure, or by 1 for mouse input),"pressureSize":bool=false (RGB/8 pixel strokes: multiply each dab's diameter, and the length of each generated stroke, by its point's pressure),"pressureTaper":bool=false (with pressureSize on RGB/8 pixel strokes: a lighter point's strokes also start closer together and scatter less, with spacing widened up to the full-pressure distance to fit the limit on stroke starts. The Area circle is no wider than the tip and shrinks with the first point's pressure; Stroke Path sends it with simulatePressure),"pasteboardState":bool=true (false: a stroke that changes no pixel adds no History state; for a pointer that stayed beside the canvas)"#
             ),
             enabled: art_history::enabled,
             run: art_history::run,

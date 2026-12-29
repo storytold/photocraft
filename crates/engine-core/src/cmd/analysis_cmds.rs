@@ -267,6 +267,13 @@ impl Checkpoint {
 /// as it was and the journal forgets the commands `f` ran, so an action being recorded does not
 /// replay an edit that was taken back.
 pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+    compound_if(s, label, |s| f(s).map(|v| (v, true)))
+}
+
+/// [`compound`], where `f` also says whether its commands changed the document's history. When it
+/// says they did not (each left no state, as a stroke that paints nothing), the step is not
+/// recorded: the history keeps its states, and its redo states, as they were.
+pub fn compound_if<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) -> Result<(R, bool)>) -> Result<R> {
     crate::actions_cmds::before_action_edit(s);
     let checkpoint = Checkpoint::of(s)?;
     let r = s.with_inline_jobs(f);
@@ -277,9 +284,13 @@ pub fn compound<R>(s: &mut Session, label: &str, f: impl FnOnce(&mut Session) ->
             return Err(e);
         }
     };
+    let (v, recorded) = v;
     let Checkpoint { before, history, prior, symmetry, samplers, sampler_ids, .. } = checkpoint;
     let st = s.active_mut().ok_or(EngineError::NoDocument)?;
     history.restore(st);
+    if !recorded {
+        return Ok(v);
+    }
     let from = st.history.row_id(st.history.past_len());
     // As in `Session::edit`: undo targets what was selected just before the step (#1356).
     st.history.set_current_layers(prior);
