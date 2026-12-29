@@ -22,7 +22,8 @@ fn bounds(w: f32, h: f32) -> f32 {
     let field = h.get_by_label("Notes").rect();
     let button = h.get_by_label("Delete note").rect();
     assert!(field.width() >= w - 16.0, "{field:?}");
-    assert!(field.bottom() <= button.top() && (height - button.bottom()).abs() <= 16.0, "{field:?}, {button:?}, {height}");
+    assert!(field.bottom() <= button.top(), "{field:?}, {button:?}");
+    assert!((0.0..=16.0).contains(&(height - button.bottom())), "{button:?}, {height}");
     field.height()
 }
 
