@@ -1971,6 +1971,11 @@ fn dab_rect_of_a_far_or_non_finite_centre_does_not_overflow() {
     let huge = Dab::round(Point::new(5.0, 5.0), f32::INFINITY, 1.0);
     let r = crate::retouch::dab_rect(&huge);
     assert!(r.x0 <= r.x1 && r.y0 <= r.y1, "{r:?}");
+    // A sampled tip's row ends at `i32::MAX`, short of the pixels its loop works out together.
+    let tip = GrayTile::from_fn(1, 1, |_, _| 0.5);
+    let sampled = BrushContext::new(&BrushSettings { tip: TipShape::Sampled(tip).into(), ..brush() });
+    let far = sampled.footprint(&Dab::round(Point::new(f64::from(i32::MAX - 1), 0.5), 2.0, 1.0), 0);
+    assert_eq!(far.rect.x1, i32::MAX);
 }
 
 /// Alpha down from a horizontal line at `y = 100.5` on an f32 surface, one value per pixel row.

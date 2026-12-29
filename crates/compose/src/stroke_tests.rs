@@ -990,6 +990,25 @@ fn gradient_stroke_on_a_group_spans_the_canvas() {
 }
 
 #[test]
+fn isolated_layer_render_keeps_a_groups_artboard_frame() {
+    let d = tall_stroke_doc(|rect, st| {
+        let mut group = Layer::group("group", vec![rect]);
+        group.effects.items = vec![st];
+        let mut board = Layer::group("board", vec![group]);
+        if let LayerContent::Group(g) = &mut board.content {
+            g.artboard = Some(photocraft_doc::Artboard::new(Rect::new(0, 0, 40, 200)));
+        }
+        board
+    });
+    let group = &d.layers[1].children().unwrap()[0];
+    let area = Rect::from_xywh(20, 170, 1, 1);
+    let on_canvas = render(&d, area).px[0];
+    assert!(on_canvas[0] > 0.4, "the group uses its own frame: {on_canvas:?}");
+    let isolated = crate::render_layer_in(&d, group, area).px[0];
+    assert!(isolated.iter().zip(on_canvas).all(|(a, b)| (a - b).abs() <= E), "{isolated:?} vs {on_canvas:?}");
+}
+
+#[test]
 fn a_raster_proxy_keeps_its_group_stroke_frame_without_reusing_the_wrong_cache() {
     let d = tall_stroke_doc(|rect, st| {
         let mut group = Layer::group("group", vec![rect]);
