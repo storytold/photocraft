@@ -115,16 +115,21 @@ pub(crate) fn transform_placement(sm: &mut SmartObject, a: &Affine) {
 
 /// Draws the smart objects in the trees of the just moved layers `ids` anew where General › Image Interpolation
 /// (`preference`) is no longer the method they were drawn with (#28338). While it is the same, a whole-pixel move keeps
-/// the pixels. So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
+/// the pixels; so it does for an object drawn with plain Bicubic or with no method on record, while the preference is
+/// any bicubic (#28339). So do an object with a method of its own, one that can't be re-rendered, and one that Lock All (its own or a
 /// group's) keeps as it is. A linked file that has another size than the object was measured at stays out of date after
 /// the move, for Link Watch to centre the object. Says whether it drew any.
 pub(crate) fn redraw_moved(doc: &mut Document, ids: &[LayerId], preference: Interp) -> bool {
     let mut stale = Vec::new();
     let mut pending: Vec<&Layer> = ids.iter().filter_map(|id| doc.layer(*id)).collect();
     while let Some(l) = pending.pop() {
-        // An object never drawn anew (one from another application's file) has no method on record: it counts as Bicubic, whichever bicubic
-        // the preference names, so its first move keeps the pixels it came with.
-        let differs = |sm: &SmartObject| sm.drawn_interpolation.map_or(preference.without_variants() != Interp::Bicubic, |drawn| drawn != preference);
+        // An object with no method on record (one from another application's file), or with plain Bicubic on record (the
+        // method `edit.transform` stored for every transform before the variants, #28338), counts as Bicubic whichever bicubic
+        // the preference names: its first move keeps the pixels it has.
+        let differs = |sm: &SmartObject| match sm.drawn_interpolation.unwrap_or(Interp::Bicubic) {
+            Interp::Bicubic => preference.without_variants() != Interp::Bicubic,
+            drawn => drawn != preference,
+        };
         if matches!(&l.content, LayerContent::Smart(sm) if sm.interpolation.is_none() && differs(sm)) && !doc.effective_locks(l.id).all {
             stale.push(l.id);
         }

@@ -186,6 +186,27 @@ fn the_first_move_of_an_object_never_drawn_here_keeps_its_pixels() {
     }
 }
 
+/// An object with plain Bicubic on record (what `edit.transform` stored under the default preference before the variants)
+/// keeps its pixels when it moves, whichever bicubic the preference names.
+#[test]
+fn a_recorded_bicubic_keeps_its_pixels_on_a_move_under_a_bicubic_variant() {
+    let mut s = smart_lined("rgb", 8);
+    s.edit("Recorded Bicubic", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.drawn_interpolation = Some(photocraft_geom::Interpolation::Bicubic);
+        sm.cache.as_mut().unwrap().fill_rect(Rect::new(150, 100, 160, 110), &[1.0, 0.0, 0.0, 1.0]);
+        Ok(())
+    })
+    .unwrap();
+    let before = pixels(&s);
+    for method in VARIANTS {
+        prefer(&mut s, method);
+        s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
+        s.execute("layer.translate", json!({"dx": -10, "dy": 0})).unwrap();
+        assert!(pixels(&s) == before, "{method:?}");
+    }
+}
+
 /// The outermost pixels of an opaque object let the rest of the filter's reach through, as measured.
 #[test]
 fn the_border_fades_as_the_reference_draws_it() {
@@ -411,7 +432,7 @@ fn masks_leave_a_whole_pixel_box_with_the_object() {
 #[test]
 fn masks_follow_a_redraw_with_another_method() {
     let mut s = masked_on_a_whole_pixel_box();
-    prefer(&mut s, Pref::Bicubic);
+    prefer(&mut s, Pref::Nearest);
     s.execute("layer.translate", json!({"dx": 10, "dy": 0})).unwrap();
     assert_vector_mask_on_the_exact_placement(&s, "a move by command");
     prefer(&mut s, Pref::BicubicSmoother);
