@@ -720,6 +720,10 @@ fn invoke_file_commands(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, 
                             if app.save_options_open() {
                                 return Err(crate::SAVE_OPTIONS_OPEN.into());
                             }
+                            // No file name is asked, so there is no ICC Profile box: the file keeps its profile,
+                            // as a layered file written back does (#26063). A recorded plain Save that carries
+                            // the box plays through `replay_save`.
+                            let choices = crate::FormatChoices { embed_profile: None, ..choices };
                             crate::disk_change_prompt::intercept(app, doc, &path, false, choices.clone())
                                 .unwrap_or_else(|| app.save_flat_in_place(path, choices))
                         }
