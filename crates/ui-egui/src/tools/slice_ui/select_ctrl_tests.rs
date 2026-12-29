@@ -25,12 +25,12 @@ fn command_drag_draws_once_over_an_auto_slice_then_slice_select_moves_it() {
     let before = app.session.active().unwrap().history.past_len();
     testing::move_to(&mut app, from, Modifiers::COMMAND);
     testing::press(&mut app, from, Modifiers::COMMAND);
-    testing::move_to(&mut app, to, Modifiers::COMMAND);
+    testing::move_to(&mut app, to, Modifiers::NONE);
     // Read the tool host's cursor during the gesture, when the canvas owns the pointer.
     let cursor = app.canvas_tools.last_response.as_ref().and_then(|response| response.cursor.as_ref());
     assert_eq!(cursor, Some(&Cursor::System(CursorIcon::Crosshair)));
     assert_eq!(app.ui.tool, Tool::SliceSelect);
-    testing::release(&mut app, to, Modifiers::COMMAND);
+    testing::release(&mut app, to, Modifiers::NONE);
     assert_eq!(app.ui.tool, Tool::SliceSelect);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.slices.list.len(), 4);
@@ -67,4 +67,9 @@ fn pressing_command_during_a_slice_select_drag_does_not_lose_the_move() {
     assert_eq!(st.doc.slices.list.len(), 1);
     assert_eq!(st.doc.slices.list[0].rect, Rect::new(130, 120, 280, 220));
     assert!(app.ui.slices.preview.is_none());
+}
+
+#[test]
+fn a_locked_press_in_borrowed_slice_reports_refusal_and_clears_the_selection() {
+    super::ctrl_select_tests::locked_press(Tool::SliceSelect, false);
 }

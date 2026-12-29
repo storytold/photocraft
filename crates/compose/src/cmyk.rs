@@ -327,6 +327,8 @@ pub fn normal_gamma(backdrop: Cmyka, source: Cmyka, opacity: f32, gamma: f32) ->
 
 /// A layer's own CMYK pixels over `rect` (see [`cmyk_pixels`]), before masking.
 fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
+    #[cfg(test)]
+    tests::LAYER_PIXELS.with(|n| n.set(n.get() + rect.size().area()));
     let mut out = CmykBuffer::transparent(rect);
     if crate::split_layer_fill(l)
         && let LayerContent::Shape(shape) = &l.content
@@ -368,6 +370,17 @@ fn layer_content(l: &Layer, rect: Rect, cx: &Ctx) -> CmykBuffer {
     if let Some(s) = surface {
         let ch = s.format().channels();
         let alpha = s.format().alpha;
+        // The stored channel order is already C, M, Y, K, alpha. Decode straight into
+        // the cleared tile, including where absent tiles leave transparent zeros.
+        if alpha && ch == 5 {
+            s.read_samples_into(rect, out.px.as_flattened_mut());
+            if s.format().sample == SampleType::F32 {
+                for v in out.px.as_flattened_mut() {
+                    *v = clean(*v);
+                }
+            }
+            return out;
+        }
         let mut v = Vec::new();
         s.read_region_into(rect, &mut v);
         for (o, p) in out.px.iter_mut().zip(v.chunks_exact(ch.max(1))) {
@@ -682,12 +695,37 @@ fn render_tile(doc: &Document, rect: Rect, cx: &Ctx, space: Option<&Arc<CmykSpac
 }
 
 fn ink_tile(doc: &Document, rect: Rect, cx: &Ctx) -> CmykBuffer {
-    let mut b = CmykBuffer::transparent(rect);
     // Blends stay clipped to 0..1 whatever the depth: unclipped (HDR) blending would make
     // brightness above 1, i.e. negative ink. Set explicitly, since a tile can run on a thread
     // that is in the middle of an RGB composite of a 32-bit document.
-    super::in_blend_space(false, false, false, || composite_stack(&doc.layers, &mut b, cx));
-    b
+    super::in_blend_space(false, false, false, || {
+        // A dragged photo often covers whole tiles. Read it once and only composite
+        // the layers below where an edge or a translucent pixel lets them through.
+        if let Some((top, below)) = doc.layers.split_last()
+            && !below.is_empty()
+            && top.visible
+            && !top.clipped
+            && top.blend == BlendMode::Normal
+            && top.opacity == 1.0
+            && top.fill_opacity == 1.0
+            && top.mask.is_none()
+            && top.vector_mask.is_none()
+            && matches!(top.content, LayerContent::Raster(_) | LayerContent::Smart(_))
+            && !empty_in(top, rect)
+        {
+            let photo = layer_content(top, rect, cx);
+            if photo.px.iter().all(|p| p[4] == 1.0) {
+                return photo;
+            }
+            let mut b = CmykBuffer::transparent(rect);
+            composite_stack(below, &mut b, cx);
+            blend_content(&mut b, photo, top, &[], cx);
+            return b;
+        }
+        let mut b = CmykBuffer::transparent(rect);
+        composite_stack(&doc.layers, &mut b, cx);
+        b
+    })
 }
 
 /// The caller has entered the document's profile for this tile.
@@ -733,11 +771,11 @@ pub fn render_display(doc: &Document, rect: Rect) -> Option<super::Buffer> {
     // Rows of tiles at a time, on every core (the profile is set per worker thread).
     let chunk = (rect.width() as usize).max(1) * RENDER_TILE as usize;
     #[cfg(not(target_arch = "wasm32"))]
-    let px: Vec<[f32; 4]> = {
+    if super::multithreaded() {
         use rayon::prelude::*;
-        inks.px.par_chunks(chunk).flat_map_iter(show).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
+        let px = inks.px.par_chunks(chunk).flat_map_iter(show).collect();
+        return Some(super::Buffer { rect, px });
+    }
     let px: Vec<[f32; 4]> = inks.px.chunks(chunk).flat_map(show).collect();
     Some(super::Buffer { rect, px })
 }
@@ -792,13 +830,7 @@ fn render_with(rect: Rect, tile: i32, render_tile: impl Fn(Rect) -> CmykBuffer +
         }
         y = y1;
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    let parts: Vec<CmykBuffer> = {
-        use rayon::prelude::*;
-        tiles.par_iter().map(|t| render_tile(*t)).collect()
-    };
-    #[cfg(target_arch = "wasm32")]
-    let parts: Vec<CmykBuffer> = tiles.iter().map(|t| render_tile(*t)).collect();
+    let parts = super::par::map(&tiles, |t| render_tile(*t));
     for part in &parts {
         place(&mut out, part);
     }

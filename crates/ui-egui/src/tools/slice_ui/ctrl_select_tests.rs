@@ -63,7 +63,11 @@ fn command_drag_moves_the_user_slice_once_and_a_plain_drag_draws_again() {
 
     let mut app = canvas(Tool::Slice, &rects);
     let before = app.session.active().unwrap().history.past_len();
-    drag(&mut app, from, to, Modifiers::COMMAND);
+    testing::move_to(&mut app, from, Modifiers::COMMAND);
+    testing::press(&mut app, from, Modifiers::COMMAND);
+    testing::move_to(&mut app, to, Modifiers::NONE);
+    testing::release(&mut app, to, Modifiers::NONE);
+    assert_eq!(app.ui.tool, Tool::Slice);
     let st = app.session.active().unwrap();
     assert_eq!(st.doc.slices.list.len(), 1);
     assert_eq!(st.doc.slices.list[0].rect, moved);
@@ -71,4 +75,38 @@ fn command_drag_moves_the_user_slice_once_and_a_plain_drag_draws_again() {
     assert_eq!(st.history.undo_label(), Some(label));
     drag(&mut app, [300.0, 200.0], [340.0, 250.0], Modifiers::NONE);
     assert_eq!(app.session.active().unwrap().doc.slices.list[1].rect, Rect::new(300, 200, 340, 250));
+}
+
+pub(super) fn locked_press(tool: Tool, expect_alert: bool) {
+    let mut app = canvas(tool, &[]);
+    let made = app.run("slice.new", json!({"rect": [200, 200, 60, 20]})).unwrap();
+    let number = made["number"].as_u64().unwrap() as usize;
+    app.ui.slices.selected = Some(number);
+    app.run("view.lockSlices", json!({"on": true})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let before = app.session.active().unwrap().history.past_len();
+    let at = [450.0, 300.0];
+    let count_alerts = |app: &PhotocraftApp| {
+        app.framework.dialogs.open_dialogs().iter().filter(|d| {
+            d.fields.as_ref().and_then(|fields| fields.get("message")).and_then(serde_json::Value::as_str)
+                .is_some_and(|message| message.contains("locked"))
+        }).count()
+    };
+    assert!(!app.ui.status_error && count_alerts(&app) == 0);
+    testing::move_to(&mut app, at, Modifiers::COMMAND);
+    testing::press(&mut app, at, Modifiers::COMMAND);
+    assert_eq!(app.ui.slices.press_command, Some(true));
+    assert_eq!(count_alerts(&app), usize::from(expect_alert));
+    assert_eq!(app.ui.status_error, !expect_alert, "locked Draw reports the refusal");
+    testing::release(&mut app, at, Modifiers::NONE);
+    assert_eq!(count_alerts(&app), usize::from(expect_alert));
+    assert_eq!(app.ui.slices.selected, expect_alert.then_some(number));
+    assert_eq!(app.session.active().unwrap().history.past_len(), before);
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.session.active().unwrap().doc));
+    assert_eq!(app.ui.tool, tool);
+}
+
+#[test]
+fn a_locked_press_in_borrowed_slice_select_alerts_and_keeps_the_selection() {
+    locked_press(Tool::Slice, true);
 }

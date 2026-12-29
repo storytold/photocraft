@@ -2,6 +2,8 @@
 
 use super::{app, click_into, ended, history, select_rows, text_of};
 use crate::PhotocraftApp;
+use craft::behavior::SelectionChange;
+use craft::layers::ui::panel::{LayerSelect, LayersEvent};
 use photocraft_doc::{LayerContent, LayerId, TextLayer};
 use serde_json::json;
 
@@ -55,4 +57,48 @@ fn selecting_one_other_row_after_typing_leaves_only_the_typing_state() {
     assert_eq!(app.session.active().unwrap().active_layer, Some(other));
     assert_eq!(history(&app), typing);
     assert_eq!(text_of(&app, text), "New text");
+}
+
+#[test]
+fn toggling_another_layer_keeps_the_unchanged_edit_out_of_history() {
+    let (mut app, text, other) = prepared_edit();
+    let before = history(&app);
+    let ctx = app.ctx().clone();
+    let event = LayersEvent::Select(LayerSelect::new(SelectionChange::Toggle(other), None));
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![event]);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(history(&app), before, "a toggle to another layer keeps its prior switch behavior");
+    assert!(app.session.active().unwrap().selected_layers().contains(&other), "the other layer was selected");
+    assert_eq!(text_of(&app, text), "Hello");
+}
+
+#[test]
+fn toggling_the_edited_layer_keeps_the_unchanged_edit_out_of_history() {
+    let (mut app, text) = app();
+    let other = LayerId(app.run("layer.new.layer", json!({"name": "Pixels"})).unwrap()["layer"].as_u64().unwrap());
+    app.run("layer.select", json!({"layer": text.0, "mode": "toggle"})).unwrap();
+    assert_eq!(app.session.active().unwrap().active_layer, Some(text));
+    click_into(&mut app, text);
+    let before = history(&app);
+    let ctx = app.ctx().clone();
+    let event = LayersEvent::Select(LayerSelect::new(SelectionChange::Toggle(text), None));
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![event]);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(history(&app), before, "a toggle of the edited layer does not add an empty edit");
+    assert_eq!(app.session.active().unwrap().selected_layers(), vec![other], "the edited layer was deselected");
+    assert_eq!(text_of(&app, text), "Hello");
+}
+
+#[test]
+fn toggling_another_layer_preserves_a_changed_edit_and_its_history() {
+    let (mut app, text, other) = prepared_edit();
+    super::super::host::type_text(&mut app, "New text");
+    let typing = history(&app);
+    let ctx = app.ctx().clone();
+    let event = LayersEvent::Select(LayerSelect::new(SelectionChange::Toggle(other), None));
+    crate::panels::layers_events::apply_layers_events(&mut app, &ctx, vec![event]);
+    assert!(app.ui.text_edit.is_none());
+    assert_eq!(history(&app), typing, "the typing state remains and no empty state is added");
+    assert_eq!(text_of(&app, text), "New text");
+    assert!(app.session.active().unwrap().selected_layers().contains(&other));
 }
