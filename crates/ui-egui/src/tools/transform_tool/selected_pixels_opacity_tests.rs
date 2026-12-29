@@ -182,3 +182,16 @@ fn several_opaque_layers_keep_their_one_texture() {
     assert!(styled_composite(&app, 1.0).is_none(), "no composite");
     compare(&mut app, 1.0);
 }
+
+/// A box over two opaque layers, then the square set to 50% while the box is open: the box starts its stack and
+/// shows the overlap as the commit does, as the box over one layer follows the same edit (autocraft-bot's review).
+#[test]
+fn several_layers_follow_an_opacity_change_while_the_box_is_open() {
+    let mut app = several(|_| {});
+    assert!(app.transform_preview.as_ref().unwrap().several.as_ref().unwrap().stack.is_none(), "no stack while both are opaque");
+    let square = app.session.active().unwrap().doc.layers.iter().find(|l| l.name == "square").unwrap().id.0;
+    app.run("layer.setProps", json!({"layer": square, "opacity": 0.5})).unwrap();
+    crate::tools::transform_tool::follow_edits(&mut app);
+    assert!(app.transform_preview.as_ref().unwrap().several.as_ref().unwrap().stack.is_some(), "the opacity change starts the stack");
+    compare(&mut app, 1.0);
+}
