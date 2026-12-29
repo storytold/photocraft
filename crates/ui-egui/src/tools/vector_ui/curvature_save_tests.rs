@@ -258,25 +258,37 @@ fn saving_smart_object_contents_keeps_the_path_being_drawn() {
     }
 }
 
-/// A scripted Save a Copy over the document's own PSD can change the choice of a merged image, which leaves the document
-/// another allocation: the path being drawn follows it there, and the next click joins it.
+/// A Save a Copy over the document's own PSD can change the choice of a merged image, which leaves the document another
+/// allocation: the path being drawn follows it there, and the next click joins it. Also when the engine runs the copy as
+/// a step of a script file, started by itself or by an action.
 #[test]
 fn a_scripted_copy_over_the_documents_own_psd_keeps_the_path_being_drawn() {
     let dir = tempfile::tempdir().unwrap();
     let own = dir.path().join("own.psd").to_string_lossy().into_owned();
     std::fs::write(&own, b"").unwrap();
-    let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
-    let st = app.session.active_mut().unwrap();
-    st.path = Some(own.clone());
-    st.note_merged_image(&own, true);
-    three_anchors(&mut app);
-    app.run("file.saveACopy", json!({"path": own, "overwrite": true, "maximizeCompatibility": false})).unwrap();
-    assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "the copy changed the choice");
-    app.sync_views();
-    assert!(!app.ui.status_error, "{}", app.ui.status);
-    assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "the path is still the Pen's");
-    click(&mut app, 55.0, 15.0);
-    testing::key(&mut app, Key::Escape, Modifiers::NONE);
-    assert_eq!(counts(&work(&app)), [4]);
-    assert!(!app.ui.status_error, "{}", app.ui.status);
+    let copy = json!({"path": own, "overwrite": true, "maximizeCompatibility": false});
+    let script = dir.path().join("copy.json").to_string_lossy().into_owned();
+    std::fs::write(&script, json!([["file.saveACopy", copy]]).to_string()).unwrap();
+    let routes = [("file.saveACopy", copy.clone()), ("file.scripts.browse", json!({"path": script})), ("actions.play", json!({"action": "Copy"}))];
+    for (id, params) in routes {
+        let (mut app, _) = app(craft::draw::ui::VectorMode::Path);
+        app.session.active_mut().unwrap().path = Some(own.clone());
+        if id == "actions.play" {
+            app.run("actions.record", json!({"name": "Copy"})).unwrap();
+            app.run("file.scripts.browse", json!({"path": script})).unwrap();
+            app.run("actions.stop", json!({})).unwrap();
+        }
+        app.session.active_mut().unwrap().note_merged_image(&own, true);
+        app.sync_views();
+        three_anchors(&mut app);
+        app.run(id, params).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.file_encoding.psd_merged_image, Some(false), "{id}: the copy changed the choice");
+        app.sync_views();
+        assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
+        assert_eq!(app.ui.pen.as_ref().map(|p| p.draft.knots.len()), Some(3), "{id}: the path is still the Pen's");
+        click(&mut app, 55.0, 15.0);
+        testing::key(&mut app, Key::Escape, Modifiers::NONE);
+        assert_eq!(counts(&work(&app)), [4], "{id}");
+        assert!(!app.ui.status_error, "{id}: {}", app.ui.status);
+    }
 }
