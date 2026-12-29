@@ -178,7 +178,8 @@ fn pixel_layers_and_existing_smart_objects_enter_transform_without_the_video_pro
 /// A video layer with a selection is judged as the smart object it becomes, which moves whole.
 #[test]
 fn a_selection_does_not_change_which_locks_stop_a_video_transform() {
-    for command in ["edit.freeTransform", "edit.transform.warp"] {
+    // One command for each way the menu enters the box.
+    for command in ["edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.warp"] {
         let mut app = video_app();
         app.run("select.rect", json!({"x": 8, "y": 4, "width": 14, "height": 12})).unwrap();
         app.run("layer.lockLayers", json!({"position": true})).unwrap();

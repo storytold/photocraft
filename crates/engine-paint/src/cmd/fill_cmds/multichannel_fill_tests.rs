@@ -119,10 +119,9 @@ fn pattern_reaches_the_first_channel_and_whitens_the_rest() {
 fn one_targeted_channel_takes_the_fill_alone() {
     let mut s = session(8);
     s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
-    // Today's one-channel fill writes the value into the stored ink (not measured, unchanged here): White inks it.
-    s.execute("edit.fill", json!({"contents": "white"})).unwrap();
+    s.execute("edit.fill", json!({"contents": "black"})).unwrap();
     let (red, blue) = (tones(&s, RED), tones(&s, BLUE));
-    assert_ne!(red[0], 255, "the targeted channel did not change");
+    assert_eq!(red[0], 0, "black prints full ink on the targeted channel (#28466)");
     assert_eq!((&red[1..], &blue[1..]), (&[0, 0][..], &[0, 255][..]), "the other channels changed");
 }
 

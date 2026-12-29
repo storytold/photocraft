@@ -1,12 +1,16 @@
 //! #18346: a fill layer whose pixels are locked is refused when its content is opened (the
 //! thumbnail, Layer › Layer Content Options…), with the alert OK used to give, instead of opening
-//! the Color Picker or the Pattern Fill dialog and refusing only at OK.
+//! the Color Picker or the Pattern Fill dialog and refusing only at OK. Lock Image Pixels alone
+//! doesn't refuse a Solid Color fill (#27159).
 
 use std::sync::Arc;
 
 use craft::color_ui::ui::ColorPickerDialog;
 use craft::draw::ui::pattern::PatternFillDialog;
 use craft::ui::dialog::{HostedAlert, StackDialog};
+use photocraft_color::Color;
+use photocraft_doc::{Fill, LayerContent};
+use photocraft_engine::solid_fill_cmds as solid_cmds;
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -41,14 +45,34 @@ fn solid(lock: Option<Value>) -> Box<PhotocraftApp> {
 
 #[test]
 fn a_solid_fill_with_locked_pixels_alerts_instead_of_opening_the_picker() {
-    for lock in [json!({"pixels": true}), json!({"all": true})] {
-        let mut app = solid(Some(lock.clone()));
+    for (lock, opens) in [(json!({"pixels": true}), true), (json!({"all": true}), false)] {
+        // A translucent fill, made before the lock, so the picker has an alpha to keep.
+        let mut app = solid(None);
+        let id = app.session.active().unwrap().active_layer.unwrap();
+        app.run(solid_cmds::SET, json!({"layer": id.0, "color": Color::rgba(0.2, 0.4, 0.6, 0.5)})).unwrap();
+        app.run("layer.lockLayers", lock.clone()).unwrap();
         let before = app.session.active().unwrap().doc.clone();
+        let steps = app.session.active().unwrap().history.entries().len();
         open_content(&mut app);
-        assert!(app.framework.dialogs.get::<ColorPickerDialog>().is_none(), "{lock}: no Color Picker for a locked fill");
-        let message = alert(&app).unwrap_or_else(|| panic!("{lock}: the lock alert is shown"));
-        assert!(message.starts_with(LOCKED) && message.ends_with("is locked"), "{lock}: {message}");
+        assert_eq!(app.framework.dialogs.get::<ColorPickerDialog>().is_some(), opens, "{lock}: only Lock All keeps the Color Picker closed");
         assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "{lock}: the document is unchanged");
+        if opens {
+            assert_eq!(alert(&app), None, "{lock}: no alert");
+            let picker = crate::color_picker_ui::top(&app).unwrap();
+            crate::color_picker_ui::testing::set_color(&mut app, picker, "#ff8800");
+            crate::dialogs::testing::confirm(&mut app, picker).unwrap();
+            let st = app.session.active().unwrap();
+            let layer = st.doc.layer(st.active_layer.unwrap()).unwrap();
+            let LayerContent::Fill(Fill::Solid(color)) = layer.content else { panic!("a Solid Color fill") };
+            assert_eq!(color.to_rgba8()[..3], [255, 136, 0], "{lock}: OK stores the colour");
+            assert_eq!(color.alpha, 0.5, "{lock}: the fill keeps its opacity");
+            assert_eq!(st.history.entries().len(), steps + 1, "{lock}: OK is one history step");
+            assert_eq!(st.history.undo_label(), Some("Modify Color Fill Layer"), "{lock}");
+            assert!(layer.locks.pixels, "{lock}: the lock stays");
+        } else {
+            let message = alert(&app).unwrap_or_else(|| panic!("{lock}: the lock alert is shown"));
+            assert!(message.starts_with(LOCKED) && message.ends_with("is locked"), "{lock}: {message}");
+        }
     }
 }
 
