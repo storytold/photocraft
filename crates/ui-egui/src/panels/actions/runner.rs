@@ -518,13 +518,13 @@ impl ActionRunner for ShellRunner<'_> {
         // frame and options so the user can adjust aspect ratio, crop size or angle before committing.
         if show_dialog && interactive && id == "image.crop" {
             return match crate::crop_ui::open_for_action(self.app, &p) {
-                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, selection_frame }) => {
+                Ok(crate::crop_ui::OpenedActionCrop { doc, frame, resample, rectless_frame }) => {
                     let token = self.app.paused_playbacks.pause(action.name.clone(), i + 1, self.app.session.authorize);
                     if let Some(entry) = self.app.paused_playbacks.paused.get_mut(&token) {
                         entry.doc = Some(doc);
                     }
                     self.app.paused_playbacks.crop =
-                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, selection_frame });
+                        Some(crate::crop_ui::PausedActionCrop { token, doc, initial_frame: Some(frame), resample, rectless_frame });
                     self.pause(json!({"step": i, "id": id, "dialog": crate::crop_ui::ACTION_CROP}))
                 }
                 Err(error) => StepOutcome::Failed(error),
@@ -1174,10 +1174,12 @@ pub(crate) fn spelling_change(app: &mut PhotocraftApp, params: Value) -> Result<
 /// If the crop command is refused after resuming compound history, the history is re-suspended (as Check
 /// Spelling does after a correction) so the user can adjust the crop frame or cancel cleanly, and edits made
 /// meanwhile stay out of the action's scope. A refusal before the history resumed keeps the continuation as it is.
+/// A crop that went through suspends the history the same way: the rest of the action waits for the next pass
+/// ([`resume_crop_step`]), and a command that runs before then must neither join the action's scope nor go unnoticed by it.
 pub(crate) fn run_crop_step(app: &mut PhotocraftApp, token: u64, params: Value) -> Result<Value, String> {
     let history = app.paused_playbacks.paused.get(&token).and_then(|p| p.history.clone());
     let result = run_paused_command(app, token, "image.crop", params);
-    if result.is_ok() || app.paused_playbacks.paused.get(&token).is_none_or(|p| p.history.is_some()) {
+    if app.paused_playbacks.paused.get(&token).is_none_or(|p| p.history.is_some()) {
         return result;
     }
     if let Some(history) = history {
@@ -1196,6 +1198,18 @@ pub(crate) fn fail_crop_doc_changed(app: &mut PhotocraftApp, token: u64) {
     abandoned(app, token);
     let error = "the active document changed while Crop was open";
     report_play(app, &json!({"failed": {"step": from.saturating_sub(1), "id": "image.crop", "error": error}}));
+}
+
+/// The rest of an action whose Crop step committed, run on a later pass than the commit: it continues only on the
+/// document the crop ran on, else the playback ends there as it does when the document changes while Crop is open.
+/// (The suspended history of [`run_crop_step`] refuses a changed document too, but a playback without one has no other guard.)
+pub(crate) fn resume_crop_step(app: &mut PhotocraftApp, token: u64) -> Result<(), String> {
+    let doc = app.paused_playbacks.paused.get(&token).and_then(|p| p.doc);
+    if doc.is_some_and(|doc| Some(doc) != app.session.active().map(|st| st.doc.id)) {
+        fail_crop_doc_changed(app, token);
+        return Err("the active document changed while Crop was open".into());
+    }
+    resume(app, token)
 }
 
 /// Check Spelling's Done for the action paused at its step: the action continues when the document

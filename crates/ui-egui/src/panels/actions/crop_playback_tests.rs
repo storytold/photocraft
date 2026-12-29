@@ -26,6 +26,13 @@ fn add_action(app: &mut PhotocraftApp, name: &str, steps: Vec<(&str, Value)>, di
     app.session.actions_mut().list.push(action).unwrap();
 }
 
+/// Commits the paused crop, then runs the next pass's drain, which resumes the rest of the action.
+fn commit(app: &mut PhotocraftApp) -> bool {
+    let committed = crop_ui::apply(app);
+    crop_ui::drain_action_resume(app);
+    committed
+}
+
 fn doc_size(app: &PhotocraftApp) -> (u32, u32) {
     let s = app.session.active().unwrap().doc.size;
     (s.width, s.height)
@@ -69,7 +76,7 @@ fn crop_step_with_dialog_toggle_pauses_and_resumes_after_aspect_ratio_adjustment
     let adjusted = crop_ui::frame(&app).expect("refitted crop frame");
     assert!((adjusted.rect.width() - adjusted.rect.height()).abs() < 1e-3, "1:1 square ratio: {adjusted:?}");
 
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (80, 80), "commit applies the user-adjusted aspect ratio");
     assert!(layer_names(&app).contains(&"AfterCrop".to_string()), "commit resumes remaining steps");
     assert!(app.paused_playbacks.paused.is_empty());
@@ -157,7 +164,7 @@ fn crop_step_with_dialog_toggle_loads_target_size_and_allows_override() {
     app.ui.tool_options.crop.size.height = Some(CropLength::new(60.0, UnitKind::Pixels));
     app.ui.tool_options.crop.size.resolution = "300".into();
     app.ui.tool_options.crop.size.resolution_unit = ResolutionUnit::PixelsPerInch;
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
 
     assert_eq!(doc_size(&app), (60, 60));
     assert!((app.session.active().unwrap().doc.resolution_dpi - 300.0).abs() < 1e-3);
@@ -232,7 +239,7 @@ fn consecutive_dialog_toggled_crop_steps_pause_and_resume_in_order() {
     let v = play(&mut app, &json!({"action": "TwoCrops"})).unwrap();
     assert_eq!((v["paused"]["step"].as_u64(), v["paused"]["dialog"].as_str()), (Some(0), Some(crop_ui::ACTION_CROP)), "{v}");
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
 
     // Step 0 committed (160x100) and playback immediately paused at step 1 (80x50).
     assert_eq!(doc_size(&app), (160, 100));
@@ -241,7 +248,7 @@ fn consecutive_dialog_toggled_crop_steps_pause_and_resume_in_order() {
     crate::canvas::testing::frame(&mut app);
     assert_eq!(crop_ui::frame(&app).map(|f| f.rect), Some(Rect::new(10.0, 10.0, 90.0, 60.0)));
 
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (80, 50));
     assert!(layer_names(&app).contains(&"Finished".to_string()));
     assert!(app.paused_playbacks.paused.is_empty());
@@ -259,7 +266,7 @@ fn crop_step_with_dialog_toggle_empty_params_opens_on_selection_or_canvas() {
     assert_eq!(crop_ui::frame(&app).map(|f| f.rect), Some(Rect::new(20.0, 15.0, 100.0, 65.0)));
 
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (80, 50));
     assert!(layer_names(&app).contains(&"AfterMenuCrop".to_string()));
 }
@@ -283,7 +290,7 @@ fn crop_step_with_dialog_toggle_keeps_crop_open_when_commit_is_denied() {
     crate::canvas::testing::frame(&mut app);
 
     app.session.authorize = Some(deny_crop);
-    assert!(!crop_ui::apply(&mut app), "denied crop commit is rejected");
+    assert!(!commit(&mut app), "denied crop commit is rejected");
     app.session.authorize = None;
     assert_eq!(doc_size(&app), (200, 100), "document stays uncropped after denial");
     assert!(app.ui.status_error && app.ui.status.contains("crop denied"), "{}", app.ui.status);
@@ -291,7 +298,7 @@ fn crop_step_with_dialog_toggle_keeps_crop_open_when_commit_is_denied() {
     assert!(!layer_names(&app).contains(&"AfterGuarded".to_string()));
 
     // Retrying once allowed commits and resumes cleanly.
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (100, 60));
     assert!(layer_names(&app).contains(&"AfterGuarded".to_string()));
     assert!(app.paused_playbacks.paused.is_empty());
@@ -348,7 +355,7 @@ fn crop_step_with_dialog_toggle_keeps_the_recorded_resample_and_resolution() {
     play(&mut app, &json!({"action": "Recorded"})).unwrap();
     assert_eq!(app.paused_playbacks.crop.and_then(|c| c.resample), Some("nearest"));
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (50, 25));
 
     // A resolution with no target size still sets the document's resolution when the paused crop commits.
@@ -356,7 +363,7 @@ fn crop_step_with_dialog_toggle_keeps_the_recorded_resample_and_resolution() {
     add_action(&mut app, "ResOnly", vec![("image.crop", json!({"x": 0, "y": 0, "width": 100, "height": 50, "resolution": 144}))], &[0]);
     play(&mut app, &json!({"action": "ResOnly"})).unwrap();
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (100, 50));
     assert!((app.session.active().unwrap().doc.resolution_dpi - 144.0).abs() < 1e-3);
 
@@ -390,7 +397,7 @@ fn a_refused_crop_commit_after_the_gate_keeps_the_action_history_suspended() {
     let token = app.paused_playbacks.crop.unwrap().token;
     assert!(app.paused_playbacks.paused[&token].history.is_some());
 
-    assert!(!crop_ui::apply(&mut app), "the engine refuses a target past the resampling budget");
+    assert!(!commit(&mut app), "the engine refuses a target past the resampling budget");
     assert!(app.ui.status_error, "{}", app.ui.status);
     assert!(app.paused_playbacks.crop.is_some(), "the crop stays open");
     assert!(app.paused_playbacks.paused[&token].history.is_some(), "the history is suspended again, so edits made meanwhile stay out of the action");
@@ -398,7 +405,7 @@ fn a_refused_crop_commit_after_the_gate_keeps_the_action_history_suspended() {
     // A smaller target commits through the re-suspended continuation.
     app.ui.tool_options.crop.size.width = Some(CropLength::new(50.0, UnitKind::Pixels));
     app.ui.tool_options.crop.size.height = Some(CropLength::new(25.0, UnitKind::Pixels));
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(doc_size(&app), (50, 25));
     assert!(layer_names(&app).contains(&"AfterRefused".to_string()));
     assert!(app.paused_playbacks.paused.is_empty());
@@ -440,7 +447,7 @@ fn a_recorded_no_resample_crop_takes_the_preference_once_the_user_adds_a_target_
     app.ui.tool_options.crop.size.width = Some(CropLength::new(50.0, UnitKind::Pixels));
     app.ui.tool_options.crop.size.height = Some(CropLength::new(25.0, UnitKind::Pixels));
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert!(commit(&mut app), "{}", app.ui.status);
     assert_eq!(doc_size(&app), (50, 25));
     assert!(layer_names(&app).contains(&"AfterNone".to_string()));
 }
@@ -479,7 +486,7 @@ fn a_paused_crop_step_leaves_the_users_crop_options_alone_once_it_ends() {
             "escape" => crate::canvas::testing::key(&mut app, egui::Key::Escape, egui::Modifiers::NONE),
             _ => {
                 app.ui.tool_options.crop.ratio = CropRatio::Free;
-                assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+                assert!(commit(&mut app), "{}", app.ui.status);
             }
         }
         assert!(app.paused_playbacks.crop.is_none(), "{ending}");
@@ -503,11 +510,11 @@ fn consecutive_paused_crop_steps_put_back_the_first_users_options() {
     );
     play(&mut app, &json!({"action": "TwoOpts"})).unwrap();
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert!(app.paused_playbacks.crop.is_some());
     assert!(!app.ui.tool_options.crop.delete_pixels);
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app));
+    assert!(commit(&mut app));
     assert_eq!(app.ui.tool_options.crop, own);
 }
 
@@ -543,7 +550,7 @@ fn a_rectangle_less_crop_step_left_on_the_selection_leaves_the_artboard_alone_as
         play(&mut app, &json!({"action": "SelCrop"})).unwrap();
         if dialog {
             crate::canvas::testing::frame(&mut app);
-            assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+            assert!(commit(&mut app), "{}", app.ui.status);
         }
         assert_eq!(doc_size(&app), (80, 50), "dialog {dialog}");
         let (rect, preset) = canvas_board(&app);
@@ -562,7 +569,7 @@ fn a_rectangle_less_crop_step_the_user_changed_crops_to_the_frame_they_chose() {
     crate::canvas::testing::frame(&mut app);
     app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
     crop_ui::refit(&mut app, false);
-    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert!(commit(&mut app), "{}", app.ui.status);
     let (w, h) = doc_size(&app);
     assert_eq!(w, h, "the square frame is cropped to, not the selection");
     assert_eq!(canvas_board(&app).0, photocraft_doc::Rect::new(0, 0, w as i32, h as i32), "a chosen frame fits the board to it");
@@ -576,7 +583,7 @@ fn a_recorded_target_size_without_a_method_keeps_the_engines_default_whatever_th
     play(&mut app, &json!({"action": "Sized"})).unwrap();
     assert_eq!(app.paused_playbacks.crop.and_then(|c| c.resample), Some("bicubic"));
     crate::canvas::testing::frame(&mut app);
-    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert!(commit(&mut app), "{}", app.ui.status);
     assert_eq!(doc_size(&app), (50, 25));
 }
 
@@ -601,4 +608,82 @@ fn switching_to_an_open_document_while_paused_resets_the_users_fill_that_comes_b
     crop_ui::each_pass(&mut app);
     assert!(app.paused_playbacks.crop.is_none());
     assert_eq!(app.ui.tool_options.crop.fill, CropFill::Background);
+}
+
+#[test]
+fn a_commit_resumes_the_action_on_the_next_pass_whoever_made_it() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Deferred",
+        vec![("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterDeferred"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "Deferred"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+
+    // Done in the task bar and the canvas menu call `apply` inside a canvas pass: the document is cropped at once, but
+    // the steps after the crop wait for the next pass.
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+    assert_eq!(doc_size(&app), (100, 60));
+    assert!(!layer_names(&app).contains(&"AfterDeferred".to_string()), "the rest of the action does not run inside the pass");
+    assert!(app.paused_playbacks.pending_crop_resume.is_some());
+
+    crop_ui::drain_action_resume(&mut app);
+    assert!(layer_names(&app).contains(&"AfterDeferred".to_string()));
+    assert!(app.paused_playbacks.pending_crop_resume.is_none());
+    assert!(app.paused_playbacks.paused.is_empty());
+}
+
+#[test]
+fn a_committed_crop_does_not_resume_on_another_document() {
+    let mut app = new_doc_app(200, 100);
+    add_action(
+        &mut app,
+        "Elsewhere",
+        vec![("image.crop", json!({"x": 10, "y": 10, "width": 100, "height": 60})), ("layer.new.layer", json!({"name": "AfterElsewhere"}))],
+        &[0],
+    );
+    play(&mut app, &json!({"action": "Elsewhere"})).unwrap();
+    crate::canvas::testing::frame(&mut app);
+    assert!(crop_ui::apply(&mut app), "{}", app.ui.status);
+
+    // A command that runs before the next pass brings another document to the front.
+    app.run("file.new", json!({"width": 80, "height": 80, "background": "white"})).unwrap();
+    app.sync_views();
+    crop_ui::drain_action_resume(&mut app);
+
+    for st in app.session.documents() {
+        assert!(!st.doc.walk().iter().any(|(_, _, l)| l.name == "AfterElsewhere"), "the rest of the action must not run on another document");
+    }
+    assert!(app.paused_playbacks.paused.is_empty());
+    assert!(app.paused_playbacks.pending_crop_resume.is_none());
+    assert!(app.ui.status_error && app.ui.status.contains("document"), "{}", app.ui.status);
+}
+
+#[test]
+fn a_rectangle_less_crop_step_with_no_selection_refuses_the_untouched_frame_as_without_the_dialog() {
+    let mut direct = new_doc_app(200, 100);
+    add_action(&mut direct, "Bare", vec![("image.crop", json!({})), ("layer.new.layer", json!({"name": "AfterBare"}))], &[]);
+    let v = play(&mut direct, &json!({"action": "Bare"})).unwrap();
+    assert!(v["failed"]["error"].as_str().is_some_and(|e| e.contains("nothing to crop")), "{v}");
+
+    let mut app = new_doc_app(200, 100);
+    add_action(&mut app, "Bare", vec![("image.crop", json!({})), ("layer.new.layer", json!({"name": "AfterBare"}))], &[0]);
+    let v = play(&mut app, &json!({"action": "Bare"})).unwrap();
+    assert_eq!(v["paused"]["dialog"], crop_ui::ACTION_CROP, "{v}");
+    crate::canvas::testing::frame(&mut app);
+    assert!(!commit(&mut app), "confirming the untouched full-canvas frame crops nothing");
+    assert!(app.ui.status_error && app.ui.status.contains("nothing to crop"), "{}", app.ui.status);
+    assert_eq!(doc_size(&app), (200, 100));
+    assert!(app.paused_playbacks.crop.is_some(), "the crop stays open");
+    assert!(!layer_names(&app).contains(&"AfterBare".to_string()));
+
+    // A frame the user chose is an explicit rectangle and crops.
+    app.ui.tool_options.crop.ratio = CropRatio::sides(1.0, 1.0);
+    crop_ui::refit(&mut app, false);
+    assert!(commit(&mut app), "{}", app.ui.status);
+    let (w, h) = doc_size(&app);
+    assert_eq!(w, h);
+    assert!(layer_names(&app).contains(&"AfterBare".to_string()));
 }
