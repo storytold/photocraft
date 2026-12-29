@@ -224,7 +224,7 @@ pub enum Source<'a> {
     },
     /// Straight RGBA per pixel of `rect` (row-major).
     Pixels(Rect, Vec<[f32; 4]>),
-    /// Another surface's pixels, as straight RGBA. [`blend_into`] reads them a tile at a time,
+    /// Another surface's pixels. [`blend_into`] reads them a tile at a time,
     /// so no buffer the size of the filled area is ever held (#9332).
     Surface(&'a Surface),
 }
@@ -451,16 +451,32 @@ fn blend_tiles_into(surf: &mut Surface, area: Rect, source: &Source, sel: Option
                 .try_clone()
                 .map_err(|e| EngineError::Other(format!("not enough memory while blending a pixel tile ({e}); the document was not changed")))?,
         };
-        // A surface source is read for this tile only.
+        // A Normal History fill needs the original separation or Lab samples. Going through
+        // display RGB would re-separate the inks or clip the colour to the RGB gamut (#28264).
         let read;
+        let mut history = None;
         let source = match source {
+            Source::Surface(src)
+                if b.restore
+                    && b.mode == BlendMode::Normal
+                    && matches!(fmt.mode, ColorMode::Cmyk | ColorMode::Lab)
+                    && src.format().mode == fmt.mode
+                    && src.format().sample == fmt.sample =>
+            {
+                let channels = src.channels();
+                let mut samples = crate::allocation::filled(tr.width() as usize * tr.height() as usize * channels, 0.0, "reading a history tile")?;
+                src.read_samples_into(tr, &mut samples);
+                history = Some((samples, channels));
+                source
+            }
             Source::Surface(src) => {
                 read = Source::Pixels(tr, read_tile_rgba(src, tr)?);
                 &read
             }
             other => other,
         };
-        blend_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, source, mask.as_ref(), how);
+        let input = TileSource { source, history };
+        blend_tile(&mut tile.bytes_mut(), &fmt, tc.rect(), tr, input, mask.as_ref(), how);
         done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((tc, std::sync::Arc::new(tile)));
         Ok(())
     };
@@ -789,8 +805,31 @@ fn mix_native(px: &[f32; 8], (values, colors): (&[f32; 4], usize), k: f32, keep_
     out
 }
 
+/// Restore a CMYK or Lab history pixel using the same premultiplied weights as an RGB restore.
+fn restore_samples(fmt: &photocraft_color::PixelFormat, px: &mut [f32; 8], src: &[f32], k: f32, keep_alpha: bool) {
+    let colors = fmt.mode.color_channels();
+    let alpha = if fmt.alpha { px[colors] } else { 1.0 };
+    let source_alpha = src.get(colors).copied().unwrap_or(1.0);
+    if let Some((weight, out_alpha)) = normal_mix(alpha, source_alpha, k, keep_alpha, true) {
+        for (d, s) in px.iter_mut().zip(src).take(colors) {
+            *d = *d * (1.0 - weight) + s * weight;
+        }
+        px[colors] = out_alpha;
+    } else {
+        // A fully transparent mix restores black, even under a kept alpha.
+        from_rgba_into(fmt, [0.0, 0.0, 0.0, if keep_alpha { alpha } else { 0.0 }], px);
+    }
+}
+
+struct TileSource<'a> {
+    source: &'a Source<'a>,
+    /// Native samples and their stride. The source and destination may differ in alpha.
+    history: Option<(Vec<f32>, usize)>,
+}
+
 /// Blend into one tile's encoded pixels (`bytes`, the tile at `origin`) over `tr`.
-fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, source: &Source, mask: Option<&Mask>, how: TileBlend) {
+fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rect, tr: Rect, input: TileSource<'_>, mask: Option<&Mask>, how: TileBlend) {
+    let TileSource { source, history } = input;
     let TileBlend { blend: b, float_quick_mask } = how;
     let Blend { mode, opacity, keep_alpha, restore, threshold, mask_target, .. } = b;
     let full_opacity = b.full_opacity();
@@ -850,6 +889,13 @@ fn blend_tile(bytes: &mut [u8], fmt: &photocraft_color::PixelFormat, origin: Rec
             }
             for (c, v) in px.iter_mut().enumerate().take(n) {
                 *v = photocraft_color::read_sample(pb, fmt.sample, c);
+            }
+            if let Some((samples, stride)) = &history {
+                let start = ((y - tr.y0) as usize * tr.width() as usize + (x - tr.x0) as usize) * stride;
+                let Some(src) = samples.get(start..start + stride) else { continue };
+                restore_samples(fmt, &mut px, src, k, keep_alpha);
+                photocraft_raster::encode_pixel(fmt, &px[..n.min(8)], pb);
+                continue;
             }
             if let Some((values, colors)) = &native {
                 if mode == BlendMode::Dissolve {
