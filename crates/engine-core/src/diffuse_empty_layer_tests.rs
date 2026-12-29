@@ -113,8 +113,10 @@ fn targeted_colour_channels_on_an_empty_layer_work_as_before() {
 #[test]
 fn a_moved_floating_selection_stays_floating() {
     let mut s = session();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 3})).unwrap();
+    s.execute("select.float", json!({"dx": 3, "target": "mask"})).unwrap();
     let float = crate::float_cmds::floating(s.active().unwrap()).expect("the moved piece floats").clone();
     refused(&mut s, DIFFUSE, json!({}));
     let pending = crate::float_cmds::floating(s.active().unwrap()).expect("the piece still floats");

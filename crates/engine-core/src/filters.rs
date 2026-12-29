@@ -293,7 +293,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, false, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -649,9 +649,13 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
+            | "filter.sharpen.sharpen"
+            | "filter.sharpen.sharpenEdges"
+            | "filter.sharpen.sharpenMore"
             | "filter.sharpen.unsharpMask"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
+            | "filter.stylize.extrude"
             | "filter.video.ntscColors"
     )
 }
