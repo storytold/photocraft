@@ -161,26 +161,8 @@ fn extrude_direct(src: &Image, out: Rect, ctx: &Ctx, spec: &ExtrudeSpec) -> Vec<
     // Average colour and height of a cell (cached for the last cell queried per pixel row).
     let cell_info = |gx: i32, gy: i32| -> ([f32; MAXC], f32) {
         let r = cell_rect(gx, gy).intersect(&b);
-        let mut acc = [0.0f32; MAXC];
-        let mut cnt = 0.0;
         // Sparse sampling keeps big cells cheap; the average only colours faces.
-        let step = (cs / 8).max(1);
-        let mut yy = r.y0;
-        while yy < r.y1 {
-            let mut xx = r.x0;
-            while xx < r.x1 {
-                extrude::add_sample(src, ctx, xx, yy, &mut acc);
-                cnt += 1.0;
-                xx += step;
-            }
-            yy += step;
-        }
-        if cnt > 0.0 {
-            for v in acc.iter_mut().take(n) {
-                *v /= cnt;
-            }
-        }
-        crate::fxutil::unpremul_px(&mut acc[..n], ctx.alpha);
+        let acc = extrude::cell_average(src, ctx, r, cs);
         let h = if spec.level_based { level_height(ctx, &acc[..n]) } else { hash01(gx, gy, 21, spec.seed) };
         (acc, h)
     };

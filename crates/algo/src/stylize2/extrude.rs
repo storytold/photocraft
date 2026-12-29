@@ -100,23 +100,7 @@ struct Block {
 impl BlockPass<'_> {
     /// Average the (premultiplied) source over `clipped`, sampling every `step` pixels.
     fn cell_colour(&self, clipped: Rect) -> [f32; MAXC] {
-        let (src, ctx, n) = (self.src, self.ctx, self.src.ch);
-        let mut col = [0.0f32; MAXC];
-        let mut cnt = 0.0;
-        let step = (self.cs / 8).max(1) as usize;
-        for yy in (clipped.y0..clipped.y1).step_by(step) {
-            for xx in (clipped.x0..clipped.x1).step_by(step) {
-                add_sample(src, ctx, xx, yy, &mut col);
-                cnt += 1.0;
-            }
-        }
-        if cnt > 0.0 {
-            for v in col.iter_mut().take(n) {
-                *v /= cnt;
-            }
-        }
-        unpremul_px(&mut col[..n], ctx.alpha);
-        col
+        cell_average(self.src, self.ctx, clipped, self.cs)
     }
 
     /// Rasterize the block of grid cell (`cx`, `cy`) over the pixels it can hit.
@@ -203,6 +187,34 @@ impl BlockPass<'_> {
             }
         }
     }
+}
+
+/// The unpremultiplied average colour of the cell `clipped` of side `cs`, sampling every
+/// `cs / 8` pixels to keep big cells cheap. When that sparse grid misses every visible
+/// pixel, the whole cell is averaged instead, so a thin feature between the samples still
+/// gives its cell a colour and only a truly empty cell stays empty (#29809).
+pub(super) fn cell_average(src: &Image, ctx: &Ctx, clipped: Rect, cs: i32) -> [f32; MAXC] {
+    let n = src.ch;
+    let average = |step: usize| {
+        let mut col = [0.0f32; MAXC];
+        let mut cnt = 0.0;
+        for yy in (clipped.y0..clipped.y1).step_by(step) {
+            for xx in (clipped.x0..clipped.x1).step_by(step) {
+                add_sample(src, ctx, xx, yy, &mut col);
+                cnt += 1.0;
+            }
+        }
+        if cnt > 0.0 {
+            for v in col.iter_mut().take(n) {
+                *v /= cnt;
+            }
+        }
+        unpremul_px(&mut col[..n], ctx.alpha);
+        col
+    };
+    let step = (cs / 8).max(1) as usize;
+    let col = average(step);
+    if step > 1 && empty(ctx, &col[..n]) { average(1) } else { col }
 }
 
 /// Accumulate premultiplied samples. A transparent pixel still counts in the cell area,
