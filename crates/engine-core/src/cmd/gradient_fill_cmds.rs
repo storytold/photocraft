@@ -27,6 +27,8 @@ use crate::{DocState, EngineError, Result, Session};
 
 mod doc_tones;
 mod source;
+/// The preview of `layer.newFillLayer.gradient`, for the Gradient Fill dialog.
+pub use crate::cmd::table::store::layer_menu::preview_new_gradient_fill;
 pub use doc_tones::DocTones;
 pub use source::{fill_in_mode, rebake, source_view};
 

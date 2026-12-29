@@ -213,10 +213,12 @@ pub(crate) fn no_model(app: &PhotocraftApp) {
     let _ = craft::ui::runtime::derived::derived(app.ctx(), model_id(), &(), || Model::None);
 }
 
-/// While the Pattern Fill dialog for a new layer is open on `st`: the document with that layer and the layer, which the
-/// panel lists selected and active, as in the reference application (#25825). Cancel drops it; OK runs the command.
+/// While the Pattern Fill or Gradient Fill dialog for a new layer is open on `st`: the document with that layer and the
+/// layer, which the panel lists selected and active, as in the reference application (#25825, #26906). Cancel drops it;
+/// OK runs the command.
 fn listed_fill<'a>(app: &'a PhotocraftApp, st: &DocState) -> Option<(&'a Arc<Document>, LayerId)> {
-    crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (&l.doc, l.layer))
+    let pattern = crate::pattern_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (&l.doc, l.layer));
+    pattern.or_else(|| crate::gradient_fill_ui::listed(app).filter(|l| l.doc.id == st.doc.id).map(|l| (l.doc, l.layer)))
 }
 
 /// Text being edited through the mask preview is omitted from the Layers panel.

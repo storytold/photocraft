@@ -1150,6 +1150,11 @@ fn invoke_unguarded_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str
         }
         // Explicit parameters continue straight to the engine.
         photocraft_engine::pattern_fill_cmds::CREATE if params.as_object().is_none_or(|o| o.is_empty()) => open_pattern_fill_dialog(app, from_layers_panel),
+        // Layer › New Fill Layer › Gradient… from the menu or the Layers panel button: the Gradient Fill dialog (with
+        // params: the engine directly).
+        crate::gradient_fill_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
+            crate::gradient_fill_ui::open_new(app).map(dialog_reply).map_err(EngineError::Other)
+        }
         // Edit › Fill… from the menu or its shortcuts: the Fill dialog (with params: the engine).
         crate::fill_ui::COMMAND if params.as_object().is_none_or(|o| o.is_empty()) => {
             // Admission follows the effective mask/channel target, just like enablement and run.

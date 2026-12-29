@@ -182,6 +182,7 @@ impl PhotocraftApp {
             export_open: None,
             pending_reveal: None,
             pattern_fill: Default::default(),
+            gradient_fill: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             filter_preview_worker: Default::default(),
             redraws: Default::default(),

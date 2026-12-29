@@ -828,6 +828,7 @@ pub(crate) const TAKERS: &[fn(&mut PhotocraftApp, &egui::Context)] = &[
     format_prompts::take,
     pdf_options_ui::take,
     pattern_fill_ui::take,
+    gradient_fill_ui::take,
     fill_script_ui::take,
     crate::workspace_ui::take,
     crate::kys_import::take,
@@ -1294,6 +1295,7 @@ pub(crate) mod full_screen_notice;
 pub mod gallery_ui;
 #[cfg(test)]
 mod gaussian_blur_fraction_tests;
+pub(crate) mod gradient_fill_ui;
 pub(crate) mod grayscale_mode_prompt;
 #[cfg(test)]
 mod grayscale_mode_prompt_tests;

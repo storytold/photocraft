@@ -179,7 +179,8 @@ pub(crate) struct EditedGradient {
     pub(crate) smoothness: f64,
 }
 
-/// The Gradient Editor dialog over a Gradient Overlay's gradient (#14911): the stop bar with the selected stop's or
+/// The Gradient Editor dialog over a Gradient Overlay's gradient (#14911) and over the Gradient Fill dialog's
+/// (#26906, `gradient_fill_ui`): the stop bar with the selected stop's or
 /// midpoint's fields, and Smoothness. It has no Method control, as in the reference application. OK answers the
 /// gradient, Cancel nothing; [`current`](GradientEditorDialog::current) holds the gradient as edited, which the
 /// Layer Style dialog previews while the editor is open.

@@ -266,8 +266,9 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
             // A transform box opens, changes and closes without a document edit; what it holds in the header still
             // changes (#17889, #20038).
             let transform_hold = super::layers::transform_hold(app);
-            // The new Pattern Fill layer an open dialog lists follows its values and leaves at Cancel (#25825).
-            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app));
+            // The new Pattern Fill or Gradient Fill layer an open dialog lists follows its values and leaves at Cancel
+            // (#25825, #26906).
+            let holds = (transform_hold, crate::pattern_fill_ui::panel_key(app), crate::gradient_fill_ui::panel_key(app));
             version(app, (app.canvas_hover_layer, fonts, shown_edits(app).tracked, requests, crop, monitor, shut, holds, refusals(app)))
         }
         "info" => {
@@ -603,6 +604,7 @@ fn previews(app: &PhotocraftApp) -> u64 {
         crate::color_picker_preview::canvas_key(app),
         crate::type_panels_ui::color_picker::canvas_key(app),
         crate::pattern_fill_ui::canvas_key(app),
+        crate::gradient_fill_ui::canvas_key(app),
         crate::type_font_preview::canvas_key(app),
     );
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
