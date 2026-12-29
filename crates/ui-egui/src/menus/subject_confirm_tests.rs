@@ -154,3 +154,30 @@ fn ok_after_the_document_changed_selects_nothing() {
     answer(&mut h, false, true);
     assert_eq!((selection(&h), steps(&h)), before);
 }
+
+/// The Properties panel's Quick Actions button keeps running the command at once (#31850 leaves the buttons alone).
+#[test]
+fn the_properties_quick_action_asks_nothing() {
+    use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+    let mut h = harness(true);
+    let (old, before) = (selection(&h), steps(&h));
+    let ctx = h.ctx.clone();
+    let fired = Fired::new(crate::panels::layer_props_ui::quick_action_command("select.subject"), FireSource::Pointer, FirePhase::Press, 0.0);
+    crate::shortcut_dispatch::run_fired(h.state_mut(), &ctx, &[fired]);
+    h.run_steps(3);
+    assert!(!asking(&h), "no question");
+    assert_ne!(selection(&h), old, "the subject replaced the corner selection");
+    assert_eq!(steps(&h), before + 1, "one history state");
+}
+
+/// OK on the question scrolls the History panel to the new state, as the menu run without the question does.
+#[test]
+fn ok_reveals_the_new_history_state() {
+    let mut h = harness(true);
+    menu(&mut h).unwrap();
+    h.state_mut().ui.history_reveal = None;
+    let ctx = h.ctx.clone();
+    let id = h.state().framework.dialogs.get::<StandardPrompt>().expect("the prompt").id();
+    crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
+    assert!(h.state().ui.history_reveal.is_some(), "History scrolls to the Select Subject state");
+}

@@ -1354,7 +1354,11 @@ pub(crate) fn answer_subject(app: &mut PhotocraftApp, _ctx: &egui::Context, answ
         crate::dialogs::alerts::report_error(app, tl!("The document changed. Choose Select > Subject again."));
         return true;
     }
-    match app.run_typed("select.subject", json!({})) {
+    // The History panel scrolls to the new state, as for the menu run without the question.
+    let history = crate::panels::history::mark(app);
+    let result = app.run_typed("select.subject", json!({}));
+    crate::panels::history::file(app, history);
+    match result {
         Ok(_) if answer.skip => crate::dialogs::alerts::remember_skip(app, SUBJECT_PREF),
         Ok(_) => {}
         Err(error) => crate::dialogs::alerts::report_error(app, error.to_string()),
