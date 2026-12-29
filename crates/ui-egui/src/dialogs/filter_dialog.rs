@@ -3788,10 +3788,19 @@ pub(crate) fn preview_document_for_target(
     s.active_mut()?.channel_view.target = target;
     // The composite of a Multichannel document is every ink, for the filters that run on them all (#27246).
     if target == photocraft_engine::channel_cmds::ChannelTarget::Composite
-        && photocraft_engine::channel_cmds::INK_FILTERS.contains(&command)
+        && photocraft_engine::channel_cmds::is_ink_filter(command)
         && s.active().is_some_and(|st| st.doc.mode == photocraft_color::ColorMode::Multichannel && st.doc.quick_mask.is_none())
     {
         s.execute("channel.target", json!({"channel": "composite"})).ok()?;
+        // A lone ink has no composite row. The channel picker maps Composite to
+        // Alpha(0), but the preview must retain the intent of the original request.
+        if photocraft_engine::channel_cmds::ink_tone_filter(command)
+            && let Some(st) = s.active_mut()
+            && st.doc.channels.len() == 1
+            && st.doc.channels[0].spot.is_some()
+        {
+            st.channel_view.all_inks = true;
+        }
     }
     if let Some(ids) = round_corner_layers {
         // The session above selects the active layer alone: select the layers OK sees, so the one run below
