@@ -75,13 +75,21 @@ pub(super) fn set_source(
 
 /// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
 /// names; `None` when it is empty.
-fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
+fn source_stem(meta: &Metadata, source: &SmartSource, relinking: bool) -> Option<String> {
     let name = match source {
         // Already a bare file name, so a `\` or `/` in it is part of the name.
         SmartSource::Embedded { file_name, .. } => file_name.clone(),
-        // A PSD's file is addressed by uuid and named in its linked-layer blocks. A path on disk
-        // may come from another system, so it is split at both separators.
-        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path).unwrap_or_else(|| base_name(path)),
+        // PSD UUIDs have their own names. For a relink, use the same decoded file name as
+        // the renderer. Keep the stored name for unresolved links and for Replace Contents.
+        SmartSource::Linked { path } => photocraft_io::linked::linked_file_name(meta, path)
+            .or_else(|| {
+                if !relinking {
+                    return None;
+                }
+                let file = crate::doc_path::resolve(path).ok()?;
+                Some(file.file_name()?.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| base_name(path)),
     };
     let stem = name.rsplit_once('.').map(|(stem, _)| stem).filter(|stem| !stem.is_empty()).unwrap_or(&name);
     (!stem.is_empty()).then(|| stem.to_string())
@@ -102,14 +110,14 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
-        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new) } else { None };
+        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new, relinking) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
             }
             let sm = smart(doc, instance)?;
             let new_name = replacement.as_ref().and_then(|stem| {
-                let old = source_stem(&doc.metadata, &sm.source)?;
+                let old = source_stem(&doc.metadata, &sm.source, relinking)?;
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
                 // Only Replace Contents carries a suffix. An embedded PSD file can have a Linked UUID.
                 if relinking && (!suffix.is_empty() || photocraft_io::linked::is_embedded(&doc.metadata, &sm.source)) {

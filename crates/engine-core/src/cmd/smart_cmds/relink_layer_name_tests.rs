@@ -33,6 +33,27 @@ fn relink_uses_the_name_of_the_file_actually_rendered_for_a_cross_platform_path(
 }
 
 #[test]
+fn relink_matches_the_decoded_file_name_in_both_directions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+    let png = photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes;
+    let original = dir.path().join("original.png");
+    let new = dir.path().join("New Art.png");
+    std::fs::write(&original, &png).unwrap();
+    std::fs::write(&new, &png).unwrap();
+    s.execute("file.placeLinked", json!({"path": original})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let path = new.to_string_lossy().replace('\\', "/").replace('%', "%25").replace(' ', "%20").replace('#', "%23");
+    let url = format!("file:///{}", path.trim_start_matches('/'));
+    let relink = "layer.smartObjects.relinkToFile";
+    s.execute(relink, json!({"path":url})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "New Art");
+    s.execute(relink, json!({"path":original})).unwrap();
+    assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "original");
+}
+
+#[test]
 fn relink_renames_exact_file_stems_with_the_link_in_one_step() {
     let dir = tempfile::tempdir().unwrap();
     let old = dir.path().join("art.v1.png");
