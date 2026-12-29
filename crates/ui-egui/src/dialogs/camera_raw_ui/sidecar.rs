@@ -77,13 +77,13 @@ pub(super) fn write_sidecar(app: &mut PhotocraftApp, raw: &RawOpen, params: &Cam
 }
 
 /// Whether the dialog changed the rating or label the open read, as its tile shows them.
-pub(super) fn marks_changed(raw: &RawOpen) -> bool {
+fn marks_changed(raw: &RawOpen) -> bool {
     shown_marks(&raw.marks) != shown_marks(&raw.read_marks)
 }
 
 /// `marks` as the dialog's tile holds them (`filmstrip::film_item`) and the sidecar can keep them: a
 /// label is one of its colours or none, and a rejected photo has no stars.
-fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
+pub(super) fn shown_marks(marks: &photocraft_io::camera_raw_xmp::Marks) -> photocraft_io::camera_raw_xmp::Marks {
     use craft::imaging::ui::raw_develop::RawLabel;
     let label = marks.label.as_deref().and_then(RawLabel::from_xmp).map(|label| label.xmp_name().to_owned());
     photocraft_io::camera_raw_xmp::Marks { rating: if marks.rejected { 0 } else { marks.rating.min(5) }, rejected: marks.rejected, label }
