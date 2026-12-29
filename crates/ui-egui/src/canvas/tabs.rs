@@ -525,7 +525,7 @@ fn title_with(app: &PhotocraftApp, i: usize, zoom: f32, scaled: &str, proof: boo
     // Profile preview keep their titles (not measured, #27962).
     let plain = !quick_mask && !mask && !filter_mask_target && !crop_preview && preview.is_empty() && st.channel_view.target == ChannelTarget::Composite;
     let proof = proof.then(|| proof_name(app, st.doc.id)).flatten().filter(|_| plain).map(|name| format!("/{name}")).unwrap_or_default();
-    format!("{} @ {}% ({layer}{mode}{mark}{proof}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(zoom))
+    format!("{} @ {}% ({layer}{mode}{mark}{proof}{preview}){scaled}{saving}", titled_name(app, st), fmt_zoom(crate::i18n::framework_i18n(), zoom))
 }
 
 /// Whether the tab marks `st`'s profile as other than the working space: a tagged 8- or 16-bit RGB document whose
@@ -711,3 +711,7 @@ mod tab_switch_scroll_range_tests;
 #[cfg(test)]
 #[path = "document_tab_tooltip_tests.rs"]
 mod document_tab_tooltip_tests;
+
+#[cfg(test)]
+#[path = "document_tab_zoom_separator_tests.rs"]
+mod document_tab_zoom_separator_tests;

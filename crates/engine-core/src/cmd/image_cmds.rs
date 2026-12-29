@@ -1390,7 +1390,21 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
         // crop_doc already translated the selection to the new origin.
-        if tool_frame || target.size.is_some() {
+        // Reveal All keeps hard selections when the canvas grows left, right or down.
+        // A feathered mask or growth above the canvas keeps the original clearing rule.
+        let keep_selection = keep_background
+            && r.y0 >= 0
+            && doc.selection.as_ref().is_some_and(|mask| {
+                let sample = mask.format().sample;
+                let hard = |bytes: &[u8]| {
+                    bytes.chunks_exact(sample.bytes()).all(|value| {
+                        let coverage = photocraft_color::read_sample(value, sample, 0);
+                        coverage == 0.0 || coverage == 1.0
+                    })
+                };
+                hard(mask.default_bytes()) && mask.tiles().all(|(_, tile)| hard(&tile.bytes()))
+            });
+        if (tool_frame || target.size.is_some()) && !keep_selection {
             doc.selection = None;
         }
         target.apply(doc)
@@ -1625,8 +1639,8 @@ fn rotated_crop(s: &mut Session, r: Rect, angle: f64, delete: bool, content_awar
 }
 
 /// The colour a crop fills the area past the canvas with: the background colour, or on an Indexed
-/// Color document the colour table's entry nearest to it (Euclidean RGB, a tie to the lower index),
-/// so the table keeps its entries (#17677).
+/// Color document the colour table's opaque entry nearest to it (Euclidean RGB, a tie to the lower
+/// index), so the table keeps its entries (#17677).
 fn crop_extension(s: &Session) -> [f32; 4] {
     let bg = s.tools.background;
     let Some(table) = s.active().filter(|d| d.doc.mode == ColorMode::Indexed).and_then(|d| d.doc.color_table.as_ref()) else {
@@ -1635,7 +1649,7 @@ fn crop_extension(s: &Session) -> [f32; 4] {
     if table.colors.is_empty() {
         return bg;
     }
-    let [r, g, b] = table.rgb(table.nearest([bg[0], bg[1], bg[2]]));
+    let [r, g, b] = table.rgb(table.nearest_paint([bg[0], bg[1], bg[2]]));
     [r, g, b, bg[3]]
 }
 
