@@ -489,6 +489,40 @@ fn keep_dng_metadata(format: Option<RawFormat>, bytes: &[u8], result: &mut Impor
     }
 }
 
+/// Develop settings stored in a DNG's own XMP packet, if it carries any Camera Raw settings.
+///
+/// Returns `None` when the packet holds no Camera Raw settings (including descriptive-only XMP or
+/// bookkeeping-only `crs:` entries such as `crs:HasSettings="False"`), exceeds
+/// [`crate::camera_raw_xmp::MAX_XMP_BYTES`], or does not parse as Camera Raw XMP.
+pub fn dng_stored_settings_from_xmp(xmp: &[u8]) -> Option<(photocraft_algo::camera_raw::CameraRaw, crate::camera_raw_xmp::LoadReport)> {
+    let end = xmp.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    let xmp = &xmp[..end];
+    if xmp.is_empty() || xmp.len() > crate::camera_raw_xmp::MAX_XMP_BYTES {
+        return None;
+    }
+    let mut settings = photocraft_algo::camera_raw::CameraRaw::default();
+    let report = crate::camera_raw_xmp::load(&mut settings, xmp).ok()?;
+    if report.applied == 0 && report.ignored.is_empty() {
+        return None;
+    }
+    Some((settings, report))
+}
+
+/// Develop settings stored inside a DNG file's IFD0 XMP metadata packet, if any.
+///
+/// Returns `None` for non-DNG files, DNGs without an XMP packet, or DNGs whose XMP packet holds
+/// no Camera Raw settings, so a DNG without stored settings opens identically to today.
+pub fn dng_stored_settings(bytes: &[u8]) -> Option<(photocraft_algo::camera_raw::CameraRaw, crate::camera_raw_xmp::LoadReport)> {
+    if photocraft_raw::identify(bytes) != Some(RawFormat::Dng) {
+        return None;
+    }
+    let (tiff, first) = craft_tiff::classic::Tiff::new(bytes).ok()?;
+    let (ifd, _) = tiff.read_ifd(first, 0).ok()?;
+    let entry = ifd.get(craft_tiff::tags::XMP)?;
+    let data = tiff.value_bytes(entry).ok()?;
+    dng_stored_settings_from_xmp(data)
+}
+
 /// Develops a raw file with the default settings.
 pub fn import_raw(name: &str, bytes: &[u8]) -> Result<ImportResult, IoError> {
     import_raw_demosaic(name, bytes, Demosaic::default())

@@ -43,6 +43,17 @@ fn prior_settings(path: Option<&str>) -> Result<Option<Prior>> {
     if path.is_some() { Err(EngineError::Other("cannot read RAW sidecars on the web".into())) } else { Ok(None) }
 }
 
+/// Read stored Camera Raw settings embedded inside a DNG's own XMP metadata, if any.
+fn dng_prior_settings(shown: &str, bytes: &[u8]) -> Result<Option<Prior>> {
+    let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
+        return Ok(None);
+    };
+    if !report.ignored.is_empty() {
+        return Err(EngineError::Other(format!("{shown}: unsupported prior RAW settings: {}", report.ignored.join(", "))));
+    }
+    Ok(Some((settings, report.crop)))
+}
+
 /// Sample the existing content at the Camera Raw histogram spacing, without a full proxy image.
 fn auto_sample(surface: &photocraft_raster::Surface) -> Vec<[f32; 4]> {
     let area = surface.content_bounds();
@@ -73,7 +84,15 @@ pub(super) fn prepare(
     prepare_with_settings(s, name, shown, as_ext, path, bytes, None)
 }
 
-/// Explicit run-local settings override per-file sidecars, without changing Batch's default path.
+/// Explicit run-local settings override per-file sidecars and DNG stored settings, without
+/// changing Batch's default path.
+///
+/// Precedence (not measured in the reference application; keeps today's sidecar behaviour):
+/// 1. Explicit run-local settings win when provided.
+/// 2. With `ignore_xmp_sidecars` on, both adjacent `.xmp` sidecars and settings stored inside a
+///    DNG are ignored, so RAW Defaults apply instead.
+/// 3. Otherwise, an adjacent `.xmp` sidecar wins when present; if no `.xmp` file exists,
+///    Camera Raw settings stored inside the DNG's own XMP metadata are used.
 pub(super) fn prepare_with_settings(
     s: &Session,
     name: &str,
@@ -100,7 +119,10 @@ pub(super) fn prepare_with_settings(
     } else if defaults.ignore_xmp_sidecars {
         None
     } else {
-        prior_settings(path)?
+        match prior_settings(path)? {
+            Some(sidecar) => Some(sidecar),
+            None => dng_prior_settings(shown, bytes)?,
+        }
     };
     let crop = prior.as_ref().and_then(|(_, crop)| *crop);
     let prior = prior.map(|(settings, _)| settings);
@@ -183,26 +205,41 @@ fn develop_settings(
     Ok(())
 }
 
-/// Apply the session's selected preset to a developed RAW before adding it to the caller's session.
-/// The ordinary noninteractive open reads only the explicitly opened file. Batch keeps its separate sidecar policy.
+/// Apply stored DNG develop settings (unless `ignore_xmp_sidecars` is on) or the session's
+/// selected opening preset to a developed RAW before adding it to the caller's session.
+///
+/// The ordinary noninteractive open reads only the explicitly opened file (never an ambient
+/// sidecar on disk); Batch keeps its separate sidecar policy in [`prepare_with_settings`].
+/// With `ignore_xmp_sidecars` on, stored DNG settings are ignored just like adjacent `.xmp`
+/// sidecars, and the configured opening preset applies instead.
 pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document: &mut Document, warnings: &mut Vec<String>) -> Result<()> {
     if !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
         return Ok(());
     }
     let defaults = &s.prefs().raw_defaults;
-    let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
-    let Some(mut settings) = defaults.opening_preset(exif).cloned() else {
-        if let Some(warning) = defaults.opening_preset_warning(exif) {
-            warnings.push(warning.into());
+    let stored = if defaults.ignore_xmp_sidecars { None } else { photocraft_io::raw::dng_stored_settings(bytes) };
+    let (mut settings, crop, unsupported) = match stored {
+        Some((settings, report)) => (settings, report.crop, report.ignored),
+        None => {
+            let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
+            let Some(settings) = defaults.opening_preset(exif).cloned() else {
+                if let Some(warning) = defaults.opening_preset_warning(exif) {
+                    warnings.push(warning.into());
+                }
+                return Ok(());
+            };
+            (settings, None, Vec::new())
         }
-        return Ok(());
     };
     if !photocraft_io::raw::is_raw(bytes) {
         return Ok(());
     }
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
-    let tuning = sensor_tuning(&settings, demosaic, None, warnings);
+    let tuning = sensor_tuning(&settings, demosaic, crop, warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
+    if !unsupported.is_empty() {
+        warnings.push(format!("Settings from {name}; {} not supported: {}", unsupported.len(), unsupported.join(", ")));
+    }
     if !settings.is_identity() {
         // Finish the RGB controls on the working-space import, before the caller's document
         // admission and profile policies. The scratch command only works on in-memory pixels.

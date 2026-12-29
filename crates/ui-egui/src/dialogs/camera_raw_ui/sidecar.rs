@@ -40,9 +40,17 @@ pub(super) fn read_sidecar(_: &str) -> Option<(CameraRaw, photocraft_io::camera_
     None
 }
 
-/// Read a sidecar for the app's automatic open and filmstrip paths, unless the user chose to
-/// ignore adjacent XMP files or `document` is Image Processor's gated first preview (another document
-/// of the same file still reads it). Explicit Load Settings remains a separate file-picker action.
+/// Read develop settings for the app's automatic open, filmstrip and Save Images paths, unless
+/// the user chose to ignore XMP sidecars or `document` is Image Processor's gated first preview
+/// (another document of the same file still reads them). Explicit Load Settings remains a
+/// separate file-picker action.
+///
+/// Precedence (not measured in the reference application; keeps today's sidecar behaviour):
+/// 1. With `ignore_xmp_sidecars` on, both adjacent `.xmp` sidecars and settings stored inside a
+///    DNG are ignored, so RAW Defaults apply instead.
+/// 2. Otherwise, an adjacent `.xmp` sidecar wins when present and parseable.
+/// 3. If no `.xmp` sidecar is used, Camera Raw settings stored inside a DNG's own XMP metadata
+///    are read from the opened document's metadata.
 pub(super) fn read_configured_sidecar(
     app: &PhotocraftApp,
     document: photocraft_doc::DocId,
@@ -51,8 +59,20 @@ pub(super) fn read_configured_sidecar(
     if app.session.prefs().raw_defaults.ignore_xmp_sidecars || crate::dialogs::image_processor_ui::first_raw::skips_implicit_sidecar(app, document) {
         None
     } else {
-        read_sidecar(path)
+        read_sidecar(path).or_else(|| read_dng_stored_settings(app, document, path))
     }
+}
+
+/// Camera Raw settings stored inside a DNG's own XMP metadata (kept on the document by
+/// `photocraft_io::raw`), when the DNG carries any.
+fn read_dng_stored_settings(
+    app: &PhotocraftApp,
+    document: photocraft_doc::DocId,
+    path: &str,
+) -> Option<(CameraRaw, photocraft_io::camera_raw_xmp::LoadReport, String)> {
+    let xmp = app.session.documents().iter().find(|st| st.doc.id == document)?.doc.metadata.xmp.as_deref()?;
+    let (params, report) = photocraft_io::raw::dng_stored_settings_from_xmp(xmp.as_bytes())?;
+    Some((params, report, crate::file_open::display_name(path)))
 }
 
 /// Keep the develop settings beside the raw file (RAW Defaults › Sidecars):
