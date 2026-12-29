@@ -34,7 +34,7 @@ pub(crate) struct Live {
 /// Starts previewing picker `picker` when its `target` has a live target.
 pub(super) fn begin(app: &mut PhotocraftApp, picker: DialogId, target: &PickTarget) {
     let (before, domain) = match target {
-        PickTarget::Request { parent, key, domain } => (Before::Row { parent: *parent, key: key.clone() }, *domain),
+        PickTarget::Request { parent, key, domain, .. } => (Before::Row { parent: *parent, key: key.clone() }, *domain),
         PickTarget::CropShield => {
             let s = &app.ui.tool_options.crop.shield;
             (Before::CropShield { color: s.color, custom: s.custom_color }, PickerDomain::Legacy)
