@@ -670,6 +670,13 @@ fn reopen_without(app: &mut PhotocraftApp, gone: &[photocraft_doc::DocId], raw: 
     close_raws(app, gone);
     let ctx = app.ctx().clone();
     super::dismiss(app, &ctx);
+    // The first one shows next. It gets its settings now: loaded as it shows, its sidecar would take over the status line,
+    // which says what failed.
+    let mut next = app.raw_shelf.first().filter(|held| held.kept.is_none()).map(|held| held.raw.clone());
+    if let Some(raw) = next.as_mut() {
+        let settings = first_settings(app, raw).0;
+        take_item(app, 0, settings, None, false);
+    }
 }
 
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put

@@ -141,6 +141,35 @@ fn done_brings_back_only_the_photos_that_are_still_there() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The dialog that comes back can show a photo nobody had looked at yet, whose sidecar has something to say of its own:
+/// the status line still names what failed.
+#[test]
+fn the_dialog_that_comes_back_still_says_what_was_not_saved() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("back-status", Some(&own_sidecar(10.0, 0, None)));
+    let ctx = app.ctx().clone();
+    let [second, third] = ["IMG_0101.cr2", "IMG_0102.cr2"].map(|name| dir.join(name).to_string_lossy().into_owned());
+    let refused = third.clone();
+    app.services.trash = Some(Box::new(move |path: &str| if path == refused { Err("refused".to_string()) } else { Ok(()) }));
+    std::fs::write(&second, &dng).unwrap();
+    std::fs::write(&third, &dng).unwrap();
+    for path in [&first, &second, &third] {
+        app.open_file(path, &dng).unwrap();
+    }
+    filmstrip::open_held(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 2).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+    let own = sidecar_path(&first);
+    app.services.write = Some(Box::new(move |path: &str, _: &[u8]| if path == own { Ok(()) } else { Err("full disk".to_string()) }));
+    let failed = done(&mut app, &ctx).unwrap_err();
+    frame(&mut app);
+    let photos = describe(&app)["photos"].clone();
+    assert_eq!(photos.as_array().map(Vec::len), Some(2), "{photos}");
+    assert_eq!(shown(&app).contrast, 10.0, "the first one shows, with its sidecar's settings");
+    assert!(app.ui.status_error && app.ui.status == failed, "{}", app.ui.status);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With sidecars ignored nothing can keep a new rating: Done says so. The rating a sidecar gave before Ignore was chosen
 /// is not a new one.
 #[test]
