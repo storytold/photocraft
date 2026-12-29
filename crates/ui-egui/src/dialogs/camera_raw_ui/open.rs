@@ -69,7 +69,7 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 /// `file` is the file at `path` as the import read it, from the handle it decoded (`None`: the import read bytes, or the
 /// file changed while it was read): the filmstrip reads this raw's thumbnail stage only from that file, never from one
 /// at `path` since. `warnings` are the import's: its note says which demosaic method the open developed with.
-pub fn queue_open_dialog(
+pub fn queue_open_dialog_with_file(
     app: &mut PhotocraftApp,
     document: photocraft_doc::DocId,
     name: &str,
@@ -109,6 +109,19 @@ pub fn queue_open_dialog(
     held.file = file.filter(|_| path.is_some());
     app.raw_shelf.push(held);
     Ok(())
+}
+
+/// [`queue_open_dialog_with_file`] for an open that has no file handle to name: the filmstrip's thumbnail stage is not
+/// read for this raw.
+pub fn queue_open_dialog(
+    app: &mut PhotocraftApp,
+    document: photocraft_doc::DocId,
+    name: &str,
+    path: Option<&str>,
+    bytes: Option<&std::sync::Arc<Vec<u8>>>,
+    warnings: &[String],
+) -> Result<(), String> {
+    queue_open_dialog_with_file(app, document, name, path, bytes, None, warnings)
 }
 
 /// Opens the open-time dialog on a queued raw's (only) layer.
