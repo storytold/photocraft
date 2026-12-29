@@ -201,3 +201,24 @@ fn find_dark_and_light_colors_and_a_mask_take_the_clip() {
     assert!(s.execute(TONE, json!({"target": "mask", "clipShadows": 12})).is_err(), "a bad clip on a mask is refused");
     s.execute(TONE, json!({"target": "mask", "clipShadows": 9.99, "clipHighlights": 9.99})).unwrap();
 }
+
+/// A Multichannel ink stores density (1 = solid ink, the dark end), so its shadow clip leaves out its highest values.
+/// 5 % black, 90 % mid gray and 5 % white: a 9.99 % shadow clip takes the mid gray to solid ink, a highlight clip to none.
+#[test]
+fn an_ink_clips_its_shadows_at_its_solid_end() {
+    let run = |p: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 20})).unwrap();
+        crate::tests::fill_active(&mut s, None, "#808080");
+        crate::tests::fill_active(&mut s, Some(Rect::new(0, 0, 5, 20)), "#000000");
+        crate::tests::fill_active(&mut s, Some(Rect::new(95, 0, 100, 20)), "#ffffff");
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        s.execute(TONE, p).unwrap();
+        let d = s.active().unwrap();
+        d.doc.channels.iter().filter(|c| c.spot.is_some()).map(|c| c.surface.pixel(50, 10)[0]).collect::<Vec<f32>>()
+    };
+    let shadows = run(json!({"clipShadows": 9.99, "clipHighlights": 0}));
+    assert!(!shadows.is_empty() && shadows.iter().all(|ink| *ink >= 1.0 - 0.5 / 255.0), "the mid gray goes to solid ink: {shadows:?}");
+    let highlights = run(json!({"clipShadows": 0, "clipHighlights": 9.99}));
+    assert!(highlights.iter().all(|ink| *ink <= 0.5 / 255.0), "the mid gray goes to no ink: {highlights:?}");
+}

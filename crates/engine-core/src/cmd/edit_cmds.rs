@@ -1807,7 +1807,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             if !stretches {
                 continue;
             }
-            let (low, high) = ink_ends(histogram, spans, clip);
+            // An ink stores density (1 = solid), so its shadows are its high values: the clips swap ends.
+            let (low, high) = ink_ends(histogram, spans, [clip[1], clip[0]]);
             if (low, high) == (0.0, 1.0) {
                 continue;
             }
