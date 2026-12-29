@@ -633,6 +633,53 @@ fn check_target(doc: &Document, id: LayerId, label: &str) -> Result<()> {
     }
 }
 
+/// The selection's non-empty bounding rectangle, or `None` when no selection limits the picture
+/// (absent, empty, implicit nonzero default, or out-of-range tiles).
+fn selection_bounds(selection: Option<&Surface>) -> Option<Rect> {
+    let sel = selection?;
+    // `content_bounds` describes differences from the default pixel, not implicit selected pixels.
+    if sel.default_pixel().first().is_some_and(|v| *v != 0.0) {
+        return None;
+    }
+    // `content_bounds` orders raw tile coordinates by their differences; guard against overflow.
+    let valid = (i32::MIN / photocraft_geom::TILE_SIZE)..=(i32::MAX / photocraft_geom::TILE_SIZE);
+    if sel.tiles().any(|(tile, _)| !valid.contains(&tile.tx) || !valid.contains(&tile.ty)) {
+        return None;
+    }
+    let bounds = sel.content_bounds();
+    (!bounds.is_empty()).then_some(bounds)
+}
+
+/// Whether RAW Develop Filter on `doc`'s `layer` with command params `p` adds a Smart Filter
+/// rather than developing pixels in place through the selection.
+fn is_smart_raw_target(doc: &Document, layer: LayerId, p: &Value) -> bool {
+    let channel = !matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask);
+    !channel && doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+}
+
+/// The picture area RAW Develop Filter develops: the selection's bounding rectangle when a
+/// selection limits the filter, else the canvas union the surface's content bounds (#28758).
+pub fn camera_raw_area(canvas: Rect, surf: &Surface, selection: Option<&Surface>) -> Rect {
+    selection_bounds(selection).unwrap_or_else(|| canvas.union(&surf.content_bounds()))
+}
+
+/// The picture area RAW Develop Filter develops on `doc`'s `layer` for `surf` and `target`
+/// (`"pixels"`, `"mask"`, `{"channel": …}`, …): the selection's bounding rectangle when a
+/// selection limits a pixel layer or targeted channel, else the canvas union `surf`'s content
+/// bounds (including on a Smart Object, where the whole picture counts and the selection becomes
+/// the smart filter's mask) (#28758).
+pub fn camera_raw_filter_area(doc: &Document, layer: LayerId, surf: &Surface, target: &Value) -> Rect {
+    let params = json!({"target": target});
+    let selection = (!is_smart_raw_target(doc, layer, &params)).then_some(doc.selection.as_ref()).flatten();
+    camera_raw_area(doc.bounds(), surf, selection)
+}
+
+/// The develop area checked before [`camera_raw_cmd`] starts its job.
+fn camera_raw_cmd_area(doc: &Document, layer: LayerId, p: &Value) -> Rect {
+    let selection = (!is_smart_raw_target(doc, layer, p)).then_some(doc.selection.as_ref()).flatten();
+    selection_bounds(selection).unwrap_or_else(|| doc.layer(layer).and_then(Layer::surface).map_or(doc.bounds(), |sf| doc.bounds().union(&sf.content_bounds())))
+}
+
 /// Runs `f` on the target layer (pixel layer edited in place inside the selection, or across the
 /// whole layer with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
 /// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
@@ -647,7 +694,7 @@ fn run_filter(
     stored: Value,
     float_bg: bool,
     whole_layer: bool,
-    f: impl FnOnce(&Surface, Rect) -> Surface + Send + 'static,
+    f: impl FnOnce(&Surface, Rect, Option<&Surface>) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
     s.active().ok_or(EngineError::NoDocument)?;
@@ -691,7 +738,7 @@ fn run_filter(
             if channel {
                 let Some(surf) = crate::channel_cmds::channel_surface_for_filter(doc, Some(id), &stored)? else { return Ok(t0.ms()) };
                 // The algorithms take no cancel yet: a cancelled job's result is discarded here.
-                let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+                let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
                 ctx.check()?;
                 *surf = match &selection {
                     Some(sel) => mix_by_selection(surf, &out, sel),
@@ -722,7 +769,7 @@ fn run_filter(
                 return Err(EngineError::Other(format!("{name} needs a pixel layer")));
             };
             // The algorithms take no cancel yet: a cancelled job's result is discarded here.
-            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas));
+            let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
             ctx.check()?;
             // A set of colour channels with a selection was not measured, so there the selection still counts (#27516).
             *surf = match selection.as_ref().filter(|_| !whole_layer || colors) {
@@ -756,7 +803,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         stored.clone(),
         true,
         true,
-        move |surf, canvas| lens::correct(surf, canvas, &lc),
+        move |surf, canvas, _| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
 }
@@ -796,7 +843,7 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         given,
         true,
         true,
-        move |surf, canvas| {
+        move |surf, canvas, _| {
             let tris = mesh.triangles();
             if canvas == frame {
                 photocraft_algo::warp::warp_triangles(surf, canvas, &mesh.verts, &tris, interp)
@@ -844,12 +891,12 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let cr = raw_params(RAW, p)?;
     // New settings are strict; stored Smart Filters re-apply through the lenient `raw_params`.
     cr.validate().map_err(|e| bad(RAW, e))?;
-    // The pixel path works on the canvas plus the layer's content in one buffer; a legal
+    // The pixel path works on the picture area in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
     if !cr.is_identity() {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let id = target(s, p)?;
-        let area = d.doc.layer(id).and_then(Layer::surface).map_or(d.doc.bounds(), |sf| d.doc.bounds().union(&sf.content_bounds()));
+        let area = camera_raw_cmd_area(&d.doc, id, p);
         if raw_pixels(area).is_none() {
             return Err(bad(
                 RAW,
@@ -866,7 +913,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p.clone(),
         false,
         false,
-        move |surf, canvas| camera_raw_surface(surf, canvas.union(&surf.content_bounds()), &cr, &camera_raw::DevelopInputs::default()),
+        move |surf, canvas, selection| camera_raw_surface(surf, camera_raw_area(canvas, surf, selection), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )
 }

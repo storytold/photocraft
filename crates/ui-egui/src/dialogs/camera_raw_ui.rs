@@ -1095,3 +1095,126 @@ mod save_images_tests;
 
 #[cfg(test)]
 mod global_default_tests;
+
+#[cfg(test)]
+mod selection_area_tests {
+    use super::*;
+
+    const W: i32 = 800;
+    const H: i32 = 600;
+    const SX: i32 = 300;
+    const SY: i32 = 260;
+    const SW: i32 = 300;
+    const SH: i32 = 140;
+
+    fn grey_app() -> (Box<PhotocraftApp>, egui::Context) {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": W, "height": H, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        (app, ctx)
+    }
+
+    fn settle_preview(app: &mut PhotocraftApp) {
+        for _ in 0..400 {
+            crate::canvas::testing::frame(app);
+            if app.raw.as_ref().is_some_and(|s| !s.source.pending() && s.source.developed().is_some()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("RAW Develop preview did not settle");
+    }
+
+    #[test]
+    fn preview_on_selected_pixel_layer_centres_vignette_on_selection_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        settle_preview(&mut app);
+
+        let info = describe(&app);
+        assert_eq!(info["sourceSize"], json!([SW, SH]), "preview picture size is the selection rectangle");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (SW as usize, SH as usize), "300×140 selection fits 1:1 in the proxy");
+
+        let preview_tl = developed.processed[0][0];
+        let preview_mid = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        let preview_br = developed.processed[(ph - 1) * pw + (pw - 1)][0];
+        assert!(preview_tl < 0.15, "preview top-left corner darkens strongly: {preview_tl}");
+        assert!(preview_br < 0.15, "preview bottom-right corner darkens strongly: {preview_br}");
+        assert!((preview_mid - 0.5).abs() < 0.02, "preview middle stays unchanged: {preview_mid}");
+
+        // Commit via OK and compare the preview pixels with the committed layer pixels.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (pw / 2, ph / 2), (pw - 1, ph - 1), (pw / 4, ph / 4)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(SX + dx as i32, SY + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "preview vs commit mismatch at selection offset ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_feathered_selection_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH, "feather": 12})).unwrap();
+        let bounds = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
+        open(&mut app, &ctx).unwrap();
+        settle_preview(&mut app);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([bounds.width(), bounds.height()]));
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(dx, dy) in &[(0usize, 0usize), (16, 16), (pw / 2, ph / 2), (pw - 16, ph - 16)] {
+            let preview_px = developed.processed[dy * pw + dx][0];
+            let committed_px = surf.rgba(bounds.x0 + dx as i32, bounds.y0 + dy as i32)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "feathered preview vs commit mismatch at ({dx}, {dy}): {preview_px} vs {committed_px}");
+        }
+    }
+
+    #[test]
+    fn preview_on_smart_object_with_selection_keeps_whole_picture_and_matches_commit() {
+        let (mut app, ctx) = grey_app();
+        app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
+        open(&mut app, &ctx).unwrap();
+        settle_preview(&mut app);
+
+        assert_eq!(describe(&app)["sourceSize"], json!([W, H]), "smart object preview keeps the whole picture");
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
+        settle_preview(&mut app);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        let developed = source.developed().unwrap();
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (W as usize, H as usize));
+        // Selection upper-left (300, 260) is near the canvas centre, so it stays bright on a Smart Object.
+        let preview_sel_tl = developed.processed[SY as usize * pw + SX as usize][0];
+        assert!(preview_sel_tl > 0.4, "smart object preview keeps near-centre pixel bright: {preview_sel_tl}");
+
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        let st = app.session.active().unwrap();
+        let surf = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap();
+        for &(x, y) in &[(0, 0), (SX, SY), (SX + SW / 2, SY + SH / 2), (SX + SW - 1, SY + SH - 1)] {
+            let preview_px = developed.processed[y as usize * pw + x as usize][0];
+            let committed_px = surf.rgba(x, y)[0];
+            assert!((preview_px - committed_px).abs() < 0.02, "smart object preview vs commit mismatch at ({x}, {y}): {preview_px} vs {committed_px}");
+        }
+    }
+}

@@ -116,11 +116,8 @@ fn box_average(surf: &photocraft_raster::Surface, area: Rect, k: usize) -> Vec<[
     proxy
 }
 
-/// What the preview develops, and its size: the engine filter domain, including pixels outside the
-/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
-/// committed result.
-pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
-    let area = canvas.union(&surf.content_bounds());
+/// Checks that `area` fits the preview size bounds and returns `(area, width, height)`.
+fn bounded_area(area: Rect) -> Result<(Rect, usize, usize), String> {
     let width = area.x1.checked_sub(area.x0).filter(|n| (1..=1_048_576).contains(n));
     let height = area.y1.checked_sub(area.y0).filter(|n| (1..=1_048_576).contains(n));
     let (Some(w), Some(h)) = (width, height) else {
@@ -131,6 +128,13 @@ pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> R
         return Err("RAW Develop preview bounds are too large".into());
     }
     Ok((area, w, h))
+}
+
+/// What the preview develops, and its size: the engine filter domain, including pixels outside the
+/// canvas, since spatial Camera Raw stages (vignette, grain, local contrast) must agree with the
+/// committed result.
+pub(super) fn preview_area(canvas: Rect, surf: &photocraft_raster::Surface) -> Result<(Rect, usize, usize), String> {
+    bounded_area(canvas.union(&surf.content_bounds()))
 }
 
 /// `area` of `surf` (`w`×`h`) box-averaged down to at most [`PROXY_SIDE`] pixels on its long side:
@@ -247,7 +251,13 @@ fn open_session(
     let name = st.doc.layer(layer).map(|l| l.name.clone()).unwrap_or_default();
     // The engine derives the same value for the command (`lens_cmds::camera_raw_cmd`).
     let encoding_gamma = photocraft_engine::lens_cmds::encoding_gamma(&st.doc);
-    let (area, w, h) = preview_area(canvas, &surf)?;
+    // Use the engine's filter area so spatial stages (vignette, grain, local contrast, and future
+    // masks/spots/geometry) match what OK commits (#28758).
+    let area = match (&coverage, &target) {
+        (Coverage::Selection, Target::NewFilter(destination)) => photocraft_engine::lens_cmds::camera_raw_filter_area(&st.doc, layer, &surf, destination),
+        _ => canvas.union(&surf.content_bounds()),
+    };
+    let (area, w, h) = bounded_area(area)?;
     let (proxy, pw, ph, k) = box_proxy(&surf, area, w, h);
     // Coverage at the centre of each proxy block.
     let sample = |value: &dyn Fn(i32, i32) -> f32| {
