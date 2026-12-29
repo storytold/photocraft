@@ -391,6 +391,29 @@ fn a_press_with_space_down_goes_to_the_hand_and_leaves_the_curvature_path_waitin
     assert_eq!(steps(&app), n);
 }
 
+/// #33419: a Hand held by a key of its own is no stale Space hold: a press while it is down is the Hand's, and the
+/// Curvature Pen's path stays in the document, where a save finds it.
+#[test]
+fn a_press_with_a_rebound_hand_key_down_leaves_the_curvature_path_waiting() {
+    let mut app = app(Tool::CurvaturePen);
+    app.run("edit.keyboardShortcuts", json!({"set": {"tools.temporary.hand": "Q"}})).unwrap();
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    let n = steps(&app);
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let key = |pressed| egui::Event::Key { key: egui::Key::Q, physical_key: Some(egui::Key::Q), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), key(true)]);
+    assert!(app.canvas_tools.momentary.held().is_some(), "the rebound key holds the Hand");
+    testing::raw_frame(&mut app, vec![button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    assert!(app.ui.pen.is_none(), "the Hand took the press");
+    assert_eq!(path(&app, "work"), original);
+    assert_eq!(steps(&app), n);
+}
+
 /// #33419: the Paths panel's "layer" is the layer's own path (a targeted vector mask) unless it was recorded as the saved
 /// path of that name, so a press carries a draft of the saved "layer" on only while that one is selected.
 #[test]
