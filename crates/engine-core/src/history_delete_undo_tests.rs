@@ -442,3 +442,25 @@ fn a_deletion_later_steps_of_the_action_forgot_stays_forgotten() {
     play(&mut s, vec![("history.deleteState", json!({"state": 2})), ("image.adjustments.invert", json!({})), ("image.adjustments.invert", json!({}))]);
     assert!(!s.active().unwrap().history.is_deleted(), "no deletion is held after the action");
 }
+
+/// Review of #34317: an action that deletes a state, makes steps that leave the document as it was (forgetting that
+/// deletion) and then deletes a snapshot: after the action Undo takes back the snapshot deletion, not the state one.
+#[test]
+fn after_an_action_undo_takes_back_its_snapshot_deletion_not_a_forgotten_state_deletion() {
+    let mut s = session(4, true);
+    let first = s.active().unwrap().snapshots()[0].id;
+    play(
+        &mut s,
+        vec![
+            ("history.deleteState", json!({"state": 2})),
+            ("image.adjustments.invert", json!({})),
+            ("image.adjustments.invert", json!({})),
+            ("history.deleteSnapshot", json!({"snapshot": first})),
+        ],
+    );
+    let rows_after = row_ids(&s);
+    assert!(s.active().unwrap().snapshots().is_empty(), "the snapshot is deleted");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.active().unwrap().snapshots().len(), 1, "Undo brings the snapshot back");
+    assert_eq!(row_ids(&s), rows_after, "and leaves the states as they were");
+}

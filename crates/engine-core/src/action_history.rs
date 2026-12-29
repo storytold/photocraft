@@ -244,6 +244,16 @@ pub(crate) fn forget_released_deletions(s: &mut Session) {
     }
 }
 
+/// Both lists hold the same History panel deletion: the same deleted states or the same deleted snapshot.
+fn same_deletion(a: Option<&photocraft_ops::Deleted>, b: Option<&photocraft_ops::Deleted>) -> bool {
+    use photocraft_ops::DeletedRows::{Snapshot, States};
+    match (a.map(|d| &d.rows), b.map(|d| &d.rows)) {
+        (Some(States { state: a, .. }), Some(States { state: b, .. })) => a == b,
+        (Some(Snapshot { id: a, .. }), Some(Snapshot { id: b, .. })) => a == b,
+        _ => false,
+    }
+}
+
 /// Fold ordinary edits while retaining real Clear History and irreversible purge boundaries.
 fn consolidate(s: &mut Session, group: &ActionHistory) {
     for before in &group.before {
@@ -277,10 +287,15 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 Arc::make_mut(&mut doc).canvas_state = canvas_state;
             }
             *st.doc_mut() = doc;
-            // The list goes back to the boundary's. A History panel deletion it held that a later step of the action
-            // forgot stays forgotten: Undo must not take it back after the action.
-            if !st.history.is_deleted() {
+            // The list goes back to the boundary's. A History panel deletion it held that the live list no longer holds
+            // (a later step of the action forgot it, or another deletion replaced it) stays forgotten: Undo must not take
+            // it back after the action.
+            if !same_deletion(history.deleted(), st.history.deleted()) {
                 let _ = history.take_deleted();
+                // A snapshot deletion the action made stands apart from the list's rows: Undo still takes it back.
+                if let Some(live) = st.history.deleted().filter(|d| matches!(d.rows, photocraft_ops::DeletedRows::Snapshot { .. })) {
+                    history.hold_deleted(live.clone());
+                }
             }
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
