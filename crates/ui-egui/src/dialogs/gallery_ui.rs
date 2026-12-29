@@ -22,7 +22,7 @@ use craft::imaging::ui::wide_angle::PreviewDone;
 use craft::ui::canvas::{PixelRect, RasterSource};
 use craft::ui::dialog::HostedWorkspace;
 use craft::ui::dialog::{DialogId, DialogResult};
-use craft::ui::patterns::form_dialogs::{Param, ParamKind};
+use craft::ui::patterns::form_dialogs::{FieldValue, Param, ParamKind};
 use craft::ui::primitives::textures::{Revision, ThumbRender, ThumbRequest, ThumbSource};
 use craft::ui::runtime::env::{Label, UnitKind};
 use craft::ui::runtime::pending::Job;
@@ -132,7 +132,8 @@ impl FilterCatalog for PcCatalog {
 
     fn filter(&self, key: &str) -> Option<CatalogFilter> {
         let f = GalleryFilter::from_key(key)?;
-        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().map(named).collect();
+        // The seed of a random pattern is no setting of the window: every run draws a new one.
+        let mut params: Vec<Param> = Param::parse_list(f.params_doc()).into_iter().filter(|p| p.key != "seed").map(named).collect();
         // The registry notation leaves colour values as `json`, which the parser drops; the effect's own colour is a
         // swatch row (the foreground and background are the session's, set by `uses_colors`).
         if f.params_doc().contains("\"glowColor\":json") {
@@ -155,10 +156,14 @@ pub(crate) struct PcGallerySource {
     thumb_revision: Revision,
     catalog: PcCatalog,
     preview: SharedPicture,
+    /// The seed of the random patterns, drawn when the window opens, so that OK applies the previewed ones.
+    drawn_seed: u32,
+    /// The param it goes into: a smart filter keeps its patterns, a new run is recorded without them.
+    seed_key: &'static str,
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision, smart_filter: bool) -> Self {
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
@@ -170,6 +175,8 @@ impl PcGallerySource {
             thumb_revision,
             catalog: PcCatalog,
             preview,
+            drawn_seed: photocraft_engine::filters_ext::fresh_seed(),
+            seed_key: if smart_filter { "seed" } else { photocraft_engine::filters_ext::DRAWN_SEED },
         }
     }
 
@@ -177,12 +184,29 @@ impl PcGallerySource {
     pub(crate) fn command_params(&self, effects: &[EffectLayer]) -> Value {
         let mut effects = serde_json::to_value(effects).unwrap_or(Value::Null);
         map_glow_colors(&mut effects, egui::ecolor::linear_from_gamma);
+        self.seed_patterns(&mut effects);
         let p = json!({
             "effects": effects,
             "foreground": self.foreground,
             "background": self.background,
         });
         crate::distort_ui::with_filter_target(p, &self.target)
+    }
+
+    /// Gives every effect that draws a random pattern the seed drawn for this window, moved on for a filter that is in the
+    /// stack more than once. An effect that has a seed keeps it.
+    fn seed_patterns(&self, effects: &mut Value) {
+        let mut earlier: Vec<String> = Vec::new();
+        for effect in effects.as_array_mut().into_iter().flatten() {
+            let Some(filter) = effect["filter"].as_str().filter(|key| photocraft_engine::gallery_cmds::draws_new_pattern(key)).map(str::to_string) else {
+                continue;
+            };
+            let nth = earlier.iter().filter(|key| **key == filter).count() as u32;
+            earlier.push(filter);
+            if let Some(params) = effect["params"].as_object_mut() {
+                params.entry(self.seed_key).or_insert_with(|| json!(self.drawn_seed.wrapping_add(nth).max(1)));
+            }
+        }
     }
 }
 
@@ -544,7 +568,12 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
         .ok_or("the smart object's contents are unavailable (missing linked file?)")?;
     let fg = colour_param(&p, "foreground").unwrap_or(app.session.tools.foreground);
     let bg = colour_param(&p, "background").unwrap_or(app.session.tools.background);
-    open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
+    let mut effects = effects_from(&p, &PcCatalog);
+    // A smart filter from before the patterns were random has no seed: with seed 0 it keeps its look.
+    for effect in effects.iter_mut().filter(|e| photocraft_engine::gallery_cmds::draws_new_pattern(&e.filter) && !e.fields.contains("seed")) {
+        effect.fields.set("seed", FieldValue::Json(json!(0)));
+    }
+    open_on(app, layer, src, json!("pixels"), effects, [fg, bg], Some(index))
 }
 
 fn open_on(
@@ -566,7 +595,7 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision, smart_filter.is_some()));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

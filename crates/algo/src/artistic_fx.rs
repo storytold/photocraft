@@ -733,8 +733,7 @@ fn glass_colour(p: Px) -> Px {
 }
 /// The cell under `(x, y)`, in [`voronoi`]'s form: `d2 - d1` is twice the distance to the nearest
 /// border between cells or edge of `frame`, and the point is the cell's.
-fn glass_at(x: f32, y: f32, cell: f32, frame: Rect) -> (f32, f32, (f32, f32)) {
-    let seed = 241;
+fn glass_at(x: f32, y: f32, cell: f32, seed: u32, frame: Rect) -> (f32, f32, (f32, f32)) {
     let (d1, _, p) = voronoi(x, y, cell, seed);
     let (cx, cy) = ((p.0 / cell).floor() as i32, (p.1 / cell).floor() as i32);
     let mut edge = frame_distance(x, y, frame);
@@ -1404,8 +1403,8 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let l = channel_mean(&win.c[i]);
-                let cn = strokes(x, y, (1, 1), 9.0, 0.9, 121) - 0.5;
-                let kn = strokes(x, y, (1, -1), 9.0, 0.9, 122) - 0.5;
+                let cn = strokes(x, y, (1, 1), 9.0, 0.9, e.noise(121)) - 0.5;
+                let kn = strokes(x, y, (1, -1), 9.0, 0.9, e.noise(122)) - 0.5;
                 let cc = smoothstep(0.25, 0.6, (1.0 - l) * (0.4 + ca * 1.2) + cn * (0.6 + pr * 0.4) - 0.15);
                 let kc = smoothstep(0.25, 0.6, l * (0.4 + ch * 1.2) + kn * (0.6 + pr * 0.4) - 0.15);
                 win.c[i] = mix(mix(mid, fg, cc), bg, kc * (1.0 - cc));
@@ -1453,7 +1452,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let mut n: Vec<f32> = (0..win.c.len())
                 .map(|i| {
                     let (x, y) = win.xy(i);
-                    hash01(x, y, 0, 151)
+                    hash01(x, y, 0, e.noise(151))
                 })
                 .collect();
             line_blur(&mut n, 1, w, h, direction(e.choice("strokeDirection")), r);
@@ -1523,7 +1522,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let (gx, gy) = sobel(&m, w, h);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let n = (hash01(x, y, 0, 161) - 0.5) * gr * 0.3;
+                let n = (hash01(x, y, 0, e.noise(161)) - 0.5) * gr * 0.3;
                 let f = shade(gx[i], gy[i], light_dir("topLeft"), rel * 6.0).clamp(0.0, 2.0);
                 win.c[i] = map(mix(fg, bg, m[i]), |v| (v + n) * f);
             }
@@ -1561,7 +1560,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let paper = mix(bg, fg, bl * 0.6);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let n = 0.5 * hash01(x, y, 0, 171) + 0.5 * vnoise(x as f32 / 1.8, y as f32 / 1.8, 172);
+                let n = 0.5 * hash01(x, y, 0, e.noise(171)) + 0.5 * vnoise(x as f32 / 1.8, y as f32 / 1.8, e.noise(172));
                 let t = (1.0 - channel_mean(&win.c[i])) + (n - 0.5) * (0.4 + den * 1.2);
                 win.c[i] = mix(paper, ink_c, smoothstep(0.45, 0.55, t));
             }
@@ -1583,7 +1582,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             let aa = 0.25 / con;
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let t = l[i] + (fbm(x as f32 / 2.0, y as f32 / 2.0, 181) - 0.5) * rough;
+                let t = l[i] + (fbm(x as f32 / 2.0, y as f32 / 2.0, e.noise(181)) - 0.5) * rough;
                 win.c[i] = mix(bg, fg, smoothstep(bal + aa, bal - aa, t));
             }
         }
@@ -1595,7 +1594,7 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
             line_blur3(&mut win.c, w, h, (0, 1), r);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let fib = strokes(x, y, (1, 0), fl, 1.0, 191).max(strokes(x, y, (0, 1), fl, 1.0, 192));
+                let fib = strokes(x, y, (1, 0), fl, 1.0, e.noise(191)).max(strokes(x, y, (0, 1), fl, 1.0, e.noise(192)));
                 win.c[i] = map(win.c[i], |v| (v * (0.85 + 0.25 * fib) - 0.5) * (co * 1.6 + 0.2) + 0.5 + (br - 0.5) * 0.8);
             }
         }
@@ -1605,8 +1604,9 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, ctx: &Ctx) -> bool {
 }
 
 /// Patchwork's relief, lit from the top: a dark groove along every horizontal grid line, a bright
-/// rim just below it and a faint fall-off down the rest of the square. `rel` is Relief in 0..=1.
-fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
+/// rim just below it and a faint fall-off down the rest of the square. `rel` is Relief in 0..=1,
+/// `seed` the random differences between squares.
+fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32, seed: u32) -> Px {
     if rel <= 0.0 {
         return col;
     }
@@ -1614,7 +1614,7 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     let half = (size * 0.11).max(0.6);
     // The square and the row inside it come from the integer pixel, as the squares themselves do.
     let v = y.rem_euclid(size as i32) as f32 + 0.5;
-    let strength = rel * (0.8 + 0.4 * hash01(x.div_euclid(size as i32), y.div_euclid(size as i32), 0, 231));
+    let strength = rel * (0.8 + 0.4 * hash01(x.div_euclid(size as i32), y.div_euclid(size as i32), 0, seed));
     let (shading, lit) = if v.min(size - v) < half {
         (-1.25 * strength, false)
     } else if v < 3.0 * half {
@@ -1632,7 +1632,7 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
     let peak = col[0].max(col[1]).max(col[2]);
     // The small constant keeps the fade continuous at black, where the saturation is 0 / 0.
     let sat = clamp01((peak - col[0].min(col[1]).min(col[2])) / (peak.max(0.0) + 0.002));
-    let lift = if lit { 0.5 * rel * hash01(x, y, 1, 231) * (1.0 - clamp01(peak)).powi(3) * (1.0 - sat) } else { 0.0 };
+    let lift = if lit { 0.5 * rel * hash01(x, y, 1, seed) * (1.0 - clamp01(peak)).powi(3) * (1.0 - sat) } else { 0.0 };
     // A color already over 1 (32-bit float) is never scaled up: its brightest channel stays within
     // its own value, so huge values cannot overflow.
     let scale = (1.0 + shading).clamp(0.0, if peak > 1.0 { 1.0 } else { f32::MAX });
@@ -1713,7 +1713,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let cell = sp * 1.3 + 1.0;
             let width = 0.8 + dep * 0.8;
             let crack = |x: f32, y: f32| {
-                let (d1, d2, _) = voronoi(x, y, cell, 201);
+                let (d1, d2, _) = voronoi(x, y, cell, e.noise(201));
                 1.0 - smoothstep(0.0, width, d2 - d1)
             };
             for i in 0..win.c.len() {
@@ -1730,46 +1730,47 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             let ty = e.choice("grainType");
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
+                let hc = |c: u32| hash01(x, y, c, e.noise(211)) - 0.5;
                 let p = win.c[i];
                 let q = match ty {
                     "soft" => {
                         // Bell-shaped noise (Box-Muller): most pixels stay close, a few move far.
                         let bell = |c: u32| {
-                            let radius = (-2.0 * (1.0 - hash01(x, y, c, 218)).ln()).sqrt();
-                            radius * (2.0 * PI * hash01(x, y, c, 219)).cos()
+                            let radius = (-2.0 * (1.0 - hash01(x, y, c, e.noise(218))).ln()).sqrt();
+                            radius * (2.0 * PI * hash01(x, y, c, e.noise(219))).cos()
                         };
                         let sd = it * 0.1875;
                         [p[0] + bell(0) * sd, p[1] + bell(1) * sd, p[2] + bell(2) * sd]
                     }
                     "sprinkles" => {
-                        if hash01(x, y, 3, 211) < it {
+                        if hash01(x, y, 3, e.noise(211)) < it {
                             bg
                         } else {
                             p
                         }
                     }
-                    "clumped" => map(p, |v| v + (vnoise(x as f32 / 2.0, y as f32 / 2.0, 212) - 0.5) * it * 1.2),
+                    "clumped" => map(p, |v| v + (vnoise(x as f32 / 2.0, y as f32 / 2.0, e.noise(212)) - 0.5) * it * 1.2),
                     "contrasty" => map(p, |v| (v - 0.5) * (1.0 + it * 2.0) + 0.5 + hc(4) * it * 0.5),
                     "enlarged" => {
                         let (fx, fy) = (x as f32 / 3.0, y as f32 / 3.0);
-                        [p[0] + (vnoise(fx, fy, 213) - 0.5) * it, p[1] + (vnoise(fx, fy, 214) - 0.5) * it, p[2] + (vnoise(fx, fy, 215) - 0.5) * it]
+                        [
+                            p[0] + (vnoise(fx, fy, e.noise(213)) - 0.5) * it,
+                            p[1] + (vnoise(fx, fy, e.noise(214)) - 0.5) * it,
+                            p[2] + (vnoise(fx, fy, e.noise(215)) - 0.5) * it,
+                        ]
                     }
                     "stippled" => {
                         // Two colours only. The share of background dots follows the middle of the
                         // largest and smallest channel: a few even in black, all from 3/4 up.
                         let mid = (p[0].max(p[1]).max(p[2]) + p[0].min(p[1]).min(p[2])) / 2.0;
                         let share = 0.08 + 0.92 * clamp01((mid - 0.25) * 2.0);
-                        if hash01(x, y, 5, 211) < share { bg } else { fg }
+                        if hash01(x, y, 5, e.noise(211)) < share { bg } else { fg }
                     }
-                    "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
-                    "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
+                    "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, e.noise(216)) - 0.5) * it),
+                    "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, e.noise(217)) - 0.5) * it),
                     "speckle" => {
-                        if hash01(x, y, 6, 211) < it * 0.1 {
-                            mix(p, fg, 0.85)
-                        } else {
-                            p
-                        }
+                        // The one type that stays the same on every run (#28862).
+                        if hash01(x, y, 6, 211) < it * 0.1 { mix(p, fg, 0.85) } else { p }
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };
@@ -1779,8 +1780,8 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::MosaicTiles => {
             let (ts, gw, lg) = (g("tileSize"), g("groutWidth"), g("lightenGrout") / 10.0);
             let edge = |x: f32, y: f32| {
-                let jx = x + (vnoise(x / ts * 0.7, y / ts * 0.7, 221) - 0.5) * ts * 0.3;
-                let jy = y + (vnoise(x / ts * 0.7, y / ts * 0.7, 222) - 0.5) * ts * 0.3;
+                let jx = x + (vnoise(x / ts * 0.7, y / ts * 0.7, e.noise(221)) - 0.5) * ts * 0.3;
+                let jy = y + (vnoise(x / ts * 0.7, y / ts * 0.7, e.noise(222)) - 0.5) * ts * 0.3;
                 let (u, v) = (jx.rem_euclid(ts), jy.rem_euclid(ts));
                 u.min(ts - u).min(v.min(ts - v))
             };
@@ -1813,9 +1814,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                 let (u, v) = (x.rem_euclid(size as i32) as f32 + 0.5, y.rem_euclid(size as i32) as f32 + 0.5);
                 let near = u.min(size - u).min(v.min(size - v));
                 // Squares of one colour still differ by a few levels.
-                let jitter = (hash01(bx, by, 1, 231) - 0.5) * 0.02;
+                let jitter = (hash01(bx, by, 1, e.noise(231)) - 0.5) * 0.02;
                 let k = (1.0 + jitter) * (1.0 - depth * (1.0 - near / line).max(0.0));
-                win.c[i] = patch_relief(map(patch_lift(c), |v| v * k), (x, y), size, rel);
+                win.c[i] = patch_relief(map(patch_lift(c), |v| v * k), (x, y), size, rel, e.noise(231));
             }
         }
         F::StainedGlass => {
@@ -1831,7 +1832,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (d1, d2, p) = glass_at(fx, fy, cell, b);
+                let (d1, d2, p) = glass_at(fx, fy, cell, e.noise(241), b);
                 let border = smoothstep(bt * 0.5 + 0.6, bt * 0.5 - 0.4, (d2 - d1) * 0.5);
                 // Light added to the plain picture colour from the middle of the picture, fading in a
                 // straight line. It stops at white and leaves values already above white (32-bit) as

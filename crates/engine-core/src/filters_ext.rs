@@ -51,27 +51,38 @@ pub const DRAWN_SEED: &str = "_drawnSeed";
 /// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
 /// run with seed 0 (the journal keeps the step as it was called, so a recorded step stays random and
 /// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
-/// the same pattern. An explicit seed is kept, so it stays reproducible.
+/// the same pattern. An explicit seed is kept, so it stays reproducible. Every gallery effect that
+/// draws a pattern has a seed of its own (#28820, #28862).
 pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
-    if !draws_new_pattern(id) {
-        return;
+    if draws_new_pattern(id) {
+        draw_seed(p);
     }
-    let explicit = seed(p) != 0;
+    crate::gallery_cmds::seeded_params(id, p).into_iter().for_each(draw_seed);
+}
+
+fn draw_seed(p: &mut Value) {
+    let seed = pattern_seed(p).unwrap_or_else(fresh_seed);
     if let Value::Object(m) = p {
-        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
-        if !explicit {
-            m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
-        }
+        m.remove(DRAWN_SEED);
+        m.insert("seed".into(), json!(seed));
     }
+}
+
+/// The seed `p` names for a random pattern: its own, else the one its dialog drew. `None` when it names neither.
+pub(crate) fn pattern_seed(p: &Value) -> Option<u32> {
+    let drawn = || p.get(DRAWN_SEED).and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    Some(seed(p)).filter(|v| *v != 0).or_else(drawn).filter(|v| *v != 0)
 }
 
 /// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
 /// its dialog drew, so a repeat draws a new pattern (#27685).
 pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
-    if draws_new_pattern(id)
-        && let Value::Object(m) = p
-    {
-        m.remove(DRAWN_SEED);
+    let forget = |p: &mut Value| p.as_object_mut().map(|m| m.remove(DRAWN_SEED));
+    if draws_new_pattern(id) {
+        forget(p);
+    }
+    for effect in crate::gallery_cmds::seeded_params(id, p) {
+        forget(effect);
     }
 }
 

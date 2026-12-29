@@ -671,3 +671,81 @@ fn the_gallery_edits_an_alpha_channel_over_an_adjustment_layer() {
     assert_ne!(plane(&app), before);
     assert!(app.session.active().unwrap().doc.layers == layers, "the layers are untouched");
 }
+
+/// The active layer's pixels, a smart object's as rendered.
+fn layer_pixels(app: &PhotocraftApp) -> Vec<f32> {
+    let st = app.session.active().unwrap();
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().read_region(st.doc.bounds())
+}
+
+/// What the open gallery previews at full size.
+fn previewed(app: &PhotocraftApp) -> Vec<f32> {
+    let source = source_of(app);
+    let params = source.command_params(&effects_of(app));
+    preview_pixels(&source.src, source.canvas, &params, source.canvas, 1, &Interrupt::NONE).unwrap().read_region(source.canvas)
+}
+
+fn close(app: &mut PhotocraftApp, how: &str) {
+    let ctx = app.ctx().clone();
+    ui(app, json!({how: true})).unwrap();
+    take(app, &ctx);
+    assert!(app.gallery.is_none() && !app.ui.status_error, "{}", app.ui.status);
+}
+
+/// #28820, #28862: OK applies the random patterns the preview shows, and the window draws others the next time.
+#[test]
+fn random_patterns_are_applied_as_previewed_and_drawn_anew_the_next_time() {
+    let mut app = app();
+    open(&mut app).unwrap();
+    ui(&mut app, json!({"filter": "graphicPen"})).unwrap();
+    ui(&mut app, json!({"add": true})).unwrap();
+    ui(&mut app, json!({"filter": "grain"})).unwrap();
+    assert!(!describe(&app).unwrap().to_string().to_lowercase().contains("seed"), "the window shows no seed");
+    let shown = previewed(&app);
+    close(&mut app, "commit");
+    assert_eq!(layer_pixels(&app), shown);
+    let (_, step) = app.session.journal.last().cloned().unwrap();
+    assert!(!step.to_string().to_lowercase().contains("seed"), "a recorded step stays random: {step}");
+    app.run("edit.undo", json!({})).unwrap();
+    app.run("filter.lastFilter", json!({})).unwrap();
+    assert_ne!(layer_pixels(&app), shown, "Last Filter draws new patterns");
+    app.run("edit.undo", json!({})).unwrap();
+    open(&mut app).unwrap();
+    assert_ne!(previewed(&app), shown, "the next opening draws new patterns");
+    close(&mut app, "cancel");
+}
+
+/// A smart filter opened again keeps its patterns, also one from before they had a seed. An effect added to it gets its own.
+#[test]
+fn a_smart_filter_opened_again_keeps_its_random_patterns() {
+    let mut app = app();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app.run(KEY, json!({"effects": [{"filter": "graphicPen", "params": {}}]})).unwrap();
+    let layer = app.session.active().unwrap().active_layer.unwrap();
+    let stored = |app: &PhotocraftApp| match &app.session.active().unwrap().doc.layer(layer).unwrap().content {
+        photocraft_doc::LayerContent::Smart(sm) => sm.smart_filters[0].params["effects"].clone(),
+        _ => panic!("not a smart object"),
+    };
+    for older in [false, true] {
+        if older {
+            let params = json!({"effects": [{"filter": "graphicPen", "params": {}}]});
+            app.run("layer.smartFilter.setParams", json!({"index": 0, "params": params, "replace": true})).unwrap();
+        }
+        let before = layer_pixels(&app);
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        assert_eq!(previewed(&app), before, "older: {older}");
+        close(&mut app, "commit");
+        assert_eq!(layer_pixels(&app), before, "older: {older}");
+        open_smart_filter(&mut app, layer, 0).unwrap();
+        ui(&mut app, json!({"add": true})).unwrap();
+        ui(&mut app, json!({"filter": "notePaper"})).unwrap();
+        let shown = previewed(&app);
+        close(&mut app, "commit");
+        assert_eq!(layer_pixels(&app), shown, "older: {older}");
+        let effects = stored(&app);
+        let seeds: Vec<f64> = ["graphicPen", "notePaper"]
+            .map(|key| effects.as_array().unwrap().iter().find(|e| e["filter"] == key).unwrap()["params"]["seed"].as_f64().unwrap())
+            .to_vec();
+        assert_eq!((seeds[0] == 0.0, seeds[1] == 0.0), (older, false), "{effects}");
+    }
+}
