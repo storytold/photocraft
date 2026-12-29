@@ -38,6 +38,10 @@ pub struct SliceUi {
     pub selected: Option<usize>,
     /// Slice Select options bar › Hide Auto Slices.
     pub hide_auto: bool,
+    /// The slice New Layer Based Slice selected last, with its document. `selected` is a number, which can name another
+    /// slice after an edit or in another document (#30829).
+    #[serde(skip)]
+    pub layer_slice: Option<(photocraft_doc::DocId, u32)>,
     /// The slice a Move or Resize gesture is dragging, with its proposed rectangle: the overlay paints
     /// the items it is given, so the gesture's value is fed back until it ends.
     #[serde(skip)]
@@ -478,7 +482,10 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
-    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
+    // Without a slice tool only the slice New Layer Based Slice selected shows as selected (#30829), while it still is.
+    let passive = app.ui.slices.layer_slice.filter(|(document, _)| own && !tool_on && *document == id).map(|(_, slice)| slice);
+    let still_selected = |n: &usize| passive.is_some() && items.iter().any(|item| item.number == *n && item.id == passive);
+    if let Some(n) = app.ui.slices.selected.filter(|n| tool_on || still_selected(n)) {
         overlay = overlay.selected_slice(n);
     }
     let shown = overlay.show_at(ui, at);
@@ -692,6 +699,18 @@ pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
         app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
     app.ui.slices.selected = number;
     app.canvas_tools.slice.selected(number);
+}
+
+/// Selects the slice New Layer Based Slice made (#30829), from the command's result `made`. Several slices made at once
+/// keep the selection as it was: which one the reference application selects then was not measured (#30563).
+pub(crate) fn select_new_layer_slice(app: &mut PhotocraftApp, made: &Value) {
+    let Some(first) = made.get("slice").and_then(Value::as_u64) else { return };
+    // The active layer's slice has the first of the new ids, which are the highest ones.
+    let several = app.session.active().is_some_and(|st| st.doc.slices.list.iter().any(|slice| u64::from(slice.id) > first));
+    if !several {
+        select_stored(app, Some(first));
+        app.ui.slices.layer_slice = app.session.active().map(|st| st.doc.id).zip(u32::try_from(first).ok());
+    }
 }
 
 /// The engine command and params a slice-menu row runs on display number `number`, which goes by its stored id, or as
@@ -997,6 +1016,9 @@ mod options_unchanged_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+mod layer_slice_selected_tests;
 
 #[cfg(test)]
 #[path = "slice_ui/select_locked_alert_tests.rs"]
