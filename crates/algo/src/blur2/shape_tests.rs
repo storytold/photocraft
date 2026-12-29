@@ -83,7 +83,7 @@ fn point_convolution_independent_of_prefix_and_span_accumulation() {
             let actual = shape_blur(&src, out, &ctx, radius, shape);
             // Below half a pixel the kernel is the pixel itself.
             let ri = if radius < 0.5 { 0 } else { radius.ceil() as i32 };
-            let mask = if ri == 0 { Image { rect: Rect::new(0, 0, 1, 1), ch: 1, data: vec![1.0] } } else { coverage(radius, shape_inside(shape)) };
+            let mask = if ri == 0 { Image { rect: Rect::new(0, 0, 1, 1), ch: 1, data: vec![1.0] } } else { coverage(radius, shape_inside(shape)).unwrap() };
             // The shape stands upright where a dot spreads, so the pixel reads its neighbours point-mirrored.
             let points: Vec<(i32, i32, f64)> =
                 (-ri..=ri).flat_map(|y| (-ri..=ri).map(move |x| (x, y))).map(|(x, y)| (x, y, f64::from(mask.get(ri - x, ri - y, 0)))).collect();

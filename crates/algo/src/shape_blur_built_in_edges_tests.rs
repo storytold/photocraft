@@ -91,3 +91,61 @@ fn a_built_in_kernel_fits_into_what_the_memory_check_allows() {
         }
     }
 }
+
+/// A single row of RGBA pixels blurred with a shape of radius 1.
+fn row(pixels: &[[f32; 4]], shape: BlurShape) -> Vec<[f32; 4]> {
+    let rect = Rect::new(0, 0, pixels.len() as i32, 1);
+    let mut src = Image::new(rect, 4);
+    src.data = pixels.concat();
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Rgb, alpha: true };
+    shape_blur(&src, rect, &ctx, 1.0, shape).chunks(4).map(|px| px.try_into().unwrap()).collect()
+}
+
+/// Bright red pixels out of the kernel's reach leave nothing behind in a black one, however low its alpha is.
+#[test]
+fn bright_pixels_out_of_reach_leave_no_trace() {
+    for bright in [1.0, 786_432.0] {
+        for alpha in [1.0, 1.0 / 65_535.0, 0.5f32.powi(20)] {
+            let mut pixels = vec![[bright, 0.0, 0.0, 1.0]; 128];
+            pixels.extend(vec![[bright * 0.7, 0.0, 0.0, 1.0]; 64]);
+            pixels.push([0.5f32.powi(24), 0.0, 0.0, 1.0]);
+            pixels.extend([[0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, alpha], [0.0; 4]]);
+            let red = row(&pixels, BlurShape::Triangle)[195][0];
+            assert!(red.abs() < 1e-5, "{bright}, alpha {alpha}: {red}");
+        }
+    }
+}
+
+/// A square sums its rows in the order it always did: values that cancel each other out leave the same rest.
+#[test]
+fn a_square_is_the_one_it_was() {
+    let rect = Rect::new(0, 0, 3, 3);
+    let mut src = Image::new(rect, 1);
+    src.data = [[1e20f32; 3], [-1e20; 3], [1.0; 3]].concat();
+    let ctx = Ctx { bounds: rect, mode: ColorMode::Grayscale, alpha: false };
+    let out = shape_blur(&src, rect, &ctx, 1.0, BlurShape::Square);
+    assert!((out[4] - 1.0 / 3.0).abs() < 1e-6, "{out:?}");
+}
+
+/// Large shapes are sampled in detail near their outline only. That finds the whole outline, the end of the heart's cleft too.
+#[test]
+fn the_samples_left_out_are_far_from_the_outline() {
+    use crate::blur2::shape_inside;
+    use crate::shape_blur::coverage;
+    let all = |inside: &dyn Fn(f32, f32) -> bool, side: usize, x: usize, y: usize| {
+        let at = |p: usize, s: usize| (p as f32 + (s as f32 + 0.5) / 8.0) * 2.0 / side as f32 - 1.0;
+        (0..64).filter(|s| inside(at(x, s % 8), at(y, s / 8))).count() as f32 / 64.0
+    };
+    for shape in SHAPES {
+        let inside = shape_inside(shape);
+        let (radius, side) = (100.0, 201);
+        let mask = coverage(radius, &inside).unwrap();
+        let missed = (0..side * side).find(|i| mask.data[*i] != all(&inside, side, i % side, i / side));
+        assert_eq!(missed, None, "{shape:?}");
+    }
+    let (inside, side) = (shape_inside(BlurShape::Heart), 2001);
+    let mask = coverage(1000.0, &inside).unwrap();
+    for y in 0..side {
+        assert_eq!(mask.data[y * side + 1000], all(&inside, side, 1000, y), "the cleft, row {y}");
+    }
+}
