@@ -326,7 +326,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer) {
         if let Err(e) = app.run("layer.artboard.set", p) {
             app.ui.status = e;
             app.ui.status_error = true;
-        } else if app.ui.tool == crate::state::Tool::Move {
+        } else if crate::panels::layers_events::move_is_current(app) {
             crate::tool_memory::select(app, crate::state::Tool::Artboard);
         }
     }
