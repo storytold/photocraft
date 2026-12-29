@@ -1119,6 +1119,12 @@ fn document_duotone_type(app: &PhotocraftApp) -> Option<&'static str> {
     ["monotone", "duotone", "tritone", "quadtone"].get(duotone.inks.len().checked_sub(1)?).copied()
 }
 
+/// What Filter > Lens Correction opens with where it differs from the command's defaults (`LENS_DOC`).
+const LENS_OPENING_VALUES: [(&str, bool); 3] = [("autoScale", true), ("correctVignette", false), ("correctCA", false)];
+
+/// What the Lens Correction command uses for these keys when a call leaves them out.
+const LENS_COMMAND_VALUES: [(&str, bool); 3] = [("autoScale", false), ("correctVignette", true), ("correctCA", true)];
+
 /// Command-specific open defaults (ruler straighten, warp from layer, …), as JSON by parameter key.
 fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map<String, Value> {
     let mut map = Map::new();
@@ -1163,6 +1169,12 @@ fn command_defaults(app: &PhotocraftApp, command: &str, params: &[Param]) -> Map
         && let Some(path) = crate::menus::targeted_custom_shape_path(app)
     {
         map.insert("path".into(), json!(path));
+    }
+    // Lens Correction opens with Auto Scale and Geometric Distortion on and the other two corrections off (#30706). The
+    // command's own defaults (LENS_DOC) stay, since scripts and recorded steps leave these keys out; a stored smart
+    // filter gets them back in `lens_scale_as_rendered`.
+    if command == photocraft_engine::lens_cmds::LENS {
+        map.extend(LENS_OPENING_VALUES.iter().map(|(key, value)| ((*key).to_owned(), json!(value))));
     }
     if command == "layer.layerStyle.globalLight" {
         global_light_defaults(app, &mut map);
@@ -2402,6 +2414,10 @@ fn lens_scale_as_rendered(params: &mut [Param], recorded: &Map<String, Value>) -
         *p = p.clone().numeric_range(50.0..=max);
     }
     let mut recorded = recorded.clone();
+    // A stored filter that leaves a key out renders with the command's value, not the dialog's opening one (#30706).
+    for (key, value) in LENS_COMMAND_VALUES {
+        recorded.entry(key).or_insert(json!(value));
+    }
     if let Some(scale) = recorded.get("scale").and_then(Value::as_f64) {
         recorded.insert("scale".into(), json!(scale.clamp(50.0, max)));
     }
