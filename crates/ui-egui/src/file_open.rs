@@ -810,6 +810,9 @@ impl PhotocraftApp {
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
+        if let Some(imported) = crate::preset_files_ui::open_dropped(self, f, name) {
+            return imported.map(|()| false);
+        }
         let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
@@ -1255,3 +1258,7 @@ mod web_drop_pane_tests;
 
 #[cfg(test)]
 mod unreadable_alert_tests;
+
+#[cfg(test)]
+#[path = "file_drop_preset_again_tests.rs"]
+mod file_drop_preset_again_tests;

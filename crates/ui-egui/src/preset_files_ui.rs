@@ -116,6 +116,27 @@ pub(crate) fn open_path(app: &mut PhotocraftApp, name: &str) -> Option<Result<()
     Some(native_abr_params(name).and_then(|params| open_with_params(app, name, "brush.presets.importAbr", "brushes", params)))
 }
 
+/// Import a dropped brush or gradient file at once, as a group of its own beside one of its name (#30938); `None` for
+/// other files, which open as from File › Open.
+pub(crate) fn open_dropped(app: &mut PhotocraftApp, file: &craft::ui::runtime::drag::OsFile, name: &str) -> Option<Result<(), String>> {
+    let (cmd, what) = match ext(name).as_str() {
+        "abr" => ("brush.presets.importAbr", "brushes"),
+        "grd" => ("gradient.presets.importGrd", "gradients"),
+        _ => return None,
+    };
+    let path = file.path.as_deref().filter(|path| path.is_absolute()).map(|path| path.to_string_lossy());
+    let params = match (&path, &file.bytes) {
+        (Some(path), _) if what == "brushes" => native_abr_params(path),
+        (Some(path), _) => Ok(json!({"path": path})),
+        (None, Some(bytes)) => Ok(source(name, bytes)),
+        (None, None) => return None,
+    };
+    Some(params.and_then(|params| {
+        let held = held_import(app, path.as_deref().unwrap_or(name), cmd, what, params);
+        run_import(app, held.cmd, held.what, &held.stem, held.params)
+    }))
+}
+
 /// Check the file before asking about an existing group.
 fn native_abr_params(name: &str) -> Result<Value, String> {
     use photocraft_engine::cmd::preset_import_cmds::MAX_ABR_FILE_BYTES;
@@ -136,7 +157,20 @@ fn native_abr_params(name: &str) -> Result<Value, String> {
     params.map_err(|error| format!("{name}: {error}"))
 }
 
-fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut p: Value) -> Result<(), String> {
+fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, p: Value) -> Result<(), String> {
+    let mut held = held_import(app, name, cmd, what, p);
+    // A group of the same name with the user's presets: ask before importing (#10640).
+    if matches!(what, "brushes" | "gradients") {
+        match crate::preset_group_prompt::intercept(app, held)? {
+            Some(unasked) => held = unasked,
+            None => return Ok(()),
+        }
+    }
+    run_import(app, held.cmd, held.what, &held.stem, held.params)
+}
+
+/// The import of the file `name` with the command `cmd`, into the group named after the file.
+fn held_import(app: &PhotocraftApp, name: &str, cmd: &'static str, what: &'static str, mut params: Value) -> crate::preset_group_prompt::Held {
     // Trimmed like the engine trims `group`, so the clash check sees the name the import uses.
     let mut stem = std::path::Path::new(name)
         .file_stem()
@@ -150,20 +184,11 @@ fn open_with_params(app: &mut PhotocraftApp, name: &str, cmd: &'static str, what
         stem.truncate(stem.floor_char_boundary(photocraft_io::abr_map::MAX_GROUP_NAME_BYTES));
         stem.truncate(stem.trim_end().len());
     }
-    p["group"] = json!(stem);
+    params["group"] = json!(stem);
     if what == "brushes" {
-        p["select"] = json!(true);
+        params["select"] = json!(true);
     }
-    // A group of the same name with the user's presets: ask before importing (#10640).
-    if matches!(what, "brushes" | "gradients") {
-        let held = crate::preset_group_prompt::Held { cmd, what, stem, params: p };
-        return match crate::preset_group_prompt::intercept(app, held) {
-            Ok(Some(held)) => run_import(app, held.cmd, held.what, &held.stem, held.params),
-            Ok(None) => Ok(()),
-            Err(e) => Err(e),
-        };
-    }
-    run_import(app, cmd, what, &stem, p)
+    crate::preset_group_prompt::Held { cmd, what, stem, params }
 }
 
 /// Run the import command for a preset file and report it in the status bar.
