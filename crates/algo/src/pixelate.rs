@@ -6,6 +6,10 @@
 use photocraft_geom::Rect;
 
 pub(crate) mod cells;
+#[cfg(test)]
+mod crystallize_cell_count_tests;
+#[cfg(test)]
+mod crystallize_edge_cells_tests;
 mod facet;
 #[cfg(test)]
 mod reference;
@@ -19,7 +23,8 @@ use crate::noise::hash01;
 use crate::{Ctx, MezzotintType};
 
 /// Colour Halftone: each channel is screened at its own angle into dots
-/// whose area follows the channel's ink (1 − value in additive models).
+/// whose area follows the channel's ink (1 − value in additive models, and in Lab, whose L, a and
+/// b are screened as they are: #27350).
 pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angles: [f32; 4]) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
@@ -27,7 +32,6 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     // Cell side such that a full-size dot just covers the cell's corners.
     let cell = rmax * std::f32::consts::SQRT_2;
     let sub = subtractive(ctx);
-    let rgb = via_rgb(ctx);
     let mut res = src.crop(out);
     let b = ctx.bounds;
     let (ox, oy) = (b.x0 as f32, b.y0 as f32);
@@ -36,30 +40,21 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     if clip.is_empty() {
         return res;
     }
-    // Channel value at a point averaged over five taps (for Lab, of the RGB conversion).
+    // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, c: usize| -> f32 {
         let d = cell * 0.25;
         let mut acc = 0.0;
-        let mut px = [0.0f32; MAXC];
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
             // Clamp to the bounds so cells straddling the edge read real pixels.
             let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            if rgb {
-                for (k, p) in px.iter_mut().enumerate().take(n) {
-                    *p = src.get(ix, iy, k);
-                }
-                acc += rgba(ctx, &px[..n])[c];
-            } else {
-                acc += src.get(ix, iy, c);
-            }
+            acc += src.get(ix, iy, c);
         }
         acc / 5.0
     };
     let w = out.width() as usize;
-    let chans = if rgb { 3 } else { cc };
     // Keep cache metadata on the stack; only the optional, bounded tables allocate.
     let mut screens: [Option<screen::Screen>; MAXC] = std::array::from_fn(|c| {
-        if c >= chans {
+        if c >= cc {
             return None;
         }
         let &(s, co) = rot.get(c)?;
@@ -69,7 +64,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = (out.x0 + (i % w) as i32, out.y0 + (i / w) as i32);
         let (fx, fy) = (x as f32 + 0.5 - ox, y as f32 + 0.5 - oy);
-        for (c, v) in vals.iter_mut().enumerate().take(chans) {
+        for (c, v) in vals.iter_mut().enumerate().take(cc) {
             let (s, co) = rot[c];
             // Rotate into screen space.
             let (u, w2) = (fx * co + fy * s, -fx * s + fy * co);
@@ -88,7 +83,7 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                     // the screen cell, not on the output pixel inside that cell.
                     let radius = || {
                         let raw = value(dx, dy, c).clamp(0.0, 1.0);
-                        let ink = if sub && !rgb { raw } else { 1.0 - raw };
+                        let ink = if sub { raw } else { 1.0 - raw };
                         let touch = std::f32::consts::FRAC_PI_4;
                         if ink <= touch {
                             cell * (ink / std::f32::consts::PI).sqrt()
@@ -104,32 +99,29 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
                     cov = cov.max((r - d + 0.5).clamp(0.0, 1.0).min(std::f32::consts::PI * r * r));
                 }
             }
-            *v = if sub && !rgb { cov } else { 1.0 - cov };
+            *v = if sub { cov } else { 1.0 - cov };
         }
-        if rgb {
-            let a = if ctx.alpha { px[n - 1] } else { 1.0 };
-            set_rgba(ctx, px, [vals[0], vals[1], vals[2], a]);
-        } else {
-            px[..cc].copy_from_slice(&vals[..cc]);
-        }
+        px[..cc].copy_from_slice(&vals[..cc]);
     }
     res
 }
 
+/// Spacing of Crystallize's point grid for a Cell Size. One point per Cell Size square makes
+/// cells far larger than the setting suggests, so the grid is tighter (about twice as many
+/// cells), but never below the 2 px the kernels support.
+fn crystallize_spacing(cell_size: f32) -> f32 {
+    (cell_size * 0.7).max(2.0)
+}
+
 /// Crystallize: Voronoi cells around jittered points, each filled with the colour at its
-/// point, as Photoshop's are: cells stay solid, so a black-and-white image (a layer mask
+/// point. Cells stay solid, so a black-and-white image (a layer mask
 /// being distressed) keeps hard edges and its weight instead of greying where cells straddle
-/// an edge. A cell whose point falls outside the image takes the (premultiplied) average
-/// colour of its pixels.
+/// an edge. A point outside the image takes the colour of the nearest pixel inside it.
 fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Vec<f32> {
     let n = src.ch;
-    let cell = cell_size.max(2.0);
+    let cell = crystallize_spacing(cell_size);
     let b = ctx.bounds;
     let origin = (b.x0 as f32, b.y0 as f32);
-    // Cells whose territory can reach `out`, and the window holding all their pixels.
-    let c0 = (((out.x0 - b.x0) as f32 / cell).floor() as i32 - 2, ((out.y0 - b.y0) as f32 / cell).floor() as i32 - 2);
-    let c1 = (((out.x1 - b.x0) as f32 / cell).floor() as i32 + 2, ((out.y1 - b.y0) as f32 / cell).floor() as i32 + 2);
-    let (gw, gh) = ((c1.0 - c0.0 + 1) as usize, (c1.1 - c0.1 + 1) as usize);
     let owner = |x: i32, y: i32| -> (i32, i32) {
         let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
         let (cx, cy) = (((fx - origin.0) / cell).floor() as i32, ((fy - origin.1) / cell).floor() as i32);
@@ -145,62 +137,21 @@ fn crystallize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         }
         best.1
     };
-    let mut acc = vec![0.0f32; gw * gh * (n + 1)];
-    let win = Rect::new(
-        b.x0 + (c0.0 as f32 * cell).floor() as i32,
-        b.y0 + (c0.1 as f32 * cell).floor() as i32,
-        b.x0 + ((c1.0 + 1) as f32 * cell).ceil() as i32,
-        b.y0 + ((c1.1 + 1) as f32 * cell).ceil() as i32,
-    )
-    .intersect(&src.rect)
-    .intersect(&b);
-    let mut owners = vec![(0i32, 0i32); out.width() as usize * out.height() as usize];
-    for y in win.y0..win.y1 {
-        for x in win.x0..win.x1 {
-            let (cx, cy) = owner(x, y);
-            if out.contains(x, y) {
-                owners[((y - out.y0) as usize) * out.width() as usize + (x - out.x0) as usize] = (cx, cy);
-            }
-            if cx < c0.0 || cy < c0.1 || cx > c1.0 || cy > c1.1 {
-                continue;
-            }
-            let k = ((cy - c0.1) as usize * gw + (cx - c0.0) as usize) * (n + 1);
-            let a = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
-            for c in 0..n {
-                let s = src.get(x, y, c);
-                acc[k + c] += if ctx.alpha && c < n - 1 { s * a } else { s };
-            }
-            acc[k + n] += 1.0;
-        }
-    }
-    // Pixels of `out` outside the bounds keep their own value; resolve owners for any missed.
+    // Pixels of `out` outside the bounds keep their own value.
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
         if !b.contains(x, y) {
             continue;
         }
-        let (cx, cy) = if win.contains(x, y) { owners[i] } else { owner(x, y) };
+        let (cx, cy) = owner(x, y);
         let (sx, sy) = cell_point(cx, cy, cell, seed, origin);
-        let (sx, sy) = (sx.floor() as i32, sy.floor() as i32);
-        if src.rect.contains(sx, sy) && b.contains(sx, sy) {
+        let (sx, sy) = cells::onto(b, sx.floor() as i32, sy.floor() as i32);
+        if src.rect.contains(sx, sy) {
             for (c, v) in px.iter_mut().enumerate() {
                 *v = src.get(sx, sy, c);
             }
-            continue;
         }
-        if cx < c0.0 || cy < c0.1 || cx > c1.0 || cy > c1.1 {
-            continue;
-        }
-        let k = ((cy - c0.1) as usize * gw + (cx - c0.0) as usize) * (n + 1);
-        let cnt = acc[k + n];
-        if cnt <= 0.0 {
-            continue;
-        }
-        for c in 0..n {
-            px[c] = acc[k + c] / cnt;
-        }
-        crate::fxutil::unpremul_px(px, ctx.alpha);
     }
     res
 }
@@ -248,7 +199,7 @@ fn facet_direct(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     res
 }
 
-/// Fragment: the average of four copies offset by 4 px (left, right, up, down).
+/// Fragment: the average of four copies offset by 4 px on the diagonals; the pixel itself does not count.
 pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     let n = src.ch;
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
@@ -256,7 +207,7 @@ pub(crate) fn fragment(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             acc[..n].fill(0.0);
-            for (dx, dy) in [(-4, 0), (4, 0), (0, -4), (0, 4)] {
+            for (dx, dy) in [(-4, -4), (4, -4), (-4, 4), (4, 4)] {
                 let a = if ctx.alpha { src.get(x + dx, y + dy, n - 1) } else { 1.0 };
                 for (c, v) in acc.iter_mut().enumerate().take(n) {
                     let s = src.get(x + dx, y + dy, c);

@@ -2,15 +2,18 @@
 
 use craft::behavior::IconId;
 use craft::ui::contract::{Bind, Entry};
-use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StandardPrompt};
+use craft::ui::dialog::{Alert, DialogId, PromptAnswer, PromptChoice, StackDialog as _, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetManagerEdit};
-use craft::ui::runtime::env::Label;
+use craft::ui::patterns::presets::{HostedPresetManager, PresetEvent, PresetManagerEdit, PresetRow};
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::env::{Env, Label};
+use photocraft_engine::presets::{PresetsExt, tools::ToolPreset};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::dialogs::params::ParamFamily;
-use crate::panels::preset_browser;
+use crate::panels::{preset_browser, preset_panels::tool_presets};
+use crate::shortcuts;
 
 /// The Preset Manager: the preset kind picked by its id, and the preset by its index in that kind's list.
 type Manager = HostedPresetManager<String>;
@@ -18,13 +21,47 @@ type Manager = HostedPresetManager<String>;
 /// The command and dialog key of Export/Import Presets.
 const IO: &str = "edit.presets.exportImportPresets";
 
-/// The kinds the manager lists, with their ids in `edit.presets.presetManager`.
+/// The kinds the manager lists, with their ids in `edit.presets.presetManager`. Brushes, custom shapes and patterns
+/// are managed in their own panels.
 fn kinds() -> Vec<Entry<String>> {
-    vec![
-        Entry::new("brushes".to_string(), tl!("Brushes")),
-        Entry::new("customShapes".to_string(), tl!("Custom Shapes")),
-        Entry::new("patterns".to_string(), tl!("Patterns")),
-    ]
+    KIND_KEYS.iter().map(|(kind, keys)| Entry::new((*kind).to_string(), kind_label(kind)).shortcut(shortcuts::pretty(keys))).collect()
+}
+
+/// The keys that show each kind while the manager is the top dialog.
+const KIND_KEYS: [(&str, &str); 2] = [("contours", "Cmd+1"), ("tools", "Cmd+2")];
+
+fn kind_label(kind: &str) -> &'static str {
+    if kind == "tools" { tl!("Tools") } else { tl!("Contours") }
+}
+
+/// Shows the kind whose keys were pressed, as a pick in the Preset Type list does. The list only shows the keys, so
+/// this is the app's half.
+fn take_kind_keys(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    let Some((id, shown)) = app.framework.dialogs.get::<Manager>().map(|manager| (manager.id(), manager.kind().clone())) else { return };
+    if app.top_dialog() != Some(id) {
+        return;
+    }
+    let pressed = KIND_KEYS.iter().find(|(_, keys)| shortcuts::parse(keys).is_some_and(|keys| ctx.input_mut(|i| i.consume_shortcut(&keys))));
+    if let Some((kind, _)) = pressed.filter(|(kind, _)| *kind != shown)
+        && pick_kind(app, ctx, id, kind)
+    {
+        // The focus stays where it is, so the change is said.
+        announce(ctx, kind_label(kind), Politeness::Polite);
+    }
+}
+
+/// Picks `kind` in the manager `id`'s Preset Type list; [`take_manager`] then loads its rows.
+fn pick_kind(app: &mut PhotocraftApp, ctx: &egui::Context, id: DialogId, kind: &str) -> bool {
+    app.framework.dialogs.set_json_field(ctx, id, "kind", json!(kind)).is_ok()
+}
+
+/// Shows the tool presets in the Preset Manager that was just opened: the Tool Presets menu's Preset Manager… (#17815).
+pub(crate) fn show_tools(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if let Some(id) = app.framework.dialogs.get::<Manager>().map(|manager| manager.id())
+        && pick_kind(app, ctx, id, "tools")
+    {
+        take_manager(app);
+    }
 }
 
 /// The command and dialog key of the name dialog Rename… opens.
@@ -59,11 +96,23 @@ fn load_names(app: &mut PhotocraftApp, kind: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Opens the Preset Manager on Brushes.
+/// The rows of `kind`'s presets, each keyed by its index; a tool preset's shows its tool's icon, as in the Tool Presets
+/// panel.
+fn load_rows(app: &mut PhotocraftApp, kind: &str) -> Vec<PresetRow<usize>> {
+    if kind == "tools" {
+        let row = |preset: &ToolPreset| (tool_presets::row_key(&preset.name, 0), preset.tool.clone());
+        let presets: Vec<(String, String)> = app.session.presets().tool_presets.iter().map(row).collect();
+        let rows = preset_browser::tool_preset_rows(&presets.as_slice(), &Env::of_root(app.ctx()));
+        return rows.into_iter().enumerate().map(|(index, row)| row.with_key(index)).collect();
+    }
+    load_names(app, kind).into_iter().enumerate().map(|(index, name)| PresetRow::item(index, name, 0)).collect()
+}
+
+/// Opens the Preset Manager, on Contours every time ([`show_tools`] then turns it to Tools).
 pub(crate) fn open_manager(app: &mut PhotocraftApp) -> DialogId {
-    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "brushes".to_string());
-    manager.names(load_names(app, "brushes"));
-    manager.actions(actions_for("brushes"));
+    let mut manager = Manager::new(tl!("Preset Manager"), kinds(), "contours".to_string());
+    manager.rows(load_rows(app, "contours"));
+    manager.actions(actions_for("contours"));
     manager.item_actions(item_actions());
     manager.edit_buttons(true);
     app.framework.dialogs.open(manager)
@@ -101,7 +150,8 @@ pub(crate) fn open_io(app: &mut PhotocraftApp) -> DialogId {
 }
 
 /// Reads what the preset dialogs did since the last pass and runs it.
-pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+pub(crate) fn take(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    take_kind_keys(app, ctx);
     take_manager(app);
 }
 
@@ -140,9 +190,9 @@ fn take_manager(app: &mut PhotocraftApp) {
     if taken.actions.contains(&SAVE_SET) {
         crate::dialogs::alerts::report_error(app, tl!("Saving a set of presets is not supported yet."));
     }
-    let names = load_names(app, &kind);
+    let rows = load_rows(app, &kind);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
-        manager.names(names);
+        manager.rows(rows);
         if kind_changed {
             manager.actions(actions_for(&kind));
         }
@@ -159,10 +209,16 @@ pub(crate) fn run_event(app: &mut PhotocraftApp, kind: &str, event: PresetEvent<
         _ => return,
     };
     let chosen = (kind == "customShapes").then(|| preset_browser::shapes_before_manager_edit(app, deleted));
+    // A tool preset's names before the edit, and the row the Tool Presets panel has selected: the selection follows that row.
+    let tools_before = (kind == "tools").then(|| (tool_preset_names(app), selected_tool_row(app)));
+    let at = request["index"].as_u64().and_then(|at| usize::try_from(at).ok());
     match app.run("edit.presets.presetManager", request) {
         Ok(_) => {
             if let Some(chosen) = chosen {
                 preset_browser::keep_chosen_shapes(app, chosen);
+            }
+            if let (Some((before, selected)), Some(at)) = (tools_before, at) {
+                follow_tool_preset_selection(app, &before, selected, at, deleted.is_some());
             }
         }
         Err(error) => app.ui.status = error,
@@ -211,9 +267,9 @@ fn refresh_manager(app: &mut PhotocraftApp, kind: &str) {
     if app.framework.dialogs.get::<Manager>().is_none_or(|manager| manager.kind() != kind) {
         return;
     }
-    let names = load_names(app, kind);
+    let rows = load_rows(app, kind);
     if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
-        manager.names(names);
+        manager.rows(rows);
     }
 }
 
@@ -312,6 +368,54 @@ fn run_name(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) 
     refresh_manager(app, kind);
 }
 
+/// The names of the tool presets, in the Tool Presets panel's order.
+fn tool_preset_names(app: &PhotocraftApp) -> Vec<String> {
+    app.session.presets().tool_presets.iter().map(|preset| preset.name.clone()).collect()
+}
+
+/// The row the Tool Presets panel has selected, with its place in the list.
+fn selected_tool_row(app: &PhotocraftApp) -> Option<(usize, ToolPreset)> {
+    let key = app.ui.presets_ui.selected.get(preset_browser::TOOL_PRESETS.id)?;
+    let at = tool_presets::row_index(app, key)?;
+    Some((at, app.session.presets().tool_presets[at].clone()))
+}
+
+/// After the Preset Manager renamed or deleted the tool preset at `at` of `before`, the Tool Presets panel's selection
+/// follows it as after the panel's own rename or delete, when `selected` (the row it was on) is that preset: a rename
+/// moves it to the renamed row, found by its stored name (the one name the list has more of than before) and its
+/// tool and options, a delete clears it. A preset of the same name that is not the selected row leaves it alone, and so
+/// does a rename that leaves no single row to move to: the selection is cleared then, as it is when rows can't be told apart.
+fn follow_tool_preset_selection(app: &mut PhotocraftApp, before: &[String], selected: Option<(usize, ToolPreset)>, at: usize, deleted: bool) {
+    let id = preset_browser::TOOL_PRESETS.id;
+    let Some((selected_at, row)) = selected else { return };
+    if selected_at != at {
+        return;
+    }
+    if deleted {
+        app.ui.presets_ui.selected.remove(id);
+        app.ui.presets_ui.tool_selection = None;
+        return;
+    }
+    let names = tool_preset_names(app);
+    let count = |names: &[String], name: &str| names.iter().filter(|n| *n == name).count();
+    let mut kept = before.to_vec();
+    kept.remove(at);
+    let Some(renamed) = names.iter().find(|name| count(&names, name) > count(&kept, name)).cloned() else { return };
+    let rows = &app.session.presets().tool_presets;
+    let mut found = rows.iter().enumerate().filter(|(_, p)| p.name == renamed && p.tool == row.tool && p.options == row.options);
+    let key = match (found.next(), found.next()) {
+        (Some((index, _)), None) => Some(tool_presets::row_key(&renamed, rows[..index].iter().filter(|p| p.name == renamed).count())),
+        _ => None,
+    };
+    match key {
+        Some(key) => tool_presets::remember_selection(app, &key),
+        None => {
+            app.ui.presets_ui.selected.remove(id);
+            app.ui.presets_ui.tool_selection = None;
+        }
+    }
+}
+
 fn run_io(app: &mut PhotocraftApp, _ctx: &egui::Context, result: ParamResult) {
     if let Err(error) = confirm_io(app, &result.fields) {
         app.ui.status = error;
@@ -346,3 +450,7 @@ mod preset_manager_shape_tests;
 #[cfg(test)]
 #[path = "preset_manager_buttons_tests.rs"]
 mod preset_manager_buttons_tests;
+
+#[cfg(test)]
+#[path = "preset_manager_kinds_tests.rs"]
+mod preset_manager_kinds_tests;

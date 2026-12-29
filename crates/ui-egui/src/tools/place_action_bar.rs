@@ -15,17 +15,16 @@
 //! - On the Background layer, Free Transform is greyed unless a path is active in the Paths panel.
 //! - Free Transform transforms that path on the Background, and on another pixel layer the path a
 //!   selected component is on, instead of the layer (#19686).
-//! - On a locked layer, Remove background is greyed: it takes unlocked pixel or smart object layers.
-//! - On a video layer with Lock All on or hidden (by itself or by a group around it), Free Transform is greyed where it
-//!   would move the layer; a plain pixel layer keeps it.
+//! - On a locked layer, Remove background stays live: it adds a mask and leaves the locks on (#23448).
+//! - On a hidden layer, or one locked in place by itself or by a group around it, Free Transform is greyed where it
+//!   would move the layer (#29037). Lock image pixels alone keeps it.
 
 use craft::behavior::IconId;
 use craft::behavior::kurbo::Point;
-use craft::keymap::CommandRef;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas_controls::{TaskBar, TaskBarCx};
 use craft::ui::contract::{Bind, Entry, PopupKind, Props as _, Show as _, Trigger};
-use craft::ui::menu::{Menu, PanelRow};
+use craft::ui::menu::Menu;
 use craft::ui::primitives::IconSpec;
 use serde_json::json;
 
@@ -88,39 +87,33 @@ pub fn eligible(app: &PhotocraftApp) -> bool {
     wanted(app, crate::view_cmds::chrome_hiding(app))
 }
 
-/// Whether Remove background can run: not in Indexed Color, nor on a layer the command refuses (such as
-/// a locked layer or unsupported layer kind).
+/// Whether Remove background can run: not in Indexed Color, nor on a layer kind the command refuses.
+/// Locks don't grey it.
 fn can_remove_background(app: &PhotocraftApp) -> bool {
     app.session.active().is_some_and(|st| st.doc.mode != photocraft_doc::ColorMode::Indexed) && crate::menus::is_enabled(app, "layer.removeBackground")
 }
 
-/// Whether `layer` is a video layer whose Free Transform the bar greys: with Lock All on or the layer hidden, itself or
-/// by a group around it, the reference greys that control on a video layer (#19743). A targeted path, unlinked mask or
-/// Quick Mask transforms instead of the layer, so it keeps the control live.
-fn video_transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
-    if layer.video.is_none() {
-        return false;
+/// Whether the bar greys Free Transform on `layer`: hidden, or locked in place (Lock All or Lock position) by itself or by
+/// a group around it, the reference greys that control (#19743, #29037). A targeted path, unlinked mask or Quick Mask
+/// transforms instead of the layer, so it keeps the control live.
+fn transform_held(app: &PhotocraftApp, doc: &photocraft_doc::Document, layer: &photocraft_doc::Layer) -> bool {
+    // Edit › Free Transform is greyed on a hidden smart object whichever of its masks is targeted; the icon runs it.
+    if matches!(layer.content, photocraft_doc::LayerContent::Smart(_))
+        && crate::vector_ui::free_transform_path(app).is_none()
+        && !crate::menus::is_enabled(app, "edit.freeTransform")
+    {
+        return true;
     }
-    let Some(path) = doc.path_of(layer.id) else { return false };
-    if !doc.effective_locks(layer.id).all && doc.shown_at(&path) {
+    // A group that hides the layer was measured on a video layer only; other layers keep the control then.
+    let hidden = !layer.visible || (layer.video.is_some() && doc.path_of(layer.id).is_some_and(|path| !doc.shown_at(&path)));
+    if !hidden && !photocraft_engine::transform_cmds::locked_for_transform(doc, layer.id) {
         return false;
     }
     let target = crate::canvas::paint_target(app);
+    // A linked mask that a selection sets apart is still held with its layer.
+    let linked_mask = target == "mask" && layer.mask.as_ref().is_some_and(|m| m.linked);
     crate::vector_ui::free_transform_path(app).is_none()
-        && matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None))
-}
-
-// ── anchor ──────────────────────────────────────────────────────────────────
-
-fn bounds(doc: &photocraft_doc::Document, l: &photocraft_doc::Layer) -> photocraft_geom::Rect {
-    if let Some(a) = l.artboard() {
-        return a.rect;
-    }
-    match &l.content {
-        photocraft_doc::LayerContent::Group(_) | photocraft_doc::LayerContent::Adjustment(_) => photocraft_geom::Rect::EMPTY,
-        photocraft_doc::LayerContent::Fill(_) => l.mask.as_ref().filter(|m| m.enabled).map_or(doc.bounds(), |m| m.surface.content_bounds()),
-        _ => l.surface().map_or(photocraft_geom::Rect::EMPTY, |s| s.content_bounds()),
-    }
+        && (linked_mask || matches!(photocraft_engine::transform_cmds::lone_target(doc, Some(layer.id), &json!({ "target": target })), Ok(None)))
 }
 
 // ── show ─────────────────────────────────────────────────────────────────────
@@ -148,11 +141,8 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     app.ui.enter_task_bar_context(context);
     let ctx = ui.ctx().clone();
     let mut place = app.ui.panels.task_bar;
-    let shown = TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place))
-        // The row opens the panel without toggling it, so its command carries `show`, and a command with params has no
-        // catalogue label of its own: the row names the panel (#23404).
-        .more_rows(vec![PanelRow::Labelled(tl!("Properties").to_string().into(), CommandRef::with_params("window.panel.properties", json!({"show": true})))])
-        .show(ui, area, |ui, cx| {
+    let shown =
+        TaskBar::new(tl!("Contextual Task Bar"), &corners, Bind::bound(&mut place)).leading_more_action(tl!("More Properties")).show(ui, area, |ui, cx| {
             contents(app, ui, cx, &ctx);
         });
     app.ui.panels.task_bar = place;
@@ -163,6 +153,12 @@ pub fn draw(app: &mut PhotocraftApp, ui: &mut egui::Ui, area: egui::Rect) {
     }
     let r = shown.output.rect;
     app.ui.task_bar_shown = Some([r.min.x, r.min.y, r.max.x, r.max.y]);
+    // More Properties brings the panel forward and never toggles it off, so its command carries `show`.
+    if shown.output.leading_action
+        && let Err(e) = crate::menus::invoke(app, &ctx, "window.panel.properties", json!({"show": true}))
+    {
+        crate::notices::error(app, e);
+    }
 }
 
 // ── contents ─────────────────────────────────────────────────────────────────
@@ -190,8 +186,9 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
     let Some(active_id) = st.active_layer else { return };
     let Some(layer) = st.doc.layer(active_id) else { return };
 
-    let is_empty_pixel =
-        matches!(layer.content, photocraft_doc::LayerContent::Raster(_)) && !st.doc.is_background(active_id) && bounds(&st.doc, layer).is_empty();
+    let is_empty_pixel = matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+        && !st.doc.is_background(active_id)
+        && layer.surface().is_none_or(|s| !s.has_content());
 
     if is_empty_pixel {
         // Variant: For an empty pixel layer, Add from device should show as a text button.
@@ -206,14 +203,14 @@ fn contents(app: &mut PhotocraftApp, ui: &mut egui::Ui, cx: &mut TaskBarCx<'_>, 
         let not_indexed = st.doc.mode != photocraft_doc::ColorMode::Indexed;
         let can_cutout = not_indexed;
         let can_remove = can_remove_background(app);
-        // The path Free Transform takes instead of the layer (#19686): on the Background the path
-        // active in the Paths panel, on another pixel layer the path a selected component is on.
+        // The path Free Transform takes instead of the layer (#19686): the path active
+        // in the Paths panel (#28377) or, on a pixel layer, the one a selected component is on.
         // On the Background with no such path, Free Transform is greyed. It is also greyed on a
-        // locked or hidden video layer where it would move the layer: the reference greys only
-        // that control there.
+        // locked or hidden layer where it would move the layer: the reference greys only that
+        // control there.
         let bar_path = crate::vector_ui::task_bar_free_transform_path(app);
         let can_transform =
-            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !video_transform_held(app, &st.doc, layer));
+            not_indexed && (!st.doc.is_background(active_id) || bar_path.is_some()) && (bar_path.is_some() || !transform_held(app, &st.doc, layer));
 
         // 1. Remove background (text button)
         if Button::new(tl!("Remove background")).icon(IconSpec::svg(IconId::new("scissors"))).enabled(can_remove).show(ui).clicked() {
@@ -375,21 +372,23 @@ mod tests {
         assert!(eligible(&app), "indexed color image layer is eligible for task bar");
     }
 
-    /// Remove background is enabled only where the command runs: unlocked pixel or smart object layers, not locked layers.
+    /// Remove background is enabled where the command runs: pixel and smart object layers, locked or not.
     #[test]
     fn remove_background_is_enabled_only_where_the_command_takes_the_layer() {
         let mut app = app_with_doc();
         assert!(can_remove_background(&app), "a pixel layer");
         let layer = app.session.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
         app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": true}})).unwrap();
-        assert!(!can_remove_background(&app), "a locked layer");
+        assert!(can_remove_background(&app), "a locked layer");
 
         let mut smart = app_with_image();
-        assert!(can_remove_background(&smart), "an unlocked smart object");
+        assert!(can_remove_background(&smart), "a smart object");
         let smart_layer = smart.session.active().unwrap().active_layer.unwrap().0;
         smart.session.execute("layer.setProps", json!({"layer": smart_layer, "locks": {"all": true}})).unwrap();
-        assert!(!can_remove_background(&smart), "a locked smart object");
-        assert!(smart.run("layer.removeBackground", json!({})).is_err(), "the command refuses a locked smart object");
+        assert!(can_remove_background(&smart), "a locked smart object");
+        app.session.execute("layer.setProps", json!({"layer": layer, "locks": {"all": false}})).unwrap();
+        app.session.execute("layer.new.group", json!({})).unwrap();
+        assert!(!can_remove_background(&app), "a group");
     }
 
     #[test]
