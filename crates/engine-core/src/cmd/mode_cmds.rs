@@ -940,9 +940,15 @@ fn bitmap_given_seed(p: &Value) -> Result<Option<u32>> {
         .transpose()
 }
 
-/// Refuses a bad Bitmap seed before dispatch drops a floating selection, so a refused call leaves it floating.
-pub(crate) fn bitmap_seed_refusal(p: &Value) -> Result<()> {
-    bitmap_given_seed(p).map(|_| ())
+/// Refuses a Bitmap call the conversion would refuse (seed, Output resolution and the pixels it asks for, the working
+/// budget, method, Halftone Screen and Custom Pattern) before dispatch drops a floating selection, so a refused call
+/// leaves it floating. It runs the conversion's own validation, without changing the document.
+pub(crate) fn bitmap_refusal(s: &Session, p: &Value) -> Result<()> {
+    let seed = bitmap_given_seed(p)?.unwrap_or(0);
+    if s.active().is_none() {
+        return Ok(());
+    }
+    bitmap_plan(s, p, seed).map(|_| ())
 }
 
 fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
@@ -950,8 +956,16 @@ fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {
     bitmap_in_bands(s, p, 0, seed)
 }
 
-/// Convert with the requested compositor band height (zero chooses its normal budget).
-fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) -> Result<Value> {
+/// What a valid Bitmap call converts to: the output size and resolution, the method and a Custom Pattern's threshold map.
+struct BitmapPlan {
+    size: Size,
+    dpi: f32,
+    method: BitmapMethod,
+    custom: Option<(Vec<f32>, usize, usize)>,
+}
+
+/// Validates a Bitmap call against the active document without changing anything.
+fn bitmap_plan(s: &Session, p: &Value, grain_seed: u32) -> Result<BitmapPlan> {
     const CMD: &str = "image.mode.bitmap";
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let input = f64::from(d.doc.resolution_dpi.max(1.0));
@@ -1005,6 +1019,16 @@ fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) 
             return Err(bad(CMD, format!("method `{m}` (threshold|pattern|diffusion|halftone|customPattern)")));
         }
     };
+    Ok(BitmapPlan { size: Size::new(nw, nh), dpi, method, custom })
+}
+
+/// Convert with the requested compositor band height (zero chooses its normal budget).
+fn bitmap_in_bands(s: &mut Session, p: &Value, band_rows: i32, grain_seed: u32) -> Result<Value> {
+    const CMD: &str = "image.mode.bitmap";
+    let BitmapPlan { size, dpi, method, custom } = bitmap_plan(s, p, grain_seed)?;
+    let (nw, nh) = (size.width, size.height);
+    let doc_size = s.active().ok_or(EngineError::NoDocument)?.doc.size;
+    let (ow, oh) = (doc_size.width, doc_size.height);
     if (nw, nh) != (ow, oh) {
         // Color Sampler points scale with the pixels, as in Image Size.
         let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));

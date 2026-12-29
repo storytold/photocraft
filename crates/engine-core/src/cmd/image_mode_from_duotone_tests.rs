@@ -49,3 +49,21 @@ fn higher_depths_are_refused_without_touching_the_document_or_history() {
         assert_eq!(s.active().unwrap().history.entries(), history);
     }
 }
+
+#[test]
+fn an_oversized_bitmap_output_leaves_a_moved_floating_piece_floating() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 1000, "height": 8, "mode": "gray", "background": "white", "resolution": 72})).unwrap();
+    s.execute("image.mode.duotone", json!({})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 1})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+    // 1000 px at 72 ppi is 416,667 px at 30,000 ppi: more than a document may have.
+    for params in [json!({"resolution": 30000}), json!({"resolution": 30000, "method": "threshold"}), json!({"method": "halftone", "angle": 200})] {
+        assert!(s.execute("image.mode.bitmap", params.clone()).is_err(), "{params}");
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{params}: the piece still floats");
+        assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc), "{params}");
+        assert_eq!(s.active().unwrap().history.entries(), history, "{params}");
+    }
+}
