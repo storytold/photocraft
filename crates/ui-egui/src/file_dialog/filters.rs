@@ -73,7 +73,11 @@ pub(super) const OPEN_FILTERS: &[(&str, &[&str])] = &[
 
 /// Replace Footage reads images directly. Presets, shortcuts and Photoshop Raw (which
 /// needs Raw Options) require File › Open's own handling.
-pub(super) fn footage_request() -> PickRequest {
+pub(super) fn footage_request(native_macos: bool) -> PickRequest {
+    // The Mac open panel flattens every group into allowed file types. Only an empty list is unrestricted.
+    if native_macos {
+        return PickRequest::open("file");
+    }
     OPEN_FILTERS
         .iter()
         .filter(|(_, exts)| !exts.iter().any(|ext| matches!(*ext, "abr" | "grd" | "asl" | "pat" | "aco" | "act" | "ase" | "kys" | "raw")))

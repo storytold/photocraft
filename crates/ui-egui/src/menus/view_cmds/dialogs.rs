@@ -2977,7 +2977,14 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 Err(e) => return Some(Err(e)),
             };
             let cmd = id.to_string();
-            Some(app.pick_footage_bytes(move |app, path, _bytes| {
+            Some(app.pick_footage(move |app, file| {
+                let path = match file {
+                    crate::file_dialog::PickedFile::Path(path) => {
+                        check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                        path
+                    }
+                    crate::file_dialog::PickedFile::Contents(name, _) => name,
+                };
                 app.with_document(doc, |app| {
                     let r = app.run(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), true);

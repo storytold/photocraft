@@ -20,13 +20,10 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
     let request = files.requests().pop().unwrap();
     assert_eq!(request.kind, PickKind::Open);
     assert_eq!(request.directory.as_deref(), Some(Path::new("/project")));
-    assert_eq!(request.filters[0], FileFilter::new("All Formats", &["*"]));
-    let offers = |ext: &str| request.filters[1..].iter().any(|f| f.extensions.iter().any(|e| e == ext));
-    for ext in ["png", "gif", "jpg", "tif", "webp", "psd", "exr", "dng"] {
-        assert!(offers(ext), "{ext}");
-    }
-    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "raw", "mp4", "wav"] {
-        assert!(!offers(ext), "{ext}");
+    if cfg!(target_os = "macos") {
+        assert!(request.filters.is_empty());
+    } else {
+        check_footage_groups(&request);
     }
     files.answer(Picked::Cancelled).unwrap();
     app.poll_file_dialog();
@@ -37,9 +34,45 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
     assert_eq!(web_open_extensions(&open), None);
 }
 
+fn check_footage_groups(request: &PickRequest) {
+    assert_eq!(request.filters[0], FileFilter::new("All Formats", &["*"]));
+    let offers = |ext: &str| request.filters[1..].iter().any(|f| f.extensions.iter().any(|e| e == ext));
+    for ext in ["png", "gif", "jpg", "tif", "webp", "psd", "exr", "dng"] {
+        assert!(offers(ext), "{ext}");
+    }
+    for ext in ["abr", "grd", "asl", "pat", "aco", "act", "ase", "kys", "raw", "mp4", "wav"] {
+        assert!(!offers(ext), "{ext}");
+    }
+}
+
+#[test]
+fn mac_open_panel_receives_no_extension_restriction() {
+    assert!(filters::footage_request(true).filters.is_empty());
+    check_footage_groups(&filters::footage_request(false));
+}
+
+#[test]
+fn footage_picker_hands_off_a_desktop_path_without_reading_it() {
+    let files = Arc::new(ScriptedFiles::held());
+    let services = Services { files: Some(files.clone()), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("not-yet-readable.png");
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let answer = seen.clone();
+    app.pick_footage(move |_, file| {
+        *answer.borrow_mut() = Some(file);
+        Ok(Value::Null)
+    })
+    .unwrap();
+    files.answer(Picked::Paths(vec![path.clone()])).unwrap();
+    app.poll_file_dialog();
+    assert!(matches!(&*seen.borrow(), Some(PickedFile::Path(got)) if Path::new(got) == path));
+}
+
 #[test]
 fn web_footage_passes_an_empty_extension_list_instead_of_the_open_defaults() {
-    let extensions = web_open_extensions(&filters::footage_request()).expect("None uses File › Open's filters");
+    let extensions = web_open_extensions(&filters::footage_request(false)).expect("None uses File › Open's filters");
     assert!(extensions.is_empty());
 }
 

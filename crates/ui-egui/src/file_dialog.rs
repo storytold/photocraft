@@ -518,15 +518,15 @@ impl PhotocraftApp {
         self.pick_file_bytes_filtered(&[], then)
     }
 
-    /// Ask for footage with an unrestricted default and individual image types.
-    pub(crate) fn pick_footage_bytes(&mut self, then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        let mut request = filters::footage_request();
+    /// Leave a desktop path unread for the footage loader, which applies its own size limits.
+    pub(crate) fn pick_footage(&mut self, then: impl FnOnce(&mut Self, PickedFile) -> Result<Value, String> + 'static) -> Result<Value, String> {
+        let mut request = filters::footage_request(cfg!(target_os = "macos"));
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.directory(dir);
         }
         self.ask_file(request, move |app, answer| {
-            let (name, bytes) = read_picked(answer)?;
-            then(app, name, bytes)
+            let file = picked_files(answer)?.into_iter().next().ok_or(CANCELLED)?;
+            then(app, file)
         })
     }
 
