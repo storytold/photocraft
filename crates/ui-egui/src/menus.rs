@@ -18,6 +18,8 @@ pub(crate) mod facts;
 mod fade_label_tests;
 #[cfg(test)]
 mod image_assets_location_tests;
+#[cfg(test)]
+mod image_menu_type_edit_tests;
 pub(crate) mod invoke;
 mod items;
 #[cfg(test)]
@@ -27,6 +29,10 @@ pub mod parity;
 #[cfg(test)]
 mod plugin_manage_tests;
 pub mod plugin_ui;
+#[cfg(test)]
+mod revert_unchanged_file_tests;
+#[cfg(test)]
+mod show_all_effects_tests;
 mod state;
 #[cfg(test)]
 mod type_anti_alias_locked_alert_tests;
@@ -50,7 +56,10 @@ pub(crate) use items::{SHOW_ALL_ITEM, ShowAll, holdings, menu_tint, show_all_pat
 pub(crate) use items::{fresh_bar, model_id};
 #[cfg(test)]
 use state::translated_menu_label;
-pub(crate) use state::{can_run, is_enabled_after_transform, nothing_to_save, own_file_moved_on};
+pub(crate) use state::{
+    can_run, image_menu_greyed_by_type_edit, is_enabled_after_transform, is_enabled_outside_the_menu, missing_file_refusal, nothing_to_save, own_file_moved_on,
+    revert_changes_nothing,
+};
 pub use state::{fade_label, is_enabled, last_filter_label};
 pub(crate) use state::{remember_type_convert, retain_transform_modes, reveal_label, targeted_custom_shape_path};
 
@@ -240,6 +249,9 @@ mod equalize_label_tests;
 
 #[cfg(test)]
 mod language_options_text_entries_tests;
+
+#[cfg(test)]
+mod rasterize_all_layers_enabled_tests;
 
 #[cfg(test)]
 mod rasterize_menu_rows_tests;
@@ -562,3 +574,6 @@ mod new_video_layer_error_tests;
 
 #[cfg(test)]
 mod file_menu_close_save_block_tests;
+
+#[cfg(test)]
+mod new_video_layer_panel_tests;

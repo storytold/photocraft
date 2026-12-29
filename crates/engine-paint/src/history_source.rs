@@ -99,6 +99,28 @@ pub fn refuse_other_format(st: &DocState, source: &Document) -> Result<()> {
     Ok(())
 }
 
+/// `p` for reading `source`, an older state or a snapshot of `current`: a saved or spot channel target names its place
+/// there ([`Document::channel_in`]). New Spot Channel puts one in front of the alpha channels (#27562), so the index in
+/// `current` can be another channel's, and `source` holds no channel made since.
+pub fn source_params<'a>(current: &Document, source: &Document, p: &'a Value) -> std::borrow::Cow<'a, Value> {
+    use crate::channel_cmds::{Target, target_of};
+    if let Target::Alpha(i) = target_of(p) {
+        let at = current.channel_in(i, source).unwrap_or(source.channels.len());
+        if at != i {
+            let mut moved = p.clone();
+            moved["target"]["channel"] = serde_json::json!(at);
+            return std::borrow::Cow::Owned(moved);
+        }
+    }
+    std::borrow::Cow::Borrowed(p)
+}
+
+/// [`read_target_surface`](crate::channel_cmds::read_target_surface) of `source`, an older state or
+/// a snapshot of `current`: a saved or spot channel target is read from its place there ([`source_params`]).
+pub fn read_source_target<'a>(current: &Document, source: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
+    crate::channel_cmds::read_target_surface(source, layer, &source_params(current, source, p))
+}
+
 /// The History Brush's source layer of an Indexed document, repainted with the current colour table
 /// after Image › Mode converted the document to Indexed Color again (#17840). Each source pixel
 /// keeps its palette index and takes that index's colour in `to`: the recorded index where it holds,

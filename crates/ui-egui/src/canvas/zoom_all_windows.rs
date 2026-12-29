@@ -203,7 +203,8 @@ fn frame(app: &mut PhotocraftApp, source: Source, center: Point, size: Size, fil
 fn unit_view(app: &PhotocraftApp, key: ViewKey) -> Option<(CanvasView, f32)> {
     let (rect, ppp) = canvas_rect(app, key);
     let options = &app.ui.view;
-    let mut view = view_of(app, key)?.canvas_view(rect, 1.0, options.flip_horizontal, options.display_aspect());
+    let shown = view_of(app, key)?;
+    let mut view = shown.canvas_view(rect, 1.0, shown.flip_horizontal, options.display_aspect());
     view.zoom = 1.0;
     Some((view, ppp))
 }

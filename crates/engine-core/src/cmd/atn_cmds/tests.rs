@@ -1241,6 +1241,13 @@ fn every_mapped_command_exports_and_imports_back() {
         ("file.automate.conditionalModeChange", json!({"from": ["grayscale", "rgb"], "to": "cmyk"})),
         ("layer.videoLayers.duplicateFrame", json!({})),
         ("layer.videoLayers.deleteFrame", json!({})),
+        ("layer.videoLayers.restoreFrame", json!({})),
+        ("layer.videoLayers.restoreAllFrames", json!({})),
+        ("layer.videoLayers.reloadFrame", json!({})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": true})),
+        ("layer.videoLayers.showAlteredVideo", json!({"show": false})),
+        ("layer.videoLayers.newVideoLayerFromFile", json!({"path": LOCAL_FOOTAGE})),
+        ("layer.videoLayers.replaceFootage", json!({"path": LOCAL_FOOTAGE_OTHER})),
         ("file.automate.cropAndStraightenPhotos", json!({})),
         ("file.automate.cropAndStraightenPhotos", json!({"_atnNoTarget": true})),
         ("file.automate.fitImage", json!({"width": 800, "height": 600, "dontEnlarge": true})),
@@ -1613,6 +1620,8 @@ fn every_mapped_command_exports_and_imports_back() {
         "filter.sharpen.sharpenMore",
         // Saves back only as the descriptor it was loaded from (loaded_camera_raw_filter_steps_save_back_unchanged).
         "filter.cameraRaw",
+        // Saves back only as the descriptor it was loaded from (flame_tests).
+        "filter.render.flame",
         // Load with the recorded descriptor riding along (gradient_fill_steps_export_and_import_back).
         "gradient.fill.set",
         "layer.newFillLayer.gradient",
@@ -3301,6 +3310,20 @@ fn emboss_saves_as_photoshops_event_and_loads_back() {
     let mut t = crate::session();
     t.execute("actions.load", json!({"data": b64(&saved)})).unwrap();
     assert_eq!(t.actions().list.actions()[0].steps, vec![ActionStep::new("filter.stylize.emboss", params)]);
+}
+
+/// An action file holds a whole angle: one just short of a whole turn, which points almost to 0, would be saved as 360, which
+/// Emboss draws as 180 (#29756). Such a step is refused, or left out and reported; a whole turn and any other angle are saved.
+#[test]
+fn an_emboss_angle_just_short_of_a_whole_turn_is_not_saved_as_one() {
+    for (angle, saved) in [(359.6, false), (-359.6, false), (359.4, true), (360.0, true), (-360.0, true), (134.6, true)] {
+        let mut s = crate::session();
+        let step = ActionStep::new("filter.stylize.emboss", json!({"angle": angle}));
+        s.actions_mut().list.push(Action::new("Pore", vec![step])).unwrap();
+        assert_eq!(s.execute("actions.save", json!({"action": "Pore"})).is_ok(), saved, "{angle}");
+        let lenient = s.execute("actions.save", json!({"action": "Pore", "skipUnsupported": true})).unwrap();
+        assert_eq!(lenient["skipped"].as_array().unwrap().len(), usize::from(!saved), "{angle}");
+    }
 }
 
 /// A filter recorded against a layer mask must not export as a plain filter that edits the
@@ -6124,6 +6147,15 @@ fn custom_outside_the_commands_range_is_kept_and_refused() {
 const LOCAL_MAP: &str = r"C:\máp.psd";
 #[cfg(not(windows))]
 const LOCAL_MAP: &str = "/máp.psd";
+/// Local absolute footage paths on this platform: only such a path maps to a footage step.
+#[cfg(windows)]
+const LOCAL_FOOTAGE: &str = r"C:\v\clip.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE: &str = "/v/clip.mp4";
+#[cfg(windows)]
+const LOCAL_FOOTAGE_OTHER: &str = r"C:\v\other.mp4";
+#[cfg(not(windows))]
+const LOCAL_FOOTAGE_OTHER: &str = "/v/other.mp4";
 /// [`LOCAL_MAP`] as a `txtu` path, encoded independently of the production path writer.
 #[cfg(windows)]
 const LOCAL_MAP_WIRE: &[u8] = b"txtu\x22\0\0\0\x0b\0\0\0C\0:\0\\\0m\0\xe1\0p\0.\0p\0s\0d\0\0\0";
@@ -6186,6 +6218,7 @@ fn displace_map_paths_a_document_may_not_name_stay_kept_steps() {
 fn unmeasured_displace_stays_opaque_and_lossy_export_is_refused() {
     crate::install().unwrap();
     assert!(!super::menu_item_commands().contains(&"filter.distort.displace"));
+    assert!(!super::menu_item_commands().contains(&"filter.render.flame"));
     let path = r"C:\map.psd";
     let wire = path_value(path);
     let descriptor = displace_descriptor(wire.clone());
@@ -6604,6 +6637,36 @@ fn pattern_steps_named_only_by_pattern_name_export_the_name() {
     let steps = import(&bytes).unwrap().actions[0].steps.clone();
     assert_eq!(steps[0].command, "layer.newFillLayer.pattern");
     assert_eq!(steps[0].params["pattern"], json!("Checkerboard"), "{}", steps[0].params);
+}
+
+#[test]
+fn pattern_layer_creation_with_unrepresented_properties_refuses_atn_export() {
+    for (key, value) in
+        [("name", json!("Pat X")), ("labelColor", json!("blue")), ("mode", json!("Multiply")), ("opacity", json!(0.5)), ("clipped", json!(true))]
+    {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+#[test]
+fn pattern_layer_creation_with_explicit_default_properties_refuses_atn_export() {
+    // On a reused empty layer an explicit default resets the layer's own value; the descriptor would leave it alone.
+    for (key, value) in [("labelColor", json!("none")), ("mode", json!("Normal")), ("opacity", json!(1.0)), ("name", json!("Pattern Fill 1"))] {
+        let mut params = json!({"pattern": "Checkerboard"});
+        params[key] = value;
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_none(), "{key} would be lost");
+    }
+}
+
+/// A step that leaves the properties out (what an untouched menu form records) loses nothing, and neither does an
+/// unclipped one: a reused layer's clipping is never assigned.
+#[test]
+fn pattern_layer_creation_with_default_properties_still_exports() {
+    for params in [json!({"pattern": "Checkerboard"}), json!({"pattern": "Checkerboard", "clipped": false})] {
+        assert!(export_item("layer.newFillLayer.pattern", &params, "S").is_some(), "{params}");
+    }
 }
 
 /// FredApps review on #10459: a set whose name has surrounding spaces (a Photoshop `.atn` or an
@@ -7374,6 +7437,21 @@ fn blend_if_the_command_cannot_play_stays_a_photoshop_step() {
     ] {
         assert!(export_item("layer.layerStyle.blendingOptions", &p, "S").is_none(), "{p}");
     }
+}
+
+/// #30609: the Photoshop event targets the active layer. A Blending Options step for one smart filter loads back with no
+/// new param (the stored library keeps its format) and plays for the active layer with several layers selected; one
+/// that opts out of the active layer is not written as that event.
+#[test]
+fn smart_filter_blending_options_keep_their_selection_policy_across_save_and_load() {
+    let id = "layer.smartFilter.blendingOptions";
+    for p in [json!({"index": 1, "opacity": 0.5}), json!({"index": 1, "opacity": 0.5, "activeLayer": true})] {
+        let item = export_item(id, &p, "S").unwrap();
+        let Mapped::Steps(steps) = (event_for(&item.event).unwrap().from)(&item.descriptor.unwrap()) else { panic!("{p}: not a step") };
+        assert_eq!(steps, vec![(id.to_string(), json!({"index": 1, "opacity": 0.5}))], "{p}");
+        assert_eq!(crate::actions_cmds::playback_params(&crate::session(), id, &steps[0].1).unwrap()["activeLayer"], true, "{p}");
+    }
+    assert!(export_item(id, &json!({"index": 1, "opacity": 0.5, "activeLayer": false}), "S").is_none());
 }
 
 /// #23998: a Blend If range whose black pair runs past its white pair (`[100, 200, 50, 150]`) is

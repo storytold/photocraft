@@ -3,8 +3,8 @@ use crate::cmd::selection_cmds;
 use super::params::{color, f64p, layer_id, op_from, parse_path, path_json};
 use super::shape::{map_path, map_shape, transform_shape, with_shape};
 use super::{
-    Affine, BlendMode, ClippingPath, Document, EngineError, LayerContent, LayerId, NamedPath, Path, Point, Rect, Result, SelectionMode, Session, Subpath,
-    Value, bad, json, parse_blend, sel, vector,
+    Affine, BlendMode, ClippingPath, Document, EngineError, FillRule, LayerContent, LayerId, NamedPath, Path, PathOp, Point, Rect, Result, SelectionMode,
+    Session, Subpath, Value, bad, json, parse_blend, sel, vector,
 };
 use crate::history_source;
 use crate::pixel_fill::{Blend, Source, blend_into, keep_in_color_table, lab8_source, table_color};
@@ -187,6 +187,7 @@ pub(super) fn path_set(s: &mut Session, p: &Value) -> Result<Value> {
     let label = match p.get("historyName").and_then(Value::as_str) {
         Some(DRAG_PATHS) => DRAG_PATHS,
         Some(DUPLICATE_PATH) => DUPLICATE_PATH,
+        Some("New Path") => "New Path",
         _ => pen_history_name(p, CMD, if is_work(name.as_deref()) { "Work Path" } else { "Save Path" })?,
     };
     // Editing the path the painting symmetry is taken from moves the symmetry with it.
@@ -697,6 +698,146 @@ pub(super) fn path_rename(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "name": to }))
 }
 
+/// The mask of `path` over `area` without anti-aliasing (#29291): 1 for every pixel whose centre lies inside the path,
+/// however little of the pixel is covered. A centre exactly on the outline counts on the right and bottom edge, not
+/// on the left and top edge. Subpath operations, fill rule and inversion work as in [`vector::Rasterizer`].
+pub(super) fn hard_edge_mask(path: &Path, area: Rect) -> Vec<f32> {
+    struct Edge {
+        top: (f64, f64),
+        bottom: (f64, f64),
+        dir: i32,
+        component: usize,
+    }
+    // A centre counts or it doesn't, so curves are flattened as finely as the flattener goes, not as for soft edges.
+    const TOLERANCE: f64 = 1e-4;
+    let lines = vector::flatten_path(path, TOLERANCE);
+    let components = path.components();
+    let mut edges = Vec::new();
+    for (component, subpaths) in components.iter().enumerate() {
+        for line in lines.get(subpaths.clone()).unwrap_or_default() {
+            // Open subpaths are closed by a straight line, as in every fill.
+            for (&a, &b) in line.pts.iter().zip(line.pts.iter().cycle().skip(1)) {
+                if ![a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                if a.1 == b.1 {
+                    continue;
+                }
+                let (top, bottom, dir) = if a.1 < b.1 { (a, b, 1) } else { (b, a, -1) };
+                edges.push(Edge { top, bottom, dir, component });
+            }
+        }
+    }
+    edges.sort_by(|a, b| a.top.1.total_cmp(&b.top.1));
+
+    let ops: Vec<PathOp> = components.iter().map(|c| path.effective_op(c.start)).collect();
+    // Without other operations a pixel is inside when any component holds it, so counting them is enough.
+    let union_only = ops.iter().all(|op| matches!(op, PathOp::Combine | PathOp::Join));
+    let holds = |winding: i32| match path.fill_rule {
+        FillRule::NonZero => winding != 0,
+        FillRule::EvenOdd => winding & 1 != 0,
+    };
+    let (width, x0) = (area.width() as usize, f64::from(area.x0));
+    let mut mask = vec![0.0f32; width * area.height() as usize];
+    let mut winding = vec![0i32; components.len()];
+    let (mut active, mut crossings) = (Vec::<&Edge>::new(), Vec::<(f64, i32, usize)>::new());
+    let mut next = 0;
+    for (row, y) in mask.chunks_exact_mut(width.max(1)).zip(area.y0..) {
+        // An edge crosses this row's centre line above its lower end and not at its upper end, so a centre on a top
+        // edge is outside and one on a bottom edge is inside.
+        let centre = f64::from(y) + 0.5;
+        while let Some(e) = edges.get(next).filter(|e| e.top.1 < centre) {
+            active.push(e);
+            next += 1;
+        }
+        active.retain(|e| e.bottom.1 >= centre);
+        // A row no edge crosses is all in or all out, and costs nothing per component.
+        if active.is_empty() {
+            if path.inverted {
+                row.fill(1.0);
+            }
+            continue;
+        }
+        crossings.clear();
+        crossings.extend(active.iter().map(|e| (crossing_x(e.top, e.bottom, centre), e.dir, e.component)));
+        crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut holding = 0usize;
+        let mut inside = path.inverted;
+        let mut from = 0usize;
+        for &(x, dir, component) in &crossings {
+            // The first pixel whose centre lies right of the crossing: a centre on a left edge is outside and one on
+            // a right edge is inside.
+            let to = ((x - x0 - 0.5).floor() + 1.0).clamp(0.0, width as f64) as usize;
+            if inside && let Some(span) = row.get_mut(from..to) {
+                span.fill(1.0);
+            }
+            from = to;
+            let was = holds(winding[component]);
+            winding[component] += dir;
+            let now = holds(winding[component]);
+            if was == now {
+                continue;
+            }
+            holding = if now { holding + 1 } else { holding - 1 };
+            let combined = if union_only {
+                holding > 0
+            } else {
+                ops.iter().zip(&winding).fold(false, |acc, (op, &w)| match op {
+                    PathOp::Combine | PathOp::Join => acc | holds(w),
+                    PathOp::Subtract => acc & !holds(w),
+                    PathOp::Intersect => acc & holds(w),
+                    PathOp::Exclude => acc ^ holds(w),
+                })
+            };
+            inside = combined ^ path.inverted;
+        }
+        if inside && let Some(span) = row.get_mut(from..) {
+            span.fill(1.0);
+        }
+        // Only the components this row crossed have a winding to clear.
+        for &(_, _, component) in &crossings {
+            winding[component] = 0;
+        }
+    }
+    mask
+}
+
+/// `a - b` rounded, and what the rounding lost (exact for finite results: `a - b = difference + lost`).
+fn two_difference(a: f64, b: f64) -> (f64, f64) {
+    let difference = a - b;
+    let virtual_b = a - difference;
+    (difference, (a - (difference + virtual_b)) + (virtual_b - b))
+}
+
+/// Where the edge from `top` to `bottom` (`top.1 < bottom.1`, all finite) crosses the line `y = centre`, which lies
+/// between them. The edge keeps its own slope however far its ends lie outside the canvas.
+fn crossing_x(top: (f64, f64), bottom: (f64, f64), centre: f64) -> f64 {
+    // Measured from the nearer end, and divided last: a crossing exactly on a pixel centre must stay there.
+    let near = if centre - top.1 <= bottom.1 - centre { top } else { bottom };
+    let rise = centre - near.1;
+    let ((dx, dx_lost), (dy, dy_lost)) = (two_difference(bottom.0, top.0), two_difference(bottom.1, top.1));
+    if dx.is_finite() && dy.is_finite() {
+        if dx_lost == 0.0 && dy_lost == 0.0 {
+            let scaled = dx * rise;
+            if scaled.is_finite() {
+                return near.0 + scaled / dy;
+            }
+        } else {
+            // A difference that rounded (an end far outside next to one inside) would move a crossing off a pixel
+            // centre. The slope with the rounding put back is exact where the true slope is, as for a diagonal.
+            let relative = |lost: f64, whole: f64| if lost == 0.0 { 0.0 } else { lost / whole };
+            let slope = dx / dy * (1.0 + (relative(dx_lost, dx) - relative(dy_lost, dy)));
+            if slope.is_finite() && (rise * slope).is_finite() {
+                return near.0 + rise * slope;
+            }
+        }
+    }
+    // Extreme coordinates: halve every difference so that none overflows, and take the ratio first. The nearer end is
+    // at most half way, so the offset is at most half of `dx` and the crossing stays between the two ends.
+    let ratio = (centre / 2.0 - near.1 / 2.0) / (bottom.1 / 2.0 - top.1 / 2.0);
+    near.0 + (bottom.0 / 2.0 - top.0 / 2.0) * ratio * 2.0
+}
+
 pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     let path = chosen_subpaths(resolve_path_for(s, p)?, p, "path.toSelection")?;
     // Validate before rasterizing or touching selection history. An unchecked feather value
@@ -728,7 +869,7 @@ pub(super) fn path_to_selection(s: &mut Session, p: &Value) -> Result<Value> {
     // nothing by itself (#29268).
     let alone = mode_beside(mode, had_selection) == SelectionMode::Replace;
     let nothing_to_draw = alone && raster.pixel_bounds().is_some_and(|bounds| bounds.intersect(&canvas).is_empty());
-    let made = if nothing_to_draw { None } else { Some(PathMask::new(&raster, canvas, aa, feather)?) };
+    let made = if nothing_to_draw { None } else { Some(PathMask::new(&path, &raster, canvas, aa, feather)?) };
     let selected = s.edit("Make Selection", |doc, _| {
         let mode = mode_beside(mode, doc.selection.is_some());
         let alone = mode == SelectionMode::Replace;
@@ -764,14 +905,12 @@ impl PathMask {
     /// Draws `raster` over its own bounds and the feather's spread, up to the reach a lasso selection has past the canvas
     /// (a lasso with a feather stays within the canvas, so this window can be several canvases). An inverted path has no
     /// bounds and is drawn over the canvas. Refused, before anything is allocated, when [`ensure_mask_fits`] says so.
-    fn new(raster: &vector::Rasterizer, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
+    fn new(path: &Path, raster: &vector::Rasterizer, canvas: Rect, anti_alias: bool, feather: f32) -> Result<Self> {
         let limit = selection_cmds::selection_limit(canvas);
         let area = raster.pixel_bounds().map_or(canvas, |bounds| selection_cmds::feather_window(bounds, limit, feather));
         ensure_mask_fits(area, canvas, feather)?;
-        let mut coverage = raster.render(area);
-        if !anti_alias {
-            coverage.iter_mut().for_each(|v| *v = if *v >= 0.5 { 1.0 } else { 0.0 });
-        }
+        // Without anti-aliasing a pixel counts when its centre lies inside the path (#29291).
+        let mut coverage = if anti_alias { raster.render(area) } else { hard_edge_mask(path, area) };
         let on_canvas = covers(&coverage, area, canvas);
         if feather > 0.0 {
             coverage = sel::feather(&coverage, area.width() as usize, area.height() as usize, feather);

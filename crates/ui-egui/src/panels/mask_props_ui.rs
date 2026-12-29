@@ -7,11 +7,13 @@ use craft::ui::contract::{Bind, Props as _, Show, ShowContainer};
 use craft::ui::form::SliderField;
 use craft::ui::runtime::env::{UnitKind, with_env};
 use craft::ui::sections::Section;
+use craft::ui::text::RangeAlert;
 use craft::ui::value_drag::SliderScale;
 use photocraft_doc::{Layer, LayerContent};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
+use crate::option_cells::{invalid_entry_alert, range_alert};
 
 /// Image › Adjustments › Invert, which inverts a targeted layer mask in place (#780).
 const INVERT: &str = "image.adjustments.invert";
@@ -75,12 +77,25 @@ pub fn shape_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Laye
     mask_section(app, ui, layer, &section, sh.density, sh.feather);
 }
 
+fn feather_scale(key: &str) -> SliderScale {
+    if key == "vector-mask" {
+        SliderScale::Table(&[(0.0, 0.0), (4.6, 0.25), (36.2, 0.5), (159.7, 0.75), (867.1, 0.97), (1000.0, 1.0)])
+    } else {
+        SliderScale::Power(3.0)
+    }
+}
+
+#[cfg(test)]
+#[path = "mask_feather_curve_tests.rs"]
+mod mask_feather_curve_tests;
+
 /// A section of Density (%) and Feather (px) fields writing one undoable edit per gesture: the value lives on
 /// the mask, not in its pixels. The gesture's id keys the coalescing, so two drags are two undo steps.
 fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, section: &MaskSection, density: f32, feather: f32) {
     let Some(document) = app.session.active().map(|s| s.doc.id.0) else { return };
     let layer_id = layer.id.0;
     let mut edits: Vec<Value> = Vec::new();
+    let mut alerts: Vec<(RangeAlert, bool)> = Vec::new();
     with_env(
         ui,
         |set| set.id_salt = Some(egui::Id::unique((document, layer.id, section.key))),
@@ -98,14 +113,32 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
                         UnitKind::Percent,
                         SliderScale::Linear,
                     ),
-                    ("feather", tl!("Feather"), tl!("Set the feather of the mask"), f64::from(feather), 1000.0, 0.0, UnitKind::Pixels, SliderScale::Power(3.0)),
+                    (
+                        "feather",
+                        tl!("Feather"),
+                        tl!("Set the feather of the mask"),
+                        f64::from(feather),
+                        1000.0,
+                        0.0,
+                        UnitKind::Pixels,
+                        feather_scale(section.key),
+                    ),
                 ];
                 for (field, label, tip, value, max, reset, unit, scale) in rows {
-                    let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit);
+                    let mut slider = SliderField::new(label, Bind::given(value).reset(reset), 0.0..=max).scale(scale).unit_kind(unit).invalid_entries();
                     if section.tooltips {
                         slider = slider.controls_tooltip(tip);
                     }
                     let out = slider.show(ui);
+                    // A typed value past the range was clamped to its closest end and still lands below; text that is no
+                    // number is cancelled, and the cancel's edit below writes the value from before typing back. Each says so
+                    // once (#31690).
+                    if let Some(alert) = out.out_of_range.clone() {
+                        alerts.push((alert, false));
+                    }
+                    if let Some(alert) = out.invalid_entry.clone() {
+                        alerts.push((alert, true));
+                    }
                     for event in &out.events {
                         // A cancel lands on the value from before the drag, written into the same undo step.
                         let Some(value) = event.landed() else { continue };
@@ -129,6 +162,13 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
             });
         },
     );
+    for (alert, invalid) in alerts {
+        if invalid {
+            invalid_entry_alert(app, ui, &alert);
+        } else {
+            range_alert(app, ui, &alert);
+        }
+    }
     for params in edits {
         if let Err(error) = app.run(section.command, params) {
             app.ui.status = error;
@@ -149,7 +189,7 @@ fn mask_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, secti
 fn refine_row(ui: &mut egui::Ui, greyed: bool) {
     Bar::new(tl!("Refine"), BarKind::Options).show(ui, |ui, _| {
         ui.add_enabled_ui(!greyed, |ui| {
-            Button::command(CommandRef::new("select.selectAndMask")).label(tl!("Select and Mask…")).show(ui);
+            Button::command(CommandRef::with_params("select.selectAndMask", crate::select_mask_ui::on_mask_params())).label(tl!("Select and Mask…")).show(ui);
             Button::command(CommandRef::new("select.colorRange")).label(tl!("Color Range…")).show(ui);
             Button::command(CommandRef::with_params(INVERT, json!({"target": "mask"}))).label(tl!("Invert")).show(ui);
         });

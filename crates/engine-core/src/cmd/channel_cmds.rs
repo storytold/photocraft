@@ -287,7 +287,10 @@ pub use targeting::uses_multichannel_shortcuts;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
-pub use targeting::{InkTone, invert_region, is_multichannel_ink, is_spot_target, multichannel_grey, tone_rgba8, turned_over_within};
+pub use targeting::{
+    InkTone, ink_grey, invert_region, is_multichannel_ink, is_spot_target, mask_rgb_gray, mask_rgb_gray_deep, multichannel_grey, paints_ink_grey, tone_rgba8,
+    turned_over_within,
+};
 use targeting::{SLOT_KEY, target_cmd, target_slot};
 pub use targeting::{can_extend_target, joint_alpha_of_stroke};
 pub(crate) use targeting::{
@@ -299,8 +302,9 @@ pub use view::{
     ChannelTarget, ChannelView, QuickMaskOptions, color_names, composite_name, display_mode, duotone_channel_name, joint_alpha, target_layer_mask_on_redo,
 };
 pub(crate) use view::{
-    RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, keep_inactive_row_for_undo, keep_step_view, keep_view_for_undo,
-    keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha, view_before_step,
+    RedoView, activate_colors_after_delete, drop_missing_mask_target, fix_view, is_lone_ink, join_views, keep_inactive_row_for_undo, keep_step_view,
+    keep_view_for_undo, keep_view_for_undo_and_redo, pass_quick_mask_row, restore_view_after_redo, restore_view_after_undo, target_new_mask_over_alpha,
+    view_before_step,
 };
 
 pub fn specs() -> Vec<CommandSpec> {

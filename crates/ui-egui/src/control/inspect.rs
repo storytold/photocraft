@@ -173,10 +173,11 @@ fn describe_prompt(app: &PhotocraftApp, dialogs: &mut Value) {
 /// Snapshot of everything on screen, addressable by id.
 pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     let screen = ctx.content_rect();
-    // Snap To belongs to the active document (#19610): a document activated in this batch reports its own targets
-    // before the next command or frame syncs them.
+    // Snap To and Pattern Preview belong to the active document (#19610, #32397): a document activated in this batch
+    // reports its own before the next command or frame syncs them.
     let mut view = app.ui.view.clone();
     view.snap_to = view.snap_to_of(app.session.active().map(|st| st.doc.id));
+    view.pattern_preview = crate::view_cmds::pattern_preview_on(app);
     // The framework host's dialogs in their one stack order (top last).
     let mut dialogs = craft::automation::dialogs::inspect(&app.framework.dialogs);
     crate::layer_style::describe_params(app, &mut dialogs);
@@ -197,7 +198,11 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     // that takes its place in the next draw.
     let (crop, text, image) =
         (crate::crop_task_bar::eligible(app), crate::tools::type_tool::task_bar::eligible(app), crate::tools::place_action_bar::eligible(app));
+    let comparing = crate::canvas::compare_split::on(app);
     let still = match app.ui.task_bar_track.context {
+        crate::state::TaskBarContext::Compare { .. } => crate::tools::compare_task_bar::eligible(app),
+        // The comparison has the only bar while it is on.
+        _ if comparing => false,
         crate::state::TaskBarContext::Crop { .. } => crop,
         crate::state::TaskBarContext::Text { .. } => text,
         crate::state::TaskBarContext::Image { .. } => image,
@@ -207,14 +212,12 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
         crate::state::TaskBarContext::Selection { .. } => crate::tools::selection_task_bar::eligible(app),
         _ => crop || text || image || crate::tools::selection_task_bar::eligible(app),
     };
-    // The comparison draws no task bar but the box of a dropped patch's, so the rect that a bar drew before it began is
-    // not one on screen now (`contextual_task_bar`).
-    let comparing = crate::canvas::compare_split::on(app);
+    // The box of a dropped patch has a bar of its own, also while comparing; the comparison's bar is the only other one.
     let dropped_patch = app.ui.transform.is_none() && crate::cam_transform::active(app);
     let task_bar_rect = app
         .ui
         .task_bar_shown
-        .filter(|_| still && !comparing)
+        .filter(|_| still && !(comparing && dropped_patch))
         .or_else(|| crate::transform_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing || dropped_patch))
         .or_else(|| crate::shape_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing))
         .or_else(|| crate::tools::gradient_task_bar::shown_rect(app, app.ctx()).filter(|_| !comparing));
@@ -245,6 +248,10 @@ pub fn inspect(app: &PhotocraftApp, ctx: &egui::Context) -> Value {
     tool_options.transform.show_reference_point = app.session.prefs().tools.show_reference_point;
     // The Adjustment Brush's Subtract as its options bar shows it: a mask's black foreground is Subtract (#31172).
     tool_options.adjustment_brush_subtract = crate::adjustment_brush::subtracts(app);
+    // ...and its kind as the next stroke has it, before a frame has taken over a layer selected in this drain.
+    if let Some(followed) = crate::adjustment_brush::kind_to_follow(app) {
+        tool_options.adjustment_brush_kind = followed.into();
+    }
     // Window › Options (#16795): whether the options bar is on; where it sits (docked under the menu bar, or floating
     // with its top-left corner `at` in the document area) and whether its grip takes a drag.
     let mut options_bar = crate::workspace_ui::options_place_json(app.workspaces.options_place);
