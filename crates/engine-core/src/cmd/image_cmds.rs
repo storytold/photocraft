@@ -645,13 +645,17 @@ pub fn translate_doc(doc: &mut Document, cmd: &str, dx: i32, dy: i32) -> Result<
     crate::canvas_geom::transform_geometry_of_moved_pixels(doc, &photocraft_geom::Affine::translate(f64::from(dx), f64::from(dy)))
 }
 
-/// The stroke layers of `layers` (groups included) with a stroke reaching outside `r`: the ones
-/// Delete Cropped Pixels turns into pixel layers (#6821).
+/// The stroke layers of `layers` (groups included) with drawn pixels outside `r`: the ones Delete
+/// Cropped Pixels turns into pixel layers (#6821). The test is on the pixels the strokes cover (not
+/// their bounds, which add the tip's edge), so a layer that loses none of its pixels keeps its
+/// strokes, as Trim of a transparent margin does.
 pub(crate) fn stroke_layers_cut(layers: &[Layer], r: Rect) -> Vec<LayerId> {
     let mut out = Vec::new();
     for l in layers {
         if let LayerContent::Strokes(st) = &l.content
-            && st.strokes.iter().any(|k| photocraft_vector::strokes::stroke_bounds(k).is_none_or(|b| b.intersect(&r) != b))
+            && let drawn = st.cache.covered_bounds()
+            && !drawn.is_empty()
+            && drawn.intersect(&r) != drawn
         {
             out.push(l.id);
         }
@@ -666,7 +670,7 @@ pub(crate) fn stroke_layers_cut(layers: &[Layer], r: Rect) -> Vec<LayerId> {
 /// objects move by shifting their rendered pixels, so cutting those would clip them at the old
 /// edge. A video layer's stored frames are its pixels too: the displayed content is only the frame
 /// at the playhead, so the others would bring the cropped pixels back when scrubbing (#4956).
-/// A stroke layer with a stroke reaching outside `r` ([`stroke_layers_cut`]) becomes a pixel layer
+/// A stroke layer with drawn pixels outside `r` ([`stroke_layers_cut`]) becomes a pixel layer
 /// of its pixels inside `r` (in `format`): a path can't be cut, and keeping it whole would keep
 /// the cropped strokes in the file (#6821).
 fn delete_cropped_pixels(layers: &mut [Layer], r: Rect, format: PixelFormat) {
@@ -1423,8 +1427,12 @@ fn trim(s: &mut Session, p: &Value) -> Result<Value> {
     );
     s.set_sampler_map(photocraft_geom::Affine::translate(-f64::from(r.x0), -f64::from(r.y0)));
     let extension = s.tools.background;
-    s.edit("Trim", |doc, _| crop_doc(doc, "image.trim", r, true, extension))?;
-    Ok(json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }))
+    let mut rasterized = Vec::new();
+    s.edit("Trim", |doc, _| {
+        rasterized = stroke_layers_cut(&doc.layers, r);
+        crop_doc(doc, "image.trim", r, true, extension)
+    })?;
+    Ok(with_rasterized(json!({ "x": r.x0, "y": r.y0, "width": r.width(), "height": r.height() }), &rasterized))
 }
 
 /// Image → Mode → colour model, through the CMS (see [`crate::color_cmds::convert_mode`]).
@@ -1839,7 +1847,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.crop",
             "Crop",
             ["Image"],
-            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution,rasterizedStrokeLayers?} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; rasterizedStrokeLayers: the ids of the stroke layers with a stroke reaching past the frame that deleteCroppedPixels turned into pixel layers, present only when there are any; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)"##,
+            r##"{"x":px,"y":px,"width":px,"height":px,"angle":-3600..3600=0,"deleteCroppedPixels":bool=true,"contentAware":bool=false,"targetWidth":px,"targetHeight":px,"resolution":ppi,"resample":"bicubic|bilinear|nearest|lanczos|preserveDetails"="bicubic"} → {x,y,width,height,documentWidth,documentHeight,resolution,rasterizedStrokeLayers?} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; rasterizedStrokeLayers: the ids of the stroke layers with drawn pixels past the frame that deleteCroppedPixels turned into pixel layers, present only when there are any; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, "Layer 0", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)"##,
             has_doc,
             crop
         ),
@@ -1847,7 +1855,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.trim",
             "Trim…",
             ["Image"],
-            r##"{"basedOn":"transparent|topLeft|bottomRight"="transparent","top":bool=true,"bottom":bool=true,"left":bool=true,"right":bool=true}"##,
+            r##"{"basedOn":"transparent|topLeft|bottomRight"="transparent","top":bool=true,"bottom":bool=true,"left":bool=true,"right":bool=true} → {x,y,width,height,rasterizedStrokeLayers?} (x/y/width/height: the frame trimmed to; rasterizedStrokeLayers: the ids of the stroke layers with drawn pixels outside the frame, which became pixel layers holding only their pixels inside it, present only when there are any; a stroke layer that loses none of its pixels stays a stroke layer)"##,
             has_doc,
             trim
         ),

@@ -565,6 +565,39 @@ fn delete_cropped_pixels_removes_the_cropped_strokes() {
     assert!(outside > 0.99, "without Delete Cropped Pixels the stroke comes back with the canvas");
 }
 
+/// Trim turns a stroke layer into pixels only when it cuts some of the layer's pixels (and the
+/// result names it then): the strokes of a layer that loses none stay editable, though their
+/// bounds reach past the visible pixels the trim keeps.
+#[test]
+fn trim_rasterizes_a_stroke_layer_only_when_it_cuts_its_pixels() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+    let paint = |s: &mut Session, points: serde_json::Value| {
+        let id = s.execute("layer.new.strokeLayer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("paint.stroke", json!({"points": points, "size": 10, "hardness": 1.0, "color": "#ff0000"})).unwrap();
+        LayerId(id)
+    };
+    let far = paint(&mut s, json!([[70, 50, 1.0], [90, 50, 1.0]]));
+    let near = paint(&mut s, json!([[10, 20, 1.0], [20, 20, 1.0]]));
+    let kept = |s: &Session, id| matches!(s.active().unwrap().doc.layer(id).expect("the layer").content, LayerContent::Strokes(_));
+
+    let r = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert!(kept(&s, far) && kept(&s, near), "no visible pixel is cut: {r}");
+    assert!(r.get("rasterizedStrokeLayers").is_none(), "{r}");
+
+    let (mut s, far, near) = {
+        let mut s = Session::new();
+        s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+        let far = paint(&mut s, json!([[70, 50, 1.0], [90, 50, 1.0]]));
+        s.execute("layer.hideLayers", json!({"layer": far.0})).unwrap();
+        let near = paint(&mut s, json!([[10, 20, 1.0], [20, 20, 1.0]]));
+        (s, far, near)
+    };
+    let r = s.execute("image.trim", json!({"basedOn": "transparent"})).unwrap();
+    assert!(!kept(&s, far) && kept(&s, near), "the hidden layer's pixels outside the frame are cut: {r}");
+    assert_eq!(r["rasterizedStrokeLayers"], json!([far.0]), "{r}");
+}
+
 /// The Crop tool's target size scales the document as Image Size does, so it refuses what Image
 /// Size refuses: an uneven scale of a stroke layer, and strokes it would draw past Memory Usage.
 #[test]
