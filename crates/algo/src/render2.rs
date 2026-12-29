@@ -780,7 +780,7 @@ const DARK_GREEN: [f32; 3] = [0.12, 0.36, 0.14];
 
 /// The base tree types (index = `baseTreeType` − 1).
 const TREES: [TreeKind; 34] = [
-    tk("Oak", Habit::Branching, 5, 3, 38.0, 0.72, 0.35, 0.05, 0.35, 0.035, Leaf::Round, GREEN, BROWN, None),
+    tk("Oak", Habit::Branching, 5, 3, 28.0, 0.74, 0.16, 0.05, 0.25, 0.035, Leaf::Round, GREEN, BROWN, None),
     tk("Maple", Habit::Branching, 5, 3, 34.0, 0.74, 0.32, 0.0, 0.25, 0.03, Leaf::Heart, [0.3, 0.55, 0.15], BROWN, None),
     tk("Pine", Habit::Conifer, 3, 2, 70.0, 0.5, 0.15, 0.25, 0.1, 0.025, Leaf::Needle, DARK_GREEN, BROWN, None),
     tk("Palm", Habit::Palm, 1, 9, 0.0, 0.0, 0.85, 0.0, 0.15, 0.022, Leaf::Frond, [0.25, 0.5, 0.18], [0.55, 0.45, 0.32], None),
@@ -948,6 +948,8 @@ impl TreeCtx<'_> {
         let (mut q, mut a) = (p, ang);
         let droop = self.kind.droop * depth01;
         let col0 = shade(self.bark, 0.9 + 0.2 * depth01);
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        let mut leaf_rng = self.rng.0 ^ ((depth01.to_bits() as u64) << 16) ^ 0x4C45_4146;
         for k in 0..segs {
             let t0 = k as f32 / segs as f32;
             let t1 = (k + 1) as f32 / segs as f32;
@@ -960,8 +962,22 @@ impl TreeCtx<'_> {
             let nq = (q.0 + a.cos() * step, q.1 + a.sin() * step);
             let (ra, rb) = (r0 + (r1 - r0) * t0, r0 + (r1 - r0) * t1);
             self.branches.push(Prim::capsule(q, nq, ra, rb, col0, col0));
-            if depth01 > 0.99 && self.kind.leaf != Leaf::None && k > 0 && self.rng.f() < self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0 * 0.9 {
-                self.add_leaf(nq, a);
+            if depth01 > 0.0 && self.kind.leaf != Leaf::None && k > 0 && amount > 0.0 {
+                // Keep branch geometry independent of leaves_amount by running leaf RNG separately.
+                let branch_rng = self.rng.0;
+                self.rng.0 = leaf_rng;
+                let prob = if self.kind.habit == Habit::Conifer {
+                    0.9
+                } else if depth01 > 0.99 {
+                    0.10
+                } else {
+                    0.06
+                };
+                if self.rng.f() < amount * prob {
+                    self.add_leaf(nq, a);
+                }
+                leaf_rng = self.rng.0;
+                self.rng.0 = branch_rng;
             }
             q = nq;
         }
@@ -973,16 +989,38 @@ impl TreeCtx<'_> {
         let depth01 = level as f32 / levels.max(1) as f32;
         let r_end = r * 0.62;
         let (end, a) = self.limb(p, ang, len, r, r_end, depth01);
-        if level >= levels {
-            let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
-            if self.kind.leaf != Leaf::None {
+        let amount = self.spec.leaves_amount.clamp(0.0, 100.0) / 100.0;
+        if self.kind.leaf != Leaf::None && amount > 0.0 {
+            let branch_rng = self.rng.0;
+            self.rng.0 ^= (level as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x4252_414E;
+            if self.kind.habit == Habit::Conifer {
                 let n = (amount * 9.0).round() as usize;
                 for _ in 0..n {
                     let d = len * 0.5 * self.rng.f();
                     let th = self.rng.f() * std::f32::consts::TAU;
                     self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
                 }
+            } else if level >= levels {
+                let n = (amount * 8.0).round() as usize;
+                for _ in 0..n {
+                    let d = len * 0.50 * self.rng.f().sqrt();
+                    let th = self.rng.f() * std::f32::consts::TAU;
+                    self.add_leaf((end.0 + th.cos() * d, end.1 + th.sin() * d), a);
+                }
+            } else {
+                let w = (levels - level) as f32;
+                let n = (amount * (6.0 + w * 16.0)).round() as usize;
+                for _ in 0..n {
+                    let t = 0.20 + 0.80 * self.rng.f();
+                    let d = len * (0.45 + 0.08 * w.min(3.0)) * self.rng.f().sqrt();
+                    let th = self.rng.f() * std::f32::consts::TAU;
+                    let mid = (p.0 + (end.0 - p.0) * t, p.1 + (end.1 - p.1) * t);
+                    self.add_leaf((mid.0 + th.cos() * d, mid.1 + th.sin() * d), a);
+                }
             }
+            self.rng.0 = branch_rng;
+        }
+        if level >= levels {
             return;
         }
         let spread = self.kind.spread.to_radians();

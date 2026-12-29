@@ -115,6 +115,8 @@ mod stylize2;
 pub mod tone;
 pub mod transform;
 pub mod trap;
+#[cfg(test)]
+mod tree_crown_tests;
 pub mod vanishing;
 pub mod vectorscope;
 mod video;
