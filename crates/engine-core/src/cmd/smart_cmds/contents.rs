@@ -73,7 +73,7 @@ pub(super) fn set_source(
     set_shared_source(s, id, label, keep_psd, new, None, alone)
 }
 
-/// The name of `source`'s file without its extension, as Replace Contents matches it against layer
+/// The name of `source`'s file without its extension, as Replace Contents and Relink to File match it against layer
 /// names; `None` when it is empty.
 fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
     let name = match source {
@@ -94,13 +94,15 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
     let keep_placement = fit == Some(Fit::None);
     // Only Replace Contents supplies a fit, including the keep-placement option.
     let replacing = fit.is_some();
+    // Relink changes the shared link. Convert to Linked makes an independent instance.
+    let relinking = !alone && matches!(new, SmartSource::Linked { .. });
     let fit = fit.filter(|f| *f != Fit::None);
     let ctx = s.inline_edit_ctx();
     let (parent, contents_id, changed, remaining, warnings) = s.edit(label, |doc, _| {
         let contents_id = smart(doc, id)?.contents_id;
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
-        let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
+        let replacement = if replacing || relinking { source_stem(&doc.metadata, &new) } else { None };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
@@ -109,6 +111,10 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
             let new_name = replacement.as_ref().and_then(|stem| {
                 let old = source_stem(&doc.metadata, &sm.source)?;
                 let suffix = doc.layer(instance)?.name.strip_prefix(&old)?;
+                // Only Replace Contents carries a suffix. An embedded PSD file can have a Linked UUID.
+                if relinking && (!suffix.is_empty() || photocraft_io::linked::is_embedded(&doc.metadata, &sm.source)) {
+                    return None;
+                }
                 Some(format!("{stem}{suffix}"))
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
@@ -994,3 +1000,7 @@ mod embed_linked_same_file_tests;
 #[cfg(test)]
 #[path = "replace_layer_name_tests.rs"]
 mod replace_layer_name_tests;
+
+#[cfg(test)]
+#[path = "relink_layer_name_tests.rs"]
+mod relink_layer_name_tests;
