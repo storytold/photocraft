@@ -9,7 +9,7 @@ use crate::color_cmds::{ColorExt, cms_err, document_profile};
 use craft_cms::TransformOptions;
 
 /// The most characters of a name typed in Save Selection that the channel keeps.
-const MAX_CHANNEL_NAME: usize = 255;
+pub(crate) const MAX_CHANNEL_NAME: usize = 255;
 
 /// Whether a typed name is exactly an automatic one, "Alpha <number>", which a new channel does not
 /// keep (#31819). A number with leading zeros stays as typed.
