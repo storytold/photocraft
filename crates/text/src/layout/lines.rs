@@ -909,17 +909,32 @@ impl Para<'_> {
         f.slot.map_or(self.line_origin, |s| s.x) + self.indent_start
     }
 
+    /// The stretch per word space and where Parley stopped adding it. It stretches as
+    /// many spaces as the line has between its words, in visual order. In right-to-left
+    /// text that can widen a hanging space on the left and leave the rightmost space at
+    /// its natural width. Count the hanging space in the total advance in either case.
+    fn stretched_spaces(line: &Line<'_>, slots: &[KernSlot], hangs: &[bool]) -> (f32, usize) {
+        let space = |s: &KernSlot| s.space || s.tab;
+        let count = slots.iter().zip(hangs).filter(|(s, hang)| space(s) && !**hang).count();
+        if count == 0 {
+            return (0.0, 0);
+        }
+        let added = slots.iter().map(|s| s.advance - s.growth).sum::<f32>() - line.metrics().advance;
+        let end = slots.iter().enumerate().filter(|(_, s)| space(s)).nth(count).map_or(slots.len(), |(j, _)| j);
+        ((added / count as f32).max(0.0), end)
+    }
+
     /// Sizes the spaces between the words of a justified line so that it fills its room. Parley
     /// justified it to the box width divided by the paragraph's largest horizontal scale, so where
     /// the scaled glyphs are narrower it stops short of the box; on a right-to-left line it may
-    /// have widened the hanging space too. The spaces narrow only by what
-    /// [`Self::overfill`] finds. A tab before the text's end keeps its stop: only the spaces after
+    /// have widened the hanging space too. Kerning added after justification can instead push
+    /// the text past the edge. A tab before the text's end keeps its stop: only the spaces after
     /// it change.
-    fn fill_justified_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool]) {
+    fn fill_justified_line(&self, line: &Line<'_>, f: &LineFrame, slots: &[KernSlot], kern_px: &mut [f32], hangs: &[bool], kerning: f32) {
         if f.last || matches!(line.break_reason(), parley::BreakReason::None | parley::BreakReason::Explicit) {
             return;
         }
-        if !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
+        if kerning <= 0.0 && !f.rtl && self.break_scale == 1.0 && slots.iter().all(|s| s.growth == 0.0) {
             return;
         }
         let (Some(first), Some(last)) = (slots.iter().position(|s| s.ink), slots.iter().rposition(|s| s.ink)) else { return };
@@ -931,9 +946,16 @@ impl Para<'_> {
         }
         let change = if f.rtl && rest < 0.0 { rest.max(-self.overfill(line, slots, hangs, &spaces)) } else { rest.max(0.0) };
         let step = change / spaces.len() as f32;
+        // Take back only the stretch that kerning displaced (#29949). Share it in
+        // proportion to what each space gained, also when the scales differ.
+        let excess = (change - rest).min(kerning);
+        let (added, end) = if excess > 0.0 { Self::stretched_spaces(line, slots, hangs) } else { (0.0, 0) };
+        let spare = |j: usize, k: f32| if j < end { (added * slots[j].scale + step).min(slots[j].advance + k + step).max(0.0) } else { 0.0 };
+        let total = if added > 0.0 { spaces.iter().map(|&j| spare(j, kern_px[j])).sum() } else { 0.0 };
+        let take = if total > 0.0 && total.is_finite() { (excess / total).min(1.0) } else { 0.0 };
         for j in spaces {
             if let Some(k) = kern_px.get_mut(j) {
-                *k += step;
+                *k += if take > 0.0 { step - take * spare(j, *k) } else { step };
             }
         }
     }
@@ -1154,6 +1176,22 @@ impl Para<'_> {
         let justified = matches!(self.ps.align, TextAlign::JustifyLeft | TextAlign::JustifyCenter | TextAlign::JustifyRight | TextAlign::JustifyAll);
         // Justified lines fill their width, except a paragraph's last unless it is Justify All.
         let fills_width = env.wraps && justified && (!f.last || self.ps.align == TextAlign::JustifyAll);
+        // Measure the kerning before rounding and tab stops also write to kern_px. A
+        // tab absorbs the spacing before it. The list marker has its own fixed indent.
+        let kerning = if fills_width && !f.last {
+            slots
+                .iter()
+                .zip(&hangs)
+                .zip(&kern_px)
+                .rev()
+                .filter(|&((_, hang), _)| !hang)
+                .take_while(|((s, _), _)| !s.tab)
+                .filter(|((s, _), _)| s.start >= self.lead())
+                .map(|(_, k)| k)
+                .sum()
+        } else {
+            0.0
+        };
         let Fitted { x_scale, squeezed, letters } =
             if limits { self.fit_to_limits(line, f, &slots, &mut kern_px, &hangs, fills_width) } else { Fitted::default() };
         let fills_width = fills_width || squeezed;
@@ -1190,7 +1228,7 @@ impl Para<'_> {
         // Rounding the spacing changed what a mark takes up.
         let f = &LineFrame { hang: self.punctuation_hang(line, f, &slots, &kern_px, &hangs), ..*f };
         if env.wraps && justified {
-            self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs);
+            self.fill_justified_line(line, f, &slots, &mut kern_px, &hangs, kerning);
         }
         let span = LineSpan::new(&slots, &kern_px, &hangs);
         // Text on a path keeps parley's measure of its trailing whitespace, and without an end to

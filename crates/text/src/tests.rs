@@ -6138,6 +6138,38 @@ fn justified_right_to_left_lines_with_inner_whitespace_fill_the_box() {
     }
 }
 
+/// #29949: kerning added after tracking occupies some of the space that would otherwise go between words.
+#[test]
+fn justified_lines_allow_for_positive_tracking_in_both_directions() {
+    let mut engine = TextEngine::new();
+    for (direction, words) in [(TextDirection::Ltr, "abg dh"), (TextDirection::Rtl, "אבג דה")] {
+        let text = [words; 48].join(" ");
+        let width = 300.0;
+        let mut fits = false;
+        let mut overflows = false;
+        for (tracking, kern) in [(0.0, 10.0), (10.0, 0.0), (10.0, 10.0), (0.0, 38.0), (0.0, 60.0), (0.0, 120.0)] {
+            let style = CharStyle { font_family: "Inter".into(), size_pt: 20.0, tracking, kern, ..Default::default() };
+            let shape = TextShape::Box { x: 0.0, y: 0.0, width, height: 400.0 };
+            let layer = TextLayer { shape, ..styled(&text, style) };
+            let mut lay = |align| engine.layout(&with_para(layer.clone(), ParagraphStyle { align, direction, ..Default::default() }), 72.0);
+            let plain = lay(TextAlign::Left);
+            let filled = lay(TextAlign::JustifyLeft);
+            assert!(filled.lines.len() > 1);
+            assert_eq!(filled.lines[0].range, plain.lines[0].range);
+            let (left, right) = letters_of(&plain, &text, 0);
+            let (start, end) = letters_of(&filled, &text, 0);
+            assert!(end - start >= right - left - 0.05, "word spaces shrank below their natural width");
+            if right - left < width {
+                fits = true;
+                assert!(start.abs() < 0.05 && (end - width).abs() < 0.05, "{direction:?}: {start}..{end}");
+            } else {
+                overflows = true;
+            }
+        }
+        assert!(fits && overflows, "need examples on both sides of the available width");
+    }
+}
+
 /// #27106: justified right-to-left lines with scaled and kerned letters all end at the right edge.
 #[test]
 fn kerned_justified_right_to_left_lines_end_at_the_edge() {
