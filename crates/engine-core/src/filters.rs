@@ -1223,7 +1223,7 @@ pub(crate) fn admit_surface_blur_target(s: &Session, id: &str, p: &Value) -> Res
 /// The filter command specs.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        filter_cmd!("filter.blur.gaussianBlur", "Gaussian Blur…", ["Filter", "Blur"], r##"{"radius":0.1..1000=1}"##),
+        filter_cmd!("filter.blur.gaussianBlur", "Gaussian Blur…", ["Filter", "Blur"], r##"{"radius":0.1..1000 px=1}"##),
         filter_cmd!("filter.blur.average", "Average", ["Filter", "Blur"], "{}"),
         filter_cmd!("filter.blur.blur", "Blur", ["Filter", "Blur"], "{}"),
         filter_cmd!("filter.blur.blurMore", "Blur More", ["Filter", "Blur"], "{}"),
