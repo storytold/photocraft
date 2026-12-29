@@ -359,6 +359,10 @@ pub struct Session {
     /// Each open document's linked smart objects' files: size and modification time when last
     /// seen ([`link_watch`]).
     pub link_stamps: std::collections::HashMap<(u64, String), state::Stamp>,
+    /// Linked files whose last change was refused for lack of memory (a Stack Mode past Memory
+    /// Usage), with the Memory Usage in bytes at the time: a look tries such a file again once the
+    /// setting differs, not on every look ([`link_watch`]).
+    link_refused: std::collections::HashMap<(u64, String), u64>,
     /// The stamps being taken on a worker thread ([`LinkWatchExt::start_link_scan`](crate::link_watch::LinkWatchExt::start_link_scan)).
     pub link_scan: Option<state::LinkScan>,
     /// Each open document's linked smart objects' files that were not there when last looked at

@@ -254,7 +254,18 @@ const CHUNK: usize = 4096;
 /// direct modes (Maximum, Minimum, Mean, Median, Range), and every mode at [`Depth::Float`],
 /// retain their float range; quantisation/clipping belongs to the destination surface. The other
 /// modes at [`Depth::Integer`], Summation included (#26642), are clipped and encoded.
+///
+/// Allocating the output frame aborts the process when it fails; [`try_combine`] reports it.
 pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Vec<[f32; 4]> {
+    try_combine(layers, s, depth).unwrap_or_else(|_| {
+        let len = layers.iter().map(Vec::len).max().unwrap_or(0);
+        std::alloc::handle_alloc_error(std::alloc::Layout::array::<[f32; 4]>(len).unwrap_or(std::alloc::Layout::new::<[f32; 4]>()))
+    })
+}
+
+/// [`combine`] that returns an error, instead of aborting, when the output frame can't be
+/// allocated.
+pub fn try_combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Result<Vec<[f32; 4]>, std::collections::TryReserveError> {
     if depth == Depth::Integer {
         match s {
             Stat::Entropy => {
@@ -295,9 +306,14 @@ pub fn combine(layers: &[Vec<[f32; 4]>], s: Stat, depth: Depth) -> Vec<[f32; 4]>
     }
 }
 
-fn combine_with(layers: &[Vec<[f32; 4]>], f: impl Fn(&mut [f32], &mut EntropyScratch) -> f32 + Sync + Send) -> Vec<[f32; 4]> {
+fn combine_with(
+    layers: &[Vec<[f32; 4]>],
+    f: impl Fn(&mut [f32], &mut EntropyScratch) -> f32 + Sync + Send,
+) -> Result<Vec<[f32; 4]>, std::collections::TryReserveError> {
     let len = layers.iter().map(Vec::len).max().unwrap_or(0);
-    let mut out = vec![[0.0f32; 4]; len];
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)?;
+    out.resize(len, [0.0f32; 4]);
     // Every output pixel depends only on the input pixels at the same index, so chunks of the
     // output are independent: `par_rows` over a `CHUNK`-wide "row" with one channel (it runs
     // serially on wasm). The per-pixel arithmetic is unchanged, hence the result is bit-identical
@@ -333,7 +349,7 @@ fn combine_with(layers: &[Vec<[f32; 4]>], f: impl Fn(&mut [f32], &mut EntropyScr
             o[3] = 1.0;
         }
     });
-    out
+    Ok(out)
 }
 
 #[cfg(test)]

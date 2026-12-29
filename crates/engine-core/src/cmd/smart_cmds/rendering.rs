@@ -91,7 +91,9 @@ fn stack_image_classified(
         photocraft_doc::StackMode::Summation => Stat::Summation,
         photocraft_doc::StackMode::Variance => Stat::Variance,
     };
-    let buf = photocraft_compose::Buffer { rect: bounds, px: photocraft_algo::stack::combine(&frames, stat, depth) };
+    let combined = photocraft_algo::stack::try_combine(&frames, stat, depth)
+        .map_err(|_| crate::allocation::error(&format!("Stack Mode over {visible} layers"), "the combined frame could not be allocated"))?;
+    let buf = photocraft_compose::Buffer { rect: bounds, px: combined };
     // The frames are not needed past the combine: free them before the conversion allocates.
     drop(frames);
     let surface = match destination {
