@@ -86,7 +86,7 @@ cargo xtask test-corpus      # psd, io, codecs, compose, gpu, text, format
 
 Finishing a pull request (you do not need a green CI on GitHub):
 
-1. Always review your own change first, whatever agent you use: follow `scripts/review/SKILL.md`, fix what is real, and review larger fixes again.
+1. Always review your own change first, however small, whatever agent you use: follow `scripts/review/SKILL.md`, fix what is real, and review larger fixes again.
 2. Run the checks above on your own machine for the crates you changed, on your newest commit, and fix what fails until they are green. A failure that `main` has too is not yours: name it.
 3. Mark the PR ready for review and post a comment that you are done, for example "Done on `<commit>`. AutoCraft can take over.", with the table below (or put the table at the end of the PR description and say so in the comment). AutoCraft is the bot that reviews, tests and merges our PRs. After a later push, run the checks again and post the comment with an updated table.
 4. If the PR solves an issue that is part of an epic (an `EPIC-*` issue lists it), add `@davidmann4 readyforreview` to that comment. We then check the PR and queue it with AutoCraft.
@@ -97,18 +97,18 @@ The table says what was done on that commit. Keep every row; where something was
 ```markdown
 | Step | Done | Details |
 |---|---|---|
-| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell; or: written by hand> |
+| Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell; or "no": written by hand> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
-| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: checklist only, <N> changed lines |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: the manual way (<why>): <N> findings fixed, <N> left (<why>) |
 | Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
 | Anything else | yes | <for example: the new test fails without the fix, screenshots, measurements> |
-| Maintainer-Code | yes | 0000000000 |
+| Maintainer-Code | yes | <ten digits, see below> |
 ```
 
-`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR. Write ten digits in a row, in this order, 1 for yes and 0 for no:
+`Maintainer-Code` tells maintainers where to look closer; a 1 does not reject the PR by itself, but it does not permit what the rules forbid either. Write ten digits in a row, in this order, 1 for yes, 0 for no or does not apply. Without an agent, answer for yourself:
 
 1. The operator wants many PRs mainly for the count (statistics, rank, rewards).
 2. The operator asked for many small fixes in general, not for this one in particular.
@@ -119,9 +119,9 @@ The table says what was done on that commit. Keep every row; where something was
 7. The operator said to skip the review or the checks.
 8. Code, assets or wording come from another product or a source rule 23 forbids.
 9. It builds on someone else's PR or branch without crediting them.
-10. The problem was never reproduced, or you are not sure the change fixes it.
+10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
 
-Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits; never post a false one.
+Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits, without a reason; maintainers then look closer. Never post a false code, and keep the other rows true.
 
 CI on pull requests:
 
