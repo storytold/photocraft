@@ -609,7 +609,7 @@ pub struct PathWalker {
     min_distance_step: f64,
     /// First point, emitted lazily once the initial direction is known.
     pending_first: Option<StrokePoint>,
-    /// Hold the first step until the path moves, so it has a direction (see [`PathWalker::aim_first`]).
+    /// Hold the first step until the path moves, so it has a direction (see `PathWalker::aim_first`).
     aim_first: bool,
     initial_dir: Option<f32>,
     dir: f32,
@@ -1862,6 +1862,16 @@ impl DabGenerator {
             stationary_airbrush: None,
             background_spacing: None,
         }
+    }
+
+    /// Lay the first dab at the press, before the path has a direction, as a stroke without
+    /// `PathWalker::aim_first` does. For a stroke whose live preview cannot show a held first dab:
+    /// the retouching tools, which have no finishing preview (their effect carries state from dab to
+    /// dab, so it cannot run on a copy at every sample).
+    #[must_use]
+    pub fn at_press(mut self) -> Self {
+        self.walker.aim_first = false;
+        self
     }
 
     pub(crate) fn use_stationary_airbrush(&mut self) {
