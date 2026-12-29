@@ -98,6 +98,18 @@ fn quantize(value: f32, threshold: f64) -> u8 {
     (lower + f64::from(u8::from(scaled - lower > threshold))) as u8
 }
 
+/// The position-based threshold of the dither at document pixel `(x, y)`.
+fn threshold(x: i32, y: i32) -> f64 {
+    // Recenter the hash's 65536 bins strictly inside (0, 1).
+    (f64::from(photocraft_color::dither_noise(x, y)) * 65536.0 + 0.5) / 65536.0
+}
+
+/// The 8-bit level the dithered conversion stores for the converted `value` at document pixel
+/// `(x, y)`. Record Measurements uses it so 8-bit gray values match the converted image (#30399).
+pub(crate) fn dithered_level(value: f32, x: i32, y: i32) -> u8 {
+    quantize(value, threshold(x, y))
+}
+
 /// Stream the finite canvas and stored deviations, retaining the undithered infinite default.
 /// Tiles are independent (the noise depends on pixel coordinates only) and run in parallel.
 fn surface(s: &Surface, to: PixelFormat, t: &Transform, bounds: Rect) -> Result<Surface> {
@@ -136,8 +148,7 @@ fn dither_tile(s: &Surface, out: &Surface, t: &Transform, bounds: Rect, c: TileC
             *d = f32::from(*s) / 255.0;
         }
         t.eval_fast(&input[..ni], &mut output[..no]).map_err(super::cms_err)?;
-        // Recenter the hash's 65536 bins strictly inside (0, 1).
-        let threshold = (f64::from(photocraft_color::dither_noise(x, y)) * 65536.0 + 0.5) / 65536.0;
+        let threshold = threshold(x, y);
         for (d, value) in dp.iter_mut().zip(output).take(no) {
             *d = quantize(value, threshold);
         }

@@ -925,7 +925,33 @@ fn gray_values(d: &Document, r: Rect, n: usize, color: &ColorState) -> Result<Ve
             y = end;
         }
     }
+    // An 8-bit document's gray values are those of its grayscale conversion, which stores whole
+    // levels with Color Settings' position-based dither (#30399). Deeper documents stay fractional.
+    if dithered_gray(d, color) {
+        dither_gray(&mut gray, r);
+    }
     Ok(gray)
+}
+
+/// Whether [`gray_values`] gives the whole levels of the dithered grayscale conversion: 8-bit
+/// RGB, CMYK and Lab documents while Color Settings' Dither is on (#30399).
+fn dithered_gray(d: &Document, color: &ColorState) -> bool {
+    d.depth == SampleType::U8 && color.settings.dither && matches!(d.mode, ColorMode::Rgb | ColorMode::Cmyk | ColorMode::Lab)
+}
+
+/// Replace the gray values of `r` (row-major) by the levels the dithered conversion stores.
+fn dither_gray(gray: &mut [f32], r: Rect) {
+    let Ok(w) = usize::try_from(r.width()) else { return };
+    if w == 0 {
+        return;
+    }
+    gray.par_chunks_mut(w).enumerate().for_each(|(row, values)| {
+        let y = r.y0.saturating_add(i32::try_from(row).unwrap_or(i32::MAX));
+        for (column, value) in values.iter_mut().enumerate() {
+            let x = r.x0.saturating_add(i32::try_from(column).unwrap_or(i32::MAX));
+            *value = f32::from(crate::color_cmds::profile_dither::dithered_level(*value, x, y)) / 255.0;
+        }
+    });
 }
 
 /// A luminosity plane and, for the colour modes that have them, its [`channel_levels`].
@@ -1043,7 +1069,10 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
     let (gray, levels) = if needs_gray { gray_image(d, r, n, color, histogram)? } else { (Vec::new(), None) };
     let gray = needs_gray.then_some(gray);
     let range = gray_range(d.depth);
-    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), d.mode, range);
+    // Dithered gray values are an 8-bit Grayscale image, so they are measured as one: whole levels,
+    // with Integrated Density their sum (#30399).
+    let gray_mode = if dithered_gray(d, color) { ColorMode::Grayscale } else { d.mode };
+    let feats = measure_features_impl(&mask, gray.as_deref(), levels.as_deref(), (w, h), (r.x0, r.y0), gray_mode, range);
     if feats.is_empty() {
         return if d.selection.is_some() { Ok(None) } else { Err(EngineError::Other("the selection is empty".into())) };
     }
@@ -1052,7 +1081,7 @@ fn selection_rows(d: &Document, color: &ColorState, needs_gray: bool, histogram:
         MedianOf::Nothing => None,
         MedianOf::Samples => Some(median_f32(&mut selected().collect::<Vec<f32>>())),
         MedianOf::Levels(scale) => {
-            let level = |g: f32| (quantise_gray(f64::from(g), d.mode, range).clamp(0.0, 1.0) * scale).round() as u16;
+            let level = |g: f32| (quantise_gray(f64::from(g), gray_mode, range).clamp(0.0, 1.0) * scale).round() as u16;
             Some(median(&mut selected().map(level).collect::<Vec<u16>>(), scale, range))
         }
     };
@@ -2088,6 +2117,8 @@ mod scale_marker_names_tests;
 #[cfg(test)]
 mod scale_marker_selection_tests;
 
+#[cfg(test)]
+mod gray_dither_tests;
 #[cfg(test)]
 #[path = "analysis_cmds/grayscale_density_tests.rs"]
 mod grayscale_density_tests;
