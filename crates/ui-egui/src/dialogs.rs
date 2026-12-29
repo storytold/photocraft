@@ -1047,9 +1047,9 @@ const ENGINE_READ: &[&str] = &[
 /// Preference entries a panel saves and restores itself, by key: the Brushes panel's view (#23603).
 const PANEL_VIEWS: &[&str] = &[crate::brush_panel::brushes::VIEW_PREF];
 
-/// Preference entries a dialog reads back itself from `Preferences.dialogs`, by key: the Auto Color Correction Options
-/// saved defaults (#25743). Moved, they would land in a memory scope nothing reads.
-const DIALOG_DEFAULTS: &[&str] = &[auto_color_options::DEFAULTS];
+/// Preference entries a dialog reads back itself from `Preferences.dialogs`.
+/// Moving these would put saved defaults and preview layouts in a memory scope the dialogs never read.
+const DIALOG_DEFAULTS: &[&str] = &[auto_color_options::DEFAULTS, file_ui::PREVIEW_VIEW_PREF];
 
 /// Preference entries the engine reads that a workspace also remembers in the framework's store: they stay, and are
 /// copied there only while it holds none. An empty recorded Content-Aware Fill step plays with the engine's copy (#14254).

@@ -23,6 +23,8 @@ use print::{drag_print_position, print_params, printer_list};
 use web::{WEB_COMMAND, download_for_web, options_of, pane_key, web_frame_document, web_params};
 pub use web::{WebTable, open_web};
 
+pub(super) const PREVIEW_VIEW_PREF: &str = "ui.saveForWebPreview";
+
 fn no_params(p: &Value) -> bool {
     p.as_object().is_none_or(|o| o.is_empty())
 }
@@ -345,6 +347,33 @@ mod web_playback_tests {
         });
         let id = open_web(&mut app).expect("an open document");
         let fields = app.framework.dialogs.get_by_id::<web::HostedWebDialog>(id).unwrap().json_fields().unwrap();
+        assert_eq!(fields["view"], json!(WebView::FourUp));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn preview_view_survives_restarting_with_saved_preferences() {
+        use craft::settings::{Location, OpenOptions, SettingsStore, testing::MemoryFiles};
+
+        let files = Arc::new(MemoryFiles::new());
+        let launch = || {
+            let options = OpenOptions::new(Location::Dir("/memory/photocraft-save-for-web".into())).files(files.clone());
+            let services = crate::Services { settings: Some(SettingsStore::open_with(options)), ..Default::default() };
+            let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+            app.run("file.new", json!({"width": 32, "height": 24})).unwrap();
+            app
+        };
+        let mut first = launch();
+        let id = open_web(&mut first).unwrap();
+        set_option(&mut first, id, "view", json!(WebView::FourUp));
+        let ctx = first.ctx().clone();
+        crate::dialogs::cancel(&mut first, &ctx, id).unwrap();
+        crate::prefs_ui::save_preferences(&mut first).unwrap();
+        drop(first);
+
+        let mut reopened = launch();
+        let id = open_web(&mut reopened).unwrap();
+        let fields = reopened.framework.dialogs.get_by_id::<web::HostedWebDialog>(id).unwrap().json_fields().unwrap();
         assert_eq!(fields["view"], json!(WebView::FourUp));
     }
 

@@ -18,7 +18,7 @@ use photocraft_doc::DocId;
 use photocraft_engine::web_cmds::{self, WebSettings};
 use serde_json::{Value, json};
 
-use super::{PhotocraftApp, web_preview};
+use super::{PREVIEW_VIEW_PREF, PhotocraftApp, web_preview};
 
 /// The engine's name of each format; the one table `options_of` and `params_of` share. In the order of the
 /// dialog's format list (`WebFormat::ALL`), so both read the same.
@@ -50,7 +50,6 @@ const RESAMPLES: [(Resample, &str); 5] = [
 ];
 
 pub(super) const WEB_COMMAND: &str = "file.export.saveForWebLegacy";
-const PREVIEW_VIEW_PREF: &str = "ui.saveForWebPreview";
 const PENDING_PREVIEW_VIEW: &str = "photocraft.saveForWebPreview.pendingView";
 const ACTIVE_PREVIEW_OPENING: &str = "photocraft.saveForWebPreview.activeOpening";
 static NEXT_PREVIEW_OPENING: AtomicU64 = AtomicU64::new(1);
