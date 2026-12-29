@@ -303,6 +303,43 @@ fn a_stale_position_that_holds_another_shape_of_the_name_is_not_the_chosen_shape
     assert_eq!(left, [4], "the footer's Delete deleted the triangle, not the new square");
 }
 
+/// A selected defined shape that an action deletes (here one of two "Tent"s) leaves the panel with no selection: the
+/// stale position is not resolved to the other Tent, so the footer's Delete deletes nothing, also after an action defines
+/// another Tent of another outline at the freed position.
+#[test]
+fn a_selection_whose_shape_an_action_deleted_is_cleared_not_moved_to_its_namesake() {
+    let mut h = harness();
+    let app = h.state_mut();
+    let triangle = json!({"subpaths": [{"closed": true, "knots": [[10, 10], [90, 10], [50, 80]]}]});
+    let square = json!({"subpaths": [{"closed": true, "knots": [[0, 0], [100, 0], [100, 100], [0, 100]]}]});
+    let pentagon = json!({"subpaths": [{"closed": true, "knots": [[50, 0], [100, 40], [80, 100], [20, 100], [0, 40]]}]});
+    for path in [&triangle, &square] {
+        app.run("path.set", json!({"name": "work", "path": path})).unwrap();
+        app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let square_key = {
+        let groups = all_groups(&app.session);
+        shape_keys(&groups, has_custom_shapes(&app.session)).last().unwrap()[1].clone()
+    };
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::select(PresetKey::Item(square_key.clone()), craft::keymap::Mods::NONE)]);
+    assert!(app.ui.presets_ui.selected_shape_path.is_some(), "the selection keeps the square's outline");
+    let tents = |app: &PhotocraftApp| -> Vec<usize> {
+        all_groups(&app.session).iter().flat_map(|g| &g.items).filter(|s| s.name == "Tent").map(|s| knots(&s.path)).collect()
+    };
+    app.run("shape.presets.edit", json!({"action": "delete", "preset": "Tent", "group": CUSTOM_GROUP, "position": 1})).unwrap();
+    assert_eq!(tents(app), [3]);
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    assert_eq!(tents(app), [3], "the footer's Delete does not delete the triangle, which was not selected");
+    // Another Tent now holds the stale position: it is not the selected shape either.
+    app.ui.presets_ui.selected.insert(SHAPES.id.into(), square_key);
+    app.run("path.set", json!({"name": "work", "path": pentagon})).unwrap();
+    app.run("edit.defineCustomShape", json!({"name": "Tent"})).unwrap();
+    assert_eq!(tents(app), [3, 5]);
+    apply(app, &ctx, SHAPES, &[], &[], vec![PresetEvent::Footer(super::PresetFooterEvent::Delete)]);
+    assert_eq!(tents(app), [3, 5], "the footer's Delete does not delete the pentagon at the stale position");
+}
+
 /// A choice stored by its bare name and outline, whose shape is not the first of its name (two defined shapes share the
 /// name, the first with another outline), is framed, previewed and also drawn and deleted as the shape with that outline:
 /// the commands name it by group and position, as the engine takes a bare name for the first shape of the name.

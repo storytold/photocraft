@@ -1205,6 +1205,24 @@ pub(crate) fn picker_shape_key(
     shape_at_as(groups, has_custom, key, path).and_then(|(gi, ii)| shape_keys(groups, has_custom).get(gi)?.get(ii).cloned()).unwrap_or_else(|| key.to_string())
 }
 
+/// Whether the Shapes panel's selection `key`, chosen when its shape had the outline `path`, no longer stands on that
+/// shape: `key` has a group and position, and neither that position nor any other shape of the name has the outline
+/// now (an action or a script deleted, renamed or redefined the shape since). [`shape_at_as`] then falls back to the
+/// first shape of the name, which the user never selected, so the panel clears the selection rather than frame it or
+/// act on it. A bare name, and a selection with no outline kept, are never stale: the name decides there.
+fn selection_is_stale(
+    groups: &[photocraft_engine::presets::Group<ShapePreset>],
+    has_custom: bool,
+    key: &str,
+    path: Option<&photocraft_doc::vector::Path>,
+) -> bool {
+    let Some(path) = path else { return false };
+    if shape_ref(key, true).get("position").is_none() {
+        return false;
+    }
+    shape_at_as(groups, has_custom, key, Some(path)).and_then(|(gi, ii)| groups.get(gi)?.items.get(ii)).is_none_or(|shape| &shape.path != path)
+}
+
 /// The key of the chosen shape in the params of a command (`shape.presets.place`, the footer's delete). The commands
 /// take a name for the first shape of the name. A key with no group and position stays as it is while that first shape
 /// is the chosen one ([`shape_at_as`]), so the command finds it by its name, as it did before another shape got the name.
@@ -1285,6 +1303,13 @@ pub fn shapes_panel(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // The row of the selected shape, also when its stored key is a name another shape now shares (#30929).
     let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
+    // A selection an action left without its shape is cleared, not moved to another shape of its name.
+    if let Some(key) = app.ui.presets_ui.selected.get(SHAPES.id)
+        && selection_is_stale(&groups, has_custom, key, app.ui.presets_ui.selected_shape_path.as_ref())
+    {
+        app.ui.presets_ui.selected.remove(SHAPES.id);
+        app.ui.presets_ui.selected_shape_path = None;
+    }
     let selected_row =
         app.ui.presets_ui.selected.get(SHAPES.id).map(|key| picker_shape_key(&groups, has_custom, key, app.ui.presets_ui.selected_shape_path.as_ref()));
     let (events, keys) = show(&mut app.ui.presets_ui, zone, ui, SHAPES, &source, Look { selected_row, ..Look::default() });
@@ -2516,7 +2541,14 @@ fn apply(app: &mut PhotocraftApp, ctx: &egui::Context, panel: PresetPanel, names
             // footer's Delete names the shape as `finish_custom_shape` does ([`command_shape_key`], #30929).
             let groups = photocraft_engine::presets::shapes::all_groups(&app.session);
             let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
-            app.ui.presets_ui.selected.get(panel.id).map(|key| command_shape_key(&groups, has_custom, key, app.ui.presets_ui.selected_shape_path.as_ref()))
+            let path = app.ui.presets_ui.selected_shape_path.as_ref();
+            // A selection whose shape an action deleted or changed names nothing: the footer has no shape to act on.
+            app.ui
+                .presets_ui
+                .selected
+                .get(panel.id)
+                .filter(|key| !selection_is_stale(&groups, has_custom, key, path))
+                .map(|key| command_shape_key(&groups, has_custom, key, path))
         } else {
             app.ui.presets_ui.selected.get(panel.id).cloned()
         };
@@ -2676,7 +2708,10 @@ fn chosen_now(app: &PhotocraftApp, groups: &[photocraft_engine::presets::Group<S
     let ui = &app.ui.presets_ui;
     let has_custom = photocraft_engine::presets::shapes::has_custom_shapes(&app.session);
     (
-        ui.selected.get(SHAPES.id).and_then(|key| shape_at_as(groups, has_custom, key, ui.selected_shape_path.as_ref())),
+        ui.selected
+            .get(SHAPES.id)
+            .filter(|key| !selection_is_stale(groups, has_custom, key, ui.selected_shape_path.as_ref()))
+            .and_then(|key| shape_at_as(groups, has_custom, key, ui.selected_shape_path.as_ref())),
         shape_at_as(groups, has_custom, &ui.custom_shape, ui.custom_shape_path.as_ref()),
     )
 }
