@@ -91,6 +91,7 @@ pub(crate) fn custom_rows(app: &mut PhotocraftApp, command: &str, params: &mut V
         "filter.noise.addNoise" => add_noise(params),
         "filter.distort.pinch" => distortion_grid::add_pinch(params),
         "filter.distort.spherize" => distortion_grid::add_spherize(params),
+        "filter.distort.zigZag" => distortion_grid::add_zigzag(app, params),
         _ => {}
     }
     // Which space a Blur Gallery filter's pins are in (Path Blur's included) is the dialog's own business, not a row
