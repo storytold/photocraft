@@ -58,9 +58,15 @@ type Remembered = (String, String, f64, bool);
 /// What the last answer called its output condition, kept between sessions.
 const LAST_CONDITION: SaveKey = SaveKey::new("photocraft.file.pdf.condition");
 
-/// The kept names of an output condition: the profile they were given for, by its description,
+/// The kept names of an output condition: the profile they were given for, by [`profile_key`],
 /// then the condition, its identifier and the registry (empty: not given).
 type RememberedCondition = (String, String, String, String);
+
+/// A profile by its data (its ICC profile ID): two can share a name and differ in colour.
+fn profile_key(profile: &Profile) -> Option<String> {
+    let id = craft::cms::profile_id(&profile.to_bytes()).ok()?;
+    Some(id.iter().map(|byte| format!("{byte:02x}")).collect())
+}
 
 /// A CMYK profile the output condition can be: its name in the list, how a save names it
 /// (`pdfOutputProfile`: `document`, `working-cmyk` or the file's path) and the profile.
@@ -760,7 +766,7 @@ fn dialog(app: &PhotocraftApp, doc: &Document, spot_plates: Option<bool>) -> Pdf
             work.profile = at;
             // The working CMYK or a file can hold another profile by now, which these don't name.
             if let Some((profile, condition, identifier, registry)) = saved_value::<Option<RememberedCondition>>(app.ctx(), &LAST_CONDITION)
-                && facts.candidates.get(at).is_some_and(|c| c.profile.description == profile)
+                && facts.candidates.get(at).is_some_and(|c| profile_key(&c.profile).is_some_and(|key| key == profile))
             {
                 work.names = Names { condition, identifier, registry };
             }
@@ -804,8 +810,8 @@ fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedSave, answer
     // First, so a save that fails leaves the choices to the next dialog.
     set_saved_value(ctx, &LAST_ANSWER, Some(remembered));
     // Kept with their profile, the only one they are true for.
-    if let Some(profile) = &output {
-        set_saved_value(ctx, &LAST_CONDITION, Some((profile.description.clone(), names.condition, names.identifier, names.registry)));
+    if let Some(key) = output.as_deref().and_then(profile_key) {
+        set_saved_value(ctx, &LAST_CONDITION, Some((key, names.condition, names.identifier, names.registry)));
     }
     let mut settings = save.settings(app);
     let mut step = save.step();

@@ -289,8 +289,10 @@ fn the_output_conditions_names_are_typed_written_and_remembered() {
     };
     assert_eq!(again(&mut h), json!("FOGRA39"), "the same profile");
     let dir = tempfile::tempdir().unwrap();
-    another_working_cmyk(h.state_mut(), dir.path());
-    assert_eq!(again(&mut h), json!(""), "the working CMYK is another press now, which FOGRA39 doesn't name");
+    v2_working_cmyk(h.state_mut(), dir.path());
+    let working = h.state().session.color().working(photocraft_doc::ColorMode::Cmyk);
+    assert_eq!(working.description, craft::cms::Builtin::CoatedCmyk.profile().description, "told apart by its data alone");
+    assert_eq!(again(&mut h), json!(""), "the working CMYK is another profile now, which FOGRA39 doesn't name");
 }
 
 /// #31999: the names belong to a profile, so picking another one clears them.
