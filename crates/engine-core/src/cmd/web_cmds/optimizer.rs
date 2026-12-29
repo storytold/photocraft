@@ -591,3 +591,7 @@ fn distance2(a: [u8; 3], b: [u8; 3]) -> u32 {
 #[cfg(test)]
 #[path = "png_embed_icc_tests.rs"]
 mod png_embed_icc_tests;
+
+#[cfg(test)]
+#[path = "png_embed_profile_tests.rs"]
+mod png_embed_profile_tests;
