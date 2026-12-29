@@ -1174,6 +1174,8 @@ mod patch_shift_constrain_tests;
 #[cfg(test)]
 mod path_blur_row_name_tests;
 #[cfg(test)]
+mod path_blur_taper_slider_tests;
+#[cfg(test)]
 mod paths_scroll_tests;
 #[cfg(test)]
 mod pattern_stamp_bar_controls_tests;
