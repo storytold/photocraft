@@ -2240,6 +2240,8 @@ mod high_pass_lab16_neutral_tests;
 #[cfg(test)]
 mod high_pass_small_radius_tests;
 #[cfg(test)]
+mod mezzotint_grain_tests;
+#[cfg(test)]
 mod minimum_maximum_transparency_tests;
 #[cfg(test)]
 mod oil_edges_tests;

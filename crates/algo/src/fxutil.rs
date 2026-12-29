@@ -33,13 +33,6 @@ pub(crate) fn subtractive(ctx: &Ctx) -> bool {
     ctx.mode == ColorMode::Cmyk
 }
 
-/// Whether per-channel "brightness" operations should run on an RGB
-/// conversion instead of the native channels (Lab's a/b are not intensities).
-#[inline]
-pub(crate) fn via_rgb(ctx: &Ctx) -> bool {
-    ctx.mode == ColorMode::Lab
-}
-
 /// Document coordinates of the `i`th pixel of `out`.
 #[inline]
 pub(crate) fn xy(out: Rect, i: usize) -> (i32, i32) {
