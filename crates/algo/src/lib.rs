@@ -109,6 +109,8 @@ pub mod resize_noise;
 pub mod retouch;
 pub mod scale_axes;
 pub mod scancrop;
+#[cfg(test)]
+mod scancrop_contrast_tests;
 pub mod seam;
 pub mod segment;
 pub mod selection;
