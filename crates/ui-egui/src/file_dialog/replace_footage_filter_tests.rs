@@ -14,10 +14,12 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     app.run("file.saveACopy", json!({"path": frame})).unwrap();
     app.run("layer.videoLayers.newVideoLayerFromFile", json!({"path": frame})).unwrap();
+    *app.ui.recent_files = vec!["/project/frame.png".into()];
     let ctx = app.ctx().clone();
     menus::invoke(&mut app, &ctx, "layer.videoLayers.replaceFootage", json!({})).unwrap();
     let request = files.requests().pop().unwrap();
     assert_eq!(request.kind, PickKind::Open);
+    assert_eq!(request.directory.as_deref(), Some(Path::new("/project")));
     assert_eq!(request.filters[0], FileFilter::new("All Formats", &["*"]));
     let offers = |ext: &str| request.filters[1..].iter().any(|f| f.extensions.iter().any(|e| e == ext));
     for ext in ["png", "gif", "jpg", "tif", "webp", "psd", "exr", "dng"] {
@@ -32,8 +34,13 @@ fn replace_footage_leaves_all_formats_open_and_omits_presets() {
     let open = files.requests().pop().unwrap();
     assert_eq!(open.filters[0], FileFilter::new("All Formats", filters::OPEN_EXTS));
     assert!(open.filters.contains(&FileFilter::new("Brushes", &["abr"])));
-    assert_eq!(web_open_extensions(&request), None);
     assert_eq!(web_open_extensions(&open), None);
+}
+
+#[test]
+fn web_footage_passes_an_empty_extension_list_instead_of_the_open_defaults() {
+    let extensions = web_open_extensions(&filters::footage_request()).expect("None uses File › Open's filters");
+    assert!(extensions.is_empty());
 }
 
 #[test]

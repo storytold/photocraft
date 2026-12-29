@@ -520,7 +520,11 @@ impl PhotocraftApp {
 
     /// Ask for footage with an unrestricted default and individual image types.
     pub(crate) fn pick_footage_bytes(&mut self, then: impl FnOnce(&mut Self, String, Vec<u8>) -> Result<Value, String> + 'static) -> Result<Value, String> {
-        self.ask_file(filters::footage_request(), move |app, answer| {
+        let mut request = filters::footage_request();
+        if let Some(dir) = last_used_dir(&self.ui.recent_files) {
+            request = request.directory(dir);
+        }
+        self.ask_file(request, move |app, answer| {
             let (name, bytes) = read_picked(answer)?;
             then(app, name, bytes)
         })
@@ -904,11 +908,14 @@ impl PhotocraftApp {
     }
 }
 
-/// File › Open and the footage wildcard both leave the web picker unrestricted.
+/// The web host uses File › Open's filters for None. An empty list leaves the browser's accept attribute empty.
 #[cfg(any(test, target_arch = "wasm32"))]
 fn web_open_extensions(request: &PickRequest) -> Option<Vec<String>> {
     let first = request.filters.first()?;
-    if first.extensions == ["*"] || first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {
+    if first.extensions == ["*"] {
+        return Some(Vec::new());
+    }
+    if first.extensions.iter().map(String::as_str).eq(filters::OPEN_EXTS.iter().copied()) {
         return None;
     }
     Some(request.filters.iter().flat_map(|f| f.extensions.iter().cloned()).collect())
