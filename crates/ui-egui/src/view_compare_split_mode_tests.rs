@@ -7,6 +7,7 @@ use egui::accesskit::{Action, ActionData, ActionRequest, Role, TreeId};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use photocraft_engine::actions_cmds::{self, ActionStep, ActionsExt};
 use serde_json::{Value, json};
 
 use crate::canvas::compare_split::{COMMAND, on};
@@ -263,6 +264,44 @@ fn it_waits_for_an_open_edit() {
     assert!(h.state().distort.perspective.is_some());
     assert!(invoke(&mut h, COMMAND, json!({"on": true})).is_err());
     assert!(!on(h.state()) && h.state().distort.perspective.is_some(), "the warp stays open");
+    let planes = json!([{"src": [[0, 0], [400, 0], [400, 300], [0, 300]], "dst": [[60, 0], [400, 0], [400, 300], [0, 300]]}]);
+    crate::perspective_ui::control(h.state_mut(), &json!({"planes": planes})).unwrap();
+    let past = |h: &H| h.state().session.active().unwrap().history.past_len();
+    let steps = past(&h);
+    crate::perspective_ui::commit(h.state_mut());
+    assert!(past(&h) > steps, "and can still be committed: {}", h.state().ui.status);
+}
+
+/// The side that shows the current image shows the document, not a value a panel drag proposes: the drag's edit is
+/// refused.
+#[test]
+fn a_gradient_stop_dragged_in_properties_is_not_previewed() {
+    let mut h = harness();
+    h.state_mut().run(photocraft_engine::gradient_fill_cmds::CREATE, json!({"from": [0, 150], "to": [400, 150]})).unwrap();
+    h.run_steps(8);
+    for comparing in [false, true] {
+        if comparing {
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            invoke(&mut h, COMMAND, json!({})).unwrap();
+        }
+        let committed = h.state().session.active().unwrap().doc.clone();
+        let stop = h
+            .get_all_by_role(Role::GraphicsObject)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l.contains("Color stop 1 of 2")))
+            .expect("the first stop in Properties")
+            .rect()
+            .center();
+        pointer(&mut h, stop);
+        button(&mut h, stop, true);
+        pointer(&mut h, stop + vec2(20.0, 0.0));
+        pointer(&mut h, stop + vec2(40.0, 0.0));
+        assert!(crate::gradient_ui::canvas_key(h.state()).is_some(), "the drag proposes a value, comparing: {comparing}");
+        let (shown, _) = crate::canvas::display_doc(h.state_mut(), 0);
+        assert_eq!(Arc::ptr_eq(&shown, &committed), comparing, "comparing: {comparing}");
+        button(&mut h, stop + vec2(40.0, 0.0), false);
+        h.run_steps(4);
+    }
+    assert!(on(h.state()));
 }
 
 /// A job started before could change the compared document once it ends.
@@ -295,6 +334,17 @@ fn a_selected_tool_preset_keeps_its_highlight() {
         assert!(h.state().ui.presets_ui.selected.contains_key(key), "comparing: {}", on(h.state()));
     }
     assert!(!on(h.state()));
+
+    // A letter held for a moment gives the tool from before the mode back, so the preset stays that tool's.
+    invoke(&mut h, COMMAND, json!({})).unwrap();
+    let hold = |pressed| Event::Key { key: Key::E, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    h.event(hold(true));
+    h.run_steps(40);
+    assert_eq!((on(h.state()), h.state().ui.tool), (false, Tool::Eraser));
+    h.event(hold(false));
+    h.run_steps(4);
+    assert_eq!(h.state().ui.tool, Tool::Brush, "the letter was held, not tapped");
+    assert!(h.state().ui.presets_ui.selected.contains_key(key), "after the held letter");
 }
 
 #[test]
@@ -530,6 +580,71 @@ fn a_late_font_for_the_opened_image_alone_redraws_the_canvas() {
     assert_eq!(after.1, before.1, "the current document has not changed");
 }
 
+/// The steps a paused playback still has to run would be held back.
+#[test]
+fn it_does_not_start_while_an_action_waits() {
+    let mut h = harness();
+    h.state_mut().run("actions.setPlayback", json!({"performance": "pause", "seconds": 60, "singleState": false})).unwrap();
+    let layers = ["A", "B"].map(|name| ActionStep::new("layer.new.layer", json!({"name": name}))).to_vec();
+    h.state_mut().session.actions_mut().list.push(actions_cmds::Action::new("Two", layers)).unwrap();
+    assert!(enabled(&h, COMMAND));
+    h.state_mut().run("actions.play", json!({"action": "Two"})).unwrap();
+    assert!(crate::actions::playback::pending(h.state()), "the second step waits");
+    assert!(invoke(&mut h, COMMAND, json!({})).is_err() && !on(h.state()));
+}
+
+/// The Edit Toolbar row follows Edit › Toolbar…, which waits: Done would lose the new layout.
+#[test]
+fn the_toolbars_edit_row_opens_no_dialog_while_it_is_on() {
+    let mut h = compared();
+    h.get_by_role_and_label(Role::Button, "Edit Toolbar…").click_secondary();
+    h.run_steps(6);
+    let row = [Role::MenuItem, Role::MenuItemCheckBox].into_iter().find_map(|role| h.query_by_role_and_label(role, "Edit Toolbar…"));
+    row.expect("the flyout's row").click();
+    h.run_steps(6);
+    let app = h.state();
+    assert!(!app.framework.dialogs.is_open::<crate::prefs_ui::CustomizeToolbarDialog>());
+    assert!(app.ui.status_error && on(app), "it says why: {}", app.ui.status);
+}
+
+/// Save a Copy over the document's own file from the desktop, then Revert: the opened image turns with the file. An edit
+/// made while the file is chosen (`later`) is not in the copy.
+#[test]
+fn a_copy_over_the_own_file_keeps_the_images_aligned_after_revert() {
+    for later in [false, true] {
+        copy_over_the_own_file(later);
+    }
+}
+
+fn copy_over_the_own_file(later: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("own.pcraft").to_string_lossy().into_owned();
+    let bytes = |doc: &photocraft_doc::Document| photocraft_format::save_to_bytes(doc, &Default::default()).map_err(|e| e.to_string());
+    let services = crate::Services {
+        export: Some(Box::new(move |doc, _, _| Ok((bytes(doc)?, Vec::new())))),
+        write: Some(Box::new(|path: &str, bytes: &[u8]| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let mut session = photocraft_engine::Session::new();
+    session.execute("file.new", json!({"width": 40, "height": 20, "background": "white"})).unwrap();
+    session.execute("select.rect", json!({"x": 0, "y": 0, "width": 10, "height": 20})).unwrap();
+    session.execute("edit.fill", json!({"contents": "color", "color": "#ff0000"})).unwrap();
+    session.execute("select.deselect", json!({})).unwrap();
+    let file = bytes(&session.active().unwrap().doc).unwrap();
+    std::fs::write(&path, &file).unwrap();
+    photocraft_engine::file_cmds::open_bytes_as(&mut app.session, "own.pcraft", &file, None, Some(path.clone())).unwrap();
+    let opened = app.session.active().unwrap().doc.clone();
+    app.run("image.imageRotation.180", json!({})).unwrap();
+    let doc = if later { opened } else { app.session.active().unwrap().doc.clone() };
+    crate::view_cmds::write_copy(&mut app, &doc, &path, crate::FormatChoices::default()).unwrap();
+    app.session.execute("file.revert", json!({})).unwrap();
+    let mut at = |id: &str| [5, 35].map(|x| app.session.execute(id, json!({"x": x, "y": 10})).unwrap());
+    let [left, right] = at("document.pixel");
+    assert_ne!(left, right, "the file has a red side");
+    assert_eq!(at("document.before").map(|before| before["pixel"].clone()), [left, right], "later: {later}");
+}
+
 #[test]
 fn a_press_in_the_layers_panel_only_ends_it() {
     let mut h = harness();
@@ -608,14 +723,14 @@ fn a_command_that_reads_does_not_drop_a_floating_selection() {
 fn automation_switches_it_and_sets_and_reads_the_line() {
     let mut h = harness();
     let answer = invoke(&mut h, COMMAND, json!({"on": true, "position": 0.3})).unwrap();
-    assert_eq!(answer, json!({"on": true, "position": 0.3}));
+    assert_eq!(answer, json!({"on": true, "position": 0.3, "view": "leftRight"}));
     assert_eq!(position(&h), 0.3);
     assert_eq!(invoke(&mut h, COMMAND, json!({"on": true})).unwrap(), answer, "already on: nothing moves");
     for bad in [json!({"position": 1.5}), json!({"position": "left"}), json!({"on": 1})] {
         assert!(invoke(&mut h, COMMAND, bad).is_err());
     }
     assert_eq!(position(&h), 0.3);
-    assert_eq!(invoke(&mut h, COMMAND, json!({"on": false})).unwrap(), json!({"on": false, "position": null}));
+    assert_eq!(invoke(&mut h, COMMAND, json!({"on": false})).unwrap(), json!({"on": false, "position": null, "view": "leftRight"}));
     assert_eq!(h.state().ui.tool, Tool::Brush);
 }
 
@@ -656,6 +771,35 @@ mod gpu_tests {
         invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
         let middle = Pos2::new(image_x(&h, 200.0), y);
         assert!(line_x(&h) >= right - 1.0 && shows_opened(&mut h, middle), "a line past the image shows one version");
+    }
+
+    /// Above 500 % the pixel grid takes its colours from what it lies over, so an edit does not show in its lines over
+    /// the opened image.
+    #[test]
+    fn the_pixel_grid_over_the_opened_image_does_not_follow_the_current_one() {
+        let _gpu = photocraft_testkit::gpu_lock();
+        let mut h = harness();
+        let app = h.state_mut();
+        app.run("file.new", json!({"width": 40, "height": 30, "background": "white"})).unwrap();
+        app.run("select.rect", json!({"x": 20, "y": 0, "width": 20, "height": 30})).unwrap();
+        app.run("edit.fill", json!({"contents": "color", "color": "#000000"})).unwrap();
+        app.run("select.deselect", json!({})).unwrap();
+        app.ui.view.show.pixel_grid = true;
+        h.run_steps(4);
+        h.state_mut().ui.views.last_mut().unwrap().zoom = 8.0;
+        h.run_steps(4);
+        invoke(&mut h, COMMAND, json!({"position": 1.0})).unwrap();
+        // The darkest of the screen pixels across the grid line left of the document's pixel column `x`.
+        let line = |h: &mut H, x: f64| {
+            let at = testing::to_screen(h.state(), [x, 10.5]);
+            let ppp = h.ctx.pixels_per_point();
+            let image = h.render().expect("the window renders");
+            let (x, y) = ((at.x * ppp) as u32, (at.y * ppp) as u32);
+            (x - 2..=x + 2).map(|x| image.get_pixel(x, y).0[0]).min().unwrap()
+        };
+        let (unedited, edited) = (line(&mut h, 10.0), line(&mut h, 30.0));
+        assert!(unedited < 250, "a line shows over white: {unedited}");
+        assert!(edited.abs_diff(unedited) <= 2, "the same line where the current image was painted: {edited}, {unedited}");
     }
 
     #[test]
