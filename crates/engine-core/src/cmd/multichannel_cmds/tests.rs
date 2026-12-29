@@ -367,3 +367,52 @@ fn deleting_a_process_channel_refuses_an_over_budget_canvas_atomically() {
     assert_eq!(after.revision, revision);
     assert_eq!(after.history.past_len(), history);
 }
+
+#[test]
+fn a_refused_channel_deletion_leaves_a_floating_selection_floating() {
+    for (saved, refused) in [
+        (false, vec![json!({"channel":{"color":3}}), json!({"channel":{"color":-1}}), json!({"channel":0}), json!({"channel":"composite"}), json!({})]),
+        (true, vec![json!({"channel":{"color":3}}), json!({"channel":{"color":-1}})]),
+    ] {
+        let mut s = session("rgb", 8);
+        if saved {
+            s.execute("channel.new", json!({"name":"Saved mask"})).unwrap();
+            s.execute("channel.target", json!({"channel":"composite"})).unwrap();
+        }
+        s.execute("select.rect", json!({"x":0, "y":0, "width":4, "height":4})).unwrap();
+        s.execute("select.float", json!({"dx":2, "dy":0})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let history = s.active().unwrap().history.past_len();
+        for params in refused {
+            assert!(s.execute("channel.delete", params.clone()).is_err(), "{params}");
+            let st = s.active().unwrap();
+            assert!(st.floating.is_some(), "{params}: the piece still floats");
+            assert!(std::sync::Arc::ptr_eq(&st.doc, &before), "{params}: the document stays");
+            assert_eq!(st.history.past_len(), history, "{params}: no History state");
+        }
+        s.execute("channel.delete", json!({"channel":{"color":0}})).unwrap();
+        assert!(s.active().unwrap().floating.is_none(), "a deletion drops the piece first");
+        assert_eq!(doc(&s).mode, ColorMode::Multichannel);
+    }
+}
+
+#[test]
+fn an_open_liquify_refuses_to_delete_a_process_channel_only() {
+    let mut s = session_with_mask_and_spot("rgb", 8);
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.past_len();
+    let lease = s.hold_profile_conversion(before.id);
+    let error = s.execute("channel.delete", json!({"channel":{"color":1}})).unwrap_err().to_string();
+    assert!(error.contains("Close Liquify"), "{error}");
+    let error = s.execute("channel.delete", json!({"channel":{"color":3}})).unwrap_err().to_string();
+    assert!(error.contains("channel.color"), "a bad index keeps its own error: {error}");
+    assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    assert_eq!(s.active().unwrap().history.past_len(), history);
+
+    s.execute("channel.delete", json!({"channel":"Saved mask"})).unwrap();
+    assert_eq!(doc(&s).mode, ColorMode::Rgb);
+    assert_eq!(doc(&s).channels.len(), 1);
+    drop(lease);
+    s.execute("channel.delete", json!({"channel":{"color":1}})).unwrap();
+    assert_eq!(doc(&s).mode, ColorMode::Multichannel);
+}
