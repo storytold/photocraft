@@ -329,13 +329,19 @@ fn texture(kind: &str, x: f32, y: f32, s: f32) -> f32 {
         "canvas" => weave(x, y, 3.5, 0.18),
         "sandstone" => fbm(x / 7.0, y / 7.0, 93) * 0.7 + hash01(x as i32, y as i32, 0, 94) * 0.3,
         "blocks" => {
-            let b = 18.0;
-            let (u, v) = (x.rem_euclid(b) / b, y.rem_euclid(b) / b);
-            (u.min(1.0 - u).min(v.min(1.0 - v)) * 4.0).min(1.0)
+            // Each join runs straight across the pane. Vary its position within
+            // the row or column so the blocks are not all the same size.
+            let bevel = |v: f32, seed| {
+                let index = (v / 48.0).round();
+                let centre = 48.0 * index + 18.0 * (hash01(index as i32, 0, 0, seed) - 0.5);
+                smoothstep(0.0, 6.5, (v - centre).abs())
+            };
+            let pane = bevel(x, 111).min(bevel(y, 112));
+            0.72 * pane + 0.28 * vnoise(x / 5.5, y / 5.5, 113)
         }
         "frosted" => vnoise(x, y, 95),
         "tinyLens" => {
-            let p = 12.0;
+            let p = 22.0;
             let (u, v) = ((x.rem_euclid(p) / p - 0.5) * 2.0, (y.rem_euclid(p) / p - 0.5) * 2.0);
             (1.0 - (u * u + v * v)).max(0.0).sqrt()
         }
@@ -1220,7 +1226,12 @@ fn ocean_ripple_shift(magnitude: f32) -> (f32, f32) {
 
 /// The furthest Glass moves a pixel along each axis.
 fn glass_limit(e: &GalleryEffect) -> f32 {
-    e.get("distortion") * if e.choice("texture") == "frosted" { 8.6 } else { 2.0 }
+    e.get("distortion")
+        * match e.choice("texture") {
+            "frosted" => 8.6,
+            "canvas" => 3.0,
+            _ => 5.4,
+        }
 }
 
 /// The distance to either side that Glass takes the slope of its texture over, and the blur of the texture.
@@ -1259,8 +1270,8 @@ pub(crate) fn glass_bytes(effects: &[GalleryEffect], global: Option<(u64, u64)>,
 }
 
 /// How far Glass moves every pixel of `r` along x and y: the slope of its texture times a gain. The numbers for Frosted fit the
-/// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other textures were measured at the default
-/// Smoothness of 3 only and are there as before.
+/// measurements in #28680 (Distortion, Scaling) and #28688 (Smoothness). The other heights and slopes fit the shapes and shifts at
+/// the default settings in #28702. They still scale linearly with Distortion.
 fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let (distortion, smoothness, scale) = (e.get("distortion"), e.get("smoothness"), (e.get("scaling") / 100.0).clamp(0.5, 2.0));
     let kind = e.choice("texture");
@@ -1270,7 +1281,12 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
         let strength = 0.84 * distortion + 0.0017 * distortion.powi(3);
         (11.3 * strength * scale.sqrt().min(1.0), scale.max(1.0))
     } else {
-        (3.0 * distortion, scale)
+        let slope = match kind {
+            "tinyLens" => 8.8,
+            "blocks" => 7.2,
+            _ => 3.65,
+        };
+        (slope * distortion, scale)
     };
     let gain = if e.flag("invert") { -gain } else { gain };
     let limit = glass_limit(e);
@@ -1282,7 +1298,17 @@ fn glass_shifts(e: &GalleryEffect, r: Rect) -> Vec<(f32, f32)> {
     let margin = gs(blur) as usize + step;
     let (w, h) = (r.width() as usize + 2 * margin, r.height() as usize + 2 * margin);
     let place = |start: i32, i: usize| (i64::from(start) - margin as i64 + i as i64) as f32;
-    let raw: Vec<f32> = (0..w * h).map(|i| texture(kind, place(r.x0, i % w), place(r.y0, i / w), scale)).collect();
+    let height = |x: f32, y: f32| {
+        if kind == "canvas" {
+            // Irregular threads in the two directions, separate from the
+            // repeating Canvas weave of the paper and paint filters.
+            let (u, v) = (x / scale, y / scale);
+            0.5 * (vnoise(u, v / 3.5, 114) + vnoise(u / 3.5, v, 115))
+        } else {
+            texture(kind, x, y, scale)
+        }
+    };
+    let raw: Vec<f32> = (0..w * h).map(|i| height(place(r.x0, i % w), place(r.y0, i / w))).collect();
     let mut soft = raw.clone();
     if blur >= 0.3 {
         blur1(&mut soft, w, h, blur);
