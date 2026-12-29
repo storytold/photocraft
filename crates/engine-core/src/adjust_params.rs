@@ -535,17 +535,20 @@ pub(crate) fn levels_records(
     black: &LevelsChannel,
     level: impl Fn(f32) -> Value,
 ) -> Value {
-    let record = |c: &LevelsChannel| {
-        json!({
-            "inBlack": level(c.in_black), "gamma": c.gamma, "inWhite": level(c.in_white),
-            "outBlack": level(c.out_black), "outWhite": level(c.out_white)
-        })
-    };
+    let record = |c: &LevelsChannel| levels_record(c, &level);
     let mut params = record(if space == ToneSpace::Lab { &per_channel[0] } else { master });
     for (key, channel) in channel_keys(space).iter().zip(per_channel.iter().chain(std::iter::once(black))) {
         params[*key] = record(channel);
     }
     params
+}
+
+/// One channel's five settings in the Levels parameter shape, its endpoints scaled by `level`.
+pub(crate) fn levels_record(c: &LevelsChannel, level: &impl Fn(f32) -> Value) -> Value {
+    json!({
+        "inBlack": level(c.in_black), "gamma": c.gamma, "inWhite": level(c.in_white),
+        "outBlack": level(c.out_black), "outWhite": level(c.out_white)
+    })
 }
 
 /// Serialize editable tone records without the persistence serializer's display rounding.
@@ -1020,10 +1023,17 @@ fn space_of(r: &Reader<'_>, base: Option<ToneSpace>, mode: ColorMode) -> ToneSpa
 /// 0..1, so the point is not pulled onto the range; this only bounds it.
 const LEVELS_THRESHOLD_REACH: f32 = 255.0;
 
-/// Presets restore stored records. The same channel layout and partial-record defaults apply.
-pub(crate) fn levels_from_preset(p: &Value, target: ToneSpace, mode: ColorMode) -> Result<Adjustment> {
+/// Presets restore stored records. The same channel layout and partial-record defaults apply. A Lab layer has no
+/// composite in the parameter shape, yet a PSD can store a master record there: `lab_master` is that record (a
+/// Lab preset's own `master` field) and is read only for a Lab target.
+pub(crate) fn levels_from_preset(p: &Value, target: ToneSpace, mode: ColorMode, lab_master: Option<&Value>) -> Result<Adjustment> {
+    let cmd = "levels preset file";
     let neutral = Adjustment::Levels { master: LevelsChannel::default(), per_channel: Default::default(), space: target, black: LevelsChannel::default() };
-    levels(&Reader { cmd: "levels preset file", p }, Some(&neutral), mode, read_stored_levels_channel)
+    let mut adj = levels(&Reader { cmd, p }, Some(&neutral), mode, read_stored_levels_channel)?;
+    if let (Adjustment::Levels { master, space: ToneSpace::Lab, .. }, Some(record)) = (&mut adj, lab_master) {
+        *master = read_stored_levels_channel(&Reader { cmd, p: record }, &LevelsChannel::default())?;
+    }
+    Ok(adj)
 }
 
 fn read_stored_levels_channel(o: &Reader<'_>, c: &LevelsChannel) -> Result<LevelsChannel> {

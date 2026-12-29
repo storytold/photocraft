@@ -6,7 +6,8 @@
 //! takes (`inBlack`, `gamma`, `inWhite`, `outBlack`, `outWhite` and the channel keys), so the file
 //! holds no second Levels model that could drift from the adjustment itself. The file ([`EXT`],
 //! `Levels.plvl`) is UTF-8 JSON. Loading validates the tone space and restores stored channel
-//! values, including input pairs closer together than the editing command allows:
+//! values, including input pairs closer together than the editing command allows. A Lab preset also holds the
+//! layer's stored `master` record, which the Lab `levels` shape has no place for:
 //!
 //! ```text
 //! { "photoCraftLevelsPreset": 1, "name": "My Levels", "space": "rgb", "levels": { "inBlack": 12, "gamma": 1.2, … } }
@@ -54,6 +55,10 @@ struct File {
     /// The colour mode family the channel keys belong to: `rgb`, `cmyk` or `lab`.
     space: String,
     levels: Value,
+    /// A Lab layer's stored master record. Lab has no composite in the `levels` shape (its top-level keys are
+    /// lightness), yet a PSD can hold one there that the layer must keep, so a Lab preset carries it here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master: Option<Value>,
 }
 
 fn space_name(space: ToneSpace) -> &'static str {
@@ -112,7 +117,8 @@ fn auto_enabled(s: &Session) -> std::result::Result<(), String> {
 pub fn to_bytes(name: &str, adj: &Adjustment) -> Result<Vec<u8>> {
     let Adjustment::Levels { master, per_channel, space, black } = adj else { return Err(bad("levels preset", "not a Levels adjustment")) };
     let levels = adjust_params::levels_records(master, per_channel, *space, black, |v| json!(f64::from(v) * 255.0));
-    let file = File { version: VERSION, name: Some(name.to_owned()), space: space_name(*space).to_owned(), levels };
+    let master = (*space == ToneSpace::Lab).then(|| adjust_params::levels_record(master, &|v| json!(f64::from(v) * 255.0)));
+    let file = File { version: VERSION, name: Some(name.to_owned()), space: space_name(*space).to_owned(), levels, master };
     serde_json::to_vec_pretty(&file).map_err(|e| EngineError::Other(format!("cannot write the Levels preset: {e}")))
 }
 
@@ -164,7 +170,17 @@ pub fn from_bytes(bytes: &[u8], mode: ColorMode, target: ToneSpace) -> Result<(S
             return Err(bad(cmd, format!("`levels.{key}` names no Levels setting")));
         }
     }
-    let adj = adjust_params::levels_from_preset(&file.levels, target, mode)?;
+    // The Lab master record: an object naming a setting, and only in a Lab preset.
+    if let Some(master) = &file.master {
+        if target != ToneSpace::Lab {
+            return Err(bad(cmd, format!("`master` belongs to Lab Levels, but the preset targets {here} Levels")));
+        }
+        let names_a_setting = master.as_object().is_some_and(|o| SETTINGS.iter().any(|setting| o.get(*setting).is_some_and(|value| !value.is_null())));
+        if !names_a_setting {
+            return Err(bad(cmd, "`master` must be an object naming a Levels setting"));
+        }
+    }
+    let adj = adjust_params::levels_from_preset(&file.levels, target, mode, file.master.as_ref())?;
     let name: String = file.name.unwrap_or_default().trim().chars().take(MAX_NAME).collect();
     Ok((name, adj))
 }
@@ -306,7 +322,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Load Levels Preset…",
             menu: &[],
             shortcut: None,
-            params: r##"{"layer":id? (a Levels adjustment layer; default: the active layer),"path":".plvl file"?,"data":base64 bytes?} → {layer, name, levels: params for image.adjustments.levels} (Properties panel menu › Load Levels Preset…; one history state; damaged files and foreign tone spaces or channel keys are refused before the layer changes; stored channel values are restored as saved)"##,
+            params: r##"{"layer":id? (a Levels adjustment layer; default: the active layer),"path":".plvl file"?,"data":base64 bytes?} → {layer, name, levels: params for image.adjustments.levels} (Properties panel menu › Load Levels Preset…; one history state; damaged files and foreign tone spaces or channel keys are refused before the layer changes; stored channel values, and a Lab layer's stored master record, are restored as saved)"##,
             enabled: on_levels_layer,
             run: load,
             journal: true,
@@ -413,6 +429,59 @@ mod tests {
         assert_ne!(adjustment(&s, layer), &imported);
         s.execute(LOAD, json!({"layer": layer.0, "data": preset["data"]})).unwrap();
         assert_eq!(adjustment(&s, layer), &imported);
+    }
+
+    #[test]
+    fn a_lab_preset_keeps_the_stored_master_record_of_an_imported_psd() {
+        let (mut s, layer) = levels_session("lab");
+        // A Lab block can hold a master record the Lab parameter shape has no key for.
+        s.edit("Levels fixture", |doc, _| {
+            let LayerContent::Adjustment(Adjustment::Levels { master, per_channel, .. }) = &mut doc.layer_mut(layer).unwrap().content else {
+                panic!("not Levels")
+            };
+            master.in_black = 100.0 / 255.0;
+            master.in_white = 101.0 / 255.0;
+            per_channel[0].gamma = 1.5;
+            Ok(())
+        })
+        .unwrap();
+        let bytes = photocraft_io::export(&s.active().unwrap().doc, "levels.psd", &Default::default()).unwrap().bytes;
+        let doc = photocraft_io::import("levels.psd", &bytes).unwrap().document;
+        let layer = doc.layers.iter().find(|layer| matches!(&layer.content, LayerContent::Adjustment(Adjustment::Levels { .. }))).unwrap().id;
+        s.add_document(doc, None);
+        s.execute("layer.select", json!({"layer": layer.0})).unwrap();
+        let imported = adjustment(&s, layer).clone();
+        let Adjustment::Levels { master, space, .. } = &imported else { panic!("not Levels") };
+        assert_eq!(*space, ToneSpace::Lab);
+        assert_eq!((master.in_black, master.in_white), (100.0 / 255.0, 101.0 / 255.0));
+
+        let preset = s.execute(SAVE, json!({"layer": layer.0})).unwrap();
+        s.edit("Neutral master", |doc, _| {
+            let LayerContent::Adjustment(Adjustment::Levels { master, .. }) = &mut doc.layer_mut(layer).unwrap().content else { panic!("not Levels") };
+            *master = LevelsChannel::default();
+            Ok(())
+        })
+        .unwrap();
+        assert_ne!(adjustment(&s, layer), &imported);
+        s.execute(LOAD, json!({"layer": layer.0, "data": preset["data"]})).unwrap();
+        assert_eq!(adjustment(&s, layer), &imported);
+    }
+
+    #[test]
+    fn a_master_record_is_read_only_from_a_lab_preset_and_must_name_a_setting() {
+        let file = |space: &str, levels: serde_json::Value, master: serde_json::Value| {
+            serde_json::to_vec(&json!({"photoCraftLevelsPreset": 1, "space": space, "levels": levels, "master": master})).unwrap()
+        };
+        let rgb = file("rgb", json!({"red": {"gamma": 2}}), json!({"inBlack": 100, "inWhite": 101}));
+        assert!(from_bytes(&rgb, ColorMode::Rgb, ToneSpace::Rgb).is_err());
+        for master in [json!({}), json!({"inBlakc": 100}), json!([1]), json!(5)] {
+            let lab = file("lab", json!({"lightness": {"gamma": 2}}), master.clone());
+            assert!(from_bytes(&lab, ColorMode::Lab, ToneSpace::Lab).is_err(), "{master} loaded");
+        }
+        let lab = file("lab", json!({"lightness": {"gamma": 2}}), json!({"inBlack": 100, "inWhite": 101}));
+        let (_, loaded) = from_bytes(&lab, ColorMode::Lab, ToneSpace::Lab).unwrap();
+        let Adjustment::Levels { master, .. } = loaded else { panic!("not Levels") };
+        assert_eq!((master.in_black, master.in_white), (100.0 / 255.0, 101.0 / 255.0));
     }
 
     /// A preset holds the settings it was saved from, not the rounded figures the dialog shows: a layer set by a
