@@ -41,3 +41,19 @@ fn the_transparent_area_streaks_into_the_painted_one() {
         }
     }
 }
+
+/// In 32 bit a sample can be brighter than the white a transparent pixel counts as.
+#[test]
+fn a_sample_brighter_than_white_paints_nothing_on_the_transparent_area() {
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::F32, true));
+    src.fill_rect(CANVAS, &[2.0, 2.0, 2.0, 0.0]);
+    src.fill_rect(SQUARE, &[4.0, 4.0, 4.0, 1.0]);
+    for (method, from_right) in [(WindMethod::Blast, true), (WindMethod::Blast, false), (WindMethod::Wind, true), (WindMethod::Wind, false)] {
+        let filter = FilterParams::Wind { method, from_right, seed: 1 };
+        let out = apply_tiled(&src, &filter, CANVAS, CANVAS, None, 256, Some(CANVAS));
+        for (x, y) in (CANVAS.y0..CANVAS.y1).flat_map(|y| (CANVAS.x0..CANVAS.x1).map(move |x| (x, y))) {
+            let alpha = f32::from(u8::from(SQUARE.contains(x, y)));
+            assert_eq!(out.pixel(x, y)[3], alpha, "{method:?} from right {from_right} at {x}, {y}");
+        }
+    }
+}

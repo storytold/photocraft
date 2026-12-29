@@ -38,7 +38,11 @@ fn clear(ctx: &Ctx, px: &[f32]) -> bool {
 }
 
 /// Blends the streak of `source` into `px`. A transparent source has no colour to carry: it only thins `px` out.
+/// A transparent `px` stays clear, also below a sample brighter than white (32 bit): nothing is painted beside the painted area.
 pub(super) fn carry(ctx: &Ctx, px: &mut [f32], source: &[f32], weight: f32) {
+    if clear(ctx, px) {
+        return;
+    }
     let from = if clear(ctx, source) { px.len().saturating_sub(1) } else { 0 };
     for (v, s) in px.iter_mut().zip(source).skip(from) {
         *v += (*s - *v) * weight;
