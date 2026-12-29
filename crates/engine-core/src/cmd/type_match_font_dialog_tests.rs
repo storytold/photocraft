@@ -10,6 +10,9 @@ use crate::Session;
 use crate::type_match_font_cmds::{COMMAND, default_box};
 
 const MONO: &str = "JetBrains Mono";
+/// The name of its result row, given where a test applies a face: a real search compares every
+/// installed face and takes seconds, so only the ranking test runs one.
+const MONO_ROW: &str = "JetBrains Mono Regular";
 
 /// A 1000×500 white document with one line of `family` type inside the default box.
 fn session_with(family: &str) -> (Session, LayerId) {
@@ -37,20 +40,18 @@ fn results(reply: &Value) -> Vec<Value> {
     reply["results"].as_array().cloned().unwrap_or_default()
 }
 
-/// The first result row of `family`.
-fn row_of(reply: &Value, family: &str) -> Value {
-    results(reply).into_iter().find(|r| r["family"] == family).unwrap_or_else(|| panic!("no {family} row in {reply}"))
-}
-
 #[test]
-fn the_default_box_ranks_the_face_of_the_text_inside_it_first() {
+fn the_default_box_ranks_the_face_of_the_text_inside_it_first_and_marks_favourites() {
     let (mut s, _) = session_with(MONO);
+    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
     let before = past(&s);
     let reply = s.execute(COMMAND, json!({})).unwrap();
     let rows = results(&reply);
     assert!(!rows.is_empty() && rows.len() <= 10, "{reply}");
     assert_eq!(rows[0]["family"], MONO, "{reply}");
     assert_eq!(rows[0]["name"], format!("{} {}", rows[0]["family"].as_str().unwrap(), rows[0]["style"].as_str().unwrap()), "rows are named \"Family Style\"");
+    assert!(rows.iter().all(|r| r["favorite"] == (r["family"] == MONO)), "{reply}");
+    assert!(rows.iter().any(|r| r["family"] != MONO), "a row that is no favourite: {reply}");
     assert_eq!(reply["found"], true);
     assert_eq!(past(&s), before, "a search adds no History state");
 }
@@ -85,38 +86,25 @@ fn a_chosen_result_sets_every_selected_type_layer_in_one_character_style_state()
     let second =
         LayerId(s.execute("type.create", json!({"x": 40, "y": 450, "text": "Second", "size": 24, "font": "Inter"})).unwrap()["layer"].as_u64().unwrap());
     s.execute("layer.select", json!({"layers": [first.0, second.0]})).unwrap();
-    let found = s.execute(COMMAND, json!({"box": [0, 0, 1000, 500]})).unwrap();
-    let other = results(&found).into_iter().find(|r| r["family"] != "Inter").expect("a second family in the results");
     let before = past(&s);
-    let reply = s.execute(COMMAND, json!({"font": other["name"]})).unwrap();
-    let family = other["family"].as_str().unwrap();
-    assert_eq!(reply["applied"]["family"], family, "{reply}");
-    assert_eq!(reply["applied"]["style"], other["style"], "{reply}");
-    assert_eq!(family_of(&s, first), family);
-    assert_eq!(family_of(&s, second), family);
+    let reply = s.execute(COMMAND, json!({"font": MONO_ROW})).unwrap();
+    assert_eq!(reply["applied"], json!({"name": MONO_ROW, "family": MONO, "style": "Regular"}), "{reply}");
+    assert_eq!(family_of(&s, first), MONO);
+    assert_eq!(family_of(&s, second), MONO);
     assert_eq!(past(&s), before + 1, "one History state for both layers");
     assert_eq!(s.active().unwrap().history.entries().last().map(String::as_str), Some("Set Character Style"));
 }
 
 #[test]
 fn with_a_pixel_layer_active_the_document_is_left_alone() {
-    let (mut s, id) = session_with(MONO);
-    let row = row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO);
+    let (mut s, id) = session_with("Inter");
     s.execute("layer.new.layer", json!({})).unwrap();
     let before = past(&s);
-    let reply = s.execute(COMMAND, json!({"font": row["name"]})).unwrap();
+    let reply = s.execute(COMMAND, json!({"font": MONO_ROW})).unwrap();
     assert_eq!(reply["applied"]["family"], MONO, "the face is still reported for the Type tool's default: {reply}");
     assert_eq!(reply["layers"], json!([]));
     assert_eq!(past(&s), before, "no History state");
-    assert_eq!(family_of(&s, id), MONO);
-}
-
-#[test]
-fn rows_show_the_font_favourites() {
-    let (mut s, _) = session_with(MONO);
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], false);
-    s.execute("type.font.favorite", json!({"family": MONO, "on": true})).unwrap();
-    assert_eq!(row_of(&s.execute(COMMAND, json!({})).unwrap(), MONO)["favorite"], true);
+    assert_eq!(family_of(&s, id), "Inter");
 }
 
 #[test]
@@ -153,7 +141,7 @@ fn the_command_needs_a_document() {
 /// `source` renamed to the family `family` with the PostScript name `ps` and, with `instances`
 /// given, made a variable face: a `wght` axis (100-900, default 400) with those named instances
 /// (subfamily name, weight), none naming its own PostScript name. Outlines do not vary.
-fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
+pub(super) fn probe_face(source: &[u8], family: &str, ps: &str, instances: &[(&str, f32)]) -> Vec<u8> {
     let mut names = vec![(1u16, family), (2, "Regular"), (6, ps), (16, family), (17, "Regular")];
     if !instances.is_empty() {
         names.push((256, "Weight"));
@@ -246,7 +234,7 @@ fn a_chosen_instance_of_a_variable_face_gives_its_own_face() {
 }
 
 /// `font` marked italic in its OS/2 and head tables, as an italic face of a family is.
-fn slanted(mut font: Vec<u8>) -> Vec<u8> {
+pub(super) fn slanted(mut font: Vec<u8>) -> Vec<u8> {
     let count = u16::from_be_bytes([font[4], font[5]]) as usize;
     for i in 0..count {
         let r = 12 + i * 16;
