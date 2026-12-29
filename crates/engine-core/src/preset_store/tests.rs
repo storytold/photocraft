@@ -2552,4 +2552,179 @@ fn pattern_reconcile_reloads_surviving_pattern_when_remote_metadata_changes() {
     assert!(tab_d.preset_store().unwrap().patterns.skipped.contains(&file), "unreadable remote surviving asset must be marked skipped");
     define_pattern(&mut tab_d, "LocalD2", "#555555", 8);
     assert_eq!(mem.read(&file, MAX_PATTERN_BYTES).unwrap(), corrupt_bytes, "skipped unreadable surviving asset must not be overwritten on next sync");
+    let raw_index = mem.read(PATTERNS_FILE, patterns::MAX_PATTERN_INDEX_BYTES).unwrap();
+    let parsed_index = patterns::parse_index(&raw_index).unwrap();
+    let entry = parsed_index.iter().find(|e| e.id == pat_id).expect("skipped pattern must remain in index");
+    assert_eq!(entry.name, "SharedCorrupt", "unrelated save must preserve accepted remote name for skipped surviving pattern");
+    assert_eq!(entry.width, 20, "unrelated save must preserve accepted remote width for skipped surviving pattern");
+}
+
+#[test]
+fn large_pattern_concurrent_replacements_with_identical_previews_detect_cas_conflict() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    seed.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut seed, None, "#ffffff");
+    seed.execute("edit.definePattern", json!({"name": "Big"})).unwrap();
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Big").unwrap().id.clone();
+    drop(seed);
+
+    // Both tabs open the large pattern via its preview.
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+    assert!(tab_a.patterns.stored.contains_key(&pat_id), "large pattern should open as preview");
+    assert!(tab_b.patterns.stored.contains_key(&pat_id), "large pattern should open as preview");
+
+    // Replace pixel (1, 1) only: nearest-neighbor 256 -> 128 preview samples even coordinates
+    // (0, 2, 4, ...), so both replacements produce identical preview bytes but different full files.
+    let replace_odd_pixel = |s: &mut Session, color: &str| {
+        s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+        crate::tests::fill_active(s, None, "#ffffff");
+        crate::tests::fill_active(s, Some(photocraft_geom::Rect::new(1, 1, 2, 2)), color);
+        s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+        let mut p = s.patterns.items.pop().unwrap();
+        p.id = pat_id.clone();
+        p.name = "Big".into();
+        let idx = s.patterns.items.iter().position(|x| x.id == pat_id).unwrap();
+        s.patterns.items[idx] = p;
+        s.patterns.stored.remove(&pat_id);
+        s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    };
+
+    replace_odd_pixel(&mut tab_a, "#ff0000");
+    tab_a.sync_preset_store();
+    let file = patterns::file_name_for_test(&pat_id);
+    let tab_a_full = mem.read(&file, MAX_PATTERN_BYTES).unwrap();
+
+    replace_odd_pixel(&mut tab_b, "#0000ff");
+    tab_b.sync_preset_store();
+    let warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        warnings.iter().any(|w| w.contains("changed concurrently")),
+        "concurrent large-pattern replacement with identical preview must fail full-asset CAS: {warnings:?}"
+    );
+    assert_eq!(mem.read(&file, MAX_PATTERN_BYTES).unwrap(), tab_a_full, "stale large replacement must NOT overwrite the other session's full asset");
+}
+
+#[test]
+fn small_pattern_with_obsolete_preview_can_be_replaced_by_large_pattern() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    define_pattern(&mut seed, "Grow", "#224466", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "Grow").unwrap().id.clone();
+    drop(seed);
+
+    // Plant an obsolete `.preview.pat` file alongside the small pattern.
+    let preview_key = patterns::preview_name(&pat_id);
+    mem.write(&preview_key, b"obsolete preview bytes").unwrap();
+
+    let (mut s, warnings) = mem_session(&mem);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Replace the small pattern with a large one and sync.
+    s.execute("file.new", json!({"width": 256, "height": 256})).unwrap();
+    crate::tests::fill_active(&mut s, None, "#336699");
+    s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut big = s.patterns.items.pop().unwrap();
+    big.id = pat_id.clone();
+    big.name = "Grow".into();
+    let idx = s.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    s.patterns.items[idx] = big;
+    s.patterns.stored.remove(&pat_id);
+    s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+    s.sync_preset_store();
+
+    let sync_warnings = s.preset_store_mut().unwrap().take_warnings();
+    assert!(sync_warnings.is_empty(), "small-to-large replacement with obsolete preview must succeed: {sync_warnings:?}");
+    let new_preview = mem.read(&preview_key, MAX_PATTERN_BYTES).unwrap();
+    assert_ne!(new_preview, b"obsolete preview bytes", "obsolete preview must be replaced with the new large pattern preview");
+}
+
+#[test]
+fn reload_presets_from_backend_preserves_refused_group_removal_builtin_delta_and_pattern_cas_base() {
+    let mem = MemBackend::default();
+    let (mut seed, _) = mem_session(&mem);
+    std::sync::Arc::make_mut(&mut *seed.tools.presets).push(sampled("BaseBrush", "SharedGrp", tip8(8, 8, 1)));
+    seed.brush_presets_changed();
+    seed.sync_preset_store();
+    define_pattern(&mut seed, "SharedPat", "#101010", 8);
+    let pat_id = seed.patterns.items.iter().find(|p| p.name == "SharedPat").unwrap().id.clone();
+    drop(seed);
+
+    let (mut tab_a, _) = mem_session(&mem);
+    let (mut tab_b, _) = mem_session(&mem);
+    let builtins = photocraft_paint::presets::builtin_shared();
+    let remote_hide = builtins[0].name.clone();
+    let local_hide = builtins[1].name.clone();
+
+    // Tab A adds a brush to SharedGrp, hides Builtin[0], and replaces SharedPat's pixels.
+    {
+        let list = std::sync::Arc::make_mut(&mut *tab_a.tools.presets);
+        list.push(sampled("RemoteBrush", "SharedGrp", tip8(8, 8, 2)));
+        list.retain(|p| p.name != remote_hide);
+    }
+    tab_a.brush_presets_changed();
+    tab_a.sync_preset_store();
+
+    tab_a.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_a, None, "#ff0000");
+    tab_a.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_a = tab_a.patterns.items.pop().unwrap();
+    pat_a.id = pat_id.clone();
+    pat_a.name = "SharedPat".into();
+    let pidx_a = tab_a.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_a.patterns.items[pidx_a] = pat_a;
+    tab_a.patterns.stored.remove(&pat_id);
+    tab_a.patterns.pixels_rev = tab_a.patterns.pixels_rev.wrapping_add(1);
+    tab_a.sync_preset_store();
+    let pat_file = patterns::file_name_for_test(&pat_id);
+    let tab_a_pat_bytes = mem.read(&pat_file, MAX_PATTERN_BYTES).unwrap();
+
+    // Tab B deletes the entire SharedGrp (compare_and_remove returns Stale!), hides Builtin[1]
+    // (unsynced), and replaces SharedPat's pixels (fails CAS!).
+    {
+        let list = std::sync::Arc::make_mut(&mut *tab_b.tools.presets);
+        list.retain(|p| p.group != "SharedGrp" && p.name != local_hide);
+    }
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+    let brush_warnings = tab_b.preset_store_mut().unwrap().take_warnings();
+    assert!(
+        brush_warnings.iter().any(|w| w.contains("changed concurrently")),
+        "stale whole-group removal must emit warning and stay pending: {brush_warnings:?}"
+    );
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "refused group removal must keep presets unsynced");
+
+    tab_b.execute("file.new", json!({"width": 8, "height": 6})).unwrap();
+    crate::tests::fill_active(&mut tab_b, None, "#00ff00");
+    tab_b.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+    let mut pat_b = tab_b.patterns.items.pop().unwrap();
+    pat_b.id = pat_id.clone();
+    pat_b.name = "SharedPat".into();
+    let pidx_b = tab_b.patterns.items.iter().position(|p| p.id == pat_id).unwrap();
+    tab_b.patterns.items[pidx_b] = pat_b;
+    tab_b.patterns.stored.remove(&pat_id);
+    tab_b.patterns.pixels_rev = tab_b.patterns.pixels_rev.wrapping_add(1);
+    tab_b.sync_preset_store();
+    let _ = tab_b.preset_store_mut().unwrap().take_warnings();
+
+    // Reload Tab B from backend.
+    let opened = open(Box::new(mem.clone()));
+    let _ = tab_b.reload_presets_from_backend(opened);
+
+    // 1. Refused group removal reconciled: BaseBrush stays deleted while RemoteBrush survives.
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "BaseBrush").is_none(), "locally deleted BaseBrush must stay deleted after reload");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, "RemoteBrush").is_some(), "remotely added RemoteBrush must survive reload");
+    // 2. Built-in visibility delta preserved: both remote_hide and local_hide remain hidden.
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &remote_hide).is_none(), "remotely hidden built-in must stay hidden");
+    assert!(photocraft_paint::presets::find(&tab_b.tools.presets, &local_hide).is_none(), "locally hidden built-in must stay hidden across reload");
+    assert_ne!(tab_b.preset_store().unwrap().synced_rev, Some(tab_b.tools.presets_rev), "reloaded pending changes must keep synced_rev pending");
+
+    // 3. Subsequent sync must NOT overwrite Tab A's pattern asset using the newly opened remote hash!
+    tab_b.sync_preset_store();
+    assert_eq!(
+        mem.read(&pat_file, MAX_PATTERN_BYTES).unwrap(),
+        tab_a_pat_bytes,
+        "reloaded pending pattern replacement must retain its original CAS base and not overwrite remote pixels"
+    );
 }

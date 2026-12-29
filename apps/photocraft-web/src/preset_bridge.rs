@@ -365,6 +365,14 @@ impl Bridge {
         if !s.unavailable {
             s.error = None;
             s.stale_retries = 0;
+            // Requeue merge-rejected keys with their retained bases and revisions so a repaired
+            // remote record triggers a normal CAS write/snapshot attempt on retry.
+            let keys: Vec<String> = s.merge_rejected.keys().cloned().collect();
+            for name in keys {
+                if !s.dirty.contains(&name) && s.dirty.len() < MAX_RECORDS {
+                    s.dirty.insert(name);
+                }
+            }
         }
         // An abort has no durable effect. Stale and uncertain writes require a fresh read.
         if matches!(s.action_error.as_ref(), Some(WriteError::Aborted(_))) {
@@ -1338,5 +1346,101 @@ mod tests {
         assert_eq!(idb.flush(&bridge, &mut tab), 0);
         assert!(!bridge.unsaved(), "store should be clean once merge and staging rejections are resolved");
         assert!(bridge.error().is_none());
+    }
+
+    #[test]
+    fn mutable_pattern_conflict_rejects_local_replacement_without_overwriting_remote() {
+        let mut idb = MockIdb::default();
+        let (seed_bridge, mut seed) = idb.hydrate();
+        define_test_pattern(&mut seed, "Shared", "#101010");
+        let pat_id = seed.patterns.items.iter().find(|p| p.name == "Shared").unwrap().id.clone();
+        assert_eq!(idb.flush(&seed_bridge, &mut seed), 0);
+
+        let pat_key = idb.records.keys().find(|k| k.starts_with("pattern-") && k.ends_with(".pat")).unwrap().clone();
+        let (bridge_a, mut tab_a) = idb.hydrate();
+        let (bridge_b, mut tab_b) = idb.hydrate();
+
+        // Helper to replace the existing pattern's pixels with the same ID.
+        let replace_pixels = |s: &mut Session, color: &str| {
+            s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+            s.execute("edit.fill", json!({"color": color})).unwrap();
+            s.execute("edit.definePattern", json!({"name": "tmp"})).unwrap();
+            let mut p = s.patterns.items.pop().unwrap();
+            p.id = pat_id.clone();
+            p.name = "Shared".into();
+            let idx = s.patterns.items.iter().position(|x| x.id == pat_id).unwrap();
+            s.patterns.items[idx] = p;
+            s.patterns.stored.remove(&pat_id);
+            s.patterns.pixels_rev = s.patterns.pixels_rev.wrapping_add(1);
+            s.sync_preset_store();
+        };
+
+        // Tab A replaces the shared pattern's pixels and flushes to IndexedDB (rev 2).
+        replace_pixels(&mut tab_a, "#ff0000");
+        assert_eq!(idb.flush(&bridge_a, &mut tab_a), 0);
+        let (remote_rev, remote_bytes) = idb.records[&pat_key].clone();
+        assert_eq!(remote_rev, 2);
+
+        // Tab B (stale at rev 1) replaces the same pattern with different pixels.
+        replace_pixels(&mut tab_b, "#00ff00");
+        let local_bytes = bridge_b.read(&pat_key, MAX_PATTERN_BYTES).unwrap();
+        let batch = bridge_b.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge_b.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+        assert!(reconcile_remote(&bridge_b, &mut tab_b));
+
+        // Conflicting replacement must be merge-rejected: remote asset preserved in IndexedDB,
+        // local pixels retained in memory, and base revision NOT advanced to remote_rev.
+        assert!(bridge_b.state().merge_rejected.contains_key(&pat_key), "conflicting pattern asset must be merge-rejected");
+        assert!(bridge_b.unsaved());
+        assert!(matches!(bridge_b.error(), Some(SaveWarning::Presets(_))));
+        assert_eq!(bridge_b.state().file_revisions.get(&pat_key).copied(), Some(1), "revision must stay at old_rev, not adopt remote_rev");
+        assert_eq!(bridge_b.read(&pat_key, MAX_PATTERN_BYTES).unwrap(), local_bytes, "local pixels must be retained in memory");
+        assert_eq!(idb.records[&pat_key].1, remote_bytes, "remote pattern asset in IndexedDB must not be overwritten");
+
+        // Even after Retry, committing must still fail stale against rev 2 instead of overwriting Tab A.
+        bridge_b.retry();
+        let retry_batch = bridge_b.begin().expect("retry must requeue merge-rejected pattern key");
+        assert_eq!(file_batch(&retry_batch)[&pat_key].base, 1);
+        assert!(matches!(idb.commit(&retry_batch), Err(WriteError::Stale(_))));
+        assert_eq!(idb.records[&pat_key].1, remote_bytes, "retry must still preserve remote pattern asset");
+    }
+
+    #[test]
+    fn retry_requeues_merge_rejected_keys_so_repaired_remote_record_commits() {
+        let mut idb = MockIdb::default();
+        let (bridge, mut tab) = idb.hydrate();
+        let corrupt: Arc<[u8]> = Arc::from(&b"{corrupt"[..]);
+        idb.records.insert(PATTERNS_FILE.into(), (2, Some(corrupt)));
+
+        define_test_pattern(&mut tab, "Local", "#505050");
+        let batch = bridge.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+        assert!(reconcile_remote(&bridge, &mut tab));
+        assert!(bridge.state().merge_rejected.contains_key(PATTERNS_FILE));
+        // Flush any non-rejected dirty keys (the new pattern asset) so only the merge-rejected
+        // record remains unpersisted and `dirty` becomes empty.
+        bridge.state().error = None;
+        let asset_batch = bridge.begin().unwrap();
+        assert!(!file_batch(&asset_batch).contains_key(PATTERNS_FILE));
+        idb.commit(&asset_batch).unwrap();
+        bridge.finish(asset_batch, Ok(()));
+        assert!(bridge.state().dirty.is_empty(), "dirty set is empty while patterns.json is merge-rejected");
+        assert!(bridge.unsaved());
+
+        // Repair the corrupt remote record in IndexedDB, then call Retry.
+        idb.records.insert(PATTERNS_FILE.into(), (3, Some(Arc::from(&b"{\"version\":1,\"patterns\":[]}"[..]))));
+        bridge.retry();
+        assert!(bridge.state().dirty.contains(PATTERNS_FILE), "retry must requeue merge-rejected key into dirty");
+        assert!(idb.flush(&bridge, &mut tab) >= 1, "retry must trigger stale snapshot reconciliation against repaired remote");
+        assert!(bridge.state().merge_rejected.is_empty(), "merge rejection must clear after reconciling repaired remote");
+        assert!(!bridge.unsaved());
+        assert!(bridge.error().is_none());
+
+        let (_, reopened) = idb.hydrate();
+        assert!(reopened.patterns.items.iter().any(|p| p.name == "Local"), "local pattern must be persisted after retry");
     }
 }

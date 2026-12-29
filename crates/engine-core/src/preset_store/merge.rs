@@ -478,7 +478,23 @@ pub fn merge_record_bytes(name: &str, base: Option<&[u8]>, local: Option<&[u8]>,
         return Ok(Some(bytes));
     }
 
-    // Content-addressed / per-item binary assets (tips/*.pctip, pattern-*.pat):
+    if !name.contains('/') && name.starts_with("pattern-") && name.ends_with(".pat") {
+        // Mutable per-pattern assets (`pattern-<hash>.pat` and `pattern-<hash>.preview.pat`):
+        // never silently overwrite another session's different pixels.
+        if local == remote || local == base {
+            return Ok(remote.map(Vec::from));
+        }
+        if remote == base {
+            return Ok(local.map(Vec::from));
+        }
+        if local.is_none() {
+            // Local deleted while remote updated: keep remote so the other session's pixels survive.
+            return Ok(remote.map(Vec::from));
+        }
+        return Err(format!("{name}: pattern changed concurrently in another session"));
+    }
+
+    // Content-addressed binary assets (tips/*.pctip):
     // prefer keeping data over deleting an asset another tab may still reference.
     Ok(local.or(remote).map(Vec::from))
 }

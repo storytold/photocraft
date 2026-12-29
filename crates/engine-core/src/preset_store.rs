@@ -167,6 +167,11 @@ pub trait PresetBackend: Send {
     fn write(&self, name: &str, bytes: &[u8]) -> Result<(), String>;
     /// Delete a file; deleting a missing file succeeds.
     fn remove(&self, name: &str) -> Result<(), String>;
+    /// Compute the content hash of `name` (failing when larger than `max` bytes) without
+    /// returning its raw bytes.
+    fn hash(&self, name: &str, max: u64) -> Result<RecordHash, String> {
+        self.read(name, max).map(|b| record_hash(&b))
+    }
     /// Replace `name` with `bytes` only if its current stored content has `expected` hash
     /// (`None` means the record must not exist). Returns [`CasError::Stale`] with the current
     /// bytes when another session modified or deleted the record.
@@ -237,6 +242,14 @@ impl PresetBackend for MemBackend {
     fn remove(&self, name: &str) -> Result<(), String> {
         self.lock()?.remove(name);
         Ok(())
+    }
+    fn hash(&self, name: &str, max: u64) -> Result<RecordHash, String> {
+        let files = self.lock()?;
+        let b = files.get(name).ok_or_else(|| format!("{name}: not found"))?;
+        if b.len() as u64 > max {
+            return Err(format!("{name}: too large ({} bytes)", b.len()));
+        }
+        Ok(record_hash(b))
     }
     fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
         if !valid_name(name) {
@@ -391,6 +404,26 @@ impl PresetBackend for DirBackend {
         }
         let _lock = self.lock_store()?;
         self.remove_unlocked(name)
+    }
+    fn hash(&self, name: &str, max: u64) -> Result<RecordHash, String> {
+        let path = self.path(name)?;
+        let mut f = std::fs::File::open(&path)
+            .map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { format!("{name}: not found") } else { format!("{name}: {e}") })?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let n = f.read(&mut buf).map_err(|e| format!("{name}: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            total = total.saturating_add(n as u64);
+            if total > max {
+                return Err(format!("{name}: larger than {max} bytes"));
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(*hasher.finalize().as_bytes())
     }
     fn compare_and_swap(&self, name: &str, expected: Option<RecordHash>, max_read: u64, bytes: &[u8]) -> Result<(), CasError> {
         let _ = self.path(name).map_err(CasError::Failed)?;
@@ -922,6 +955,9 @@ pub struct PresetStore {
     retry_wanted: bool,
     /// Group file name → its last written content.
     groups: HashMap<String, Synced>,
+    /// Whole-group removals refused by `compare_and_remove` (`Stale` or `Failed`):
+    /// group file name → (group name, accepted presets before deletion).
+    pending_group_removals: HashMap<String, (String, Vec<BrushPreset>)>,
     /// Group files that failed to load: left on disk untouched, so a sync never writes them.
     skipped: HashSet<String>,
     /// Tip hash → file size, for every tip file the store owns.
@@ -1055,6 +1091,7 @@ pub fn open(backend: Box<dyn PresetBackend>) -> Opened {
         stuck_rev: None,
         retry_wanted: false,
         groups: HashMap::new(),
+        pending_group_removals: HashMap::new(),
         skipped: HashSet::new(),
         tips: HashMap::new(),
         index: None,
@@ -1418,8 +1455,12 @@ impl PresetStore {
                     }
                 }
             }
-            flush_merged_groups(presets, &mut order, &mut merged_groups, &mut any_merged);
+            flush_merged_groups(&self.groups, presets, &mut order, &files, &mut unwritten, &mut merged_groups, &mut any_merged);
             writes = again;
+        }
+        // Any group that reappeared in the live library is no longer pending removal.
+        for file in &files {
+            self.pending_group_removals.remove(file);
         }
         // Groups that are gone, unless one of their presets moved to a group that isn't written. A
         // failed write elsewhere doesn't keep them: deleting a group only drops presets nothing
@@ -1432,7 +1473,7 @@ impl PresetStore {
         } else {
             (HashSet::new(), self.unwritten_tips(presets, &order, &files))
         };
-        flush_merged_groups(presets, &mut order, &mut merged_groups, &mut any_merged);
+        flush_merged_groups(&self.groups, presets, &mut order, &files, &mut unwritten, &mut merged_groups, &mut any_merged);
         let mut gone: Vec<String> = Vec::new();
         for (f, g) in self.groups.iter().filter(|(f, _)| !files.contains(f)) {
             if g.presets.iter().any(|p| unwritten.holds_name(&p.name)) {
@@ -1447,22 +1488,7 @@ impl PresetStore {
                 gone.push(f.clone());
             }
         }
-        let mut saw_group_conflict = false;
-        for f in gone {
-            let expected_hash = self.groups.get(&f).and_then(|g| g.hash);
-            match self.backend.compare_and_remove(&f, expected_hash, MAX_GROUP_BYTES) {
-                Ok(()) => {
-                    drop(self.groups.remove(&f));
-                    // The space it held may let the pending write fit.
-                    self.retry_wanted |= full;
-                }
-                Err(CasError::Stale(_)) => {
-                    // Another session updated this group file; preserve it and its tips.
-                    saw_group_conflict = true;
-                }
-                Err(CasError::Failed(e)) => self.warnings.push(format!("Couldn't delete brush presets file: {e}")),
-            }
-        }
+        let saw_group_conflict = self.remove_gone_groups(gone, full, &mut pending);
         // Tips nothing references any more. The tips of a group write that failed stay for the
         // retry, also when the store is full: the retry needs the same tips, so deleting them frees
         // nothing it can use. They are dropped once everything is saved.
@@ -1494,6 +1520,43 @@ impl PresetStore {
             self.sync_warned.clear();
         }
         !pending
+    }
+
+    fn remove_gone_groups(&mut self, gone: Vec<String>, full: bool, pending: &mut bool) -> bool {
+        let mut saw_group_conflict = false;
+        for f in gone {
+            let expected_hash = self.groups.get(&f).and_then(|g| g.hash);
+            match self.backend.compare_and_remove(&f, expected_hash, MAX_GROUP_BYTES) {
+                Ok(()) => {
+                    drop(self.groups.remove(&f));
+                    self.pending_group_removals.remove(&f);
+                    // The space it held may let the pending write fit.
+                    self.retry_wanted |= full;
+                }
+                Err(CasError::Stale(_)) => {
+                    // Another session updated this group file; preserve it and its tips, keep the
+                    // removal pending so a reload reconciles the local deletion, and warn once.
+                    saw_group_conflict = true;
+                    *pending = true;
+                    if let Some(synced) = self.groups.get(&f) {
+                        self.pending_group_removals.insert(f.clone(), (synced.base_file.group.clone(), synced.presets.clone()));
+                    }
+                    let message = format!("Couldn't delete brush presets file `{f}`: changed concurrently in another session");
+                    if self.sync_warned.insert(message.clone()) {
+                        self.warnings.push(message);
+                    }
+                }
+                Err(CasError::Failed(e)) => {
+                    *pending = true;
+                    self.retry_wanted = true;
+                    if let Some(synced) = self.groups.get(&f) {
+                        self.pending_group_removals.insert(f.clone(), (synced.base_file.group.clone(), synced.presets.clone()));
+                    }
+                    self.warnings.push(format!("Couldn't delete brush presets file: {e}"));
+                }
+            }
+        }
+        saw_group_conflict
     }
 
     /// Verify that no unknown group file appeared in the backend and every known group file still
@@ -2409,98 +2472,23 @@ impl PresetStoreExt for Session {
         }
         let Opened { mut store, presets, hidden_builtins, order, warnings, patterns, .. } = opened;
         let builtins = crate::pattern_cmds::builtin();
-        let mut unaccepted_groups: Vec<(String, Vec<BrushPreset>, Vec<BrushPreset>)> = Vec::new();
-        let mut unaccepted_patterns: Vec<(photocraft_doc::Pattern, Option<(u32, u32)>)> = Vec::new();
-        let mut prev_brushes_unsynced = false;
-        let mut prev_brushes_stuck = false;
-        let mut prev_patterns_pixels_unsynced = false;
-        // Preserve Actions tracking from the existing store; Actions have their own paired revision flow.
-        // Also collect any live brush/pattern edits the backend had not accepted (e.g. a group or
-        // pattern that failed size limits) so reloading a merged remote snapshot never wipes them.
-        if let Some(prev) = self.preset_store() {
-            store.actions_rev = prev.actions_rev;
-            store.actions_hash = prev.actions_hash;
-            store.actions_base = prev.actions_base.clone();
-            store.actions_skipped = prev.actions_skipped;
-            prev_brushes_unsynced = prev.synced_rev != Some(self.tools.presets_rev);
-            prev_brushes_stuck = prev.stuck_rev == Some(self.tools.presets_rev);
-            prev_patterns_pixels_unsynced = prev.patterns.pixels_rev != self.patterns.pixels_rev;
+        let pending = self.preset_store().map(|prev| collect_pending_reload(self, prev, &builtins, &mut store)).unwrap_or_default();
 
-            let mut live_by_group: Vec<(String, Vec<BrushPreset>)> = Vec::new();
-            for p in self.tools.presets.iter().filter(|p| !p.builtin) {
-                match live_by_group.iter_mut().find(|(g, _)| *g == p.group) {
-                    Some((_, items)) => items.push(p.clone()),
-                    None => live_by_group.push((p.group.clone(), vec![p.clone()])),
-                }
-            }
-            for (group, live_items) in live_by_group {
-                let file = group_file_name(&group);
-                let accepted = prev.groups.get(&file).is_some_and(|s| !s.stale && s.presets == live_items);
-                if !accepted {
-                    let base_items = prev.groups.get(&file).map(|s| s.presets.clone()).unwrap_or_default();
-                    unaccepted_groups.push((group, base_items, live_items));
-                }
-            }
+        self.patterns = rebuild_reloaded_patterns(
+            patterns,
+            pending.unaccepted_patterns,
+            &builtins,
+            &mut store,
+            self.patterns.pixels_rev,
+            pending.prev_patterns_pixels_unsynced,
+        );
 
-            let persisted_pattern_ids: HashSet<&str> = prev.patterns.index.iter().map(|e| e.id.as_str()).collect();
-            for p in &self.patterns.items {
-                if !crate::pattern_cmds::is_pristine_builtin(p, &builtins)
-                    && (!persisted_pattern_ids.contains(p.id.as_str()) || prev.patterns.failed.contains(&p.id))
-                {
-                    unaccepted_patterns.push((p.clone(), self.patterns.stored.get(&p.id).copied()));
-                }
-            }
+        let mut hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+        let has_pending_builtin_delta = !pending.locally_hidden_builtins.is_empty() || !pending.locally_restored_builtins.is_empty();
+        hidden.extend(pending.locally_hidden_builtins);
+        for name in &pending.locally_restored_builtins {
+            hidden.remove(name);
         }
-        // Rebuild the pattern library from built-ins + merged stored patterns.
-        let mut new_patterns = crate::pattern_cmds::PatternLibrary::default();
-        let mut by_id: HashMap<String, usize> = new_patterns.items.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
-        for l in patterns {
-            let id = l.pattern.id.clone();
-            match by_id.get(&id).copied() {
-                Some(i) if crate::pattern_cmds::is_pristine_builtin(&new_patterns.items[i], &builtins) => {
-                    new_patterns.items[i] = l.pattern;
-                    if let Some(size) = l.full {
-                        new_patterns.stored.insert(id, size);
-                    }
-                }
-                Some(_) => {}
-                None => {
-                    by_id.insert(id.clone(), new_patterns.items.len());
-                    if let Some(size) = l.full {
-                        new_patterns.stored.insert(id, size);
-                    }
-                    new_patterns.items.push(l.pattern);
-                }
-            }
-        }
-        let mut preserved_patterns = false;
-        for (p, stored_size) in unaccepted_patterns {
-            match by_id.get(&p.id).copied() {
-                Some(i) => {
-                    if let Some(size) = stored_size {
-                        new_patterns.stored.insert(p.id.clone(), size);
-                    } else {
-                        new_patterns.stored.remove(&p.id);
-                    }
-                    new_patterns.items[i] = p;
-                }
-                None => {
-                    by_id.insert(p.id.clone(), new_patterns.items.len());
-                    if let Some(size) = stored_size {
-                        new_patterns.stored.insert(p.id.clone(), size);
-                    }
-                    new_patterns.items.push(p);
-                }
-            }
-            preserved_patterns = true;
-        }
-        new_patterns.pixels_rev = self.patterns.pixels_rev.wrapping_add(1);
-        store.patterns.pixels_rev =
-            if preserved_patterns || prev_patterns_pixels_unsynced { new_patterns.pixels_rev.wrapping_sub(1) } else { new_patterns.pixels_rev };
-        self.patterns = new_patterns;
-
-        // Rebuild the brush preset list from built-ins (minus hidden) + merged user presets in saved order.
-        let hidden: HashSet<String> = hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
         let mut rebuilt: Vec<BrushPreset> =
             photocraft_paint::presets::builtin_shared().iter().filter(|p| !hidden.contains(&p.name.to_ascii_lowercase())).cloned().collect();
         let entry_order = store.index.as_ref().map(|index| index.entry_order.as_slice()).unwrap_or_default();
@@ -2530,9 +2518,10 @@ impl PresetStoreExt for Session {
                 Arc::make_mut(&mut rebuilt_arc).sort_by_key(key);
             }
         }
-        let has_unaccepted_brushes = !unaccepted_groups.is_empty();
+        let has_unaccepted_brushes = !pending.unaccepted_groups.is_empty();
         if has_unaccepted_brushes {
-            let merged_unaccepted: Vec<(String, Vec<BrushPreset>)> = unaccepted_groups
+            let merged_unaccepted: Vec<(String, Vec<BrushPreset>)> = pending
+                .unaccepted_groups
                 .into_iter()
                 .map(|(group, base_items, live_items)| {
                     let remote_items: Vec<BrushPreset> = rebuilt_arc.iter().filter(|p| !p.builtin && p.group == group).cloned().collect();
@@ -2545,9 +2534,9 @@ impl PresetStoreExt for Session {
         *self.tools.presets = rebuilt_arc;
         self.tools.presets_rev = self.tools.presets_rev.wrapping_add(1);
         self.tools.forget_missing_presets();
-        if has_unaccepted_brushes || prev_brushes_unsynced {
+        if has_unaccepted_brushes || has_pending_builtin_delta || pending.prev_brushes_unsynced {
             store.synced_rev = None;
-            if prev_brushes_stuck {
+            if pending.prev_brushes_stuck && !pending.has_pending_group_removals {
                 store.stuck_rev = Some(self.tools.presets_rev);
             }
         } else {
@@ -2558,6 +2547,187 @@ impl PresetStoreExt for Session {
         }
         warnings
     }
+}
+
+struct PendingPattern {
+    pattern: photocraft_doc::Pattern,
+    stored_size: Option<(u32, u32)>,
+    full_hash: Option<RecordHash>,
+    preview_hash: Option<RecordHash>,
+    failed: bool,
+}
+
+#[derive(Default)]
+struct PendingReload {
+    unaccepted_groups: Vec<(String, Vec<BrushPreset>, Vec<BrushPreset>)>,
+    unaccepted_patterns: Vec<PendingPattern>,
+    locally_hidden_builtins: HashSet<String>,
+    locally_restored_builtins: HashSet<String>,
+    prev_brushes_unsynced: bool,
+    prev_brushes_stuck: bool,
+    has_pending_group_removals: bool,
+    prev_patterns_pixels_unsynced: bool,
+}
+
+/// Capture Actions tracking and any unaccepted/pending local brush, built-in visibility, or
+/// pattern edits from `prev` before installing a freshly opened `store`.
+fn collect_pending_reload(session: &Session, prev: &PresetStore, builtins: &[photocraft_doc::Pattern], store: &mut PresetStore) -> PendingReload {
+    store.actions_rev = prev.actions_rev;
+    store.actions_hash = prev.actions_hash;
+    store.actions_base = prev.actions_base.clone();
+    store.actions_skipped = prev.actions_skipped;
+
+    let mut out = PendingReload {
+        prev_brushes_unsynced: prev.synced_rev != Some(session.tools.presets_rev),
+        prev_brushes_stuck: prev.stuck_rev == Some(session.tools.presets_rev),
+        has_pending_group_removals: !prev.pending_group_removals.is_empty(),
+        prev_patterns_pixels_unsynced: prev.patterns.pixels_rev != session.patterns.pixels_rev,
+        ..Default::default()
+    };
+
+    let prev_accepted_hidden: HashSet<String> =
+        prev.index.as_ref().map(|idx| idx.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect()).unwrap_or_default();
+    let live_hidden: HashSet<String> =
+        builtin_names().iter().filter(|n| !session.tools.presets.iter().any(|p| p.name.eq_ignore_ascii_case(n))).map(|n| n.to_ascii_lowercase()).collect();
+    for name in &live_hidden {
+        if !prev_accepted_hidden.contains(name) {
+            out.locally_hidden_builtins.insert(name.clone());
+        }
+    }
+    for name in &prev_accepted_hidden {
+        if !live_hidden.contains(name) {
+            out.locally_restored_builtins.insert(name.clone());
+        }
+    }
+
+    let mut live_by_group: Vec<(String, Vec<BrushPreset>)> = Vec::new();
+    for p in session.tools.presets.iter().filter(|p| !p.builtin) {
+        match live_by_group.iter_mut().find(|(g, _)| *g == p.group) {
+            Some((_, items)) => items.push(p.clone()),
+            None => live_by_group.push((p.group.clone(), vec![p.clone()])),
+        }
+    }
+    let live_groups: HashSet<&str> = live_by_group.iter().map(|(g, _)| g.as_str()).collect();
+    for (group, live_items) in &live_by_group {
+        let file = group_file_name(group);
+        let accepted = prev.groups.get(&file).is_some_and(|s| !s.stale && s.presets == *live_items);
+        if !accepted {
+            let base_items = prev.groups.get(&file).map(|s| s.presets.clone()).unwrap_or_default();
+            out.unaccepted_groups.push((group.clone(), base_items, live_items.clone()));
+        }
+    }
+    let mut recorded_removed_groups: HashSet<String> = HashSet::new();
+    for (group, base_items) in prev.pending_group_removals.values() {
+        if !live_groups.contains(group.as_str()) && recorded_removed_groups.insert(group.clone()) {
+            out.unaccepted_groups.push((group.clone(), base_items.clone(), Vec::new()));
+        }
+    }
+    if out.prev_brushes_unsynced {
+        for synced in prev.groups.values() {
+            let group = &synced.base_file.group;
+            if !live_groups.contains(group.as_str()) && recorded_removed_groups.insert(group.clone()) {
+                out.unaccepted_groups.push((group.clone(), synced.presets.clone(), Vec::new()));
+            }
+        }
+    }
+
+    let persisted_pattern_ids: HashSet<&str> = prev.patterns.index.iter().map(|e| e.id.as_str()).collect();
+    for p in &session.patterns.items {
+        if !crate::pattern_cmds::is_pristine_builtin(p, builtins)
+            && (!persisted_pattern_ids.contains(p.id.as_str())
+                || prev.patterns.failed.contains(&p.id)
+                || (out.prev_patterns_pixels_unsynced && !session.patterns.stored.contains_key(&p.id)))
+        {
+            let full_key = patterns::file_name(&p.id);
+            let preview_key = patterns::preview_name(&p.id);
+            out.unaccepted_patterns.push(PendingPattern {
+                pattern: p.clone(),
+                stored_size: session.patterns.stored.get(&p.id).copied(),
+                full_hash: prev.patterns.asset_hashes.get(&full_key).copied(),
+                preview_hash: prev.patterns.asset_hashes.get(&preview_key).copied(),
+                failed: prev.patterns.failed.contains(&p.id),
+            });
+        }
+    }
+    out
+}
+
+/// Rebuild the live pattern library from freshly loaded `patterns` while overlaying any
+/// unaccepted/pending local pattern replacements and restoring their original CAS expectations.
+fn rebuild_reloaded_patterns(
+    patterns: Vec<patterns::Loaded>,
+    unaccepted: Vec<PendingPattern>,
+    builtins: &[photocraft_doc::Pattern],
+    store: &mut PresetStore,
+    prev_pixels_rev: u64,
+    prev_unsynced: bool,
+) -> crate::pattern_cmds::PatternLibrary {
+    let mut new_patterns = crate::pattern_cmds::PatternLibrary::default();
+    let mut by_id: HashMap<String, usize> = new_patterns.items.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect();
+    for l in patterns {
+        let id = l.pattern.id.clone();
+        match by_id.get(&id).copied() {
+            Some(i) if crate::pattern_cmds::is_pristine_builtin(&new_patterns.items[i], builtins) => {
+                new_patterns.items[i] = l.pattern;
+                if let Some(size) = l.full {
+                    new_patterns.stored.insert(id, size);
+                }
+            }
+            Some(_) => {}
+            None => {
+                by_id.insert(id.clone(), new_patterns.items.len());
+                if let Some(size) = l.full {
+                    new_patterns.stored.insert(id, size);
+                }
+                new_patterns.items.push(l.pattern);
+            }
+        }
+    }
+    let preserved_patterns = !unaccepted.is_empty();
+    for pending in unaccepted {
+        let id = pending.pattern.id.clone();
+        let full_key = patterns::file_name(&id);
+        let preview_key = patterns::preview_name(&id);
+        match pending.full_hash {
+            Some(hash) => {
+                store.patterns.asset_hashes.insert(full_key, hash);
+            }
+            None => {
+                store.patterns.asset_hashes.remove(&full_key);
+            }
+        }
+        match pending.preview_hash {
+            Some(hash) => {
+                store.patterns.asset_hashes.insert(preview_key, hash);
+            }
+            None => {
+                store.patterns.asset_hashes.remove(&preview_key);
+            }
+        }
+        if pending.failed {
+            store.patterns.failed.insert(id.clone());
+        }
+        match by_id.get(&id).copied() {
+            Some(i) => {
+                if let Some(size) = pending.stored_size {
+                    new_patterns.stored.insert(id, size);
+                } else {
+                    new_patterns.stored.remove(&id);
+                }
+                new_patterns.items[i] = pending.pattern;
+            }
+            None => {
+                by_id.insert(id.clone(), new_patterns.items.len());
+                if let Some(size) = pending.stored_size {
+                    new_patterns.stored.insert(id, size);
+                }
+                new_patterns.items.push(pending.pattern);
+            }
+        }
+    }
+    new_patterns.pixels_rev = prev_pixels_rev.wrapping_add(1);
+    store.patterns.pixels_rev = if preserved_patterns || prev_unsynced { new_patterns.pixels_rev.wrapping_sub(1) } else { new_patterns.pixels_rev };
+    new_patterns
 }
 
 struct DecodedMergedGroup {
@@ -2578,10 +2748,14 @@ fn apply_merged_groups(presets: &mut Arc<Vec<BrushPreset>>, merged_groups: Vec<(
     }
 }
 
-/// Apply any accumulated merged groups to `presets` and refresh `order`'s indices.
+/// Apply any accumulated merged groups to `presets`, refresh `order`'s indices, and rebuild
+/// index-dependent [`Unwritten`] state so a second pass cannot clear another preset's protection.
 fn flush_merged_groups(
+    groups: &HashMap<String, Synced>,
     presets: &mut Arc<Vec<BrushPreset>>,
     order: &mut [(String, Vec<usize>)],
+    files: &[String],
+    unwritten: &mut Unwritten,
     merged_groups: &mut Vec<(String, Vec<BrushPreset>)>,
     any_merged: &mut bool,
 ) {
@@ -2589,6 +2763,7 @@ fn flush_merged_groups(
         *any_merged = true;
         apply_merged_groups(presets, std::mem::take(merged_groups));
         refresh_group_indices(presets, order);
+        *unwritten = Unwritten::new(groups, presets, order, files);
     }
 }
 

@@ -165,11 +165,11 @@ fn hash(id: &str) -> u64 {
 
 /// The file a pattern is stored in (its id hashed: ids are UUIDs or content hashes, but may hold
 /// any character).
-fn file_name(id: &str) -> String {
+pub(super) fn file_name(id: &str) -> String {
     format!("pattern-{:016x}.pat", hash(id))
 }
 
-fn preview_name(id: &str) -> String {
+pub(super) fn preview_name(id: &str) -> String {
     format!("pattern-{:016x}.preview.pat", hash(id))
 }
 
@@ -224,22 +224,41 @@ fn load_full_with_hash(backend: &dyn PresetBackend, entry: &Entry) -> Result<(Pa
 }
 
 fn load_entry_with_hashes(backend: &dyn PresetBackend, e: &Entry) -> Result<(Loaded, Vec<(String, RecordHash)>), String> {
+    let preview_key = preview_name(&e.id);
     if is_large(e.width, e.height) {
-        let preview_key = preview_name(&e.id);
         // The preview; without one (a failed write), the full file once to make it.
         match read_one_with_hash(backend, &preview_key) {
-            Ok((mut p, hash)) => {
+            Ok((mut p, preview_hash)) => {
                 p.id = e.id.clone();
                 p.name = e.name.clone();
                 p.source_mode = e.source_mode;
                 p.source_table = e.source_table.clone();
-                Ok((Loaded { pattern: p, full: Some((e.width, e.height)) }, vec![(preview_key, hash)]))
+                let mut hashes = vec![(preview_key, preview_hash)];
+                // Track the full asset hash as well so replacing a large pattern always runs
+                // CAS on the full file even when two replacements share an identical preview.
+                if let Ok(full_hash) = backend.hash(&e.file, MAX_PATTERN_BYTES) {
+                    hashes.push((e.file.clone(), full_hash));
+                }
+                Ok((Loaded { pattern: p, full: Some((e.width, e.height)) }, hashes))
             }
-            Err(_) => load_full_with_hash(backend, e)
-                .map(|(p, hash)| (Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }, vec![(e.file.clone(), hash)])),
+            Err(_) => {
+                let (p, full_hash) = load_full_with_hash(backend, e)?;
+                let mut hashes = vec![(e.file.clone(), full_hash)];
+                if let Ok(preview_hash) = backend.hash(&preview_key, MAX_PATTERN_BYTES) {
+                    hashes.push((preview_key, preview_hash));
+                }
+                Ok((Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }, hashes))
+            }
         }
     } else {
-        load_full_with_hash(backend, e).map(|(p, hash)| (Loaded { pattern: p, full: None }, vec![(e.file.clone(), hash)]))
+        let (p, full_hash) = load_full_with_hash(backend, e)?;
+        let mut hashes = vec![(e.file.clone(), full_hash)];
+        // If an obsolete `.preview.pat` exists alongside a small pattern, record its hash so a
+        // subsequent large replacement's CAS expects the current preview instead of failing Stale.
+        if let Ok(preview_hash) = backend.hash(&preview_key, MAX_PATTERN_BYTES) {
+            hashes.push((preview_key, preview_hash));
+        }
+        Ok((Loaded { pattern: p, full: None }, hashes))
     }
 }
 
@@ -316,11 +335,17 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     });
     let builtins = crate::pattern_cmds::builtin();
     let pixels_changed = files.pixels_rev != library.pixels_rev;
+    let skipped_entries: HashMap<&str, &Entry> = files.index.iter().filter(|e| files.skipped.contains(&e.file)).map(|e| (e.id.as_str(), e)).collect();
     let mut want: Vec<Entry> = library
         .items
         .iter()
         .filter(|p| !crate::pattern_cmds::is_pristine_builtin(p, &builtins))
         .map(|p| {
+            // Retain the accepted remote metadata for surviving patterns whose updated file could
+            // not be loaded, so an unrelated save does not roll their index entry back.
+            if let Some(&accepted) = skipped_entries.get(p.id.as_str()) {
+                return accepted.clone();
+            }
             let (width, height) = library.stored.get(&p.id).copied().unwrap_or((p.width, p.height));
             Entry {
                 id: p.id.clone(),
@@ -518,28 +543,27 @@ fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: boo
         if owned && asset_hashes.get(&e.file) == Some(&full_hash) && asset_hashes.get(&preview_key) == Some(&preview_hash) {
             return Ok(());
         }
-        // The preview first: a full file without one still loads (by making it).
-        write_asset(backend, &preview_key, &small, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-    } else if owned {
-        if asset_hashes.get(&e.file) == Some(&full_hash) {
+        // Perform full-file CAS first so a conflicting replacement never publishes a mismatched
+        // preview before failing on the full asset.
+        write_asset(backend, &e.file, &bytes, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+        if let Err(err) = write_asset(backend, &preview_key, &small, owned, asset_hashes) {
+            // If publishing the new preview failed after the full file was accepted, conditionally
+            // remove the stale preview against its tracked hash so loading rebuilds it from the
+            // accepted full file without clobbering another session's newer preview.
+            if let Some(old_preview_hash) = asset_hashes.get(&preview_key).copied()
+                && backend.compare_and_remove(&preview_key, Some(old_preview_hash), MAX_PATTERN_BYTES).is_ok()
+            {
+                asset_hashes.remove(&preview_key);
+            }
+            return Err(format!("Couldn't save pattern \"{}\": {err}", p.name));
+        }
+        Ok(())
+    } else {
+        if owned && asset_hashes.get(&e.file) == Some(&full_hash) {
             return Ok(());
         }
-        // For a previously large pattern whose full file was never loaded, verify its preview
-        // hash did not change concurrently before replacing the full file.
-        let preview_key = preview_name(&e.id);
-        if !asset_hashes.contains_key(&e.file)
-            && let Some(&expected_preview) = asset_hashes.get(&preview_key)
-        {
-            let stale = match backend.read(&preview_key, MAX_PATTERN_BYTES) {
-                Ok(existing) => record_hash(&existing) != expected_preview,
-                Err(_) => true,
-            };
-            if stale {
-                return Err(format!("Couldn't save pattern \"{}\": changed concurrently in another session", p.name));
-            }
-        }
+        write_asset(backend, &e.file, &bytes, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
     }
-    write_asset(backend, &e.file, &bytes, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
 }
 
 /// The index itself is the atomic migration commit. Never consult stale PAT when it exists,
@@ -632,34 +656,20 @@ fn write_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8], owned: boo
         asset_hashes.insert(name.to_string(), new_hash);
         return Ok(());
     }
-    let expected = if let Some(&hash) = asset_hashes.get(name) {
-        if hash == new_hash {
-            return Ok(());
-        }
-        Some(Some(hash))
-    } else if name.ends_with(".preview.pat") {
-        // No preview existed when this owned pattern was loaded.
-        Some(None)
-    } else {
-        None
+    let expected_hash = match asset_hashes.get(name).copied() {
+        Some(hash) if hash == new_hash => return Ok(()),
+        other => other,
     };
-    if let Some(expected_hash) = expected {
-        match backend.compare_and_swap(name, expected_hash, MAX_PATTERN_BYTES, bytes) {
-            Ok(()) => {
-                asset_hashes.insert(name.to_string(), new_hash);
-                Ok(())
-            }
-            Err(CasError::Stale(Some(existing))) if existing == bytes => {
-                asset_hashes.insert(name.to_string(), new_hash);
-                Ok(())
-            }
-            Err(CasError::Stale(_)) => Err("changed concurrently in another session".into()),
-            Err(CasError::Failed(e)) => Err(e),
+    match backend.compare_and_swap(name, expected_hash, MAX_PATTERN_BYTES, bytes) {
+        Ok(()) => {
+            asset_hashes.insert(name.to_string(), new_hash);
+            Ok(())
         }
-    } else {
-        // Full file of a previously large pattern whose preview was just verified above.
-        backend.write(name, bytes)?;
-        asset_hashes.insert(name.to_string(), new_hash);
-        Ok(())
+        Err(CasError::Stale(Some(existing))) if existing == bytes => {
+            asset_hashes.insert(name.to_string(), new_hash);
+            Ok(())
+        }
+        Err(CasError::Stale(_)) => Err("changed concurrently in another session".into()),
+        Err(CasError::Failed(e)) => Err(e),
     }
 }
