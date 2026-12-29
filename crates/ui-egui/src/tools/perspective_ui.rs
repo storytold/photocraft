@@ -15,6 +15,7 @@ use craft::imaging::ui::transform_preview::{PreviewPixels, PreviewTextures};
 use craft::imaging::ui::warp::perspective::{PerspectiveBar, PerspectiveEdit, PerspectiveSession, PerspectiveWarp, Plane, PlaneMode, Straighten};
 use craft::imaging::ui::{PreviewMap, PreviewQuality, TransformPreview};
 use craft::ui::contract::{Bind, Show as _};
+use craft::ui::runtime::keys::{Intent, with_canvas_window_intents};
 use photocraft_algo::perspective::{PerspectiveMap, Plane as AlgoPlane, Straighten as AlgoStraighten};
 use photocraft_doc::{DocId, Document, LayerId};
 use photocraft_geom::Rect;
@@ -179,11 +180,28 @@ pub fn canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, at: egui::Rect) {
             s.warp.apply(edit);
         }
     }
-    if output.apply {
+    let (enter, escape) = keys_without_a_corner(app, ui.ctx());
+    if output.apply || enter {
         commit(app);
-    } else if output.discard {
+    } else if output.discard || escape {
         app.distort.perspective = None;
     }
+}
+
+/// This pass's Enter and Escape that reach no corner: the planes hear them only while one of their corners has the focus,
+/// which none has right after opening or after a plane was drawn (#31072). A dialog, menu or control with the focus keeps
+/// its keys, and Escape during a drag ends the drag alone.
+fn keys_without_a_corner(app: &PhotocraftApp, ctx: &egui::Context) -> (bool, bool) {
+    if app.dialog_open() || app.ui.palette.open || app.ui.canvas_tool_menu.is_some() || ctx.input(|i| i.pointer.any_down()) {
+        return (false, false);
+    }
+    let mut pressed = (false, false);
+    // The direction is for arrows only.
+    with_canvas_window_intents(ctx, false, |intents| {
+        pressed = (intents.take(Intent::Submit), intents.take(Intent::Cancel));
+        pressed.0 || pressed.1
+    });
+    pressed
 }
 
 /// What the options bar shows of the open session: the mode and the plane count. A plane drawn on the canvas changes
@@ -206,6 +224,10 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.distort.perspective = None;
     }
 }
+
+#[cfg(test)]
+#[path = "../perspective_warp_enter_escape_tests.rs"]
+mod enter_escape_tests;
 
 #[cfg(test)]
 mod tests {
