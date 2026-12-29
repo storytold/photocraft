@@ -164,7 +164,7 @@ pub(crate) fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let bar = TransportBar::new(tl!("Transport"), &buttons).playing(playing).editable(false).show(ui);
             match bar.pressed {
                 Some(TransportButton::PlayStop) => toggle = true,
-                Some(TransportButton::Custom { id, .. }) if id == "first" || id == "stop" => {
+                Some(TransportButton::Custom { id, .. }) if (id == "first" && !held) || id == "stop" => {
                     if id == "first" || !playing {
                         act = Some(("timeline.setFrame", json!({ "frame": 0 })));
                     }
@@ -457,11 +457,12 @@ mod tests {
         let photocraft_engine::jobs::Started::Job(job) = started else { panic!("the job ran inline") };
 
         let before = frame(&h);
+        h.get_by_label("Go to first frame").click();
         let during = watch(&mut h, 12);
+        gate.store(true, Ordering::Relaxed);
         assert!(during.iter().all(|at| *at == before), "the playhead waits for the job: {during:?}");
         assert!(h.state().ui.timeline.playing(), "and the timeline still plays");
 
-        gate.store(true, Ordering::Relaxed);
         assert_eq!(h.state_mut().session.wait_job(job).unwrap()["applied"], true, "the job's result applies");
         let after = watch(&mut h, 12);
         assert!(after[0] <= before + 1, "playback goes on from the frame it waited on: {after:?}");
