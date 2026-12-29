@@ -1014,6 +1014,28 @@ pub fn filter_worker_count() -> usize {
 /// A group also holds at least one tile per worker; callers must account for that minimum.
 pub const FILTER_RESULT_BUDGET: usize = RESULT_BUDGET;
 
+/// Reduce Noise for `out`. `squared_chroma` squares the unfiltered share of the colour planes,
+/// which was measured in 8-bit RGB only (#30179); every other mode and depth keeps the slider
+/// fraction.
+fn reduce_noise_in(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, squared_chroma: bool) -> Vec<f32> {
+    let FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } = params else {
+        return src.crop(out);
+    };
+    denoise::reduce_noise(
+        src,
+        out,
+        ctx,
+        &denoise::DenoiseSpec {
+            strength: *strength,
+            preserve: *preserve_details,
+            color: *reduce_color_noise,
+            sharpen: *sharpen_details,
+            jpeg: *remove_jpeg_artifact,
+            squared_chroma,
+        },
+    )
+}
+
 /// Context a filter runs in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ctx {
@@ -1209,18 +1231,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             ctx,
             relight::Params { angle: *angle, elevation: *elevation, intensity: *intensity, ambient: *ambient, warmth: *warmth, softness: *softness },
         ),
-        FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } => denoise::reduce_noise(
-            src,
-            out,
-            ctx,
-            &denoise::DenoiseSpec {
-                strength: *strength,
-                preserve: *preserve_details,
-                color: *reduce_color_noise,
-                sharpen: *sharpen_details,
-                jpeg: *remove_jpeg_artifact,
-            },
-        ),
+        // A kernel is told no sample depth: only `apply` knows the 8-bit RGB case ([`reduce_noise_in`]).
+        FilterParams::ReduceNoise { .. } => reduce_noise_in(params, src, out, ctx, false),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         // The context carries neither the sample depth nor the document's mode, so a direct call
         // keeps the earlier noise scaling that is right for every depth; `apply_tiled_with_impl`
@@ -2066,6 +2078,10 @@ fn apply_tiled_with_impl(
                     let fast = preview_scale.and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, ctl))
                 }
+                FilterParams::ReduceNoise { .. } => {
+                    let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && rgb_document;
+                    Some(reduce_noise_in(params, src, *t, &ctx, measured))
+                }
                 // A kernel is told neither the depth nor the document's mode (Indexed and Multichannel
                 // layers are RGB too), so the tile code picks Lens Blur's noise scaling.
                 FilterParams::LensBlur { .. } => Some(lens_blur_kernel(
@@ -2582,6 +2598,8 @@ mod polar_non_square_tests;
 mod radial_blur_good_grain_tests;
 #[cfg(test)]
 mod radial_blur_zoom_extent_tests;
+#[cfg(test)]
+mod reduce_noise_color_tests;
 #[cfg(test)]
 mod reduce_noise_feather_tests;
 #[cfg(test)]
