@@ -1883,6 +1883,10 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         crate::image_cmds::mode_change_flatten(p, "image.mode.grayscale")?;
         return extract_channel::run(s, source, &untagged, &dst, intent, bpc);
     }
+    let ratio = if doc.mode == ColorMode::Bitmap && mode == ColorMode::Grayscale { bitmap_to_gray_ratio(p)? } else { 1 };
+    let (ow, oh) = (doc.size.width, doc.size.height);
+    let (nw, nh) = ((ow / ratio).max(1), (oh / ratio).max(1));
+    let shrink_bitmap = ratio > 1 && (nw, nh) != (ow, oh);
     let label = mode_step_label(mode);
     let reply = json!({ "profile": dst.description, "intent": intent.id(), "bpc": bpc });
     if preserve_indexed_rgb {
@@ -1896,6 +1900,9 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
         Ok(reply)
     } else {
         let dither = mode == ColorMode::Grayscale && doc.mode == ColorMode::Rgb && doc.depth == SampleType::U8 && s.color().settings.dither;
+        if shrink_bitmap {
+            s.set_sampler_map(photocraft_geom::Affine { m: [f64::from(nw) / f64::from(ow.max(1)), 0.0, 0.0, f64::from(nh) / f64::from(oh.max(1)), 0.0, 0.0] });
+        }
         let edit = move |doc: &mut Document, active: &mut Option<photocraft_doc::LayerId>, _: &crate::jobs::JobCtx| {
             clear_indexed_only_locks(doc, mode);
             if let Some(command) = flatten {
@@ -1914,10 +1921,92 @@ pub fn convert_mode(s: &mut Session, mode: ColorMode, p: &Value) -> Result<Value
             } else {
                 convert_document_from(doc, &untagged, &dst, intent, bpc)?;
             }
+            if shrink_bitmap {
+                downsample_bitmap_blocks(doc, ratio, ow, oh, nw, nh);
+            }
             Ok(lost)
         };
         crate::jobs::edit_job(s, label, edit, |lost| crate::adjust_params::with_warnings(reply, lost))
     }
+}
+
+fn bitmap_to_gray_ratio(p: &Value) -> Result<u32> {
+    match p.get("ratio") {
+        None | Some(Value::Null) => Ok(1),
+        Some(v) => v
+            .as_u64()
+            .filter(|&n| (1..=16).contains(&n))
+            .map(|n| n as u32)
+            .ok_or_else(|| EngineError::BadParams { cmd: "image.mode.grayscale".into(), msg: "`ratio` must be a whole number from 1 to 16".into() }),
+    }
+}
+
+/// Averages each `ratio x ratio` pixel block into one Grayscale pixel while keeping `doc.resolution_dpi` unchanged (#30435).
+fn downsample_bitmap_blocks(doc: &mut Document, ratio: u32, ow: u32, oh: u32, nw: u32, nh: u32) {
+    let canvas = photocraft_geom::Rect::from_xywh(0, 0, ow, oh);
+    crate::image_cmds::for_each_surface(&mut doc.layers, true, &mut |surf, _| {
+        *surf = block_average_surface(surf, ratio, canvas, nw, nh);
+    });
+    for ch in doc.channels.iter_mut().chain(doc.quick_mask.as_mut()) {
+        ch.surface = block_average_surface(&ch.surface, ratio, canvas, nw, nh);
+    }
+    if let Some(sel) = &doc.selection {
+        doc.selection = Some(block_average_surface(sel, ratio, canvas, nw, nh));
+    }
+    let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
+    crate::canvas_geom::transform_geometry(doc, &photocraft_geom::Affine { m: [sx, 0.0, 0.0, sy, 0.0, 0.0] });
+    doc.size = photocraft_doc::Size::new(nw, nh);
+    crate::canvas_geom::refresh_before_mockups(doc);
+}
+
+fn block_average_surface(surf: &Surface, ratio: u32, canvas: photocraft_geom::Rect, nw: u32, nh: u32) -> Surface {
+    let fmt = surf.format();
+    let mut out = Surface::new(fmt);
+    let b = surf.tile_bounds().intersect(&canvas);
+    if b.is_empty() {
+        return out;
+    }
+    let r = ratio as i32;
+    let dx0 = b.x0.div_euclid(r).max(0);
+    let dx1 = ((b.x1 - 1).div_euclid(r) + 1).min(nw as i32);
+    let dy0 = b.y0.div_euclid(r).max(0);
+    let dy1 = ((b.y1 - 1).div_euclid(r) + 1).min(nh as i32);
+    if dx0 >= dx1 || dy0 >= dy1 {
+        return out;
+    }
+    let ch = fmt.channels();
+    let dw = (dx1 - dx0) as usize;
+    let sx0 = (dx0 * r).max(b.x0);
+    let sx1 = (dx1 * r).min(b.x1);
+    let sw = (sx1 - sx0) as usize;
+    let mut dst_row = vec![0.0f32; dw * ch];
+    for dy in dy0..dy1 {
+        let sy0 = (dy * r).max(b.y0);
+        let sy1 = ((dy + 1) * r).min(b.y1);
+        let sh = (sy1 - sy0) as usize;
+        let strip = surf.read_region(photocraft_geom::Rect::from_xywh(sx0, sy0, sw as u32, sh as u32));
+        for (i, dst) in dst_row.chunks_exact_mut(ch).enumerate() {
+            let dx = dx0 + i as i32;
+            let bx0 = ((dx * r).max(sx0) - sx0) as usize;
+            let bx1 = (((dx + 1) * r).min(sx1) - sx0) as usize;
+            let count = ((bx1 - bx0) * sh) as f32;
+            dst.fill(0.0);
+            for ry in 0..sh {
+                let row_off = ry * sw;
+                for rx in bx0..bx1 {
+                    let src = &strip[(row_off + rx) * ch..];
+                    for c in 0..ch {
+                        dst[c] += src[c];
+                    }
+                }
+            }
+            for v in dst.iter_mut() {
+                *v /= count;
+            }
+        }
+        out.write_region(photocraft_geom::Rect::from_xywh(dx0, dy, dw as u32, 1), &dst_row);
+    }
+    out
 }
 
 /// History name of a conversion to `mode`: its Image › Mode menu item, as the reference

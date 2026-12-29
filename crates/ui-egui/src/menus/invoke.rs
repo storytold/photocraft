@@ -119,6 +119,7 @@ pub(crate) fn invoke_typed(app: &mut PhotocraftApp, ctx: &egui::Context, id: &st
         && crate::enable_rules::refusal(app, id, &params).is_none()
         && let Some(prompt) = crate::dialogs::mode_change_vibrance::ask(app, id)
             .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::grayscale_mode_prompt::ask(app)).flatten())
+            .or_else(|| (id == "image.mode.grayscale").then(|| crate::dialogs::bitmap_to_gray_dialog::ask(app)).flatten())
     {
         return prompt.map(dialog_reply).map_err(EngineError::Other);
     }
