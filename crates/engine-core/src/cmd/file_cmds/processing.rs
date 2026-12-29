@@ -675,7 +675,24 @@ pub(super) fn flatten_all_effects(s: &mut Session) -> Result<Value> {
     s.edit("Flatten All Layer Effects", |doc, _| {
         for id in walk_ids(doc) {
             let Some(l) = doc.layer(id) else { continue };
-            if !has_live_effects(l) || matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
+            if !has_live_effects(l) {
+                // A plain pixel layer loses hidden effects without rendering them (#30008).
+                // Even a hidden clipped layer makes this a clipping base, so leave its effects alone.
+                if !l.effects.items.is_empty()
+                    && matches!(l.content, LayerContent::Raster(_))
+                    && l.video.is_none()
+                    && l.generative.is_none()
+                    && l.mask.is_none()
+                    && l.vector_mask.is_none()
+                    && l.fill_opacity == 1.0
+                    && crate::clip_group::clipped_to(doc, id).is_empty()
+                {
+                    doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?.effects = Default::default();
+                    n += 1;
+                }
+                continue;
+            }
+            if matches!(l.content, LayerContent::Group(_) | LayerContent::Adjustment(_)) {
                 continue;
             }
             // The baked effects would widen the shape that the layers above are clipped to (#30004).

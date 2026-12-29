@@ -1,0 +1,78 @@
+//! #30008: hidden effects on a plain pixel layer disappear without being rendered.
+
+use photocraft_doc::{Layer, LayerId, LayerMask};
+use photocraft_geom::Rect;
+use serde_json::json;
+
+use crate::Session;
+
+const FLATTEN: &str = "file.scripts.flattenAllLayerEffects";
+
+fn painted(hide_list: bool) -> (Session, LayerId) {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 24, "height": 24, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    crate::tests::fill_active(&mut s, Some(Rect::new(6, 6, 18, 18)), "#ff8000");
+    s.execute("layer.layerStyle.stroke", json!({"size": 3, "position": "outside", "color": "#000000"})).unwrap();
+    s.edit("hide stroke", |doc, _| {
+        let fx = &mut doc.layer_mut(id).unwrap().effects;
+        fx.enabled = !hide_list;
+        fx.items[0].set_enabled(hide_list);
+        Ok(())
+    })
+    .unwrap();
+    (s, id)
+}
+
+#[test]
+fn flatten_removes_hidden_effects_without_changing_pixels_and_undo_restores_them() {
+    for hide_list in [true, false] {
+        let (mut s, id) = painted(hide_list);
+        let before = s.active().unwrap().doc.clone();
+        let shown = photocraft_compose::render(&before, before.bounds());
+        let steps = s.active().unwrap().history.past_len();
+
+        let reply = s.execute(FLATTEN, json!({})).unwrap();
+        let st = s.active().unwrap();
+        let layer = st.doc.layer(id).unwrap();
+        assert!(layer.effects.items.is_empty(), "whole list hidden: {hide_list}");
+        assert_eq!(reply["flattened"], 1);
+        assert!(layer.content == before.layer(id).unwrap().content);
+        assert!(photocraft_compose::render(&st.doc, st.doc.bounds()).px == shown.px);
+        assert_eq!(st.history.past_len(), steps + 1);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.layer(id).unwrap().effects, before.layer(id).unwrap().effects);
+    }
+}
+
+#[test]
+fn hidden_effects_stay_on_a_clipping_base_masked_and_reduced_fill_layers_and_groups() {
+    let (mut s, base) = painted(true);
+    s.edit("other layers", |doc, _| {
+        let fx = doc.layer(base).unwrap().effects.clone();
+        let mut clipped = Layer::raster("Clipped", doc.pixel_format());
+        clipped.clipped = true;
+        clipped.visible = false;
+        doc.layers.push(clipped);
+        let mut masked = Layer::raster("Masked", doc.pixel_format());
+        masked.mask = Some(LayerMask::reveal_all());
+        masked.effects = fx.clone();
+        doc.layers.push(masked);
+        let mut faded = Layer::raster("Faded", doc.pixel_format());
+        faded.fill_opacity = 0.5;
+        faded.effects = fx.clone();
+        doc.layers.push(faded);
+        for enabled in [true, false] {
+            let mut group = Layer::group("Group", vec![]);
+            group.effects = fx.clone();
+            group.effects.enabled = enabled;
+            doc.layers.push(group);
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = s.active().unwrap().doc.clone();
+    assert_eq!(s.execute(FLATTEN, json!({})).unwrap()["flattened"], 0);
+    assert!(s.active().unwrap().doc.layers == before.layers);
+}
