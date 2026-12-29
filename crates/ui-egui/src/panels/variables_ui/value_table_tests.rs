@@ -209,6 +209,30 @@ fn enter_without_blur_keeps_the_summary_and_value_order_frozen() {
 }
 
 #[test]
+fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
+    let mut h = page();
+    let state = &mut h.state_mut().state;
+    let mut duplicate_title = state.data_sets[0].values[1].clone();
+    duplicate_title.value = Cell::Text("Later entry".into());
+    state.data_sets[0].values.push(duplicate_title.clone());
+    state.data_sets[1].values.truncate(1);
+    state.defs.push(state.defs[2].clone());
+    h.run_steps(2);
+
+    let second = &h.state().state.data_sets[1].values;
+    assert_eq!(second.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Title", "Badge", "Photo"]);
+    assert_eq!(second[0].value, Cell::Text("Beta".into()));
+    assert_eq!(second[1].value, Cell::Flag(true));
+    assert_eq!(second[2].value, Cell::Text(String::new()));
+
+    edit_title(&mut h);
+    let first = &h.state().state.data_sets[0].values;
+    assert_eq!(first.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Photo", "Title", "Badge", "Title"]);
+    assert_eq!(first[1].value, Cell::Text("Zulu".into()));
+    assert_eq!(first[3], duplicate_title);
+}
+
+#[test]
 fn leaving_the_editor_refreshes_the_summary_without_changing_the_selected_row() {
     let mut h = page();
     edit_title(&mut h);

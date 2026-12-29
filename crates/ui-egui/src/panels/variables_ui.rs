@@ -32,6 +32,7 @@ use egui::{Rect, Stroke, StrokeKind, Vec2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::PhotocraftApp;
 
@@ -217,17 +218,22 @@ impl VariablesState {
     /// Gives every data set one value per variable.
     fn fill_values(&mut self) {
         for set in &mut self.data_sets {
-            for def in &self.defs {
-                if set.values.iter().any(|v| v.variable == def.name) {
-                    continue;
-                }
-                let (kind, value) = match def.ty.as_str() {
-                    "visibility" => ("visibility", Cell::Flag(true)),
-                    "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                    _ => ("text", Cell::Text(String::new())),
-                };
-                set.values.push(SetValue { variable: def.name.clone(), kind: kind.into(), value });
-            }
+            let missing: Vec<_> = {
+                let mut present: HashSet<_> = set.values.iter().map(|value| value.variable.as_str()).collect();
+                self.defs
+                    .iter()
+                    .filter(|&def| present.insert(def.name.as_str()))
+                    .map(|def| {
+                        let (kind, value) = match def.ty.as_str() {
+                            "visibility" => ("visibility", Cell::Flag(true)),
+                            "pixelReplacement" => ("pixels", Cell::Text(String::new())),
+                            _ => ("text", Cell::Text(String::new())),
+                        };
+                        SetValue { variable: def.name.clone(), kind: kind.into(), value }
+                    })
+                    .collect()
+            };
+            set.values.extend(missing);
         }
     }
 }
@@ -457,6 +463,7 @@ fn value_summary(value: &Cell, ty: &str) -> String {
 
 struct ValueRow<'a> {
     index: usize,
+    cell: usize,
     def: &'a VarDef,
     value: String,
     layer: &'a str,
@@ -500,13 +507,22 @@ impl ValueTable {
 
     fn show(&mut self, ui: &mut egui::Ui, defs: &[VarDef], layers: &[(u64, String, bool)], set: &mut DataSetRow, cur: usize) {
         let previous = self.selected;
+        // The first stored entry still wins when an input contains duplicate keys.
+        let mut cells = HashMap::with_capacity(set.values.len());
+        for (index, value) in set.values.iter().enumerate() {
+            cells.entry(value.variable.as_str()).or_insert(index);
+        }
+        let mut layer_names = HashMap::with_capacity(layers.len());
+        for (id, name, _) in layers {
+            layer_names.entry(*id).or_insert(name.as_str());
+        }
         let mut rows = ValueRows(Vec::with_capacity(defs.len()));
         for (index, def) in defs.iter().enumerate() {
-            let Some(cell) = set.values.iter().find(|v| v.variable == def.name) else { continue };
-            let layer = layers.iter().find(|l| l.0 == def.layer).map_or("", |l| l.1.as_str());
+            let Some(&cell) = cells.get(def.name.as_str()) else { continue };
+            let layer = layer_names.get(&def.layer).copied().unwrap_or_default();
             let preview = self.editing.as_ref().filter(|_| previous == Some(index));
-            let value = preview.cloned().unwrap_or_else(|| value_summary(&cell.value, &def.ty));
-            rows.0.push(ValueRow { index, def, value, layer });
+            let value = preview.cloned().unwrap_or_else(|| value_summary(&set.values[cell].value, &def.ty));
+            rows.0.push(ValueRow { index, cell, def, value, layer });
         }
         sort_rows(&mut rows.0, Some(&self.sort), |a, b, column| {
             if *column == VALUE {
@@ -565,7 +581,7 @@ impl ValueTable {
         let was_editing = self.editing.take().is_some();
         let Some(row) = rows.0.into_iter().find(|r| r.index == selected) else { return };
         self.selected = Some(selected);
-        let Some(cell) = set.values.iter_mut().find(|v| v.variable == row.def.name) else { return };
+        let cell = &mut set.values[row.cell];
         let mut editing = false;
         with_env(
             ui,
