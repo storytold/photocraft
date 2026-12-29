@@ -1352,7 +1352,9 @@ fn finish_open_bytes(
     {
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
-    after_open(app, document, name, path, &warnings, bytes.as_ref())
+    after_open(app, document, name, path, &warnings, bytes.as_ref())?;
+    crate::camera_raw_ui::keep_tab_slot(app, document, slot);
+    Ok(())
 }
 
 /// What every open does for its admitted document: remember where it came from, say
@@ -1379,7 +1381,7 @@ pub(crate) fn after_open(
         return Ok(());
     }
     app.session.set_active(index);
-    opened_document(app, document, name, path);
+    opened_document(app, document, name, path, true);
     app.sync_views();
     // Fonts the document's type uses that aren't installed join the import warnings (#4559).
     let warnings = crate::file_open::with_missing_fonts(app, warnings.to_vec());
@@ -1400,8 +1402,9 @@ pub(crate) fn after_open(
     Ok(())
 }
 
-/// Remembers where the active document `document`, opened just now as `name`, came from.
-pub(crate) fn opened_document(app: &mut PhotocraftApp, document: DocId, name: &str, path: Option<&str>) {
+/// Remembers where the active document `document`, opened just now as `name`, came from; `listed` puts it in Open
+/// Recent.
+pub(crate) fn opened_document(app: &mut PhotocraftApp, document: DocId, name: &str, path: Option<&str>, listed: bool) {
     // A browser or host-opened byte document has no filesystem path, but its admitted source
     // filename still guides Save/Save As. Keep this transient and out of document/history data.
     let source_filename = std::path::Path::new(name)
@@ -1416,8 +1419,10 @@ pub(crate) fn opened_document(app: &mut PhotocraftApp, document: DocId, name: &s
     {
         st.source_filename = Some(source_filename);
     }
-    if let Some(p) = path {
-        app.opened_from(p);
+    match path {
+        Some(p) if listed => app.opened_from(p),
+        Some(p) => app.opened_from_listed(p, None),
+        None => {}
     }
 }
 

@@ -896,6 +896,103 @@ fn a_raw_becomes_a_document_only_when_open_opens_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A raw too large for the preview has no dialog: it opens developed with the defaults, not at all would lose it.
+#[test]
+fn a_raw_the_dialog_cannot_show_opens_with_the_defaults() {
+    let (mut app, dng, dir, raw_path, _) = raw_with_sidecar("no-preview", None);
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.raw_shelf[0].raw.developed.as_mut().map(Arc::make_mut).unwrap().size.width = 2_000_000;
+    take(&mut app, &ctx);
+    assert!(app.raw.is_none() && app.raw_shelf.is_empty());
+    assert!(app.ui.status_error && app.ui.status.contains("too large"), "{}", app.ui.status);
+    let paths: Vec<_> = app.session.documents().iter().map(|st| st.path.clone()).collect();
+    assert_eq!(paths, [Some(raw_path)], "the photo is open");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raw opened as a Smart Object keeps the names File › Open as Smart Object gives its first state and its snapshot.
+#[test]
+fn a_raw_opened_as_a_smart_object_keeps_its_history_names() {
+    let (mut app, dng) = raw_app();
+    let ctx = app.ctx().clone();
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": false})).unwrap();
+    app.open_bytes("IMG_0100.cr2", &dng).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    let mut doc = (*app.session.active().unwrap().doc).clone();
+    doc.id = photocraft_doc::DocId::fresh();
+    let index = photocraft_engine::file_cmds::admit_as_smart_object(&mut app.session, doc);
+    let id = app.session.documents()[index].doc.id;
+    let names = |app: &PhotocraftApp| {
+        let st = app.session.active().unwrap();
+        (st.history.current_label().to_string(), st.snapshots().iter().map(|snap| snap.name.clone()).collect::<Vec<_>>())
+    };
+    let admitted = names(&app);
+    app.run("prefs.set", json!({"path": "rawDefaults.openInCameraRaw", "value": true})).unwrap();
+    queue_open_dialog(&mut app, id, "IMG_0100.cr2", None, None, &[]).unwrap();
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert_eq!(names(&app), admitted);
+}
+
+/// A raw that could not be opened is not listed in Open Recent, also when its develop failed in the background.
+#[test]
+fn a_raw_that_fails_to_open_is_not_a_recent_file() {
+    for background in [false, true] {
+        let (mut app, dng, dir, raw_path, _) = raw_with_sidecar(&format!("not-recent-{background}"), None);
+        let ctx = app.ctx().clone();
+        app.open_file(&raw_path, &dng).unwrap();
+        let bytes = app.raw_shelf[0].raw.bytes.replace(Arc::new(b"not a raw file".to_vec()));
+        take(&mut app, &ctx);
+        app.background_jobs = background;
+        let open = |app: &mut PhotocraftApp| {
+            let _ = menu(app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0}, "commit": true}})).unwrap();
+            for _ in 0..3000 {
+                crate::jobs_ui::tick(app, &ctx);
+                if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        open(&mut app);
+        assert_eq!(app.raw_shelf.len(), 1, "{background}: it is back in the filmstrip");
+        assert!(!app.ui.recent_files.contains(&raw_path), "{background}");
+
+        app.raw_shelf[0].raw.bytes = bytes.or_else(|| Some(Arc::new(dng.clone())));
+        app.raw = None;
+        crate::camera_raw_ui::dismiss(&mut app, &ctx);
+        take(&mut app, &ctx);
+        open(&mut app);
+        assert_eq!(app.ui.recent_files.first(), Some(&raw_path), "{background}: listed once it is open");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Raws dropped between two tabs open there, in the order they were dropped in.
+#[test]
+fn raws_dropped_between_tabs_open_there() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("drop-slot", None);
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&first, &dng).unwrap();
+    std::fs::write(&second, &dng).unwrap();
+    for name in ["left", "right"] {
+        app.run("file.new", json!({"width": 10, "height": 10, "name": name})).unwrap();
+    }
+    let files = [&first, &second].map(|path| {
+        let mut file = craft::ui::runtime::drag::OsFile::default();
+        file.path = Some(path.into());
+        file
+    });
+    app.open_dropped(&ctx, files.into(), crate::file_open::DropTo::Slot(1));
+    take(&mut app, &ctx);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}, "commit": true}})).unwrap().unwrap();
+    let names: Vec<_> = app.session.documents().iter().map(|st| st.doc.name.clone()).collect();
+    assert_eq!(names, ["left", "IMG_0100.cr2", "IMG_0101.cr2", "right"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #23540: with background jobs on, raws opened together land one at a time. The dialog waits for a raw still
 /// opening, so its filmstrip holds every one of them.
 #[test]
@@ -1088,6 +1185,7 @@ fn auto_tone_of_a_never_shown_raw_matches_the_dialogs() {
         document,
         developed: None,
         origins: Vec::new(),
+        slot: None,
         name: "pattern.dng".into(),
         path: None,
         bytes: None,
@@ -1141,6 +1239,7 @@ fn cancel_closes_the_raw_and_the_preference_skips_the_dialog() {
                 document: photocraft_doc::DocId(u64::MAX),
                 developed: None,
                 origins: Vec::new(),
+                slot: None,
                 name: "x".into(),
                 path: None,
                 bytes: None,

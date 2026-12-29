@@ -813,7 +813,8 @@ impl PhotocraftApp {
     /// answered), otherwise to its place (`order`) among the files dropped with it. True when it
     /// took the slot.
     fn open_dropped_file(&mut self, f: &OsFile, name: &str, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) -> Result<bool, String> {
-        let (docs, opens) = (self.session.documents().len(), self.jobs.opens.len());
+        // A raw RAW Develop shows first waits there with its slot.
+        let (docs, opens, raws) = (self.session.documents().len(), self.jobs.opens.len(), self.raw_shelf.len());
         let held = self.held_opens.len() + self.held_memory_prompts.len();
         // The slot travels with the open through the inline document, a background tab and a
         // memory/profile prompt, so no separate move here can land on another document.
@@ -827,7 +828,10 @@ impl PhotocraftApp {
         if slot.is_none() {
             return Ok(false);
         }
-        let took = self.jobs.opens.len() > opens || self.session.documents().len() > docs || self.held_opens.len() + self.held_memory_prompts.len() > held;
+        let took = self.jobs.opens.len() > opens
+            || self.session.documents().len() > docs
+            || self.raw_shelf.len() > raws
+            || self.held_opens.len() + self.held_memory_prompts.len() > held;
         Ok(took)
     }
 

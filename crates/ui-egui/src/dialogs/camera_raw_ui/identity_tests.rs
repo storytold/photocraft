@@ -55,6 +55,7 @@ fn identity_app() -> (Box<PhotocraftApp>, RawOpen, Control) {
         document: session.documents()[index].doc.id,
         developed: None,
         origins: Vec::new(),
+        slot: None,
         name: "synthetic.dng".into(),
         path: None,
         bytes: Some(bytes),
