@@ -1401,12 +1401,25 @@ pub fn last_filter(s: &Session) -> Option<(String, Value)> {
         params_for(id, &Value::Null).is_some() && id.starts_with("filter.")
     };
     let (id, mut params) = s.journal.iter().rev().find(|(id, p)| repeats(id, p)).cloned()?;
-    if let Value::Object(m) = &mut params {
+    // Whoever ran it last: these repeat what the user chose (#30820).
+    if let Some(confirmed) = s.last_runs.get(&id).and_then(|run| run.confirmed.clone()) {
+        params = confirmed;
+    }
+    without_target(&mut params);
+    Some((id, params))
+}
+
+/// Takes out what a filter ran on, which is no setting of it.
+fn without_target(params: &mut Value) {
+    if let Value::Object(m) = params {
         m.remove("layer");
         m.remove("target");
     }
-    Some((id, params))
 }
+
+/// The filters Last Filter repeats with the values last confirmed in their dialog, also after a script or an action ran them
+/// with others (#30820, measured).
+const REPEATS_DIALOG: [&str; 2] = ["filter.noise.median", "filter.stylize.emboss"];
 
 /// What a filter last ran with (#27720). Kept apart from the journal: a Conditional replaces the runs of its steps there
 /// by its own entry, and a Batch that goes on after a pause leaves none.
@@ -1415,6 +1428,8 @@ pub(crate) struct LastRun {
     values: serde_json::Map<String, Value>,
     /// Not taken by the app yet ([`Session::take_filter_run`]).
     new: bool,
+    /// What its dialog was last confirmed with ([`Session::note_dialog_filter`]).
+    confirmed: Option<Value>,
 }
 
 /// Keeps the values command `id` ran with if it is a filter. A value the run did not have stays as it was.
@@ -1435,6 +1450,14 @@ pub(crate) fn last_param(s: &Session, id: &str, key: &str) -> Option<Value> {
 }
 
 impl Session {
+    /// Tells the session that filter `id` ran from its dialog with `params`, once that run succeeded.
+    pub fn note_dialog_filter(&mut self, id: &str, mut params: Value) {
+        if REPEATS_DIALOG.contains(&id) {
+            without_target(&mut params);
+            self.last_runs.entry(id.to_owned()).or_default().confirmed = Some(params);
+        }
+    }
+
     /// The values filter `id` last ran with, once for each run: a dialog that follows the runs asks after it (#27720).
     pub fn take_filter_run(&mut self, id: &str) -> Option<Value> {
         let run = self.last_runs.get_mut(id)?;

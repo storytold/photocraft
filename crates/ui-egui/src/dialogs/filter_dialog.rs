@@ -1468,6 +1468,49 @@ pub(crate) fn on_diffuse_job_event(app: &mut PhotocraftApp, e: &photocraft_engin
     }
 }
 
+/// Filters confirmed in their dialogs whose values the session gets for Last Filter once the run succeeded (#30820).
+#[derive(Default)]
+pub(crate) struct DialogFilters {
+    /// Runs that went to a background job, with the number of their confirmation.
+    waiting: Vec<(photocraft_engine::jobs::JobId, u64, String, Value)>,
+    /// How many were confirmed.
+    confirmed: u64,
+    /// The number of the confirmation the session has the values of, by command: an earlier one that ends later does not
+    /// replace it.
+    told: std::collections::BTreeMap<String, u64>,
+}
+
+/// The confirmed run of filter `command` with `params` answered with `reply`.
+fn note_dialog_filter(app: &mut PhotocraftApp, command: &str, params: &Value, reply: &Value) {
+    if !command.starts_with("filter.") {
+        return;
+    }
+    let filters = &mut app.jobs.dialog_filters;
+    filters.confirmed += 1;
+    let number = filters.confirmed;
+    match crate::jobs_ui::pending_job(reply) {
+        Some(job) => filters.waiting.push((job, number, command.to_owned(), params.clone())),
+        None => tell_dialog_filter(app, number, command.to_owned(), params.clone()),
+    }
+}
+
+fn tell_dialog_filter(app: &mut PhotocraftApp, number: u64, command: String, params: Value) {
+    if app.jobs.dialog_filters.told.get(&command).is_none_or(|told| *told < number) {
+        app.session.note_dialog_filter(&command, params);
+        app.jobs.dialog_filters.told.insert(command, number);
+    }
+}
+
+/// A job ended: when it was a filter confirmed in its dialog, the session gets its values only if it was applied.
+pub(crate) fn on_dialog_filter_job_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) {
+    let waiting = &mut app.jobs.dialog_filters.waiting;
+    let Some(i) = waiting.iter().position(|(job, ..)| *job == e.id) else { return };
+    let (_, number, command, params) = waiting.remove(i);
+    if matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+        tell_dialog_filter(app, number, command, params);
+    }
+}
+
 /// What Fade's Reset remembers between the dialog's builds.
 #[derive(Default)]
 struct FadeResetState {
@@ -3235,6 +3278,7 @@ pub(super) fn finish(
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
     // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
     let held_settings = held_settings(app, ctx, &cmd);
+    let ran_with = params.clone();
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -3348,6 +3392,9 @@ pub(super) fn finish(
             && let Ok(reply) = &outcome
         {
             remember_diffuse_preview(app, reply);
+        }
+        if let Ok(reply) = &outcome {
+            note_dialog_filter(app, &cmd, &ran_with, reply);
         }
         if let (Some(before), Ok(reply)) = (held_batch_output, &outcome) {
             let pending = reply.get("pending").and_then(Value::as_bool) == Some(true);

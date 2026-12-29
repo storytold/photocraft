@@ -538,6 +538,8 @@ mod image_assets_invalid_values_tests;
 #[cfg(test)]
 mod image_assets_question_mark_tests;
 #[cfg(test)]
+mod last_filter_dialog_values_tests;
+#[cfg(test)]
 mod locked_group_child_message_tests;
 #[cfg(test)]
 mod minimum_lock_transparency_tests;
