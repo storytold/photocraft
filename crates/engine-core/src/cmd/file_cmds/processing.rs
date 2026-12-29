@@ -86,7 +86,7 @@ pub(super) fn conditional_mode_change(s: &mut Session, p: &Value) -> Result<Valu
     if cur == to || !(from.iter().any(|f| f == "any" || f == cur)) {
         return Ok(json!({"changed": false, "mode": cur}));
     }
-    let converted = s.execute(&format!("image.mode.{to}"), json!({}))?;
+    let converted = crate::image_cmds::execute_mode(s, &format!("image.mode.{to}"))?;
     let mut reply = json!({"changed": true, "mode": to});
     // To Grayscale with one channel active keeps only that channel (#29064): say so.
     if let Some(name) = converted.get("extracted") {
@@ -183,7 +183,7 @@ pub(super) fn image_processor(s: &mut Session, p: &Value) -> Result<Value> {
         }
         run_processor_action(scratch, action.as_ref(), flat_format)?;
         if to_srgb && scratch.active().is_some_and(|d| d.doc.mode != ColorMode::Rgb) {
-            scratch.execute("image.mode.rgb", json!({}))?;
+            crate::image_cmds::execute_mode(scratch, "image.mode.rgb")?;
         }
         if let Some(fp) = &fit {
             fit_image(scratch, fp)?;
@@ -565,7 +565,7 @@ fn run_processor_formats_with(
             if format.srgb {
                 // Convert to Profile refuses a Bitmap document (#15924), so it goes to RGB first.
                 if scratch.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
-                    scratch.execute("image.mode.rgb", json!({}))?;
+                    crate::image_cmds::execute_mode(scratch, "image.mode.rgb")?;
                 }
                 scratch.execute("edit.convertToProfile", json!({"profile": "srgb", "flatten": true}))?;
             }

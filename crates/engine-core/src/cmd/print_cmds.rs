@@ -1067,7 +1067,7 @@ fn print_image(doc: &Document, p: &Value, cmd: &str) -> Result<(PrintImage, Valu
     t.add_document(doc.clone(), None);
     let mut info = json!({"colorHandling": handling});
     if !matches!(doc.mode, ColorMode::Rgb | ColorMode::Grayscale | ColorMode::Cmyk) {
-        t.execute("image.mode.rgb", json!({}))?;
+        crate::image_cmds::execute_mode(&mut t, "image.mode.rgb")?;
     }
     match handling {
         "photocraftManages" | "photoshopManages" => {

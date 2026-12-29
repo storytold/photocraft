@@ -32,9 +32,28 @@ fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
-fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
+/// RGB, CMYK and Lab Color and 8 Bits/Channel: the reference application greys them all in a Bitmap document,
+/// where only Grayscale leads anywhere (#30415).
+fn not_bitmap_enabled(s: &Session) -> std::result::Result<(), String> {
     has_doc(s)?;
+    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+        return Err("not available in Bitmap mode".into());
+    }
+    Ok(())
+}
+
+/// Runs an `image.mode.*` command for the engine itself (batch, export, print) on a document that may be Bitmap,
+/// where RGB, CMYK and Lab are greyed: a Bitmap document goes through Grayscale first, as the menu does (#30415).
+pub(crate) fn execute_mode(s: &mut Session, id: &str) -> Result<Value> {
+    if id != "image.mode.grayscale" && s.active().is_some_and(|d| d.doc.mode == ColorMode::Bitmap) {
+        s.execute("image.mode.grayscale", json!({}))?;
+    }
+    s.execute(id, json!({}))
+}
+
+/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document, and in Bitmap mode.
+fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
+    not_bitmap_enabled(s)?;
     if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
         return Err("not available in Indexed Color mode".into());
     }
@@ -2513,7 +2532,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "RGB Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working (Indexed→RGB preserves the document profile unless explicit),"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true}"##,
-            has_doc,
+            not_bitmap_enabled,
             |s, p| convert_mode(s, ColorMode::Rgb, p)
         ),
         spec!(
@@ -2529,7 +2548,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "CMYK Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
-            has_doc,
+            not_bitmap_enabled,
             |s, p| convert_mode(s, ColorMode::Cmyk, p)
         ),
         spec!(
@@ -2537,10 +2556,10 @@ pub fn specs() -> Vec<CommandSpec> {
             "Lab Color",
             ["Image", "Mode"],
             r##"{"profile":"<builtin id>|working|/path/to/profile.icc"=working,"intent":"perceptual|relative|saturation|absolute"="relative","bpc":bool=true,"flatten":bool=false (flatten the layers before converting)}"##,
-            has_doc,
+            not_bitmap_enabled,
             |s, p| convert_mode(s, ColorMode::Lab, p)
         ),
-        spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", has_doc, |s, p| convert_depth(s, SampleType::U8, p)),
+        spec!("image.mode.bits8", "8 Bits/Channel", ["Image", "Mode"], "{}", not_bitmap_enabled, |s, p| convert_depth(s, SampleType::U8, p)),
         spec!("image.mode.bits16", "16 Bits/Channel", ["Image", "Mode"], "{}", bit_depth_enabled, |s, p| convert_depth(s, SampleType::U16, p)),
         spec!(
             "image.mode.bits32",
@@ -2561,6 +2580,10 @@ mod duplicate_linked_files_tests;
 #[cfg(test)]
 #[path = "image_cmds/duplicate_selection_tests.rs"]
 mod duplicate_selection_tests;
+
+#[cfg(test)]
+#[path = "image_mode_from_bitmap_tests.rs"]
+mod image_mode_from_bitmap_tests;
 
 #[cfg(test)]
 #[path = "image_mode_bits32_cmyk_lab_tests.rs"]
