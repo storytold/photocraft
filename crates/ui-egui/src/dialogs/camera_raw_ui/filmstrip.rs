@@ -670,6 +670,28 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
     (moved, kept)
 }
 
+/// Whether a raw being opened has settings, a demosaic, a rating, a label or a deletion mark that Done or Open has not
+/// kept yet. Its document has no changes before Open, so nothing else counts them as unsaved.
+pub(crate) fn has_unsaved_changes(app: &PhotocraftApp) -> bool {
+    let Some(session) = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw) else { return false };
+    let (Some(shown), Some(workspace)) = (&session.raw_open, hosted(app).map(|hosted| hosted.workspace())) else { return false };
+    // The shown raw's settings are the workspace's; the others' reach the shelf with each edit.
+    let shown_edits = has_done_edits(shown, Some((workspace.session(), &session.original)));
+    let others = app.raw_shelf.iter().filter(|held| held.raw.document != shown.document);
+    let held_edits = others.into_iter().any(|held| has_done_edits(&held.raw, held.kept.as_ref().map(|(now, original)| (now, original))));
+    // The tiles hold the marks, and the demosaic of the shown raw too: one per raw of the shelf, then a shown raw that is
+    // not on it.
+    let off_shelf = app.raw_shelf.iter().all(|held| held.raw.document != shown.document).then_some(shown);
+    let raws = app.raw_shelf.iter().map(|held| &held.raw).chain(off_shelf);
+    let tile_changes = raws.zip(workspace.filmstrip()).any(|(raw, tile)| {
+        tile.rating != raw.read_marks.rating.min(5)
+            || tile.label != raw.read_marks.label.as_deref().and_then(RawLabel::from_xmp)
+            || tile.delete
+            || tile.demosaic.is_some_and(|demosaic| from_framework(demosaic) != raw.developed_with)
+    });
+    shown_edits || held_edits || tile_changes
+}
+
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
     settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
 }

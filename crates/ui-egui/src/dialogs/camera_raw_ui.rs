@@ -57,6 +57,7 @@ mod save_images;
 mod sidecar;
 
 pub use filmstrip::HeldRaw;
+pub(crate) use filmstrip::has_unsaved_changes;
 pub use menu::menu;
 pub(crate) use open::document_ready;
 pub use open::{
@@ -986,6 +987,23 @@ fn raw_still_opening(app: &PhotocraftApp) -> bool {
     app.jobs.opens.iter().any(|o| app.jobs.open_bytes.contains_key(&o.job) || o.path.as_deref().is_some_and(raw_path))
 }
 
+/// Holds a request to quit while a raw being opened has changes that quitting would lose, and says so in both windows:
+/// this one lies in front of the main window.
+pub(crate) fn holds_quit(app: &mut PhotocraftApp) -> bool {
+    if !has_unsaved_changes(app) {
+        return false;
+    }
+    let message = tl!("RAW Develop has unsaved changes. Choose Done, Open or Cancel there before you quit.").to_string();
+    let ctx = app.ctx().clone();
+    if let Some(hosted) = hosted_mut(app) {
+        hosted.workspace_mut().status(Some(Label::from(message.clone())));
+        craft::ui::runtime::access::announce(&ctx, message.clone(), craft::ui::runtime::access::Politeness::Assertive);
+    }
+    app.ui.status = message;
+    app.ui.status_error = true;
+    true
+}
+
 /// Closes RAW Develop without acting on it: a request that opened it and was then refused.
 pub(crate) fn dismiss(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.framework.dialogs.cancel_by_id(ctx, dialog_id(RawDevelopWorkspace::KEY));
@@ -1083,6 +1101,9 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod selection_tests;
+
+#[cfg(test)]
+mod quit_tests;
 
 #[cfg(test)]
 mod sync_tests;
