@@ -960,15 +960,32 @@ fn tiff_pages(bytes: &[u8]) -> (Vec<usize>, bool) {
     (pages, info.complete)
 }
 
+/// The most layers one Video Frames to Layers import makes (#26747): the reference application
+/// warns above this many frames and imports no more.
+const FRAMES_TO_LAYERS_LIMIT: usize = 500;
+
 /// Import › Video Frames to Layers: load frames from a file/sequence and add each as its own layer.
+///
+/// Footage with more than [`FRAMES_TO_LAYERS_LIMIT`] frames imports its first
+/// [`FRAMES_TO_LAYERS_LIMIT`]; the result then carries `limited` and a `note` that says so, next to
+/// `frames`, the number the footage has. With `askOverLimit` such footage changes nothing and the
+/// result is `overLimit` with no layers, so a caller can ask before it runs the capped import.
 fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = p
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(|| EngineError::BadParams { cmd: "file.import.videoFramesToLayers".into(), msg: "need `path`".into() })?
-        .to_string();
+    let cmd = "file.import.videoFramesToLayers";
+    let path = p.get("path").and_then(Value::as_str).ok_or_else(|| EngineError::BadParams { cmd: cmd.into(), msg: "need `path`".into() })?.to_string();
+    let ask = match p.get("askOverLimit") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(ask)) => *ask,
+        Some(_) => return Err(EngineError::BadParams { cmd: cmd.into(), msg: "`askOverLimit` must be true or false".into() }),
+    };
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let Footage { mut frames, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
+    let found = frames.len();
+    let limit = FRAMES_TO_LAYERS_LIMIT;
+    if found > limit && ask {
+        return Ok(json!({"layers": 0, "frames": found, "limit": limit, "overLimit": true, "warnings": warnings}));
+    }
+    frames.truncate(limit);
     let n = frames.len();
     s.edit("Video Frames to Layers", |doc, active| {
         let mut above = *active;
@@ -984,7 +1001,13 @@ fn frames_to_layers(s: &mut Session, p: &Value) -> Result<Value> {
         *active = above;
         Ok(())
     })?;
-    Ok(json!({"layers": n, "warnings": warnings}))
+    let mut out = json!({"layers": n, "frames": found, "warnings": warnings});
+    if found > limit {
+        out["limited"] = Value::Bool(true);
+        out["limit"] = Value::from(limit);
+        out["note"] = Value::from(format!("the footage has {found} frames; only the first {limit} were imported as layers"));
+    }
+    Ok(out)
 }
 
 /// The document's name without its extension, as a file name: a native document keeps whatever
@@ -1278,7 +1301,7 @@ pub fn specs() -> Vec<CommandSpec> {
         },
         spec!("layer.videoLayers.reloadFrame", "Reload Frame", vl, reload_frame_enabled, |s, p| reload_frame(s, p)),
         CommandSpec {
-            params: r#"{"path":str (media file or image sequence folder)} → {layers,warnings}"#,
+            params: r#"{"path":str (media file or image sequence folder),"askOverLimit":bool=false (footage over 500 frames: change nothing and return overLimit, so the caller can ask first)} → {layers, frames, warnings, limited?, limit?, note?}|{layers:0, frames, limit, overLimit:true, warnings}. At most the first 500 frames become layers; limited and note say when frames were left out."#,
             ..spec!("file.import.videoFramesToLayers", "Video Frames to Layers…", &["File", "Import"], has_doc, |s, p| frames_to_layers(s, p))
         },
         CommandSpec {
@@ -1329,3 +1352,7 @@ mod replace_footage_enabled_tests;
 #[cfg(test)]
 #[path = "video_cmds/render_video_flat_psd_tests.rs"]
 mod render_video_flat_psd_tests;
+
+#[cfg(test)]
+#[path = "video_cmds/frames_to_layers_limit_tests.rs"]
+mod frames_to_layers_limit_tests;
