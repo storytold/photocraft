@@ -460,21 +460,20 @@ fn channels_from_selections_preserve_soft_edges_and_clip_to_the_canvas() {
                     // size of the canvas, which took a second on a large document.
                     let tile = |s: &Surface| s.tiles().find(|(c, _)| c.rect().contains(500, 252)).map(|(_, t)| t.clone()).unwrap();
                     assert!(std::sync::Arc::ptr_eq(&tile(channel), &tile(&selected)), "{command}");
-                }
-                if depth == 8 && default == 0.0 && command == "channel.new" {
-                    // Mutating the new channel must not change the selection it was made from.
+                    // Mutating the new channel must not change the selection it was made from, which Undo brings back below.
                     let patch = Rect::new(500, 252, 501, 253);
                     s.edit("Edit channel", |doc, _| {
                         doc.channels[0].surface.fill_rect(patch, &[0.0]);
                         Ok(())
                     })
                     .unwrap();
-                    assert!(doc(&s).selection.as_ref().unwrap().pixel(500, 252)[0] > 0.0);
+                    assert!(doc(&s).selection.as_ref().unwrap_or(&selected).pixel(500, 252)[0] > 0.0, "{command}");
                     assert_eq!(doc(&s).channels[0].surface.pixel(500, 252), [0.0]);
                     assert!(s.undo());
                 }
                 assert!(s.undo());
                 assert!(doc(&s).channels.is_empty());
+                assert!(doc(&s).selection.as_ref() == Some(&selected), "the selection is as it was, depth {depth}, default {default}, {command}");
             }
             if spot {
                 s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
