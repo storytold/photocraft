@@ -946,3 +946,115 @@ fn only_a_system_without_file_identity_saves_unidentified() {
     }
     assert!(matches!(judge(None, error(PermissionDenied)), AtPath::Unknown(_)));
 }
+
+/// The folder was away already as the person pressed Open: the sidecar that is there again is not a newer edit.
+#[test]
+fn an_edit_opened_while_the_photo_was_away_is_back_with_the_photo() {
+    let (mut app, ctx, dir, path, _) = edited_and_marked("away-at-open");
+    write_to_disk(&mut app);
+    let moved = recording_trash(&mut app);
+    let gone = Unreachable::new("away", &dir, &path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert!(told(&app, "Settings of IMG_0100.cr2 not saved"));
+    gone.end();
+    close_document(&mut app, &path);
+    app.open_path(&path).unwrap();
+    frame(&mut app);
+    assert_eq!((shown(&app).exposure, on_disk(&path)), (1.0, Some((1.0, 2))));
+    assert!(moved.lock().unwrap().is_empty() && !told(&app, "Kept IMG_0100.xmp"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same, but something else saved a newer edit there meanwhile: it stays.
+#[test]
+fn a_newer_sidecar_that_comes_back_with_the_photo_stays() {
+    let (mut app, ctx, dir, path, _) = edited_and_marked("away-newer");
+    write_to_disk(&mut app);
+    recording_trash(&mut app);
+    let gone = Unreachable::new("away", &dir, &path);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    gone.end();
+    std::fs::write(sidecar_path(&path), own_sidecar(30.0, 5, None)).unwrap();
+    close_document(&mut app, &path);
+    app.open_path(&path).unwrap();
+    frame(&mut app);
+    assert_eq!((shown(&app).contrast, on_disk(&path)), (30.0, Some((0.0, 5))));
+    assert!(told(&app, "Kept IMG_0100.xmp"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Another program holds the sidecar as a marked photo that stays gets its settings written: they wait too.
+#[cfg(windows)]
+#[test]
+fn an_edit_waits_for_a_sidecar_that_can_not_be_read() {
+    let (mut app, ctx, dir, path, _) = edited_and_marked("sidecar-locked");
+    write_to_disk(&mut app);
+    app.services.trash = Some(Box::new(|_: &str| Err("no trash here".to_string())));
+    let held = Unreachable::new("locked", &dir, &sidecar_path(&path));
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    frame(&mut app);
+    assert!(told(&app, "Settings of IMG_0100.cr2 not saved"));
+    held.end();
+    close_document(&mut app, &path);
+    app.open_path(&path).unwrap();
+    frame(&mut app);
+    assert_eq!((shown(&app).exposure, on_disk(&path)), (1.0, Some((1.0, 2))));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The file of a marked photo stays and its edit can't go to a sidecar: Done brings both back in the dialog.
+#[test]
+fn done_keeps_an_edit_it_could_not_save_beside_a_marked_photo_that_stays() {
+    for case in ["unwritable", "another program's sidecar", "replaced"] {
+        let (mut app, ctx, dir, path, _) = edited_and_marked(&format!("done-{}", case.replace([' ', '\''], "-")));
+        write_to_disk(&mut app);
+        app.services.trash = Some(Box::new(|_: &str| Err("a network drive has no trash".to_string())));
+        let before = match case {
+            "unwritable" => {
+                app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("read-only".to_string())));
+                own_sidecar(0.0, 2, None).into_bytes()
+            }
+            "replaced" => {
+                put_another_photo_at(&path);
+                std::fs::read(sidecar_path(&path)).unwrap()
+            }
+            _ => b"<x:xmpmeta xmlns:x='adobe:ns:meta/'/>".to_vec(),
+        };
+        std::fs::write(sidecar_path(&path), &before).unwrap();
+        done(&mut app, &ctx).unwrap();
+        assert!(app.ui.status_error, "{case}: {}", app.ui.status);
+        frame(&mut app);
+        assert_eq!((shown(&app).exposure, describe(&app)["photos"][0]["markedForDeletion"].clone()), (1.0, json!(true)), "{case}");
+        assert_eq!(std::fs::read(sidecar_path(&path)).unwrap(), before, "{case}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A long folder path with letters outside ASCII: a marked photo is moved, and one that stays is saved.
+#[test]
+fn a_long_path_with_other_letters_is_moved_or_saved() {
+    for trash in [true, false] {
+        let (mut app, dng, dir, _, _) = raw_with_sidecar(&format!("long-{trash}"), None);
+        let ctx = app.ctx().clone();
+        write_to_disk(&mut app);
+        let moved = recording_trash(&mut app);
+        if !trash {
+            app.services.trash = Some(Box::new(|_: &str| Err("a network drive has no trash".to_string())));
+        }
+        let folder = (0..5).fold(dir.clone(), |at, n| at.join(format!("Фото 写真 été {n} {}", "x".repeat(50))));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Снимок 写真.cr2").to_string_lossy().into_owned();
+        assert!(path.chars().count() > 300);
+        std::fs::write(&path, &dng).unwrap();
+        app.open_path(&path).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0, "markedForDeletion": true}}})).unwrap().unwrap();
+        let r = done(&mut app, &ctx).unwrap();
+        assert_eq!(moved.lock().unwrap().len(), usize::from(trash), "{r}");
+        assert_eq!(on_disk(&path), (!trash).then_some((1.0, 0)), "{r}");
+        assert!(app.session.documents().is_empty(), "{r}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

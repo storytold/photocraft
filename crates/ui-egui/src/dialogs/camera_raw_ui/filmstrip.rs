@@ -619,35 +619,36 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
     // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
-    // that write fails or another file took its place (in a notice), its document stays open. One that can't be reached
-    // now comes back in the dialog with its edit and mark: whose sidecar is there is not known.
+    // that can't be written, or another file or none is at its path (whose sidecar is there is not known), it comes back
+    // in the dialog with its edit and mark.
     let (mut stay_open, mut back) = (Vec::new(), Vec::new());
     let mut unsaved = None;
     for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
-        match at_path(&raw) {
-            AtPath::Same => {}
-            // The sidecar at its path is another photo's now.
-            AtPath::Another => {
-                stay_open.push(raw.document);
-                continue;
-            }
-            AtPath::Unknown(error) => {
-                if *edited || marks_or_settings_edited(&raw, p, Some(p)) {
-                    let template = tl!("Settings of {name} not saved: the photo could not be read ({error}). RAW Develop stays open for it");
-                    let message = crate::i18n::fmt(template, &[("name", &raw.name), ("error", &error)]);
-                    crate::notices::error(app, message.clone());
-                    unsaved = Some(message);
-                    stay_open.push(raw.document);
-                    back.push(raw.document);
+        let edited = *edited || (!ignore && marks_or_settings_edited(&raw, p, Some(p)));
+        let (template, error) = match at_path(&raw) {
+            AtPath::Same => match store_sidecar(app, &raw, p) {
+                Stored::Written(name) => {
+                    saved.push(name);
+                    continue;
                 }
-                continue;
+                Stored::Skipped if !edited || ignore => continue,
+                Stored::Defaults => continue,
+                // A notice told why.
+                Stored::Failed | Stored::Skipped => (tl!("Some settings could not be saved; the raws stay open"), None),
+            },
+            AtPath::Another => (tl!("Settings of {name} not saved: it is not the file that was opened. RAW Develop stays open for it"), Some(String::new())),
+            AtPath::Unknown(_) if !edited => continue,
+            AtPath::Unknown(error) => (tl!("Settings of {name} not saved: the photo could not be read ({error}). RAW Develop stays open for it"), Some(error)),
+        };
+        stay_open.push(raw.document);
+        if edited {
+            let message = crate::i18n::fmt(template, &[("name", &raw.name), ("error", error.as_deref().unwrap_or_default())]);
+            if error.is_some() {
+                crate::notices::error(app, message.clone());
             }
-        }
-        match store_sidecar(app, &raw, p) {
-            Stored::Written(name) => saved.push(name),
-            Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+            unsaved = Some(message);
+            back.push(raw.document);
         }
     }
     shelf.retain(|held| back.contains(&held.raw.document));

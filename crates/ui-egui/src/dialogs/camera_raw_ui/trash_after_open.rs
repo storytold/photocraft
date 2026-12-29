@@ -2,7 +2,7 @@
 //! that develop in the background. If one fails, no file is moved, and a file opened again meanwhile stays.
 
 use super::filmstrip::{first_settings, trash_marked};
-use super::sidecar::{edited, sidecar_path, write_sidecar};
+use super::sidecar::{edited, read_sidecar, sidecar_path, write_sidecar};
 use super::{CameraRaw, PhotocraftApp, RawOpen, hosted};
 use crate::file_open::names_same_file;
 use photocraft_io::FileIdentity;
@@ -13,8 +13,8 @@ pub(crate) struct Marked {
     /// Its settings and the ones they started from: its sidecar keeps them if the file stays.
     settings: CameraRaw,
     loaded: Option<CameraRaw>,
-    /// The sidecar as it was at Open: one changed since then holds a newer edit.
-    sidecar: Option<FileIdentity>,
+    /// The sidecar as it was at Open, or why it could not be read: one changed since then holds a newer edit.
+    sidecar: Result<Option<FileIdentity>, String>,
     /// A raw opened with it failed: the file stays.
     keep: bool,
     /// The photo could not be reached to write its sidecar: the settings wait here until it is opened again.
@@ -66,8 +66,11 @@ pub(super) fn open_failed(app: &mut PhotocraftApp) {
 
 /// The file at `path` is being opened, or was opened as `document`.
 pub(crate) fn opened_again(app: &mut PhotocraftApp, path: &str, document: Option<photocraft_doc::DocId>) {
+    let name = |path: &str| std::path::Path::new(path).file_name().map(|name| name.to_string_lossy().to_lowercase());
     for marked in &mut app.raw_trash {
-        if marked.raw.path.as_deref().is_some_and(|marked| names_same_file(marked, path)) {
+        // The drive of a photo out of reach is asked only when its name is opened: a dead one answers after seconds.
+        let near = |at: &str| !marked.lost || name(at) == name(path);
+        if marked.raw.path.as_deref().is_some_and(|at| near(at) && names_same_file(at, path)) {
             marked.again = document.map_or(Again::Opening, Again::Opened);
         }
     }
@@ -110,19 +113,42 @@ pub(super) fn judge(opened: Option<&FileIdentity>, now: std::io::Result<FileIden
     }
 }
 
-fn sidecar_now(raw: &RawOpen) -> Option<FileIdentity> {
-    FileIdentity::of_path(sidecar_path(raw.path.as_deref()?).as_ref()).ok()
+/// The sidecar of `raw`, `None` when there is none. One that can't be read, or whose photo can't, is not a missing one.
+fn sidecar_now(raw: &RawOpen) -> Result<Option<FileIdentity>, String> {
+    use std::io::ErrorKind::{NotFound, Unsupported};
+    let Some(path) = raw.path.as_deref() else { return Ok(None) };
+    match (FileIdentity::of_path(sidecar_path(path).as_ref()), at_path(raw)) {
+        (Ok(sidecar), _) => Ok(Some(sidecar)),
+        (Err(error), AtPath::Same | AtPath::Another) if matches!(error.kind(), NotFound | Unsupported) => Ok(None),
+        (Err(error), _) => Err(error.to_string()),
+    }
 }
 
 /// Whether something else changed the sidecar of `marked` since Open: its newer edit stays, and a notice tells of the
-/// older one. Not while sidecars are ignored: nothing reads or writes it then.
-fn newer_sidecar(app: &mut PhotocraftApp, marked: &Marked) -> bool {
-    let newer = !app.session.prefs().raw_defaults.ignore_xmp_sidecars && sidecar_now(&marked.raw) != marked.sidecar;
+/// older one. Not while sidecars are ignored: nothing reads or writes it then. An error when it can't be read now.
+fn newer_sidecar(app: &mut PhotocraftApp, marked: &Marked) -> Result<bool, String> {
+    if app.session.prefs().raw_defaults.ignore_xmp_sidecars {
+        return Ok(false);
+    }
+    let now = sidecar_now(&marked.raw)?;
+    let newer =
+        marked.sidecar.as_ref().map_or_else(|_| now.is_some() != marked.raw.original_from_sidecar || !holds_first_settings(marked), |then| now != *then);
     if newer && edited(&marked.raw, &marked.settings, marked.loaded.as_ref()) {
         let name = sidecar_path(marked.raw.path.as_deref().unwrap_or(&marked.raw.name));
         notice(app, tl!("Kept {name}: it was changed after Open"), &crate::file_open::display_name(&name));
     }
-    newer
+    Ok(newer)
+}
+
+/// Whether the sidecar of `marked`, if it has one, holds the settings and marks the raw started from.
+fn holds_first_settings(marked: &Marked) -> bool {
+    let raw = &marked.raw;
+    !raw.original_from_sidecar
+        || raw
+            .path
+            .as_deref()
+            .and_then(read_sidecar)
+            .is_some_and(|(settings, report, _)| Some(&settings) == marked.loaded.as_ref() && report.marks == raw.read_marks)
 }
 
 /// A raw still to be moved that was opened again is back with its mark and the settings, rating and label it had, which
@@ -144,13 +170,16 @@ pub(super) fn take_back(app: &mut PhotocraftApp) {
         if let Some(held) = app.raw_shelf.get_mut(place) {
             held.raw.trash = true;
         }
-        let here = at_path(&marked.raw);
-        // Out of reach again: the dialog keeps the edit, and nothing is known of the sidecar.
-        if !matches!(here, AtPath::Unknown(_)) && newer_sidecar(app, &marked) {
+        // Out of reach again, or its sidecar is: the dialog keeps the edit, and nothing is written.
+        let newer = match at_path(&marked.raw) {
+            AtPath::Same => newer_sidecar(app, &marked).ok(),
+            AtPath::Another | AtPath::Unknown(_) => None,
+        };
+        if newer == Some(true) {
             continue;
         }
         let Marked { raw, settings, loaded, .. } = marked;
-        let written = matches!(here, AtPath::Same) && write_sidecar(app, &raw, &settings, loaded.as_ref());
+        let written = newer.is_some() && write_sidecar(app, &raw, &settings, loaded.as_ref());
         let Some(held) = app.raw_shelf.get_mut(place) else { continue };
         held.raw.crop = raw.crop;
         held.raw.demosaic = raw.demosaic;
@@ -213,14 +242,14 @@ fn opening_again(app: &PhotocraftApp, marked: &Marked) -> bool {
     opens.chain(queued).chain(behind_a_prompt).any(|open| names_same_file(open, path))
 }
 
-/// The photo of `marked` can't be reached, for the reason `error`: its settings, when they were to be saved, wait until
-/// it is opened again ([`take_back`]). Its file is not moved any more.
+/// The photo of `marked` or its sidecar can't be reached, for the reason `error`: its settings, when they were to be
+/// saved, wait until it is opened again ([`take_back`]). Its file is not moved any more.
 fn wait_for_photo(app: &mut PhotocraftApp, marked: Marked, error: &str) {
     let defaults = &app.session.prefs().raw_defaults;
     if defaults.ignore_xmp_sidecars || !defaults.write_xmp_sidecars || !edited(&marked.raw, &marked.settings, marked.loaded.as_ref()) {
         return;
     }
-    let template = tl!("Settings of {name} not saved: the photo could not be read ({error}). Open it again to get them back");
+    let template = tl!("Settings of {name} not saved: the photo or its sidecar could not be read ({error}). Open it again to get them back");
     crate::notices::error(app, crate::i18n::fmt(template, &[("name", &marked.raw.name), ("error", error)]));
     app.raw_trash.push(Marked { lost: true, again: Again::No, ..marked });
 }
@@ -253,8 +282,12 @@ pub(super) fn settle(app: &mut PhotocraftApp) {
     let mut to_write = Vec::new();
     for marked in stay.into_iter().chain(refused) {
         match at_path(&marked.raw) {
-            AtPath::Same if !newer_sidecar(app, &marked) => to_write.push(marked),
-            AtPath::Same | AtPath::Another => {}
+            AtPath::Same => match newer_sidecar(app, &marked) {
+                Ok(false) => to_write.push(marked),
+                Ok(true) => {}
+                Err(error) => wait_for_photo(app, marked, &error),
+            },
+            AtPath::Another => {}
             AtPath::Unknown(error) => wait_for_photo(app, marked, &error),
         }
     }
