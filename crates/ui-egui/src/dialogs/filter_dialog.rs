@@ -292,6 +292,7 @@ const FULL_RESOLUTION_PREVIEW: &[&str] = &[
     // Color Settings changes no pixels: a reduced proxy would only blur the canvas (#14230).
     "edit.colorSettings",
     "filter.distort.ripple",
+    "filter.distort.zigZag",
     "filter.distort.wave",
     "filter.stylize.diffuse",
     "filter.stylize.oilPaint",
@@ -880,11 +881,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 p = rows::separate_installed(command, p);
             }
             p = trim_based_on(app, command, p);
-            // Warp Text's Style menu: an icon beside each style, in the reference's groups (#3656); None resets the
-            // other values (#32426).
-            if command == warp_text_styles::COMMAND && p.key == warp_text_styles::KEY {
-                p = warp_text_styles::style_row(p);
-            }
+            p = warp_text_row(command, p);
             // Find What / Change To stop at 255 characters (#18269).
             if command == "edit.findAndReplaceText" && matches!(p.key.as_str(), "find" | "replace") {
                 p = p.max_chars(255);
@@ -2408,6 +2405,20 @@ pub fn open_smart_edit_with_spec(app: &mut PhotocraftApp, command: &str, label: 
     crate::dialogs::params::open_param_unsaved(app, command, opening, target, build)
 }
 
+/// Warp Text's rows: the Style menu has an icon beside each style, in the reference's groups (#3656) and None resets
+/// the other values (#32426), and OK over an emptied number shows the invalid-entry alert and leaves the dialog open
+/// (#32429).
+fn warp_text_row(command: &str, p: Param) -> Param {
+    if command != warp_text_styles::COMMAND {
+        return p;
+    }
+    match p.key.as_str() {
+        warp_text_styles::KEY => warp_text_styles::style_row(p),
+        "bend" | "horizontalDistortion" | "verticalDistortion" => p.alert_when_empty(),
+        _ => p,
+    }
+}
+
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
@@ -2425,7 +2436,8 @@ fn radial_blur_amount_row(command: &str, p: Param) -> Param {
 }
 
 /// An Amount remembered or recorded (smart filter, action step) with a fraction, from before the slider moved in whole
-/// numbers, runs as Radial Blur's field shows it: halves show as the even number (#30142).
+/// numbers, runs as Radial Blur's field shows it (#30142). A half remembered or from an action step reaches the field
+/// already rounded up; a smart filter's arrives as it is, and the field shows it as the even number.
 fn apply_whole_radial_blur_amount(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
     if command == rows::RADIAL_BLUR
         && let Some(amount) = fields.number("amount")
@@ -4098,6 +4110,9 @@ mod define_custom_shape_path_tests;
 #[cfg(test)]
 #[path = "../define_brush_empty_area_before_name_tests.rs"]
 mod define_brush_empty_area_before_name_tests;
+#[cfg(test)]
+#[path = "warp_text_empty_field_tests.rs"]
+mod warp_text_empty_field_tests;
 #[cfg(test)]
 #[path = "filter_dialog/warp_text_styles_tests.rs"]
 mod warp_text_styles_tests;
