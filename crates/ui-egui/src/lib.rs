@@ -1203,6 +1203,8 @@ mod spherize_range_alert_tests;
 #[cfg(test)]
 mod sponge_bar_angle_pressure_tests;
 #[cfg(test)]
+mod surface_blur_threshold_unit_tests;
+#[cfg(test)]
 mod wand_no_pixels_warning_tests;
 #[cfg(test)]
 mod wave_script_values_tests;
