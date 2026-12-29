@@ -686,7 +686,7 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     // "History Brush", >= 50 % copies full source pixels. Flow is ignored, on a click as on a
     // drag (#27100).
     let doc_mode = s.active().map(|st| st.doc.mode);
-    let threshold = threshold_eligible(s, p, mode);
+    let threshold = threshold_eligible(s, p, mode, &stroke.brush);
     // The live preview of a Threshold stroke paints through `restore_threshold` too (#20096), but
     // the stroke renders itself here rather than taking the previewed pixels.
     let live = s.live_commit.take().filter(|l| !threshold && l.matches(s, CMD, p, &stroke.points));
@@ -719,14 +719,11 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
         let (bounds, cov) = if timed {
             photocraft_paint::retouch::stationary_airbrush_coverage_within(&stroke, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, "Erase to History exceeded the stroke budget. Use a smaller brush or a shorter stroke."))?
-        } else if erase {
+        } else if erase && !threshold {
             photocraft_paint::retouch::coverage_with_renderer(&stroke, MAX_STROKE_PIXELS, history_eraser_renderer(&stroke, p, surf.format()))
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
-        } else if let Some(ts) = &threshold_stroke {
-            photocraft_paint::retouch::history_brush_coverage_within(ts, MAX_STROKE_PIXELS)
-                .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         } else {
-            photocraft_paint::retouch::history_brush_coverage_within(&stroke, MAX_STROKE_PIXELS)
+            photocraft_paint::retouch::history_brush_coverage_within(painted, MAX_STROKE_PIXELS)
                 .ok_or_else(|| bad(CMD, format!("stroke too large (at most {MAX_STROKE_PIXELS} px)")))?
         };
         let paint = Region::read(&source_in_format(src_surface, surf.format(), bounds), bounds);
@@ -762,14 +759,22 @@ pub(super) fn history_brush(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(r)
 }
 
-/// Whether a History Brush stroke with params `p` in the active document paints as Threshold
-/// (#17837), at any Flow (#27100): a pixel stroke, not Erase to History or Dissolve, in an
-/// Indexed Color or Bitmap document.
-pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode) -> bool {
-    !flag(p, "eraseToHistory", false)
-        && super::targets_pixels(p)
-        && mode != BlendMode::Dissolve
-        && s.active().is_some_and(|st| matches!(st.doc.mode, photocraft_color::ColorMode::Indexed | photocraft_color::ColorMode::Bitmap))
+/// The History Brush restores whole pixels at any Flow in Indexed Color and Bitmap (#17837,
+/// #27100). For Erase to History this was measured in Indexed Color without a transparent
+/// entry, outside Block and Airbrush (#29354). Dissolve keeps its own scattering rule.
+pub(super) fn threshold_eligible(s: &Session, p: &Value, mode: BlendMode, brush: &BrushSettings) -> bool {
+    use photocraft_color::ColorMode;
+    if !super::targets_pixels(p) || mode == BlendMode::Dissolve {
+        return false;
+    }
+    let Some(st) = s.active() else { return false };
+    if !flag(p, "eraseToHistory", false) {
+        return matches!(st.doc.mode, ColorMode::Indexed | ColorMode::Bitmap);
+    }
+    st.doc.mode == ColorMode::Indexed
+        && st.doc.color_table.as_ref().is_some_and(|table| table.transparent.is_none())
+        && !flag(p, "block", false)
+        && !brush.build_up
 }
 
 /// The brush a Threshold History Brush stroke renders its coverage with: a hard aliased tip at

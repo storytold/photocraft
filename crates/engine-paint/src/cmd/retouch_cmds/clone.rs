@@ -467,11 +467,11 @@ impl LiveRetouch {
         let pre_surf = surf.clone();
         let gradient_damage =
             if matches!(&paint, LivePaint::History(_)) && super::targets_pixels(p) { crate::brush_cmds::live_damage::Tracker::new(&pre, id) } else { None };
-        let threshold = cmd == "paint.historyBrush" && super::heal::threshold_eligible(s, p, mode);
+        let threshold = cmd == "paint.historyBrush" && super::heal::threshold_eligible(s, p, mode, &stroke.brush);
         // Use the same coverage policy as the command's replay path.
         let renderer = match cmd {
-            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
             "paint.historyBrush" if threshold => photocraft_paint::StrokeRenderer::for_history_brush(&super::heal::threshold_brush(&stroke.brush)),
+            "paint.historyBrush" if flag(p, "eraseToHistory", false) => history_eraser_renderer(&stroke, p, surf.format()),
             "paint.historyBrush" => photocraft_paint::StrokeRenderer::for_history_brush(&stroke.brush),
             _ => photocraft_paint::StrokeRenderer::new(&stroke.brush, None, 1.0),
         };
