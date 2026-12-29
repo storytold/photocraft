@@ -2320,6 +2320,8 @@ mod tiles_grid_tests;
 mod clouds_cmyk_tests;
 #[cfg(test)]
 mod twirl_mapping_tests;
+#[cfg(test)]
+mod wind_streak_length_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
