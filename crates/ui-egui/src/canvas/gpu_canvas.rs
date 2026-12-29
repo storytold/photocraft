@@ -75,6 +75,7 @@ use setup::texture_buffer;
 pub use setup::{Refresh, device_descriptor, device_limits, display_texels, timing_features, use_adapter_limits, use_adapter_limits_with, wgpu_setup};
 #[cfg(test)]
 use shaders::{CANVAS_WGSL, ENCODE_WGSL, MIP_WGSL};
+pub(crate) use texels::stored_pixel;
 #[cfg(not(target_arch = "wasm32"))]
 use texels::texel_to_f32;
 pub use texels::{LayerFit, premultiply_rgba8, premultiply_rgba16f};
@@ -765,6 +766,12 @@ impl GpuCanvas {
         d.write_level(queue, level, origin, size, stride, texels);
         d.regenerate_mips_from(device, queue, res, level, [origin[0], origin[1], origin[0] + size[0], origin[1] + size[1]]);
         true
+    }
+
+    /// The texture format the canvas draws `doc` from: its uploaded texture's, else (none yet, or viewport pages) the
+    /// one an upload takes.
+    pub(crate) fn shown_format(&self, doc: &photocraft_doc::Document) -> wgpu::TextureFormat {
+        self.format_of(doc.id.0).unwrap_or_else(|| self.format_for(doc.depth, [doc.size.width, doc.size.height]))
     }
 
     /// The texture format of uploaded document `doc`.

@@ -28,22 +28,37 @@ pub(super) fn texels(format: wgpu::TextureFormat, px: &[[f32; 4]]) -> Vec<u8> {
     out
 }
 
+/// One straight-alpha pixel as a premultiplied `Rgba8Unorm` texel.
+fn texel_rgba8(p: &[f32; 4]) -> [u8; 4] {
+    let a = p[3].clamp(0.0, 1.0);
+    let q = |v: f32| (v.clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
+    [q(p[0]), q(p[1]), q(p[2]), (a * 255.0 + 0.5) as u8]
+}
+
+/// One straight-alpha pixel as a premultiplied `Rgba16Float` texel.
+fn texel_rgba16f(p: &[f32; 4]) -> [u8; 8] {
+    let a = if p[3].is_nan() { 0.0 } else { p[3].clamp(0.0, 1.0) };
+    let [r, g, b, a] = [p[0].max(0.0) * a, p[1].max(0.0) * a, p[2].max(0.0) * a, a].map(|v| f32_to_f16(v).to_le_bytes());
+    [r[0], r[1], g[0], g[1], b[0], b[1], a[0], a[1]]
+}
+
+/// A straight-alpha pixel as the canvas shader reads it back from a `format` texture: premultiplied, rounded to the
+/// texel as an upload stores it, and divided by the stored alpha again. All zero when that alpha is.
+pub(crate) fn stored_pixel(format: wgpu::TextureFormat, px: [f32; 4]) -> [f32; 4] {
+    let [r, g, b, a] = if format == FORMAT_HIGH { texel_to_f32(format, &texel_rgba16f(&px)) } else { texel_to_f32(format, &texel_rgba8(&px)) };
+    if a > 0.0 { [r / a, g / a, b / a, a] } else { [0.0; 4] }
+}
+
 /// [`texels`] into `out` (resized; reusing it across bands saves page-faulting a fresh buffer).
 pub(super) fn texels_into(format: wgpu::TextureFormat, px: &[[f32; 4]], out: &mut Vec<u8>) {
     fn rgba8(src: &[[f32; 4]], dst: &mut [u8]) {
         for (o, p) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
-            let a = p[3].clamp(0.0, 1.0);
-            o[0] = (p[0].clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
-            o[1] = (p[1].clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
-            o[2] = (p[2].clamp(0.0, 1.0) * a * 255.0 + 0.5) as u8;
-            o[3] = (a * 255.0 + 0.5) as u8;
+            *o = texel_rgba8(p);
         }
     }
     fn rgba16f(src: &[[f32; 4]], dst: &mut [u8]) {
         for (o, p) in dst.as_chunks_mut::<8>().0.iter_mut().zip(src) {
-            let a = if p[3].is_nan() { 0.0 } else { p[3].clamp(0.0, 1.0) };
-            let [r, g, b, a] = [p[0].max(0.0) * a, p[1].max(0.0) * a, p[2].max(0.0) * a, a].map(|v| f32_to_f16(v).to_le_bytes());
-            *o = [r[0], r[1], g[0], g[1], b[0], b[1], a[0], a[1]];
+            *o = texel_rgba16f(p);
         }
     }
     let bpp = texel_bytes(format) as usize;
@@ -93,7 +108,6 @@ pub(super) fn f32_to_f16(v: f32) -> u16 {
 }
 
 /// IEEE 754 binary16 → binary32.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn f16_to_f32(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = i32::from((h >> 10) & 0x1f);
@@ -112,7 +126,6 @@ pub(super) fn f16_to_f32(h: u16) -> f32 {
 }
 
 /// One stored texel of `format` as f32 RGBA.
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn texel_to_f32(format: wgpu::TextureFormat, b: &[u8]) -> [f32; 4] {
     let mut o = [0.0f32; 4];
     for (i, v) in o.iter_mut().enumerate() {

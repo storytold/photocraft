@@ -210,9 +210,10 @@ fn fs_tile(in: VOut) -> @location(0) vec4<f32> {
         // texture value, before the display LUT. A float canvas keeps values above 1.0, so they
         // are brought into range by the exposure instead of clipped. The exponent is Gamma itself, and black stays
         // black at every Gamma: pow is undefined at 0, so it is not raised (#27360). A positive value is raised as it is
-        // (floored only at 1e-30, near the smallest normal float), as the display table raises it.
+        // (floored only at 1e-30, near the smallest normal float), as the display table raises it. It is capped at 1
+        // first: every Gamma keeps 1 and above at white, and a high Gamma would overflow the power.
         let lin = srgb_to_linear(max(col.rgb / col.a, vec3(0.0))) * view.f.w;
-        let raised = select(pow(max(lin, vec3(1e-30)), vec3(view.g.w)), vec3(0.0), lin <= vec3(0.0));
+        let raised = select(pow(clamp(lin, vec3(1e-30), vec3(1.0)), vec3(view.g.w)), vec3(0.0), lin <= vec3(0.0));
         let v = linear_to_srgb(min(raised, vec3(1.0)));
         col = vec4(v * col.a, col.a);
     }

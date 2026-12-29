@@ -678,7 +678,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, canvas: &CompareC
     // image made from it may come at the address the last one had.
     let made = (compare.document, state.doc.canvas_state.0, Arc::as_ptr(&before) as usize, opened_address(state));
     // The views the current image is seen through: a difference across the line is always an edit.
-    let look = canvas.gpu.then(|| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc))).flatten();
+    let look = app
+        .gpu
+        .as_ref()
+        .filter(|_| canvas.gpu)
+        .and_then(|gpu| ShaderLook::of(app, &before, canvas.output, hdr_preview(app, &state.doc), gpu.shown_format(&state.doc)));
     let doc = displayed(ui.ctx(), before);
     let overlay = app.session.active_index().and_then(|idx| Overlay::of(app, idx, &doc, canvas.output));
     let views = (look.as_ref().map(|look| look.key), overlay.as_ref().map(|overlay| overlay.key), canvas.checker);

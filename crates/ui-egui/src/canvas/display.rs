@@ -1,5 +1,6 @@
 use super::strokes::live_stroke;
 use super::{Document, PhotocraftApp};
+use eframe::wgpu;
 use photocraft_doc::LayerContent;
 use photocraft_engine::color_cmds::ColorExt;
 
@@ -510,11 +511,14 @@ fn hdr_factors([exposure, gamma]: [f32; 2]) -> [f32; 2] {
 
 /// What the GPU canvas's shader does to a document's texels beyond their plain conversion to the monitor: the 32-bit
 /// preview, Proof Colors and Gamut Warning. A picture read on the CPU beside the GPU canvas (the opened image in a
-/// comparison) goes through it, so both show the same view of their pixels.
+/// comparison) goes through it, stored first as the canvas texture stores them, so both show the same view of their
+/// pixels.
 pub(super) struct ShaderLook {
     /// Changes with everything below.
     pub(super) key: u64,
     encode_srgb: bool,
+    /// The canvas texture's format: what it rounds away is gone before the shader's steps below.
+    format: wgpu::TextureFormat,
     /// The 32-bit preview's factor for linear light and the exponent after it ([`hdr_factors`]).
     hdr: Option<[f32; 2]>,
     table: LookTable,
@@ -530,9 +534,15 @@ enum LookTable {
 }
 
 impl ShaderLook {
-    /// The look of `doc` on `display` with the 32-bit preview `hdr` ([`hdr_preview`]) of the document it is seen beside,
-    /// kept from pass to pass; `None` while the canvas shows its plain conversion.
-    pub(super) fn of(app: &PhotocraftApp, doc: &Document, display: Option<u32>, hdr: Option<[f32; 2]>) -> Option<std::sync::Arc<ShaderLook>> {
+    /// The look of `doc` on `display` with the 32-bit preview `hdr` ([`hdr_preview`]) and the canvas texture `format` of
+    /// the document it is seen beside, kept from pass to pass; `None` while the canvas shows its plain conversion.
+    pub(super) fn of(
+        app: &PhotocraftApp,
+        doc: &Document,
+        display: Option<u32>,
+        hdr: Option<[f32; 2]>,
+        format: wgpu::TextureFormat,
+    ) -> Option<std::sync::Arc<ShaderLook>> {
         let color = app.session.color();
         let warns = color.proof_ref(doc.id).is_some_and(|proof| proof.gamut_warning);
         if !warns && !color.proof_ref(doc.id).is_some_and(|proof| proof.enabled) && hdr.is_none() {
@@ -540,7 +550,7 @@ impl ShaderLook {
         }
         let style = crate::prefs_ui::canvas_style(app);
         let bits = (style.gamut_color.map(f32::to_bits), style.gamut_opacity.to_bits());
-        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), hdr.map(|hdr| hdr.map(f32::to_bits)), bits)).value();
+        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), hdr.map(|hdr| hdr.map(f32::to_bits)), bits, format)).value();
         let slot = egui::Id::unique("pc-shader-look");
         if let Some(kept) = app.ctx().data(|data| data.get_temp::<std::sync::Arc<ShaderLook>>(slot)).filter(|kept| kept.key == key) {
             return Some(kept);
@@ -564,7 +574,7 @@ impl ShaderLook {
                 warning = Some((outside, style));
             }
         }
-        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, hdr, table, warning });
+        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, format, hdr, table, warning });
         app.ctx().data_mut(|data| data.insert_temp(slot, look.clone()));
         Some(look)
     }
@@ -572,10 +582,14 @@ impl ShaderLook {
     /// One straight-alpha composite pixel as the shader shows it, but for a [`LookTable::Transform`].
     fn pixel(&self, px: &mut [f32; 4]) {
         use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
-        let mut c = [px[0], px[1], px[2]];
         if self.encode_srgb {
-            c = c.map(linear_to_srgb);
+            // Capped as the canvas caps a value before encoding it (`CanvasDisplay::texture_buffer`).
+            for v in &mut px[..3] {
+                *v = linear_to_srgb(v.clamp(0.0, 65504.0));
+            }
         }
+        *px = crate::gpu_canvas::stored_pixel(self.format, *px);
+        let mut c = [px[0], px[1], px[2]];
         if let Some([factor, exponent]) = self.hdr {
             c = c.map(|v| {
                 let lin = srgb_to_linear(v.max(0.0)) * factor;
@@ -627,6 +641,7 @@ mod tests {
         let look = |exposure: f32, gamma: f32| super::ShaderLook {
             key: 0,
             encode_srgb: false,
+            format: eframe::wgpu::TextureFormat::Rgba16Float,
             hdr: Some(super::hdr_factors([exposure, gamma])),
             table: super::LookTable::None,
             warning: None,
@@ -647,11 +662,36 @@ mod tests {
         for gamma in [0.01, 0.1, 9.99] {
             assert_eq!(shown(&look(0.0, gamma), 0), 0.0, "black at Gamma {gamma}");
         }
-        // The same formula as the display table, also for tiny values.
-        let v = linear_to_srgb(1e-14);
+        // The same formula as the display table, also for the smallest value the float texture holds.
+        let v = 2f32.powi(-24);
         let mut px = [v, v, v, 1.0];
         look(0.0, 0.1).pixel(&mut px);
         assert!((px[0] - linear_to_srgb(srgb_to_linear(v).powf(0.1))).abs() < 1e-4, "{}", px[0]);
+    }
+
+    /// #27360: the opened image is stored as the canvas texture stores it before the 32-bit preview, so a tiny value the
+    /// texture rounds to zero is black on both sides of the comparison's line, also at a Gamma that lifts shadows.
+    #[test]
+    fn the_comparison_view_rounds_tiny_values_as_the_canvas_texture_does() {
+        use eframe::wgpu::TextureFormat::{Rgba8Unorm, Rgba16Float};
+        use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+        for (format, v, rounds_to_zero) in [(Rgba16Float, linear_to_srgb(1e-14), true), (Rgba8Unorm, 0.001, true), (Rgba16Float, 0.001, false)] {
+            let buf = photocraft_compose::Buffer::filled(photocraft_geom::Rect::from_xywh(0, 0, 1, 1), [v, v, v, 1.0]);
+            let texel = crate::gpu_canvas::display_texels(format, None, &buf);
+            // The colour channels come before the alpha.
+            assert_eq!(texel[..texel.len() / 4 * 3].iter().all(|byte| *byte == 0), rounds_to_zero, "{format:?} {v}");
+            let look = super::ShaderLook {
+                key: 0,
+                encode_srgb: false,
+                format,
+                hdr: Some(super::hdr_factors([0.0, 0.1])),
+                table: super::LookTable::None,
+                warning: None,
+            };
+            let shown = f32::from(look.image(buf).pixels[0].r());
+            let canvas = if rounds_to_zero { 0.0 } else { linear_to_srgb(srgb_to_linear(v).powf(0.1)) * 255.0 };
+            assert!((shown - canvas).abs() <= 1.0, "{format:?} {v}: {shown} beside {canvas}");
+        }
     }
 
     /// The baked cells never drift from the screen's checkerboard: only quarter turns and whole scales have them.
