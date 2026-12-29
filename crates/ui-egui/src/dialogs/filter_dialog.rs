@@ -745,6 +745,39 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
         if command == "filter.stylize.oilPaint" && matches!(p.key.as_str(), "angle" | "shine") { p.enabled_when("lighting", true) } else { p }
     }
 
+    // Keep the values when switching designs. These conditions follow the styles in render2::picture_frame.
+    fn picture_frame_row(p: Param) -> Param {
+        let designs: &[&str] = match p.key.as_str() {
+            "lines" => &["waves", "zigzag", "doubleLine", "rope"],
+            "arrangement" => &[
+                "vineWithFlowers",
+                "vineWithLeaves",
+                "ivy",
+                "roses",
+                "daisies",
+                "berries",
+                "bamboo",
+                "waves",
+                "zigzag",
+                "dots",
+                "scallops",
+                "snowflakes",
+                "stars",
+                "hearts",
+            ],
+            "thickness" => {
+                &["vineWithFlowers", "vineWithLeaves", "ivy", "roses", "daisies", "berries", "waves", "zigzag", "rope", "scallops", "doubleLine", "snowflakes"]
+            }
+            "vineColor" => {
+                &["vineWithFlowers", "vineWithLeaves", "ivy", "roses", "daisies", "berries", "bamboo", "waves", "zigzag", "rope", "scallops", "doubleLine"]
+            }
+            "flowerColor" => &["vineWithFlowers", "roses", "berries", "dots", "doubleLine", "stars", "hearts"],
+            "leafColor" | "seed" => &["vineWithFlowers", "vineWithLeaves", "ivy", "roses", "daisies", "berries", "bamboo"],
+            _ => return p,
+        };
+        p.enabled_when_in("frame", designs.iter().copied())
+    }
+
     fn wave_limit_row(command: &str, p: Param) -> Param {
         if command != "filter.distort.wave" {
             return p;
@@ -821,6 +854,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
             p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
+            if command == PICTURE_FRAME {
+                p = picture_frame_row(p);
+            }
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
             if command == "layer.frame.convert"
