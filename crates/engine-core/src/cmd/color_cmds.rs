@@ -43,6 +43,8 @@ pub mod gradient_projection;
 mod gray32_to_rgb_fill_tests;
 mod profile_dither;
 #[cfg(test)]
+mod proof_default_working_cmyk_tests;
+#[cfg(test)]
 mod working_profile_file_tests;
 
 // ------------------------------------------------------------------ state
@@ -841,7 +843,19 @@ impl ColorState {
 
     /// Proofing state of a document (defaults: coated CMYK, relative colorimetric + BPC, off).
     pub fn proof(&self, doc: DocId) -> ProofView {
-        self.proofs.get(&doc).cloned().unwrap_or_else(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+        self.proofs.get(&doc).cloned().unwrap_or_else(|| self.default_proof())
+    }
+
+    /// The proofing state of a document without one of its own: the working CMYK of Color Settings, relative
+    /// colorimetric with black point compensation (#30841). The UI asks per frame, so the profile is the cached
+    /// converter's, neither read nor copied here.
+    fn default_proof(&self) -> ProofView {
+        let mut setup = ProofSetup::default();
+        // The default setup holds the built-in already; a converter for it would be made for nothing.
+        if self.settings.working_cmyk != Builtin::CoatedCmyk.id() {
+            setup.profile = Arc::clone(self.working_cmyk_converter().profile());
+        }
+        ProofView { setup, gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() }
     }
 
     /// The revision of every document's proofing state: it moves with each change to one.
@@ -856,7 +870,8 @@ impl ColorState {
     }
 
     pub(crate) fn proof_mut(&mut self, doc: DocId) -> &mut ProofView {
-        self.proofs.entry(doc).or_insert_with(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+        let default = self.default_proof();
+        self.proofs.entry(doc).or_insert(default)
     }
 
     /// Transform from the canvas texture values (the composite, `CanvasDisplay::source`) to
@@ -2369,8 +2384,17 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// Automation can't read a working space stored as a profile file (as in [`proof_setup`]): a document without a setup of
+/// its own is then proofed with the built-in profile, which the commands name in their result.
+fn keep_file_from_automation(s: &mut Session, id: DocId) {
+    if s.authorize.is_some() && s.color().proof_ref(id).is_none() && s.color().working_reads_file(None, ColorMode::Cmyk) {
+        s.color_mut().proofs.insert(id, ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() });
+    }
+}
+
 fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
+    keep_file_from_automation(s, id);
     let pv = s.color_mut().proof_mut(id);
     pv.enabled = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.enabled);
     Ok(json!({ "on": pv.enabled, "profile": pv.setup.profile.description }))
@@ -2379,6 +2403,7 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    keep_file_from_automation(s, doc.id);
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
     if let Some(t) = p.get("threshold").and_then(Value::as_f64) {
