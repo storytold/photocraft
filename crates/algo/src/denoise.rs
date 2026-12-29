@@ -177,21 +177,54 @@ fn guide_moments(g: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     moments
 }
 
+/// Local deviations, in levels, between which the extra smoothing of [`guided_luma`] fades out.
+const SPECK_DEVIATION: f32 = 24.0;
+const LINE_DEVIATION: f32 = 30.0;
+
+/// Variance of `g` in each window weighted by `alpha`, so hidden colour of transparent pixels does not count.
+/// Windows without coverage have none.
+fn covered_variance(g: &[f32], alpha: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut moments = Vec::with_capacity(g.len() * 3);
+    for (&v, &a) in g.iter().zip(alpha) {
+        let a = a.clamp(0.0, 1.0);
+        moments.extend_from_slice(&[a, a * v, a * v * v]);
+    }
+    box_blur_n(&mut moments, w, h, 3, r);
+    moments
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|m| {
+            if m[0] <= 1e-6 {
+                return 0.0;
+            }
+            let mean = m[1] / m[0];
+            (m[2] / m[0] - mean * mean).max(0.0)
+        })
+        .collect()
+}
+
 /// Self-guided luminance: mean(p) = mean(g), mean(g*p) = mean(g*g).
-fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
-    let line_variance = (36.0_f32 / 255.0).powi(2);
+/// `boost` (0 to 1) raises the noise allowance in flat regions; `alpha`, when given, keeps the colour of
+/// transparent pixels out of the variance that allowance is based on.
+fn guided_luma(g: &[f32], alpha: Option<&[f32]>, w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
+    let speck_variance = (SPECK_DEVIATION / 255.0).powi(2);
+    let line_variance = (LINE_DEVIATION / 255.0).powi(2);
+    let covered = if boost > 0.0 { alpha.map(|a| covered_variance(g, a, w, h, r)) } else { None };
     let mut ab = guide_moments(g, w, h, r);
-    for pair in ab.as_chunks_mut::<2>().0.iter_mut() {
+    for (i, pair) in ab.as_chunks_mut::<2>().0.iter_mut().enumerate() {
         let mean = pair[0];
         let covariance = pair[1] - mean * mean;
-        // Fit to #30177: at full boost keep at most a third of the local variation.
-        // A deviation of 24 levels still includes isolated specks. By 36 (a thin line
-        // on grey) leave the edge response alone.
-        let variance = covariance.max(0.0);
-        let mut denominator = variance + eps;
-        if boost > 0.0 && variance < line_variance {
-            let edge = crate::fxutil::smoothstep((24.0_f32 / 255.0).powi(2), line_variance, variance);
-            denominator += 2.0 * variance * boost * (1.0 - edge);
+        let mut denominator = covariance.max(0.0) + eps;
+        if boost > 0.0 {
+            // Fit to #30177: at full boost keep at most a third of the local variation.
+            // A deviation of 24 levels still includes isolated specks. By 30 (a thin line
+            // on grey) leave the edge response alone.
+            let variance = covered.as_ref().map_or(covariance.max(0.0), |c| c[i]);
+            if variance < line_variance {
+                let edge = crate::fxutil::smoothstep(speck_variance, line_variance, variance);
+                denominator += 2.0 * variance * boost * (1.0 - edge);
+            }
         }
         // Keep the original unclamped numerator, including roundoff below zero.
         let a = covariance / denominator;
@@ -283,6 +316,8 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
     if spec.jpeg {
         remove_blocks(&mut yv, win);
     }
+    let alpha: Option<Vec<f32>> =
+        (ctx.alpha && (s > 0.0 || sh > 0.0)).then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
     // Luminance: edge-preserving smoothing; Preserve Details shrinks the regularisation.
     if s > 0.0 {
         let r = (1.0 + spec.strength.clamp(0.0, 10.0) * 0.4).round() as usize;
@@ -292,7 +327,7 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         // mix in more of the result even at moderate strength. Both changes fade out
         // by the default Preserve Details setting.
         let boost = (1.0 - keep / 0.6).max(0.0).powi(2);
-        let d = guided_luma(&yv, ww, wh, r.min(MAX_LUMA_R), eps, boost);
+        let d = guided_luma(&yv, alpha.as_deref(), ww, wh, r.min(MAX_LUMA_R), eps, boost);
         let mix = s.sqrt();
         let k = mix + boost * mix * (1.0 - mix);
         for (v, dv) in yv.iter_mut().zip(d) {
@@ -306,7 +341,6 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
     if sh > 0.0 {
-        let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
         sharpen_luma(&mut yv, alpha.as_deref(), ww, wh, sh);
     }
     let mut res = src.crop(out);
@@ -403,7 +437,7 @@ mod tests {
                 for r in [0, 1, MAX_LUMA_R, MAX_CHROMA_R, 25] {
                     for eps in [0.000001, 0.0036] {
                         let expected = reference_guided(&g, &g, w, h, r, eps);
-                        let actual = guided_luma(&g, w, h, r, eps, 0.0);
+                        let actual = guided_luma(&g, None, w, h, r, eps, 0.0);
                         assert_bits(&actual, &expected);
                         for amount in [0.01, 0.45, 1.0] {
                             let mut actual_p = p.clone();

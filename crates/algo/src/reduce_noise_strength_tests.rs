@@ -40,12 +40,41 @@ fn smooth_noise_and_a_lone_dark_pixel_but_keep_a_line_an_edge_and_colour_differe
     assert!((low - 8.0).abs() < 1.5 && (high - 5.3).abs() < 1.0, "noise at strengths 3 and 10: {low}, {high}");
     assert!((at(72) - 100.0).abs() < 15.0, "dark speck at {}", at(72));
     assert!(at(48) > 215.0 && at(16) - at(15) > 170.0, "line {}, edge {} to {}", at(48), at(15), at(16));
-    for (s, keep) in [(6.0, 60.0), (10.0, 100.0)] {
-        assert!((input - noise(&run(s, keep), patch)).abs() < 2.0);
+    for (s, keep, least) in [(6.0, 60.0, 0.8), (10.0, 100.0, 0.2)] {
+        let gentle = noise(&run(s, keep), patch);
+        assert!(input - gentle > least && input - gentle < 2.0, "noise at {s}/{keep}: {gentle} from {input}");
     }
     for (a, b) in src.read_region(patch).as_chunks::<3>().0.iter().zip(full.read_region(patch).as_chunks::<3>().0) {
         for c in 1..3 {
             assert!(((a[c] - a[0]) - (b[c] - b[0])).abs() < 1.5 / 255.0);
         }
     }
+}
+
+#[test]
+fn keep_a_thin_line_on_uniform_grey() {
+    let area = Rect::new(0, 0, 60, 40);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    src.fill_rect(area, &[128.0 / 255.0; 3]);
+    src.fill_rect(Rect::new(30, 0, 31, 40), &[244.0 / 255.0; 3]);
+    let p = FilterParams::ReduceNoise { strength: 10.0, preserve_details: 0.0, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+    let out = apply(&src, &p, area, area, None);
+    let line = levels(&out.pixel(30, 20));
+    assert!(line > 220.0, "line {line}");
+}
+
+#[test]
+fn leave_no_dark_rim_where_an_opaque_shape_meets_transparency() {
+    let area = Rect::new(0, 0, 60, 40);
+    let mut src = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
+    src.fill_rect(area, &[0.0; 4]);
+    src.fill_rect(Rect::new(20, 10, 50, 30), &[48.0 / 255.0, 48.0 / 255.0, 48.0 / 255.0, 1.0]);
+    let run = |preserve_details| {
+        let p = FilterParams::ReduceNoise { strength: 2.0, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        apply(&src, &p, area, area, None)
+    };
+    let (low, normal) = (run(0.0), run(60.0));
+    let rim = |image: &Surface| levels(&image.pixel(20, 20)[..3]);
+    assert!(rim(&low) > rim(&normal) - 1.0, "rim {} against {}", rim(&low), rim(&normal));
+    assert!((levels(&low.pixel(35, 20)[..3]) - 48.0).abs() < 0.5);
 }
