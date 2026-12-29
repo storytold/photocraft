@@ -179,6 +179,12 @@ pub(crate) mod params {
         ParamFamily { check: Some(duplicate_layer_ui::check), ..ParamFamily::new(duplicate_layer_ui::owns, duplicate_layer_ui::run) },
         ParamFamily::new(snapshot_dialog::owns, snapshot_dialog::run),
         ParamFamily {
+            check: Some(crate::dialogs::bitmap_to_gray_dialog::check),
+            cancel: Some(filter_dialog::cancel),
+            document: Some(crate::dialogs::bitmap_to_gray_dialog::document),
+            ..ParamFamily::new(crate::dialogs::bitmap_to_gray_dialog::owns, crate::dialogs::bitmap_to_gray_dialog::run)
+        },
+        ParamFamily {
             document: Some(super::manage_missing_fonts::document),
             ..ParamFamily::new(super::manage_missing_fonts::owns, super::manage_missing_fonts::run)
         },
@@ -1301,6 +1307,7 @@ pub(crate) mod auto_align_ui;
 pub(crate) mod auto_blend_ui;
 pub(crate) mod auto_color_options;
 pub(crate) mod bitmap_dialog;
+pub(crate) mod bitmap_to_gray_dialog;
 pub mod blend_options;
 pub mod blur_pins;
 pub mod brush_preset_dialog;
