@@ -42,11 +42,15 @@ pub struct Budgets {
     pub transient_bytes: u64,
 }
 
+/// The largest share of the reachable memory ([`reachable_memory`]) the process may take, in percent; the rest stays
+/// for the system.
+pub const MAX_PROCESS_PERCENT: u8 = 95;
+
 /// Other applications and untiled buffers count against the same ceiling. Keep both system
 /// headroom and a working reserve; virtual address-space size is deliberately not treated as RSS.
 pub fn budgets(policy: Policy, sample: Snapshot, resident_tiles: u64) -> Budgets {
     let ceiling = match (policy.percent, sample.total_bytes) {
-        (Some(p), total) if total > 0 => total / 100 * u64::from(p.clamp(1, 95)),
+        (Some(p), total) if total > 0 => total / 100 * u64::from(p.clamp(1, MAX_PROCESS_PERCENT)),
         _ => policy.absolute_bytes,
     }
     .max(MIB);
@@ -63,14 +67,35 @@ pub fn budgets(policy: Policy, sample: Snapshot, resident_tiles: u64) -> Budgets
     Budgets { process_ceiling_bytes: ceiling, effective_process_bytes: effective, tile_bytes: tiles, transient_bytes: transient }
 }
 
-/// The total [`budgets`] sizes its percent ceiling and system headroom from. Under a memory
-/// cgroup tighter than the host, the host's installed memory is the wrong base: 5% of a 64 GiB
-/// host is more than a 1.5 GiB container can use, which left a 1 MiB budget that refused a
-/// filter on a 200x200 image (#18045). The process can reach at most what it holds plus what
-/// the cgroup still allows (`cgroup_room`), even when the host's own available memory is lower;
-/// without a readable finite cgroup limit the host total is kept.
-pub fn reachable_total(host_total: u64, process_resident: u64, cgroup_room: Option<u64>) -> u64 {
-    cgroup_room.map_or(host_total, |room| host_total.min(process_resident.saturating_add(room)))
+/// The memory a process can reach on a machine with `installed` bytes: its memory cgroup's limit
+/// where that is lower. Under a cgroup tighter than the host, the installed memory is the wrong
+/// base for a share: 5% of a 64 GiB host is more than a 1.5 GiB container can use, which left a
+/// 1 MiB budget that refused a filter on a 200x200 image (#18045). Without a readable finite
+/// cgroup limit it is the installed memory.
+pub fn reachable_total(installed: u64, cgroup_limit: Option<u64>) -> u64 {
+    cgroup_limit.map_or(installed, |limit| installed.min(limit))
+}
+
+/// The process's memory cgroup limit as last read; 0 before the first read, `u64::MAX` for none.
+static CGROUP_LIMIT: AtomicU64 = AtomicU64::new(0);
+
+fn remember_cgroup_limit(memory: &system::SystemMemory) -> u64 {
+    // At least 1: a total of 0 means unknown memory.
+    let limit = memory.cgroup_limit.unwrap_or(u64::MAX).max(1);
+    CGROUP_LIMIT.store(limit, Ordering::Relaxed);
+    limit
+}
+
+/// [`reachable_total`] of this process on a machine with `installed` bytes: the one total every
+/// share of memory is taken of, here ([`budgets`]) and in Preferences › Performance › Memory Usage
+/// with the limits it sets. Cheap to ask: the cgroup is read on the first call and then by each
+/// [`measure`], so a limit changed while the process runs is followed.
+pub fn reachable_memory(installed: u64) -> u64 {
+    let limit = match CGROUP_LIMIT.load(Ordering::Relaxed) {
+        0 => remember_cgroup_limit(&system::current()),
+        limit => limit,
+    };
+    reachable_total(installed, Some(limit))
 }
 
 static POLICY: Mutex<Policy> = Mutex::new(Policy { percent: None, absolute_bytes: 8 << 30 });
@@ -97,13 +122,15 @@ pub fn measure() -> Snapshot {
     s.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing().with_memory());
     // The shared detector bounds host memory by the process's cgroup and, on macOS, counts only
     // reclaimable pages. A constraint it could not read leaves sysinfo's host figure here.
-    let (available, cgroup_room) = match system::current() {
-        system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, cgroup_room, .. } => (ram, cgroup_room),
-        _ => (s.available_memory(), None),
+    let memory = system::current();
+    remember_cgroup_limit(&memory);
+    let available = match memory {
+        system::SystemMemory { available_ram: Some(ram), constraint_unreadable: false, .. } => ram,
+        _ => s.available_memory(),
     };
     let resident = s.process(pid).map_or(0, |p| p.memory());
     Snapshot {
-        total_bytes: reachable_total(s.total_memory(), resident, cgroup_room),
+        total_bytes: reachable_memory(s.total_memory()),
         available_bytes: available,
         process_resident_bytes: resident,
         process_virtual_bytes: s.process(pid).map_or(0, |p| p.virtual_memory()),
@@ -391,7 +418,7 @@ mod tests {
         let filter = 200 * 200 * 4 * 4 * 3;
         for policy in [Policy::default(), Policy { percent: Some(70), absolute_bytes: 8 << 30 }] {
             let s = Snapshot {
-                total_bytes: reachable_total(host, resident, Some(available)),
+                total_bytes: reachable_total(host, Some(resident + available)),
                 available_bytes: available,
                 process_resident_bytes: resident,
                 process_virtual_bytes: 0,
@@ -401,9 +428,9 @@ mod tests {
             assert!(b.effective_process_bytes <= resident + available, "never more than the cgroup allows: {b:?}");
         }
         // Without a cgroup the host's total still sizes the headroom.
-        assert_eq!(reachable_total(host, resident, None), host);
-        assert_eq!(reachable_total(1 << 30, 0, Some(4 << 30)), 1 << 30, "never above the host");
-        assert_eq!(reachable_total(u64::MAX, u64::MAX, Some(u64::MAX)), u64::MAX);
+        assert_eq!(reachable_total(host, None), host);
+        assert_eq!(reachable_total(1 << 30, Some(4 << 30)), 1 << 30, "never above the host");
+        assert_eq!(reachable_total(u64::MAX, Some(u64::MAX)), u64::MAX);
     }
     /// The CodeRabbit case on #18249: a 512 MiB container using 60 MiB on a 64 GiB host whose
     /// own `MemAvailable` (400 MiB) is below the container's remaining 452 MiB. The host's
@@ -414,7 +441,7 @@ mod tests {
         let (host, host_available, cgroup_room, resident) = (64u64 << 30, 400 * MIB, 452 * MIB, 60 * MIB);
         let filter = 200 * 200 * 4 * 4 * 3;
         let s = Snapshot {
-            total_bytes: reachable_total(host, resident, Some(cgroup_room)),
+            total_bytes: reachable_total(host, Some(resident + cgroup_room)),
             available_bytes: host_available,
             process_resident_bytes: resident,
             process_virtual_bytes: 0,

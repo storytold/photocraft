@@ -206,6 +206,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
                 density: 0.75,
                 feather: 0.0,
             }),
+            filter_mask_deleted: false,
             warp: Some(photocraft_geom::warp::Warp::custom(photocraft_geom::warp::BezierMesh::identity([0.0, 0.0, 48.0, 24.0], 2, 1), [0.0, 0.0, 48.0, 24.0])),
             stack_mode: Some(photocraft_doc::StackMode::Median),
             interpolation: Some(photocraft_geom::Interpolation::Nearest),
@@ -228,6 +229,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
             psd_raw: Some(blob(12, 8)),
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: Default::default(),
@@ -247,6 +249,7 @@ pub fn rich_doc(mode: ColorMode, depth: SampleType) -> Document {
     d.channels.push(AlphaChannel { spot: Some((Color::rgb(1.0, 0.0, 0.5), 0.7)), ..AlphaChannel::new("Spot", ch.clone()) });
     d.quick_mask = Some(AlphaChannel::new("Quick Mask", ch));
     d.quick_mask_unselected = true;
+    d.layout_comp = Some(3);
     d.mask_overlay = Some(photocraft_doc::MaskOverlay { color: Color::rgb(0.25, 0.5, 1.0), opacity: 0.75 });
     let mut pat = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U16, true));
     scribble(&mut pat, 21, false);

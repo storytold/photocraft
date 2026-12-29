@@ -1805,3 +1805,53 @@ fn text_without_paragraph_runs_is_marked_on_load() {
     assert_eq!(marks(0), [true]);
     assert!(marks(1).is_empty(), "a layer without text has no paragraph to mark");
 }
+
+/// A comp duplicated without being applied keeps the apply marker and the layout source apart. The
+/// manifest names the layout source as the applied comp, which is all an older build reads, and the
+/// marker next to it, so this build gets both back.
+#[test]
+fn a_duplicated_comp_keeps_marker_and_layout_source_apart() {
+    use photocraft_doc::LayerComp;
+
+    let comp = |id: u32, name: &str| LayerComp {
+        id,
+        name: name.into(),
+        comment: String::new(),
+        apply_visibility: true,
+        apply_position: true,
+        apply_appearance: true,
+        states: Vec::new(),
+    };
+    let mut doc = Document::new("Comps", photocraft_doc::Size::new(4, 3), ColorMode::Rgb, SampleType::U8);
+    doc.layer_comps = vec![comp(1, "A"), comp(2, "B"), comp(3, "B copy")];
+    // A supplied the layers, then B was duplicated.
+    doc.last_applied_comp = Some(3);
+    doc.layout_comp = Some(1);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    let manifest = read_manifest(&bytes).unwrap().document;
+    assert_eq!(manifest.last_applied_comp, Some(1), "an older build compares the layers with the comp they came from");
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), Some(1)));
+
+    // The document's own state supplied the layers: an older build sees no applied comp.
+    doc.layout_comp = Some(0);
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(read_manifest(&bytes).unwrap().document.last_applied_comp, None);
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), Some(0)));
+
+    // Without a layout source the marker is written as before.
+    doc.layout_comp = None;
+    let bytes = save_to_bytes(&doc, &SaveOptions::default()).unwrap();
+    assert_eq!(read_manifest(&bytes).unwrap().document.last_applied_comp, Some(3));
+    let loaded = load_from_bytes(&bytes).unwrap();
+    assert_eq!((loaded.last_applied_comp, loaded.layout_comp), (Some(3), None));
+
+    // An older build saved the file again and dropped what it does not know: the layout source stays
+    // the marked comp.
+    let mut json = serde_json::to_value(read_manifest(&save_to_bytes(&doc, &SaveOptions::default()).unwrap()).unwrap().document).unwrap();
+    json.as_object_mut().unwrap().remove("layout_comp");
+    json.as_object_mut().unwrap().remove("marked_comp");
+    let old: photocraft_format::manifest::DocM = serde_json::from_value(json).unwrap();
+    assert_eq!((old.last_applied_comp, old.layout_comp, old.marked_comp), (Some(3), None, None));
+}
