@@ -797,12 +797,30 @@ class Budget:
                 continue
             text.append(b)
             used += len(b)
+        if key in ("changed", "tests", "gone"):
+            self.unread += out
+        if key in ("docs", "libs"):
+            self.partly += out
+        self.put(title, text, out, len(blocks))
+
+    def add_diffs(self, key, title, diffs, each):
+        """`diffs`: (path, diff). `each` and `CAP[key]` count the characters of the diffs, not the headings. A diff over one of them is
+        cut there, and left out only when nothing remains; both are named."""
+        used, text, out = 0, [], []
+        for p, d in diffs:
+            most = min(each, CAP[key] - used)
+            if len(d) > most:
+                self.partly.append(f"{p} (after its first {most:,} characters)" if most else p)
+                if not most:
+                    out.append(p)
+                    continue
+            text.append(f"\n## {p}\n" + d[:most])
+            used += min(len(d), most)
+        self.put(title, text, out, len(diffs))
+
+    def put(self, title, text, out, of):
         if out:
-            self.cut.append(f"{title}: {len(out)} of {len(blocks)} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
-            if key in ("changed", "tests", "gone"):
-                self.unread += out
-            if key in ("docs", "scripts", "libs"):
-                self.partly += out
+            self.cut.append(f"{title}: {len(out)} of {of} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
         if text:
             self.parts.append(f"\n# {title}\n" + "\n".join(text))
 
@@ -892,13 +910,15 @@ def pack(ch, rules, only=None):
     for p in ch.files:
         if p not in ch.rs and p not in ch.gone and (ch.h.get(p) or p in ch.deleted) and not p.endswith(".lock"):
             d = rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)
-            code = p not in ch.deleted and not p.endswith((".md", ".txt", ".tsv", ".csv", ".json", ".svg", ".html", ".ftl", ".po"))
-            most = 50_000 if code else 5000  # code is read whole, texts in part
-            (scripts if code else docs).append(f"\n## {p}\n" + d[:most])
-            if len(d) > most:
-                b.partly.append(f"{p} (after its first {most:,} characters)")
+            if not p.endswith((".md", ".txt", ".tsv", ".csv", ".json", ".svg", ".html", ".ftl", ".po")):  # code is read whole
+                scripts.append((p, d))
+                continue
+            docs.append(f"\n## {p}\n" + d[:5000])  # texts in part
+            if len(d) > 5000:
+                b.partly.append(f"{p} (after its first 5,000 characters)")
     if only is None:  # further parts hold what is left of the Rust code
-        b.add("scripts", "Changed scripts, workflows and settings", scripts)
+        # deletions last: they must not take the room of code that stays
+        b.add_diffs("scripts", "Changed scripts, workflows and settings", sorted(scripts, key=lambda x: x[0] in ch.deleted), 50_000)
     b.add("docs", "Other changed files", docs)
 
     b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", s.libs().diff())
@@ -1353,12 +1373,13 @@ def look_up(ch, q, printed=None):
     kind, _, text = q.partition(" ")
     if kind not in ("fn", "grep", "readers"):  # a bare name
         kind, text = "readers", q
-    if not re.search(r"\w", text):
+    # quotes go before the name is cut out; an empty name or text would match every function or line. A text to find may be only symbols
+    name = re.sub(r"\W.*", "", text.strip().split("::")[-1].strip("\"'`")) if kind == "fn" else text.strip().strip("\"'`")
+    if not name.strip():
         return "(no text to search for)"
     libs = s.libs()
     in_libs = "and the pinned craft-libs" if libs.ok else "; craft-libs is not available at the pinned commit"
     if kind == "fn":
-        name = re.sub(r"\W.*", "", text.strip().split("::")[-1])
         rows = s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])
         for path, ln, _ in rows:
             if t.count("\n## ") == 2:
@@ -1422,10 +1443,12 @@ def fetch(ch, needs, cap=70_000, seen=None):
 
 def needs_answer(x):
     """Every confirmed finding that is not trivial, and an open one that would be major or change behaviour: about two more for each review. Of 22 later
-    findings of other reviewers that a result had named, 8 had stood among the open ones that asked for no answer (29 December 2026)."""
+    findings of other reviewers that a result had named, 8 had stood among the open ones that asked for no answer (29 December 2026).
+    The severity and kind of an `unclassified` one are placeholders, not a judgement: while it is open it asks for no answer."""
     if x.get("severity") == "trivial":
         return False
-    return x["verdict"] == "confirmed" or x["verdict"] == "open" and (x.get("severity") == "major" or x.get("severity") == "minor" and x.get("kind") == "behaviour")
+    return x["verdict"] == "confirmed" or x["verdict"] == "open" and not x.get("unclassified") \
+        and (x.get("severity") == "major" or x.get("severity") == "minor" and x.get("kind") == "behaviour")
 
 
 def result_key(res):
@@ -1604,7 +1627,7 @@ def one_part(ch, out, effort, model, settle):
 
 def decide(ch, out, effort, model, found, cost, settle=True):
     """Merge the raw findings and trace each: (results, raw findings)."""
-    res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour"} for f in found]
+    res = [{**f, "verdict": "open", "reason": f["why"], "fix": "", "severity": "minor", "kind": "behaviour", "unclassified": True} for f in found]
     if settle and found:
         lst = "\n".join(f"{i}. [{f['pass']}, {f['confidence']}] {f['path']}:{f['line']} {f['title']}\n   Trigger: {f['trigger']}\n   {f['why']}"
                         for i, f in enumerate(found, 1))
@@ -1612,7 +1635,8 @@ def decide(ch, out, effort, model, found, cost, settle=True):
         r, cost["settle"] = ask(out, SETTLE + lst + "\n\n# Code the passes asked for\n" + code, "results", effort, model)
         res = r
         used = {i for x in res for i in x["from"]}
-        res += [{**f, "from": [i], "verdict": "open", "severity": "minor", "kind": "behaviour", "reason": "not settled by the last call: " + f["why"], "fix": ""}
+        res += [{**f, "from": [i], "verdict": "open", "severity": "minor", "kind": "behaviour", "reason": "not settled by the last call: " + f["why"], "fix": "",
+                 "unclassified": True}
                 for i, f in enumerate(found, 1) if i not in used]
         gone = [x for x in res if x["verdict"] == "refuted"]
         if gone:
@@ -1639,6 +1663,8 @@ def decide(ch, out, effort, model, found, cost, settle=True):
                 for i in x["from"]:
                     if 0 < i <= len(more):
                         more[i - 1].update({f: x[f] for f in ("verdict", "severity", "kind", "trace", "reason", "fix", "need") if f == "need" or x.get(f)})
+                        if x.get("severity") and x.get("kind"):
+                            more[i - 1].pop("unclassified", None)
     return res, found
 
 
@@ -1670,13 +1696,16 @@ def write_result(ch, out, rules, res, found, cost):
         md.append(f"**{len(ask_for)} findings need an answer** before the hand-over: `rp.py answer {out} -` with one line each, `<id> fixed <how>`, `<id> wrong "
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
+    unjudged = [x for x in res if x["verdict"] == "open" and x.get("unclassified")]
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
+              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for and x not in unjudged]),
+              *([("Not classified (no call gave these a severity or kind, so they ask for no answer)", unjudged)] if unjudged else []),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")
         for x in rows:
-            md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}, {x['severity']}, {x['kind']}) {x['title']}\n  Trigger: {x['trigger']}\n"
+            what = "" if x in unjudged else f", {x['severity']}, {x['kind']}"  # of an unclassified one they are placeholders
+            md.append(f"- **#{x['id']} {x['path']}:{x['line']}** ({x['verdict']}{what}) {x['title']}\n  Trigger: {x['trigger']}\n"
                       + (f"  Trace: {x['trace']}\n" if x.get("trace") and x["verdict"] != "refuted" else "") + f"  {x['reason']}"
                       + (f"\n  Fix: {x['fix']}" if x["fix"] and x["verdict"] != "refuted" else ""))
     with open(os.path.join(out, "result.md"), "w", encoding="utf-8", newline="\n") as f:
