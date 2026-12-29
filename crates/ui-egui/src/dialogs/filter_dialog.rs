@@ -905,6 +905,13 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            if command == "filter.sharpen.smartSharpen" {
+                p = match p.key.as_str() {
+                    "amount" | "reduceNoise" => p.decimals(0),
+                    "radius" => p.decimals(1),
+                    _ => p,
+                };
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
