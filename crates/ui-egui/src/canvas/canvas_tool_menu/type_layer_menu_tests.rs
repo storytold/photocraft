@@ -251,3 +251,16 @@ fn rejected_faux_style_edit_leaves_new_type_defaults_untouched() {
     assert!(choose_type(&mut app, &ctx, FAUX_BOLD, false).is_err());
     assert!(!app.ui.tool_options.type_style_defaults.contains_key("fauxBold"));
 }
+
+/// Lock All greys Blending Options… in the Layer menu (#30522). The canvas menus were not measured and keep the row.
+#[test]
+fn layer_style_stays_live_on_a_locked_layer() {
+    let (mut app, id) = app_with_type();
+    app.run("layer.setProps", json!({"layer": id, "locks": {"all": true}})).unwrap();
+    assert!(!crate::menus::is_enabled(&app, super::LAYER_STYLE));
+    let over_type = open_over_type(&mut app);
+    assert!(super::entry_enabled(&app, &over_type, super::LAYER_STYLE), "over the type");
+    assert!(open_here(&mut app, Tool::Count, [16.0, 16.0]));
+    let layer_menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(super::entry_enabled(&app, &layer_menu, super::LAYER_STYLE), "the Count tool's layer menu");
+}

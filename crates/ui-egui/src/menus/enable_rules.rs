@@ -433,6 +433,14 @@ pub(crate) fn layer_mask_menu_blocks(app: &crate::PhotocraftApp, id: &str) -> bo
         && app.session.active().is_some_and(|st| st.selected_layers().len() > 1 || st.active_layer.and_then(|a| st.doc.layer(a)).is_none_or(|l| l.locks.all))
 }
 
+/// Whether Layer › Layer Style greys Blending Options… and Global Light… for a single selected layer with a Lock All of
+/// its own (#30522). Only the Layer menu greys: the canvas and Layers panel menus, a double-click on the layer's row and
+/// scripts were not measured.
+pub(crate) fn layer_style_menu_blocks(app: &crate::PhotocraftApp, id: &str) -> bool {
+    matches!(id, "layer.layerStyle.blendingOptions" | "layer.layerStyle.globalLight")
+        && app.session.active().is_some_and(|st| st.selected_layers().len() < 2 && st.active_layer.and_then(|a| st.doc.layer(a)).is_some_and(|l| l.locks.all))
+}
+
 /// Puppet Warp, Perspective Warp and Content-Aware Scale work on one layer: with two or more
 /// layers selected the reference greys them, including layers inside a group (#18501, #20025), a
 /// group plus a layer, and a layer with a linked partner.

@@ -1138,6 +1138,7 @@ fn effect_common_mut(e: &mut Effect) -> Option<&mut photocraft_doc::FxCommon> {
 /// effect's blend mode and opacity. Shadows/glows/outer strokes go below the layer; inner effects
 /// and overlays go above it, clipped to it. The layer keeps its pixels and loses its effects.
 fn create_layer(s: &mut Session, p: &Value) -> Result<Value> {
+    crate::layer_style::check_style_target_unlocked(s, p)?;
     let id = layer_param(s, p)?;
     let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let canvas = doc.bounds();
@@ -1612,7 +1613,14 @@ pub fn specs() -> Vec<CommandSpec> {
             global_light_enabled,
             global_light
         ),
-        spec!("layer.layerStyle.createLayer", "Create Layer", ["Layer", "Layer Style"], r##"{"layer":id?}"##, has_effects, create_layer),
+        spec!(
+            "layer.layerStyle.createLayer",
+            "Create Layer",
+            ["Layer", "Layer Style"],
+            r##"{"layer":id?}"##,
+            |s| has_effects(s).and_then(|()| crate::layer_style::style_target_unlocked(s)),
+            create_layer
+        ),
         spec!(
             "layer.layerStyle.scaleEffects",
             "Scale Effects…",

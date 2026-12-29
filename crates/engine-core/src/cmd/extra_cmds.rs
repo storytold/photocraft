@@ -1831,6 +1831,7 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"layer":id?,"allowGroups":bool=true} (no layer: every selected layer but the Background; false skips groups, refusing if none remain)"##,
             |s| {
                 has_layer(s)?;
+                crate::layer_style::style_target_unlocked(s)?;
                 s.style_clipboard.as_ref().map(|_| ()).ok_or_else(|| "no layer style has been copied".into())
             },
             |s, p| {
@@ -1844,6 +1845,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         });
                     }
                 };
+                crate::layer_style::check_style_target_unlocked(s, p)?;
                 let mut ids = style_targets(s, p, |_| true)?;
                 if !allow_groups {
                     // Apply this after resolution: the shared helper keeps single targets verbatim.
