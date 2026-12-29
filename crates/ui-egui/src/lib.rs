@@ -1232,6 +1232,8 @@ mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smart_sharpen_noise_unit_tests;
 #[cfg(test)]
+mod smart_sharpen_slider_rounding_tests;
+#[cfg(test)]
 mod smudge_alt_finger_tests;
 #[cfg(test)]
 mod spherize_range_alert_tests;
