@@ -533,8 +533,15 @@ class and `From` refers to the current selection (`Chnl.fsel`). The optional
 `Tlrn` value uses pixels (`#Pxl`). Playback defaults to 2 pixels when the key is
 absent and limits supplied values to 0.5–10 pixels. Saving an unchanged step
 preserves the original descriptor, including key order, names, omitted tolerance
-and values outside that range. Other units, plain numbers, unknown keys and
-repeated keys leave the step unsupported and preserve it for export.
+and values outside that range. A step imported with the string event `make` or
+a localised panel name also keeps that event and name. Other units, plain
+numbers, unknown keys and repeated keys leave the step unsupported and preserve
+it for export.
+
+A step made in PhotoCraft with `select.toWorkPath` saves as Make when its
+`tolerance` is absent, `null` (the default) or a number a double holds exactly.
+Any other parameters, such as an integer above 2^53 that a double rounds or an
+extra key, save as PhotoCraft's own command event with the parameters unchanged.
 
 ### Type Create Work Path recordings
 

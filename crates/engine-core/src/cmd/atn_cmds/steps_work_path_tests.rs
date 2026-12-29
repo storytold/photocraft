@@ -9,7 +9,11 @@ fn make_path() -> Descriptor {
 }
 
 fn load(d: Descriptor) -> Imported {
-    let item = AtnItem { event: AtnEvent::Code(*b"Mk  "), dictionary: b"Make".to_vec(), descriptor: Some(d), ..Default::default() };
+    load_as(AtnEvent::Code(*b"Mk  "), b"Make".to_vec(), d)
+}
+
+fn load_as(event: AtnEvent, dictionary: Vec<u8>, d: Descriptor) -> Imported {
+    let item = AtnItem { event, dictionary, descriptor: Some(d), ..Default::default() };
     let action = AtnAction { name: UnicodeString::new_nul("Trace"), items: vec![item], ..Default::default() };
     let bytes = atn::write(&AtnFile { name: UnicodeString::new_nul("Paths"), actions: vec![action], ..Default::default() }).unwrap();
     import(&bytes).unwrap()
@@ -95,4 +99,60 @@ fn an_edited_tolerance_takes_precedence_over_the_original_descriptor() {
     let bytes = export("Paths", &[&action], &[], false).unwrap().0;
     let back = import(&bytes).unwrap();
     assert_eq!(back.actions[0].steps[0].params["tolerance"], 1.25);
+}
+
+#[test]
+fn a_string_event_and_a_localised_name_survive_an_unchanged_round_trip() {
+    let mut d = make_path().with("Tlrn", px(3.0));
+    d.items.reverse();
+    let name = "作成".as_bytes().to_vec();
+    let mut loaded = load_as(AtnEvent::name("make"), name.clone(), d.clone());
+    assert!(loaded.unsupported.is_empty());
+    let action = loaded.actions.remove(0);
+    assert_eq!(action.steps[0].command, COMMAND);
+    let saved = atn::parse(&export("Paths", &[&action], &[], false).unwrap().0).unwrap();
+    let item = &saved.actions[0].items[0];
+    assert_eq!(item.event, AtnEvent::name("make"));
+    assert_eq!(item.dictionary, name);
+    assert_eq!(item.descriptor.as_ref().unwrap().to_bytes(), d.to_bytes());
+
+    // The canonical event keeps no extra metadata.
+    let canonical = load(make_path()).actions.remove(0);
+    assert!(canonical.steps[0].params.as_object().unwrap().keys().all(|key| key == "_atnSelectionPathDescriptor" || key == "tolerance"));
+    assert!(canonical.steps[0].params.get("_atnSelectionPathEvent").is_none());
+
+    // Metadata that no longer names the Make event is refused, not written.
+    let mut forged = action.clone();
+    forged.steps[0].params["_atnSelectionPathEvent"] =
+        json!({"event": "Dlt ", "eventKind": "code", "dictionary": photocraft_paint::tile::b64_encode(b"Delete")});
+    assert!(export("Paths", &[&forged], &[], false).is_err());
+}
+
+#[test]
+fn native_steps_the_make_mapping_cannot_express_are_still_saved() {
+    let cases = [
+        (json!({"tolerance": null}), true),
+        (json!({"tolerance": 9007199254740992_u64}), true),
+        (json!({"tolerance": 9007199254740993_u64}), false),
+        (json!({"tolerance": -9007199254740993_i64}), false),
+        (json!({"tolerance": u64::MAX}), false),
+        (json!({"tolerance": "3"}), false),
+        (json!({"tolerance": 3, "extra": true}), false),
+    ];
+    for (params, as_make) in cases {
+        let action = Action::new("Trace".to_string(), vec![(COMMAND.to_string(), params.clone()).into()]);
+        let (bytes, skipped) = export("Paths", &[&action], &[], false).unwrap();
+        assert!(skipped.is_empty(), "{params}");
+        let parsed = atn::parse(&bytes).unwrap();
+        assert_eq!(parsed.actions[0].items[0].event == AtnEvent::Code(*b"Mk  "), as_make, "{params}");
+        let back = import(&bytes).unwrap();
+        assert!(back.unsupported.is_empty(), "{params}");
+        let step = &back.actions[0].steps[0];
+        assert_eq!(step.command, COMMAND, "{params}");
+        if !as_make {
+            assert_eq!(step.params, params);
+        }
+    }
+    let kept = Action::new("Trace".to_string(), vec![(COMMAND.to_string(), json!({"_atnSelectionPathDescriptor": "!", "tolerance": 3})).into()]);
+    assert!(export("Paths", &[&kept], &[], false).is_err());
 }
