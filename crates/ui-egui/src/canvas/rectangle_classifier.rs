@@ -1,4 +1,4 @@
-//! Bounded identification of finite, fully selected rectangles.
+//! Bounded identification of the finite, fully selected rectangles whose inside test is shifted at 100% zoom (#18123).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -12,6 +12,12 @@ struct TileStats {
     bounds: Rect,
     count: u64,
     binary: bool,
+}
+
+/// Is a hard rectangle with these bounds tested one pixel left and up? Not a line one pixel wide or high: the shifted
+/// test would read the empty pixel beside it and miss the line itself (#33023).
+pub(super) fn takes_shift(bounds: Rect) -> bool {
+    bounds.width() > 1 && bounds.height() > 1
 }
 
 /// One immutable mask snapshot, scanned at most `budget` stored tiles per step.
@@ -57,7 +63,7 @@ impl RectangleScan {
         }
         for _ in 0..budget {
             let Some((&coord, tile)) = self.surface.tile_after(self.after) else {
-                let result = !self.bounds.is_empty() && self.count == u64::from(self.bounds.width()) * u64::from(self.bounds.height());
+                let result = takes_shift(self.bounds) && self.count == u64::from(self.bounds.width()) * u64::from(self.bounds.height());
                 self.terminal = Some(result);
                 return Ok(Some(result));
             };
@@ -136,6 +142,9 @@ mod tests {
             assert!(!finish(&mut RectangleScan::new(irregular)));
         }
         assert!(!finish(&mut RectangleScan::new(mask())));
+        let mut line = mask();
+        line.fill_rect(Rect::new(249, 0, 250, 600), &[1.0]);
+        assert!(!finish(&mut RectangleScan::new(line)), "a lone line keeps the plain test (#33023)");
         let inverted = Surface::with_default(s.format(), &[1.0]);
         assert!(!finish(&mut RectangleScan::new(inverted)));
     }

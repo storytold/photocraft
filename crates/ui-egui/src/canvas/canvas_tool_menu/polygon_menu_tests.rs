@@ -70,24 +70,9 @@ fn work_path() -> Box<PhotocraftApp> {
     app
 }
 
-/// Copy Fill and Paste Fill over a pixel layer follow the rule every shape tool's menu shares
-/// (`rectangle_menu_tests::pixel_fill_rows_greyed`): read from the Line tool's menu.
-fn pixel_fill_rows_greyed() -> bool {
-    let mut app = pixel_layer(Tool::Line);
-    assert!(open_here(&mut app, Tool::Line, [10.0, 10.0]));
-    let menu = app.ui.canvas_tool_menu.clone().unwrap();
-    !available(&app, &menu, "path.style.copyFill")
-}
-
-/// The labels of `spec` in `greyed`, in menu order, plus Copy Fill and Paste Fill when `pixel` and
-/// [`pixel_fill_rows_greyed`].
-fn greyed_rows(spec: &str, greyed: &[&str], pixel: bool) -> Vec<String> {
-    let fill = pixel && pixel_fill_rows_greyed();
-    menu(spec)
-        .into_iter()
-        .flatten()
-        .filter(|label| greyed.contains(&label.as_str()) || (fill && matches!(label.as_str(), "Copy Fill" | "Paste Fill")))
-        .collect()
+/// The labels of `spec` in `greyed`, in menu order.
+fn greyed_rows(spec: &str, greyed: &[&str]) -> Vec<String> {
+    menu(spec).into_iter().flatten().filter(|label| greyed.contains(&label.as_str())).collect()
 }
 
 fn pick_row(h: &mut Harness<'static, Box<PhotocraftApp>>, label: &str) {
@@ -117,7 +102,7 @@ fn over_a_polygon_layer_the_menu_is_the_same_off_and_inside_the_polygon() {
         assert!(h.state().session.path_fill_clipboard.is_some(), "the layer's fill is copied");
         let entries = entries_at(&mut h, POLYGON, at);
         let measured = [&["Fill Path…", "Stroke Path…", "Rasterize Layer Style", "Rasterize Vector Mask"][..], &UNITE, &["Paste Complete Stroke"]].concat();
-        assert_eq!(greyed(&entries), greyed_rows(SHAPE_LAYER_MENU, &measured, false), "{at:?}");
+        assert_eq!(greyed(&entries), greyed_rows(SHAPE_LAYER_MENU, &measured), "{at:?}");
     }
 }
 
@@ -134,7 +119,7 @@ fn in_path_mode_over_two_polygons_the_menu_reads_subpath_and_greys_as_measured()
             &["Copy Complete Stroke", "Paste Complete Stroke"],
         ]
         .concat();
-        assert_eq!(greyed(&entries), greyed_rows(WORK_PATH_MENU, &measured, true), "{at:?}");
+        assert_eq!(greyed(&entries), greyed_rows(WORK_PATH_MENU, &measured), "{at:?}");
     }
 }
 
