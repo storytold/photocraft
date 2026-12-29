@@ -512,7 +512,7 @@ impl ColorState {
 
     /// Whether the working space `spec` of `space` can be read without a long wait (a built-in always can).
     fn working_file_answers(&self, space: ColorSpace, spec: &str) -> bool {
-        let (answered, hold) = if spec_is_path(spec) { crate::silent_path::answers(spec) } else { (true, None) };
+        let (answered, hold) = if names_a_file(spec) { crate::silent_path::answers(spec) } else { (true, None) };
         let held = match space {
             ColorSpace::Rgb => self.held.first(),
             ColorSpace::Cmyk => self.held.get(1),
@@ -540,7 +540,7 @@ impl ColorState {
     /// The [`FileStamp`] of the working space `spec` of `space` when it names an ICC file (as `resolve_profile` reads it)
     /// that exists and answers.
     fn file_stamp(&self, space: ColorSpace, spec: &str) -> Option<FileStamp> {
-        if !self.working_file_answers(space, spec) || !spec_is_path(spec) {
+        if !self.working_file_answers(space, spec) || !names_a_file(spec) {
             return None;
         }
         let m = std::fs::metadata(spec).ok()?;
@@ -551,7 +551,7 @@ impl ColorState {
     /// does. A command that writes pixels or a profile tag from a working space calls this first, so the built-in
     /// profile that stands in for a slow file never ends up in its result.
     pub(crate) fn await_working(&self, spec: Option<&str>, mode: ColorMode) {
-        if let Some(path) = working_space_named(spec, mode).and_then(|space| self.settings.working_spec(space)).filter(|path| spec_is_path(path)) {
+        if let Some(path) = working_space_named(spec, mode).and_then(|space| self.settings.working_spec(space)).filter(|path| names_a_file(path)) {
             crate::silent_path::wait_for(path);
         }
     }
@@ -580,7 +580,7 @@ impl ColorState {
         let Some(space) = working_space_named(spec, mode) else { return false };
         // As `resolve_profile` reads it: a stale id that is neither built in nor a path reads
         // nothing (`working` falls back to the built-in default).
-        self.settings.working_spec(space).is_some_and(|working| Builtin::from_id(working).is_none() && spec_is_path(working))
+        self.settings.working_spec(space).is_some_and(names_a_file)
     }
 
     /// The working RGB "Monitor Color" sets, with Monitor Profile at `monitor_profile`: that
@@ -725,9 +725,9 @@ impl ColorState {
     }
 
     /// The working space of `mode` that a profile file holds, from the bytes `file` a caller with limited file access
-    /// read of it; `None` when it can't be one. The file itself is not read here.
+    /// read of it; `None` when it can't be one, or no document could be converted to it. The file itself is not read here.
     pub fn working_from_file(&self, mode: ColorMode, file: &[u8]) -> Option<Arc<Profile>> {
-        Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, mode_space(mode)))
+        Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, mode_space(mode)) && p.pcs_to_device(self.settings.intent()).is_ok())
     }
 
     /// [`ColorState::open_policy`] for a document with a usable embedded profile and the working space `working`, or the
@@ -769,10 +769,11 @@ impl ColorState {
                     }
                     Policy::Preserve | Policy::Convert => match convert_document(doc, &working, self.settings.intent(), self.settings.bpc) {
                         Ok(()) => "converted",
-                        Err(_) => "kept",
+                        Err(_) => "failed",
                     },
                 };
-                let report = merge(base, json!({"action": action, "ask": self.settings.ask_on_mismatch}));
+                let report = if action == "failed" { json!({"action": "kept", "failed": true}) } else { json!({"action": action}) };
+                let report = merge(base, merge(report, json!({"ask": self.settings.ask_on_mismatch})));
                 if input_only { merge(report, json!({"inputOnly": true})) } else { report }
             }
             None => {
@@ -1266,6 +1267,12 @@ fn working_space_named(spec: Option<&str>, mode: ColorMode) -> Option<ColorSpace
         Some("working-gray" | "workingGray") => ColorSpace::Gray,
         Some(_) => return None,
     })
+}
+
+/// Whether the working space `spec` is read from a file. The names of the built-in profiles are recognized without their
+/// punctuation, so one can look like a path (`/display/p3`).
+fn names_a_file(spec: &str) -> bool {
+    Builtin::from_id(spec).is_none() && spec_is_path(spec)
 }
 
 /// Whether [`resolve_profile`] reads a spec that is not a built-in profile from the filesystem.

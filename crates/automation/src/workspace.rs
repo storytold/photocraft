@@ -215,7 +215,7 @@ impl AuthorizedWorkspace {
         let mut not_found = None;
         for root in &self.read {
             let Some(relative) = scoped_path(path, root)? else { continue };
-            match root.dir.open(&relative) {
+            match root.dir.open_with(&relative, &reading()) {
                 Ok(file) => return Ok((file, root)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => not_found = Some(error),
                 Err(error) => return Err(file_error("read", path, error)),
@@ -473,11 +473,9 @@ fn font_stamp(metadata: &cap_std::fs::Metadata) -> photocraft_engine::document_f
     photocraft_engine::document_fonts::Stamp::new(metadata.len(), metadata.modified().ok().map(|t| t.into_std()), id)
 }
 
-/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
-/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
-/// larger than a document font may be. The open does not wait on a FIFO or device that has no
-/// writer; the regular-file check on the opened handle then refuses it.
-fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+/// How a file is opened for reading: without waiting on a FIFO or device that has no writer, which the regular-file check
+/// on the opened handle then refuses.
+fn reading() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -485,7 +483,15 @@ fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts
         use cap_std::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32);
     }
-    let mut file = dir.open_with(path, &options).ok()?;
+    options
+}
+
+/// One regular font file at `path` below `dir`, if the file opened is still the one `stamp`
+/// describes (taken from the handle, so a file replaced after the scan is refused) and it is no
+/// larger than a document font may be. The open does not wait on a FIFO or device that has no
+/// writer; the regular-file check on the opened handle then refuses it.
+fn read_font_in(dir: &Dir, path: &Path, stamp: photocraft_engine::document_fonts::Stamp) -> Option<Vec<u8>> {
+    let mut file = dir.open_with(path, &reading()).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || font_stamp(&metadata) != stamp || metadata.len() > photocraft_engine::document_fonts::MAX_FILE_BYTES {
         return None;

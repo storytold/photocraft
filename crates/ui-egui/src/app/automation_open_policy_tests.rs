@@ -11,7 +11,20 @@ use photocraft_engine::color_cmds::ColorExt;
 fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(photocraft_doc::Document, Vec<String>)> {
     let mut s = photocraft_engine::Session::new();
     s.execute("file.new", json!({"width": 4, "height": 4, "background": "#ab2323", "depth": if name.starts_with("linear") { 32 } else { 8 }}))?;
-    s.execute("edit.assignProfile", json!({"profile": name.trim_end_matches(".psd")}))?;
+    match name {
+        "indexed.psd" => {
+            s.execute("edit.assignProfile", json!({"profile": "adobe-rgb-compat"}))?;
+            s.execute("image.mode.indexedColor", json!({"palette": "exact"}))?;
+        }
+        "duotone.psd" => {
+            s.execute("image.mode.grayscale", json!({}))?;
+            s.execute("edit.assignProfile", json!({"profile": "gray-gamma-2.2"}))?;
+            s.execute("image.mode.duotone", json!({"type": "monotone"}))?;
+        }
+        _ => {
+            s.execute("edit.assignProfile", json!({"profile": name.trim_end_matches(".psd")}))?;
+        }
+    }
     Ok((photocraft_doc::Document::clone(&s.active().unwrap().doc), Vec::new()))
 }
 
@@ -23,9 +36,13 @@ fn app(policy: &str, root: &std::path::Path) -> Box<PhotocraftApp> {
         automation_read: Some(Box::new(move |path: &str| {
             let asked = std::path::Path::new(path);
             if asked.is_absolute() && !asked.starts_with(&root) {
-                return Err(photocraft_engine::EngineError::Other("outside the read root".into()));
+                use photocraft_engine::error::AutomationErrorCode::PathNotAuthorized;
+                return Err(photocraft_engine::EngineError::Automation { code: PathNotAuthorized, message: "outside the read root".into() });
             }
-            let bytes = std::fs::read(asked).unwrap_or_else(|_| b"x".to_vec());
+            let bytes = match std::fs::read(asked) {
+                Err(error) if asked.is_absolute() => return Err(photocraft_engine::EngineError::Other(error.to_string())),
+                read => read.unwrap_or_else(|_| b"x".to_vec()),
+            };
             // The path leads elsewhere right after the read: only what was read may count.
             if asked.extension().is_some_and(|ext| ext == "icc") {
                 std::fs::write(asked, Builtin::AdobeRgbCompat.profile().to_bytes().as_slice()).unwrap();
@@ -149,4 +166,54 @@ fn a_linear_32_bit_document_opens_without_a_warning() {
         let reply = open(&mut app, "linear-srgb.psd");
         assert_eq!((&reply["profile"]["action"], &reply["warnings"]), (&json!("kept"), &json!([])), "{policy}");
     }
+}
+
+/// The only warning of `reply`.
+fn warning(reply: &Value) -> &str {
+    let [warning] = reply["warnings"].as_array().unwrap().as_slice() else { panic!("one warning: {reply}") };
+    warning.as_str().unwrap()
+}
+
+/// Converting an Indexed or Duotone document would drop its color table or its inks: it stays as it is.
+#[test]
+fn a_document_with_a_color_table_or_inks_is_not_converted() {
+    use photocraft_doc::ColorMode;
+    for (file, mode) in [("indexed.psd", ColorMode::Indexed), ("duotone.psd", ColorMode::Duotone)] {
+        let mut app = app("convert", std::path::Path::new("/automation-root"));
+        app.run("edit.colorSettings", json!({"policyGray": "convert", "workingGray": "dot-gain-20-compat"})).unwrap();
+        let reply = open(&mut app, file);
+        assert_eq!(app.session.active().unwrap().doc.mode, mode, "{reply}");
+        assert_eq!(reply["profile"]["action"], json!("kept"), "{reply}");
+        assert!(warning(&reply).contains("lose"), "{reply}");
+    }
+}
+
+/// A missing file is not reported as one outside the folder, and a path counts from the app's working folder.
+#[test]
+fn a_missing_file_and_a_relative_path_are_told_apart_from_a_refused_one() {
+    let root = std::env::current_dir().unwrap();
+    let folder = tempfile::tempdir_in(&root).unwrap();
+    let relative = folder.path().strip_prefix(&root).unwrap().join("working.icc");
+    let opened = |spec: &std::path::Path, read_root: &std::path::Path| {
+        let mut app = app("convert", read_root);
+        app.session.color_mut().settings.working_rgb = spec.to_string_lossy().into_owned();
+        open(&mut app, "adobe-rgb-compat.psd")
+    };
+    let missing = opened(&folder.path().join("none.icc"), folder.path());
+    assert!(warning(&missing).contains("can't be read"), "{missing}");
+    std::fs::write(folder.path().join("working.icc"), Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    let refused = opened(&relative, std::path::Path::new("/automation-root"));
+    assert!(warning(&refused).contains("outside"), "{refused}");
+    let read = opened(&relative, folder.path());
+    assert_eq!((&read["profile"]["action"], &read["warnings"]), (&json!("converted"), &json!([])), "{read}");
+}
+
+/// Preserve needs no working space, so its file is not read: here that would be reported.
+#[test]
+fn preserve_does_not_read_the_working_space_file() {
+    let root = tempfile::tempdir().unwrap();
+    let mut app = app("preserve", root.path());
+    app.session.color_mut().settings.working_rgb = root.path().join("none.icc").to_string_lossy().into_owned();
+    let reply = open(&mut app, "adobe-rgb-compat.psd");
+    assert_eq!((&reply["profile"]["action"], &reply["warnings"]), (&json!("kept"), &json!([])), "{reply}");
 }

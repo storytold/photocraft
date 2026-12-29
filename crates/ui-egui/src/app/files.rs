@@ -12,6 +12,14 @@ use crate::{dds_options_ui, jpeg_options_ui, pdf_options_ui, targa_options_ui, t
 pub(crate) const FILE_IN_QUESTION: &str =
     "another document may just have been saved over this document's file; try again once both files can be read, or save it under a new name";
 
+/// Why automation got no working space from its profile file.
+enum ProfileRead {
+    /// The automation read folders do not hold it.
+    Denied,
+    /// It is missing, no regular file, or could not be read.
+    Failed,
+}
+
 impl PhotocraftApp {
     /// Record `path` as the most-recently-opened file (File › Open Recent): de-duplicated, newest
     /// first, capped at Preferences › File Handling › Recent File List Contains. The list lives in
@@ -282,40 +290,67 @@ impl PhotocraftApp {
             return json!({"action": if doc.icc_profile.is_none() { "untagged" } else { "kept" }});
         };
         let policy = self.session.color().settings.policy(doc.mode);
-        let file = self.session.color().working_reads_file(None, doc.mode).then(|| self.session.color().working_space_spec(doc.mode).map(str::to_owned));
-        let file = file.flatten().map(|path| self.automation_read_profile(&path));
         // Preserve changes only a profile a document can't be in, which it converts.
         let policy_counts = (policy != photocraft_engine::color_cmds::Policy::Preserve || !embedded.can_be_destination())
             && !photocraft_engine::color_cmds::opens_linear(doc, &embedded);
-        if matches!(file, Some(None)) {
-            if policy_counts {
-                let refused = tl!("The color policy was not applied: the working space in Color Settings is a profile file outside the automation read folder");
-                warnings.push(refused.to_string());
-            }
-            return json!({"action": "kept", "embedded": embedded.description, "policy": policy.id()});
-        }
-        // The bytes just read: opening the path again could reach another file by now.
+        let kept = json!({"action": "kept", "embedded": embedded.description, "policy": policy.id()});
+        let file = self.session.color().working_reads_file(None, doc.mode).then(|| self.session.color().working_space_spec(doc.mode).map(str::to_owned));
+        // An Indexed document would become RGB and a Duotone one Gray: automation can't be asked whether to lose the colors.
+        let whole = matches!(doc.mode, photocraft_doc::ColorMode::Indexed | photocraft_doc::ColorMode::Duotone).then(|| doc.clone());
         let mut report = match file.flatten() {
-            Some(bytes) => {
-                let working = self.session.color().working_from_file(doc.mode, &bytes);
-                if working.is_none() && policy_counts {
-                    let unusable = tl!("The profile file of the working space in Color Settings can't be used: the default working space was used instead");
-                    warnings.push(unusable.to_string());
+            // The file is not needed when the policy changes nothing.
+            Some(_) if !policy_counts => return kept,
+            Some(path) => match self.automation_read_profile(&path) {
+                // The bytes just read: opening the path again could reach another file by now.
+                Ok(bytes) => {
+                    let working = self.session.color().working_from_file(doc.mode, &bytes);
+                    if working.is_none() {
+                        let unusable = tl!("The profile file of the working space in Color Settings can't be used: the default working space was used instead");
+                        warnings.push(unusable.to_string());
+                    }
+                    self.session.color().open_policy_with(doc, working)
                 }
-                self.session.color().open_policy_with(doc, working)
-            }
+                Err(ProfileRead::Denied) => {
+                    let refused =
+                        tl!("The color policy was not applied: the working space in Color Settings is a profile file outside the automation read folder");
+                    warnings.push(refused.to_string());
+                    return kept;
+                }
+                Err(ProfileRead::Failed) => {
+                    let missing = tl!("The color policy was not applied: the profile file of the working space in Color Settings can't be read");
+                    warnings.push(missing.to_string());
+                    return kept;
+                }
+            },
             None => self.session.color().open_policy(doc, true),
         };
+        if report["action"] == "converted"
+            && let Some(whole) = whole
+        {
+            *doc = whole;
+            report["action"] = json!("kept");
+            let skipped = tl!("The color policy was not applied: converting the document would lose its color table or its duotone inks");
+            warnings.push(skipped.to_string());
+        } else if report["failed"] == true {
+            warnings.push(tl!("The document could not be converted to the working space: it keeps its profile").to_string());
+        }
         if let Some(report) = report.as_object_mut() {
             report.remove("ask");
+            report.remove("failed");
         }
         report
     }
 
-    /// The file at the absolute path `path`, when the automation read folders hold it.
-    fn automation_read_profile(&mut self, path: &str) -> Option<Vec<u8>> {
-        let read = self.services.automation_read.as_mut().filter(|_| std::path::Path::new(path).is_absolute())?;
-        read(path).ok().map(|file| file.bytes)
+    /// The profile file at `path`, which counts from the app's working folder as Color Settings takes it, when the
+    /// automation read folders hold it.
+    fn automation_read_profile(&mut self, path: &str) -> Result<Vec<u8>, ProfileRead> {
+        use photocraft_engine::{EngineError, error::AutomationErrorCode};
+        let absolute = std::path::absolute(path).map_err(|_| ProfileRead::Failed)?;
+        let read = self.services.automation_read.as_mut().ok_or(ProfileRead::Denied)?;
+        read(&absolute.to_string_lossy()).map(|file| file.bytes).map_err(|error| match error {
+            EngineError::Automation { code: AutomationErrorCode::PathNotAuthorized, .. } => ProfileRead::Denied,
+            _ => ProfileRead::Failed,
+        })
     }
 
     /// Save the active document to `path`, or to a path chosen in the save dialog (which

@@ -27,3 +27,31 @@ fn replacing_the_working_profile_file_drops_the_cached_answer() {
     std::fs::write(&file, p3.as_slice()).unwrap();
     assert!(!s.color().differs_from_working(ColorMode::Rgb, &tag), "recovering the file is noticed");
 }
+
+/// The names of the built-in profiles are recognized without their punctuation. One that looks like a path is no file, and
+/// nothing asks the system about it.
+#[test]
+fn a_built_in_name_that_looks_like_a_path_is_no_file() {
+    let name = "/display/p3";
+    assert!(Builtin::from_id(name) == Some(Builtin::DisplayP3) && spec_is_path(name));
+    let mut s = crate::session();
+    s.color_mut().settings.working_rgb = name.into();
+    assert_eq!(s.color().working(ColorMode::Rgb).description, Builtin::DisplayP3.profile().description);
+    assert!(!names_a_file(name) && names_a_file("/display/other.icc"));
+}
+
+/// A CMYK profile without the tables that lead into it can't be converted to.
+#[test]
+fn a_profile_no_document_converts_to_is_no_working_space() {
+    let s = crate::session();
+    let whole = Builtin::CoatedFogra39.profile().to_bytes().to_vec();
+    assert!(s.color().working_from_file(ColorMode::Cmyk, &whole).is_some());
+    let mut broken = whole;
+    for at in 0..broken.len() - 3 {
+        if broken.get(at..at + 3) == Some(b"B2A") {
+            broken[at] = b'X';
+        }
+    }
+    assert!(Profile::parse(&broken).is_ok_and(|p| p.color_space == ColorSpace::Cmyk), "still a CMYK profile");
+    assert!(s.color().working_from_file(ColorMode::Cmyk, &broken).is_none());
+}
