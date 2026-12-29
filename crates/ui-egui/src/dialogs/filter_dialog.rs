@@ -975,6 +975,21 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             }
         }
     }
+    // Flame: the fields that do nothing for the chosen type are greyed, and keep their values (#30280). One flame along the
+    // path and the candle ignore the length, interval and angle options; several flames along the path ignore Angle. The
+    // swatch is greyed while Use Custom Color is off.
+    if command == "filter.render.flame" {
+        const PLACED: [&str; 4] = ["multipleFlamesAlongPath", "multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+        const DIRECTED: [&str; 3] = ["multipleFlamesOneDirection", "multipleFlamesPathDirections", "multipleFlamesVariousLength"];
+        for param in &mut list {
+            match param.key.as_str() {
+                "length" | "randomizeLength" | "interval" | "adjustIntervalForLoops" => *param = param.clone().enabled_when_in("flameType", PLACED),
+                "angle" => *param = param.clone().enabled_when_in("flameType", DIRECTED),
+                "color" => *param = param.clone().enabled_when("useCustomColor", true),
+                _ => {}
+            }
+        }
+    }
     // Shadows/Highlights: the reference dialog's compact and expanded forms, labels and units (#26567).
     if command == super::shadows_highlights_dialog::COMMAND {
         list = super::shadows_highlights_dialog::rows(list);
