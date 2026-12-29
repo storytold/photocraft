@@ -759,7 +759,9 @@ impl PhotocraftApp {
     /// (`None`: 32 with an alpha channel or transparency, else 24), the DDS options and the JPEG
     /// Options.
     fn write_save(&mut self, path: String, tiff_layers: Option<bool>, choices: &FormatChoices) -> Result<Value, String> {
-        let copy = self.saves_copy(&path, tiff_layers)?;
+        let g4_drops_layers =
+            choices.tiff.is_some_and(|t| t.ccitt_g4) && self.session.active().is_some_and(|st| photocraft_engine::file_cmds::tiff_would_write_layers(&st.doc));
+        let copy = self.saves_copy(&path, tiff_layers)? || g4_drops_layers;
         let settings = choices.apply(ExportSettings { tiff_layers: tiff_layers.unwrap_or(ExportSettings::default().tiff_layers), ..self.save_settings() });
         let settings = self.with_pdf_choice(choices, &self.session.active().ok_or("no document")?.doc, &path, settings, false)?;
         match self.write_document(path.clone(), &settings, copy)? {

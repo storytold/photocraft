@@ -196,6 +196,10 @@ impl Headless {
                     opts.encode.tiff_compression = c;
                 }
                 let tiff_bool = |key| photocraft_engine::file_cmds::tiff_bool_param(&p, key, "doc.save").map_err(|e| bad(e.to_string()));
+                let ccitt_g4_param = tiff_bool("tiffCcittG4")?.unwrap_or(false);
+                if ccitt_g4_param || matches!(p.get("tiffCompression").and_then(serde_json::Value::as_str), Some("g4" | "ccitt" | "ccitt_g4")) {
+                    opts.tiff_ccitt_g4 = true;
+                }
                 opts.tiff_transparency = tiff_bool("tiffTransparency")?;
                 opts.encode.tiff_pyramid = tiff_bool("tiffPyramid")?.unwrap_or(false);
                 if let Some(maximize) = photocraft_engine::file_cmds::maximize_compatibility_param(&p, "doc.save").map_err(|e| bad(e.to_string()))? {
