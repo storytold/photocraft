@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
 
 mod windows_marks;
 
@@ -1958,19 +1959,20 @@ struct Links<'a> {
     links_dir: &'a str,
     /// Where the copies are written meanwhile: the `Links` folder of the build folder.
     build_links: &'a str,
-    /// The open document's file, which relative links are read from.
+    /// The base for links outside embedded files and where no placement origin is known.
     document: Option<&'a std::path::Path>,
     /// (lower-case name, file) of the links the open document already has in the package's own `Links`: they keep
     /// their names.
     own: &'a [(String, std::path::PathBuf)],
     /// Whether the session's policy refuses to read a link's file.
     refused: &'a dyn Fn(&str) -> bool,
-    /// (the link's path, its copy's path once installed)
-    copied: Vec<(String, String)>,
-    /// Indexes of `copied` (copy path by link path, and the copies' lower-case names) and of
+    /// The copies' paths once installed, in encounter order.
+    copied: Vec<String>,
+    /// Indexes of `copied` (copy path by resolved file, and the copies' lower-case names) and of
     /// `missing`: a document names many links, and scanning the lists for every layer made
     /// packaging quadratic in their number.
-    copied_by_source: HashMap<String, String>,
+    /// Only cache the outcome of reading a source. The policy may refuse just one spelling.
+    copied_by_source: HashMap<String, Option<String>>,
     copied_names: HashSet<String>,
     /// Links that could not be copied, or whose use inside embedded contents could not be pointed at the copy.
     missing: Vec<String>,
@@ -1978,9 +1980,11 @@ struct Links<'a> {
     /// Warnings from writing embedded contents back.
     warnings: Vec<String>,
     /// What `relink_embedded` made of contents already seen in this run, by the bytes' `Arc` pointer, the name and
-    /// the depth. The entry keeps the source `Arc` alive, so its address can't be taken by other bytes.
-    embedded_done: std::collections::HashMap<(usize, String, usize), EmbeddedDone>,
+    /// the depth and the file relative links resolve against. The entry keeps the source `Arc` alive.
+    embedded_done: HashMap<EmbeddedKey, EmbeddedDone>,
 }
+
+type EmbeddedKey = (usize, String, usize, Option<PathBuf>);
 
 /// What `relink_embedded` made of embedded contents: the new bytes (`None`: they stay as they were) and the links, at
 /// any depth, that it pointed at copies (the paths they had).
@@ -1990,27 +1994,29 @@ type Relinked = (Option<std::sync::Arc<Vec<u8>>>, Vec<String>);
 type EmbeddedDone = (std::sync::Arc<Vec<u8>>, Relinked);
 
 impl Links<'_> {
-    /// Lists `path` as missing, once.
-    fn miss(&mut self, path: &str) {
-        if self.missing_set.insert(path.to_string()) {
+    /// Report a missing file once, keeping the stored spelling for the open document.
+    fn miss(&mut self, source: &str, path: &str) {
+        if self.missing_set.insert(source.to_string()) {
             self.missing.push(path.to_string());
         }
     }
 
-    /// The path of the copy of the file `path` links to, copying it first when it has none yet; `None` when it can't
-    /// be copied, which is then listed as missing.
-    fn copy(&mut self, path: &str) -> Result<Option<String>> {
-        if let Some(t) = self.copied_by_source.get(path) {
-            return Ok(Some(t.clone()));
-        }
-        if self.missing_set.contains(path) {
-            return Ok(None);
-        }
-        // A path that is not followed is packaged as missing, like a file that is gone.
-        let Ok(file) = crate::doc_path::resolve_in(path, self.document) else {
-            self.miss(path);
+    /// Return the copy and its resolved source. The same relative path in two placed files can
+    /// name different images (#29808), so resolve and check both spellings before reusing a copy.
+    fn copy(&mut self, path: &str, origin: Option<&Path>) -> Result<Option<(String, String)>> {
+        let Ok(file) = crate::doc_path::resolve_in(path, origin.or(self.document)) else {
+            self.miss(path, path);
             return Ok(None);
         };
+        let source = file.to_string_lossy();
+        let label = if origin.is_some() && Path::new(path).is_relative() { source.as_ref() } else { path };
+        if (self.refused)(path) || (self.refused)(&source) {
+            self.miss(&source, label);
+            return Ok(None);
+        }
+        if let Some(copy) = self.copied_by_source.get(source.as_ref()) {
+            return Ok(copy.as_ref().map(|t| (t.clone(), source.into_owned())));
+        }
         // A name no earlier copy has, ignoring case (macOS and Windows folders do): a
         // renamed copy can't take the name of another link either, nor the name a link
         // already in the folder's `Links` keeps.
@@ -2039,26 +2045,19 @@ impl Links<'_> {
             n += 1;
         }
         let t = join(links_dir, &fname);
-        // The path lives in the document, not in the params: a file the session's policy
-        // refuses is packaged as missing, as smart-object renders refuse to read it. Both
-        // spellings are gated, the stored link path as well as the resolved one, and by the
-        // command the renderer reads the file with too. `file.package` sees its own params
-        // (a gate may approve it by `dir`) with the link's `path` added.
-        if (self.refused)(path) || (self.refused)(&file.to_string_lossy()) {
-            self.miss(path);
-            return Ok(None);
-        }
         // Only a file PhotoCraft can place is copied; anything else is packaged as missing.
-        match read_file(&file.to_string_lossy()).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
+        match read_file(&source).ok().filter(|bytes| crate::file_cmds::import(&fname, bytes).is_ok()) {
             Some(bytes) => {
                 write_file(&join(build_links, &fname), &bytes)?;
-                self.copied.push((path.to_string(), t.clone()));
-                self.copied_by_source.insert(path.to_string(), t.clone());
+                let source = source.into_owned();
+                self.copied.push(t.clone());
+                self.copied_by_source.insert(source.clone(), Some(t.clone()));
                 self.copied_names.insert(fname.to_lowercase());
-                Ok(Some(t))
+                Ok(Some((t, source)))
             }
             None => {
-                self.miss(path);
+                self.miss(&source, label);
+                self.copied_by_source.insert(source.into_owned(), None);
                 Ok(None)
             }
         }
@@ -2068,21 +2067,21 @@ impl Links<'_> {
     /// pointed at their copies; `None` when nothing inside links to a file, the contents can't be read or written
     /// back, or `depth` is past [`MAX_EMBEDDED_DEPTH`]: the bytes then stay as they were (#14081).
     ///
-    /// Contents shared by several layers (one `Arc`) are handled once per run, and every layer gets the same new bytes.
+    /// Layers sharing the same contents and origin reuse the new bytes at the same depth.
     /// When the contents can't be re-rendered or written back, the links inside them are listed as missing: the
     /// packaged contents still point at them.
-    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize) -> Result<Relinked> {
-        let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth);
+    fn relink_embedded(&mut self, name: &str, bytes: &std::sync::Arc<Vec<u8>>, depth: usize, origin: Option<&Path>) -> Result<Relinked> {
+        let key = (std::sync::Arc::as_ptr(bytes) as usize, name.to_string(), depth, origin.map(Path::to_path_buf));
         if let Some((_, done)) = self.embedded_done.get(&key) {
             return Ok(done.clone());
         }
-        let (new, used) = self.relink_embedded_once(name, bytes, depth)?;
+        let (new, used) = self.relink_embedded_once(name, bytes, depth, origin)?;
         let done = (new.map(std::sync::Arc::new), used);
         self.embedded_done.insert(key, (bytes.clone(), done.clone()));
         Ok(done)
     }
 
-    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize) -> Result<(Option<Vec<u8>>, Vec<String>)> {
+    fn relink_embedded_once(&mut self, name: &str, bytes: &[u8], depth: usize, origin: Option<&Path>) -> Result<(Option<Vec<u8>>, Vec<String>)> {
         if depth >= MAX_EMBEDDED_DEPTH {
             return Ok((None, Vec::new()));
         }
@@ -2106,15 +2105,15 @@ impl Links<'_> {
                     if photocraft_io::linked::embedded_payload(&inner.metadata, path).is_some() {
                         continue;
                     }
-                    if let Some(target) = self.copy(path)? {
+                    if let Some((target, source)) = self.copy(path, origin)? {
                         if file_name(path) != file_name(&target) {
                             renames.push((l.id, stem(path), stem(&target)));
                         }
-                        relinks.push((l.id, target, path.clone()));
+                        relinks.push((l.id, target, source));
                     }
                 }
                 SmartSource::Embedded { file_name, bytes } => {
-                    let (new, inside) = self.relink_embedded(file_name, bytes, depth + 1)?;
+                    let (new, inside) = self.relink_embedded(file_name, bytes, depth + 1, origin)?;
                     if let Some(new) = new {
                         nested.push((l.id, file_name.clone(), new));
                     }
@@ -2174,7 +2173,7 @@ impl Links<'_> {
             None => {
                 // Left as it is, the contents still reach every link inside them, at any depth.
                 for src in &used {
-                    self.miss(src);
+                    self.miss(src, src);
                 }
                 Ok((None, used))
             }
@@ -2261,10 +2260,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = std::path::absolute(dir).map_or_else(|_| dir.to_string(), |d| d.to_string_lossy().into_owned());
     let dir = crate::file_cmds::forward_slashes(dir);
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    let doc = (*d.doc).clone();
-    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
-    let document = d.link_path().map(str::to_string);
-    let name = stem(&d.path.clone().unwrap_or_else(|| doc.name.clone()));
+    let name = stem(d.path.as_deref().unwrap_or(&d.doc.name));
     // The native format keeps external links; our PSD writer has no `lnkE` (external linked
     // file) support yet, so a PSD package would embed or flatten them.
     let ext = match p.get("format").and_then(Value::as_str) {
@@ -2293,6 +2289,8 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     // `folder` may be the document itself, its links still read from there.
     let build = package_sibling(&folder, "package-new")?;
     std::fs::create_dir_all(&dir).and_then(|()| std::fs::create_dir(&build)).map_err(|e| other(format!("cannot create {build}: {e}")))?;
+    // Check both the Package request with its original directory and the command that reads
+    // linked content. A refused link stays missing even when an alias has already been copied.
     let gate = s.authorize;
     let refused = |link: &str| {
         let mut req = p.clone();
@@ -2301,7 +2299,7 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
         }
         gate.is_some_and(|gate| gate(cmd, &req).is_err() || gate("layer.smartObjects.updateModifiedContent", &json!({"path": link})).is_err())
     };
-    let packaged = build_package(doc, document.as_deref(), &name, &ext, &folder, &build, &refused);
+    let packaged = build_package(s, &name, &ext, &folder, &build, &refused);
     let result = packaged.and_then(|r| install_package(&build, &folder, existed).map(|()| r));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&build);
@@ -2309,9 +2307,12 @@ fn package(s: &mut Session, p: &Value) -> Result<Value> {
     result
 }
 
-/// Writes the package of `doc` into `build`, linked to the paths it will have once `build` is
-/// moved to `folder`.
-fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+/// Package the active document into `build`, linked to its paths after the move to `folder`.
+fn build_package(s: &Session, name: &str, ext: &str, folder: &str, build: &str, refused: &dyn Fn(&str) -> bool) -> Result<Value> {
+    let d = s.active().ok_or(EngineError::NoDocument)?;
+    let mut doc = (*d.doc).clone();
+    // Relative links in an Edit Contents document resolve as they do when it renders (#12239).
+    let document = d.link_path().map(Path::new);
     let links_dir = join(folder, "Links");
     let build_links = join(build, "Links");
     // Copy every linked file once; relink the copy of the document to the copies.
@@ -2329,7 +2330,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         .iter()
         .filter_map(|(_, _, l)| match &l.content {
             LayerContent::Smart(so) => match &so.source {
-                SmartSource::Linked { path } => crate::doc_path::resolve_in(path, document.map(std::path::Path::new)).ok(),
+                SmartSource::Linked { path } => crate::doc_path::resolve_in(path, document).ok(),
                 _ => None,
             },
             _ => None,
@@ -2350,7 +2351,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     let mut links = Links {
         links_dir: &links_dir,
         build_links: &build_links,
-        document: document.map(std::path::Path::new),
+        document,
         own: &own,
         refused,
         copied: Vec::new(),
@@ -2361,12 +2362,17 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         warnings: Vec::new(),
         embedded_done: std::collections::HashMap::new(),
     };
+    // Index the same (document, contents, held bytes) as Session::smart_origin once for the walk.
+    // Replace Contents invalidates the origin until Undo restores the original bytes.
+    let origins: HashMap<_, _> =
+        s.smart_origins.iter().filter(|(id, ..)| *id == doc.id).map(|(_, contents, origin, bytes)| ((*contents, bytes.as_ptr()), Path::new(origin))).collect();
     for (_, _, l) in doc.walk() {
         let LayerContent::Smart(so) = &l.content else { continue };
         let path = match &so.source {
             SmartSource::Linked { path } => path,
             SmartSource::Embedded { file_name, bytes } => {
-                if let (Some(new), _) = links.relink_embedded(file_name, bytes, 0)? {
+                let origin = origins.get(&(so.contents_id, std::sync::Arc::as_ptr(bytes))).copied();
+                if let (Some(new), _) = links.relink_embedded(file_name, bytes, 0, origin)? {
                     embedded.push((l.id, file_name.clone(), new));
                 }
                 continue;
@@ -2377,7 +2383,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
         if photocraft_io::linked::embedded_payload(&doc.metadata, path).is_some() {
             continue;
         }
-        let Some(target) = links.copy(path)? else { continue };
+        let Some((target, _)) = links.copy(path, None)? else { continue };
         if file_name(path) != file_name(&target) {
             renames.push((l.id, stem(path), stem(&target)));
         }
@@ -2422,7 +2428,7 @@ fn build_package(mut doc: Document, document: Option<&str>, name: &str, ext: &st
     let mut warnings = embedded_warnings;
     warnings.extend(crate::file_cmds::save_doc(&pdoc, &join(build, &file), None)?);
     let out = join(folder, &file);
-    Ok(json!({"folder": folder, "document": out, "links": copied.iter().map(|(_, t)| t).collect::<Vec<_>>(), "missing": missing, "warnings": warnings}))
+    Ok(json!({"folder": folder, "document": out, "links": copied, "missing": missing, "warnings": warnings}))
 }
 
 // ---------- Paths to Illustrator ----------

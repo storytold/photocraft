@@ -158,3 +158,101 @@ fn contents_nested_past_the_depth_limit_are_left_as_they_are() {
     let result = package(&mut s, &dir);
     assert_eq!(links(&result).len(), 0);
 }
+
+/// #29808: place identical documents, each referring to the PNG beside it. A third file
+/// with the same name beside the outer document must never supply either embedded link.
+fn placed_pair(dir: &str) -> Session {
+    let mut s = session_with(Vec::new());
+    s.active_mut().unwrap().path = Some(format!("{dir}/outer.pcraft"));
+    let bytes = contents_with(SmartSource::Linked { path: "red.png".into() });
+    for (sub, color) in [("", "#00ff00"), ("first/", "#ff0000"), ("second/", "#0000ff")] {
+        let folder = format!("{dir}/{sub}");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut src = crate::session();
+        src.execute("file.new", json!({"width": 4, "height": 4, "background": color})).unwrap();
+        crate::file_cmds::save_doc(&src.active().unwrap().doc, &format!("{folder}red.png"), None).unwrap();
+        if !sub.is_empty() {
+            let path = format!("{folder}inner.pcraft");
+            std::fs::write(&path, &bytes).unwrap();
+            s.execute("file.placeEmbedded", json!({"path": path, "smartObject": true})).unwrap();
+        }
+    }
+    s
+}
+
+#[test]
+fn package_keeps_each_embedded_link_with_its_own_file() {
+    let (_root, dir) = temp_dir();
+    let mut s = placed_pair(&dir);
+    let result = package(&mut s, &dir);
+    assert_eq!(result["missing"], json!([]));
+    let copies = links(&result);
+    assert_eq!(copies.len(), 2, "{result}");
+    assert_ne!(copies[0], copies[1]);
+    let paths = nested_links(&packaged(&result));
+    assert_eq!(paths, copies);
+    for (copy, folder) in paths.iter().zip(["first", "second"]) {
+        assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(format!("{dir}/{folder}/red.png")).unwrap(), "{folder}");
+    }
+    assert_eq!(nested_links(&s.active().unwrap().doc), ["red.png", "red.png"]);
+}
+
+#[test]
+fn a_missing_embedded_link_does_not_hide_its_namesake() {
+    let (_root, dir) = temp_dir();
+    let mut s = placed_pair(&dir);
+    std::fs::remove_file(format!("{dir}/first/red.png")).unwrap();
+    let result = package(&mut s, &dir);
+    let copies = links(&result);
+    assert_eq!(copies.len(), 1, "{result}");
+    assert_eq!(std::fs::read(&copies[0]).unwrap(), std::fs::read(format!("{dir}/second/red.png")).unwrap());
+    assert_eq!(nested_links(&packaged(&result)), ["red.png", &copies[0]]);
+    let missing = result["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1);
+    assert!(std::path::Path::new(missing[0].as_str().unwrap()).ends_with("first/red.png"));
+}
+
+/// A refused spelling neither borrows a previous copy nor prevents a later permitted one.
+#[test]
+fn packaging_checks_each_spelling_even_when_the_resolved_source_is_shared() {
+    for denied_first in [true, false] {
+        let (_root, dir) = temp_dir();
+        let file = write_link(&dir, "red.png");
+        let mut layers = vec![("Relative", SmartSource::Linked { path: "red.png".into() }), ("Absolute", SmartSource::Linked { path: file })];
+        if !denied_first {
+            layers.reverse();
+        }
+        let mut s = session_with(layers);
+        s.active_mut().unwrap().path = Some(format!("{dir}/src/outer.pcraft"));
+        s.authorize = Some(|_, params| if params["path"] == "red.png" { Err(other("relative link refused")) } else { Ok(()) });
+        let result = package(&mut s, &dir);
+        assert_eq!(result["missing"], json!(["red.png"]));
+        let copies = links(&result);
+        assert_eq!(copies.len(), 1);
+        let mut expected = vec!["red.png".to_owned(), copies[0].clone()];
+        if !denied_first {
+            expected.reverse();
+        }
+        assert_eq!(nested_links(&packaged(&result)), expected);
+    }
+}
+
+#[test]
+fn shared_bytes_with_different_origins_report_both_missing_files() {
+    let (_root, dir) = temp_dir();
+    let shared = embedded(contents_with(SmartSource::Linked { path: "absent.png".into() }));
+    let mut s = session_with(vec![("One", shared.clone()), ("Two", shared)]);
+    let doc = s.active().unwrap().doc.clone();
+    for (_, _, layer) in doc.walk() {
+        if let LayerContent::Smart(so) = &layer.content
+            && let SmartSource::Embedded { bytes, .. } = &so.source
+        {
+            s.note_smart_origin(doc.id, so.contents_id, format!("{dir}/{}/inner.pcraft", layer.name), bytes);
+        }
+    }
+    let result = package(&mut s, &dir);
+    assert!(links(&result).is_empty());
+    let missing: Vec<std::path::PathBuf> = serde_json::from_value(result["missing"].clone()).unwrap();
+    assert_eq!(missing.len(), 2, "{result}");
+    assert!(missing[0].ends_with("One/absent.png") && missing[1].ends_with("Two/absent.png"));
+}
