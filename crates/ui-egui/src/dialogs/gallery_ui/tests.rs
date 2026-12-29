@@ -297,7 +297,8 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
     for f in ["graphicPen", "charcoal", "reticulation", "stainedGlass", "spatter", "chalkCharcoal"] {
         ui(&mut app, json!({"filter": f})).unwrap();
         let params = source.command_params(&effects_of(&app));
-        let reference = box_mean(&applied(&app, layer, &params), source.canvas, 4);
+        // The preview stores each 4×4 average in the 8-bit document format, so the reference is rounded the same way.
+        let reference: Vec<f32> = box_mean(&applied(&app, layer, &params), source.canvas, 4).iter().map(|v| (v * 255.0).round() / 255.0).collect();
         // A render request at 25 % shows the whole layer, averaged 4×4.
         let k = preview_factor(0.25);
         assert_eq!(k, 4, "{f}: at 25 % the preview averages 4×4");
@@ -310,10 +311,7 @@ fn zoomed_out_preview_matches_the_applied_result_scaled_down() {
         let diff = mean_diff(&shown.read_region(Rect::new(0, 0, w, h)), &reference);
         // The old preview (every 4th pixel, filtered at that size) for comparison.
         let old = mean_diff(&render(&sample(&source.src, vis, k), &params).read_region(Rect::new(0, 0, w, h)), &reference);
-        // The applied result is rounded to the 8-bit document, the preview is not: where a filter
-        // paints flat ink or paper the rounding error is the same in every pixel of a block and
-        // does not average out, and it can be half a level (0.5/255) at most.
-        assert!(diff <= 0.5 / 255.0, "{f}: preview differs from the applied result by {diff}");
+        assert!(diff < 1e-3, "{f}: preview differs from the applied result by {diff}");
         assert!(old > 20.0 * diff.max(1e-3), "{f}: the old preview differed by only {old}");
     }
 }
