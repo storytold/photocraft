@@ -684,6 +684,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.stylize.wind"
             | "filter.stylize.extrude"
             | "filter.stylize.oilPaint"
+            | "filter.video.deInterlace"
             | "filter.video.ntscColors"
     )
 }
