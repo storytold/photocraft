@@ -459,6 +459,10 @@ fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, 
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    if matches!(layer.content, LayerContent::Text(_)) {
+        let editing = app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0);
+        key.feed_hash(&(layer.locks.position, layer.locks.all, layer.visible, editing));
+    }
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
@@ -524,6 +528,8 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let boxed = app.ui.transform.is_some();
     let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
+    let type_disabled = matches!(layer.content, LayerContent::Text(_))
+        && (layer.locks.position || layer.locks.all || !layer.visible || app.ui.text_edit.as_ref().is_some_and(|edit| edit.layer == layer.id.0));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
     let mut body = None;
@@ -532,7 +538,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         let (fields, flip) = craft::ui::runtime::env::with_env(
             ui,
             |set| {
-                if greyed {
+                if greyed || type_disabled {
                     set.enabled = Some(false);
                 } else if boxed {
                     set.read_only = Some(true);
@@ -1318,3 +1324,7 @@ mod properties_transform_units_menu_tests;
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]
 mod properties_type_transform_greyed_tests;
+
+#[cfg(test)]
+#[path = "type_transform_disabled_tests.rs"]
+mod type_transform_disabled_tests;
