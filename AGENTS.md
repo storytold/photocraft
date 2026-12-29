@@ -120,7 +120,7 @@ The table says what was done on that commit. Keep every row; where something was
 8. Code, assets or wording come from another product or a source rule 23 forbids.
 9. It builds on someone else's PR or branch without crediting them.
 10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
-11. The reference app is known to do it differently (from the issue, a check, its documentation or the operator).
+11. As far as you know, from any source including research and your own general knowledge, the reference app does it differently.
 
 Set the digits truthfully, from what you were told and did, and quote nothing private.
 
