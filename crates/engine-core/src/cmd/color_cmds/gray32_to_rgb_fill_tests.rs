@@ -193,6 +193,34 @@ fn an_rgb_fill_copied_into_a_widened_gray_document_keeps_its_colour_in_rgb() {
     }
 }
 
+#[test]
+fn copying_into_widened_gray_keeps_encoded_rgb_curves_at_32_bits() {
+    // A synthetic tag with the built-in profile's primaries and gamma, but different
+    // bytes so the CMS cannot recognize it by the original byte sequence alone.
+    let mut profile = (*resolve_profile("prophoto-compat", None, None).unwrap()).clone();
+    profile.description = "Test RGB gamma 1.8".into();
+    let bytes = profile.with_encoded_bytes().to_bytes();
+    let copy = |depth| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8, "mode": "grayscale"})).unwrap();
+        s.execute("image.mode.bits32", json!({})).unwrap();
+        s.execute("file.new", json!({"width": 8, "height": 8, "depth": depth})).unwrap();
+        s.edit("Tag source", |doc, _| {
+            doc.icc_profile = Some(bytes.clone());
+            Ok(())
+        })
+        .unwrap();
+        let fill = id(&s.execute("layer.newFillLayer.solidColor", json!({"color": "#c86432"})).unwrap());
+        s.execute("layer.copyToDocument", json!({"document": 0, "layers": [fill.0]})).unwrap();
+        s.set_active(0);
+        s.execute("image.mode.rgb", json!({})).unwrap();
+        only_fill_colour(&s)
+    };
+    let reference = copy(8);
+    let copied = copy(32);
+    assert!(close(copied, reference), "32-bit {copied:?}, 8-bit {reference:?}");
+}
+
 /// Copy and Paste of a whole layer take the same record: pasted from a widened Grayscale document
 /// into RGB, and between widened Grayscale documents in different grays.
 #[test]

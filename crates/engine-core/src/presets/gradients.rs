@@ -1185,7 +1185,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             if !doc.bounds().contains(x, y) {
                 return Ok(json!({"layer": null}));
             }
-            gradient_drop_target(doc, x, y)
+            drop_target(doc, x, y)
         }
         (None, None) => None,
     };
@@ -1272,14 +1272,14 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// An unclipped insert must go past the clipped rows above its slot to preserve their base.
-fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
+pub(super) fn unclipped_drop_anchor(doc: &Document, target: LayerId, layer: &Layer) -> LayerId {
     let (parent, slot) = crate::layer_place::insertion_point(doc, Some(target), layer, crate::layer_place::Place::Above);
     let siblings = if parent.is_empty() { doc.layers.as_slice() } else { doc.layer_at(&parent).and_then(Layer::children).unwrap_or_default() };
     siblings.iter().skip(slot).take_while(|above| above.clipped).last().map_or(target, |above| above.id)
 }
 
 /// Find the uppermost visible content at the drop point, including the interior of type bounds.
-fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
+pub(super) fn drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Option<LayerId> {
     let canvas = doc.bounds();
     let at = photocraft_geom::Rect::from_xywh(x, y, 1, 1);
     let rendered_alpha = |layer: &Layer| photocraft_compose::render_layer_in(doc, layer, at).get(x, y)[3];
@@ -1310,7 +1310,8 @@ fn gradient_drop_target(doc: &photocraft_doc::Document, x: i32, y: i32) -> Optio
                 let frame = photocraft_compose::fill_frame(layer, canvas);
                 photocraft_compose::gradient_fill::render(fill, at, frame).first().is_some_and(|rgba| rgba[3] > 0.0)
             }
-            LayerContent::Fill(_) => rendered_alpha(layer) > 0.0,
+            // A shape with Fill 0 % shows only through its effects, so its drawing alone does not tell.
+            LayerContent::Fill(_) | LayerContent::Shape(_) => rendered_alpha(layer) > 0.0,
             // Effects can still paint at the drop point when Normal raster pixels have zero Fill.
             LayerContent::Raster(_) if layer.fill_opacity <= 0.0 && layer.blend == BlendMode::Normal && layer.advanced.knockout == Knockout::None => {
                 photocraft_compose::effects::has_effects(layer) && rendered_alpha(layer) > 0.0
