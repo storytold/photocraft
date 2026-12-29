@@ -111,10 +111,11 @@ impl Lattice {
         // `n · 2^o` cells per period, but never more than make FINEST_CELL px cells: a 128 px
         // period fitted with 2 cells of 64 px would otherwise reach 1 px and ½ px ones (#30229).
         // Halving is exact in floating point, so an axis that isn't capped keeps the
-        // frequencies it had.
+        // frequencies it had. A 2 px period still holds two cells of 1 px: a single cell would map
+        // both of its lattice lines to the same hash and leave the side flat.
         let axis = |f: Option<(i32, u32)>, p: Option<u32>, o: u32| match f {
             Some((n, period)) => {
-                let cells = n.unsigned_abs().saturating_mul(1 << o).min(period / FINEST_CELL).max(1);
+                let cells = n.unsigned_abs().saturating_mul(1 << o).min((period / FINEST_CELL).max(2));
                 (i32::try_from(cells).ok(), cells as f32 / period as f32)
             }
             // An unfitted side that holds just one cell of a finer octave (32 or 64 px under
@@ -630,6 +631,29 @@ mod clouds_tests {
                 assert!(wx != Some(1) && wy != Some(1), "{w} × {h}, octave {o}: one cell along an axis ({wx:?}, {wy:?})");
                 let (fx, fy) = lattice.freqs[o];
                 assert!(fx <= 1.0 / FINEST_CELL as f32 && fy <= 1.0 / FINEST_CELL as f32, "{w} × {h}, octave {o}: cells of {} × {} px", 1.0 / fx, 1.0 / fy);
+            }
+        }
+    }
+
+    /// A 2 px side holds a single cell of [`FINEST_CELL`] px: it wraps two cells of 1 px, so the
+    /// clouds still vary along it (its two columns or rows differ) and still tile there.
+    #[test]
+    fn a_two_pixel_side_is_not_flat() {
+        for (w, h) in [(2u32, 2u32), (2, 4), (4, 2), (2, 5)] {
+            let scale = cloud_scale(w, h);
+            let lattice = Lattice::new(scale, (tile_period(w), tile_period(h)));
+            for o in 0..lattice.octaves as usize {
+                let (wx, wy) = lattice.wraps[o];
+                assert!(wx != Some(1) && wy != Some(1), "{w} × {h}, octave {o}: one cell along an axis ({wx:?}, {wy:?})");
+            }
+            let v = |x: u32, y: u32| clouds_at(x as f32, y as f32, &lattice, 7);
+            if w == 2 {
+                assert_eq!(lattice.wraps[0].0, Some(2), "{w} × {h}: two cells across");
+                assert!((0..h).any(|y| v(0, y) != v(1, y)), "{w} × {h}: flat across");
+            }
+            if h == 2 {
+                assert_eq!(lattice.wraps[0].1, Some(2), "{w} × {h}: two cells down");
+                assert!((0..w).any(|x| v(x, 0) != v(x, 1)), "{w} × {h}: flat down");
             }
         }
     }
