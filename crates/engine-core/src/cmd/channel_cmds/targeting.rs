@@ -768,8 +768,8 @@ fn fans_out_over_inks(s: &Session, id: &str, params: &Value) -> bool {
 /// The filters that run on every ink of a Multichannel document without a channel picked first (#27246; the distort
 /// filters #32320 #31824 #31940 #32058 #32489 #32488; Trace Contour, Emboss, Unsharp Mask, Offset, Mosaic, Facet and
 /// Fragment #32294 #29783 #32391 #31299 #31133 #30224; Minimum, Maximum, Median and Dust & Scratches #30897 #30779
-/// #30823 #29597).
-pub const INK_FILTERS: [&str; 25] = [
+/// #30823 #29597; Color Halftone, which screens each ink at the angle of its own channel, #27381).
+pub const INK_FILTERS: [&str; 26] = [
     "filter.blur.boxBlur",
     "filter.blur.gaussianBlur",
     "filter.blur.motionBlur",
@@ -788,6 +788,7 @@ pub const INK_FILTERS: [&str; 25] = [
     "filter.pixelate.facet",
     "filter.pixelate.fragment",
     "filter.pixelate.mosaic",
+    "filter.pixelate.colorHalftone",
     "filter.sharpen.unsharpMask",
     "filter.stylize.emboss",
     "filter.stylize.traceContour",

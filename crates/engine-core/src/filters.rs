@@ -838,6 +838,9 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     {
         label = name.to_string();
     }
+    // Color Halftone on each ink of a Multichannel document in turn screens the ink as ink (#27381).
+    let screens_ink =
+        id == COLOR_HALFTONE && s.slot_or_default::<ScreeningInks>().0 && s.active().is_some_and(|st| crate::channel_cmds::is_multichannel_ink(&st.doc, p));
     let id = id.to_string();
     let p = p.clone();
     let layer_id = layer.0;
@@ -881,7 +884,16 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
                 let content = doc_bounds.union(&surf.content_bounds()).union(&masked.unwrap_or(doc_bounds));
                 let frame = if whole_mask { content } else { bounds };
                 let area = algo::output_area(&fp, content, frame, sel_bounds);
-                *surf = filter(surf, &fp, area, frame, selection.as_ref(), algo::separable::edge_extent(doc_bounds, content))?;
+                let extent = algo::separable::edge_extent(doc_bounds, content);
+                if screens_ink {
+                    // The filter draws its dots in the dark of a grey image: it screens the ink's tone, which goes back as ink.
+                    let mut tone = crate::channel_cmds::InkTone::of(surf)?;
+                    let screened = filter(tone.split().0, &fp, area, frame, selection.as_ref(), extent)?;
+                    *tone.split().1 = screened;
+                    tone.store(surf, area)?;
+                } else {
+                    *surf = filter(surf, &fp, area, frame, selection.as_ref(), extent)?;
+                }
                 return Ok(fp.clone());
             }
             // Filters that make pixels transparent (Color to Alpha) turn the Background into a
@@ -1384,6 +1396,58 @@ pub(crate) fn remember_halftone_values(s: &mut Session, params: &Value) {
         used.insert(key.to_owned(), value);
     }
     s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(used);
+}
+
+/// Set while Color Halftone runs on each ink of a Multichannel document in turn (#27381): an ink stores the amount of
+/// ink, and the dots the filter draws on it are then ink, as they are the dark of a channel in RGB. One targeted or
+/// named ink keeps being screened as a grey image.
+#[derive(Default)]
+pub(crate) struct ScreeningInks(pub(crate) bool);
+
+/// `params` of Color Halftone for the ink at `position` among the inks it runs on (#27381). Each ink is a one-channel
+/// image, which the filter screens at the angle of Channel 1, so that ink gets the angle entered for its own channel:
+/// Channel 1 for the first ink, Channel 2 for the second, Channel 3 for the third and Channel 4 for the fourth and any
+/// later one. An angle the params leave out is that channel's default.
+pub(crate) fn halftone_for_ink(params: &mut Value, position: usize) {
+    let channel = position.min(3) + 1;
+    let (Some(key), Some(default)) = (HALFTONE_VALUES.get(channel), HALFTONE_DEFAULTS.get(channel)) else { return };
+    let angle = params.get(*key).cloned().unwrap_or_else(|| json!(default));
+    if let Some(object) = params.as_object_mut() {
+        object.insert("channel1".into(), angle);
+    }
+}
+
+/// After Color Halftone ran on every ink (#27381): the session's last values, the journal entry from `mark` on (Last
+/// Filter, a recorded action) and the reply `last` hold the four angles of `params`, as entered, not those the last
+/// ink ran with.
+pub(crate) fn keep_entered_halftone_values(s: &mut Session, params: &Value, mark: usize, last: &mut Value) {
+    let angles: Vec<(&str, Value)> = HALFTONE_VALUES
+        .iter()
+        .zip(HALFTONE_DEFAULTS)
+        .skip(1)
+        .map(|(key, default)| (*key, params.get(*key).cloned().unwrap_or_else(|| json!(default))))
+        .collect();
+    let mut remembered = s.slot_or_default::<LastHalftoneValues>().0.clone().unwrap_or_default();
+    let run = s.last_runs.entry(COLOR_HALFTONE.to_owned()).or_default();
+    for (key, angle) in &angles {
+        remembered.insert((*key).to_owned(), angle.clone());
+        run.values.insert((*key).to_owned(), angle.clone());
+    }
+    s.slot_or_default_mut::<LastHalftoneValues>().0 = Some(remembered);
+    if s.journal.len() > mark
+        && let Some((id, entry)) = s.journal.last_mut()
+        && id == COLOR_HALFTONE
+        && let Some(object) = entry.as_object_mut()
+    {
+        for (key, angle) in &angles {
+            object.insert((*key).to_owned(), angle.clone());
+        }
+    }
+    // The reply lists the angles as the filter read them, as it does after a run on one image.
+    if let Some(reply) = last.get_mut("filter").and_then(|f| f.get_mut("angles")) {
+        let read = HALFTONE_DEFAULTS.iter().skip(1).zip(&angles).map(|(default, (_, angle))| json!(angle.as_f64().unwrap_or(*default) as f32));
+        *reply = Value::Array(read.collect());
+    }
 }
 
 /// The most recent filter command in the session journal, retargeted at the active layer: dialogs

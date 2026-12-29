@@ -2468,6 +2468,9 @@ impl Session {
                 if crate::channel_cmds::INK_FILTERS.contains(&id) {
                     let own_key = params.get("coalesce").and_then(Value::as_str).is_none();
                     self.journal_inks_as_one_step(journal_mark, own_key);
+                    if id == crate::filters::COLOR_HALFTONE {
+                        crate::filters::keep_entered_halftone_values(self, &params, journal_mark, &mut last);
+                    }
                     // Fade holds the last ink alone: fading it would shift the colours (#27246).
                     self.edit_state.fade = None;
                 }
@@ -2508,11 +2511,23 @@ impl Session {
         self.journal.push((id, params));
     }
 
+    /// Color Halftone screens each ink at the angle entered for its own channel, as ink (#27381).
     fn run_on_inks(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
-        for &ink in inks {
+        let halftone = id == crate::filters::COLOR_HALFTONE;
+        self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = halftone;
+        let result = self.run_each_ink(id, params, inks, key, last);
+        self.slot_or_default_mut::<crate::filters::ScreeningInks>().0 = false;
+        result
+    }
+
+    fn run_each_ink(&mut self, id: &str, params: &Value, inks: &[usize], key: &str, last: &mut Value) -> Result<()> {
+        for (position, &ink) in inks.iter().enumerate() {
             let mut each = if params.is_object() { params.clone() } else { json!({}) };
             each["target"] = json!({ "channel": ink });
             each["coalesce"] = json!(key);
+            if id == crate::filters::COLOR_HALFTONE {
+                crate::filters::halftone_for_ink(&mut each, position);
+            }
             match self.dispatch(id, each, false)? {
                 Started::Done(v) => *last = v,
                 Started::Job(j) => *last = self.wait_job(j)?,
