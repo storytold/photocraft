@@ -76,12 +76,15 @@ fn the_lines_are_where_the_filter_shows_them_while_the_ripples_are_gentle() {
 }
 
 #[test]
-fn the_ripples_are_in_pixels_so_a_small_area_bends_more() {
-    for style in STYLES {
+fn pond_ripples_and_out_from_center_push_by_pixels_so_a_small_area_bends_more() {
+    for style in [ZigZagStyle::PondRipples, ZigZagStyle::OutFromCenter] {
         let small = most_moved(Rect::new(0, 0, 300, 300), 20.0, 5.0, style);
         let large = most_moved(Rect::new(0, 0, 3000, 3000), 20.0, 5.0, style);
         assert!(small > large, "{style:?}: {small} {large}");
     }
+    // Around Center turns by an angle, the same on any size.
+    let turn = |side| most_moved(Rect::new(0, 0, side, side), 20.0, 5.0, ZigZagStyle::AroundCenter);
+    assert!((turn(300) - turn(3000)).abs() < 1e-3, "{} {}", turn(300), turn(3000));
 }
 
 #[test]

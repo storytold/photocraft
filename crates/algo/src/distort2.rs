@@ -265,9 +265,9 @@ pub(crate) fn zigzag(src: &Image, out: Rect, ctx: &Ctx, amount: f32, ridges: f32
 }
 
 /// Where ZigZag over `bounds` reads each output point from, both as sample positions (a pixel's centre is at `+ 0.5`), or
-/// `None` when it moves nothing (empty bounds, Amount 0 or Ridges 0). The ripples are measured in pixels, so the same
-/// values bend a small area more than a large one. The filter and the drawing in its dialog (#32473) both map through
-/// this.
+/// `None` when it moves nothing (empty bounds, Amount 0 or Ridges 0). Pond Ripples and Out From Center push by pixels,
+/// so the same values bend a small area more than a large one. The filter and the drawing in its dialog (#32473) both
+/// map through this.
 pub fn zigzag_source(bounds: Rect, amount: f32, ridges: f32, style: ZigZagStyle) -> Option<impl Fn(f32, f32) -> (f32, f32)> {
     let b = bounds;
     let a = (amount / 100.0).clamp(-1.0, 1.0);

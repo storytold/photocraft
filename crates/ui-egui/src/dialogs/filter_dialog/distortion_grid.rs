@@ -220,7 +220,7 @@ pub(crate) fn spherize_source(u: f32, v: f32, amount: f32, mode: photocraft_algo
 pub(crate) const ZIGZAG_GRID: &str = "__zigZagGrid";
 
 /// ZigZag's row, under the Style row: the lines bent by the dialog's Amount, Ridges and Style, through the filter's own
-/// mapping over the area the filter will ripple (its ripples are measured in pixels).
+/// mapping over the area the filter will ripple (Pond Ripples and Out From Center push by pixels).
 pub(crate) fn add_zigzag(app: &mut crate::PhotocraftApp, params: &mut Vec<Param>) {
     let bounds = zigzag_bounds(app);
     let grid = Param::custom(ZIGZAG_GRID, Label::Empty, move |ui, fields, _| {
