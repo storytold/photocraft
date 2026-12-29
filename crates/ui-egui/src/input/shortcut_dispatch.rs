@@ -944,7 +944,8 @@ pub fn disabled_reason(app: &PhotocraftApp, id: &str) -> String {
         return crate::crop_ui::COMMIT_FIRST.into();
     }
     // The engine knows an installed plug-in's entry as `plugin.run`.
-    let command = crate::plugin_ui::engine_id(id);
+    // Select and Mask… is the engine's `select.refineEdge`, so its refusal (the unsupported colour mode included) is that command's.
+    let command = if id == "select.selectAndMask" { "select.refineEdge" } else { crate::plugin_ui::engine_id(id) };
     photocraft_engine::commands::find(command)
         .and_then(|_| app.session.disabled_reason_with(command, &app.with_mask_target(command, serde_json::Value::Null)))
         .unwrap_or_else(|| match id {

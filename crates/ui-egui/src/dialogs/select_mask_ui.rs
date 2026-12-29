@@ -326,6 +326,8 @@ fn open_with(app: &mut PhotocraftApp, needs_selection: bool) -> Result<DialogId,
     if app.framework.dialogs.is_open::<Hosted>() {
         return Err("Select and Mask is already open".into());
     }
+    // The document mode refuses both openers with its own reason, before the selection is explained.
+    photocraft_engine::smartselect_cmds::select_mask_document(&app.session)?;
     if needs_selection && let Some(Err(why)) = photocraft_engine::commands::find(CMD).map(|c| (c.enabled)(&app.session)) {
         return Err(format!("Select and Mask needs a selection or a layer mask ({why})"));
     }
