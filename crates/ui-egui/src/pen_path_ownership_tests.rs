@@ -277,6 +277,164 @@ fn same_named_saved_paths_do_not_share_selection_or_drafts_across_tabs() {
     assert_eq!(committed.subpaths.last().unwrap().knots[0].anchor.y, 60.0);
 }
 
+/// #33419: a switch to another document and back leaves the Curvature Pen drawing the same path, also after its first
+/// anchor, which is no path yet. Until the next press the path is in its document, where a save finds it.
+#[test]
+fn the_curvature_pen_carries_on_after_a_document_switch() {
+    let points = [(30.0, 120.0), (70.0, 60.0), (110.0, 120.0), (150.0, 60.0), (180.0, 120.0)];
+    let drawn = |switch_after: Option<usize>| {
+        let mut app = app(Tool::CurvaturePen);
+        for (i, (x, y)) in points.into_iter().enumerate() {
+            if switch_after == Some(i) {
+                there_and_back(&mut app, |_| {});
+                if i > 1 {
+                    assert_eq!(path(&app, "work").subpaths[0].knots.len(), i);
+                }
+            }
+            click(&mut app, x, y);
+        }
+        vector_ui::pen_commit(&mut app, false);
+        (path(&app, "work"), steps(&app))
+    };
+    let uninterrupted = drawn(None);
+    assert_eq!(uninterrupted.0.subpaths[0].knots.len(), points.len());
+    for switch_after in [1, 3] {
+        assert_eq!(drawn(Some(switch_after)), uninterrupted, "after {switch_after} anchors");
+    }
+}
+
+/// Shows a second document, runs `meanwhile` on the first one, and goes back to it.
+fn there_and_back(app: &mut PhotocraftApp, meanwhile: impl FnOnce(&mut PhotocraftApp)) {
+    app.run("file.new", json!({"width": 200, "height": 200})).unwrap();
+    testing::frame(app);
+    assert!(app.ui.pen.is_none(), "the other document has no path being drawn");
+    app.run("document.activate", json!({"document": 0})).unwrap();
+    meanwhile(app);
+    testing::frame(app);
+}
+
+/// #33419: where the drawing can't be carried on (its path changed, or a key or another tool ended it), the next path joins the
+/// one that was being drawn instead of replacing it.
+#[test]
+fn a_click_after_a_document_switch_never_replaces_the_curvature_path() {
+    for end in ["edit", "escape", "tool"] {
+        let mut app = app(Tool::CurvaturePen);
+        draft(&mut app);
+        there_and_back(&mut app, |app| {
+            if end == "edit" {
+                seed(app, "work", 20.0);
+            }
+        });
+        match end {
+            "escape" => testing::key(&mut app, egui::Key::Escape, Modifiers::NONE),
+            "tool" => {
+                app.ui.tool = Tool::Move;
+                testing::frame(&mut app);
+                app.ui.tool = Tool::CurvaturePen;
+            }
+            _ => {}
+        }
+        let original = path(&app, "work").subpaths[0].clone();
+        click(&mut app, 60.0, 150.0);
+        click(&mut app, 160.0, 150.0);
+        vector_ui::pen_commit(&mut app, false);
+        let joined = path(&app, "work");
+        assert_eq!(joined.subpaths.iter().map(|s| s.knots.len()).collect::<Vec<_>>(), [2, 2], "ended by {end}");
+        assert_eq!(joined.subpaths[0], original, "the original subpath is unchanged, ended by {end}");
+    }
+}
+
+/// #33419: Space let go and the primary button pressed in one pass: the canvas judges the press before the pass, with the
+/// Hand still held from the last one, yet the click is the Curvature Pen's and carries the path on, as without a switch.
+#[test]
+fn a_click_in_the_pass_that_lets_go_of_space_does_not_replace_the_curvature_path() {
+    let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let drawn = |switch: bool| {
+        let mut app = app(Tool::CurvaturePen);
+        draft(&mut app);
+        if !switch {
+            click(&mut app, 60.0, 150.0);
+            click(&mut app, 160.0, 150.0);
+            vector_ui::pen_commit(&mut app, false);
+            return (path(&app, "work"), steps(&app));
+        }
+        there_and_back(&mut app, |_| {});
+        testing::shown(&mut app);
+        let pos = testing::to_screen(&app, [60.0, 150.0]);
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), space(true)]);
+        assert!(app.canvas_tools.momentary.held().is_some(), "the Hand is held");
+        testing::raw_frame(&mut app, vec![space(false), button(true)]);
+        testing::raw_frame(&mut app, vec![button(false)]);
+        click(&mut app, 160.0, 150.0);
+        vector_ui::pen_commit(&mut app, false);
+        (path(&app, "work"), steps(&app))
+    };
+    let uninterrupted = drawn(false);
+    assert_eq!(uninterrupted.0.subpaths.len(), 1);
+    assert_eq!(drawn(true), uninterrupted);
+}
+
+#[test]
+fn a_press_with_space_down_goes_to_the_hand_and_leaves_the_curvature_path_waiting() {
+    let mut app = app(Tool::CurvaturePen);
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    let n = steps(&app);
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let space = |pressed| egui::Event::Key { key: egui::Key::Space, physical_key: Some(egui::Key::Space), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), space(true), button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    assert!(app.ui.pen.is_none(), "the Hand took the press");
+    assert_eq!(path(&app, "work"), original);
+    assert_eq!(steps(&app), n);
+}
+
+/// #33419: a Hand held by a key of its own is no stale Space hold: a press while it is down is the Hand's, and the
+/// Curvature Pen's path stays in the document, where a save finds it.
+#[test]
+fn a_press_with_a_rebound_hand_key_down_leaves_the_curvature_path_waiting() {
+    let mut app = app(Tool::CurvaturePen);
+    app.run("edit.keyboardShortcuts", json!({"set": {"tools.temporary.hand": "Q"}})).unwrap();
+    draft(&mut app);
+    there_and_back(&mut app, |_| {});
+    let original = path(&app, "work");
+    let n = steps(&app);
+    testing::shown(&mut app);
+    let pos = testing::to_screen(&app, [60.0, 150.0]);
+    let key = |pressed| egui::Event::Key { key: egui::Key::Q, physical_key: Some(egui::Key::Q), pressed, repeat: false, modifiers: Modifiers::NONE };
+    let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    testing::raw_frame(&mut app, vec![egui::Event::PointerMoved(pos), key(true)]);
+    assert!(app.canvas_tools.momentary.held().is_some(), "the rebound key holds the Hand");
+    testing::raw_frame(&mut app, vec![button(true)]);
+    testing::raw_frame(&mut app, vec![button(false)]);
+    assert!(app.ui.pen.is_none(), "the Hand took the press");
+    assert_eq!(path(&app, "work"), original);
+    assert_eq!(steps(&app), n);
+}
+
+/// #33419: the Paths panel's "layer" is the layer's own path (a targeted vector mask) unless it was recorded as the saved
+/// path of that name, so a press carries a draft of the saved "layer" on only while that one is selected.
+#[test]
+fn a_targeted_vector_mask_is_not_the_saved_path_called_layer_when_the_curvature_path_resumes() {
+    for saved in [true, false] {
+        let mut app = app(Tool::CurvaturePen);
+        app.run("path.set", json!({"name": "layer", "saved": true, "path": {"subpaths": [{"closed": false, "knots": [[10.0, 20.0], [90.0, 20.0]]}]}})).unwrap();
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_saved = true;
+        draft(&mut app);
+        there_and_back(&mut app, |_| {});
+        app.ui.selected_path = Some("layer".into());
+        app.ui.selected_path_saved = saved;
+        vector_ui::resume_interrupted(&mut app, true);
+        assert_eq!(app.ui.pen.is_some(), saved, "saved: {saved}");
+        assert_eq!(app.ui.selected_path_saved, saved, "the selection stays as it was, saved: {saved}");
+    }
+}
+
 #[test]
 fn reopened_same_id_and_revision_do_not_reuse_the_saved_path_selection() {
     let mut app = app(Tool::Pen);

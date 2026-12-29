@@ -218,6 +218,15 @@ pub fn paints_active(s: &Session, kind: &str) -> bool {
     active_kind(s) == Some(kind) && s.active().and_then(|st| st.doc.layer(st.active_layer?)).is_some_and(|l| l.mask.is_some())
 }
 
+/// Why a press with `kind` must not paint: it would change the mask of the active layer, and that layer is hidden
+/// (#31672). The Brush's own rule for a layer mask. A press that makes a new layer has no such reason.
+pub fn hidden_refusal(s: &Session, kind: &str) -> Option<&'static str> {
+    if !paints_active(s, kind) {
+        return None;
+    }
+    photocraft_engine_core::hidden_target::refusal(s, "paint.stroke", &json!({"target": "mask"}))
+}
+
 /// The adjustment a stroke asks for; without one, what the tool starts on in a document of `mode` and `depth`.
 fn kind_param(p: &Value, mode: ColorMode, depth: SampleType) -> Result<&str> {
     match p.get("kind") {
@@ -241,6 +250,10 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     if p.get("subtract").is_some_and(|v| !v.is_null()) {
         return Err(bad("`color` and `subtract` can't be used together"));
     }
+    // An object is painted full white or black, so a named colour would be dropped.
+    if ["point", "rect"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Err(bad("`color` can't be used with `point` or `rect`"));
+    }
     let rgb = match v {
         Value::String(hex) => crate::commands::parse_hex(hex).map(|[r, g, b, _]| [r, g, b]),
         Value::Array(a) => {
@@ -250,6 +263,11 @@ fn mask_color_param(p: &Value) -> Result<Option<[f32; 4]>> {
     };
     let [r, g, b] = rgb.ok_or_else(|| bad("`color` must be \"#rrggbb\" or [r, g, b]"))?;
     Ok(Some([r, g, b, 1.0]))
+}
+
+/// The `check_params` hook: an unusable `"color"` is refused before a floating selection drops.
+pub(crate) fn check_params(_: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == CMD { mask_color_param(p).map(|_| ()) } else { Ok(()) }
 }
 
 /// The document point of `"point"`, the "Choose an object" click (#17619): `[x, y]` in document
@@ -475,6 +493,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(INDEXED_ALERT.into()));
     }
     let kind = kind_param(p, mode, depth)?;
+    if let Some(why) = hidden_refusal(s, kind) {
+        return Err(EngineError::Other(why.into()));
+    }
     let offered = offered_now(s, kind);
     if !offered && not_available_yet(kind, mode, depth) {
         return Err(bad(format!("`{kind}` is not available yet")));
@@ -482,20 +503,19 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if !offered {
         return Err(bad(format!("`{kind}` is not available in this document's color mode or bit depth")));
     }
-    let subtract = subtract_param(p)?;
+    // Subtract acts on an existing layer's mask only: in a new layer's black mask it would show nothing.
+    let into_active = paints_active(s, kind);
+    let subtract = subtract_param(p)? && into_active;
     let mask_color = mask_color_param(p)?;
     // `"point"` / `"rect"`: the "Choose an object" click (#17619) and drag (#17620), the same
     // behaviour without the UI.
     match (point_param(p)?, rect_param(p)?) {
         (Some(_), Some(_)) => return Err(bad("`point` and `rect` can't be used together")),
-        // An object is painted full white or black, so a named colour would be dropped.
-        (Some(_), None) | (None, Some(_)) if mask_color.is_some() => return Err(bad("`color` can't be used with `point` or `rect`")),
         (Some((x, y)), None) => return run_on_object(s, kind, subtract, Pick::Point(x, y)),
         (None, Some(r)) => return run_on_object(s, kind, subtract, Pick::Rect(r)),
         (None, None) => {}
     }
-    // A new layer's mask is always painted by Add or Subtract; only an existing one takes `color`.
-    let into_active = paints_active(s, kind);
+    // A new layer's mask is always painted white; only an existing one takes `color`.
     let mask_color = mask_color.filter(|_| into_active);
     let (fg, bg) = paint_colors(subtract);
     let paint = mask_color.unwrap_or(fg);
