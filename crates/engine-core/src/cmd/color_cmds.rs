@@ -1218,7 +1218,12 @@ impl SwatchGray {
 
     /// The conversion from the RGB space `rgb` to the gray profile `target`.
     fn to(rgb: &Arc<Profile>, target: &Profile) -> Option<Self> {
-        let opts = craft_cms::TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
+        Self::to_with(rgb, target, Intent::RelativeColorimetric, true)
+    }
+
+    /// [`Self::to`] with the rendering intent and Black Point Compensation of the caller.
+    fn to_with(rgb: &Arc<Profile>, target: &Profile, intent: Intent, bpc: bool) -> Option<Self> {
+        let opts = craft_cms::TransformOptions { intent, bpc, ..Default::default() };
         craft_cms::cached(rgb, &Arc::new(target.clone()), opts).ok().map(Self)
     }
 
@@ -1276,6 +1281,13 @@ pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
 /// point compensation), as equal R, G and B; None when the conversion fails.
 fn swatch_to_gray(rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
     SwatchGray::to(rgb, target)?.convert(c)
+}
+
+/// [`swatch_to_gray`] with the rendering intent and Black Point Compensation Convert to Profile takes from Color
+/// Settings, so a new Grayscale Background matches converting the same RGB Background.
+pub(crate) fn swatch_to_gray_in_session(s: &Session, rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
+    let settings = &s.color().settings;
+    SwatchGray::to_with(rgb, target, settings.intent(), settings.bpc)?.convert(c)
 }
 
 /// The gray [`swatch_in_doc`] converts swatches to: sGray in Grayscale, gamma 2.2 in 8-bit Monotone.
