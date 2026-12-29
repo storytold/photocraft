@@ -8,7 +8,7 @@ use photocraft_geom::Rect;
 use super::*;
 use crate::dialogs::testing;
 
-fn source() -> Box<PhotocraftApp> {
+fn ink_document() -> Document {
     let mut doc = Document::new("Press", Size::new(32, 8), ColorMode::Cmyk, SampleType::U8);
     doc.resolution_dpi = 144.0;
     let mut layer = Layer::raster("Inks", doc.pixel_format());
@@ -16,6 +16,11 @@ fn source() -> Box<PhotocraftApp> {
     surface.fill_rect(Rect::new(0, 0, 16, 8), &[1.0, 0.0, 0.0, 0.0, 1.0]);
     surface.fill_rect(Rect::new(16, 0, 32, 8), &[0.0, 1.0, 0.0, 0.0, 1.0]);
     doc.layers.push(layer);
+    doc
+}
+
+fn source() -> Box<PhotocraftApp> {
+    let doc = ink_document();
     let mut session = photocraft_engine::Session::new();
     session.add_document(doc, None);
     PhotocraftApp::new(session, crate::Services::default())
@@ -161,6 +166,58 @@ fn a_control_ok_checks_the_converted_width_and_can_retry_after_refusal() {
     assert_eq!(steps(&app), before + 1);
     assert_eq!(trap_count(&app), 1);
     assert!(!app.dialog_open());
+}
+
+/// A confirmation is queued before the command runs. The idle-dialog close
+/// path must not discard its answer, even if the bound document is gone.
+#[test]
+fn a_pending_ok_gets_a_refusal_before_the_closed_target_is_discarded() {
+    let mut app = source();
+    let id = dialog(&mut app);
+    set(&mut app, "width", json!(5));
+    let ctx = app.ctx().clone();
+    let journal = app.session.journal.len();
+    let window = app.framework.dialogs.get_mut_by_id::<TrapDialog>(id).unwrap();
+    assert!(window.confirm(&ctx).is_none());
+    assert!(window.held.is_waiting());
+
+    app.session.close(0).unwrap();
+    take(&mut app, &ctx);
+    let answered = app.framework.dialogs.get_mut_by_id::<TrapDialog>(id).unwrap();
+    assert!(matches!(answered.held_state(), Some(HeldOk::Refused(_))));
+    assert_eq!(app.session.journal.len(), journal);
+    assert_eq!(trap_count(&app), 0);
+    assert_eq!(last_width(&app), Unit::Px.width(1.0));
+
+    take(&mut app, &ctx);
+    assert!(!app.dialog_open());
+}
+
+#[test]
+fn switching_to_another_eligible_document_cannot_redirect_a_pending_ok() {
+    let mut app = source();
+    let id = dialog(&mut app);
+    set(&mut app, "width", json!(3));
+    let ctx = app.ctx().clone();
+    let first = app.session.active().unwrap().doc.id;
+    let window = app.framework.dialogs.get_mut_by_id::<TrapDialog>(id).unwrap();
+    assert!(window.confirm(&ctx).is_none());
+    assert!(window.held.is_waiting());
+
+    app.session.add_document(ink_document(), None);
+    assert_ne!(app.session.active().unwrap().doc.id, first);
+    assert!(target(&app).is_ok(), "the replacement is a valid Trap target on its own");
+    let journal = app.session.journal.len();
+    let before = steps(&app);
+    take(&mut app, &ctx);
+    let answered = app.framework.dialogs.get_mut_by_id::<TrapDialog>(id).unwrap();
+    assert!(matches!(answered.held_state(), Some(HeldOk::Refused(reason)) if reason.as_str().contains("target changed")));
+    assert_eq!(steps(&app), before);
+    assert_eq!(app.session.journal.len(), journal);
+    assert_eq!(magenta(&app), 0.0);
+    assert_eq!(trap_count(&app), 0);
+    assert_eq!(last_width(&app), Unit::Px.width(1.0));
+    testing::cancel(&mut app, id).unwrap();
 }
 
 #[test]

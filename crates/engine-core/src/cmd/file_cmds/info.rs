@@ -1,5 +1,8 @@
 use super::{EngineError, Result, Session, Value, json};
 
+mod media;
+pub use media::normalize_media_date;
+
 // ---------- File Info (XMP) ----------
 
 /// The File Info fields we edit, as (JSON key, XMP property, container kind).
@@ -11,6 +14,10 @@ const INFO_FIELDS: [(&str, &str, &str); 6] = [
     ("copyright", "dc:rights", "Alt"),
     ("authorTitle", "photoshop:AuthorsPosition", ""),
 ];
+
+fn valid_xml_text(text: &str) -> bool {
+    text.chars().all(|c| matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}'))
+}
 
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
@@ -333,7 +340,7 @@ fn date_text(s: &str) -> String {
 }
 
 /// A single XMP value: the first `rdf:li` of a container, element text or attribute.
-fn xmp_value(x: &str, prop: &str) -> Option<String> {
+pub(super) fn xmp_value(x: &str, prop: &str) -> Option<String> {
     let v = match find_element(x, prop) {
         Some((_, _, inner)) => li_values(inner).into_iter().next(),
         None => tag_attr(x, prop, true).map(|(_, _, v)| xml_unescape(v)),
@@ -343,7 +350,7 @@ fn xmp_value(x: &str, prop: &str) -> Option<String> {
 }
 
 /// An XMP number: a rational "331/10" or a decimal.
-fn xmp_number(x: &str, prop: &str) -> Option<f64> {
+pub(super) fn xmp_number(x: &str, prop: &str) -> Option<f64> {
     let v = xmp_value(x, prop)?;
     let n = match v.split_once('/') {
         Some((a, b)) => {
@@ -645,24 +652,23 @@ const EMPTY_PACKET: &str = "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNT
 /// although OK then replaces it with the empty starting packet. An edit shows the packet OK writes
 /// for it.
 pub fn file_info_preview(xmp: Option<&str>, info: &Value) -> String {
-    match xmp {
-        Some(stored) if rdf_end_tag(stored).is_none() && !stored.trim().is_empty() && !edits_file_info(&read_file_info(xmp), info) => stored.to_string(),
-        _ => write_file_info(xmp, info),
-    }
+    checked_file_info_preview(xmp, info).unwrap_or_else(|_| xmp.unwrap_or(EMPTY_PACKET).to_owned())
 }
 
-/// Whether `info` changes any File Info field of `cur` ([`read_file_info`]), as [`write_file_info`]
-/// sees a change: a field differs from its stored value. The dialog submits all fields, including
-/// unchanged ones, and its keywords as one `; `-separated text, which counts as unchanged when it
-/// is the stored keywords joined as the dialog shows them or lists the same keywords.
-fn edits_file_info(cur: &Value, info: &Value) -> bool {
-    let unchanged_keywords = |v: &Value, stored: &Value| {
-        let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
-        (v.as_str().is_some() && v.as_str() == joined.as_deref()) || field_values("Bag", v) == field_values("Bag", stored)
-    };
-    cur.as_object().is_some_and(|fields| {
-        fields.iter().any(|(key, value)| info.get(key).is_some_and(|v| if key == "keywords" { !unchanged_keywords(v, value) } else { v != value }))
-    })
+/// The all-or-nothing packet the Raw Data page can display, or the same validation failure as OK.
+pub fn checked_file_info_preview(xmp: Option<&str>, info: &Value) -> Result<String> {
+    if let Some(updated) = prepare_file_info(xmp, info)? {
+        return Ok(updated);
+    }
+    // No prepared edit means OK will leave the original untouched. Raw Data still
+    // shows a starting packet for a document without meaningful XMP.
+    Ok(xmp.filter(|stored| !stored.trim().is_empty()).unwrap_or(EMPTY_PACKET).to_owned())
+}
+
+/// An unchanged dialog keyword display can be a string even though the packet stores a Bag.
+fn same_keywords(value: &Value, stored: &Value) -> bool {
+    let joined = stored.as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; "));
+    (value.as_str().is_some() && value.as_str() == joined.as_deref()) || field_values("Bag", value) == field_values("Bag", stored)
 }
 
 /// The values [`write_file_info`] writes for a field of `kind` (`Alt`, `Seq`, `Bag` or plain) given
@@ -740,12 +746,43 @@ pub fn write_file_info(xmp: Option<&str>, info: &Value) -> String {
     x
 }
 
-pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+fn prepare_file_info(xmp: Option<&str>, p: &Value) -> Result<Option<String>> {
     let keys = ["title", "author", "authorTitle", "description", "keywords", "copyright", "copyrightStatus", "copyrightUrl"];
-    let edits = p.as_object().is_some_and(|m| m.keys().any(|k| keys.contains(&k.as_str())));
-    if edits {
-        let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
-        let new = write_file_info(xmp.as_deref(), p);
+    let media = media::edits(p, &media::read(xmp.unwrap_or_default()))?;
+    let current = read_file_info(xmp);
+    let basic: serde_json::Map<_, _> = keys
+        .into_iter()
+        .filter_map(|key| {
+            let value = p.get(key)?;
+            let unchanged = if key == "keywords" && xmp.is_some_and(|stored| !stored.trim().is_empty()) {
+                current.get(key).is_some_and(|stored| same_keywords(value, stored))
+            } else {
+                current.get(key) == Some(value)
+            };
+            (!unchanged).then(|| (key.to_owned(), value.clone()))
+        })
+        .collect();
+    // Validate the text actually emitted by the Basic writer before either edit.
+    // Otherwise an invalid Basic value can make the whole media packet unreadable.
+    for (key, _, kind) in INFO_FIELDS {
+        if let Some(value) = basic.get(key)
+            && field_values(kind, value).iter().any(|text| !valid_xml_text(text))
+        {
+            return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: format!("{key}: contains invalid XML characters") });
+        }
+    }
+    if basic.get("copyrightUrl").and_then(Value::as_str).is_some_and(|text| !valid_xml_text(text)) {
+        return Err(EngineError::BadParams { cmd: "file.fileInfo".into(), msg: "copyrightUrl: contains invalid XML characters".into() });
+    }
+    let media_packet = media::rewrite(xmp.unwrap_or_default(), &media)?;
+    if basic.is_empty() { Ok(media_packet) } else { Ok(Some(write_file_info(media_packet.as_deref().or(xmp), &Value::Object(basic)))) }
+}
+
+pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
+    let xmp = s.active().ok_or(EngineError::NoDocument)?.doc.metadata.xmp.clone();
+    if let Some(new) = prepare_file_info(xmp.as_deref(), p)?
+        && new != xmp.as_deref().unwrap_or_default()
+    {
         s.edit("File Info", |doc, _| {
             doc.metadata.xmp = Some(new.into());
             Ok(())
@@ -755,7 +792,9 @@ pub(super) fn file_info(s: &mut Session, p: &Value) -> Result<Value> {
     let mut info = read_file_info(d.doc.metadata.xmp.as_deref());
     if let Value::Object(m) = &mut info {
         m.insert("camera".into(), camera_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
+        m.insert("gps".into(), super::info_gps::gps_data(d.doc.metadata.exif.as_deref().map(Vec::as_slice), d.doc.metadata.xmp.as_deref()));
         m.insert("history".into(), json!(file_history(d.doc.metadata.xmp.as_deref())));
+        m.extend(media::read(d.doc.metadata.xmp.as_deref().unwrap_or_default()));
     }
     Ok(info)
 }

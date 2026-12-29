@@ -64,6 +64,92 @@ fn undoing_the_exit_targets_the_quick_mask_again() {
 }
 
 #[test]
+fn retargeting_the_composite_in_quick_mask_keeps_quick_mask_active_and_restores_saved_ink() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    let saved_ink = view(&s).target;
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert!(s.active().unwrap().doc.quick_mask.is_some());
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(!view(&s).all_inks, "Quick Mask targeting never promotes to all inks");
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, saved_ink, "exit restores the ink saved on entry");
+}
+
+#[test]
+fn retargeting_composite_in_quick_mask_restores_single_ink_eye_state() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    let before = view(&s);
+    assert_eq!(before.alpha_visible, [false, true, false]);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.setVisible", json!({"channel": "Cyan", "visible": true})).unwrap();
+    let edited_eyes = view(&s).alpha_visible;
+    assert_eq!(edited_eyes, [true, true, false]);
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert_eq!(view(&s).alpha_visible, edited_eyes);
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, before.target);
+    assert!(!view(&s).all_inks);
+    assert_eq!(view(&s).alpha_visible, edited_eyes);
+}
+
+#[test]
+fn retargeting_composite_in_quick_mask_restores_all_ink_eye_state() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "composite"})).unwrap();
+    let before = view(&s);
+    assert!(before.all_inks);
+    assert_eq!(before.alpha_visible, [true; 3]);
+    s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(!view(&s).all_inks);
+    s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+    assert_eq!(view(&s).target, before.target);
+    assert!(view(&s).all_inks);
+    assert_eq!(view(&s).alpha_visible, before.alpha_visible);
+}
+
+#[test]
+fn a_single_gray_ink_keeps_its_visibility_when_it_is_targeted_in_quick_mask() {
+    for visible in [true, false] {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 4, "mode": "grayscale"})).unwrap();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        assert_eq!(s.active().unwrap().doc.channels.len(), 1, "Grayscale converts to one ink");
+        s.execute("channel.target.composite", json!({})).unwrap();
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0), "the only ink stands in for the composite");
+        assert!(!view(&s).all_inks);
+        assert_eq!(view(&s).alpha_visible, [true]);
+
+        s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
+        assert_eq!(view(&s).before_quick_mask, Some(ChannelTarget::Alpha(0)));
+        s.execute("channel.setVisible", json!({"channel": "Black", "visible": visible})).unwrap();
+        s.execute("channel.target.composite", json!({})).unwrap();
+        assert!(s.active().unwrap().doc.quick_mask.is_some());
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
+        assert_eq!(view(&s).alpha_visible, [visible]);
+
+        s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
+        assert_eq!(view(&s).target, ChannelTarget::Alpha(0));
+        assert_eq!(view(&s).alpha_visible, [true], "the only channel's eye is on after Quick Mask (#28415)");
+    }
+}
+
+#[test]
+fn composite_shortcut_restores_composite_without_a_composite_row() {
+    let mut s = multichannel();
+    s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
+    s.execute("channel.target.composite", json!({})).unwrap();
+    let view = view(&s);
+    assert!(view.all_inks);
+    assert_eq!(view.alpha_visible, [true; 3]);
+}
+
+#[test]
 fn an_rgb_document_still_targets_the_composite_after_quick_mask() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 8, "height": 4})).unwrap();
@@ -99,13 +185,13 @@ fn deleting_or_moving_inks_in_quick_mask_keeps_the_saved_ink() {
 }
 
 #[test]
-fn deleting_the_saved_ink_in_quick_mask_leaves_the_composite() {
+fn deleting_the_saved_ink_in_quick_mask_targets_an_ink_that_is_left() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     s.execute("channel.delete", json!({"channel": "Magenta"})).unwrap();
     s.execute("select.editInQuickMaskMode", json!({"on": false})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(matches!(targeted_name(&s).as_deref(), Some("Cyan" | "Yellow")));
 }
 
 #[test]
@@ -174,7 +260,7 @@ fn redoing_the_enter_keeps_the_target_and_eyes_picked_after_undo() {
 fn redoing_an_enter_from_the_composite_saves_the_ink_picked_after_undo() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(view(&s).all_inks, "Multichannel composite is all inks");
     s.execute("select.editInQuickMaskMode", json!({"on": true})).unwrap();
     assert!(s.undo());
     s.execute("channel.target", json!({"channel": "Yellow"})).unwrap();
@@ -192,7 +278,7 @@ fn redoing_an_enter_from_the_composite_saves_the_ink_picked_after_undo() {
 fn redoing_an_exit_from_the_composite_targets_the_ink_picked_after_undo() {
     let mut s = multichannel();
     s.execute("channel.target", json!({"channel": "composite"})).unwrap();
-    assert_eq!(view(&s).target, ChannelTarget::Composite);
+    assert!(view(&s).all_inks, "Multichannel composite is all inks");
     quick_mask_round_trip(&mut s);
     assert!(s.undo());
     assert!(s.undo());

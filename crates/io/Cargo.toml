@@ -24,6 +24,9 @@ pdf-editable = ["dep:kurbo"]
 photocraft-geom = { workspace = true }
 photocraft-color = { workspace = true }
 craft-cms = { workspace = true }
+# The dates a PDF/X file carries (pdf/pdfx.rs); web-time reads the clock in the browser too.
+chrono = { workspace = true }
+web-time = { workspace = true }
 photocraft-raster = { workspace = true }
 photocraft-doc = { workspace = true }
 photocraft-compose = { workspace = true }
@@ -54,6 +57,7 @@ thiserror = { workspace = true }
 # photocraft-raster already links; naming it adds no crate to the graph.
 rayon = { workspace = true }
 ttf-parser = "0.25.1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 blake3 = { version = "1.8", default-features = false, features = ["pure"] }
 # pdn.rs inflates Paint.NET's gzip pixel chunks.

@@ -65,11 +65,10 @@ pub(crate) fn file_bytes_limited(p: &Value, cmd: &str, what: &str, max_bytes: u6
     }
     let path =
         p.get("path").and_then(Value::as_str).filter(|s| !s.trim().is_empty()).ok_or_else(|| bad(cmd, format!("give `path` ({what}) or `data` (base64)")))?;
-    let len = std::fs::metadata(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?.len();
+    let (file, len) = photocraft_format::read::open_regular_file(std::path::Path::new(path)).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if len > max_bytes {
         return Err(bad(cmd, format!("{path}: file too large ({len} bytes; the limit is {})", bytes_text(&max_bytes))));
     }
-    let file = std::fs::File::open(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let bytes = read_preset_bytes(file, cmd, path, max_bytes)?;
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     Ok((bytes, stem))
@@ -201,9 +200,11 @@ fn add_abr_presets(s: &mut Session, p: &Value, group: String, imp: photocraft_io
         if bounded != group.as_str() && s.tools.presets.iter().any(|x| x.group == bounded) {
             return Err(bad("brush.presets.importAbr", "the replacement group name is too long and its shortened name is already in use"));
         }
-        std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
-        // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
-        s.tools.forget_missing_presets();
+        crate::brush_preset_cmds::preserve_selection(s, |s| {
+            std::sync::Arc::make_mut(&mut *s.tools.presets).retain(|x| x.builtin || x.group != group);
+            // Before the new names arrive: a reference to a replaced preset mustn't land on its namesake.
+            s.tools.forget_missing_presets();
+        });
         bounded.to_owned()
     } else {
         // One pass over the library, not one per numbered candidate.
@@ -366,7 +367,8 @@ fn import_image(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let doc = crate::file_cmds::import(decode_name, &bytes)?;
     let (v, w, h) = image_paint(&doc, cmd)?;
-    let (brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
+    let (mut brush, tw, th) = crate::brush_defs::sampled_brush(cmd, &v, w, h)?;
+    brush.tip_name = Some(name.clone());
     let name = UniqueNames::new(s.tools.presets.iter().map(|x| x.name.as_str())).unique(&name);
     let preset = photocraft_paint::BrushPreset {
         name: name.clone(),
@@ -1224,6 +1226,15 @@ mod tests {
             assert!(s.execute("brush.presets.importImage", p.clone()).is_err(), "{p}");
         }
         assert_eq!(s.tools.presets.len(), n, "a failed import adds nothing");
+    }
+
+    #[test]
+    fn preset_file_import_refuses_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let result = file_bytes_limited(&json!({"path": dir.path().to_string_lossy()}), "t", "f", 16);
+        assert!(result.is_err(), "a directory is not imported as a preset file");
+        #[cfg(unix)]
+        assert!(result.unwrap_err().to_string().contains("not a regular file"));
     }
 
     #[test]
