@@ -1406,7 +1406,7 @@ fn fixed_size_filters_preview_at_the_scale_they_apply() {
         ("filter.stylize.tiles", json!({})),
         ("filter.render.flame", json!({})),
         ("filter.render.fibers", json!({})),
-        ("filter.pixelate.mezzotint", json!({"type": "mediumDots"})),
+        ("filter.pixelate.mezzotint", json!({"type": "mediumDots", "seed": 7})),
         ("filter.noise.addNoise", json!({"amount": 12.5})),
         ("filter.noise.dustAndScratches", json!({"radius": 4.0, "threshold": 0.0})),
         ("filter.noise.reduceNoise", json!({})),
@@ -2256,38 +2256,40 @@ fn ok_at_clouds_seed_0_drops_the_earlier_seed_preview() {
     }
 }
 
-/// #27685: Crystallize draws new cells on every run and still needs its preview, so its dialog draws one seed when it
-/// opens: OK applies the previewed cells, while the Seed field, Last Filter and the next opening don't keep that seed.
+/// #27685, #30872: Crystallize and Mezzotint draw a new pattern on every run and still need their preview, so the dialog
+/// draws one seed when it opens: OK applies the previewed pattern, while the Seed field, Last Filter and the next opening
+/// don't keep that seed.
 #[test]
-fn crystallize_applies_the_previewed_cells_and_draws_new_ones_next_time() {
-    const COMMAND: &str = "filter.pixelate.crystallize";
-    let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 48, 32));
-    let previewed = |app: &mut PhotocraftApp| {
-        let id = open(app, COMMAND).unwrap();
-        passes(app, 2);
-        assert_eq!(field_json(app, id, "seed").as_f64(), Some(0.0), "the Seed field shows no drawn seed");
-        let ctx = app.ctx().clone();
-        crate::canvas::ensure_filter_preview(app, 0, &ctx);
-        let preview = app.filter_preview.as_ref().expect("the live preview ran");
-        assert_eq!(preview.key.k, 1, "a small document previews at full size");
-        (id, pixels(preview.result.as_ref().expect("the live preview has a result")))
-    };
-    let mut app = new_app();
-    app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
-    app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
-    let original = pixels(&app.session.active().unwrap().doc);
-    let (id, shown) = previewed(&mut app);
-    assert_ne!(shown, original);
-    assert!(ok(&mut app, id));
-    assert_eq!(pixels(&app.session.active().unwrap().doc), shown, "OK applies the previewed cells");
-    let (_, params) = app.session.journal.iter().rfind(|(command, _)| command == COMMAND).cloned().unwrap();
-    assert_eq!(params["seed"].as_f64(), Some(0.0), "a recorded step stays random: {params}");
-    app.run("edit.undo", json!({})).unwrap();
-    app.run("filter.lastFilter", json!({})).unwrap();
-    assert_ne!(pixels(&app.session.active().unwrap().doc), shown, "Last Filter draws new cells");
-    app.run("edit.undo", json!({})).unwrap();
-    let (_, again) = previewed(&mut app);
-    assert_ne!(again, shown, "the next opening draws new cells");
+fn a_random_filter_applies_the_previewed_pattern_and_draws_a_new_one_next_time() {
+    for name in ["filter.pixelate.crystallize", "filter.pixelate.mezzotint"] {
+        let pixels = |doc: &Document| doc.layers[0].surface().unwrap().read_region(photocraft_geom::Rect::new(0, 0, 48, 32));
+        let previewed = |app: &mut PhotocraftApp| {
+            let id = open(app, name).unwrap();
+            passes(app, 2);
+            assert_eq!(field_json(app, id, "seed").as_f64(), Some(0.0), "the Seed field shows no drawn seed");
+            let ctx = app.ctx().clone();
+            crate::canvas::ensure_filter_preview(app, 0, &ctx);
+            let preview = app.filter_preview.as_ref().expect("the live preview ran");
+            assert_eq!(preview.key.k, 1, "a small document previews at full size");
+            (id, pixels(preview.result.as_ref().expect("the live preview has a result")))
+        };
+        let mut app = new_app();
+        app.run("file.new", json!({"width": 48, "height": 32})).unwrap();
+        app.run("filter.render.clouds", json!({"seed": 7})).unwrap();
+        let original = pixels(&app.session.active().unwrap().doc);
+        let (id, shown) = previewed(&mut app);
+        assert_ne!(shown, original, "{name}");
+        assert!(ok(&mut app, id));
+        assert_eq!(pixels(&app.session.active().unwrap().doc), shown, "{name}: OK applies the previewed pattern");
+        let (_, params) = app.session.journal.iter().rfind(|(command, _)| command == name).cloned().unwrap();
+        assert_eq!(params["seed"].as_f64(), Some(0.0), "a recorded step stays random: {name} {params}");
+        app.run("edit.undo", json!({})).unwrap();
+        app.run("filter.lastFilter", json!({})).unwrap();
+        assert_ne!(pixels(&app.session.active().unwrap().doc), shown, "{name}: Last Filter draws a new pattern");
+        app.run("edit.undo", json!({})).unwrap();
+        let (_, again) = previewed(&mut app);
+        assert_ne!(again, shown, "{name}: the next opening draws a new pattern");
+    }
 }
 
 /// The table behind [`every_preview_shows_what_ok_applies`]: every previewed command at a

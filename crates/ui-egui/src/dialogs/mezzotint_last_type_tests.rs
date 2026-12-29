@@ -45,7 +45,8 @@ fn a_run_without_a_type_uses_the_last_one_and_fine_dots_before_any() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(run(&mut s, "filter.pixelate.pointillize", json!({"seed": 1})).0["cellSize"], json!(5.0), "Pointillize keeps its own default");
     let reply = s.execute(MEZZOTINT, json!({})).unwrap();
-    assert_eq!((&reply["filter"]["kind"], &reply["filter"]["seed"]), (&json!("longStrokes"), &json!(0)));
+    assert_eq!(reply["filter"]["kind"], json!("longStrokes"));
+    assert_ne!(reply["filter"]["seed"], json!(9), "the run draws a seed of its own (#30872)");
 }
 
 #[test]

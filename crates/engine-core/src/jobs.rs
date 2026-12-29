@@ -2446,7 +2446,8 @@ impl Session {
     /// turn, as one history step, and give back the last plate's result. A failure on any plate
     /// leaves the document as it was. Runs inline: a plate's filter or stroke finishes before the
     /// next starts, so a job-capable command is not started in the background here.
-    fn dispatch_on_each_ink(&mut self, id: &str, params: Value, inks: &[usize]) -> Result<Started> {
+    fn dispatch_on_each_ink(&mut self, id: &str, mut params: Value, inks: &[usize]) -> Result<Started> {
+        crate::filters_ext::share_pattern(id, &mut params);
         let index = self.active.ok_or(EngineError::NoDocument)?;
         let checkpoint = self.docs.get(index).cloned().ok_or(EngineError::NoDocument)?;
         let action_history = self.action_history.clone();
@@ -2984,6 +2985,9 @@ mod trace_contour_multichannel_tests;
 #[cfg(test)]
 #[path = "emboss_multichannel_tests.rs"]
 mod emboss_multichannel_tests;
+#[cfg(test)]
+#[path = "mezzotint_multichannel_tests.rs"]
+mod mezzotint_multichannel_tests;
 
 #[cfg(test)]
 #[path = "unsharp_mask_multichannel_tests.rs"]

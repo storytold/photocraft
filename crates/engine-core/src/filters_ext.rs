@@ -37,10 +37,24 @@ fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
 }
 /// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
-/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
-/// keep seed 0 as a seed.
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685), Mezzotint (#30872). Other
+/// seeded filters keep seed 0 as a seed.
 fn draws_new_pattern(id: &str) -> bool {
-    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize" | "filter.pixelate.mezzotint")
+}
+
+/// Draws the seed for a run on every ink of a Multichannel document, so that the inks share its pattern as the
+/// channels of an RGB document do (#30882).
+pub(crate) fn share_pattern(id: &str, p: &mut Value) {
+    if !draws_new_pattern(id) || seed(p) != 0 {
+        return;
+    }
+    if !p.is_object() {
+        *p = json!({});
+    }
+    if let Value::Object(m) = p {
+        m.entry(DRAWN_SEED).or_insert_with(|| json!(fresh_seed()));
+    }
 }
 
 /// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
