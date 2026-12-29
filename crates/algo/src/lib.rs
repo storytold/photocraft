@@ -1839,6 +1839,10 @@ fn apply_tiled_with_impl(
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
                 }
+                // As for Custom: only 8 bit in an RGB document was measured to round this way.
+                FilterParams::HsbHsl { input: HsbModel::Rgb, output } if rgb_document && fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::hsb_hsl_encode_8bit(src, *t, &ctx, output))
+                }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
                 _ => Some(kernel(params, src, *t, &ctx)),
@@ -2277,3 +2281,5 @@ mod twirl_mapping_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+#[cfg(test)]
+mod hsb_hsl_encode_rounding_tests;
