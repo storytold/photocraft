@@ -1543,8 +1543,8 @@ const CLIP_MAX: f64 = 9.99;
 
 /// The shares an Auto item `id` leaves out at the dark and at the light end: `clipShadows` and `clipHighlights` of `p`
 /// in percent, rounded to two decimals, 0.10 % when absent. A value that is no number or is outside 0.00..=9.99 is
-/// refused, never clamped silently. Also run before a floating selection is dropped (`Session::admit`).
-pub(crate) fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
+/// refused, never clamped silently.
+fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     let mut clip = AUTO_CLIP;
     for (share, key) in clip.iter_mut().zip(CLIP_KEYS) {
         let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
@@ -1592,6 +1592,16 @@ fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
 
 /// The parameters of Image › Auto Contrast and Auto Color (#28045).
 const AUTO_CLIP_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused)"##;
+
+/// Whether the Auto item `id` refuses `p` before it looks at the pixels: an algorithm Auto Tone doesn't know or the
+/// document's mode can't use ([`auto_tone_kind`]), or a clip outside its range ([`auto_clip`]). Run before a floating
+/// selection is dropped (`Session::admit`), so a refusal leaves the float in place.
+pub(crate) fn auto_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if id == "image.autoTone" {
+        auto_tone_kind(s, p)?;
+    }
+    auto_clip(id, p).map(|_| ())
+}
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
 pub(crate) fn is_auto_item(id: &str) -> bool {

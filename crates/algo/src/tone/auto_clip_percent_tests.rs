@@ -11,7 +11,10 @@ const AREA: Rect = Rect { x0: 0, y0: 0, x1: 340, y1: 120 };
 
 /// (shadows %, highlights %) → Blue input (black, white), as measured. For 5.68 % at the highlight end the issue
 /// accepts 140 and 145 until the exact rule is measured; today's rule gives 145.
-const TABLE: [((f64, f64), (f32, [f32; 2])); 5] = [
+/// A clip pair in percent and the Blue input black and white it gives (the white as the accepted range).
+type Row = ((f64, f64), (f32, [f32; 2]));
+
+const TABLE: [Row; 5] = [
     ((0.10, 0.10), (30.0, [150.0, 150.0])),
     ((4.00, 0.10), (34.0, [150.0, 150.0])),
     ((9.99, 0.10), (42.0, [150.0, 150.0])),

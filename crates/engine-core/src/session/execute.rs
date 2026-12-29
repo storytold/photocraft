@@ -242,13 +242,10 @@ impl Session {
         if id == "layer.setProps" && crate::float_cmds::drops_for(self, id) {
             crate::cmd::table::model::layer_menu::clipping_refusal(self, &run_params)?;
         }
-        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043).
-        if id == "image.autoTone" {
-            crate::edit_cmds::auto_tone_kind(self, &run_params)?;
-        }
-        // An Auto item with a clip outside its range likewise (#28045).
+        // Auto Tone with an algorithm it doesn't know, or one the document's mode can't use, likewise (#28043), and an
+        // Auto item with a clip outside its range (#28045).
         if crate::edit_cmds::is_auto_item(id) {
-            crate::edit_cmds::auto_clip(id, &run_params)?;
+            crate::edit_cmds::auto_refusal(self, id, &run_params)?;
         }
         // Picture Frame in an area too small for it likewise (#31608).
         if id == crate::render_cmds::PICTURE_FRAME
