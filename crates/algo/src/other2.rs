@@ -1,4 +1,4 @@
-//! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernel of Filter › Blur › Blur.
+//! Filter › Other: Custom (5×5 convolution) and HSB/HSL, and the fixed kernels of Filter › Blur › Blur and Blur More.
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
@@ -43,6 +43,9 @@ pub(crate) fn custom(src: &Image, out: Rect, ctx: &Ctx, kernel: &[f32], scale: f
 /// The pixels the Blur kernel `[0 1 0; 1 4 1; 0 1 0] / 8` reads, with their weights in eighths.
 const BLUR_KERNEL: [(i32, i32, u8); 5] = [(0, 0, 4), (-1, 0, 1), (1, 0, 1), (0, -1, 1), (0, 1, 1)];
 
+/// The pixels the Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14` reads, with their weights in fourteenths.
+const BLUR_MORE_KERNEL: [(i32, i32, u8); 9] = [(-1, -1, 1), (0, -1, 2), (1, -1, 1), (-1, 0, 2), (0, 0, 2), (1, 0, 2), (-1, 1, 1), (0, 1, 2), (1, 1, 1)];
+
 /// Whether Blur weights the colour of a layer by its alpha, blurs it alone, or leaves the pixel.
 enum BlurColor {
     Weighted,
@@ -70,15 +73,24 @@ fn blur_sample(src: &Image, (x, y): (i32, i32), (dx, dy): (i32, i32), c: usize, 
 /// Blur: the fixed [`BLUR_KERNEL`]. Colour is weighted by alpha, or with transparency `locked`
 /// blurred alone, keeping alpha.
 pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
+    blur_with(&BLUR_KERNEL, 8, src, out, ctx, locked)
+}
+
+/// Blur More: the fixed [`BLUR_MORE_KERNEL`]. Shares [`blur_kernel`]'s alpha weighting and lock handling.
+pub(crate) fn blur_more_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
+    blur_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
+}
+
+fn blur_with(taps: &[(i32, i32, u8)], denom: u8, src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let locked = locked && ctx.alpha;
-    // Weights that add up to 1, so a large 32-bit value cannot overflow the sum.
-    let k = BLUR_KERNEL.map(|(dx, dy, w)| (dx, dy, f32::from(w) / 8.0));
+    let inv = f32::from(denom);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
-        let sum = |c: usize| -> f32 { k.iter().map(|&(dx, dy, w)| w * blur_sample(src, (x, y), (dx, dy), c, locked)).sum() };
+        // Weights that add up to 1, so a large 32-bit value cannot overflow the sum.
+        let sum = |c: usize| -> f32 { taps.iter().map(|&(dx, dy, w)| (f32::from(w) / inv) * blur_sample(src, (x, y), (dx, dy), c, locked)).sum() };
         match BlurColor::of(ctx, locked, px[n - 1]) {
             BlurColor::Skip => {}
             BlurColor::Plain => {
@@ -89,9 +101,10 @@ pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Ve
             BlurColor::Weighted => {
                 // In f64: rounded f32 sums can divide to just above the largest f32.
                 let at = |dx: i32, dy: i32, c: usize| f64::from(src.get(x + dx, y + dy, c));
-                let alpha: f64 = k.iter().map(|&(dx, dy, w)| f64::from(w) * at(dx, dy, cc)).sum();
+                let inv64 = f64::from(inv);
+                let alpha: f64 = taps.iter().map(|&(dx, dy, w)| (f64::from(w) / inv64) * at(dx, dy, cc)).sum();
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    let weighted: f64 = k.iter().map(|&(dx, dy, w)| f64::from(w) * at(dx, dy, cc) * at(dx, dy, c)).sum();
+                    let weighted: f64 = taps.iter().map(|&(dx, dy, w)| (f64::from(w) / inv64) * at(dx, dy, cc) * at(dx, dy, c)).sum();
                     *v = if alpha > 0.0 { (weighted / alpha) as f32 } else { 0.0 };
                 }
                 px[cc] = alpha as f32;
@@ -105,6 +118,15 @@ pub(crate) fn blur_kernel(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Ve
 /// `(sum + 4) / 8`, and colour is multiplied by alpha, and divided by it again, in 8-bit steps.
 /// CMYK rounds on `255 - ink`; Lab's a and b are weighted by their distance from neutral (128).
 pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
+    blur_u8_with(&BLUR_KERNEL, 8, src, out, ctx, locked)
+}
+
+/// [`blur_more_kernel`] in 8-bit whole numbers, rounding sums with `(sum + 7) / 14`.
+pub(crate) fn blur_more_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
+    blur_u8_with(&BLUR_MORE_KERNEL, 14, src, out, ctx, locked)
+}
+
+fn blur_u8_with(taps: &[(i32, i32, u8)], denom: i32, src: &Image, out: Rect, ctx: &Ctx, locked: bool) -> Vec<f32> {
     let n = src.ch;
     let cc = ncol(ctx, n);
     let locked = locked && ctx.alpha;
@@ -112,7 +134,8 @@ pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) ->
     let q8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as i32;
     let light = |v: i32| if sub { 255 - v } else { v };
     let neutral = |c: usize| if ctx.mode == ColorMode::Lab && (1..3).contains(&c) { 128 } else { 0 };
-    let eighths = |f: &dyn Fn(i32, i32) -> i32| (BLUR_KERNEL.iter().map(|&(dx, dy, w)| i32::from(w) * f(dx, dy)).sum::<i32>() + 4).div_euclid(8);
+    let half = denom / 2;
+    let ratio = |f: &dyn Fn(i32, i32) -> i32| (taps.iter().map(|&(dx, dy, w)| i32::from(w) * f(dx, dy)).sum::<i32>() + half).div_euclid(denom);
     let mut res = src.crop(out);
     for (i, px) in res.chunks_exact_mut(n).enumerate() {
         let (x, y) = xy(out, i);
@@ -121,15 +144,15 @@ pub(crate) fn blur_kernel_u8(src: &Image, out: Rect, ctx: &Ctx, locked: bool) ->
             BlurColor::Skip => {}
             BlurColor::Plain => {
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
-                    *v = light(eighths(&|dx, dy| color(dx, dy, c))) as f32 / 255.0;
+                    *v = light(ratio(&|dx, dy| color(dx, dy, c))) as f32 / 255.0;
                 }
             }
             BlurColor::Weighted => {
                 let alpha_at = |dx: i32, dy: i32| q8(src.get(x + dx, y + dy, cc));
-                let alpha = eighths(&alpha_at);
+                let alpha = ratio(&alpha_at);
                 for (c, v) in px.iter_mut().enumerate().take(cc) {
                     let zero = neutral(c);
-                    let weighted = eighths(&|dx, dy| ((color(dx, dy, c) - zero) * alpha_at(dx, dy) + 127).div_euclid(255));
+                    let weighted = ratio(&|dx, dy| ((color(dx, dy, c) - zero) * alpha_at(dx, dy) + 127).div_euclid(255));
                     // Rounds half away from the neutral value.
                     let level = (weighted.abs() * 255 + alpha / 2).checked_div(alpha).map(|v| (zero + v * weighted.signum()).clamp(0, 255));
                     *v = level.map_or(0.0, |v| light(v) as f32 / 255.0);

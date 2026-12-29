@@ -584,6 +584,10 @@ pub enum FilterParams {
     Blur {
         transparency_locked: bool,
     },
+    /// Fixed 3×3 Blur More kernel `[1 2 1; 2 2 2; 1 2 1] / 14`. Same alpha weighting and lock rules as [`FilterParams::Blur`].
+    BlurMore {
+        transparency_locked: bool,
+    },
     /// 5×5 kernel (row-major, centre = index 12), divided by `scale`, plus `offset` levels.
     Custom {
         kernel: Vec<f32>,
@@ -681,7 +685,7 @@ impl FilterParams {
             FilterParams::MotionBlur { distance, .. } => Halo::Radius(((distance.abs() / 2.0).ceil() as i32).saturating_add(2)),
             FilterParams::Mosaic { cell_size } => Halo::Radius((cell_size.max(1.0).ceil() as i32).saturating_add(1)),
             FilterParams::Emboss { height, .. } => Halo::Radius((height.abs().ceil() as i32).saturating_add(2)),
-            FilterParams::Blur { .. } | FilterParams::FindEdges => Halo::Radius(1),
+            FilterParams::Blur { .. } | FilterParams::BlurMore { .. } | FilterParams::FindEdges => Halo::Radius(1),
             FilterParams::AddNoise { .. } | FilterParams::Solarize | FilterParams::Invert | FilterParams::Desaturate => Halo::Radius(0),
             FilterParams::Average
             | FilterParams::RadialBlur { .. }
@@ -840,6 +844,7 @@ impl FilterParams {
             FilterParams::SpinBlur { .. } => "Spin Blur",
             FilterParams::PathBlur { .. } => "Path Blur",
             FilterParams::Blur { .. } => "Blur",
+            FilterParams::BlurMore { .. } => "Blur More",
             FilterParams::Custom { .. } => "Custom",
             FilterParams::HsbHsl { .. } => "HSB/HSL",
             FilterParams::ColorToAlpha { .. } => "Color to Alpha",
@@ -1114,6 +1119,7 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
         FilterParams::SpinBlur { pins } => gallery::spin(src, out, ctx, pins),
         FilterParams::PathBlur { paths } => gallery::path(src, out, ctx, paths),
         FilterParams::Blur { transparency_locked } => other2::blur_kernel(src, out, ctx, *transparency_locked),
+        FilterParams::BlurMore { transparency_locked } => other2::blur_more_kernel(src, out, ctx, *transparency_locked),
         FilterParams::Custom { kernel, scale, offset } => other2::custom(src, out, ctx, kernel, *scale, *offset),
         FilterParams::HsbHsl { input, output } => other2::hsb_hsl(src, out, ctx, *input, *output),
         FilterParams::HdrToning(options) => tone::checked_hdr::run_image(src, out, ctx, options),
@@ -1792,6 +1798,9 @@ fn apply_tiled_with_impl(
             (None, None) => match *params {
                 FilterParams::Blur { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
                     Some(other2::blur_kernel_u8(src, *t, &ctx, transparency_locked))
+                }
+                FilterParams::BlurMore { transparency_locked } if fmt.sample == photocraft_color::SampleType::U8 => {
+                    Some(other2::blur_more_kernel_u8(src, *t, &ctx, transparency_locked))
                 }
                 FilterParams::HighPass { radius } if ab_mid.is_some() => Some(sharpen::high_pass_with(src, *t, &ctx, radius, ab_mid)),
                 FilterParams::UnsharpMask { amount, radius, threshold } => sharpen::exact::run(src, *t, &ctx, amount, radius, threshold, ctl),
