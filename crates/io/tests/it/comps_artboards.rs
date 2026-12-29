@@ -9,7 +9,7 @@ use craft_psd::descriptor::{Value, VersionedDescriptor};
 use craft_psd::metadata::parse_shmd;
 use photocraft_color::{BlendMode, Color, ColorMode, PixelFormat, SampleType};
 use photocraft_doc::comps::capture_states;
-use photocraft_doc::{Artboard, ArtboardBackground, Document, Frame, Layer, LayerComp, LayerContent, ShapeStroke};
+use photocraft_doc::{Artboard, ArtboardBackground, CompLayerState, Document, Frame, Layer, LayerComp, LayerContent, ShapeStroke};
 use photocraft_geom::{Affine, Rect, Size};
 use photocraft_io::comps_map::LAYER_COMPS;
 use photocraft_io::{ExportOptions, export, import};
@@ -223,6 +223,44 @@ fn a_visibility_comp_does_not_hide_the_export_only_parts_of_a_frame() {
     assert_eq!(of("added"), [(1, Some(false)), (0, None)]);
 }
 
+/// #32322: a PSD does not say that a comp hides a group or artboard added after it, and a reopened comp still tells the
+/// layers it knows from the later ones, also without visibility (a layer without a position too).
+#[test]
+fn a_psd_keeps_which_layers_a_comp_does_not_know() {
+    for visibility in [true, false] {
+        let mut d = Document::new("f", Size::new(8, 8), ColorMode::Rgb, SampleType::U8);
+        let fmt = d.pixel_format();
+        d.layers = vec![Layer::raster("known", fmt)].into();
+        let known = CompLayerState { layer: d.layers[0].id, visible: visibility.then_some(true), position: None, appearance: None };
+        d.layer_comps.push(LayerComp {
+            id: 1,
+            name: "Comp".into(),
+            comment: String::new(),
+            apply_visibility: visibility,
+            apply_position: true,
+            apply_appearance: false,
+            states: vec![known],
+        });
+        let mut board = Layer::group("board", vec![Layer::raster("on board", fmt)]);
+        if let LayerContent::Group(g) = &mut board.content {
+            g.artboard = Some(Artboard::new(Rect::new(0, 0, 4, 4)));
+        }
+        d.layers.push(board);
+        d.layers.push(Layer::group("group", vec![Layer::raster("in group", fmt)]));
+
+        let back = import("f.psd", &to_psd(&d)).unwrap().document;
+        let comp = &back.layer_comps[0];
+        let state = |name: &str| {
+            let id = back.walk().into_iter().find(|(_, _, l)| l.name == name).unwrap_or_else(|| panic!("no {name}")).2.id;
+            comp.state(id).map(|s| s.visible)
+        };
+        assert_eq!(state("known"), Some(visibility.then_some(true)));
+        assert_eq!([state("board"), state("group")], [None, None], "visibility {visibility}");
+        let hidden = visibility.then_some(Some(false));
+        assert_eq!([state("on board"), state("in group")], [hidden, hidden], "visibility {visibility}");
+    }
+}
+
 #[test]
 fn synthetic_psd_roundtrip_all_depths() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
@@ -241,14 +279,8 @@ fn synthetic_psd_roundtrip_all_depths() {
                 v.sort_by(|x, y| x.0.cmp(&y.0));
                 v
             };
-            let mut want = named(&d, a);
-            if a.name == "One" {
-                // A layer absent from a visibility comp must be written as hidden. Without
-                // explicit `enab`, PSD would inherit visibility from the preceding comp (#8093).
-                want.push(("Board 1".to_string(), Some(false), None));
-                want.sort_by(|x, y| x.0.cmp(&y.0));
-            }
-            assert_eq!(want, named(&back, b), "{depth:?} comp {}", a.name);
+            // "Board 1" has no state in "One". An artboard is not written as hidden then (#32322), so it has none here either.
+            assert_eq!(named(&d, a), named(&back, b), "{depth:?} comp {}", a.name);
         }
         // Re-exporting the imported document is byte-stable for comps and artboards.
         let f1 = PsdFile::from_bytes(&to_psd(&back)).unwrap();

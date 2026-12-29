@@ -83,6 +83,12 @@ pub fn layer_position(l: &Layer) -> Option<(i32, i32)> {
     (!r.is_empty()).then_some((r.x0, r.y0))
 }
 
+/// Whether applying a comp hides `layer` when the comp has no state for it: a layer or frame added after the capture is
+/// hidden, a group or artboard keeps its own visibility and only the layers inside it are hidden (#32322).
+pub fn hidden_when_uncaptured(layer: &Layer) -> bool {
+    !layer.is_group() || layer.frame.is_some()
+}
+
 /// Capture the full state of every layer.
 pub fn capture_states(doc: &Document) -> Vec<CompLayerState> {
     doc.walk()

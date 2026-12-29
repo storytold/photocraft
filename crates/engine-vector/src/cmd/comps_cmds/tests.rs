@@ -31,24 +31,101 @@ fn pos(s: &Session, id: LayerId) -> Option<(i32, i32)> {
     layer_position(doc(s).layer(id).unwrap())
 }
 
+/// Also a comp that does not record visibility hides them (#32322); a layer it knows keeps the visibility it has.
 #[test]
-fn applying_a_comp_hides_new_layers_when_it_records_visibility() {
+fn applying_a_comp_hides_new_layers_and_the_last_document_state_shows_them() {
     for visibility in [false, true] {
         let (mut s, existing, removed) = session(8);
         let comp = s.execute("layerComp.new", json!({"visibility": visibility})).unwrap()["comp"].clone();
         s.execute("layer.delete", json!({"layer": removed.0})).unwrap();
+        s.execute("layer.hideLayers", json!({"layer": existing.0})).unwrap();
         let added = s.execute("layer.new.layer", json!({})).unwrap()["layer"].as_u64().map(LayerId).unwrap();
         assert!(doc(&s).layer(added).unwrap().visible);
 
         for _ in 0..2 {
             s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
-            assert!(doc(&s).layer(existing).unwrap().visible);
-            assert_eq!(doc(&s).layer(added).unwrap().visible, !visibility);
+            assert_eq!(doc(&s).layer(existing).unwrap().visible, visibility);
+            assert!(!doc(&s).layer(added).unwrap().visible);
         }
 
         s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
         assert!(doc(&s).layer(added).unwrap().visible);
+        assert!(!doc(&s).layer(existing).unwrap().visible);
     }
+}
+
+/// Adds a group, or an artboard, holding one shown layer, as after a capture.
+fn add_group(s: &mut Session, shown: bool, artboard: bool) -> (LayerId, LayerId) {
+    s.edit("add", |doc, _| {
+        let child = Layer::raster("inside", doc.pixel_format());
+        let inside = child.id;
+        let mut group = Layer::group("added", vec![child]);
+        group.visible = shown;
+        if artboard && let photocraft_doc::LayerContent::Group(g) = &mut group.content {
+            g.artboard = Some(photocraft_doc::comps::Artboard::new(Rect::new(0, 0, 20, 20)));
+        }
+        let id = group.id;
+        doc.layers.push(group);
+        Ok((id, inside))
+    })
+    .unwrap()
+}
+
+/// #32322: a group or artboard added after the capture stays shown or hidden as it is; only the layers inside it are
+/// hidden, and Last Document State shows them again.
+#[test]
+fn applying_a_comp_leaves_new_groups_and_artboards_as_they_are() {
+    for case in 0..8 {
+        let [visibility, shown, artboard] = [case & 1 != 0, case & 2 != 0, case & 4 != 0];
+        let (mut s, _, _) = session(8);
+        let comp = s.execute("layerComp.new", json!({"visibility": visibility})).unwrap()["comp"].clone();
+        let (group, inside) = add_group(&mut s, shown, artboard);
+        let state = |s: &Session| [group, inside].map(|id| doc(s).layer(id).unwrap().visible);
+        for _ in 0..2 {
+            s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+            assert_eq!(state(&s), [shown, false], "visibility {visibility}, artboard {artboard}");
+        }
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert_eq!(state(&s), [shown, true], "visibility {visibility}, artboard {artboard}");
+    }
+}
+
+/// A comp that knows the group and one that doesn't: cycling them keeps the backup of the layout before both, and
+/// hiding the group by hand between them is an edit the backup takes.
+#[test]
+fn cycling_a_comp_that_knows_a_group_and_one_that_does_not_keeps_the_backup() {
+    for hide in [false, true] {
+        let (mut s, _, _) = session(8);
+        let older = s.execute("layerComp.new", json!({"name": "Older"})).unwrap()["comp"].clone();
+        let (group, inside) = add_group(&mut s, false, false);
+        let newer = s.execute("layerComp.new", json!({"name": "Newer"})).unwrap()["comp"].clone();
+        s.execute("layer.showLayers", json!({"layer": group.0})).unwrap();
+        for comp in [&newer, &older] {
+            s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+            assert!(!doc(&s).layer(group).unwrap().visible, "hidden by the newer comp, left so by the older one");
+        }
+        if hide {
+            s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+            s.execute("layerComp.apply", json!({"comp": older})).unwrap();
+            assert!(doc(&s).layer(group).unwrap().visible);
+            s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
+        }
+        s.execute("layerComp.apply", json!({"comp": newer})).unwrap();
+        s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+        assert_eq!(doc(&s).layer(group).unwrap().visible, !hide, "hidden by hand: {hide}");
+        assert_eq!(doc(&s).layer(inside).unwrap().visible, !hide, "the edit was made while the older comp hid the layer inside");
+    }
+}
+
+/// Updating one property of a comp that restores visibility records a new layer as hidden and a new group as it is.
+#[test]
+fn a_partial_update_records_a_new_group_as_it_is() {
+    let (mut s, _, _) = session(8);
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].as_u64().unwrap() as u32;
+    let (group, inside) = add_group(&mut s, true, false);
+    s.execute("layerComp.update", json!({"comp": comp, "what": "position"})).unwrap();
+    let recorded = [group, inside].map(|id| doc(&s).comp(comp).unwrap().state(id).unwrap().visible);
+    assert_eq!(recorded, [Some(true), Some(false)]);
 }
 
 #[test]
@@ -66,11 +143,14 @@ fn reapplying_after_moving_an_uncaptured_layer_refreshes_the_backup() {
         })
         .unwrap();
     s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    // The comp hid the new layer (#32322); it is shown again to be moved.
+    s.execute("layer.setProps", json!({"layer": added.0, "visible": true})).unwrap();
     s.execute("layer.translate", json!({"layer": added.0, "dx": 6, "dy": 3})).unwrap();
     let moved = pos(&s, added);
     s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
     s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
     assert_eq!(pos(&s, added), moved, "the backup keeps the layer where it was moved");
+    assert!(doc(&s).layer(added).unwrap().visible, "and shown");
 }
 
 /// A comp that moves an artboard carries the children it has no state for; reapplying it must not take that carried
@@ -783,4 +863,34 @@ fn an_unrecorded_hide_after_an_application_refreshes_the_backup() {
         assert!(!doc(&s).layer(a).unwrap().visible, "the backup keeps the layer hidden (select all between: {select_all_between})");
         assert_eq!(pos(&s, a), moved);
     }
+}
+
+/// The same with a group added after the capture, which applying the comp leaves as it is (#32322). A group an earlier comp
+/// hid is not such a change: the backup from before both comps stays.
+#[test]
+fn an_unrecorded_hide_of_a_group_the_comp_does_not_know_refreshes_the_backup() {
+    let (mut s, a, _) = session(8);
+    s.execute("history.options", json!({"makeLayerVisibilityChangesUndoable": false})).unwrap();
+    let comp = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
+    s.execute("layer.groupLayers", json!({})).unwrap();
+    let group = s.active().unwrap().active_layer.unwrap();
+    assert!(doc(&s).layer(group).unwrap().is_group());
+    let hidden_group = s.execute("layerComp.new", json!({})).unwrap()["comp"].clone();
+    s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
+    s.execute("layerComp.update", json!({"comp": hidden_group})).unwrap();
+    s.execute("layer.showLayers", json!({"layer": group.0})).unwrap();
+
+    s.execute("layerComp.apply", json!({"comp": hidden_group})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    assert!(!doc(&s).layer(group).unwrap().visible, "the other comp hid it");
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert!(doc(&s).layer(group).unwrap().visible, "the backup from before the comps");
+
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layer.hideLayers", json!({"layer": group.0})).unwrap();
+    s.execute("layerComp.apply", json!({"comp": comp})).unwrap();
+    s.execute("layerComp.restoreLastDocumentState", json!({})).unwrap();
+    assert!(!doc(&s).layer(group).unwrap().visible, "the backup keeps the hide");
 }
