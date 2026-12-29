@@ -94,3 +94,32 @@ fn editing_a_disabled_stack_preserves_the_individual_filter_switch() {
     assert!(!enabled.smart_filters[0].visible);
     assert!((enabled.smart_filters[0].opacity - 0.25).abs() < f32::EPSILON);
 }
+
+#[test]
+fn explicit_visibility_dispatches_without_opening_blending_options() {
+    let (mut app, layer) = app(8, "rgb");
+    app.run("layer.smartFilter.setVisible", json!({"index": 1, "visible": false})).unwrap();
+    let steps = app.session.active().unwrap().history.past_len();
+    let ctx = app.ctx().clone();
+    let filter = json!({"layer": layer.0, "index": 1});
+
+    let mut direct = filter.clone();
+    direct["showFilter"] = json!(true);
+    let reply = crate::menus::invoke(&mut app, &ctx, COMMAND, direct).unwrap();
+    assert!(reply.get("dialog").is_none());
+    assert!(smart(&app, layer).smart_filters[1].visible);
+    assert_eq!(app.session.active().unwrap().history.past_len(), steps + 1);
+
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(!smart(&app, layer).smart_filters[1].visible);
+    let explicit_false = json!({"layer": layer.0, "index": 1, "showFilter": false});
+    for params in [filter, explicit_false] {
+        let reply = crate::menus::invoke(&mut app, &ctx, COMMAND, params).unwrap();
+        assert!(reply["dialog"].is_string());
+        assert!(!smart(&app, layer).smart_filters[1].visible);
+        assert_eq!(app.session.active().unwrap().history.past_len(), steps);
+        let id = super::tests::newest(&app);
+        cancel(&mut app, id);
+        pass(&mut app);
+    }
+}
