@@ -7,6 +7,7 @@ use photocraft_doc::LayerMask;
 use photocraft_geom::Size;
 
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 const CANVAS: Size = Size { width: 60, height: 40 };
 const INK: Rect = Rect::new(20, 10, 45, 30);
 
@@ -49,6 +50,27 @@ fn a_mask_that_reveals_all_keeps_the_canvas_around_the_layer() {
     let mut group = Layer::group("Group", vec![ink(&doc)]);
     group.mask = l.mask.clone();
     assert_on_canvas(&export(doc, group), "group");
+}
+
+/// The clear white around a group is stored once for all the tiles it fills the same way, also on a canvas narrower than
+/// a tile.
+#[test]
+fn a_long_narrow_canvas_around_a_group_shares_its_clear_tiles() {
+    let doc = Document::new("Narrow", Size { width: 1, height: 3000 }, ColorMode::Rgb, SampleType::U8);
+    let fmt = doc.pixel_format();
+    let mut l = Layer::raster("Dot", fmt);
+    l.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 1, 1), &photocraft_raster::from_rgba(&fmt, RED));
+    let mut group = Layer::group("Group", vec![l]);
+    group.mask = Some(LayerMask::reveal_all());
+    let out = export(doc, group);
+    let px = out.layers[0].surface().unwrap();
+    assert_eq!(px.rgba(0, 0), RED);
+    for y in [1, 1500, 2999] {
+        assert_eq!(px.rgba(0, y), [1.0, 1.0, 1.0, 0.0], "clear white at {y}");
+    }
+    let stored: std::collections::HashSet<_> = px.tiles().map(|(_, tile)| std::sync::Arc::as_ptr(tile)).collect();
+    assert!(px.tile_count() > 10, "{} tiles", px.tile_count());
+    assert!(stored.len() <= 3, "the dot's tile, one clear tile and the canvas's end: {}", stored.len());
 }
 
 /// What the mask hides is left out, and the canvas is still kept.
@@ -102,12 +124,19 @@ fn a_masked_clipping_base_and_its_clipped_layer_export_the_same_canvas() {
     let mut doc = blank();
     let mut base = ink(&doc);
     base.mask = Some(LayerMask::reveal_all());
-    let mut clip = ink(&doc);
+    let fmt = doc.pixel_format();
+    let mut clip = Layer::raster("Clipped", fmt);
+    clip.surface_mut().unwrap().fill_rect(Rect::new(30, 15, 55, 25), &photocraft_raster::from_rgba(&fmt, BLUE));
     clip.clipped = true;
     let base = doc.insert_above(None, base);
     let clip = doc.insert_above(Some(base), clip);
     let (a, b) = (layer_document(&doc, base).unwrap(), layer_document(&doc, clip).unwrap());
-    assert_on_canvas(&a, "base");
+    for (out, what) in [(&a, "base"), (&b, "clipped layer")] {
+        assert_on_canvas(out, what);
+        let px = out.layers[0].surface().unwrap();
+        assert_eq!(px.rgba(35, 20), BLUE, "{what}: the clipped layer is drawn over the base");
+        assert_eq!(px.rgba(50, 20)[3], 0.0, "{what}: and only inside it");
+    }
     assert_eq!(photocraft_compose::flatten(&a).into_px(), photocraft_compose::flatten(&b).into_px());
 }
 

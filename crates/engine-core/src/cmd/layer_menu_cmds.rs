@@ -1396,7 +1396,20 @@ pub fn layer_document(doc: &Document, id: LayerId) -> Result<Document> {
         })
         .collect();
     if whole_canvas && white_unpainted.is_some() {
-        surf.fill_rect(Rect::from_xywh(0, 0, frame.width(), frame.height()), &photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 0.0]));
+        let all = Rect::from_xywh(0, 0, frame.width(), frame.height());
+        let white = photocraft_raster::from_rgba(&fmt, [1.0, 1.0, 1.0, 0.0]);
+        // Tiles the canvas edge cuts to the same size share one, as whole tiles do: every tile of a narrow canvas is cut.
+        let mut filled = std::collections::HashMap::new();
+        for at in all.tiles() {
+            let part = at.rect().intersect(&all);
+            let size = (part.width(), part.height());
+            if let Some(tile) = filled.get(&size) {
+                surf.put_tiles([(at, std::sync::Arc::clone(tile))]);
+            } else {
+                surf.fill_rect(part, &white);
+                filled.extend(surf.tile(at).map(|tile| (size, tile.clone())));
+            }
+        }
     }
     surf.write_region(Rect::from_xywh(b.x0 - frame.x0, b.y0 - frame.y0, b.width(), b.height()), &rows);
     out.layers.push(Layer::new(l.name.clone(), LayerContent::Raster(surf)));
