@@ -41,6 +41,18 @@ fn duplicates_are_numbered_not_stacked() {
     // Names that merely contain "copy" keep it.
     assert_eq!(doc.copy_name("Copywriting"), "Copywriting copy");
     assert_eq!(doc.copy_name("A copyedit"), "A copyedit copy");
+    // A numbered copy counts on although the lower numbers are free (#32914); one without a number does not.
+    for (source, copy) in [("Top copy 4", "Top copy 5"), ("A copy 02", "A copy 3"), ("B copy", "B copy 2"), ("Top", "Top copy")] {
+        s.execute("layer.new.layer", json!({"name": source})).unwrap();
+        s.execute("layer.duplicate", json!({})).unwrap();
+        assert_eq!(name(&s), copy);
+    }
+    // A number that leaves no room to count on starts over instead of failing.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551615"), "C copy");
+    // The last number is still counted on to; once it is taken, the copy starts over.
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy 18446744073709551615");
+    s.execute("layer.new.layer", json!({"name": "C copy 18446744073709551615"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.copy_name("C copy 18446744073709551614"), "C copy");
 }
 
 fn session(depth: u32) -> Session {
@@ -315,6 +327,45 @@ fn new_layers_that_change_clipping_recomposite_everything() {
     adjusted.insert_above(None, Layer::new("inv", LayerContent::Adjustment(photocraft_doc::Adjustment::Invert)));
     assert_eq!(step_damage(&before, &adjusted), Some(before.bounds()));
     assert_eq!(step_damage(&adjusted, &before), Some(before.bounds()));
+    // An edit under a Clarity layer shows that layer's reach beyond it.
+    let mut below = before.clone();
+    let mut painted = Layer::raster("painted", below.pixel_format());
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[0.0, 1.0, 0.0, 1.0]);
+    let painted_id = painted.id;
+    below.insert_above(None, painted);
+    let fill = |d: &Document| {
+        let mut e = d.clone();
+        e.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1, 1, 2, 2), &[1.0, 0.0, 0.0, 1.0]);
+        e
+    };
+    let mut clear = below.clone();
+    clear.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 50.0, dehaze: 0.0 })));
+    let plain = step_damage(&below, &fill(&below)).unwrap();
+    let grown = step_damage(&clear, &fill(&clear)).unwrap();
+    assert!(grown.intersect(&plain) == plain && grown != plain, "{plain:?} -> {grown:?}");
+    // Stacked Clarity layers reach their summed reach, even past the margin cap of a tile.
+    let adj = photocraft_doc::Adjustment::ClarityDehaze { clarity: 60.0, dehaze: 0.0 };
+    let mut big = Document::new("big", photocraft_geom::Size::new(2000, 2000), photocraft_color::ColorMode::Rgb, SampleType::U8);
+    let mut painted = Layer::raster("painted", big.pixel_format());
+    let painted_id = painted.id;
+    painted.surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[0.0, 1.0, 0.0, 1.0]);
+    big.insert_above(None, painted);
+    for _ in 0..5 {
+        big.insert_above(None, Layer::new("clarity", LayerContent::Adjustment(adj.clone())));
+    }
+    let summed = 5 * photocraft_compose::adjust::spatial_reach(&adj);
+    assert!(summed > photocraft_compose::MAX_SPATIAL_MARGIN, "the fixture reaches {summed} px");
+    let mut edited = big.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    let damage = step_damage(&big, &edited).unwrap();
+    let reached = Rect::new(1000, 1000, 1001, 1001).inflate(summed);
+    assert_eq!(damage.intersect(&reached), reached, "{damage:?} misses {reached:?}");
+    // Dehaze's haze colour is the brightest of the whole image: one pixel can change the canvas.
+    let mut hazy = big.clone();
+    hazy.insert_above(None, Layer::new("dehaze", LayerContent::Adjustment(photocraft_doc::Adjustment::ClarityDehaze { clarity: 0.0, dehaze: 30.0 })));
+    let mut edited = hazy.clone();
+    edited.layer_mut(painted_id).unwrap().surface_mut().unwrap().fill_rect(Rect::new(1000, 1000, 1001, 1001), &[1.0, 0.0, 0.0, 1.0]);
+    assert_eq!(step_damage(&hazy, &edited), Some(hazy.bounds()));
     // Empty layers draw nothing, in any blend mode.
     let mut styled = before.clone();
     let mut l = Layer::raster("styled", styled.pixel_format());
@@ -507,10 +558,15 @@ fn duplicate_shares_tiles_and_damages_only_the_copy() {
         s.execute("edit.undo", json!({})).unwrap();
         assert!(doc(&s).layer(copy).is_none());
         assert_eq!(render(&s), shown);
-        // A clipping base's copy goes between it and its clipped layer and becomes their base.
+        // A clipping base's copy goes between it and its clipped layer, which is released (#32898) and shows in full.
         let clipped = rect_layer(&mut s, Rect::new(0, 0, 50, 50));
         s.execute("layer.setProps", json!({"layer": clipped.0, "clipped": true})).unwrap();
         s.execute("layer.duplicate", json!({"layer": a.0})).unwrap();
+        assert!(damage(&s).is_none_or(|r| r.contains_rect(&Rect::new(0, 0, 50, 50))), "{depth}-bit: the released layer");
+        s.execute("edit.undo", json!({})).unwrap();
+        // The Move tool's copy keeps the clipping and becomes the layer's base.
+        s.execute("layer.select", json!({"layer": a.0})).unwrap();
+        s.execute("layer.duplicate", json!({"withLinks": true})).unwrap();
         assert_eq!(damage(&s), None, "{depth}-bit: a new clipping base");
     }
 }
@@ -716,9 +772,14 @@ fn find_layers_by_name() {
     assert_eq!(doc(&s).layer(a).unwrap().name, "Sky photo");
     // #10884: Find Layers filters the Layers panel by Name and leaves the selection alone.
     s.execute("layer.select", json!({"layer": a.0})).unwrap();
-    let r = s.execute("select.findLayers", json!({"name": " PHOTO "})).unwrap();
-    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, trimmed and ignoring case");
-    assert_eq!(r["layerFilter"], json!({"by": "name", "name": " PHOTO "}), "the app sets the Name text as given");
+    let r = s.execute("select.findLayers", json!({"name": "PHOTO"})).unwrap();
+    assert_eq!(r["selected"], json!([a.0, b.0]), "the matching layers, ignoring case");
+    // #27829: the spaces around the text count, as in the panel.
+    for (name, matching) in [("PHOTO ", b), (" PHOTO", a)] {
+        let r = s.execute("select.findLayers", json!({"name": name})).unwrap();
+        assert_eq!(r["selected"], json!([matching.0]), "{name:?}");
+        assert_eq!(r["layerFilter"], json!({"by": "name", "name": name}), "the app sets the Name text as given");
+    }
     assert_eq!(s.active().unwrap().selected_layers(), [a], "the selection is unchanged");
     let r = s.execute("select.findLayers", json!({"name": "nothing"})).unwrap();
     assert_eq!(r["selected"], json!([]), "no match lists nothing and is no error");
@@ -740,8 +801,12 @@ fn rename_layer_keeps_surrounding_spaces() {
     let a = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
     s.execute("layer.renameLayer", json!({"layer": a.0, "name": " black skin bw "})).unwrap();
     assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
-    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).is_err());
-    assert_eq!(doc(&s).layer(a).unwrap().name, " black skin bw ");
+    let history = s.active().unwrap().history.entries().len();
+    s.execute("layer.renameLayer", json!({"layer": a.0, "name": "   "})).unwrap();
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
+    assert_eq!(s.active().unwrap().history.entries().len(), history + 1, "one history state");
+    assert!(s.execute("layer.renameLayer", json!({"layer": a.0, "name": ""})).is_err());
+    assert_eq!(doc(&s).layer(a).unwrap().name, "   ");
 }
 
 /// #11828: Rename Layer with several layers renames each, numbered in the listed order on request,
@@ -921,6 +986,42 @@ fn align_single_layer_to_canvas() {
     assert_eq!(bounds(&s, a), Rect::new(45, 35, 55, 45), "centred on the 80px-tall canvas");
     s.execute("layer.align.leftEdges", json!({"to": "canvas"})).unwrap();
     assert_eq!(bounds(&s, a), Rect::new(0, 35, 10, 45), "left edge to the canvas");
+}
+
+/// #10337 review: each `to` says exactly what the layers align to. Selection needs one and says
+/// so without it; Canvas is the canvas however many layers are selected and whatever is selected
+/// in the image; and several layers move in one undo step, as Photoshop does.
+#[test]
+fn align_to_selection_or_canvas_with_one_layer_and_with_several() {
+    let mut s = session(8); // 100 x 80
+    let a = rect_layer(&mut s, Rect::new(10, 10, 20, 20));
+    let b = rect_layer(&mut s, Rect::new(40, 50, 70, 60));
+    // Selection: refused while there is none, for one layer and for several. One layer without a
+    // selection is already greyed by the Layer › Align gate (#18442), with its own message.
+    select_all(&mut s, &[a]);
+    let e = s.execute("layer.align.leftEdges", json!({"to": "selection"})).unwrap_err().to_string();
+    assert!(e.contains("select two or more layers or make a selection"), "one layer, no selection: {e}");
+    select_all(&mut s, &[a, b]);
+    let e = s.execute("layer.align.leftEdges", json!({"to": "selection"})).unwrap_err().to_string();
+    assert!(e.contains("no selection to align to"), "several layers, no selection: {e}");
+    // With one, both layers go to its left edge, in a single undoable step.
+    s.execute("select.rect", json!({"x": 50, "y": 40, "width": 30, "height": 30})).unwrap();
+    let steps = s.active().unwrap().history.entries().len();
+    s.execute("layer.align.leftEdges", json!({"to": "selection"})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(50, 10, 60, 20));
+    assert_eq!(bounds(&s, b), Rect::new(50, 50, 80, 60));
+    assert_eq!(s.active().unwrap().history.entries().len(), steps + 1, "both layers in one step");
+    s.undo();
+    assert_eq!(bounds(&s, a), Rect::new(10, 10, 20, 20), "one undo puts both back");
+    assert_eq!(bounds(&s, b), Rect::new(40, 50, 70, 60));
+    // Canvas: the canvas edge, not the selection's and not the layers' own union.
+    s.execute("layer.align.leftEdges", json!({"to": "canvas"})).unwrap();
+    assert_eq!(bounds(&s, a), Rect::new(0, 10, 10, 20), "to the canvas though a selection is active");
+    assert_eq!(bounds(&s, b), Rect::new(0, 50, 30, 60));
+    s.execute("select.deselect", json!({})).unwrap();
+    select_all(&mut s, &[b]);
+    s.execute("layer.align.rightEdges", json!({"to": "canvas"})).unwrap();
+    assert_eq!(bounds(&s, b), Rect::new(70, 50, 100, 60), "one layer to the canvas's right edge");
 }
 
 #[test]
@@ -1305,8 +1406,9 @@ fn a_locked_group_locks_its_contents() {
 fn a_locked_group_keeps_a_grouped_background_locked() {
     let mut s = session(8);
     let bg = doc(&s).layers[0].id;
-    s.execute("layer.select", json!({"layer": bg.0})).unwrap();
-    // Group from Layers refuses the Background (#14709); Group Layers still groups it.
+    let above = rect_layer(&mut s, Rect::new(0, 0, 5, 5));
+    select_all(&mut s, &[bg, above]);
+    // Group from Layers refuses the Background (#14709); Group Layers still groups it with another layer (#27147).
     let g = s.execute("layer.groupLayers", json!({})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.setProps", json!({"layer": g, "locked": true})).unwrap();
     s.execute("layer.select", json!({"layer": bg.0})).unwrap();
@@ -1412,7 +1514,7 @@ fn select_linked_layers_excludes_an_unlinked_active_layer() {
         assert_eq!(result["selected"], sel(&s).len());
         assert_eq!(s.active().unwrap().active_layer, Some(b));
         assert_eq!(s.active().unwrap().layer_anchor, Some(b));
-        assert_eq!(s.active().unwrap().history.past_len(), past);
+        assert_eq!(s.active().unwrap().history.past_len(), past + 1);
         assert_eq!(s.active().unwrap().is_dirty(), dirty);
 
         // A following multi-layer delete must leave the unrelated layer intact.
@@ -1444,7 +1546,7 @@ fn select_linked_layers_preserves_a_linked_active_layer() {
                 assert_eq!(result["selected"], sel(&s).len());
                 assert_eq!(s.active().unwrap().active_layer, Some(active));
                 assert_eq!(s.active().unwrap().layer_anchor, Some(active));
-                assert_eq!(s.active().unwrap().history.past_len(), past);
+                assert_eq!(s.active().unwrap().history.past_len(), past + 1);
                 assert!(!s.active().unwrap().is_dirty());
             }
         }
@@ -2180,7 +2282,7 @@ fn duplicate_hide_lock_and_reverse_selected() {
     select_all(&mut s, &[a, b, c]);
     s.execute("layer.arrange.reverse", json!({})).unwrap();
     assert_eq!(doc(&s).layers.iter().skip(1).map(|l| l.id).collect::<Vec<_>>(), vec![c, b, a]);
-    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse"));
+    assert_eq!(s.active().unwrap().history.entries().last().map(|e| e.as_str()), Some("Reverse Layers"));
 }
 
 #[test]
@@ -2219,7 +2321,8 @@ fn lock_layers_rejects_unknown_params_without_changing_locks_or_history() {
     assert!(toggled[0].all && toggled[1].all);
     assert_eq!(toggled[2], original[2]);
     s.execute("layer.lockLayers", json!({})).unwrap();
-    assert_eq!(locks(&s), partial);
+    // The second press clears every lock, the earlier Position lock included (#30765).
+    assert_eq!(locks(&s), original);
 }
 
 /// #4892: Lock Image Pixels includes Lock Transparent Pixels, so the two are never both on:
@@ -2554,6 +2657,23 @@ fn wrap_path_caps_repeated_edge_crossings() {
         path = wrap_path(&path, 1, 0, tile);
     }
     assert!(path.subpaths.len() <= 8, "wrap copies stay bounded: {}", path.subpaths.len());
+}
+
+/// A traced selection outline stores exclude on its first subpath, which still combines, so it wraps.
+#[test]
+fn wrap_path_folds_a_traced_outline() {
+    let tile = Rect::new(0, 0, 8, 4);
+    let mut path = photocraft_vector::shapes::rect(7.0, 1.0, 1.0, 1.0);
+    path.subpaths[0].op = photocraft_doc::PathOp::Exclude;
+    let wrapped = wrap_path(&path, 1, 0, tile);
+    assert!(photocraft_vector::path_coverage(&wrapped, tile)[8] > 0.9, "the outline came back on the opposite edge");
+
+    // Left off the canvas, that first subpath goes behind the copies and must not exclude there.
+    let mut two = photocraft_vector::shapes::rect(-4.0, 1.0, 1.0, 1.0);
+    two.subpaths[0].op = photocraft_doc::PathOp::Exclude;
+    two.subpaths.extend(photocraft_vector::shapes::rect(7.0, 1.0, 1.0, 1.0).subpaths);
+    let wrapped = wrap_path(&two, 1, 0, tile);
+    assert!(wrapped.subpaths.iter().skip(1).all(|s| s.op == photocraft_doc::PathOp::Combine));
 }
 
 /// Shapes keep the raw delta, so a selection carried with them must too: wrapping it would leave

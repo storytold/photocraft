@@ -1,10 +1,10 @@
 use super::shortcuts::normalize_shortcut;
 use super::{
-    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ControlColor,
-    ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, Interpolation, LineStyle, LinuxDisplayServer, LogDestination, LogDetail,
-    OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth,
-    RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode, RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity,
-    UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
+    AppearanceMode, Ask, BrushTipOutlineWeight, CacheTileSize, CanvasBorder, CanvasColor, CheckerColors, CheckerSize, ColorPicker, ColumnUnit, ControlColor,
+    CredentialsDocuments, ExportLocation, ExportMetadata, FontPreview, GpuBackend, GuideLineStyle, HighlightColor, HudColorPicker, Interpolation, LineStyle,
+    LinuxDisplayServer, LogDestination, LogDetail, OtherCursor, PaintingCursor, PathOptionsColor, PlaybackPerformance, PointSize, PresetResolutionUnit,
+    PressureCurve, QuickExportFormat, RawColorSpace, RawDemosaic, RawDepth, RawIntent, RawResolutionUnit, RawSharpen, RawSharpenAmount, RenderingMode,
+    RightClickPaint, TabletInput, TextEngine, TransformationValues, TypeUnit, UiDensity, UiFontSize, UiScale, Unit, UnitsAndRulers, Value, WhenAppClosed,
 };
 
 /// Preferences dialog sections in Photoshop's order: (id, title).
@@ -15,7 +15,7 @@ pub const SECTIONS: [(&str, &str); 19] = [
     ("workspace", "Workspace"),
     ("notifications", "Notifications"),
     ("tools", "Tools"),
-    ("historyLog", "History Log"),
+    ("historyLog", "History & Content Credentials"),
     ("fileHandling", "File Handling"),
     ("export", "Export"),
     ("performance", "Performance"),
@@ -38,7 +38,6 @@ pub const SECTIONS: [(&str, &str); 19] = [
 /// preference is read anywhere outside the prefs model (`prefs.rs` except its `impl Session`
 /// blocks), and while an unlisted one is read nowhere.
 pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
-    "workspace.enableFloatingDocumentWindowDocking",
     "performance.legacyCompositing",
     "plugIns.showExtensionPanels",
     "plugIns.allowScriptsToConnect",
@@ -51,12 +50,20 @@ pub const HIDDEN_UNTIL_IMPLEMENTED: &[&str] = &[
 
 /// Is the preference at `path` (`"section.key"`) hidden from the Preferences dialog?
 pub fn is_hidden(path: &str) -> bool {
-    HIDDEN_UNTIL_IMPLEMENTED.contains(&path) || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+    HIDDEN_UNTIL_IMPLEMENTED.contains(&path)
+        || (!cfg!(target_os = "linux") && LINUX_ONLY.contains(&path))
+        || (!cfg!(target_os = "windows") && WINDOWS_ONLY.contains(&path))
 }
 
 /// Preferences that only do something on Linux; the dialog doesn't show them elsewhere. They
 /// still load, save and round-trip on every platform.
 pub const LINUX_ONLY: &[&str] = &["performance.linuxDisplayServer", "performance.gpuAdapter"];
+
+/// Preferences that only do something on Windows; the dialog doesn't show them elsewhere. They still
+/// load, save and round-trip on every platform. The system Color Picker is the Windows colour dialog:
+/// macOS, Linux and the web build have none, so choosing it there would silently keep the app's own. The menu
+/// alignment Align UI according to OS settings follows (#26021) is a Windows setting too.
+pub const WINDOWS_ONLY: &[&str] = &["general.colorPicker", "workspace.alignUiToOsSettings"];
 
 pub(super) const GRIDLINE_EVERY: &str = "guidesGridAndSlices.gridlineEvery";
 pub(super) const GRID_UNIT: &str = "guidesGridAndSlices.gridUnit";
@@ -129,18 +136,23 @@ pub fn gpu_adapter_matches(name: &str, wanted: &str) -> bool {
 pub fn choices(path: &str) -> Option<&'static [&'static str]> {
     Some(match path {
         "general.colorPicker" => ColorPicker::NAMES,
+        "general.hudColorPicker" => HudColorPicker::NAMES,
         "general.imageInterpolation" => Interpolation::NAMES,
         "interface.appearanceMode" => AppearanceMode::NAMES,
         "interface.density" => UiDensity::NAMES,
+        "interface.highlightColor" => HighlightColor::NAMES,
         "interface.canvasColor" | "interface.fullScreenWithMenusCanvasColor" | "interface.fullScreenCanvasColor" | "interface.artboardsCanvasColor" => {
             CanvasColor::NAMES
         }
-        "interface.canvasBorder" => CanvasBorder::NAMES,
+        "interface.canvasBorder" | "interface.fullScreenWithMenusCanvasBorder" | "interface.fullScreenCanvasBorder" | "interface.artboardsCanvasBorder" => {
+            CanvasBorder::NAMES
+        }
         "interface.uiScale" => UiScale::NAMES,
         "interface.uiFontSize" => UiFontSize::NAMES,
         "performance.cacheTileSize" => CacheTileSize::NAMES,
         "historyLog.destination" => LogDestination::NAMES,
         "historyLog.detail" => LogDetail::NAMES,
+        "historyLog.contentCredentials.document" => CredentialsDocuments::NAMES,
         "fileHandling.imagePreviews" | "fileHandling.maximizePsdCompatibility" => Ask::NAMES,
         "export.quickExportFormat" => QuickExportFormat::NAMES,
         "export.quickExportLocation" => ExportLocation::NAMES,
@@ -156,6 +168,8 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "unitsAndRulers.rulers" | "guidesGridAndSlices.gridUnit" => Unit::NAMES,
         "unitsAndRulers.typeUnits" => TypeUnit::NAMES,
         "unitsAndRulers.pointSize" => PointSize::NAMES,
+        "unitsAndRulers.printResolutionUnit" | "unitsAndRulers.screenResolutionUnit" => PresetResolutionUnit::NAMES,
+        "unitsAndRulers.columnWidthUnit" | "unitsAndRulers.gutterUnit" => ColumnUnit::NAMES,
         "guidesGridAndSlices.guideStyle" | "guidesGridAndSlices.artboardGuideStyle" | "guidesGridAndSlices.inactiveArtboardGuideStyle" => GuideLineStyle::NAMES,
         "guidesGridAndSlices.gridStyle" => LineStyle::NAMES,
         "guidesGridAndSlices.pathOptionsColor" => PathOptionsColor::listed(),
@@ -164,6 +178,7 @@ pub fn choices(path: &str) -> Option<&'static [&'static str]> {
         "type.fontPreview" => FontPreview::NAMES,
         "rawDefaults.colorSpace" => RawColorSpace::NAMES,
         "rawDefaults.bitDepth" => RawDepth::NAMES,
+        "rawDefaults.intent" => RawIntent::NAMES,
         "rawDefaults.resolutionUnit" => RawResolutionUnit::NAMES,
         "rawDefaults.sharpenFor" => RawSharpen::NAMES,
         "rawDefaults.sharpenAmount" => RawSharpenAmount::NAMES,
@@ -192,7 +207,7 @@ pub fn range(path: &str) -> Option<(f64, f64)> {
         "export.jpegQuality" | "export.webpQuality" => (1.0, 100.0),
         "performance.memoryUsageMb" => (256.0, 1_048_576.0),
         "performance.gpuMemoryMb" => (0.0, 1_048_576.0),
-        "performance.memoryUsagePercent" => (1.0, 95.0),
+        "performance.memoryUsagePercent" => (1.0, 100.0),
         "performance.historyStates" => (1.0, 1000.0),
         "performance.cacheLevels" => (1.0, 8.0),
         "performance.effectCacheMb" => (f64::from(super::EFFECT_CACHE_MIN_MB), f64::from(super::effect_cache_max_mb(super::SMALL_ADDRESS_SPACE))),
@@ -311,6 +326,14 @@ pub fn check_value(path: &str, v: &Value) -> std::result::Result<(), String> {
     {
         // Use the edit rules before deserialization can normalize the timing as saved data.
         check_value("tools.springLoadedTimingMs", timing)?;
+    }
+    if path == "general" {
+        // Use the edit rules before deserialization turns a stored Preserve Details into Bicubic Automatic. It would
+        // also take the section as a list of its values, which names no method to check.
+        let section = v.as_object().ok_or("`general` needs an object")?;
+        if let Some(method) = section.get("imageInterpolation") {
+            check_value("general.imageInterpolation", method)?;
+        }
     }
     if path == "performance"
         && let Some(size) = v.get("cacheTileSize")
