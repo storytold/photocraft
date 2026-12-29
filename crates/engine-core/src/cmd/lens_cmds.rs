@@ -319,10 +319,28 @@ pub fn raw_params(cmd: &str, p: &Value) -> Result<CameraRaw> {
 /// is refused with an error rather than attempted (#962).
 pub const MAX_RAW_PIXELS: u64 = 400_000_000;
 
-/// The number of pixels in `area` if Camera Raw can develop it in one pass.
+/// Maximum pixel count one Camera Raw pass can address when a single buffer is bounded by
+/// `max_alloc` bytes (`isize::MAX` on the target platform).
+fn max_raw_pixels_for_alloc(max_alloc: usize) -> u64 {
+    MAX_RAW_PIXELS.min((max_alloc / std::mem::size_of::<[f32; 4]>()) as u64)
+}
+
+fn max_raw_pixels() -> u64 {
+    max_raw_pixels_for_alloc(isize::MAX as usize)
+}
+
+fn raw_pixels_within(area: Rect, max_alloc: usize) -> Option<usize> {
+    let n = u64::from(area.width()).checked_mul(u64::from(area.height()))?;
+    (n <= max_raw_pixels_for_alloc(max_alloc)).then(|| usize::try_from(n).ok()).flatten()
+}
+
+/// The number of pixels in `area` if Camera Raw can develop it in one pass on this platform.
 fn raw_pixels(area: Rect) -> Option<usize> {
-    let n = u64::from(area.width()) * u64::from(area.height());
-    (n <= MAX_RAW_PIXELS).then(|| usize::try_from(n).ok()).flatten()
+    raw_pixels_within(area, isize::MAX as usize)
+}
+
+fn raw_too_large(area: Rect) -> EngineError {
+    bad(RAW, format!("the image is too large for RAW Develop ({}×{} px; max {} megapixels)", area.width(), area.height(), max_raw_pixels() / 1_000_000))
 }
 
 fn rgba_region(surf: &Surface, area: Rect, len: usize) -> Vec<[f32; 4]> {
@@ -348,14 +366,18 @@ pub fn camera_raw_surface_until(surf: &Surface, area: Rect, p: &CameraRaw, input
     }
     let Some(len) = raw_pixels(area) else { return Some(surf.clone()) };
     let fmt = surf.format();
+    let n = fmt.channels();
+    let Some(sample_len) = len.checked_mul(n).filter(|samples| samples.checked_mul(std::mem::size_of::<f32>()).is_some_and(|b| b <= isize::MAX as usize))
+    else {
+        return Some(surf.clone());
+    };
     let (w, h) = (area.width() as usize, area.height() as usize);
     let mut px = rgba_region(surf, area, len);
     if !camera_raw::develop_until(&mut px, w, h, p, inputs, fmt.sample == SampleType::F32, stop) {
         return None;
     }
-    let n = fmt.channels();
     let orig = surf.read_region(area);
-    let mut data = vec![0.0f32; w * h * n];
+    let mut data = vec![0.0f32; sample_len];
     for (i, (q, o)) in px.iter().zip(data.chunks_exact_mut(n)).enumerate() {
         from_rgba_into(&fmt, *q, o);
         if fmt.alpha {
@@ -495,15 +517,12 @@ pub fn camera_raw_region_until(
     RegionDevelop::Done(out)
 }
 
-/// Mixes `new` over `old` by the selection's coverage.
-fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
-    let area = old.content_bounds().union(&new.content_bounds());
-    let fmt = new.format();
-    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
-    let mut out = new.clone();
+/// Blends `old` and `new` over `area` by `sel`'s coverage, writing the blended pixels onto `out`.
+fn blend_selection_area(old: &Surface, new: &Surface, sel: &Surface, area: Rect, mut out: Surface) -> Surface {
     if area.is_empty() {
         return out;
     }
+    let fmt = new.format();
     let n = fmt.channels();
     let (o, w) = (old.read_region(area), new.read_region(area));
     let aw = area.width() as usize;
@@ -527,6 +546,23 @@ fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
     out.write_region(area, &r);
     out.prune();
     out
+}
+
+/// Mixes `new` over `old` by the selection's coverage across the union of their content bounds.
+fn mix_by_selection(old: &Surface, new: &Surface, sel: &Surface) -> Surface {
+    let area = old.content_bounds().union(&new.content_bounds());
+    let fmt = new.format();
+    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
+    blend_selection_area(&old, new, sel, area, new.clone())
+}
+
+/// Mixes `new` over `old` by the selection's coverage strictly inside `area`, preserving all
+/// tiles of `old` outside `area` untouched without allocating dense buffers over them.
+fn mix_by_selection_in(old: &Surface, new: &Surface, sel: &Surface, area: Rect) -> Surface {
+    let fmt = new.format();
+    let old = if old.format() == fmt { old.clone() } else { old.convert(fmt) };
+    let out = old.clone();
+    blend_selection_area(&old, new, sel, area, out)
 }
 
 /// Smart-filter hook: re-applies a stored filter of this module (`None` for other ids).
@@ -650,11 +686,15 @@ fn selection_bounds(selection: Option<&Surface>) -> Option<Rect> {
     (!bounds.is_empty()).then_some(bounds)
 }
 
+/// Whether `p` targets a channel, layer mask or Quick Mask instead of layer pixels for RAW Develop.
+fn is_channel_target(p: &Value) -> bool {
+    !matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask)
+}
+
 /// Whether RAW Develop Filter on `doc`'s `layer` with command params `p` adds a Smart Filter
 /// rather than developing pixels in place through the selection.
 fn is_smart_raw_target(doc: &Document, layer: LayerId, p: &Value) -> bool {
-    let channel = !matches!(crate::channel_cmds::target_of(p), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask);
-    !channel && doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
+    !is_channel_target(p) && doc.layer(layer).is_some_and(|l| matches!(l.content, LayerContent::Smart(_)))
 }
 
 /// The picture area RAW Develop Filter develops: the selection's bounding rectangle when a
@@ -674,17 +714,75 @@ pub fn camera_raw_filter_area(doc: &Document, layer: LayerId, surf: &Surface, ta
     camera_raw_area(doc.bounds(), surf, selection)
 }
 
-/// The develop area checked before [`camera_raw_cmd`] starts its job.
+/// The develop area checked before [`camera_raw_cmd`] starts its job (and used for its
+/// working-memory reservation).
 fn camera_raw_cmd_area(doc: &Document, layer: LayerId, p: &Value) -> Rect {
     let selection = (!is_smart_raw_target(doc, layer, p)).then_some(doc.selection.as_ref()).flatten();
-    selection_bounds(selection).unwrap_or_else(|| doc.layer(layer).and_then(Layer::surface).map_or(doc.bounds(), |sf| doc.bounds().union(&sf.content_bounds())))
+    selection_bounds(selection).unwrap_or_else(|| {
+        let surf =
+            if is_channel_target(p) { crate::channel_cmds::read_target_surface(doc, Some(layer), p).ok() } else { doc.layer(layer).and_then(Layer::surface) };
+        surf.map_or(doc.bounds(), |sf| doc.bounds().union(&sf.content_bounds()))
+    })
+}
+
+/// Working-memory bytes to reserve for one RAW Develop run on `doc`, rejecting develop areas or
+/// full-canvas channel materialisation buffers whose single-buffer byte length exceeds `max_alloc`
+/// (`isize::MAX` on the target platform) before constructing any buffer.
+pub(crate) fn raw_working_bytes_with_limit(doc: &Document, layer: LayerId, p: &Value, channel: bool, identity: bool, max_alloc: usize) -> Result<u64> {
+    let mem_err = || EngineError::Other("not enough working memory for this operation; reduce its region or use a streaming format".into());
+    // A targeted layer mask, alpha channel or Quick Mask runs `channel_surface_for_filter`,
+    // which materialises the full canvas into a dense f32 buffer and writes its tiles.
+    let channel_bytes = if channel {
+        if let Ok(surf) = crate::channel_cmds::read_target_surface(doc, Some(layer), p) {
+            let canvas_px = doc.size.area();
+            let channels = surf.format().channels();
+            let buf_bytes = usize::try_from(canvas_px)
+                .ok()
+                .and_then(|px| px.checked_mul(channels))
+                .and_then(|samples| samples.checked_mul(std::mem::size_of::<f32>()))
+                .filter(|&bytes| bytes <= max_alloc)
+                .ok_or_else(mem_err)?;
+            let tile_bytes = canvas_px.checked_mul(surf.format().bytes_per_pixel() as u64).ok_or_else(mem_err)?;
+            (buf_bytes as u64).checked_add(tile_bytes).ok_or_else(mem_err)?
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    if identity {
+        return Ok(channel_bytes);
+    }
+    let area = camera_raw_cmd_area(doc, layer, p);
+    let Some(len) = raw_pixels_within(area, max_alloc) else {
+        return Err(raw_too_large(area));
+    };
+    // 64 bytes/px covers the RGBA f32 buffer, develop intermediates, and output/blend buffers.
+    let develop_bytes = (len as u64).checked_mul(64).ok_or_else(|| raw_too_large(area))?;
+    develop_bytes.checked_add(channel_bytes).ok_or_else(|| raw_too_large(area))
+}
+
+/// [`raw_working_bytes_with_limit`] with the current platform's `isize::MAX` single-allocation limit.
+pub(crate) fn raw_working_bytes(doc: &Document, layer: LayerId, p: &Value, channel: bool, identity: bool) -> Result<u64> {
+    raw_working_bytes_with_limit(doc, layer, p, channel, identity, isize::MAX as usize)
+}
+
+#[derive(Clone, Copy)]
+enum FilterPolicy {
+    /// Lens Correction and Adaptive Wide Angle: whole-layer filters reserved by canvas size and
+    /// blended across content bounds when colour channels restrict them.
+    Canvas,
+    /// RAW Develop Filter: reserved by the actual develop area (plus any channel materialisation)
+    /// and blended strictly within the developed rectangle.
+    Raw { identity: bool },
 }
 
 /// Runs `f` on the target layer (pixel layer edited in place inside the selection, or across the
-/// whole layer with `whole_layer`; smart object gets a smart filter with `stored` params). A background job when started with
-/// `Session::start` (#210): `f` runs on a worker against a copy of the document, with progress,
-/// and can be cancelled; its result applies as one undo step. `finish` makes the command's result
-/// from the target and the milliseconds the filter itself took (on the worker for a job).
+/// whole layer under [`FilterPolicy::Canvas`]; smart object gets a smart filter with `stored`
+/// params). A background job when started with `Session::start` (#210): `f` runs on a worker
+/// against a copy of the document, with progress, and can be cancelled; its result applies as one
+/// undo step. `finish` makes the command's result from the target and the milliseconds the filter
+/// itself took (on the worker for a job).
 #[allow(clippy::too_many_arguments)]
 fn run_filter(
     s: &mut Session,
@@ -693,7 +791,7 @@ fn run_filter(
     p: &Value,
     stored: Value,
     float_bg: bool,
-    whole_layer: bool,
+    policy: FilterPolicy,
     f: impl FnOnce(&Surface, Rect, Option<&Surface>) -> Surface + Send + 'static,
     finish: impl FnOnce(LayerId, f64) -> Value + Send + 'static,
 ) -> Result<Value> {
@@ -708,7 +806,7 @@ fn run_filter(
     // Photoshop's Camera Raw Filter does (#10457; Lens Correction and Adaptive Wide Angle are
     // disabled then). A smart object's filter mask isn't filtered: Camera Raw adds a smart
     // filter there, as from the menu (`follows_filter_mask`).
-    let channel = !matches!(crate::channel_cmds::target_of(&stored), crate::channel_cmds::Target::Pixels | crate::channel_cmds::Target::FilterMask);
+    let channel = is_channel_target(&stored);
     // Refused from `start`, not from the job; the edit checks again, since the document can
     // change before the job runs.
     if !channel {
@@ -731,7 +829,11 @@ fn run_filter(
             ctx.check()?;
             // Reserved where the filter runs: waiting for memory held by other jobs must not
             // block the UI thread.
-            let _working = photocraft_raster::memory::try_reserve_operation(doc.size.area().saturating_mul(64)).map_err(EngineError::Other)?;
+            let working_bytes = match policy {
+                FilterPolicy::Canvas => doc.size.area().saturating_mul(64),
+                FilterPolicy::Raw { identity } => raw_working_bytes(doc, id, &stored, channel, identity)?,
+            };
+            let _working = photocraft_raster::memory::try_reserve_operation(working_bytes).map_err(EngineError::Other)?;
             let t0 = Stopwatch::start();
             let canvas = doc.bounds();
             let selection = doc.selection.clone();
@@ -740,9 +842,14 @@ fn run_filter(
                 // The algorithms take no cancel yet: a cancelled job's result is discarded here.
                 let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
                 ctx.check()?;
-                *surf = match &selection {
-                    Some(sel) => mix_by_selection(surf, &out, sel),
-                    None => out,
+                *surf = match (&selection, policy) {
+                    (Some(_), FilterPolicy::Raw { identity: true }) => out,
+                    (Some(sel), FilterPolicy::Raw { identity: false }) => {
+                        let area = camera_raw_area(canvas, surf, Some(sel));
+                        mix_by_selection_in(surf, &out, sel, area)
+                    }
+                    (Some(sel), FilterPolicy::Canvas) => mix_by_selection(surf, &out, sel),
+                    (None, _) => out,
                 };
                 return Ok(t0.ms());
             }
@@ -772,9 +879,15 @@ fn run_filter(
             let out = ctx.stage(0.0, 1.0, &name, |_| f(surf, canvas, selection.as_ref()));
             ctx.check()?;
             // A set of colour channels with a selection was not measured, so there the selection still counts (#27516).
-            *surf = match selection.as_ref().filter(|_| !whole_layer || colors) {
-                Some(sel) => mix_by_selection(surf, &out, sel),
-                None => out,
+            let whole_layer = matches!(policy, FilterPolicy::Canvas);
+            *surf = match (selection.as_ref().filter(|_| !whole_layer || colors), policy) {
+                (Some(_), FilterPolicy::Raw { identity: true }) => out,
+                (Some(sel), FilterPolicy::Raw { identity: false }) => {
+                    let area = camera_raw_area(canvas, surf, Some(sel));
+                    mix_by_selection_in(surf, &out, sel, area)
+                }
+                (Some(sel), FilterPolicy::Canvas) => mix_by_selection(surf, &out, sel),
+                (None, _) => out,
             };
             Ok(t0.ms())
         },
@@ -802,7 +915,7 @@ fn lens_correction_with_profile(s: &mut Session, p: &Value, resolved: Option<&le
         p,
         stored.clone(),
         true,
-        true,
+        FilterPolicy::Canvas,
         move |surf, canvas, _| lens::correct(surf, canvas, &lc),
         move |id, ms| json!({"layer": id.0, "profile": profile, "angle": angle, "scale": scale, "params": stored, "ms": ms}),
     )
@@ -842,7 +955,7 @@ fn adaptive_wide_angle(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         given,
         true,
-        true,
+        FilterPolicy::Canvas,
         move |surf, canvas, _| {
             let tris = mesh.triangles();
             if canvas == frame {
@@ -893,18 +1006,15 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     cr.validate().map_err(|e| bad(RAW, e))?;
     // The pixel path works on the picture area in one buffer; a legal
     // 65536×65536 canvas is 2^32 pixels, which overflowed the u32 size arithmetic (#962).
-    if !cr.is_identity() {
+    let identity = cr.is_identity();
+    if !identity {
         let d = s.active().ok_or(EngineError::NoDocument)?;
         let id = target(s, p)?;
         let area = camera_raw_cmd_area(&d.doc, id, p);
         if raw_pixels(area).is_none() {
-            return Err(bad(
-                RAW,
-                format!("the image is too large for RAW Develop ({}×{} px; max {} megapixels)", area.width(), area.height(), MAX_RAW_PIXELS / 1_000_000),
-            ));
+            return Err(raw_too_large(area));
         }
     }
-    let identity = cr.is_identity();
     run_filter(
         s,
         RAW,
@@ -912,7 +1022,7 @@ fn camera_raw_cmd(s: &mut Session, p: &Value) -> Result<Value> {
         p,
         p.clone(),
         false,
-        false,
+        FilterPolicy::Raw { identity },
         move |surf, canvas, selection| camera_raw_surface(surf, camera_raw_area(canvas, surf, selection), &cr, &camera_raw::DevelopInputs::default()),
         move |id, ms| json!({"layer": id.0, "identity": identity, "ms": ms}),
     )

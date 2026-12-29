@@ -268,3 +268,135 @@ fn selection_centred_vignette_works_at_16_and_32_bit_and_with_edge_selections() 
     assert!((mask_mid - 0.5).abs() < 0.02, "mask selection middle stays mid-grey: {mask_mid}");
     assert!(mask_corner < 0.2, "mask selection corner darkens strongly: {mask_corner}");
 }
+
+#[test]
+fn small_selection_on_sparse_layer_and_mask_with_distant_off_canvas_content_does_not_blend_full_bounds() {
+    // A small 100×100 canvas with a distant sparse off-canvas pixel at (32767, 32767) spans
+    // 32768×32768 content bounds (~1 billion pixels). Developing and blending a 10×10 selection
+    // must touch only the 10×10 developed rectangle and leave the distant pixel untouched.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 100, "height": 100, "background": "transparent"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    let far = (32767, 32767);
+    let far_px = [0.25, 0.5, 0.75, 1.0];
+    s.edit("seed sparse pixel layer", move |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let grey = photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]);
+        for y in 10..30 {
+            for x in 10..30 {
+                surf.write_pixel(x, y, &grey);
+            }
+        }
+        surf.write_pixel(far.0, far.1, &photocraft_raster::from_rgba(&fmt, far_px));
+        Ok(())
+    })
+    .unwrap();
+    let before = active_surface(&s);
+    assert!(before.content_bounds().width() > 32_000 && before.content_bounds().height() > 32_000);
+
+    s.execute("select.rect", json!({"x": 12, "y": 12, "width": 10, "height": 10})).unwrap();
+    s.execute(RAW, json!({"exposure": -2.0})).unwrap();
+
+    let after = active_surface(&s);
+    assert!(luma(&after, 15, 15) < luma(&before, 15, 15) - 0.1, "selected pixels darken");
+    assert_eq!(after.rgba(10, 10), before.rgba(10, 10), "unselected on-canvas pixel untouched");
+    assert_eq!(after.rgba(far.0, far.1), before.rgba(far.0, far.1), "distant off-canvas pixel untouched");
+
+    // Same sparse-content check for a targeted layer mask.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    s.edit("seed sparse mask", move |doc, active| {
+        let mask = &mut doc.layer_mut(active.unwrap()).unwrap().mask.as_mut().unwrap().surface;
+        for y in 10..30 {
+            for x in 10..30 {
+                mask.write_pixel(x, y, &[0.5]);
+            }
+        }
+        mask.write_pixel(far.0, far.1, &[0.25]);
+        Ok(())
+    })
+    .unwrap();
+    let mask_before = s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface.clone();
+    assert!(mask_before.content_bounds().width() > 32_000 && mask_before.content_bounds().height() > 32_000);
+
+    s.execute(RAW, json!({"exposure": -2.0, "target": "mask"})).unwrap();
+    let mask_after = &s.active().unwrap().doc.layer(s.active().unwrap().active_layer.unwrap()).unwrap().mask.as_ref().unwrap().surface;
+    assert!(mask_after.sample_channel(15, 15, 0) < mask_before.sample_channel(15, 15, 0) - 0.1, "selected mask pixels darken");
+    assert_eq!(mask_after.sample_channel(10, 10, 0), mask_before.sample_channel(10, 10, 0), "unselected on-canvas mask pixel untouched");
+    assert_eq!(mask_after.sample_channel(far.0, far.1, 0), mask_before.sample_channel(far.0, far.1, 0), "distant off-canvas mask pixel untouched");
+}
+
+#[test]
+fn off_canvas_disjoint_selection_on_small_document_reserves_actual_develop_area() {
+    // A 64×64 document with selected pixels at (0, 0) and (16384, 16384) produces a 16385×16385
+    // develop rectangle (268 MP): it passes MAX_RAW_PIXELS on 64-bit, but requires ~16 GiB of
+    // working memory (far more than the 64×64 canvas's 256 KiB) and exceeds a 32-bit allocation.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("seed disjoint off-canvas selection", |doc, _| {
+        let mut sel = Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.write_pixel(0, 0, &[1.0]);
+        sel.write_pixel(16384, 16384, &[1.0]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+
+    let st = s.active().unwrap();
+    let layer = st.active_layer.unwrap();
+    let expected_bytes = 16385u64 * 16385u64 * 64u64;
+    let reserved = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+    assert_eq!(reserved, expected_bytes, "working reservation must reflect the 16385×16385 develop area");
+
+    // Under a 32-bit (wasm32) single-allocation cap (i32::MAX), 16385×16385 RGBA f32 (>4 GiB)
+    // must be rejected before allocating any buffer.
+    let wasm_err = crate::lens_cmds::raw_working_bytes_with_limit(&st.doc, layer, &json!({}), false, false, i32::MAX as usize).unwrap_err();
+    assert!(wasm_err.to_string().contains("too large"), "32-bit limit rejects >2 GiB RGBA buffer: {wasm_err}");
+
+    // End-to-end execution is refused against the default 8 GiB memory ceiling without allocating.
+    let err = s.execute(RAW, json!({"exposure": 1.0})).unwrap_err();
+    assert!(err.to_string().contains("working memory") || err.to_string().contains("too large"), "expected memory/size refusal, got: {err}");
+}
+
+#[test]
+fn large_sparse_canvas_with_small_selection_reserves_only_selection_area_for_pixels_and_guards_channels() {
+    // A sparse 65536×65536 canvas would require 256 GiB if reserved by canvas area, falsely
+    // rejecting a small 64×64 selection on a pixel layer that preview already accepts.
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "transparent"})).unwrap();
+    s.execute("image.canvasSize", json!({"width": 65536, "height": 65536, "anchor": "topLeft", "extensionColor": "transparent"})).unwrap();
+    s.edit("seed small on-canvas patch", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let grey = photocraft_raster::from_rgba(&fmt, [0.5, 0.5, 0.5, 1.0]);
+        for y in 0..64 {
+            for x in 0..64 {
+                surf.write_pixel(x, y, &grey);
+            }
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = active_surface(&s);
+
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 48, "height": 48})).unwrap();
+    {
+        let st = s.active().unwrap();
+        let layer = st.active_layer.unwrap();
+        let bytes = crate::lens_cmds::raw_working_bytes(&st.doc, layer, &json!({}), false, false).unwrap();
+        assert_eq!(bytes, 48u64 * 48u64 * 64u64, "pixel layer reserves only the 48×48 selection");
+    }
+
+    s.execute(RAW, json!({"vignetteAmount": -100})).unwrap();
+    let after = active_surface(&s);
+    assert!(luma(&after, 8, 8) < luma(&before, 8, 8) * 0.4, "selection corner darkens on 65536×65536 sparse canvas");
+    assert!((luma(&after, 32, 32) - luma(&before, 32, 32)).abs() < 0.02, "selection middle stays unchanged");
+    assert_eq!(after.rgba(0, 0), before.rgba(0, 0), "outside selection untouched");
+
+    // Targeted channel/mask path still materialises doc.bounds() in channel_surface_for_filter, so
+    // its reservation accounts for full-canvas channel materialisation and refuses before allocating.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
+    let mask_err = s.execute(RAW, json!({"exposure": -1.0, "target": "mask"})).unwrap_err();
+    assert!(mask_err.to_string().contains("working memory"), "full-canvas channel materialisation must be refused before allocating: {mask_err}");
+}

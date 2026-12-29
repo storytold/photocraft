@@ -473,17 +473,9 @@ impl PcRawSource {
             let base = {
                 let mut kept = screen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if kept.as_ref().is_none_or(|(b, ..)| *b != block) {
-                    let centre = |n: usize, origin: i32, size: usize| origin + (n * block + block / 2).min(size - 1) as i32;
                     let selection = match base.selection {
                         Some(_) => {
-                            let mut samples = Vec::with_capacity(w * h);
-                            for row in 0..h {
-                                if stop() {
-                                    return;
-                                }
-                                let y = centre(row, area.y0, area.height() as usize);
-                                samples.extend((0..w).map(|x| coverage.at(centre(x, area.x0, area.width() as usize), y)));
-                            }
+                            let Some(samples) = convert::box_coverage_until(&coverage, area, block, stop) else { return };
                             Some(Arc::new(samples))
                         }
                         None => None,
@@ -1221,5 +1213,56 @@ mod selection_area_tests {
             let committed_px = surf.rgba(x, y)[0];
             assert!((preview_px - committed_px).abs() < 0.02, "smart object preview vs commit mismatch at ({x}, {y}): {preview_px} vs {committed_px}");
         }
+    }
+
+    #[test]
+    fn preview_preserves_thin_selected_regions_at_nonzero_origin_when_downsampled() {
+        // 1200×1200 canvas with two 1-px-wide selected lines (1000×1 + 1×1000) starting at odd
+        // origin (101, 101). The 1000×1000 bounding box exceeds PROXY_SIDE (900), giving block
+        // size k = 2. Single-point centre sampling skipped x = 101 and y = 101 completely; block-
+        // averaged coverage preserves both lines in the proxy and in screen-sized passes.
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
+        let ctx = app.ctx().clone();
+        app.run("file.new", json!({"width": 1200, "height": 1200, "background": "white"})).unwrap();
+        app.run("layer.new.layer", json!({})).unwrap();
+        app.run("edit.fill", json!({"color": "#808080"})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1000, "height": 1})).unwrap();
+        app.run("select.rect", json!({"x": 101, "y": 101, "width": 1, "height": 1000, "mode": "add"})).unwrap();
+
+        open(&mut app, &ctx).unwrap();
+        let initial_rev = settle_preview(&mut app, 0);
+
+        let source = app.raw.as_ref().unwrap().source.clone();
+        assert_eq!(describe(&app)["sourceSize"], json!([1000, 1000]));
+        assert_eq!(source.block, 2, "1000×1000 selection over PROXY_SIDE=900 must downsample with block size 2");
+        let (pw, ph) = (source.pw, source.ph);
+        assert_eq!((pw, ph), (500, 500));
+
+        let mask = source.selection.as_ref().expect("selection coverage");
+        assert!((mask[0] - 0.75).abs() < 1e-4, "corner block (0, 0) covers 3 of 4 selected pixels: {}", mask[0]);
+        assert!((mask[pw / 2] - 0.5).abs() < 1e-4, "top horizontal 1-px line has 0.5 block coverage: {}", mask[pw / 2]);
+        assert!((mask[(ph / 2) * pw] - 0.5).abs() < 1e-4, "left vertical 1-px line has 0.5 block coverage: {}", mask[(ph / 2) * pw]);
+        assert_eq!(mask[(ph / 2) * pw + (pw / 2)], 0.0, "unselected interior block has zero coverage");
+
+        // Screen-sized coverage pass uses the exact same block-averaged footprint.
+        let (_, area, detail_cov) = source.detail.lock().unwrap().input();
+        let screen_cov = convert::box_coverage_until(&detail_cov, area, 2, &|| false).expect("screen coverage");
+        assert_eq!(screen_cov.as_slice(), mask.as_slice(), "screen-sized coverage matches proxy coverage");
+
+        // Apply exposure darkening and verify the thin selected lines visibly change in the proxy
+        // while unselected interior blocks stay at mid-grey.
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": -3.0}}})).unwrap().unwrap();
+        settle_preview(&mut app, initial_rev);
+
+        let developed = source.developed().unwrap();
+        let mid_grey = source.proxy[0][0];
+        let corner = developed.processed[0][0];
+        let horiz = developed.processed[pw / 2][0];
+        let vert = developed.processed[(ph / 2) * pw][0];
+        let interior = developed.processed[(ph / 2) * pw + (pw / 2)][0];
+        assert!(corner < mid_grey - 0.2, "corner of thin selection visibly darkens: {corner} vs {mid_grey}");
+        assert!(horiz < mid_grey - 0.15, "horizontal 1-px line visibly darkens: {horiz} vs {mid_grey}");
+        assert!(vert < mid_grey - 0.15, "vertical 1-px line visibly darkens: {vert} vs {mid_grey}");
+        assert!((interior - mid_grey).abs() < 1e-4, "unselected interior stays untouched: {interior} vs {mid_grey}");
     }
 }
