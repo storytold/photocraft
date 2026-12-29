@@ -24,6 +24,8 @@ pub struct HeldRaw {
     /// Its settings and the settings it started from (its sidecar's, or the defaults) once it
     /// has been shown and left for another (`None`: not edited yet).
     pub(super) kept: Option<(CameraRaw, CameraRaw)>,
+    /// Its place among the files opened with it, when it is one of several.
+    pub(super) order: Option<crate::jobs_ui::OpenOrder>,
     /// The filmstrip thumbnail until it is first handed to the workspace, then its texture.
     pub(super) thumb: Option<egui::ColorImage>,
     /// The default develop at thumbnail size (straight RGBA, width, height): an edit synced to the
@@ -45,7 +47,7 @@ impl HeldRaw {
         let doc = raw_document(app, &raw);
         let px = doc.and_then(thumbnail_pixels);
         let thumb = doc.zip(px.as_ref()).and_then(|(doc, t)| thumb_image(app, doc, &t.px, t.w, t.h));
-        HeldRaw { raw, kept: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
+        HeldRaw { raw, kept: None, order: None, thumb, thumb_px: px.map(std::sync::Arc::new), tex: None }
     }
 }
 

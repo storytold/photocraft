@@ -1451,7 +1451,7 @@ fn finish_open_bytes(
         let _ = app.run("document.move", json!({"document": index, "to": slot}));
     }
     after_open(app, document, name, path, &warnings, bytes.as_ref())?;
-    crate::camera_raw_ui::keep_tab_slot(app, document, slot);
+    crate::camera_raw_ui::keep_place(app, document, slot, order);
     Ok(())
 }
 

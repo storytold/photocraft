@@ -63,7 +63,7 @@ pub use open::{
     without_develop_note,
 };
 use open::{Target, non_defaults};
-pub(crate) use open::{document_ready, holds_file, keep_tab_slot, reviewed_exif};
+pub(crate) use open::{document_ready, holds_file, keep_place, reviewed_exif};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
@@ -1081,6 +1081,9 @@ mod retone_cache_tests;
 
 #[cfg(test)]
 mod cancel_tests;
+
+#[cfg(test)]
+mod filmstrip_order_tests;
 
 #[cfg(test)]
 mod selection_tests;

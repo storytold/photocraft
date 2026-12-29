@@ -76,9 +76,10 @@ pub fn without_develop_note(warnings: &[String]) -> Vec<String> {
 }
 
 /// Queues the open-time dialog for the document whose import completed, independent of the
-/// active tab: the dialog shows on the next frame, or adds it to its filmstrip when it is already
-/// open. The document leaves the open documents: the dialog holds it until Open. A delayed
-/// completion for a closed document must not review another photograph.
+/// active tab: the dialog shows on the next frame, or adds it to the end of its filmstrip when it is
+/// already open ([`keep_place`] puts files opened together in their order). The document leaves the
+/// open documents: the dialog holds it until Open. A delayed completion for a closed document must
+/// not review another photograph.
 /// `warnings` are the import's: its note says which demosaic method the open developed with.
 pub fn queue_open_dialog(
     app: &mut PhotocraftApp,
@@ -279,11 +280,19 @@ fn take_document(app: &mut PhotocraftApp, document: photocraft_doc::DocId) -> Op
     Some((developed, origins))
 }
 
-/// Keeps `slot`, the place in the tabs the file of `document` was dropped at, while the dialog holds it.
-pub(crate) fn keep_tab_slot(app: &mut PhotocraftApp, document: photocraft_doc::DocId, slot: Option<usize>) {
-    if let Some(held) = app.raw_shelf.iter_mut().find(|held| held.raw.document == document) {
-        held.raw.slot = slot;
-    }
+/// Keeps where the file of `document` belongs while the dialog holds it: `slot`, the place in the tabs it was dropped at,
+/// and `order`, its place among the files opened with it. Those load in any order: the filmstrip has them in the order they
+/// were opened. While the dialog shows, its tiles are the raws by their places: a raw that comes then stays at the end.
+pub(crate) fn keep_place(app: &mut PhotocraftApp, document: photocraft_doc::DocId, slot: Option<usize>, order: Option<crate::jobs_ui::OpenOrder>) {
+    let Some(at) = app.raw_shelf.iter().position(|held| held.raw.document == document) else { return };
+    let key = |order: crate::jobs_ui::OpenOrder| (order.batch, order.seq);
+    let shows = app.raw.as_ref().is_some_and(|session| session.target == Target::OpenRaw);
+    let later = |held: &super::filmstrip::HeldRaw| held.order.zip(order).is_some_and(|(held, new)| key(held) > key(new));
+    let place = if shows { None } else { app.raw_shelf.iter().take(at).position(later) };
+    let mut held = app.raw_shelf.remove(at);
+    held.raw.slot = slot;
+    held.order = order;
+    app.raw_shelf.insert(place.unwrap_or(at), held);
 }
 
 /// Opens the first raw of the filmstrip as it is, developed with the defaults: the dialog could not show it.
