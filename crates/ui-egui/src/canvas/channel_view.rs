@@ -88,7 +88,8 @@ impl Screen {
         let Ok(d) = color.canvas_display_for(doc, display) else { return Screen::default() };
         let proof = color.proof_ref(doc.id).is_some_and(|p| p.enabled);
         let transform = if proof || d.transform.is_some() { color.display_transform_for(doc, display).ok() } else { None };
-        Screen { encode_srgb: d.encode_srgb, transform }
+        // A proof of the document's numbers takes a linear document's as they are (#32403).
+        Screen { encode_srgb: d.encode_srgb && !photocraft_engine::proof_sim::shows_numbers(color, doc), transform }
     }
 
     /// A key that changes with [`Screen::of`].

@@ -868,18 +868,28 @@ impl ColorState {
 
     /// [`ColorState::display_transform`] to `display`'s monitor profile.
     pub fn display_transform_for(&self, doc: &Document, display: Option<u32>) -> Result<Arc<Transform>> {
-        let src = self.canvas_display_for(doc, display)?.source.clone();
-        let dst = self.monitor_for(display);
+        use crate::proof_sim::{ProofKind, has_rgb_numbers};
+        let shown = self.canvas_display_for(doc, display)?;
+        let monitor = self.monitor_for(display);
+        let (mut src, mut dst): (&Profile, &Profile) = (&shown.source, &monitor);
         // Borrowed: the canvas asks per frame, and the default proof state allocates a profile.
-        let pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
+        let mut pv = self.proof_ref(doc.id).filter(|pv| pv.enabled);
+        // The numbers of an RGB document read as sRGB, or left as they are (sRGB to sRGB); without RGB numbers Monitor
+        // RGB is the plain display (#32403).
+        match pv.map(|pv| pv.setup.kind) {
+            Some(ProofKind::InternetStandardRgb) if has_rgb_numbers(doc) => (src, pv) = (Builtin::Srgb.profile(), None),
+            Some(ProofKind::MonitorRgb) if has_rgb_numbers(doc) => (src, dst, pv) = (Builtin::Srgb.profile(), Builtin::Srgb.profile(), None),
+            Some(ProofKind::MonitorRgb) => pv = None,
+            _ => {}
+        }
         let proof = pv.map(|pv| (pv.setup.profile.content_hash(), pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper));
         let key = (src.content_hash(), dst.content_hash(), proof);
         if let Some(t) = self.display_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
             return Ok(t.clone());
         }
         let t = match pv {
-            Some(pv) => Transform::proof(&src, &pv.setup.profile, &dst, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper),
-            None => Transform::new(&src, &dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
+            Some(pv) => Transform::proof(src, &pv.setup.profile, dst, pv.setup.intent, pv.setup.bpc, pv.setup.simulate_paper),
+            None => Transform::new(src, dst, crate::display_color::DISPLAY_INTENT, crate::display_color::DISPLAY_BPC),
         }
         .map_err(cms_err)?;
         let t = Arc::new(t);

@@ -964,6 +964,8 @@ view.proofSetup.workingYellowPlate
 view.proofSetup.workingBlackPlate
 view.proofSetup.workingCmyPlate
 view.proofSetup.legacyMacintoshRgb
+view.proofSetup.internetStandardRgb
+view.proofSetup.monitorRgb
 view.proofSetup.colorBlindnessProtanopia
 view.proofSetup.colorBlindnessDeuteranopia
 view.thirtyTwoBitPreviewOptions

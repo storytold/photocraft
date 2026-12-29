@@ -443,8 +443,7 @@ pub(crate) fn unscaled_title_at(app: &PhotocraftApp, i: usize, zoom: f32) -> Str
 
 /// The short name View › Proof Setup adds to the title while Proof Colors is on, "/Cyan" without the slash: "CMYK" for
 /// Working CMYK, a plate's ink, "CMY", "Macintosh", the colour blindness type, else the proof profile's description
-/// (Custom…). Internet Standard RGB and Monitor RGB show the profile's description until the choice is remembered
-/// (#27959). `None` with Proof Colors off.
+/// (Custom…, Internet Standard RGB, Monitor RGB). `None` with Proof Colors off.
 fn proof_name(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<String> {
     use photocraft_engine::color_cmds::ColorExt as _;
     use photocraft_engine::proof_sim::ProofKind;
@@ -459,7 +458,7 @@ fn proof_name(app: &PhotocraftApp, doc: photocraft_doc::DocId) -> Option<String>
         ProofKind::Protanopia => tl!("Protanopia").to_string(),
         ProofKind::Deuteranopia => tl!("Deuteranopia").to_string(),
         ProofKind::Profile if matches!(view.setup.name.as_str(), "working-cmyk" | "workingCmyk") => tl!("CMYK").to_string(),
-        ProofKind::Profile => view.setup.profile.description.clone(),
+        ProofKind::Profile | ProofKind::InternetStandardRgb | ProofKind::MonitorRgb => view.setup.profile.description.clone(),
     })
 }
 
