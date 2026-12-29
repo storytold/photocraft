@@ -1345,6 +1345,52 @@ fn preferences_apply_respects_the_automation_command_policy() {
 }
 
 #[test]
+fn confirming_delete_styles_over_a_replaced_style_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let id = app.session.active().unwrap().doc.text_styles.paragraph[0].id;
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    // The highest id is free again, and the same name is taken by another style.
+    app.session.execute("type.paragraphStyle.delete", json!({"id": id})).unwrap();
+    app.session.execute("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 40}, "fromSelection": false})).unwrap();
+    let replaced = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    assert_eq!(replaced[0].id, id, "the replacement has the id the question asked about");
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "The document changed. Please request deletion again.");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, replaced, "the replacement is kept");
+    assert!(app.dialog_open(), "the question stays open");
+    assert!(!crate::dialogs::alerts::dismissed(&app, "type.paragraphStyle.delete.confirmation"));
+}
+
+#[test]
+fn confirming_delete_styles_that_the_automation_policy_denies_is_refused_and_keeps_the_question_open() {
+    let _language = crate::i18n::language_scope(crate::i18n::Lang::EN);
+    let services = crate::Services {
+        automation_command: Some(Box::new(|id, _| {
+            if id == "type.paragraphStyle.delete" { Err(photocraft_engine::EngineError::Other("style deletion denied".into())) } else { Ok(()) }
+        })),
+        ..Default::default()
+    };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    let ctx = app.ctx().clone();
+    app.run("file.new", json!({"width": 100, "height": 100, "background": "white"})).unwrap();
+    app.run("type.paragraphStyle.new", json!({"name": "Plain", "attrs": {"size": 12}, "fromSelection": false})).unwrap();
+    let styles = app.session.active().unwrap().doc.text_styles.paragraph.clone();
+    crate::dialogs::delete_text_styles_prompt::request(&mut app, true, &[u64::from(styles[0].id)]);
+    let dialog = top_dialog(&mut app, &ctx)["id"].clone();
+    let reply = call(&mut app, &ctx, "ui.dialog.confirm", json!({"dialog": dialog, "choice": "yes"}));
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "style deletion denied");
+    assert_eq!(app.session.active().unwrap().doc.text_styles.paragraph, styles, "nothing is deleted");
+    assert!(app.dialog_open(), "the question stays open");
+}
+
+#[test]
 fn synthetic_shortcuts_use_the_automation_command_policy() {
     let services = crate::Services {
         automation_command: Some(Box::new(|id, _| {
@@ -3096,6 +3142,41 @@ fn preferences_replies_with_the_id_it_is_listed_under() {
     crate::canvas::testing::frame(&mut app);
     assert!(dialogs(&mut app, &ctx).is_empty());
     assert_eq!(call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.all"}))["ok"], true);
+}
+
+/// #29115: invoking the menu item without parameters must respect the same mode check as the command.
+#[test]
+fn color_range_menu_checks_the_document_mode_before_opening() {
+    for (mode, depth) in [("bitmap", 1), ("rgb", 8), ("grayscale", 8)] {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": mode, "depth": depth, "background": "white"})).unwrap();
+        app.sync_views();
+        let ctx = app.ctx().clone();
+        if mode == "bitmap" {
+            let reply = call(&mut app, &ctx, "ui.menu.invoke", json!({"id": "select.colorRange"}));
+            assert_eq!(reply["ok"], false, "{reply}");
+            assert!(reply["error"].as_str().is_some_and(|why| why.contains("Bitmap mode")), "{reply}");
+            assert!(dialogs(&mut app, &ctx).is_empty());
+        } else {
+            let id = invoked_dialog(&mut app, &ctx, "select.colorRange");
+            let dialog = top_dialog(&mut app, &ctx);
+            assert_eq!(dialog["key"], "select.colorRange", "{mode}");
+            assert_eq!(dialog["id"], id, "{mode}");
+        }
+    }
+}
+
+/// #29115: the menu handler itself, reached without the control dispatcher's availability check (a shortcut, the palette
+/// or the Mask properties button), refuses Color Range… on a Bitmap document and opens no dialog.
+#[test]
+fn color_range_menu_handler_refuses_bitmap_mode_itself() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.session.execute("file.new", json!({"width": 16, "height": 16, "mode": "bitmap", "depth": 1, "background": "white"})).unwrap();
+    app.sync_views();
+    let ctx = app.ctx().clone();
+    let error = crate::menus::invoke(&mut app, &ctx, "select.colorRange", json!({})).unwrap_err();
+    assert!(error.contains("Bitmap mode"), "{error}");
+    assert!(app.framework.dialogs.stack().top().is_none(), "no dialog opened");
 }
 
 /// #15544: Select › Color Range… replies with the bare id, as every other dialog does, not a `Result` around it.

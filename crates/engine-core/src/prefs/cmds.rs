@@ -17,26 +17,33 @@ pub const PIXEL_ASPECT_RATIOS_COPY_SECTION: &str = "photocraft.pixel-aspect-rati
 /// Preference entries used by the app's "Don't show again" warnings.
 pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.delete.confirmation",
+    "layer.delete.menuConfirmation",
     "path.deleteAnchor.liveShape",
     "edit.assignProfile.layers",
     "edit.freeTransform.videoLayer",
     "edit.freeTransform.smartFilters",
     "edit.transform.warpGrid.discard",
     "notes.delete.confirmation",
+    "layerComp.delete.confirmation",
+    "measurementLog.delete.confirmation",
     "type.characterStyle.delete.confirmation",
+    "type.paragraphStyle.delete.confirmation",
     "contentAwareMove.noPixelsSelected",
     "layer.blankVideo.noPixelsSelected",
     "contentAwareFill.customSampling",
+    "compareWithOriginal.converted",
     "quickMask.noPixelsSelected",
     "ellipseMarquee.noPixelsSelected",
     "rectMarquee.noPixelsSelected",
     "lineMarquee.noPixelsSelected",
     "polygonLasso.noPixelsSelected",
+    "lasso.noPixelsSelected",
     "magicWand.noPixelsSelected",
     "objectSelection.notFound",
     "adjustmentBrush.notFound",
     "layer.layerMask.replace",
     "layer.flattenImage.hiddenLayers",
+    "filter.convertForSmartFilters.info",
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
     "view.pixelAspectRatioCorrection.note",
@@ -45,6 +52,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "layer.vectorMask.replace",
     "smartObject.editContents.hint",
     "layer.smartObjects.convertToLayers.smartFilters",
+    "layer.smartFilter.blendingOptions.filtersAbove",
     "findReplaceHidden",
     "findReplaceLocked",
     "findReplaceEnd",
@@ -80,16 +88,6 @@ fn prefs_get(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p.get("path").and_then(Value::as_str).unwrap_or("");
     let v = super::saved::prefs_view(s);
     get_path(&v, path).cloned().ok_or_else(|| bad("prefs.get", format!("unknown preference `{path}`")))
-}
-
-fn raw_sidecar_keys(path: &str, value: &Value) -> (bool, bool) {
-    let raw = match path {
-        "" => value.get("rawDefaults"),
-        "rawDefaults" => Some(value),
-        _ => None,
-    };
-    let sets_key = |key: &str, leaf: &str| path == key || raw.is_some_and(|raw| raw.get(leaf).is_some()) || (path.is_empty() && value.get(key).is_some());
-    (sets_key(RAW_SIDECAR_WRITE, "writeXmpSidecars"), sets_key(RAW_SIDECAR_IGNORE, "ignoreXmpSidecars"))
 }
 
 fn prefs_set(s: &mut Session, p: &Value) -> Result<Value> {
@@ -139,17 +137,11 @@ fn stage_changes(s: &Session, changes: &[(String, Value)]) -> std::result::Resul
     for (path, v) in changes {
         color_changed |= super::saved::stage_pref(s, &mut candidate, path, v.clone(), false)?;
     }
-    // Preserve the historical API: a client setting writeXmpSidecars still means that
-    // adjacent sidecars are used, with `false` meaning read-only. The new ignore choice is
-    // explicit and takes precedence over the legacy key in the same request.
-    let (sets_write, sets_ignore) = changes.iter().fold((false, false), |(write, ignore), (path, value)| {
-        let (sets_write, sets_ignore) = raw_sidecar_keys(path, value);
-        (write || sets_write, ignore || sets_ignore)
-    });
-    if sets_ignore && candidate.prefs.raw_defaults.ignore_xmp_sidecars {
-        candidate.prefs.raw_defaults.write_xmp_sidecars = false;
-    } else if !sets_ignore && sets_write {
-        candidate.prefs.raw_defaults.ignore_xmp_sidecars = false;
+    let write = requested(changes, RAW_SIDECAR_WRITE).and_then(Value::as_bool);
+    let ignore = requested(changes, RAW_SIDECAR_IGNORE).and_then(Value::as_bool);
+    if write.is_some() || ignore.is_some() {
+        // Neither mixed pair is a third mode. When both fields are supplied, an opt-out wins.
+        candidate.prefs.raw_defaults.set_ignore_sidecars(ignore == Some(true) || write == Some(false));
     }
     // Set one after the other, the later of the two memory limits would replace the lower one.
     if let (Some(mb), Some(percent)) = (requested(changes, MEMORY_MB), requested(changes, MEMORY_PERCENT)) {
@@ -209,6 +201,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
         if candidate.actions.create_single_history_state != s.prefs().actions.create_single_history_state && crate::action_history::history_policy_in_use(s) {
             return Err(bad("prefs.reset", "cannot change action history settings during playback"));
         }
+        super::saved::keeps_deleted_workspaces(s.prefs(), &candidate).map_err(|e| bad("prefs.reset", e))?;
     }
     match path {
         Some("colorSettings") => {
@@ -232,9 +225,7 @@ fn prefs_reset(s: &mut Session, p: &Value) -> Result<Value> {
             let mut next = s.prefs().clone();
             next.reset(Some(path)).map_err(|e| bad("prefs.reset", e))?;
             if matches!(path, RAW_SIDECAR_WRITE | RAW_SIDECAR_IGNORE) {
-                let defaults = super::RawDefaults::default();
-                next.raw_defaults.write_xmp_sidecars = defaults.write_xmp_sidecars;
-                next.raw_defaults.ignore_xmp_sidecars = defaults.ignore_xmp_sidecars;
+                next.raw_defaults.set_ignore_sidecars(false);
             }
             s.edit_prefs(|p| *p = next);
         }

@@ -55,8 +55,7 @@ fn dragging_a_presets_bend_handle_changes_the_bend_and_keeps_the_style() {
 
 #[test]
 fn a_vertical_presets_bend_handle_sits_on_its_left_side() {
-    let h = preset_harness(WarpStyle::Arc, true);
-    let w = session_warp(h.state()).warp.clone();
+    let w = Warp { vertical: true, ..Warp::preset(WarpStyle::Arc, 50.0, [80.0, 80.0, 560.0, 560.0]) };
     let [x0, y0, _, y1] = w.bounds;
     let (at, per_unit) = warp::bend_handle(&w).expect("a preset shows a bend handle");
     assert!((at.y - (y0 + y1) / 2.0).abs() < 1e-6 && at.x < x0, "a vertical arc's handle sits left of its middle: {at:?}");

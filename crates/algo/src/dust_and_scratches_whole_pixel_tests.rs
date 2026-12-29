@@ -32,11 +32,9 @@ fn one_channel_beyond_the_threshold_replaces_every_colour_channel() {
             speck[0] = 0.52;
             assert_eq!(centre(mode, radius, &background, &speck), speck, "{mode:?} radius {radius}");
 
-            // Alpha alone beyond the threshold leaves the colour channels as they were.
+            // Alpha takes no part in the decision and stays, however far it is from the others (#29531).
             speck[colours] = 0.2;
-            let mut expected = speck.clone();
-            expected[colours] = 1.0;
-            assert_eq!(centre(mode, radius, &background, &speck), expected, "{mode:?} radius {radius}");
+            assert_eq!(centre(mode, radius, &background, &speck), speck, "{mode:?} radius {radius}");
         }
     }
 }
