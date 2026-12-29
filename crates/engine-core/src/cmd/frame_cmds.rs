@@ -549,7 +549,9 @@ fn set_with_history(s: &mut Session, p: &Value, step: &str) -> Result<Value> {
             let old = l.frame.as_ref().ok_or_else(|| bad("not a frame"))?.transform.m;
             let content = l.children().and_then(|c| c.first()).map(|c| c.id);
             let (dx, dy) = ((m[4] - old[4]).round(), (m[5] - old[5]).round());
+            // A position-locked picture stays where it is and the frame moves alone, as before.
             if let Some(content) = content
+                && !crate::layer_multi_cmds::locked_for_move(doc, content)
                 && dx.abs() <= 600_000.0
                 && dy.abs() <= 600_000.0
             {
@@ -866,7 +868,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec(
             "layer.frame.set",
             "Frame Properties",
-            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?,"moveContent":bool=false}: moveContent (Edit Frame with a transform) moves the content by the change of x and y, in the same step"#,
+            r#"{"layer":id?,"transform":[a,b,c,d,x,y]?,"stroke":object|null?,"name":str?,"historyName":"Move|Set Frame Stroke|Edit Frame"?,"moveContent":bool=false}: moveContent (Edit Frame with a transform) moves the content by the change of x and y, in the same step; a position-locked content stays"#,
             has_doc,
             set,
         ),

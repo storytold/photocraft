@@ -122,3 +122,21 @@ fn move_content_is_refused_outside_an_edit_frame_step() {
             .is_err()
     );
 }
+
+#[test]
+fn a_position_locked_picture_stays_and_the_frame_still_moves() {
+    let (mut h, id) = page(true);
+    h.state_mut()
+        .session
+        .edit("Lock", |doc, _| {
+            let content = doc.layer(id).and_then(|l| l.children()).and_then(|c| c.first()).map(|c| c.id).unwrap();
+            doc.layer_mut(content).unwrap().locks.position = true;
+            Ok(())
+        })
+        .unwrap();
+    let (_, picture) = read(&h, id);
+    h.run_steps(3);
+    type_into(&mut h, "X", "60");
+    assert_eq!(read(&h, id), ([60., 20.], picture), "the frame moves alone, as before #31341");
+    assert_eq!(steps(&h).last().map(String::as_str), Some("Edit Frame"));
+}
