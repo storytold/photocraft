@@ -321,6 +321,9 @@ const INDEXED_COUNT_BUDGET: u64 = 1 << 24;
 struct IndexedImage {
     colors: Option<usize>,
     white: bool,
+    /// Whether any pixel is from half alpha up: without one the count reads no colour, and the palette's stand-in
+    /// black is the conversion's only colour.
+    solid: bool,
     clear: bool,
     clear_matted: bool,
     transparent: bool,
@@ -329,6 +332,10 @@ struct IndexedImage {
 impl IndexedImage {
     /// The Exact count: without Transparency clear pixels read as white; with it the clear entry adds one.
     fn exact(&self, transparency: bool, matted: bool) -> Option<usize> {
+        // Without Transparency an image with no solid pixel is white throughout.
+        if !transparency && !self.solid {
+            return Some(1);
+        }
         let extra = if !transparency {
             self.clear && !self.white
         } else if matted {
@@ -354,6 +361,7 @@ fn indexed_image(app: &PhotocraftApp) -> Option<IndexedImage> {
     Some(IndexedImage {
         colors: palette.as_ref().map(Vec::len),
         white: palette.is_some_and(|palette| palette.contains(&[255, 255, 255])),
+        solid: px.iter().any(|p| p[3] >= 0.5),
         clear: px.iter().any(|p| p[3] < 0.5),
         clear_matted: px.iter().any(|p| p[3] <= 0.0),
         transparent: px.iter().any(|p| p[3] < 1.0),

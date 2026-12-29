@@ -230,3 +230,18 @@ fn a_greyed_matte_sends_none() {
     set(&mut h, id, "matte", json!("foreground"));
     assert_eq!(command_params(CMD, &fields(&h, id))["matte"], json!("foreground"), "a live Matte sends its choice");
 }
+
+#[test]
+fn a_wholly_clear_image_counts_its_white() {
+    let mut h = harness(&[[0.0; 4]]);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("exact"));
+    set(&mut h, id, "transparency", json!(false));
+    assert_eq!(colors_text(&h).as_deref(), Some("1"), "without Transparency the clear pixel is white, the only colour");
+    // An opaque colour and a clear pixel: the colour and white.
+    let mut h = harness(&[[1.0, 0.0, 0.0, 1.0], [0.0; 4]]);
+    let id = open_indexed(&mut h);
+    set(&mut h, id, "palette", json!("exact"));
+    set(&mut h, id, "transparency", json!(false));
+    assert_eq!(colors_text(&h).as_deref(), Some("2"));
+}
