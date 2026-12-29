@@ -92,12 +92,13 @@ fn clip_bins(histogram: &[u64; 256]) -> Option<(usize, usize)> {
 
 /// The histogram endpoints as bins with the shares `clip` (0..=1 of the samples, at the dark and at the light end)
 /// left out; `None` for an empty or flat range.
-/// How many of `total` samples the share `share` (0..=1) leaves out, rounded down. A product within floating-point
-/// error of a whole count is that count: 1.13 % of 10,000 samples is 113, though 10,000 x 0.0113 is 112.99... (#28045).
+/// How many of `total` samples the share `share` (0..=1) leaves out, rounded down. A product within a few units of
+/// floating-point precision of a whole count is that count: 1.13 % of 10,000 samples is 113, though 10,000 x 0.0113 is
+/// 112.99... (#28045). A real fraction, however close, still rounds down.
 pub fn clip_count(total: u64, share: f64) -> u64 {
     let exact = total as f64 * share.clamp(0., 1.);
     let nearest = exact.round();
-    if (exact - nearest).abs() <= nearest * 1e-9 { nearest as u64 } else { exact as u64 }
+    if (exact - nearest).abs() <= nearest * 8. * f64::EPSILON { nearest as u64 } else { exact as u64 }
 }
 
 fn clip_bins_at(histogram: &[u64; 256], clip: [f64; 2]) -> Option<(usize, usize)> {

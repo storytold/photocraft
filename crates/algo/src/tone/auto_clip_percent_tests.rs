@@ -105,6 +105,20 @@ fn a_clip_of_a_whole_number_of_samples_leaves_all_of_them_out() {
     assert_eq!(contrast_ends(&[mirrored], [0.0, percent(1.13)]), Some((35.0, 175.0)));
 }
 
+/// A whole count within floating-point error is that count, and a real fraction still rounds down, however close to the
+/// next count: 9.99 % of 10,001,001 samples is 999,099.9999.
+#[test]
+fn clip_count_rounds_only_floating_point_error_up() {
+    use super::clip_count;
+    let percent = |value: f64| (value * 100.0).round() / 100.0 / 100.0;
+    assert_eq!(clip_count(10_000, percent(1.13)), 113);
+    assert_eq!(clip_count(10_000, percent(1.12)), 112);
+    assert_eq!(clip_count(10_001_001, percent(9.99)), 999_099);
+    assert_eq!(clip_count(10_001_001, 0.0), 0);
+    assert_eq!(clip_count(10_001_001, 1.0), 10_001_001);
+    assert_eq!(clip_count(100, f64::NAN), 0);
+}
+
 /// Without a clip of their own the Auto kinds keep 0.1 % at both ends: their results don't change.
 #[test]
 fn the_default_clip_keeps_every_kind_as_it_was() {

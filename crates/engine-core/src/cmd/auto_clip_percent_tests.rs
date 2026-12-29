@@ -145,6 +145,7 @@ fn a_clip_outside_the_range_is_refused_and_changes_nothing() {
 /// The parameter list names both clips with their range and default for each of the three commands.
 #[test]
 fn the_parameter_lists_name_both_clips() {
+    crate::install().unwrap();
     for id in AUTOS {
         let params = crate::registry::spec(id).unwrap().params;
         for key in ["\"clipShadows\":0..9.99=0.1", "\"clipHighlights\":0..9.99=0.1"] {
