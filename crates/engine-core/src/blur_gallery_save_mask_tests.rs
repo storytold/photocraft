@@ -55,10 +55,13 @@ fn assert_row(got: &[f32], want: &[f32], tolerance: f32, what: &str) {
     }
 }
 
+/// Pins as (x, y, blur in px), the row read, and its measured levels at x = 0, 25, ... 375 and 399.
+type MeasuredRow = (&'static [(f32, f32, f32)], i32, [f32; 17]);
+
 /// The issue's measured table, in 8 and 16 bits.
 #[test]
 fn the_mask_matches_the_measured_rows() {
-    let table: [(&[(f32, f32, f32)], i32, [f32; 17]); 4] = [
+    let table: [MeasuredRow; 4] = [
         (&[(200.0, 150.0, 10.0)], 150, [255.0; 17]),
         (
             &[(50.0, 150.0, 10.0), (350.0, 150.0, 20.0)],
