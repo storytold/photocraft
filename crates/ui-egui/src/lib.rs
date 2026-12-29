@@ -1204,6 +1204,8 @@ mod shape_blur_reset_tests;
 #[cfg(test)]
 mod sharpen_bar_pressure_size_tests;
 #[cfg(test)]
+mod smart_blur_range_alert_tests;
+#[cfg(test)]
 mod smart_objects_edit_contents_hint_tests;
 #[cfg(test)]
 mod smart_sharpen_noise_unit_tests;
