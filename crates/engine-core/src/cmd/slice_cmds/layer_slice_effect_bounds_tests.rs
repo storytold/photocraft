@@ -12,11 +12,12 @@ fn a_slice_follows_the_shadow_without_growing_on_the_opposite_side() {
         let layer = doc.layer_mut(active.unwrap()).unwrap();
         layer.surface_mut().unwrap().fill_rect(pixels, &[1.0, 0.0, 0.0, 1.0]);
         let mut fx = Effect::default_drop_shadow();
-        let Effect::DropShadow(shadow) = &mut fx else { unreachable!() };
-        shadow.use_global_light = true;
-        shadow.distance = 10.0;
-        shadow.spread = 0.0;
-        shadow.size = 5.0;
+        if let Effect::DropShadow(shadow) = &mut fx {
+            shadow.use_global_light = true;
+            shadow.distance = 10.0;
+            shadow.spread = 0.0;
+            shadow.size = 5.0;
+        }
         layer.effects.enabled = true;
         layer.effects.items.push(fx);
         Ok(())
