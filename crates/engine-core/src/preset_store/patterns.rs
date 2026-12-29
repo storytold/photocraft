@@ -134,6 +134,10 @@ pub(super) struct PatternFiles {
     pub failed: HashMap<String, u64>,
     pub pixels_rev: u64,
     pub pending_removals: HashSet<String>,
+    /// Files taken back from `pending_removals` because the library names their pattern again,
+    /// until the index names them: still the store's own, so new pixels may overwrite them, also
+    /// after a failed write or an index that couldn't be saved.
+    pub reclaimed: HashSet<String>,
 }
 
 /// A stored pattern as loaded: the pattern (a preview when `full` is set) and its full size.
@@ -302,10 +306,16 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         })
         .collect();
     // A queued removal of a file the library names again (the pattern came back under the same id)
-    // is dropped: retrying it would delete that pattern's file. The file stays the store's own, so
-    // the pattern's new pixels may overwrite it. The rest are tried again.
+    // is dropped: retrying it would delete that pattern's file. The file stays the store's own
+    // (`reclaimed`) until the index names it, so the pattern's new pixels may overwrite it. A
+    // reclaimed file whose pattern left the library again is queued again. The rest are tried again.
     let wanted_files: HashSet<String> = want.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
-    let mut reclaimed: HashSet<String> = HashSet::new();
+    let unwanted: Vec<String> = files.reclaimed.iter().filter(|f| !wanted_files.contains(*f)).cloned().collect();
+    for f in unwanted {
+        files.reclaimed.remove(&f);
+        files.pending_removals.insert(f);
+    }
+    let reclaimed = &mut files.reclaimed;
     files.pending_removals.retain(|f| {
         if wanted_files.contains(f) {
             reclaimed.insert(f.clone());
@@ -369,7 +379,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
         // Each file on its own: a removal may have failed for the preview alone.
-        let owned = |f: &str| have.contains(e.id.as_str()) || reclaimed.contains(f);
+        let owned = |f: &str| have.contains(e.id.as_str()) || files.reclaimed.contains(f);
         let owned = Owned { file: owned(&e.file), preview: owned(&preview_name(&e.id)) };
         let result = if failed { Err(None) } else { write_pattern(backend, p, &e, owned).map_err(Some) };
         match result {
@@ -431,6 +441,9 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
         }
     }
+    // Reclaimed files the saved index now names are owned through it.
+    let named: HashSet<String> = index.patterns.iter().flat_map(|e| [e.file.clone(), preview_name(&e.id)]).collect();
+    files.reclaimed.retain(|f| !named.contains(f));
     files.index = index.patterns;
     files.hidden_builtins = index.hidden_builtins;
     files.pixels_rev = library.pixels_rev;

@@ -583,3 +583,60 @@ fn a_failed_pattern_deleted_and_imported_again_is_written() {
     let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
     assert_eq!((back.width, back.height), (12, 10));
 }
+
+/// A pattern deleted while its file couldn't be removed, brought back with pixels that can't be
+/// written, then replaced again once writes work: the queued file is still the store's own, so
+/// the second replacement overwrites it.
+#[test]
+fn a_reclaimed_file_stays_the_stores_own_after_a_failed_write() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+
+    store.refuse_remove(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    store.refuse_remove(false);
+    store.refuse_pat(true);
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+
+    store.refuse_pat(false);
+    s.patterns.upsert(sized(&grit, 14, 9, 0.5));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(1), "the replacement was not saved: {saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (14, 9));
+}
+
+/// A pattern back under its id while its file is queued for removal, in a library over the
+/// count limit (nothing is written): once the library is small enough again, its new pixels
+/// overwrite the store's own file.
+#[test]
+fn a_reclaimed_file_survives_a_library_over_the_limit() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+
+    store.refuse_remove(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    store.refuse_remove(false);
+    s.patterns.upsert(resized(&grit));
+    let extra = super::MAX_PATTERNS;
+    for i in 0..extra {
+        s.patterns.items.push(photocraft_doc::Pattern { id: format!("extra-{i}"), name: format!("Extra {i}"), ..grit.clone() });
+    }
+    s.execute("pattern.list", json!({})).unwrap();
+    s.patterns.items.retain(|p| !p.id.starts_with("extra-"));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(1), "Grit was not saved: {saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (12, 10));
+}
