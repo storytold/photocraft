@@ -2103,6 +2103,9 @@ mod wave_generator_sum_tests;
 mod wave_wrap_seam_tests;
 
 #[cfg(test)]
+mod filter_gallery_craquelure_tests;
+
+#[cfg(test)]
 mod wave_triangle_square_tests;
 
 #[cfg(test)]

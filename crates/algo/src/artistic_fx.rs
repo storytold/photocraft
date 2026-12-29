@@ -491,7 +491,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
         F::GlowingEdges => 2 * glowing_edges_spread(e),
-        F::Craquelure => 0,
+        F::Craquelure => 2,
         F::Patchwork => patch_size(e).ceil() as i32 + 2,
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
@@ -1664,21 +1664,44 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             }
         }
         F::Craquelure => {
-            let (sp, dep, bri) = (g("crackSpacing"), g("crackDepth") / 10.0, g("crackBrightness") / 10.0);
-            let cell = sp * 1.3 + 1.0;
-            let width = 0.8 + dep * 0.8;
-            let crack = |x: f32, y: f32| {
-                let (d1, d2, _) = voronoi(x, y, cell, 201);
-                1.0 - smoothstep(0.0, width, d2 - d1)
-            };
-            for i in 0..win.c.len() {
-                let (x, y) = win.xy(i);
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let c0 = crack(fx, fy);
-                let (gx, gy) = (crack(fx + 1.0, fy) - c0, crack(fx, fy + 1.0) - c0);
-                let f = shade(-gx, -gy, light_dir("topLeft"), dep * 2.0).clamp(0.0, 2.0);
-                win.c[i] = map(win.c[i], |v| v * (0.55 + bri * 0.5) * (1.0 - c0 * dep * 0.6) * f);
+            let spacing = g("crackSpacing");
+            let depth = g("crackDepth") / 10.0;
+            let light = g("crackBrightness") / 10.0;
+            let floor_light = light.sqrt();
+            let bend = (spacing * 0.6).clamp(5.0, 14.0);
+            let coverage = (depth * 2.0).min(1.0);
+            let tones: Vec<_> = win.c.iter().map(brightness).collect();
+            // At spacing two even the centre of a cell lies on the crack floor.
+            let mut cracks = vec![1.0; win.c.len()];
+            if depth > 0.0 && spacing > 2.0 {
+                par_rows(&mut cracks, w, 1, |y, row| {
+                    for (x, groove) in row.iter_mut().enumerate() {
+                        let (px, py) = win.xy(y * w + x);
+                        let (u, v) = (px as f32 / bend, py as f32 / bend);
+                        // Bend horizontal and vertical cracks independently.
+                        let distance = |p: i32, seed| {
+                            let shift = (vnoise(u, v, seed) - 0.5) * bend * 0.65 + (vnoise(u * 3.0, v * 3.0, seed + 2) - 0.5) * 1.5;
+                            ((p as f32 + shift).rem_euclid(spacing) - spacing * 0.5).abs()
+                        };
+                        let d = distance(px, 201).min(distance(py, 202));
+                        *groove = smoothstep(1.35, 1.0, d);
+                    }
+                });
             }
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let i = y * w + x;
+                    let above = y.saturating_sub(2) * w + x;
+                    let m = tones[i];
+                    let base = floor_light * (0.4 + 0.6 * m);
+                    let floor = m * (1.0 - coverage * cracks[i] * (1.0 - base));
+                    // Entering a groove casts a shadow and leaving it catches
+                    // light. Picture edges contribute even at zero Crack Depth.
+                    let rim = (cracks[above] - cracks[i]) * depth * 3.4 * m * (1.0 - light * m);
+                    let edge = m - tones[above];
+                    *p = with_brightness(*p, clamp01(floor + edge + rim));
+                }
+            });
         }
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
