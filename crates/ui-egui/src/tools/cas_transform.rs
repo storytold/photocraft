@@ -223,6 +223,7 @@ pub(crate) fn show_overlay<W: TransformWarp>(session: &TransformSession<W>, sett
 pub(crate) fn keep_valid_size<W>(t: &FreeTransform, edit: &mut TransformEdit<W>) -> bool {
     use craft::behavior::EditEvent;
     let TransformEdit::Fields(event) = edit else { return true };
+    let event = &mut **event;
     let committing = matches!(event, EditEvent::Commit { .. });
     let row = match event {
         EditEvent::Update { value, .. } => value,

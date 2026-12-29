@@ -88,3 +88,13 @@ fn quoting_rules_apply_in_tab_separated_files() {
     import_data_sets_text(&mut s, "Title\tBadge\n\"a\tb \"\"q\"\"\"\tNew\n", &json!({})).unwrap();
     assert_eq!(sets(&s)[0].1.as_deref(), Some("a\tb \"q\""));
 }
+
+#[test]
+fn tab_inside_a_quoted_header_cell_is_not_a_delimiter() {
+    let mut s = session_with_variables();
+    // Read with commas, the header names `Title\tA` and `Badge`; the first is no variable. Read with
+    // tabs it would be one cell, and the refusal would be another.
+    let e = import_data_sets_text(&mut s, "\"Title\tA\",Badge\nAlpha,New\n", &json!({})).unwrap_err().to_string();
+    assert_eq!(e, format!("{DATA_SET_PARSE_FAILED} {}", ImportProblem::UnknownName("Title\tA".into())));
+    assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
+}
