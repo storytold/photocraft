@@ -153,7 +153,19 @@ fn fill_is_a_radio_group_in_order_keyboard_and_ok_cancel() {
 #[test]
 fn smart_filter_opens_with_its_own_fill_selected() {
     let mut h = app(true);
+    let smart_layer = h.state().session.active().unwrap().active_layer.unwrap().0;
     h.state_mut().run(COMMAND, json!({"fill": "unaltered", "seed": 1})).unwrap();
+    h.run_steps(2);
+
+    // A run on another layer makes the last-used fill differ from the one the smart filter recorded.
+    h.state_mut().run("layer.select", json!({"layer": {"background": true}})).unwrap();
+    h.state_mut().run(COMMAND, json!({"fill": "inverse", "seed": 1})).unwrap();
+    h.run_steps(2);
+    let last_used = open(&mut h);
+    assert_selected(&h, last_used, "Inverse Image", "inverse");
+    h.get_by_label("Cancel").click();
+    h.run_steps(4);
+    h.state_mut().run("layer.select", json!({"layer": smart_layer})).unwrap();
     h.run_steps(2);
 
     let id = edit(&mut h);
