@@ -475,11 +475,31 @@ pub struct ContentAwareOptions {
     pub protect: Option<String>,
     #[serde(default)]
     pub protect_skin_tones: bool,
+    /// The W/H link of this session: on at every start, whatever Free Transform's own link is (#30922). It lives
+    /// with the session, so turning it off here leaves Free Transform's remembered link alone.
+    #[serde(default = "linked")]
+    pub aspect_linked: bool,
+}
+
+fn linked() -> bool {
+    true
+}
+
+impl ContentAwareOptions {
+    /// What a new session opens with: the options the last session left, the link on. The Protect channel is matched by
+    /// name in this document's `channels`; without such a channel the session shows None and runs without protection,
+    /// while the remembered name stays for a document that has it.
+    pub fn remembered(stored: &super::ToolOptions, channels: &[String]) -> Self {
+        let amount = stored.content_aware_amount;
+        let amount = if amount.is_finite() { amount.clamp(0.0, 100.0).round() } else { 100.0 };
+        let protect = stored.content_aware_protect.clone().filter(|name| channels.contains(name));
+        Self { amount, protect, protect_skin_tones: stored.content_aware_skin_tones, ..Self::default() }
+    }
 }
 
 impl Default for ContentAwareOptions {
     fn default() -> Self {
-        Self { amount: 100.0, protect: None, protect_skin_tones: false }
+        Self { amount: 100.0, protect: None, protect_skin_tones: false, aspect_linked: true }
     }
 }
 

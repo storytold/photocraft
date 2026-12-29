@@ -32,19 +32,24 @@ pub struct TypePanelsUi {
     /// Style Options editor open for (paragraph?, id) under the Paragraph Styles list; a character style's options
     /// are the dialog of `options_dialog`.
     pub options: Option<(bool, u32)>,
-    /// The selected row of the Character Styles list (0) and of the Paragraph Styles list (1).
+    /// The selected rows of the Character Styles list (0) and of the Paragraph Styles list (1).
     #[serde(skip)]
     pub style_selection: [Selection<u64>; 2],
-    /// The tracked source of the document the Character Styles selection was made in. A file closed and opened again keeps
+    /// The tracked source of the document each selection of `style_selection` was made in. A file closed and opened again keeps
     /// its document id, not its source.
     #[serde(skip)]
-    pub(crate) style_selection_document: Option<u64>,
+    pub(crate) style_selection_document: [Option<u64>; 2],
+    /// The frame of the root window that the Character Styles document changed in: a name field left open closes in it, for style ids repeat across documents.
+    #[serde(skip)]
+    pub(crate) character_styles_switched: u64,
     /// The family and style chosen in the Glyphs panel during a text edit, with that edit's session.
     #[serde(skip)]
     pub(crate) glyph_edit_face: Option<(String, (String, String))>,
     /// The Glyphs panel's category, zoom and recent glyphs. Saved with the UI state because PhotoCraft's runtime
     /// has no craft-host `Host` to hold a setting.
     pub glyph_settings: craft::font_manager::glyphs::GlyphsPanelSettings,
+    /// The order of the Glyphs panel's grid, whatever font it shows.
+    pub glyph_sort: glyphs::GlyphSort,
     /// The text style colour picker's target while it is open.
     #[serde(skip)]
     pub(crate) color_target: Option<color_picker::Target>,

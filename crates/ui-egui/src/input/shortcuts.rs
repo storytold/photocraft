@@ -421,6 +421,7 @@ pub fn handle(app: &mut PhotocraftApp, ctx: &egui::Context) {
     app.ui.remember_group_tool(crate::tool_memory::selected(app));
     // Gradient tool: bare Enter opens or closes the preset picker at the pointer (#17545).
     super::gradient_enter::handle(app, ctx);
+    crate::canvas::compare_split::enter_key(app, ctx);
     // Show all objects belongs to the Object Selection tool: another tool turns it off (#18430).
     crate::object_finder::show_all_ends_with_tool(app);
 }
@@ -472,8 +473,12 @@ pub(crate) fn around_document_window<R>(
         super::gradient_enter::handle(app, ctx);
     }
     let out = canvas(app);
-    if !front && crate::canvas::document_windows::active_key(app) == Some(key) {
+    let now_front = crate::canvas::document_windows::active_key(app) == Some(key);
+    if !front && now_front {
         super::gradient_enter::handle(app, ctx);
+    }
+    if now_front {
+        crate::canvas::compare_split::enter_key(app, ctx);
     }
     if !palette_escape(app, ctx) {
         escape_keys_on(app, ctx, Some(key));
@@ -520,6 +525,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         crate::layer_picker::cancel(app);
         return;
     }
+    if crate::canvas::compare_split::escape_key(app, ctx) {
+        return;
+    }
     // Esc with no active operation resets a rotated view, else leaves Full Screen Mode, else deselects (#2674), like
     // ⌘D, except with the tools that keep the selection (`keeps_selection` below).
     // The key is never taken from a state that handles Esc itself: a gesture on the canvas (a
@@ -552,9 +560,9 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
         app.ui.view.screen_mode = craft::ui::shell::ScreenMode::Standard;
         return;
     }
-    // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move and the Dodge tool, the marquees and
-    // the Lasso leave the selection alone on an idle Esc, as the reference application does (#17609, #33022, #20341,
-    // #28387, #33338, #33060, #34073, #33502).
+    // The Brush, the Pencil, the Selection Brush, the Move, the Content-Aware Move, the Dodge and the Blur tool, the
+    // marquees and the Lasso leave the selection alone on an idle Esc, as the reference application does (#17609,
+    // #33022, #20341, #28387, #33338, #33060, #34073, #33502, #33404).
     let keeps_selection = matches!(
         app.ui.tool,
         Tool::Brush
@@ -563,6 +571,7 @@ fn handle_escape_and_view_keys(app: &mut PhotocraftApp, ctx: &egui::Context, vie
             | Tool::Move
             | Tool::ContentAwareMove
             | Tool::Dodge
+            | Tool::Blur
             | Tool::RectMarquee
             | Tool::EllipseMarquee
             | Tool::SingleRowMarquee

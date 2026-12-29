@@ -183,6 +183,27 @@ fn two_windows_keep_the_toolbars_of_their_own_workspaces() {
 }
 
 #[test]
+fn core_tools_deleted_in_another_window_keeps_its_toolbar_until_it_is_left() {
+    let files = Arc::new(MemoryFiles::new());
+    let mut core = stored_app(&files);
+    let mine = layout(&core);
+    choose(&mut core, "coreTools");
+    let edited = customize(&mut core, "Crop");
+    crate::prefs_ui::save_preferences(&mut core).unwrap();
+    let mut other = stored_app(&files);
+    choose(&mut other, "essentials");
+    invoke(&mut other, "window.workspace.deleteWorkspace", json!({"name": "Core Tools"}));
+    crate::prefs_ui::save_preferences(&mut other).unwrap();
+
+    save_a_change(&mut core);
+    assert_eq!(layout(&core), edited);
+    save_a_change(&mut other);
+    assert_eq!(layout(&other), mine, "the other window keeps the shared toolbar");
+    choose(&mut core, "essentials");
+    assert_eq!(layout(&core), mine, "the shared toolbar comes back");
+}
+
+#[test]
 fn a_shared_toolbar_saved_over_core_tools_waits_for_essentials_at_the_next_launch() {
     let mut app = app();
     choose(&mut app, "coreTools");

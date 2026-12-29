@@ -1,5 +1,5 @@
 //! Reuse the jittered lattice in cell space. Raster work stays in the original
-//! row/candidate order, including f32 ties and boundary-cell average additions.
+//! row/candidate order, including f32 ties.
 use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, hash01, native, ncol, subtractive};
 
 #[derive(Clone, Copy)]
@@ -17,6 +17,11 @@ struct Grid {
     sites: Vec<Site>,
 }
 
+/// The pixel of `bounds` nearest to `(x, y)`: Crystallize samples there for a point off the image.
+pub(super) fn onto(bounds: Rect, x: i32, y: i32) -> (i32, i32) {
+    (x.clamp(bounds.x0, bounds.x1.saturating_sub(1).max(bounds.x0)), y.clamp(bounds.y0, bounds.y1.saturating_sub(1).max(bounds.y0)))
+}
+
 fn key(p: i32, origin: f32, cell: f32) -> i32 {
     ((p as f32 + 0.5 - origin) / cell).floor() as i32
 }
@@ -27,6 +32,7 @@ impl Grid {
             return None;
         }
         Self::new_with(area, ctx, src.ch, cell, seed, dots, |sx, sy, color| {
+            let (sx, sy) = if dots { (sx, sy) } else { onto(ctx.bounds, sx, sy) };
             for (c, value) in color.iter_mut().enumerate() {
                 *value = src.get(sx, sy, c);
             }
@@ -106,19 +112,6 @@ fn runs(area: Rect, origin: f32, cell: f32) -> Vec<(i32, i32, i32)> {
     runs
 }
 
-fn nearest(grid: &Grid, neighbours: &[usize; 9], x: i32, y: i32) -> Option<usize> {
-    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-    let mut best = (f32::MAX, *neighbours.get(4)?);
-    for &i in neighbours {
-        let p = grid.sites.get(i)?.point;
-        let d = (p.0 - fx).powi(2) + (p.1 - fy).powi(2);
-        if d < best.0 {
-            best = (d, i);
-        }
-    }
-    Some(best.1)
-}
-
 /// Bounds on the *same f32 score* used by the scalar comparison. Along a
 /// scanline, squared x distance has its maximum at an endpoint and its lower
 /// bound at the clamped site centre. IEEE subtraction, square, addition and
@@ -186,74 +179,7 @@ fn certified_span<const DOTS: bool>(grid: &Grid, ids: &[usize; 9], x0: i32, y: i
 
 pub(super) fn crystallize(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32) -> Option<Vec<f32>> {
     let cell = crystallize_spacing(cell_size);
-    let n = src.ch;
-    let b = ctx.bounds;
-    // Match the scalar averaging window, including floor/ceil at negative origins.
-    // Decline extreme geometry before its i32 arithmetic; the scalar fallback owns it.
-    let c0 = (
-        (((i64::from(out.x0) - i64::from(b.x0)) as f32 / cell).floor() as i32).checked_sub(2)?,
-        (((i64::from(out.y0) - i64::from(b.y0)) as f32 / cell).floor() as i32).checked_sub(2)?,
-    );
-    let c1 = (
-        (((i64::from(out.x1) - i64::from(b.x0)) as f32 / cell).floor() as i32).checked_add(2)?,
-        (((i64::from(out.y1) - i64::from(b.y0)) as f32 / cell).floor() as i32).checked_add(2)?,
-    );
-    let win = Rect::new(
-        b.x0.checked_add((c0.0 as f32 * cell).floor() as i32)?,
-        b.y0.checked_add((c0.1 as f32 * cell).floor() as i32)?,
-        b.x0.checked_add((c1.0.checked_add(1)? as f32 * cell).ceil() as i32)?,
-        b.y0.checked_add((c1.1.checked_add(1)? as f32 * cell).ceil() as i32)?,
-    )
-    .intersect(&src.rect)
-    .intersect(&b);
-    let mut grid = Grid::new(src, out.union(&win), ctx, cell, seed, false)?;
-    let origin = (b.x0 as f32, b.y0 as f32);
-    if grid.sites.iter().any(|s| !s.sampled) {
-        let mut acc = Vec::new();
-        let count = grid.sites.len().checked_mul(n.checked_add(1)?)?;
-        acc.try_reserve_exact(count).ok()?;
-        acc.resize(count, 0.0f32);
-        let columns = runs(win, origin.0, cell);
-        for y in win.y0..win.y1 {
-            let cy = key(y, origin.1, cell);
-            for &(cx, x0, x1) in &columns {
-                let neighbours = grid.neighbours(cx, cy)?;
-                // An interior cell's average is never used. Skip the entire run if
-                // all nine possible winners have an on-image colour sample.
-                if neighbours.iter().all(|&i| grid.sites.get(i).is_some_and(|s| s.sampled)) {
-                    continue;
-                }
-                for x in x0..x1 {
-                    let i = nearest(&grid, &neighbours, x, y)?;
-                    if grid.sites.get(i)?.sampled {
-                        continue;
-                    }
-                    let gx = grid.x0.checked_add((i % grid.width) as i32)?;
-                    let gy = grid.y0.checked_add((i / grid.width) as i32)?;
-                    if gx < c0.0 || gy < c0.1 || gx > c1.0 || gy > c1.1 {
-                        continue;
-                    }
-                    let sum = acc.get_mut(i.checked_mul(n + 1)?..i.checked_add(1)?.checked_mul(n + 1)?)?;
-                    let alpha = if ctx.alpha { src.get(x, y, n - 1) } else { 1.0 };
-                    for (c, value) in sum.iter_mut().enumerate().take(n) {
-                        let s = src.get(x, y, c);
-                        *value += if ctx.alpha && c + 1 < n { s * alpha } else { s };
-                    }
-                    *sum.get_mut(n)? += 1.0;
-                }
-            }
-        }
-        for (site, sum) in grid.sites.iter_mut().zip(acc.chunks_exact(n + 1)) {
-            let count = *sum.get(n)?;
-            if !site.sampled && count > 0.0 {
-                for (dst, value) in site.color.iter_mut().zip(sum).take(n) {
-                    *dst = *value / count;
-                }
-                crate::fxutil::unpremul_px(site.color.get_mut(..n)?, ctx.alpha);
-                site.sampled = true;
-            }
-        }
-    }
+    let grid = Grid::new(src, out, ctx, cell, seed, false)?;
     crystallize_grid(src, out, ctx, cell, &grid)
 }
 
@@ -445,8 +371,7 @@ fn composite_row(pixels: &mut [f32], depths: &[f32], owners: &[u32], grid: &Grid
 
 /// The filters sample cell centres, not a dense neighbourhood. On ordinary
 /// tiles read those sparse samples directly; keep only the original output
-/// pixels for alpha and selection mixing. Crystallize boundary tiles still
-/// use the dense path, whose row-order f32 averages are part of its result.
+/// pixels for alpha and selection mixing.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tile(
     surface: &photocraft_raster::Surface,
@@ -471,16 +396,14 @@ pub(crate) fn tile(
     // Crystallize (no background) packs its points tighter than the Cell Size.
     let cell = if dots { cell } else { crystallize_spacing(cell) };
     let grid = Grid::new_with(out, ctx, surface.channels(), cell, seed, dots, |sx, sy, color| {
+        let (px, py) = if dots { (sx, sy) } else { onto(ctx.bounds, sx, sy) };
         let (x, y) = match extent {
-            Some(e) => (sx.clamp(e.x0, e.x1 - 1), sy.clamp(e.y0, e.y1 - 1)),
-            None => (sx, sy),
+            Some(e) => (px.clamp(e.x0, e.x1 - 1), py.clamp(e.y0, e.y1 - 1)),
+            None => (px, py),
         };
         surface.read_pixel(x, y, color);
-        ctx.bounds.contains(sx, sy)
+        ctx.bounds.contains(px, py)
     })?;
-    if !dots && grid.sites.iter().any(|s| !s.sampled) {
-        return None;
-    }
     let original = Image::read(surface, out);
     let data = match background {
         Some(bg) => pointillize_grid(&original, out, ctx, cell, bg, &grid)?,
