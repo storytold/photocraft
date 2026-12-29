@@ -1223,7 +1223,7 @@ pub fn swatch_sgray(s: &Session, c: [f32; 4]) -> Option<[f32; 4]> {
 
 /// A swatch colour of the RGB space `rgb` converted to the gray profile `target` (relative colorimetric with black
 /// point compensation), as equal R, G and B; None when the conversion fails.
-fn swatch_to_gray(rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
+pub(crate) fn swatch_to_gray(rgb: &Arc<Profile>, target: &Profile, c: [f32; 4]) -> Option<[f32; 4]> {
     SwatchGray::to(rgb, target)?.convert(c)
 }
 
