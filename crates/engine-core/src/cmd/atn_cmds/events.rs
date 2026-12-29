@@ -69,6 +69,12 @@ macro_rules! stylize_event {
     };
 }
 
+/// An Emboss angle that is no whole turn but would be saved as one: 359.6 points almost to 0, and Emboss draws 360 as 180
+/// (#29756). Such a step is not exported, instead of saved with the opposite direction.
+fn rounds_to_a_whole_turn(p: &Value) -> bool {
+    p.get("angle").and_then(Value::as_f64).is_some_and(|angle| angle.abs() != 360.0 && angle.abs().round() == 360.0)
+}
+
 /// Minimum / Maximum with Preserve: Roundness. The descriptor here maps the radius only, and
 /// Photoshop's encoding of the shape isn't verified, so such a step is not exported: it would
 /// replay as the default Squareness (#7233).
@@ -502,6 +508,7 @@ pub(super) const EVENTS: &[Event] = &[
         from: super::steps_render::flare_from,
         to: super::steps_render::flare_to,
     },
+    Event { code: "", name: "decoRenderFlame", label: "Flame", ids: &["filter.render.flame"], from: super::steps_flame::from, to: super::steps_flame::to },
     stylize_event!("FndE", "findEdges", "Find Edges", "filter.stylize.findEdges"),
     stylize_event!("Slrz", "solarize", "Solarize", "filter.stylize.solarize"),
     stylize_event!("Fct ", "facet", "Facet", "filter.pixelate.facet"),
@@ -543,7 +550,8 @@ pub(super) const EVENTS: &[Event] = &[
         "emboss",
         "Emboss",
         "filter.stylize.emboss",
-        &[F("Angl", "angle", Kind::Long), F("Hght", "height", Kind::Long), F("Amnt", "amount", Kind::Long)]
+        &[F("Angl", "angle", Kind::Long), F("Hght", "height", Kind::Long), F("Amnt", "amount", Kind::Long)],
+        unless rounds_to_a_whole_turn
     ),
     ev!("MtnB", "motionBlur", "Motion Blur", "filter.blur.motionBlur", &[F("Angl", "angle", Kind::Ang), F("Dstn", "distance", Kind::Px)]),
     ev!("", "boxblur", "Box Blur", "filter.blur.boxBlur", &[F("Rds ", "radius", Kind::Px)]),

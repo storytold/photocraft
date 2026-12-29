@@ -49,8 +49,9 @@ fn the_column_of_an_empty_median_stays() {
     s.execute("image.analysis.selectDataPoints", json!({"selection": ["grayMedian"]})).unwrap();
     s.execute("image.analysis.recordMeasurements", json!({"source": "selection"})).unwrap();
     let log = &s.analysis.log;
-    assert!(log.len() == 3 && log_columns(log).contains(&"grayMedian"), "{:?}", log_columns(log));
-    let csv = log_csv(log);
+    let points = &s.analysis.data_points;
+    assert!(log.len() == 3 && log_columns(log, points).contains(&"grayMedian"), "{:?}", log_columns(log, points));
+    let csv = log_csv(log, points);
     let column = csv.lines().next().unwrap().split(',').position(|name| name == "Gray Value (Median)").unwrap();
     assert!(csv.lines().skip(1).all(|row| matches!(row.split(',').nth(column), Some("" | "\"\""))), "{csv}");
     assert!(csv.lines().count() == 4 && !csv.lines().any(str::is_empty), "a blank line is no row: {csv}");

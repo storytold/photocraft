@@ -50,8 +50,10 @@ fn a_refused_auto_leading_leaves_a_floating_selection_floating() {
     let mut s = session();
     let id = s.execute("type.create", json!({"text": "AB", "size": 18, "x": 20, "y": 60})).unwrap()["layer"].as_u64().unwrap();
     s.execute("layer.new.layer", json!({})).unwrap();
+    // An empty layer's pixels cannot float (#27188); its mask can.
+    s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
-    s.execute("select.float", json!({"dx": 1})).unwrap();
+    s.execute("select.float", json!({"dx": 1, "target": "mask"})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let before = states(&s);
 

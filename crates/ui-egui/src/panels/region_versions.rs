@@ -126,7 +126,8 @@ fn options_bar_of(app: &PhotocraftApp, transform: Option<u64>) -> u64 {
     // the workspace switcher's menu the workspaces and the current one (the New and Delete dialogs change them without
     // a command).
     let set = &app.workspaces.set;
-    let right_end = (app.ui.palette.open, &set.current, set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>());
+    let saved = set.saved.iter().map(|w| (&w.id, &w.name)).collect::<Vec<_>>();
+    let right_end = (app.ui.palette.open, &set.current, saved, &app.workspaces.deleted_builtin);
     // The grip at its left end: Lock Workspace disables it on a docked bar, and floating the bar enables it again.
     let right_end = (right_end, super::options_bar::grip_enabled(app));
     // A Layer Style page that a drag on the image edits puts its hint in the bar: the Gradient Overlay and Drop Shadow
@@ -331,8 +332,12 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
                 // The Character size of several type layers follows their changed box (#25390, #26497), and the header
                 // the new Pattern Fill layer an open dialog lists (#25825).
                 (crate::type_tool::box_size_key(app), crate::pattern_fill_ui::panel_key(app)),
-                // Its type values follow the pending style of the Character Style Options dialog (#28051).
-                crate::type_panels_ui::color_picker::pending_key(app),
+                (
+                    // Its type values follow the pending style of the Character Style Options dialog (#28051).
+                    crate::type_panels_ui::color_picker::pending_key(app),
+                    // Its Align To drop-down shows the Move tool's option, which the options bar's Align To also sets.
+                    app.ui.tool_options.move_align_to_canvas,
+                ),
             ),
         ),
         // Brush Settings' Transfer section follows the tool, its pages the Eraser's Mode and whether the document is in
@@ -368,6 +373,8 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
         // With a gradient fill layer selected, the editor shows that layer's Properties.
         "gradientEditor" => version(app, colours(app)),
+        // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
+        "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
     }
 }
@@ -767,7 +774,7 @@ pub(crate) fn canvas(app: &PhotocraftApp) -> u64 {
 fn view_key(view: &crate::state::View) -> impl Hash + '_ {
     let bits = |[x, y]: [f32; 2]| [x.to_bits(), y.to_bits()];
     (
-        [view.zoom.to_bits(), view.rotation.to_bits()],
+        [view.zoom.to_bits(), view.rotation.to_bits(), u32::from(view.flip_horizontal)],
         bits(view.center),
         view.doc_size,
         view.pending.len(),
@@ -878,6 +885,8 @@ mod tests {
         let colours = moved(&mut app, &|app| app.session.tools.background[2] = 0.5);
         assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "gradientEditor", "optionsBar"], "the colours");
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.type_size += 1.0), ["character", "paragraph", "optionsBar"], "the type defaults");
+        let align_to = moved(&mut app, &|app| app.ui.tool_options.move_align_to_canvas = true);
+        assert_eq!(align_to, ["properties", "optionsBar"], "Align To, which Properties shows too");
         app.ui.tool = Tool::Crop;
         let ratio = moved(&mut app, &|app| app.ui.tool_options.crop.ratio = craft::draw::ui::crop::CROP_RATIOS[1]);
         assert_eq!(ratio, ["optionsBar"], "a crop ratio picked in the task bar");
