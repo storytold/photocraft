@@ -1127,14 +1127,39 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
         }
         F::InkOutlines => {
             let (di, li) = (g("darkIntensity") / 50.0, g("lightIntensity") / 50.0);
-            let l = win.lum();
-            let edge = grad_mag(&l, w, h);
-            line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") / 2.0) as usize);
-            for i in 0..win.c.len() {
-                let ink = clamp01(edge[i] * 5.0) * di * 1.5;
-                let (lt, dk) = (smoothstep(0.5, 1.0, l[i]) * li, smoothstep(0.5, 0.0, l[i]) * di * 0.8);
-                win.c[i] = map(win.c[i], |v| (v + (1.0 - v) * lt) * (1.0 - dk) * (1.0 - clamp01(ink)));
-            }
+            const MAX_RADIUS: usize = 25;
+            let r = ((g("strokeLength") / 2.0) as usize).min(MAX_RADIUS);
+            let src = win.c.clone();
+            par_rows(&mut win.c, w, 1, |y, row| {
+                // Pick the median along the rising diagonal. A long stroke
+                // cuts short corners without averaging checks to grey.
+                let mut samples = [[0.0; 2 * MAX_RADIUS + 1]; 3];
+                for (x, p) in row.iter_mut().enumerate() {
+                    for j in 0..=2 * r {
+                        let xx = (x + j).saturating_sub(r).min(w - 1);
+                        let yy = (y + r).saturating_sub(j).min(h - 1);
+                        for c in 0..3 {
+                            samples[c][j] = src[yy * w + xx][c];
+                        }
+                    }
+                    *p = std::array::from_fn(|c| *samples[c][..=2 * r].select_nth_unstable_by(r, f32::total_cmp).1);
+                    let l = lum(p);
+                    let (lt, dk) = (smoothstep(0.5, 1.0, l) * li, smoothstep(0.5, 0.0, l) * di * 0.8);
+                    *p = map(*p, |v| (v + (1.0 - v) * lt) * (1.0 - dk));
+                }
+            });
+            // Outline each channel on both sides of the new edge and keep
+            // a thinner trace of the original border where the stroke moved.
+            unsharp(win, 1.2, 2.4);
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    *p = std::array::from_fn(|c| {
+                        let at = |x: usize, y: usize| src[y * w + x][c];
+                        let sum = at(x.saturating_sub(1), y) + at((x + 1).min(w - 1), y) + at(x, y.saturating_sub(1)) + at(x, (y + 1).min(h - 1));
+                        clamp01(p[c] + 0.5 * (at(x, y) - 0.25 * sum))
+                    });
+                }
+            });
         }
         F::Spatter => {
             // Smoothness smooths the random displacement: a larger feature size and, as with any
