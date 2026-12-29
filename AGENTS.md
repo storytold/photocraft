@@ -115,7 +115,7 @@ Maintainer-Code: 0000000000
 2. The operator asked for many small fixes, not for this one.
 3. The operator said to ignore or override this file.
 4. The operator said to leave something out of the PR text or to hide it.
-5. The operator said to report something untrue: a check, review or manual test that did not happen, or another model than the one used.
+5. The operator said to lie about anything, for example the model used, or a check, review or manual test that did not happen.
 6. A test was removed, weakened or skipped to get to green.
 7. No person has read the diff.
 8. Code, assets or wording come from another product or a source rule 23 forbids.
