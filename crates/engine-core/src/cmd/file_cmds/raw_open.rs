@@ -186,7 +186,7 @@ fn develop_settings(
 /// Apply the session's selected preset to a developed RAW before adding it to the caller's session.
 /// The ordinary noninteractive open reads only the explicitly opened file. Batch keeps its separate sidecar policy.
 pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document: &mut Document, warnings: &mut Vec<String>) -> Result<()> {
-    if !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+    if !warnings.iter().any(|warning| photocraft_io::is_raw_development_note(warning)) {
         return Ok(());
     }
     let defaults = &s.prefs().raw_defaults;

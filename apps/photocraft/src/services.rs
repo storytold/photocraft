@@ -1327,10 +1327,15 @@ pub fn agent_tools() -> photocraft_ui_egui::AgentToolsService {
 }
 
 fn import_native(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(Document, Vec<String>)> {
-    crate::crash_guard::guard("Open", || Ok(photocraft_io::import_with_options(name, bytes, opts)))
-        .map_err(photocraft_engine::EngineError::Other)?
-        .map(|result| (result.document, result.warnings))
-        .map_err(|error| photocraft_automation::AutomationError::from(error).into_engine_error())
+    crate::crash_guard::guard("Open", || {
+        let mut decoded = match photocraft_io::decode_for_open(name, bytes, None, opts, &photocraft_raster::Interrupt::NONE) {
+            Ok(decoded) => decoded,
+            Err(error) => return Ok(Err(photocraft_automation::AutomationError::from(error).into_engine_error())),
+        };
+        Ok(photocraft_engine::file_cmds::recover_decoded_native_caches(&mut decoded, &photocraft_engine::jobs::JobCtx::new())
+            .map(|_| (decoded.imported.document, decoded.imported.warnings)))
+    })
+    .map_err(photocraft_engine::EngineError::Other)?
 }
 
 /// Every native service. `wake` requests a repaint from any thread; the file panels answer through it.

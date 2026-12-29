@@ -95,10 +95,11 @@ impl PlaceSteps {
                 match png {
                     Some(png) => self.stage = Stage::DecodePng(Box::new(png)),
                     None => {
-                        let imported = ctx
-                            .stage(0.0, 0.6, "Decoding", |ctl| photocraft_io::import_with_options_and_interrupt(&input.name, bytes, &input.opts, ctl))
+                        let mut decoded = ctx
+                            .stage(0.0, 0.6, "Decoding", |ctl| photocraft_io::decode_for_open(&input.name, bytes, None, &input.opts, ctl))
                             .map_err(|e| self.io_error(e))?;
-                        self.decoded(imported, false, ctx)?;
+                        super::open::recover_for_insertion(&mut decoded, ctx)?;
+                        self.decoded(decoded.imported, false, ctx)?;
                     }
                 }
             }

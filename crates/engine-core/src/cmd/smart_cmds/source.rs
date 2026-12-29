@@ -4,8 +4,8 @@ use craft_cms::{Profile, Transform};
 use photocraft_geom::{Interpolation, TILE_SIZE};
 
 use super::{
-    Arc, ColorMode, Document, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource, Surface,
-    base_name, decode_source, json, other,
+    Arc, ColorMode, Document, JobCtx, Layer, LayerContent, LayerId, Metadata, Mutex, PixelFormat, Rect, Result, SampleType, Session, SmartObject, SmartSource,
+    Surface, base_name, decode_source, json, other,
 };
 
 /// A linked file's bytes; `None` when it is missing or its path is not followed
@@ -545,14 +545,14 @@ pub fn vector_scale(sm: &SmartObject) -> f64 {
 
 /// The composited source image of `bytes` in pixel format `fmt` (decoded once, then cached).
 pub fn source_image(file_name: &str, bytes: &[u8], fmt: PixelFormat) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, None, None)
+    source_image_inner(file_name, bytes, fmt, None, None, &JobCtx::new())
 }
 
-pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile) -> Result<SourceImage> {
-    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination))
+pub(super) fn source_image_classified(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: bool, destination: &Profile, ctx: &JobCtx) -> Result<SourceImage> {
+    source_image_inner(file_name, bytes, fmt, Some(svg), Some(destination), ctx)
 }
 
-fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>) -> Result<SourceImage> {
+fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Option<bool>, destination: Option<&Profile>, ctx: &JobCtx) -> Result<SourceImage> {
     let mut key = source_cache_key(file_name, bytes, fmt, svg);
     if let Some(profile) = destination {
         key = in_profile(key, profile);
@@ -562,7 +562,7 @@ fn source_image_inner(file_name: &str, bytes: &[u8], fmt: PixelFormat, svg: Opti
     }
     crate::memory_gate::ensure(&format!("render the smart object \u{201c}{file_name}\u{201d}"), crate::memory_gate::smart_render_need(bytes))?;
     let doc = match svg {
-        Some(svg) => super::decode_source_classified(file_name, bytes, svg)?,
+        Some(svg) => super::decode_source_classified(file_name, bytes, svg, ctx)?,
         None => decode_source(file_name, bytes)?,
     };
     let img = SourceImage { surface: Arc::new(flattened_source(&doc, fmt, destination)?), bounds: doc.bounds() };
@@ -599,10 +599,10 @@ mod tests {
         let raster = photocraft_codecs::Image::from_u8(1, 1, photocraft_codecs::ChannelLayout::Rgb, vec![13, 47, 91]).unwrap();
         let png = photocraft_codecs::encode(&raster, photocraft_codecs::Format::Png, &Default::default()).unwrap();
         let name = "source-classification-regression.png";
-        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile()).unwrap();
+        let first = source_image_classified(name, &png, PixelFormat::RGBA8, false, craft_cms::Builtin::Srgb.profile(), &JobCtx::new()).unwrap();
         assert_eq!(first.bounds, Rect::new(0, 0, 1, 1));
         assert!(
-            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile()).is_err(),
+            source_image_classified(name, &png, PixelFormat::RGBA8, true, craft_cms::Builtin::Srgb.profile(), &JobCtx::new()).is_err(),
             "a warm raster hit must not skip strict SVG decoding"
         );
         assert!(source_image(name, &png, PixelFormat::RGBA8).is_ok());

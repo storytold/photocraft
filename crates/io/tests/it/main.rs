@@ -54,6 +54,7 @@ mod pattern_fill_psd;
 mod pattern_fill_psd_phase;
 mod pcraft_full_composite;
 mod pcraft_manifest_name;
+mod pcraft_missing_render_cache;
 mod pdf_import;
 mod pdn_corpus;
 mod png_size_limit;

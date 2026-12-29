@@ -4,8 +4,9 @@
 use std::path::Path;
 
 use photocraft_doc::Document;
+use photocraft_engine::{file_cmds, jobs::JobCtx};
 use photocraft_format::{PcraftWriter, SaveOptions};
-use photocraft_io::{BandRenderer, ExportOptions};
+use photocraft_io::{BandRenderer, DecodedOpen, ExportOptions};
 
 use crate::AutomationError;
 
@@ -30,9 +31,19 @@ pub fn open_bytes_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::I
         if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
             document.name = file.to_owned();
         }
-        return Ok(Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false });
+        return open_native(document);
     }
-    let r = photocraft_io::import_with_options(name, bytes, opts)?;
+    open_decoded(photocraft_io::decode_for_open(name, bytes, None, opts, &photocraft_raster::Interrupt::NONE)?)
+}
+
+fn open_native(mut document: Document) -> Result<Opened, AutomationError> {
+    file_cmds::recover_native_embedded_caches(&mut document, &JobCtx::new())?;
+    Ok(Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false })
+}
+
+fn open_decoded(mut decoded: DecodedOpen) -> Result<Opened, AutomationError> {
+    file_cmds::recover_decoded_native_caches(&mut decoded, &JobCtx::new())?;
+    let r = decoded.imported;
     Ok(Opened { document: r.document, warnings: r.warnings, source_read_only: r.source_read_only })
 }
 
@@ -54,8 +65,7 @@ pub(crate) fn open_with_raw_source(
     keep_raw_source: bool,
 ) -> Result<(Opened, Option<Vec<u8>>), AutomationError> {
     if path.is_dir() {
-        let document = photocraft_format::load_path(path)?;
-        return Ok((Opened { warnings: photocraft_io::open_warnings(&document), document, source_read_only: false }, None));
+        return Ok((open_native(photocraft_format::load_path(path)?)?, None));
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // A PSD/PSB is parsed from the open file (channel data read as it is decoded), so a CLI
@@ -63,22 +73,20 @@ pub(crate) fn open_with_raw_source(
     #[cfg(any(unix, windows))]
     {
         let ctl = &photocraft_raster::Interrupt::NONE;
-        let (r, source) = if keep_raw_source {
-            photocraft_io::import_file_with_raw_source(&name, path, opts, ctl)
-        } else {
-            photocraft_io::import_file(&name, path, opts, ctl).map(|r| (r, None))
-        }
-        .map_err(|e| match e {
-            photocraft_io::IoError::Read(msg) => AutomationError::Io(msg),
-            e => e.into(),
-        })?;
-        Ok((Opened { document: r.document, warnings: r.warnings, source_read_only: r.source_read_only }, source))
+        let mut source = None;
+        let decoded = photocraft_io::decode_file_for_open_verified(&name, path, None, opts, ctl, &mut None, keep_raw_source.then_some(&mut source)).map_err(
+            |e| match e {
+                photocraft_io::IoError::Read(msg) => AutomationError::Io(msg),
+                e => e.into(),
+            },
+        )?;
+        Ok((open_decoded(decoded)?, source))
     }
     #[cfg(not(any(unix, windows)))]
     {
         let bytes = photocraft_format::read_file(path).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
         let opened = open_bytes_with_options(&name, &bytes, opts)?;
-        let source = (keep_raw_source && opened.warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE))).then_some(bytes);
+        let source = (keep_raw_source && opened.warnings.iter().any(|warning| photocraft_io::is_raw_development_note(warning))).then_some(bytes);
         Ok((opened, source))
     }
 }

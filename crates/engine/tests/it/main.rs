@@ -224,6 +224,7 @@ mod paste_style_options;
 mod path_blur_speed_clamp;
 mod path_transform_target;
 mod pattern_fill_layer_selection_origin;
+mod pcraft_embedded_cache;
 mod pdn;
 mod pen_path_append;
 mod pencil_grayscale_foreground;
