@@ -453,6 +453,16 @@ pub(crate) fn depth_map_channels(app: &PhotocraftApp, fields: &mut DialogFields)
     }
 }
 
+/// Puts the alpha channel a recorded step reads its depth from on the menu's own id, as [`depth_map_channels`] does; a
+/// channel this document doesn't have is None, not another one.
+pub(crate) fn recorded_depth_map(app: &PhotocraftApp, values: &mut serde_json::Map<String, Value>) {
+    if values.get("depthMap").and_then(Value::as_str) != Some("channel") {
+        return;
+    }
+    let index = values.remove("depthChannel").and_then(|channel| channel_index(&channel, &channel_names(app)));
+    values.insert("depthMap".into(), index.map_or_else(|| "none".to_owned(), channel_choice).into());
+}
+
 /// Opens Place Lamps, which needs a depth map, on the one the document most likely has: its first alpha channel that is
 /// no spot ink, else the active layer's mask.
 pub(crate) fn first_depth_map(app: &PhotocraftApp, fields: &mut DialogFields) {

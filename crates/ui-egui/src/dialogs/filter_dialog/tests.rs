@@ -2788,6 +2788,26 @@ fn place_lamps_opens_on_the_depth_map_the_document_has() {
     assert_eq!((&params["depthMap"], &params["depthChannel"]), (&json!("channel"), &json!(1)), "{params}");
 }
 
+/// The dialog of a recorded step opens on the step's own alpha channel, given by index or by name, so OK runs the same
+/// step. A channel the document doesn't have opens as None, not as the first one.
+#[test]
+fn a_recorded_depth_channel_opens_on_that_channel() {
+    let mut app = new_app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    for name in ["Mask", "Depth"] {
+        app.run("channel.new", json!({"name": name})).unwrap();
+    }
+    for command in [PLACE_LAMPS, LENS_BLUR] {
+        for (channel, source, index) in [(json!(1), "channel", json!(1)), (json!("Depth"), "channel", json!(1)), (json!("Gone"), "none", Value::Null)] {
+            let recorded = json!({"depthMap": "channel", "depthChannel": channel});
+            let id = crate::panels::actions::open_recorded_editor(&mut app, command, &recorded).unwrap();
+            let params = command_params(command, &fields_of(&app, id));
+            assert_eq!((&params["depthMap"], &params["depthChannel"]), (&json!(source), &index), "{command} {recorded}: {params}");
+            cancel(&mut app, id);
+        }
+    }
+}
+
 /// A Lens Blur depth channel is an index into the document the dialog opened on. This test switches the active session
 /// document directly while the dialog stays open. Preview and OK refuse the channel on the other document, and OK
 /// applies it after switching back to the original document.

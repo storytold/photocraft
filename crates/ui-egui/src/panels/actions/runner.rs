@@ -250,6 +250,11 @@ pub(crate) fn open_recorded_editor(app: &mut PhotocraftApp, id: &str, params: &V
     {
         object.remove("shape");
     }
+    if crate::filter_dialog::rows::reads_depth_map(id)
+        && let Some(object) = values.as_object_mut()
+    {
+        crate::filter_dialog::rows::recorded_depth_map(app, object);
+    }
     let seeded = crate::menus::seed_frame_size(app, id, &mut values);
     let dialog = crate::bitmap_dialog::opening_recorded_step(app, |app| open_step_editor(app, id, &values))?;
     if let Some(seeded) = seeded {
