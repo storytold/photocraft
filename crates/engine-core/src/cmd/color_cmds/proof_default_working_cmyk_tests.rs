@@ -51,17 +51,39 @@ fn reading_the_state_again_shares_the_profile() {
     assert!(Arc::ptr_eq(&s.color().proof(id).setup.profile, &s.color().proof(id).setup.profile));
 }
 
+/// Open documents keep their proof profile when the working CMYK changes, also one that was never proofed.
 #[test]
-fn a_document_with_a_proof_state_keeps_it_when_color_settings_change() {
+fn an_open_document_keeps_its_profile_when_color_settings_change() {
     let mut s = crate::session();
-    let chosen = new_document(&mut s);
+    new_document(&mut s);
     s.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
-    let shown = new_document(&mut s);
+    new_document(&mut s);
     s.execute("view.proofColors", json!({"on": true})).unwrap();
+    new_document(&mut s);
     set_working_cmyk(&mut s, FOGRA39);
-    for id in [chosen, shown] {
-        assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedCmyk.profile().description);
+    for document in 0..3 {
+        s.set_active(document);
+        assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedCmyk), "document {document}");
     }
+    new_document(&mut s);
+    assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedFogra39));
+    s.execute("prefs.reset", json!({"path": "colorSettings"})).unwrap();
+    assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedFogra39), "a reset is a change too");
+}
+
+/// A file that is no CMYK profile is not read again on every frame, and a usable one in its place is noticed.
+#[test]
+fn an_unusable_working_file_is_read_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    let id = new_document(&mut s);
+    assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedCmyk.profile().description);
+    assert!(s.color().working_cmyk.lock().unwrap().is_some(), "the profile that stands in is kept");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    assert_eq!(s.color().proof(id).setup.profile.description, Builtin::CoatedFogra39.profile().description);
 }
 
 /// Automation holds directory capabilities, which do not cover a working space stored as a file.
@@ -78,7 +100,10 @@ fn automation_does_not_read_a_working_cmyk_file() {
             if automated {
                 s.authorize = Some(|_, _| Ok(()));
             }
+            // Color Range asks for the same proof, without making a state of its own.
+            s.execute("select.colorRange", json!({"select": "outOfGamut"})).unwrap();
             assert_eq!(reported(&mut s, command), description(expected), "{command}, automated: {automated}");
+            assert_eq!(s.color().working_cmyk.lock().unwrap().is_none(), automated, "{command}: the file is read, automated: {automated}");
         }
     }
 }

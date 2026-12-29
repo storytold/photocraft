@@ -474,16 +474,20 @@ type FileStamp = (std::time::SystemTime, u64);
 struct WorkingCmyk {
     spec: Option<String>,
     stamp: Option<FileStamp>,
+    /// [`ColorState::working_space_revision`] before the file was read: a server that answers again gets another try.
+    revision: u64,
     converter: CmykConverter,
 }
 
 impl ColorState {
-    /// The working CMYK converter, refreshed when the selected profile or its file changes.
+    /// The working CMYK converter, refreshed when the selected profile or its file changes. The built-in one that stands
+    /// in for a profile that can't be used is kept the same way: callers ask per frame.
     pub fn working_cmyk_converter(&self) -> CmykConverter {
         let spec = self.working_space_spec(ColorMode::Cmyk);
+        let revision = self.working_space_revision();
         let stamp = spec.and_then(|spec| self.file_stamp(ColorSpace::Cmyk, spec));
         let mut cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
+        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp && entry.revision == revision) {
             return entry.converter.clone();
         }
         *cached = None;
@@ -492,10 +496,8 @@ impl ColorState {
             Some(spec) => self.configured_working_profile(mode, spec),
             None => Some(working_profile(mode)),
         };
-        let Some(converter) = profile.and_then(|profile| CmykConverter::new(profile).ok()) else {
-            return CmykConverter::coated().clone();
-        };
-        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, converter: converter.clone() });
+        let converter = profile.and_then(|profile| CmykConverter::new(profile).ok()).unwrap_or_else(|| CmykConverter::coated().clone());
+        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, revision, converter: converter.clone() });
         converter
     }
 
@@ -870,8 +872,9 @@ impl ColorState {
     }
 
     pub(crate) fn proof_mut(&mut self, doc: DocId) -> &mut ProofView {
-        let default = self.default_proof();
-        self.proofs.entry(doc).or_insert(default)
+        // Only for a document without a state: it may read the working CMYK.
+        let missing = (!self.proofs.contains_key(&doc)).then(|| self.default_proof());
+        self.proofs.entry(doc).or_insert_with(|| missing.unwrap_or_default())
     }
 
     /// Transform from the canvas texture values (the composite, `CanvasDisplay::source`) to
@@ -2384,17 +2387,38 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
-/// Automation can't read a working space stored as a profile file (as in [`proof_setup`]): a document without a setup of
-/// its own is then proofed with the built-in profile, which the commands name in their result.
-fn keep_file_from_automation(s: &mut Session, id: DocId) {
-    if s.authorize.is_some() && s.color().proof_ref(id).is_none() && s.color().working_reads_file(None, ColorMode::Cmyk) {
-        s.color_mut().proofs.insert(id, ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() });
+/// [`ColorState::proof`] for a command. Automation can't read a working space stored as a profile file (as in
+/// [`proof_setup`]): a document without a setup of its own is then proofed with the built-in profile, which the View
+/// commands name in their result.
+pub(crate) fn session_proof(s: &Session, id: DocId) -> ProofView {
+    let file = s.authorize.is_some() && s.color().proof_ref(id).is_none() && s.color().working_reads_file(None, ColorMode::Cmyk);
+    if file { ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() } } else { s.color().proof(id) }
+}
+
+/// Gives the document the proofing state a command starts from ([`session_proof`]), when it has none.
+fn settle_proof(s: &mut Session, id: DocId) {
+    if s.color().proof_ref(id).is_none() {
+        let proof = session_proof(s, id);
+        s.color_mut().proofs.insert(id, proof);
     }
+}
+
+/// Replaces the Color Settings. Documents that are open keep the proof profile they had: only documents opened later
+/// start with a new working CMYK (#30841).
+pub(crate) fn replace_settings(s: &mut Session, next: ColorSettings) {
+    if next.working_cmyk != s.color().settings.working_cmyk {
+        let open: Vec<DocId> = s.documents().iter().map(|st| st.doc.id).collect();
+        for id in open {
+            settle_proof(s, id);
+        }
+    }
+    s.color_mut().settings = next;
+    s.color().release_unnamed_holds();
 }
 
 fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.active().ok_or(EngineError::NoDocument)?.doc.id;
-    keep_file_from_automation(s, id);
+    settle_proof(s, id);
     let pv = s.color_mut().proof_mut(id);
     pv.enabled = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.enabled);
     Ok(json!({ "on": pv.enabled, "profile": pv.setup.profile.description }))
@@ -2403,7 +2427,7 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
-    keep_file_from_automation(s, doc.id);
+    settle_proof(s, doc.id);
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
     if let Some(t) = p.get("threshold").and_then(Value::as_f64) {
@@ -2552,8 +2576,7 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     if next != s.color().settings {
         photocraft_compose::psblend::set_text_gamma(next.text_gamma());
         photocraft_compose::multichannel::set_spot_dot_gain(next.spot_dot_gain);
-        s.color_mut().settings = next;
-        s.color().release_unnamed_holds();
+        replace_settings(s, next);
         // Persisted with the preferences.
         s.prefs.edit(|_| ());
     }

@@ -430,8 +430,7 @@ pub(super) fn set_pref(s: &mut Session, path: &str, value: Value, validate_color
     let mut candidate = Candidate::of(s);
     let color_changed = stage_pref(s, &mut candidate, path, value, validate_color)?;
     if color_changed {
-        s.color_mut().settings = candidate.color;
-        s.color().release_unnamed_holds();
+        crate::color_cmds::replace_settings(s, candidate.color);
     }
     s.prefs.edit(|p| *p = candidate.prefs);
     Ok(color_changed)
