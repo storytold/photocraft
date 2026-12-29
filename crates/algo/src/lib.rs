@@ -2232,6 +2232,8 @@ mod filter_gallery_patchwork_squares_tests;
 #[cfg(test)]
 mod filter_gallery_photocopy_tests;
 #[cfg(test)]
+mod filter_gallery_spatter_colors_tests;
+#[cfg(test)]
 mod filter_gallery_stained_glass_light_tests;
 #[cfg(test)]
 mod filter_gallery_texturizer_relief_tests;

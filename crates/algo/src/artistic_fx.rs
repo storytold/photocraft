@@ -1150,7 +1150,10 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win) -> bool {
                 let (fx, fy) = (x as f32 / feature, y as f32 / feature);
                 let dx = (fbm(fx, fy, 91) - 0.5) * 3.0 * reach;
                 let dy = (fbm(fx, fy, 92) - 0.5) * 3.0 * reach;
-                win.c[i] = src.sample(x as f32 + 0.5 + dx, y as f32 + 0.5 + dy);
+                // Pick one neighbour with the bilinear weights. Fractional shifts still move
+                // some pixels at radius one, and document coordinates keep the choice tile-independent.
+                let offset = |delta: f32, axis| (delta + hash01(x, y, axis, 93)).floor() as i32;
+                win.c[i] = src.at(x.saturating_add(offset(dx, 0)), y.saturating_add(offset(dy, 1)));
             }
         }
         F::SprayedStrokes => {
