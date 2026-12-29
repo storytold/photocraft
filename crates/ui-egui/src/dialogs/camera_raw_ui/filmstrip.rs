@@ -675,8 +675,9 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
 pub(crate) fn has_unsaved_changes(app: &PhotocraftApp) -> bool {
     let Some(session) = app.raw.as_ref().filter(|session| session.target == Target::OpenRaw) else { return false };
     let (Some(shown), Some(workspace)) = (&session.raw_open, hosted(app).map(|hosted| hosted.workspace())) else { return false };
-    // The shown raw's settings are the workspace's; the others' reach the shelf with each edit.
-    let shown_edits = has_done_edits(shown, Some((workspace.session(), &session.original)));
+    // The shown raw's settings are the workspace's; the others' reach the shelf with each edit. The demosaic in `shown` is
+    // the one it was shown with, so only its tile counts for that.
+    let shown_edits = settings_edited(shown, workspace.session(), &session.original);
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != shown.document);
     let held_edits = others.into_iter().any(|held| has_done_edits(&held.raw, held.kept.as_ref().map(|(now, original)| (now, original))));
     // The tiles hold the marks, and the demosaic of the shown raw too: one per raw of the shelf, then a shown raw that is
@@ -693,7 +694,12 @@ pub(crate) fn has_unsaved_changes(app: &PhotocraftApp) -> bool {
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
-    settings.is_some_and(|(current, original)| current != raw.initial_auto.as_deref().unwrap_or(original)) || raw.demosaic != raw.developed_with
+    settings.is_some_and(|(current, original)| settings_edited(raw, current, original)) || raw.demosaic != raw.developed_with
+}
+
+/// Whether `current` differs from the settings `raw` was first shown with, `original` or the Auto ones.
+fn settings_edited(raw: &RawOpen, current: &CameraRaw, original: &CameraRaw) -> bool {
+    current != raw.initial_auto.as_deref().unwrap_or(original)
 }
 
 #[cfg(test)]

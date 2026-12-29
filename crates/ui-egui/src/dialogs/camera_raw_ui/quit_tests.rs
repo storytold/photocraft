@@ -79,3 +79,15 @@ fn a_window_that_cannot_draw_any_more_still_quits() {
     app.window_lost = true;
     assert!(quits(&mut app));
 }
+
+#[test]
+fn a_demosaic_chosen_back_after_showing_another_raw_is_no_change() {
+    let mut app = two_raws();
+    let opened_with = crate::camera_raw_ui::describe(&app)["demosaic"].clone();
+    set(&mut app, json!({"demosaic": "bilinear"}));
+    set(&mut app, json!({"show": 1}));
+    set(&mut app, json!({"show": 0}));
+    assert!(!quits(&mut app), "still another demosaic");
+    set(&mut app, json!({"demosaic": opened_with}));
+    assert!(!app.has_unsaved_work() && quits(&mut app), "the demosaic it was opened with again");
+}
