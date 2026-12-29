@@ -864,8 +864,11 @@ impl PhotocraftApp {
             self.ui.view.extras = true;
         }
         // A new layer based slice shows the slices again when View > Show > Slices or Extras hid them (#30830).
-        if id == "layer.newLayerBasedSlice" && result.is_ok() {
+        if id == "layer.newLayerBasedSlice"
+            && let Ok(made) = &result
+        {
             self.reveal_slices();
+            crate::tools::slice_ui::select_new_layer_slice(self, made);
         }
         // Making a new selection reveals its outline while View > Extras is off (#5597), and only that: Extras and
         // what else it hides stay off (#21684).

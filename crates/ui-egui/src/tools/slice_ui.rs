@@ -345,7 +345,10 @@ pub(crate) fn canvas_controls(ui: &mut egui::Ui, app: &mut PhotocraftApp, at: eg
         .selected_user_color(inverse(color))
         .locked(app.session.file_menu.slices_locked)
         .rules(SliceRules::PHOTOSHOP);
-    if let Some(n) = app.ui.slices.selected.filter(|_| tool_on) {
+    // Without a slice tool only a layer-based slice shows as selected (#30829), as New Layer Based Slice leaves it.
+    let passive = own && !tool_on;
+    let layer_slice = |n: &usize| items.iter().any(|item| item.number == *n && item.origin == ItemOrigin::Layer);
+    if let Some(n) = app.ui.slices.selected.filter(|n| tool_on || (passive && layer_slice(n))) {
         overlay = overlay.selected_slice(n);
     }
     let shown = overlay.show_at(ui, at);
@@ -559,6 +562,17 @@ pub(crate) fn select_stored(app: &mut PhotocraftApp, id: Option<u64>) {
         app.session.active().and_then(|st| slices::resolve(&st.doc).into_iter().find(|r| r.id.is_some() && r.id.map(u64::from) == id)).map(|r| r.number);
     app.ui.slices.selected = number;
     app.canvas_tools.slice.selected(number);
+}
+
+/// Selects the slice New Layer Based Slice made (#30829), from the command's result `made`. Several slices made at once
+/// keep the selection as it was: which one the reference application selects then was not measured (#30563).
+pub(crate) fn select_new_layer_slice(app: &mut PhotocraftApp, made: &Value) {
+    let Some(first) = made.get("slice").and_then(Value::as_u64) else { return };
+    // The active layer's slice has the first of the new ids, which are the highest ones.
+    let several = app.session.active().is_some_and(|st| st.doc.slices.list.iter().any(|slice| u64::from(slice.id) > first));
+    if !several {
+        select_stored(app, Some(first));
+    }
 }
 
 /// The engine command and params a slice-menu row runs on display number `number`, which goes by its stored id, or as
@@ -864,6 +878,9 @@ mod options_unchanged_tests;
 
 #[cfg(test)]
 mod layer_slice_shows_slices_tests;
+
+#[cfg(test)]
+mod layer_slice_selected_tests;
 
 #[cfg(test)]
 #[path = "slice_ui/select_locked_alert_tests.rs"]

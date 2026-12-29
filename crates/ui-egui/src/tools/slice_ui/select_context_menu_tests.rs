@@ -154,6 +154,8 @@ fn on_a_layer_based_slice_no_menu_opens_and_the_selection_stays() {
     app.run("layer.new.layer", json!({})).unwrap();
     app.run("edit.fill", json!({"color": "#3366ff"})).unwrap();
     app.run("layer.newLayerBasedSlice", json!({})).unwrap();
+    // The command selects its slice (#30829).
+    app.ui.slices.selected = None;
     right_click(&mut app, IN_A);
     assert!(app.ui.canvas_tool_menu.is_none(), "no menu opens");
     assert_eq!(app.ui.slices.selected, None);
