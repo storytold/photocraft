@@ -1,6 +1,6 @@
 //! Mosaic, Emboss, Find Edges, Solarize/Invert (per pixel), Desaturate.
 
-use photocraft_color::PixelFormat;
+use photocraft_color::{PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::{from_rgba, to_rgba};
 
@@ -9,7 +9,7 @@ use crate::fxutil::subtractive;
 use crate::image::Image;
 
 fn fmt(ctx: &Ctx) -> PixelFormat {
-    PixelFormat::new(ctx.mode, photocraft_color::SampleType::F32, ctx.alpha)
+    PixelFormat::new(ctx.mode, SampleType::F32, ctx.alpha)
 }
 
 fn luma(ctx: &Ctx, px: &[f32]) -> f32 {
@@ -154,9 +154,22 @@ fn mosaic_sum4(src: &Image, r: Rect, alpha: bool) -> Option<([f32; 4], f32)> {
     Some((sum, count))
 }
 
-/// Emboss: gray relief from luminance differences along the light angle.
-pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32, amount: f32) -> Vec<f32> {
+/// The brightness of the gray that Emboss gives a flat area, as a layer of `sample` depth stores it: 128 of 255 in 8 bit.
+fn flat_relief_luma(ctx: &Ctx, sample: SampleType) -> f32 {
+    let steps = match sample {
+        SampleType::U8 => 255.0,
+        SampleType::U16 => 65535.0,
+        _ => return 0.5,
+    };
+    let stored: Vec<f32> = from_rgba(&fmt(ctx), [0.5, 0.5, 0.5, 1.0]).iter().map(|v| (v * steps).round() / steps).collect();
+    luma(ctx, &stored)
+}
+
+/// Emboss: gray relief from luminance differences along the light angle. A fully transparent pixel
+/// counts as the gray of a flat area, whatever colour is stored under it (#29753).
+pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, (angle, height, amount): (f32, f32, f32), sample: SampleType) -> Vec<f32> {
     let n = src.ch;
+    let empty = flat_relief_luma(ctx, sample);
     let (s, c) = angle.to_radians().sin_cos();
     let h = height.max(1.0);
     let (dx, dy) = ((c * h).round() as i32, (-s * h).round() as i32);
@@ -164,6 +177,9 @@ pub(crate) fn emboss(src: &Image, out: Rect, ctx: &Ctx, angle: f32, height: f32,
     let mut res = src.crop(out);
     let mut tmp = vec![0.0f32; n];
     let lum_at = |x: i32, y: i32, tmp: &mut Vec<f32>| {
+        if ctx.alpha && src.get(x, y, n - 1) <= 0.0 {
+            return empty;
+        }
         for (ci, t) in tmp.iter_mut().enumerate() {
             *t = src.get(x, y, ci);
         }
