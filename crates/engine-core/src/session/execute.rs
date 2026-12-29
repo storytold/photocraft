@@ -255,9 +255,9 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
-        // Bitmap with a seed that is no unsigned 32-bit integer likewise.
+        // Bitmap that the conversion refuses (a bad seed or method, an output or off-canvas pixels too large to resample) likewise.
         if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
-            crate::mode_cmds::bitmap_seed_refusal(params)?;
+            crate::mode_cmds::bitmap_refusal(self, params)?;
         }
         // Make Selection with a wrong `subpaths` list likewise (#29267).
         if crate::float_cmds::drops_for(self, id) {
