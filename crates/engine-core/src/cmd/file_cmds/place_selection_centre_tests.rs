@@ -98,9 +98,8 @@ fn without_a_selection_the_place_centres_on_the_canvas() {
     assert_eq!(place(&mut s, 100, 60, menu()), [150.0, 120.0, 250.0, 180.0]);
 }
 
-/// The selection wins over an explicit `center` when asked to centre on it; without
-/// `centerOnSelection` (a drop on the canvas, a script) `center` and the canvas centre are used as
-/// before and the selection stays.
+/// The selection wins over an explicit `center` when asked to centre on it. Without
+/// `centerOnSelection`, a script or a queued drop can specify a centre and keep the current selection.
 #[test]
 fn an_explicit_center_or_no_request_keeps_the_selection() {
     let mut s = session(Some(json!({})));

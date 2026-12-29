@@ -741,11 +741,9 @@ pub fn place_refusal(doc: &Document) -> Option<&'static str> {
     }
 }
 
-/// The centre of the selection a File › Place Embedded centres the placed image on (#14102):
-/// the bounds of a hard-edged rectangle on the canvas, the selection measured. Any other
-/// selection (feathered, not rectangular, or reaching past the canvas) leaves the place centred
-/// as before, and kept.
-fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
+/// The centre of a hard-edged rectangular selection within the canvas, for File › Place Embedded
+/// (#14102) and single-file drops (#30958). Other or unreadable selections have no placement centre.
+pub fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
     let sel = doc.selection.as_ref()?;
     let b = sel.content_bounds();
     if b.is_empty() || b.intersect(&doc.bounds()) != b || sel.default_pixel().first().is_some_and(|v| *v > 0.0) {
@@ -754,7 +752,7 @@ fn selection_centre(doc: &Document) -> Option<(f64, f64)> {
     // Row by row, so a large selection is never read at once.
     let n = sel.channels().max(1);
     let hard = (b.y0..b.y1).all(|y| sel.read_region(photocraft_geom::Rect::new(b.x0, y, b.x1, y + 1)).chunks_exact(n).all(|px| px[0] >= 1.0));
-    hard.then(|| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
+    (hard && sel.scratch_health().is_ok()).then(|| (f64::from(b.x0 + b.x1) / 2.0, f64::from(b.y0 + b.y1) / 2.0))
 }
 
 /// A place decoded, flattened and fitted, ready to be inserted by [`apply_place`].
