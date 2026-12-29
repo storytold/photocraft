@@ -429,7 +429,6 @@ impl Spine {
 #[serde(rename_all = "camelCase")]
 pub enum FlameType {
     /// One flame whose spine is the path (path start = flame base).
-    #[default]
     OneFlameAlongPath,
     /// Flames at `interval` along the path, following its bends.
     MultipleFlamesAlongPath,
@@ -440,6 +439,7 @@ pub enum FlameType {
     /// One smooth, tapering candle flame along each subpath.
     CandleLight,
     /// Flames at `interval` along the path, all pointing at `angle`.
+    #[default]
     MultipleFlamesOneDirection,
 }
 
@@ -470,14 +470,14 @@ pub enum FlameShape {
 #[serde(rename_all = "camelCase", default)]
 pub struct FlameSpec {
     pub flame_type: FlameType,
-    /// Flame length in px (1–1000).
+    /// Flame length in px (20–1000).
     pub length: f32,
     pub randomize_length: bool,
-    /// Flame width in px (1–1000).
+    /// Flame width in px (5–1000).
     pub width: f32,
-    /// Direction for `multipleFlamesOneDirection` (degrees, 0 = up, clockwise).
+    /// Direction for `multipleFlamesOneDirection` (degrees, 0 = up, clockwise; 0–360, and a negative recorded value points the same way as its positive turn).
     pub angle: f32,
-    /// Spacing between flames along the path in px (1–1000).
+    /// Spacing between flames along the path in px (10–200).
     pub interval: f32,
     /// Spread the flames evenly so a closed path loops seamlessly.
     pub adjust_interval_for_loops: bool,
@@ -489,7 +489,7 @@ pub struct FlameSpec {
     pub jag: f32,
     /// 0–100 %.
     pub opacity: f32,
-    /// Flame lines (complexity) 1–100.
+    /// Flame lines (complexity) 2–30.
     pub flame_lines: f32,
     /// 0–100: how unevenly the lines start along the flame.
     pub flame_bottom_alignment: f32,
@@ -505,19 +505,19 @@ pub struct FlameSpec {
 impl Default for FlameSpec {
     fn default() -> Self {
         FlameSpec {
-            flame_type: FlameType::OneFlameAlongPath,
-            length: 150.0,
+            flame_type: FlameType::MultipleFlamesOneDirection,
+            length: 100.0,
             randomize_length: false,
-            width: 40.0,
+            width: 70.0,
             angle: 0.0,
-            interval: 60.0,
+            interval: 30.0,
             adjust_interval_for_loops: true,
             color: None,
-            turbulent: 25.0,
-            jag: 25.0,
-            opacity: 75.0,
-            flame_lines: 20.0,
-            flame_bottom_alignment: 20.0,
+            turbulent: 15.0,
+            jag: 0.0,
+            opacity: 25.0,
+            flame_lines: 10.0,
+            flame_bottom_alignment: 30.0,
             flame_style: FlameStyle::Normal,
             flame_shape: FlameShape::Parallel,
             randomize_shapes: false,
@@ -568,7 +568,7 @@ fn draw_flame(out: &mut Vec<Prim>, spine: &Spine, width: f32, spec: &FlameSpec, 
     if len < 1.0 {
         return;
     }
-    let lines = (spec.flame_lines.clamp(1.0, 100.0) * 0.6 + 3.0).round() as usize;
+    let lines = (spec.flame_lines.clamp(2.0, 30.0) * 0.6 + 3.0).round() as usize;
     let segs = [6usize, 10, 16, 24, 36][spec.quality.min(4) as usize].max((len / 12.0) as usize).min(160);
     let (mut turb, mut jag) = (spec.turbulent.clamp(0.0, 100.0) / 100.0, spec.jag.clamp(0.0, 100.0) / 100.0);
     match spec.flame_style {
@@ -697,9 +697,9 @@ fn path_section(spine: &Spine, s: f32, l: f32, closed: bool) -> Spine {
 pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
     let mut out = Vec::new();
     let mut rng = Rng::new(spec.seed, 0xF1A3);
-    let length = spec.length.clamp(1.0, 1000.0);
-    let width = spec.width.clamp(1.0, 1000.0);
-    let interval = spec.interval.clamp(1.0, 1000.0);
+    let length = spec.length.clamp(20.0, 1000.0);
+    let width = spec.width.clamp(5.0, 1000.0);
+    let interval = spec.interval.clamp(10.0, 200.0);
     let pick_len =
         |rng: &mut Rng, var: f32| if spec.randomize_length || var > 0.0 { length * rng.range(1.0 - var.max(0.4), 1.0 + var.max(0.4) * 0.5) } else { length };
     for path in paths.iter().filter(|p| !p.is_empty()) {
@@ -817,7 +817,7 @@ pub fn flame(spec: &FlameSpec, paths: &[Vec<(f32, f32)>]) -> Vec<Prim> {
                         path_section(&spine, s, l, wraps)
                     } else {
                         let dir = if spec.flame_type == FlameType::MultipleFlamesOneDirection {
-                            let a = spec.angle.to_radians();
+                            let a = spec.angle.rem_euclid(360.0).to_radians();
                             (a.sin(), -a.cos())
                         } else {
                             // Left of the path direction (up for a left-to-right path).
@@ -1802,32 +1802,38 @@ mod tests {
 
     #[test]
     fn a_loop_without_interval_adjustment_has_no_repeat_flame_at_its_end() {
-        let square = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), (100.0, 50.0)];
+        let square = vec![(100.0, 50.0), (140.0, 50.0), (140.0, 90.0), (100.0, 90.0), (100.0, 50.0)];
         let spec = |interval| FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval, adjust_interval_for_loops: false, ..Default::default() };
-        // A start at 600 (the loop's end) is the first start again, so it draws nothing more.
-        assert_eq!(flame(&spec(600.0), std::slice::from_ref(&square)), flame(&spec(1000.0), std::slice::from_ref(&square)));
-        // A start before the end is kept: 650 round, a start at 600.
-        let long = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 250.0), (100.0, 250.0), (100.0, 50.0)];
-        assert_ne!(flame(&spec(600.0), std::slice::from_ref(&long)), flame(&spec(1000.0), std::slice::from_ref(&long)));
+        // A start at 160 (the loop's end) is the first start again, so it draws nothing more; at 200 there is only the first.
+        assert_eq!(flame(&spec(160.0), std::slice::from_ref(&square)), flame(&spec(200.0), std::slice::from_ref(&square)));
+        // A start before the end is kept: a loop of 190 round, a start at 160.
+        let long = vec![(100.0, 50.0), (145.0, 50.0), (145.0, 100.0), (100.0, 100.0), (100.0, 50.0)];
+        assert_ne!(flame(&spec(160.0), std::slice::from_ref(&long)), flame(&spec(200.0), std::slice::from_ref(&long)));
     }
 
     #[test]
     fn an_open_path_with_ends_under_a_pixel_apart_does_not_wrap() {
-        // The flame based at 540 reaches 60 px on before the end of the path, then 90 px more
-        // if it wraps: along the top edge, past x = 150, where the first flame is not drawn.
-        let spec =
-            FlameSpec { flame_type: FlameType::MultipleFlamesAlongPath, interval: 540.0, width: 10.0, adjust_interval_for_loops: false, ..Default::default() };
+        // The flame based at 144 reaches 16 px on before the end of the path, then 44 px more
+        // if it wraps: along the top edge and down the right side, past x = 120, where the first flame is not drawn.
+        let spec = FlameSpec {
+            flame_type: FlameType::MultipleFlamesAlongPath,
+            interval: 144.0,
+            length: 60.0,
+            width: 5.0,
+            adjust_interval_for_loops: false,
+            ..Default::default()
+        };
         let reach = |last: (f32, f32)| {
-            let path = vec![(100.0, 50.0), (250.0, 50.0), (250.0, 200.0), (100.0, 200.0), last];
-            let first = flame(&FlameSpec { interval: 1000.0, ..spec.clone() }, std::slice::from_ref(&path));
+            let path = vec![(100.0, 50.0), (140.0, 50.0), (140.0, 90.0), (100.0, 90.0), last];
+            let first = flame(&FlameSpec { interval: 200.0, ..spec.clone() }, std::slice::from_ref(&path));
             let both = flame(&spec, std::slice::from_ref(&path));
             assert!(both.len() > first.len());
             let mut surface = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, true));
             composite(&mut surface, &both[first.len()..], Rect::new(0, 0, 400, 300), None);
             surface.content_bounds()
         };
-        assert!(reach((100.0, 50.0)).x1 > 150, "closed");
-        assert!(reach((100.0, 49.6)).x1 < 150, "open");
+        assert!(reach((100.0, 50.0)).x1 > 120, "closed");
+        assert!(reach((100.0, 49.6)).x1 < 120, "open");
     }
 
     #[test]

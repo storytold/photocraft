@@ -57,6 +57,13 @@ const DIALOG_RANGES: &[(&str, &str)] = &[
     ("filter.other.minimum", "radius"),
     // A scripted Maximum past the dialog's range runs with the closest allowed value (#30774).
     ("filter.other.maximum", "radius"),
+    // A recorded or scripted Flame keeps the values the old ranges allowed and runs with the closest allowed one; a
+    // negative Angle points the same way as before (#30277).
+    ("filter.render.flame", "length"),
+    ("filter.render.flame", "width"),
+    ("filter.render.flame", "angle"),
+    ("filter.render.flame", "interval"),
+    ("filter.render.flame", "flameLines"),
 ];
 
 /// The commands whose values are checked against their schema: the pixel filters (the gallery

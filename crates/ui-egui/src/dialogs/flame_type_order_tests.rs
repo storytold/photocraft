@@ -59,6 +59,11 @@ fn the_menu_lists_the_six_types_in_the_reference_order() {
     assert_eq!(ids, ORDER.map(String::from).to_vec());
 }
 
+/// The values the hashes below were measured with: the defaults before #30277 changed them.
+fn with_measured_values(flame_type: &str) -> Value {
+    json!({"flameType": flame_type, "length": 150, "width": 40, "interval": 60, "turbulent": 25, "jag": 25, "opacity": 75, "flameLines": 20, "flameBottomAlignment": 20})
+}
+
 /// FNV-1a over the bits of the layer's pixels.
 fn pixel_hash(app: &PhotocraftApp) -> u64 {
     let st = app.session.active().unwrap();
@@ -78,7 +83,7 @@ fn every_value_still_draws_its_own_type() {
     let mut got = Vec::new();
     for t in ORDER {
         let mut app = new_app();
-        let r = app.run(CMD, json!({"flameType": t})).unwrap_or_else(|e| panic!("{t}: {e}"));
+        let r = app.run(CMD, with_measured_values(t)).unwrap_or_else(|e| panic!("{t}: {e}"));
         got.push((t, r["primitives"].as_u64().unwrap(), pixel_hash(&app)));
     }
     println!("{got:#?}");
@@ -108,5 +113,27 @@ fn a_remembered_type_stays_selected_by_name() {
         assert_eq!(app.session.active().unwrap().history.past_len(), before + 1, "{t}: OK applied");
         let again = open(&mut app);
         assert_eq!(flame_type(&app, again), json!(t), "{t} is selected again");
+    }
+}
+
+/// #30277: the dialog opens on several flames in one direction with the reference numbers.
+#[test]
+fn the_dialog_opens_with_the_reference_defaults() {
+    let mut app = new_app();
+    let id = open(&mut app);
+    let fields = serde_json::to_value(fields_of(&app, id)).unwrap();
+    assert_eq!(fields["flameType"], json!("multipleFlamesOneDirection"));
+    for (key, want) in [
+        ("length", 100.0),
+        ("width", 70.0),
+        ("angle", 0.0),
+        ("interval", 30.0),
+        ("turbulent", 15.0),
+        ("jag", 0.0),
+        ("opacity", 25.0),
+        ("flameLines", 10.0),
+        ("flameBottomAlignment", 30.0),
+    ] {
+        assert_eq!(fields[key].as_f64(), Some(want), "{key}");
     }
 }
