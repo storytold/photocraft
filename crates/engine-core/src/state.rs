@@ -135,6 +135,8 @@ pub enum FadeTarget {
     Mask(LayerId),
     /// An alpha or spot channel (index into [`Document::channels`]).
     Channel(usize),
+    /// The spot channels filtered together in a Multichannel document.
+    Inks,
     /// The Quick Mask.
     QuickMask,
 }

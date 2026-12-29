@@ -174,7 +174,8 @@ fn a_recorded_filter_is_one_step_that_finds_the_inks_of_the_document_it_is_playe
     assert_eq!(after, channels(&direct), "each once");
     assert_eq!(after[3], before[3], "the alpha channel stays");
     assert_eq!(steps_of(&played), count + 1);
-    assert!(!played.is_enabled("edit.fade"));
+    played.execute("edit.fade", json!({"opacity": 0})).unwrap();
+    assert!(channels(&played) == before, "Fade follows the inks in the playback document");
 }
 
 #[test]
@@ -188,21 +189,73 @@ fn a_recorded_filter_that_names_a_channel_keeps_it() {
 #[test]
 fn a_history_key_of_the_caller_still_joins_two_runs_and_is_kept() {
     let mut s = converted(8);
-    let count = steps_of(&s);
+    let (before, count) = (channels(&s), steps_of(&s));
     for _ in 0..2 {
         s.execute(BOX_BLUR, json!({"radius": 3, "coalesce": "mine"})).unwrap();
     }
     assert_eq!(steps_of(&s), count + 1);
     let run = (BOX_BLUR.to_string(), json!({"radius": 3, "coalesce": "mine"}));
     assert_eq!(s.journal[s.journal.len() - 2..], [run.clone(), run]);
+    s.execute("edit.fade", json!({"opacity": 0})).unwrap();
+    assert!(channels(&s) == before, "Fade reaches back before both runs");
 }
 
-/// Fade holds one channel, the last ink's: fading that alone would shift the colours.
 #[test]
-fn fade_is_not_offered_for_one_ink_of_the_step() {
-    let mut s = converted(8);
+fn fade_after_last_filter_uses_the_retained_document_at_one_history_state() {
+    let mut s = converted(16);
+    s.active_mut().unwrap().history.max_states = 1;
     s.execute(BOX_BLUR, json!({"radius": 3})).unwrap();
-    assert!(!s.is_enabled("edit.fade"));
+    let once = channels(&s);
+    s.execute("filter.lastFilter", json!({})).unwrap();
+    assert!(channels(&s) != once && steps_of(&s) == 0);
+    s.execute("edit.fade", json!({"opacity": 0})).unwrap();
+    assert!(channels(&s) == once, "restore every ink to the result of the first blur");
+}
+
+/// A zero-opacity Fade restores all filtered inks in a single step (#29252).
+#[test]
+fn fade_restores_every_ink_and_leaves_the_alpha_and_target_alone() {
+    for (id, params) in filters() {
+        let mut s = converted(8);
+        let before = channels(&s);
+        s.execute(id, params).unwrap();
+        let (filtered, count) = (channels(&s), steps_of(&s));
+        assert!(s.is_enabled("edit.fade"), "{id}: {:?}", s.disabled_reason("edit.fade"));
+        s.execute("edit.fade", json!({"opacity": 0})).unwrap();
+        assert!(channels(&s) == before, "{id}: all inks restored");
+        assert!(s.active().unwrap().channel_view.all_inks, "{id}");
+        assert_eq!(steps_of(&s), count + 1, "{id}");
+        s.undo();
+        assert!(channels(&s) == filtered, "{id}: undo restores the filtered inks");
+    }
+}
+
+#[test]
+fn fade_preview_and_replacement_use_the_same_ink_tones_as_ok() {
+    let mut s = converted(8);
+    let before = channels(&s);
+    s.execute(BOX_BLUR, json!({"radius": 8})).unwrap();
+    let (filtered, count) = (channels(&s), steps_of(&s));
+    let params = json!({"opacity": 50, "mode": "multiply"});
+    let preview = crate::edit_menu_cmds::fade_preview(&s, &params).unwrap().render().unwrap();
+    assert!(channels(&s) == filtered && steps_of(&s) == count);
+    s.execute("edit.fade", params).unwrap();
+    let faded = channels(&s);
+    assert_eq!(s.active().unwrap().history.undo_label(), Some("Fade Box Blur"));
+    for (i, channel) in preview.channels.iter().enumerate() {
+        assert!(channel.surface.read_region(CANVAS) == faded[i], "preview channel {i}");
+    }
+    assert!(faded[3] == before[3], "keep the alpha channel");
+    for i in 0..3 {
+        for ((&base, &top), &got) in before[i].iter().zip(&filtered[i]).zip(&faded[i]) {
+            // The surfaces hold amounts of ink. Multiply acts on the complementary light levels.
+            let expected = 1.0 - (1.0 - base) * (1.0 - 0.5 * top);
+            assert!((got - expected).abs() <= 1.0 / 255.0, "ink {i}: {got} vs {expected}");
+        }
+    }
+    s.execute("edit.fade", json!({"opacity": 0})).unwrap();
+    assert!(channels(&s) == before, "the second Fade replaces the first");
+    assert_eq!(steps_of(&s), count + 1);
 }
 
 /// Nothing is left of a run that fails on a later ink: the edit before it can still be faded.
