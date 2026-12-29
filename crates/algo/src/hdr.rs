@@ -105,7 +105,7 @@ fn mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[bool]
     err as f64 / seen.max(1) as f64
 }
 
-/// A shift may add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
+/// A shift may normally add at most this fraction (1 in 4) of the mismatches it removes to the tiles that agreed without it.
 const MAX_ADDED_SHARE_INV: u64 = 4;
 
 /// Tiles per side of the grid a found shift is judged on.
@@ -147,32 +147,47 @@ fn tile_mismatch(w: usize, h: usize, (tr, er): (&[bool], &[bool]), (ti, ei): (&[
 /// disagrees everywhere there is texture and removes it everywhere; a ghost disagrees in the few tiles it
 /// covers and no shift removes that, and a spurious shift that scores a little better on the ghost's edge
 /// removes nothing from the rest of the frame, where the frames agree already (#15236), and a shift that
-/// disagrees with the tiles that agreed before it is no alignment either. Judging by tiles, not by
-/// the mismatch as a whole, keeps a real shift when something also moved: the mass of the ghost's mismatch
-/// can't outvote the rest of the frame.
+/// disagrees with the tiles that agreed before it is suspect too. But when the shift explains background
+/// texture across most of the rows or columns independently of the newly disagreeing tiles, we can tolerate
+/// more mismatch from local motion (#22744).
 fn explained_by(w: usize, h: usize, r: (&[bool], &[bool]), i: (&[bool], &[bool]), found: (i32, i32)) -> bool {
     let (none, shifted) = (tile_mismatch(w, h, r, i, (0, 0)), tile_mismatch(w, h, r, i, found));
     // A tile disagrees when 2 % of its compared pixels do.
     let (mut disagree, mut explained) = (0usize, 0usize);
     // Mismatches the shift removes from the tiles that disagree, and adds to the tiles that agreed without it.
     let (mut removed, mut added) = (0u64, 0u64);
-    for ((err0, seen0), (err, seen)) in none.into_iter().zip(shifted) {
+    // Bits for the tile rows and columns containing improvements or newly disagreeing tiles.
+    let (mut explained_rows, mut explained_cols) = (0u64, 0u64);
+    let (mut harmed_rows, mut harmed_cols) = (0u64, 0u64);
+    for (tile, ((err0, seen0), (err, seen))) in none.into_iter().zip(shifted).enumerate() {
         if seen0 == 0 || seen == 0 {
             continue;
         }
+        let (row, col) = (1 << (tile / GATE_TILES), 1 << (tile % GATE_TILES));
         if err0 * 50 < seen0 {
             added += err.saturating_sub(err0);
+            if err * 50 >= seen {
+                harmed_rows |= row;
+                harmed_cols |= col;
+            }
             continue;
         }
         disagree += 1;
         removed += err0.saturating_sub(err);
         if (err as f64 / seen as f64) <= (1.0 - MIN_EXPLAINED) * (err0 as f64 / seen0 as f64) {
             explained += 1;
+            explained_rows |= row;
+            explained_cols |= col;
         }
     }
     // A moving object can explain every tile that disagrees while the shift misaligns the static rest of the
-    // frame: what it adds there must stay small beside what it removes.
-    explained >= 2 && explained * 2 > disagree && added * MAX_ADDED_SHARE_INV <= removed
+    // frame: what it adds there must stay small beside what it removes. Relax the budget to 1 in 2 only
+    // if a majority of tile rows or columns independently confirm the shift with no newly disagreeing tile.
+    // A compact ghost cannot supply that evidence, but sparse background texture running across the frame can.
+    let widespread_support =
+        (explained_rows & !harmed_rows).count_ones() as usize > GATE_TILES / 2 || (explained_cols & !harmed_cols).count_ones() as usize > GATE_TILES / 2;
+    let within_budget = added * MAX_ADDED_SHARE_INV <= removed || (widespread_support && added * 2 <= removed);
+    explained >= 2 && explained * 2 > disagree && within_budget
 }
 
 /// Translation `(dx, dy)` that aligns grey image `img` to `reference` (Ward's MTB), searching
@@ -320,17 +335,27 @@ pub struct Merged {
     pub stops: f64,
 }
 
-/// Merges aligned exposures (`w × h` each) into a radiance map, scaled so the base exposure's
-/// well-exposed pixels keep their linear values.
+/// Merges aligned exposures (`w × h` each) into a radiance map with a uniform gain.
+/// Keep this path for camera metadata and estimated exposures.
 pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    merge_impl(w, h, imgs, opts, false)
+}
+
+/// Merge a manually specified EV bracket. On short brackets with a dark base, anchor
+/// the midtones and recover contrast in the shadows and highlights (#14021).
+pub fn merge_manual(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> Merged {
+    merge_impl(w, h, imgs, opts, true)
+}
+
+fn merge_impl(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions, manual: bool) -> Merged {
     let p = imgs.len();
     let log_dt: Vec<f64> = opts.exposures.iter().map(|e| e.max(1e-12).ln()).collect();
     let well = |im: &[[f32; 4]]| im.iter().step_by(3).filter(|q| (0.1..0.9).contains(&luma(**q))).count();
     let base = opts.ghost_base.filter(|b| *b < p).unwrap_or_else(|| (0..p).max_by_key(|&j| well(imgs[j])).unwrap_or(0));
+    let mut order: Vec<usize> = (0..p).collect();
+    order.sort_by(|&a, &b| opts.exposures[a].total_cmp(&opts.exposures[b]));
+    let mid = order[p / 2];
     let response = opts.response.clone().unwrap_or_else(|| {
-        let mut order: Vec<usize> = (0..p).collect();
-        order.sort_by(|&a, &b| opts.exposures[a].total_cmp(&opts.exposures[b]));
-        let mid = order[p / 2];
         let samples = sample_pixels(w, h, imgs[mid], 160);
         std::array::from_fn(|c| {
             let z: Vec<Vec<u8>> = imgs.iter().map(|im| samples.iter().map(|&i| (im[i][c].clamp(0.0, 1.0) * 255.0).round() as u8).collect()).collect();
@@ -449,11 +474,36 @@ pub fn merge(w: usize, h: usize, imgs: &[&[[f32; 4]]], opts: &MergeOptions) -> M
         .collect();
     r.sort_by(f64::total_cmp);
     let k = if r.is_empty() { 1.0 } else { r[r.len() / 2] } * opts.exposures[base];
-    for q in px.iter_mut() {
-        for c in 0..3 {
-            q[c] = (q[c] as f64 * k) as f32;
+    // A short bracket can choose its darkest shot as base, putting white at 0.25 for
+    // EV -2. Raising k would lift the correctly exposed middle grey too (#14021). Fit
+    // the reference contrast in the middle shot's linear space instead. At two stops
+    // below middle, the measured gains are ~0.28 in deep shadow and 1.34 / 0.25 at
+    // white. Fade the correction out as the base approaches the middle exposure.
+    // Keep supplied response curves and wider, unmeasured brackets on the linear path.
+    let middle = (log_dt[order[(p - 1) / 2]] + log_dt[mid]) * 0.5;
+    let gap = middle - log_dt[base];
+    // Fractional EVs exactly four stops apart can divide to just over 16 (-2.2 and 1.8).
+    let short = opts.exposures[order[p - 1]] <= 16.0 * (1.0 + 1e-9) * opts.exposures[order[0]];
+    let contrast = if manual && opts.response.is_none() && short { (gap / (2.0 * std::f64::consts::LN_2)).clamp(0.0, 1.0) } else { 0.0 };
+    let to_middle = k * gap.exp();
+    let grey = srgb_to_linear(128.0 / 255.0);
+    par_rows(&mut px, w, 1, |_, row| {
+        for q in row {
+            let mut gain = k;
+            if contrast > 0.0 {
+                // One gain from the strongest channel preserves RGB ratios even for a
+                // saturated primary. Ease into shadow below grey and lift the last stop
+                // before white, keeping a constant gain for unclipped radiance above it.
+                let peak = (f64::from(q[0].max(q[1]).max(q[2])) * to_middle) as f32;
+                let shadow = 1.0 - crate::fxutil::smoothstep(0.0, grey, peak);
+                let highlight = crate::fxutil::smoothstep(0.5, 1.0, peak);
+                gain *= 1.0 + contrast * (4.36 * f64::from(highlight) - 0.72 * f64::from(shadow));
+            }
+            for channel in &mut q[..3] {
+                *channel = (f64::from(*channel) * gain) as f32;
+            }
         }
-    }
+    });
     let mut l: Vec<f32> = px.iter().step_by(13).filter(|q| q[3] > 0.0).map(|q| luma(*q).max(1e-9)).collect();
     l.sort_by(f32::total_cmp);
     let stops = if l.is_empty() { 0.0 } else { (l[(l.len() as f64 * 0.999) as usize % l.len()] as f64 / l[l.len() / 100] as f64).log2() };
@@ -776,3 +826,7 @@ mod hdr_ghost_clipped_tests;
 #[cfg(test)]
 #[path = "hdr_colour_cast_tests.rs"]
 mod hdr_colour_cast_tests;
+
+#[cfg(test)]
+#[path = "hdr_radiance_scale_tests.rs"]
+mod hdr_radiance_scale_tests;

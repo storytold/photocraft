@@ -68,10 +68,11 @@ fn a_new_layer_joins_the_clipping_mask_it_lands_in() {
     select(&mut s, base);
     let l = id(s.execute("layer.new.layer", json!({"position": "below"})).unwrap());
     assert!(!clipped(&s, l));
-    // A group joins as well (Photoshop clips groups too), and so do the other new layers.
+    // A plain New Group does not split the stack (#25796): from the base it goes above the top
+    // clipped layer, outside the mask. The other new layers still join it.
     select(&mut s, base);
     let l = id(s.execute("layer.new.group", json!({})).unwrap());
-    assert!(clipped(&s, l));
+    assert!(!clipped(&s, l));
     select(&mut s, base);
     let l = id(s.execute("layer.newAdjustmentLayer.invert", json!({})).unwrap());
     assert!(clipped(&s, l));

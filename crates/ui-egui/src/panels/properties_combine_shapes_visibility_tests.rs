@@ -50,3 +50,17 @@ fn two_shape_layers_still_show_combine_shapes() {
     let h = harness(app);
     assert!(h.query_by_label("Unite Shapes").is_some());
 }
+
+#[test]
+fn translated_command_buttons_in_combine_shapes() {
+    let Some(lang) = crate::i18n::Lang::from_code("tr") else { return };
+    let mut app = two_shape_layers();
+    app.session.edit_prefs(|prefs| prefs.interface.language = "tr".into());
+    let h = harness(app);
+    for label in ["Unite Shapes", "Subtract Front Shape", "Unite Shapes at Overlap", "Subtract Shapes at Overlap", "Merge Shape Components"] {
+        let translated = crate::i18n::tr(lang, label);
+        assert_ne!(translated, label);
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, translated).is_some(), "no translated {translated} button");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, label).is_none());
+    }
+}

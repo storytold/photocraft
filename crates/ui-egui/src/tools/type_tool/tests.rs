@@ -297,7 +297,7 @@ fn a_new_type_layer_is_named_layer_n_until_the_first_commit() {
     insert(&mut app, "Hello\nB CA");
     assert_eq!(name(&app), generic, "the text is still being edited, so the panel still reads {generic}");
     commit(&mut app);
-    assert_eq!(name(&app), "HelloB CA", "the first commit names it after every line of its text");
+    assert_eq!(name(&app), "Hello B CA", "the first commit names it after every line of its text");
     // From then on the name follows the text, as any automatic one does.
     app.run("type.edit", json!({"layer": id.0, "text": "Goodbye"})).unwrap();
     assert_eq!(name(&app), "Goodbye");
@@ -321,14 +321,9 @@ fn text_reading_the_provisional_name_does_not_rename_the_layer_mid_edit() {
     assert_eq!(name(&app), "Goodbye", "and from then on the name follows the text");
 }
 
-/// The first commit's rename goes through `type.edit` with `name`, and a Lock All that reaches
-/// the layer after typing (a lock command does not commit an open session first) refuses that
-/// rename. This pins that the refusal is not silent: `PhotocraftApp::run`'s shell reports every
-/// failed command in the status bar, so the call site may ignore its error. The lock guard
-/// itself stands - committing the open session before the lock is the design item there, not
-/// renaming across the guard - so the layer keeps its provisional Layer N name.
+/// A direct command does not take the Layers panel's UI path around the engine's Type lock guard.
 #[test]
-fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
+fn direct_lock_command_keeps_the_engine_type_edit_lock_guard() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     insert(&mut app, "Hi");
@@ -336,17 +331,46 @@ fn a_first_commit_rename_refused_by_a_lock_reaches_the_status_bar() {
     app.run("layer.select", json!({"layer": id.0, "mode": "replace"})).unwrap();
     app.run("layer.lockLayers", json!({"all": true})).unwrap();
     commit(&mut app);
-    assert_eq!(app.session.active().unwrap().doc.layer(id).unwrap().name, "Layer 1", "the lock guard stands: the rename is refused");
-    assert!(app.ui.status_error, "and the refusal reaches the status bar, not just the ignored call result");
-    assert!(app.ui.status.contains("locked"), "with the engine's own message: {}", app.ui.status);
+    assert_eq!(name_of(&app, id), "Layer 1", "a direct engine lock does not run the panel-only commit");
+    assert!(app.session.active().unwrap().doc.layer(id).unwrap().locks.all, "the requested lock still applies");
+    assert!(app.ui.status_error, "the engine refuses the type edit on the locked layer");
+    assert!(app.ui.status.contains("locked"), "the existing engine lock message is retained: {}", app.ui.status);
 }
 
+/// A deliberate generic-looking name is kept through later text edits, independently of panel locking.
+#[test]
+fn a_manual_generic_layer_name_remains_deliberate_after_text_edits() {
+    let mut app = app();
+    let id = stacked_variant(&mut app, "Before");
+    app.run("layer.renameLayer", json!({"layer": id.0, "name": "Layer 1"})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "After"})).unwrap();
+    assert_eq!(name_of(&app, id), "Layer 1", "the explicit generic label is not inferred to be automatic");
+}
+
+/// After a committed Type session is unlocked, the automatically derived layer name follows text edits.
+#[test]
+fn type_name_follows_later_edits_after_unlock() {
+    let mut app = app();
+    click(&mut app, 50.0, 100.0, Modifiers::NONE);
+    insert(&mut app, "Hi");
+    let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    commit(&mut app);
+    app.run("layer.lockLayers", json!({"all": true})).unwrap();
+    app.run("layer.lockLayers", json!({"all": false})).unwrap();
+    app.run("type.edit", json!({"layer": id.0, "text": "Again"})).unwrap();
+    assert_eq!(name_of(&app, id), "Again", "after unlocking, the committed automatic name follows later text edits");
+}
 /// The layer's name in the active document.
 fn name_of(app: &PhotocraftApp, id: LayerId) -> String {
     app.session.active().unwrap().doc.layer(id).unwrap().name.clone()
 }
 
-/// A character toggle is a history state of its own, so the first commit's rename is one too.
+/// A style change under no session key, as automation makes it: a history state of its own.
+fn bold_as_own_step(app: &mut PhotocraftApp, id: LayerId) {
+    app.run("type.setStyle", json!({"layer": id.0, "range": [0, 2], "fauxBold": true})).unwrap();
+}
+
+/// A style change of its own state ends the session's, so the first commit's rename is a state too.
 /// Undoing back to the provisional "Layer N" must not strand the layer there: its text names it
 /// again at the next edit (#12047).
 #[test]
@@ -355,9 +379,7 @@ fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     commit(&mut app);
     assert_eq!(name_of(&app, id), "Hi");
     app.run("edit.undo", json!({})).unwrap();
@@ -367,34 +389,30 @@ fn undoing_the_first_commits_rename_leaves_a_name_that_follows_the_text() {
     assert_eq!(name_of(&app, id), "Bye", "the name follows the text again");
 }
 
-/// Cancel after a character toggle keeps the typed layer (its latest state is not the session's
+/// Cancel after a style change of its own state keeps the typed layer (its latest state is not the session's
 /// own), and that layer is named from its text, not left as the provisional "Layer N" (#12047).
 #[test]
-fn cancel_after_a_character_toggle_names_the_kept_layer_from_its_text() {
+fn cancel_after_a_separate_style_step_names_the_kept_layer_from_its_text() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     cancel(&mut app);
     assert_eq!(name_of(&app, id), "Hi");
     app.run("type.edit", json!({"layer": id.0, "text": "Bye"})).unwrap();
     assert_eq!(name_of(&app, id), "Bye", "and it follows its text from then on");
 }
 
-/// The same after typing on past the toggle: the last state carries the session's key, cancel
+/// The same after typing on past that change: the last state carries the session's key, cancel
 /// undoes only that one, and the layer that remains is named from its text too (#12047).
 #[test]
-fn cancel_after_typing_past_a_character_toggle_names_the_kept_layer_from_its_text() {
+fn cancel_after_typing_past_a_separate_style_step_names_the_kept_layer_from_its_text() {
     let mut app = app();
     click(&mut app, 50.0, 100.0, Modifiers::NONE);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
     insert(&mut app, "Hi");
-    let ed = app.ui.text_edit.as_mut().unwrap();
-    (ed.anchor, ed.caret) = (0, 2);
-    toggle_char_style(&mut app, CharToggle::FauxBold);
+    bold_as_own_step(&mut app, id);
     let ed = app.ui.text_edit.as_mut().unwrap();
     (ed.anchor, ed.caret) = (2, 2);
     insert(&mut app, "!");
@@ -478,12 +496,20 @@ fn duplicating_a_new_type_layer_while_editing_names_the_copy_from_its_text() {
 }
 
 /// Dragging the text frame's corner in a full app frame resizes the paragraph box in one history
-/// step, and the edit session survives it.
+/// step, and the edit session survives it. The keyboard stays with the text: typing goes on after the drag and after a
+/// plain click on a handle, and Ctrl+Enter commits (#33032).
 #[test]
 fn dragging_a_box_handle_resizes_the_paragraph_box() {
     let mut app = app();
     drag(&mut app, [10.0, 10.0], [110.0, 60.0]);
     let id = LayerId(app.ui.text_edit.as_ref().unwrap().layer);
+    // A key counts as typing once the editor has the keyboard, a frame after it is asked for; before that it is a tool's.
+    let type_next = |app: &mut PhotocraftApp, s: &str| {
+        crate::canvas::testing::frame(app);
+        super::commit_tests::type_keys(app, s);
+    };
+    type_next(&mut app, "A");
+    assert_eq!(layer_text(&app), "A");
     let before = box_shape(&app, id).expect("a drag makes paragraph text");
     let steps = app.session.active().unwrap().history.entries().len();
     // Top-left corner: the box keeps its bottom-right corner.
@@ -495,6 +521,15 @@ fn dragging_a_box_handle_resizes_the_paragraph_box() {
     assert!(after.2 < before.2 && after.3 < before.3, "the box shrank: {before:?} -> {after:?}");
     assert_eq!(app.session.active().unwrap().history.entries().len(), steps, "the whole drag is one history step");
     assert!(app.ui.text_edit.is_some(), "the edit session survives the drag");
+    type_next(&mut app, "B");
+    assert_eq!(layer_text(&app), "AB", "typing goes on after the drag");
+    click(&mut app, 110.0, 60.0, Modifiers::NONE);
+    type_next(&mut app, "C");
+    assert_eq!(layer_text(&app), "ABC", "and after a click on a handle");
+    click(&mut app, 110.0, 60.0, Modifiers::NONE);
+    crate::canvas::testing::frame(&mut app);
+    crate::canvas::testing::key(&mut app, egui::Key::Enter, Modifiers::COMMAND);
+    assert!(app.ui.text_edit.is_none(), "Ctrl+Enter commits right after a press on a handle");
 }
 
 #[test]

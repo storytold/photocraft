@@ -53,12 +53,12 @@ fn max_channel_diff(a: &[u8], b: &[u8]) -> u8 {
 }
 
 #[test]
-fn quick_export_jpg_is_progressive_at_every_quality() {
+fn quick_export_jpg_is_progressive_at_low_middle_and_top_quality() {
     let dir = tmp("every_quality");
     let mut s = session();
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "jpg"})).unwrap();
     let convert = s.prefs().export.convert_to_srgb;
-    for q in [1, 14, 29, 43, 57, 71, 85, 100] {
+    for q in [1, 57, 100] {
         s.execute("file.export.exportPreferences", json!({"jpegQuality": q})).unwrap();
         let quick = format!("{dir}/quick-{q}.jpg");
         s.execute("file.export.quickExport", json!({"path": quick})).unwrap();

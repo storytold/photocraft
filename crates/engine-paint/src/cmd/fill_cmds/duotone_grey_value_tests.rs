@@ -1,7 +1,7 @@
 //! #17478: in an 8-bit Monotone document Edit › Fill with a colour writes the colour's grey (gamma 2.2, which fits the
 //! reference's values), not its luma: Background 30,30,200 gives about 64 (the reference measured 64), not 49. A
-//! Grayscale document's sGray would give 61. Opacity keeps its linear blend. Duotones with more inks and 16-bit
-//! Duotones were not measured and keep the luma.
+//! Grayscale document's sGray would give 61. Opacity keeps its linear blend. Duotones with more inks
+//! are not covered and keep the luma. A 16-bit Grayscale document cannot become a Duotone.
 
 use super::*;
 use serde_json::json;
@@ -57,5 +57,4 @@ fn monotone_opacity_stays_a_linear_blend() {
 fn unmeasured_duotones_keep_the_luma() {
     // Rec.601 luma of 200,30,30 is 81; the grey working space gives about 104.
     assert_eq!(filled("duotone", 8, json!({"contents": "foreground"})), 81, "two inks");
-    assert_eq!(filled("monotone", 16, json!({"contents": "foreground"})), 81, "16-bit Monotone");
 }
