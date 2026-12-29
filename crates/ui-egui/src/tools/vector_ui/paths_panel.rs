@@ -367,7 +367,13 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     open_stroke_dialog(app, &name, is_saved_layer(&doc, &selected));
                 }
                 PathsFooterButton::Stroke => {
-                    let mut params = with_params(base, json!({"tool": "brush"}));
+                    use craft::ui::patterns::form_dialogs::DialogFields;
+                    use craft::ui::runtime::memory::{SaveKey, saved_value};
+
+                    let key = SaveKey::named(crate::dialogs::params::memory_scope("path.stroke"));
+                    let remembered = saved_value::<Option<DialogFields>>(app.ctx(), &key);
+                    let tool = remembered.as_ref().and_then(|fields| fields.text("tool")).unwrap_or("brush");
+                    let mut params = with_params(base, json!({"tool": tool}));
                     if let Some(subpaths) = crate::canvas_tool_menu::subpaths_selected_on(app, &name, is_saved_layer(&doc, &selected)) {
                         params["subpaths"] = json!(subpaths);
                     }

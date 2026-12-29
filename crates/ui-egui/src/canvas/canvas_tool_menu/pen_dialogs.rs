@@ -176,10 +176,10 @@ fn fill_memory() -> SaveKey {
 }
 
 /// Photoshop's Stroke Path dialog: the brush-based tool to stroke with (painting with that tool's
-/// current options) and Simulate Pressure, its one remembered row (#2978, #10527).
+/// current options). Both Tool and Simulate Pressure remember a successful stroke.
 fn stroke_params(_: &PhotocraftApp) -> Vec<Param> {
     let tools = STROKE_TOOLS.iter().map(|(key, label, _)| (key.to_string(), tl!(label).to_string().into())).collect();
-    let mut tool = plain("tool", "Tool:", ParamKind::choice(tools, Some("brush".into())));
+    let mut tool = Param::new("tool", tl!("Tool:").to_string(), ParamKind::choice(tools, Some("brush".into())));
     for &(key, _, brush) in &STROKE_TOOLS {
         tool = tool.option_icon(key, IconSpec::svg(crate::icons::tool_icon(brush)));
     }

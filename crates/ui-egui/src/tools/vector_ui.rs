@@ -209,6 +209,9 @@ mod paths_new_path_tests;
 mod paths_stroke_subpath_tests;
 
 #[cfg(test)]
+mod paths_stroke_tool_tests;
+
+#[cfg(test)]
 mod saved_layer_path_keyboard_tests;
 
 #[cfg(test)]
