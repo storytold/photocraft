@@ -24,8 +24,14 @@ pub fn open_bytes(name: &str, bytes: &[u8]) -> Result<Opened, AutomationError> {
 
 /// Decode a document that was read through a filesystem capability with custom import options.
 pub fn open_bytes_with_options(name: &str, bytes: &[u8], opts: &photocraft_io::ImportOptions) -> Result<Opened, AutomationError> {
-    if Path::new(name).extension().is_some_and(|extension| extension.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
-        return open_native(photocraft_format::load_from_bytes(bytes)?);
+    let path = Path::new(name);
+    if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case(photocraft_format::EXTENSION)) {
+        let mut document = photocraft_format::load_from_bytes(bytes)?;
+        // Match local opens even when the bundle was renamed after it was saved.
+        if let Some(file) = path.file_name().and_then(|file| file.to_str()) {
+            document.name = file.to_owned();
+        }
+        return open_native(document);
     }
     open_decoded(photocraft_io::decode_for_open(name, bytes, None, opts, &photocraft_raster::Interrupt::NONE)?)
 }
@@ -49,32 +55,50 @@ pub fn open(path: &Path) -> Result<Opened, AutomationError> {
 
 /// Open a document from disk with custom import options.
 pub fn open_with_options(path: &Path, opts: &photocraft_io::ImportOptions) -> Result<Opened, AutomationError> {
+    open_with_raw_source(path, opts, false).map(|(opened, _)| opened)
+}
+
+/// Open through the usual streaming path and optionally retain the admitted RAW bytes for development.
+pub(crate) fn open_with_raw_source(
+    path: &Path,
+    opts: &photocraft_io::ImportOptions,
+    keep_raw_source: bool,
+) -> Result<(Opened, Option<Vec<u8>>), AutomationError> {
     if path.is_dir() {
-        return open_native(photocraft_format::load_path(path)?);
+        return Ok((open_native(photocraft_format::load_path(path)?)?, None));
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // A PSD/PSB is parsed from the open file (channel data read as it is decoded), so a CLI
     // convert or info of a 2 GB file does not hold the file in memory next to the document.
     #[cfg(any(unix, windows))]
     {
-        let mut identity = None;
-        let decoded =
-            photocraft_io::decode_file_for_open_verified(&name, path, None, opts, &photocraft_raster::Interrupt::NONE, &mut identity).map_err(|e| match e {
+        let ctl = &photocraft_raster::Interrupt::NONE;
+        let mut source = None;
+        let decoded = photocraft_io::decode_file_for_open_verified(&name, path, None, opts, ctl, &mut None, keep_raw_source.then_some(&mut source)).map_err(
+            |e| match e {
                 photocraft_io::IoError::Read(msg) => AutomationError::Io(msg),
                 e => e.into(),
-            })?;
-        open_decoded(decoded)
+            },
+        )?;
+        Ok((open_decoded(decoded)?, source))
     }
     #[cfg(not(any(unix, windows)))]
     {
         let bytes = photocraft_format::read_file(path).map_err(|e| AutomationError::Io(format!("{}: {e}", path.display())))?;
-        open_bytes_with_options(&name, &bytes, opts)
+        let opened = open_bytes_with_options(&name, &bytes, opts)?;
+        let source = (keep_raw_source && opened.warnings.iter().any(|warning| photocraft_io::is_raw_development_note(warning))).then_some(bytes);
+        Ok((opened, source))
     }
 }
 
 /// Previews for a `.pcraft` bundle.
 pub fn previews(doc: &Document) -> SaveOptions {
-    SaveOptions { thumbnail: Some(photocraft_compose::thumbnail(doc, 256)), composite: Some(photocraft_compose::thumbnail(doc, 1024)), ..Default::default() }
+    SaveOptions {
+        thumbnail: Some(photocraft_compose::thumbnail(doc, 256)),
+        composite: Some(photocraft_compose::thumbnail(doc, 1024)),
+        preview_icc: Some(std::sync::Arc::new(photocraft_io::pcraft_full_composite_icc(doc))),
+        ..Default::default()
+    }
 }
 
 /// [`previews`], plus the full-size composite when `opts` asks for it and it can be rendered
@@ -82,6 +106,9 @@ pub fn previews(doc: &Document) -> SaveOptions {
 /// read while they were rendered: the previews may then hold placeholder pixels, and the
 /// bundle's own scratch checks only cover reads made after it starts.
 fn native_options(doc: &Document, opts: &ExportOptions) -> Result<SaveOptions, AutomationError> {
+    if opts.strip_exif {
+        return Err(photocraft_io::IoError::Unsupported("EXIF removal requires a flat raster output format".into()).into());
+    }
     doc.scratch_health().map_err(AutomationError::Io)?;
     let generation = photocraft_raster::spill::read_error_generation();
     let mut out = previews(doc);
@@ -185,10 +212,16 @@ pub fn save_with_renderer_keeping(
     if let Err(e) = photocraft_format::atomic_write(path, &r.bytes) {
         // Encoding drained the renderer's diagnostics into `r.warnings`; hand them to the
         // caller so it can still report the adapter or fallback reason alongside the write error.
-        kept.extend(r.warnings);
+        kept.extend(kept_after_failed_write(r.warnings));
         return Err(AutomationError::Io(e.to_string()));
     }
     Ok(r.warnings)
+}
+
+/// The export warnings of an encode whose write then failed that are still worth reporting: the renderer's
+/// diagnostics, not [`photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED`], which says the file was saved (#16838).
+pub(crate) fn kept_after_failed_write(warnings: Vec<String>) -> impl Iterator<Item = String> {
+    warnings.into_iter().filter(|w| w != photocraft_io::CONTENT_CREDENTIALS_NOT_ATTACHED)
 }
 
 /// Encode a document for a capability-scoped write. Unlike [`save`], this

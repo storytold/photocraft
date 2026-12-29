@@ -31,6 +31,7 @@ pub mod autosave;
 mod convert;
 mod finite;
 mod import_conversion;
+mod legacy_hyphenation;
 pub mod manifest;
 mod migrate;
 mod noreplace;
@@ -40,6 +41,7 @@ pub mod zip;
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use photocraft_doc::{Document, LayerId};
 use photocraft_raster::Rgba8Image;
@@ -50,8 +52,8 @@ pub use autosave::RecoveryStore;
 pub use autosave::{Autosaver, RecoveryEntry, discard_recovery, list_recovery, recover};
 pub use convert::MAX_GROUP_DEPTH;
 pub use manifest::{FORMAT_VERSION, Manifest};
-pub use noreplace::{PublishNewError, rename_noreplace, write_noreplace};
-pub use read::{read_file, read_file_limited};
+pub use noreplace::{PublishNewError, rename_noreplace, write_export_noreplace, write_noreplace};
+pub use read::{read_file, read_file_limited, read_head};
 pub use store::{ByteSource, DEFAULT_REVERIFY_BUDGET, PcraftWriter, SaveStats, read_entry};
 
 /// File extension of the native format.
@@ -63,8 +65,8 @@ pub enum FormatError {
     Corrupt(String),
     #[error("unsupported .pcraft feature: {0}")]
     Unsupported(String),
-    #[error("bundle written by a newer version (format {found}, this build reads up to {supported})")]
-    TooNew { found: u32, supported: u32 },
+    #[error("bundle written by a newer version (format {found}, this build reads up to {supported}){writer}. Open it in the same or a newer build, including the pre-release if that is where it was saved; this file has not been changed", writer = newer_writer_hint(.generator.as_deref()))]
+    TooNew { found: u32, supported: u32, generator: Option<String> },
     #[error("limit exceeded: {0}")]
     LimitExceeded(String),
     #[error("`{path}` is NaN or infinite, which a .pcraft manifest cannot hold; reset that value and save again")]
@@ -73,6 +75,21 @@ pub enum FormatError {
     Io(#[from] std::io::Error),
     #[error("manifest JSON: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+// Generator is untrusted manifest data. Keep complete ordinary build identities, but never
+// carry a manifest-sized string into a diagnostic/Debug value or interpret it as a format version.
+fn bounded_writer(value: String) -> String {
+    let mut chars = value.chars();
+    let mut bounded: String = chars.by_ref().take(256).collect();
+    if chars.next().is_some() {
+        bounded.push('…');
+    }
+    bounded
+}
+
+fn newer_writer_hint(generator: Option<&str>) -> String {
+    generator.filter(|value| !value.trim().is_empty()).map(|value| format!("; reported writer: {value:?}")).unwrap_or_default()
 }
 
 impl FormatError {
@@ -87,7 +104,7 @@ impl From<craft_pcraft_format::Error> for FormatError {
         match e {
             Error::Corrupt(m) => FormatError::Corrupt(m),
             Error::Unsupported(m) => FormatError::Unsupported(m),
-            Error::TooNew { found, supported, .. } => FormatError::TooNew { found, supported },
+            Error::TooNew { found, supported, generator, .. } => FormatError::TooNew { found, supported, generator: generator.map(bounded_writer) },
             Error::LimitExceeded(m) => FormatError::LimitExceeded(m),
             Error::Json(e) => FormatError::Json(e),
             other => FormatError::Corrupt(other.to_string()),
@@ -102,6 +119,9 @@ pub type Result<T> = std::result::Result<T, FormatError>;
 pub struct SaveOptions {
     pub thumbnail: Option<Rgba8Image>,
     pub composite: Option<Rgba8Image>,
+    /// The RGB ICC profile describing both `thumbnail` and `composite` pixels, embedded in
+    /// their PNGs. `None` leaves them untagged; `full_composite_icc` is independent.
+    pub preview_icc: Option<Arc<Vec<u8>>>,
     /// The flattened document at its canvas size, for other apps that read `.pcraft` files. A ZIP
     /// save leaves it out when it would take the archive past 4 GiB or 65,535 entries, and every
     /// save leaves it out when it cannot be encoded.
@@ -255,8 +275,17 @@ pub fn read_manifest(bytes: &[u8]) -> Result<Manifest> {
 
 /// The embedded thumbnail, if present (PNG bytes).
 pub fn read_thumbnail(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
-    let src = store::ZipSource::new(bytes)?;
-    let m = store::read_manifest(&src, &LoadOptions::default())?;
+    thumbnail_from_source(&store::ZipSource::new(bytes)?)
+}
+
+/// The embedded thumbnail (PNG bytes) from a seekable ZIP bundle.
+/// Bounds the archive length and ZIP metadata window by `max_archive_bytes`.
+pub fn read_thumbnail_seekable(reader: impl std::io::Read + std::io::Seek, max_archive_bytes: u64) -> Result<Option<Vec<u8>>> {
+    thumbnail_from_source(&store::SeekableZipSource::new(reader, max_archive_bytes)?)
+}
+
+fn thumbnail_from_source(src: &dyn ByteSource) -> Result<Option<Vec<u8>>> {
+    let m = store::read_manifest(src, &LoadOptions::default())?;
     match m.thumbnail {
         Some(p) => Ok(Some(src.get(&p, 64 << 20)?)),
         None => Ok(None),

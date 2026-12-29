@@ -1,4 +1,4 @@
-use super::{Document, ImageResource, TaggedBlock};
+use super::{Document, GlobalLayerMask, ImageResource, TaggedBlock};
 
 pub(crate) fn legacy_name(s: &str) -> Vec<u8> {
     craft_psd::resources::encode_legacy_name(s)
@@ -10,6 +10,22 @@ pub(crate) fn unicode_names_resource(names: &[&str]) -> Vec<u8> {
 
 pub(crate) fn pascal_names_resource(names: &[&str]) -> Vec<u8> {
     craft_psd::channel_resources::pascal_names(names.iter().copied())
+}
+
+/// The global layer mask info: the document's Layer Mask Display Options as an RGB colour with
+/// 16-bit components and the opacity in percent, kind 128 (use the per-layer setting) and the filler
+/// byte, as Photoshop writes it. A document without them keeps the empty record.
+pub(crate) fn global_layer_mask(doc: &Document) -> GlobalLayerMask {
+    let Some(o) = doc.mask_overlay else { return GlobalLayerMask::default() };
+    let mut data = vec![0, 0];
+    for v in o.color.to_rgb() {
+        data.extend_from_slice(&((v.clamp(0.0, 1.0) * 65535.0).round() as u16).to_be_bytes());
+    }
+    data.extend_from_slice(&[0, 0]);
+    let opacity = if o.opacity.is_finite() { (o.opacity.clamp(0.0, 1.0) * 100.0).round() as u16 } else { 50 };
+    data.extend_from_slice(&opacity.to_be_bytes());
+    data.extend_from_slice(&[128, 0]);
+    GlobalLayerMask { data }
 }
 
 pub(crate) fn guides_resource(doc: &Document) -> Vec<u8> {
@@ -47,7 +63,7 @@ pub(crate) fn path_resources(doc: &Document, warnings: &mut Vec<String>) -> Vec<
         out.push(ImageResource::new(WORK_PATH, path_to_records(wp, w, h).to_bytes()));
     }
     let raw_clip = doc.metadata.psd_resources.iter().find(|(id, _, _)| *id == CLIPPING_PATH);
-    let raw_name = raw_clip.map(|(_, _, d)| String::from_utf8_lossy(craft_psd::path::clipping_path_name(d).unwrap_or_default()).into_owned());
+    let raw_name = raw_clip.map(|(_, _, d)| crate::psd_import::clipping_path_name(d, doc));
     if let Some(c) = &doc.clipping_path
         && raw_name.as_deref() != Some(c.name.as_str())
     {
@@ -69,7 +85,7 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
     }
     // A preserved clipping-path resource is only valid while it names the current one.
     if id == crate::vector_map::CLIPPING_PATH {
-        let raw_name = String::from_utf8_lossy(craft_psd::path::clipping_path_name(data).unwrap_or_default());
+        let raw_name = crate::psd_import::clipping_path_name(data, doc);
         return doc.clipping_path.as_ref().is_some_and(|c| c.name == raw_name);
     }
     true
@@ -81,7 +97,9 @@ pub(crate) fn keep_imported_resource(doc: &Document, id: u16, data: &[u8]) -> bo
 pub(crate) fn imported_clipping_flatness_edit(doc: &Document) -> Option<f32> {
     let c = doc.clipping_path.as_ref()?;
     let (_, _, data) = doc.metadata.psd_resources.iter().rfind(|(id, _, data)| {
-        *id == crate::vector_map::CLIPPING_PATH && craft_psd::path::clipping_path_name(data).is_some_and(|name| c.name == String::from_utf8_lossy(name))
+        *id == crate::vector_map::CLIPPING_PATH
+            && craft_psd::path::clipping_path_name(data).is_some()
+            && c.name == crate::psd_import::clipping_path_name(data, doc)
     })?;
     (c.flatness != crate::vector_map::clipping_flatness(data)).then_some(c.flatness)
 }

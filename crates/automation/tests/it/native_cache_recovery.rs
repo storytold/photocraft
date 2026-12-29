@@ -78,3 +78,31 @@ fn an_explicit_pcraft_byte_open_still_requires_a_native_bundle() {
     assert!(matches!(files::open_bytes("Named.PCRAFT", &bytes), Err(photocraft_automation::AutomationError::Format(_))));
     assert!(files::open_bytes("Named.png", &bytes).unwrap().warnings.is_empty());
 }
+
+#[test]
+fn native_open_ignores_raw_defaults_when_a_layer_name_contains_the_development_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.png");
+    let mut doc = Document::new("Native", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 72.0;
+    let source = SmartSource::Linked { path: "outside.png".into() };
+    doc.layers.push(Layer::new(photocraft_io::raw::DEVELOPED_NOTE, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None))));
+    std::fs::write(&path, photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap();
+
+    let workspace = AuthorizedWorkspace::new(Some(dir.path()), None).unwrap();
+    for (mut headless, input) in [(Headless::trusted_local(), path.as_path()), (Headless::with_workspace(workspace), Path::new("renamed.png"))] {
+        headless
+            .session
+            .execute(
+                "prefs.set",
+                serde_json::json!({"values": {
+                    "rawDefaults.resolution": 300,
+                    "rawDefaults.openingDefault": "preset:Missing"
+                }}),
+            )
+            .unwrap();
+        let report = headless.open(input).unwrap();
+        assert_eq!(report["warnings"], serde_json::json!(photocraft_io::open_warnings(&doc)));
+        assert_eq!(headless.session.active().unwrap().doc.resolution_dpi, doc.resolution_dpi);
+    }
+}

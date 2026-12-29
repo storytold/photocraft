@@ -67,7 +67,9 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             contents_id: SmartContentsId::fresh(),
             vector_preview: None,
             raw_render_recipe: None,
+            svgz_as_vector: false,
             source: SmartSource::Embedded { file_name: "inner.png".into(), bytes: std::sync::Arc::new(vec![1, 2, 3, 4]) },
+            source_size: None,
             transform: Affine::IDENTITY,
             smart_filters: vec![SmartFilter {
                 command: "filter.cameraRaw".into(),
@@ -80,8 +82,11 @@ fn pcraft_roundtrips_camera_raw_smart_filter_params() {
             psd_raw: None,
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
+            interpolation: Default::default(),
+            drawn_interpolation: None,
             perspective: None,
         }),
     );

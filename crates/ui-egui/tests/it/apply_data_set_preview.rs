@@ -48,6 +48,7 @@ fn app() -> (Box<PhotocraftApp>, Layers) {
 }
 
 fn app_with(services: photocraft_ui_egui::Services) -> (Box<PhotocraftApp>, Layers) {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
     app.run("file.new", json!({"width": 64, "height": 48, "background": "white"})).unwrap();
     let (photo, badge, title) = app
@@ -439,6 +440,9 @@ fn saving_while_previewing_writes_the_document_itself() {
     let dir = std::env::temp_dir().join(format!("pc-apply-data-set-preview-{}-save", std::process::id()));
     a.session.active_mut().unwrap().path = Some(dir.join("own.psd").to_string_lossy().into_owned());
     a.run("layer.new.layer", json!({"name": "Work"})).unwrap();
+    // A save writes the document's mask overlay in; take it up front so `before` carries it too.
+    let index = a.session.active_index().unwrap();
+    a.session.own_mask_overlay(index);
     let mut h = harness(a);
     let before = doc(&h);
     open(&mut h);

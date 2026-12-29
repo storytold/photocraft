@@ -189,7 +189,7 @@ fn native_open_does_not_treat_developed_note_in_layer_name_as_raw() {
     std::fs::write(&path, &bundle).unwrap();
 
     let mut session = Session::new();
-    session.prefs.edit(|p| p.raw_defaults.resolution = 300.0);
+    session.edit_prefs(|p| p.raw_defaults.resolution = 300);
     session.execute("edit.colorSettings", json!({ "askOnMissing": true })).unwrap();
 
     let report = match session.start_open("native-note.pcraft", OpenSource::Bytes(Arc::new(bundle.clone()))).unwrap() {
@@ -207,7 +207,7 @@ fn native_open_does_not_treat_developed_note_in_layer_name_as_raw() {
     assert_eq!(smart_doc.resolution_dpi, 72.0, "Open as Smart Object must keep saved resolution");
 
     let mut direct = Session::new();
-    direct.prefs.edit(|p| p.raw_defaults.resolution = 300.0);
+    direct.edit_prefs(|p| p.raw_defaults.resolution = 300);
     file_cmds::open_bytes_as(&mut direct, "native-note.pcraft", &bundle, None, None).unwrap();
     assert_eq!(direct.active().unwrap().doc.resolution_dpi, 72.0);
 }

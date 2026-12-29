@@ -8,6 +8,7 @@ use photocraft_ui_egui::{PhotocraftApp, Tool};
 use serde_json::{Value, json};
 
 fn app() -> Box<PhotocraftApp> {
+    crate::longer_scratch_wait();
     let mut app = PhotocraftApp::new(Session::new(), Default::default());
     app.run("file.new", json!({"width": 64, "height": 48})).unwrap();
     app.sync_views();
@@ -69,6 +70,7 @@ fn assert_chip(app: &mut PhotocraftApp, label: &str) {
         match shape {
             Shape::Text(text) => text.galley.text() == label && rect.contains(text.pos),
             Shape::Vec(shapes) => shapes.iter().any(|shape| has_text(shape, rect, label)),
+            Shape::PaintChunk(shapes) => shapes.iter().map(|clipped| &clipped.shape).any(|shape| has_text(shape, rect, label)),
             _ => false,
         }
     }

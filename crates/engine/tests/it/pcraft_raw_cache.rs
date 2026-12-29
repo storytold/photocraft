@@ -127,6 +127,17 @@ fn doc_with_pcraft_raw_cache() -> Document {
     session.active().unwrap().doc.as_ref().clone()
 }
 
+/// What Place gives for the bundle of `doc` with all its caches: the pixels in the profile of the new document they go to.
+fn placed_with_caches(doc: &Document) -> Surface {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("with-caches.pcraft");
+    std::fs::write(&path, photocraft_format::save_to_bytes(doc, &Default::default()).unwrap()).unwrap();
+    let mut host = Session::new();
+    host.execute("file.new", json!({ "width": doc.size.width, "height": doc.size.height, "depth": doc.depth.bits() })).unwrap();
+    host.execute("file.placeEmbedded", json!({ "path": path, "scale": 100 })).unwrap();
+    raw_cache(host.active().unwrap().doc.layers.last().unwrap()).unwrap().clone()
+}
+
 fn raw_cache(layer: &Layer) -> Option<&Surface> {
     let LayerContent::Smart(smart) = &layer.content else { panic!("expected a Smart Object") };
     smart.cache.as_ref()
@@ -138,10 +149,10 @@ fn cooperative_place_yields_between_raw_cache_recoveries() {
     use photocraft_io::raw::decodes_on_this_thread;
 
     let mut doc = doc_with_pcraft_raw_cache();
-    let expected = raw_cache(&doc.layers[0]).unwrap().clone();
     for name in ["Second", "Third"] {
         doc.layers.push(Layer::new(name, doc.layers[0].content.clone()));
     }
+    let expected = placed_with_caches(&doc);
     for layer in &mut doc.layers {
         let LayerContent::Smart(smart) = &mut layer.content else { panic!("expected a RAW Smart Object") };
         smart.cache = None;
@@ -209,7 +220,7 @@ fn refreshing_a_compact_native_smart_object_keeps_its_recovered_raw_pixels() {
     placed.execute("file.new", json!({ "width": inner.size.width, "height": inner.size.height, "depth": inner.depth.bits() })).unwrap();
     placed.execute("file.placeEmbedded", json!({ "path": path, "scale": 100 })).unwrap();
     let placed_layer = placed.active().unwrap().doc.layers.last().unwrap();
-    assert_eq!(raw_cache(placed_layer).unwrap().read_region(bounds), initial.read_region(bounds));
+    assert_eq!(raw_cache(placed_layer).unwrap().read_region(bounds), placed_with_caches(&inner).read_region(bounds));
     let mut refreshed = outer.layers[0].clone();
     assert!(photocraft_engine::smart_cmds::refresh_layer(outer, &mut refreshed).unwrap());
     assert_eq!(raw_cache(&refreshed).unwrap().read_region(bounds), initial.read_region(bounds));
@@ -268,4 +279,8 @@ fn pcraft_save_keeps_raw_pixels_when_the_file_already_needs_recovery() {
     missing.cache = None;
     let selection = photocraft_io::raw::smart_object_cache_omissions(&doc, &Interrupt::NONE).unwrap();
     assert!(selection.is_empty(), "the same policy applies to a previously missing RAW cache");
+
+    let LayerContent::Smart(missing) = &mut doc.layers[1].content else { panic!("expected a Smart Object") };
+    missing.raw_render_recipe = None;
+    assert!(photocraft_io::raw::smart_object_cache_omissions(&doc, &Interrupt::NONE).unwrap().is_empty());
 }
