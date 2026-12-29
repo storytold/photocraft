@@ -225,6 +225,46 @@ fn dragging_all_filters_keeps_a_target_mask_the_user_touched() {
     assert_eq!(mask(&s, b), Some(kept), "a mask made from a selection is kept");
 }
 
+/// A sparse 16-bit mask whose default is 65500 of 65535: slightly gray, so it limits the filters of the object it is on.
+fn slightly_gray_mask() -> LayerMask {
+    let format = photocraft_color::PixelFormat::GRAY8.with_sample(photocraft_color::SampleType::U16);
+    LayerMask { surface: photocraft_raster::Surface::with_default(format, &[65500.0 / 65535.0]), ..LayerMask::reveal_all() }
+}
+
+#[test]
+fn dragging_all_filters_keeps_a_target_mask_that_is_only_almost_white() {
+    for copy in [false, true] {
+        let (mut s, a) = smart_session("rgb", 16);
+        s.execute("select.rect", json!({"x": 10, "y": 6, "width": 12, "height": 10})).unwrap();
+        s.execute(BLUR, json!({"radius": 3})).unwrap();
+        s.execute("select.deselect", json!({})).unwrap();
+        s.execute("layer.new.layer", json!({})).unwrap();
+        let b = s.active().unwrap().active_layer.unwrap();
+        s.edit("setup", |doc, _| {
+            let fmt = doc.pixel_format();
+            let color = photocraft_raster::from_rgba(&fmt, [0.0, 1.0, 0.0, 1.0]);
+            doc.layer_mut(b).unwrap().surface_mut().unwrap().fill_rect(Rect::new(4, 4, 30, 20), &color);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+        let b = s.active().unwrap().active_layer.unwrap();
+        s.execute(BLUR, json!({"radius": 2})).unwrap();
+        let gray = slightly_gray_mask();
+        assert_eq!(gray.surface.tile_count(), 0);
+        s.edit("gray mask", |doc, _| {
+            let LayerContent::Smart(sm) = &mut doc.layer_mut(b).unwrap().content else { panic!("not a smart object") };
+            sm.filter_mask = Some(gray.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(mask(&s, a).is_some_and(|m| m.value(2, 2) == 0.0), "a's mask comes from the selection");
+        s.execute("layer.smartFilter.transfer", json!({"from": a.0, "to": b.0, "copy": copy})).unwrap();
+        assert_eq!(filters(&s, b), 2, "copy {copy}");
+        assert_eq!(mask(&s, b), Some(gray), "copy {copy}: the almost white mask stays");
+    }
+}
+
 #[test]
 fn dragging_one_filter_leaves_the_target_mask_alone() {
     let (mut s, a, b) = two_smart_objects();

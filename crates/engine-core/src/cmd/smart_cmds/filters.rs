@@ -68,6 +68,15 @@ fn mask_from_selection(sel: &Surface) -> LayerMask {
     LayerMask { surface: sel.clone(), enabled: true, linked: true, density: 1.0, feather: 0.0 }
 }
 
+/// The first filter added without a selection brings a white (reveal-all) filter mask at the document's depth; a later
+/// filter never brings back a mask the user deleted.
+fn add_first_white_mask(sm: &mut SmartObject, selection: Option<&Surface>, depth: super::SampleType) -> Result<()> {
+    if selection.is_none() && sm.filter_mask.is_none() && sm.smart_filters.is_empty() {
+        sm.filter_mask = Some(crate::commands::mask_at_depth(LayerMask::reveal_all(), depth)?);
+    }
+    Ok(())
+}
+
 /// Appends a smart filter (from a `filter.*` command) and re-renders. A selection becomes the
 /// filter mask, as in Photoshop. Without a renderable source the filter is applied to the cached
 /// pixels (and still recorded).
@@ -96,13 +105,15 @@ pub(crate) fn add_smart_filter_in(
             && sm.filter_mask.is_none()
         {
             sm.filter_mask = Some(mask_from_selection(sel));
-        } else if selection.is_none() && sm.filter_mask.is_none() && sm.smart_filters.is_empty() {
-            // The first filter without a selection brings a white mask; a later one never brings back a deleted mask.
-            sm.filter_mask = Some(crate::commands::mask_at_depth(LayerMask::reveal_all(), doc_depth)?);
+        } else {
+            add_first_white_mask(sm, selection, doc_depth)?;
         }
         sm.smart_filters.push(sf);
         return refresh_filter_edit(doc, id, ctx);
     }
+    // The first filter's white mask is made here too, so Delete and Disable Filter Mask are available whether or not the
+    // source can be rendered.
+    add_first_white_mask(sm, selection, doc_depth)?;
     // Applied to the cache, not rendered from the source: a Blur Gallery filter's pins are fractions of the canvas, not
     // of the object, and it is recorded as such.
     let mut sf = sf;
@@ -186,8 +197,12 @@ fn edit_filters_excluding_then(
         s,
         label,
         move |doc, _, ctx| {
+            let keeps_cache = mask_edit_keeps_cache(doc, id, &edited)?;
             *smart_mut(doc, id)? = edited;
             crate::layer_multi_cmds::validate_mockup_dependencies(doc, id)?;
+            if keeps_cache {
+                return Ok(());
+            }
             refresh_filter_edit(doc, id, ctx)
         },
         move |s, ()| {
@@ -213,6 +228,21 @@ pub(super) fn add_filter_mask(s: &mut Session, p: &Value) -> Result<Value> {
         },
         move |()| json!({"layer": id.0}),
     )
+}
+
+/// Whether `edited` replaces smart object `id` without changing what a render would show, so the cached pixels stay as
+/// they are: only its filter mask differs, before and after neither mask hides anything of the filtered result
+/// ([`super::rendering::mask_limits`]), and the source cannot be rendered (a missing linked file), where the ordinary
+/// re-render would refuse. With a renderable source the edit re-renders as usual.
+fn mask_edit_keeps_cache(doc: &Document, id: LayerId, edited: &SmartObject) -> Result<bool> {
+    let old = smart(doc, id)?;
+    let limits = |m: &Option<LayerMask>| m.as_ref().is_some_and(super::rendering::mask_limits);
+    Ok(source_bytes(&doc.metadata, &old.source).is_none()
+        && old.source == edited.source
+        && old.smart_filters == edited.smart_filters
+        && old.filters_enabled == edited.filters_enabled
+        && !limits(&old.filter_mask)
+        && !limits(&edited.filter_mask))
 }
 
 fn refresh_filter_edit(doc: &mut Document, id: LayerId, ctx: &crate::jobs::JobCtx) -> Result<()> {
@@ -596,9 +626,9 @@ fn moved_filters(src: &SmartObject, index: Option<usize>) -> (Vec<photocraft_doc
 }
 
 /// A filter mask that still is the white one a smart object's first filter brings: enabled, no painted
-/// tiles, white default, full density, no feather.
+/// tiles, exactly white default, full density, no feather.
 fn is_untouched_white_mask(m: &LayerMask) -> bool {
-    m.enabled && m.density == 1.0 && m.feather == 0.0 && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v >= 0.999)
+    m.enabled && m.density == 1.0 && m.feather == 0.0 && m.surface.tile_count() == 0 && m.surface.default_pixel().first().is_some_and(|v| *v == 1.0)
 }
 
 /// The edit of a transfer on `doc`, up to the mockup dependency check: converts the target when it is not a smart
