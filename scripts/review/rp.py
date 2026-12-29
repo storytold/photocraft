@@ -41,7 +41,7 @@ sys.path.insert(0, HERE)
 import review as rv  # noqa: E402
 
 os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing blobs one by one
-CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
+CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000, "scripts": 150_000,
        "pr": 60_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
 # variables that point git at another repository than the one `-C` names
@@ -341,7 +341,8 @@ def lib_code(libs, hits, most):
             texts[path] = libs.git("show", f"{libs.new}:{path}") or ""
         it = next((i for i in items(texts[path]) if i[2] <= ln <= i[3]), None) if FN.match(text) or ITEM.match(text) else None
         a, z = (it[2], min(it[3], it[2] + 130)) if it else (max(1, ln - 8), ln + 14)
-        out.append(f"craft-libs {path}:{ln}\n" + "\n".join(f"{i:5} \t{x}" for i, x in enumerate(texts[path].splitlines(), 1) if a <= i <= z))
+        out.append(f"craft-libs {path}:{ln}\n" + "\n".join(f"{i:5} \t{x}" for i, x in enumerate(texts[path].splitlines(), 1) if a <= i <= z)
+                   + (f"\n(cut after line {z})" if it and it[3] > z else ""))
         last = (path, a, z)
         if len(out) == most:
             break
@@ -475,6 +476,7 @@ class Change:
         self.files = [f["path"] for f in m["files"] if not f["generated"]]
         self.h = hunks(rv.run("git", "diff", "-U0", "--no-renames", *ref))
         self.partly = []
+        self.left = []  # searches whose code did not fit into the question that asked for it
         self.gone = {}  # deleted Rust files: path -> old text
         # deleted files have no hunk entry (`+++ /dev/null`); they are shown whole (Rust) or as a diff (the rest), so they are not lost
         self.deleted = {f["path"] for f in m["files"] if not f["generated"] and f["add"] == "0" and not src.text(f["path"])}
@@ -705,7 +707,7 @@ def r_counts(ch):
         return
     went = f"the count went from {was.group()} to {now.group()}"
     card = ch.src.text("docs/scorecard.md")  # generated files are not in `ch.files`
-    if card and now.group() not in card:
+    if card and not re.search(rf"(?<!\d){now.group()}", card):
         yield p, 0, f"{went}, docs/scorecard.md does not say so: run `cargo xtask scorecard`"
     f = "crates/ui-egui/src/menus/parity.rs"
     floor = [re.search(r"\bFLOOR: usize = (\d+)", ch.src.text(f, r)) for r in (base, None)]
@@ -783,7 +785,7 @@ class Budget:
             self.cut.append(f"{title}: {len(out)} of {len(blocks)} blocks left out (size): " + ", ".join(x[:90] for x in out[:12]))
             if key in ("changed", "tests", "gone"):
                 self.unread += out
-            if key in ("docs", "libs"):
+            if key in ("docs", "scripts", "libs"):
                 self.partly += out
         if text:
             self.parts.append(f"\n# {title}\n" + "\n".join(text))
@@ -830,14 +832,17 @@ def pack(ch, rules, only=None):
     b.add("rules", "The repository's rules, as main has them",
           [f"\n## {p}\n{t}" for p in m.get("instructions", []) for t in [s.text(p, m.get("main") or m["merge_base"])]
            if t.strip() and not re.fullmatch(r"@\S*AGENTS\.md", t.strip())])
-    def whole(text, start=12_000, end=6_000):  # "Done when" stands at the end of an issue
+    def whole(text, name, start=12_000, end=6_000):  # "Done when" stands at the end of an issue
         rest = len(text) - start - end
+        if rest > 0:
+            b.partly.append(f"{name} ({rest:,} characters in its middle)")
         return text if rest <= 0 else f"{text[:start]}\n(cut: {rest} characters are not shown)\n{text[-end:]}"
 
     b.add("pr", "The change in the author's words (claims to check)",
-          [f"Title: {m['title']}\n\n{whole(m['body'])}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{whole(i['body'])}\n"
+          [f"Title: {m['title']}\n\n{whole(m['body'], 'the PR text')}\n"] + [f"\nIssue #{i['number']}: {i['title']}\n{whole(i['body'], 'issue #' + str(i['number']))}\n"
                                                              for i in m["issues"][:2]]
           + [f"\nIssue #{i['number']}: {i['title']} (its text is not shown)\n" for i in m["issues"][2:]])
+    b.partly += [f"issue #{i['number']}" for i in m["issues"][2:]]
     prod = [p for p in ch.rs if not is_test(p)]
     tests = [p for p in ch.rs if is_test(p)]
 
@@ -867,13 +872,17 @@ def pack(ch, rules, only=None):
         b.add("last", "The last review's findings, with the author's answer. The changed code above is only what was written since",
               [f"- #{x['id']} [{x['verdict']}] {x['path']}:{x['line']} {x['title']}\n  Trigger: {x['trigger']}\n  Answer: {x['answer']}"
                for x in m["after"]["findings"]])
-    docs = []
+    docs, scripts = [], []
     for p in ch.files:
         if p not in ch.rs and p not in ch.gone and (ch.h.get(p) or p in ch.deleted) and not p.endswith(".lock"):
             d = rv.run("git", "diff", "-U2", m["merge_base"], s.head, "--", p)
-            docs.append(f"\n## {p}\n" + d[:5000])
-            if len(d) > 5000:
-                b.partly.append(f"{p} (after its first 5,000 characters)")
+            code = p not in ch.deleted and not p.endswith((".md", ".txt", ".tsv", ".csv", ".json", ".svg", ".html", ".ftl", ".po"))
+            most = 50_000 if code else 5000  # code is read whole, texts in part
+            (scripts if code else docs).append(f"\n## {p}\n" + d[:most])
+            if len(d) > most:
+                b.partly.append(f"{p} (after its first {most:,} characters)")
+    if only is None:  # further parts hold what is left of the Rust code
+        b.add("scripts", "Changed scripts, workflows and settings", scripts)
     b.add("docs", "Other changed files", docs)
 
     b.add("libs", "craft-libs: what the moved pin brings in (part of this change)", s.libs().diff())
@@ -1247,25 +1256,30 @@ def ends(text):
     return (r"\b" if re.match(r"\w", text) else "") + re.escape(text) + (r"\b" if re.search(r"\w$", text) else "")
 
 
-def places(s, asked, **kw):
-    """(lines, note): the text with its quotes, else without them, else also inside longer names. The note says which."""
+def places(find, asked):
+    """(lines, note): the text with its quotes, else without them, else also inside longer names; the note says which.
+    `find(pattern, word)` gives the lines a pattern matches; every one of them holds `word`."""
     text = asked.strip()
     bare = text.strip("\"'`")
     quoted = bool(re.fullmatch(r'"[^"]+"', text))
-    rows = s.grep([text], **kw) if quoted else []
+    rows = find(re.escape(text), bare) if quoted else []
     if rows:
-        return rows, ""
-    rows = s.grep([ends(bare)], fixed=False, names=[bare], **kw)
-    if rows:
-        return rows, "\n(no line holds it with its quotes; these hold it without them)" if quoted else ""
-    return s.grep([bare], **kw), "\n(only inside longer names)"
+        return rows, "only with the quotes"
+    rows = find(ends(bare), bare)
+    return (rows, "nowhere with the quotes" if quoted else "") if rows else (find(re.escape(bare), bare), "only inside longer names")
+
+
+def held(rows, note, where="lines", most=0):
+    """The line under a search result that says how much there was."""
+    more = [x for x in (f"{most} shown" if most and len(rows) > most else "", note) if x]
+    return f"\n({len(rows)} {where} hold it{', ' * bool(more)}{', '.join(more)})" if rows else ""
 
 
 def readers(ch, text, most=12):
-    """Lines that hold `text`, outside tests first, each with its function's head and surroundings."""
+    """(lines that hold `text`, outside tests first, each with its function's head and surroundings; the note of `places`)."""
     s, out, last = ch.src, [], None
-    rows, note = places(s, text)
-    hits = sorted((h for h in rows if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
+    rows, note = places(lambda p, w: [h for h in s.grep([p], fixed=False, names=[w]) if not h[2].strip().startswith("//")], text)
+    hits = sorted(rows, key=lambda h: is_test(h[0]))
     for path, ln, _ in [h for h in hits if not is_test(h[0])][:most] or hits[:3]:
         if last and last[0] == path and ln <= last[1]:
             continue
@@ -1273,76 +1287,104 @@ def readers(ch, text, most=12):
         a, z = max(1, ln - 7), ln + 9
         out.append(f"{path}:{ln}" + (f" in fn {it[0]} ({it[2]}-{it[3]})" if it else "") + "\n" + excerpt(ch, path, a, z, mark=False))
         last = (path, z)
-    return "\n".join(out) + (f"\n({len(hits)} lines hold it){note}" if hits else "")
+    return "\n".join(out) + held(hits, note, most=len(out)), note
 
 
-def fetch(ch, needs, cap=70_000, seen=None, left=None):
-    """The code the passes asked for; `seen` collects the requests already answered, `left` those that did not fit."""
-    s, out, used, libs = ch.src, [], 0, None
+SHOW = re.compile(r"show\s+(?:craft-libs[\s:]+)?(\S+?)[\s:]+(\d+)(?:\s*[-,]\s*(\d+))?")
+
+
+def show(ch, path, first, last, printed):
+    """The lines of a file, here or in craft-libs, which `printed` ({path: line numbers}) does not hold yet, at most 161 of them; adds them there."""
+    s, libs, (first, last) = ch.src, ch.src.libs(), sorted((first, last))
+    if not s.text(path):
+        found = [f for f in rv.run("git", "ls-files", check=False).splitlines() if f.endswith("/" + path)]
+        if len(found) > 1:
+            return "(several files have this name: " + ", ".join(found[:12]) + (" and more" if found[12:] else "") + ")"
+        path = found[0] if found else path
+    here = bool(s.text(path))
+    rows = s.lines(path) if here else (libs.git("show", f"{libs.new}:{path}") or "").splitlines() if libs.ok else []
+    if not rows:
+        return "(no such file)" if libs.ok else "(no such file here; craft-libs is not available at the pinned commit)"
+    want = range(max(first, 1), min(last, len(rows)) + 1)
+    new = [n for n in want if n not in printed[path]]
+    if not new:
+        return "(shown above)" if want else f"({path} has {len(rows)} lines)"
+    out, now = [], new[:161]
+    for n in now:  # runs of lines that follow each other
+        if out and out[-1][1] == n - 1:
+            out[-1][1] = n
+        else:
+            out.append([n, n])
+    printed[path].update(now)
+    text = "\n".join(excerpt(ch, path, a, z, mark=False) if here else "\n".join(f"{n:5} \t{rows[n - 1]}" for n in range(a, z + 1)) for a, z in out)
+    return text + ("\n(the other lines of this range are shown above)" if len(new) < len(want) else "") + (f"\n(cut after line {now[-1]})" if new[161:] else "")
+
+
+def look_up(ch, q):
+    """The answer to a `fn`, `grep` or `readers` request."""
+    s, t = ch.src, ""
+    kind, _, text = q.partition(" ")
+    if kind not in ("fn", "grep", "readers"):  # a bare name
+        kind, text = "readers", q
+    if not re.search(r"\w", text):
+        return "(no text to search for)"
+    libs = s.libs()
+    in_libs = "and the pinned craft-libs" if libs.ok else "; craft-libs is not available at the pinned commit"
+    if kind == "fn":
+        name = re.sub(r"\W.*", "", text.strip().split("::")[-1])
+        rows = s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])
+        for path, ln, _ in rows:
+            if t.count("\n## ") == 2:
+                break
+            it = next((i for i in items(s.text(path)) if i[0] == name and i[2] <= ln <= i[3]), None)
+            if it:
+                t += f"\n## {path}:{it[2]}-{it[3]}\n" + excerpt(ch, path, it[2], min(it[3], it[2] + 130), mark=False) + "\n"
+                t += f"(cut after line {it[2] + 130})\n" if it[3] > it[2] + 130 else ""
+        if rows[2:] or not t:
+            t += f"(it stands in {', '.join(f'{a}:{b}' for a, b, _ in rows[:12])}{' and more' if rows[12:] else ''})" if rows else ""
+        return t or lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3) or f"(no such function in the Rust files of crates and apps {in_libs})"
+    if kind == "readers":
+        t, note = readers(ch, text)
+    else:
+        rows, note = places(lambda p, w: s.grep([p], fixed=False, names=[w], paths=("crates", "apps", "docs")), text)
+        t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:25]) + held(rows, note, most=25)
+    if not t.strip() or "longer" in note:  # the whole name may stand in craft-libs at the pinned rev
+        rows, note = places(lambda p, w: [h for h in libs.grep(p) if kind == "grep" or not h[2].strip().startswith("//")], text)
+        if rows and (not t.strip() or "longer" not in note):
+            code = lib_code(libs, rows, 8) if kind == "readers" else "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:15])
+            t += ("\n" if t else "") + code + held(rows, note, "lines of craft-libs", 8 if kind == "readers" else 15)
+    elif re.fullmatch(r"\W*(?:pub )?(?:struct |enum |trait |fn )?[A-Z]\w+(?:::\w+)?\W*", text):
+        # used here, defined in the library: the definition decides more often than the uses
+        names = re.findall(r"\b([A-Z]\w+)(?:::(\w+))?", text)[0]
+        pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
+        if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
+            t += "\n" + lib_code(libs, libs.grep(pat), 3) + "\n(of craft-libs only the definition was looked for)" * libs.ok
+    else:
+        t += "\n(craft-libs was not searched)" if libs.ok else "\n(craft-libs is not available at the pinned commit)"
+    docs = ", apps and docs" if kind != "readers" else " and apps"
+    return t if t.strip() else f"(nothing found; searched: Rust, shader, toml and md files of crates{docs} {in_libs})"
+
+
+def fetch(ch, needs, cap=70_000, seen=None):
+    """The code the passes asked for; `seen` collects the requests already answered. What does not fit is noted in `ch.left`."""
+    out, used, printed = [], 0, collections.defaultdict(set)
     seen = set() if seen is None else seen
     asked = set()  # in this call: a request that did not fit is not answered twice, and stays open for a later call
-    shown = []  # (path, from, to) of the ranges in this call
     # exact places first: a broad search must not take their room
     for q in sorted((q.strip().strip("`") for q in needs), key=lambda q: not q.startswith(("show ", "fn "))):
         if q in seen or q in asked:
             continue
         asked.add(q)
-        t = ""
-        m = re.match(r"show\s+(\S+?)[\s:]+(\d+)\s*[-,]\s*(\d+)", q)
-        first, last = (int(m.group(2)), min(int(m.group(3)), int(m.group(2)) + 160)) if m else (0, 0)
-        if m and any(p == m.group(1) and a <= first and last <= z for p, a, z in shown):
-            continue
-        if m:
-            path = m.group(1)
-            if not s.text(path):
-                c = [f for f in rv.run("git", "ls-files", check=False).splitlines() if f.endswith("/" + path)]
-                path = c[0] if len(c) == 1 else path
-            t = excerpt(ch, path, first, last, mark=False)
-        elif q.startswith("fn "):
-            name = re.sub(r"\W.*", "", q[3:].strip().split("::")[-1])
-            all_of = s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])
-            for path, ln, _ in all_of[:2]:
-                it = next((i for i in items(s.text(path)) if i[0] == name and i[2] <= ln <= i[3]), None)
-                if it:
-                    t += f"{path}:{it[2]}-{it[3]}\n" + excerpt(ch, path, it[2], min(it[3], it[2] + 130), mark=False) + "\n"
-            if t and all_of[2:]:
-                t += f"(also in {', '.join(f'{a}:{b}' for a, b, _ in all_of[2:12])}{' and more' if all_of[12:] else ''})"
-        elif q.startswith("grep "):
-            rows, note = places(s, q[5:], paths=("crates", "apps", "docs"))
-            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:25]) + (f"\n({len(rows)} lines hold it, 25 shown)" if rows[25:] else "") + (note if rows else "")
-        elif q.startswith("readers "):
-            t = readers(ch, q[8:])
-        if not t.strip():  # not in this repository: look in craft-libs at the pinned rev
-            libs = s.libs()
-            if m:
-                t = libs.show(m.group(1), first, last)
-            elif q.startswith("fn "):
-                t = lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3)
-            elif q.startswith("readers "):
-                rows = libs.grep(ends(q[8:].strip().strip("\"'`")))
-                t = lib_code(libs, rows, 8) + (f"\n({len(rows)} lines of craft-libs hold it)" if rows else "")
-            else:
-                t = "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in
-                              libs.grep(re.escape(q.split(" ", 1)[-1].strip().strip("\"'`")))[:15])
-        elif q.startswith(("grep ", "readers ")) and re.fullmatch(r"\W*(?:pub )?(?:struct |enum |trait |fn )?[A-Z]\w+(?:::\w+)?\W*", q.split(" ", 1)[1]):
-            # used here, defined in the library: the definition decides more often than the uses
-            libs = s.libs()
-            names = re.findall(r"\b([A-Z]\w+)(?:::(\w+))?", q.split(" ", 1)[1])[0]
-            pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
-            if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
-                t += "\n" + lib_code(libs, libs.grep(pat), 3)
-        t = t or "(nothing found; searched: Rust, shader, toml and md files of crates and apps, for `grep` also docs, and the pinned craft-libs)"
+        m, before = SHOW.match(q), {p: set(n) for p, n in printed.items()}
+        t = show(ch, m.group(1), int(m.group(2)) - (0 if m.group(3) else 20), int(m.group(3) or int(m.group(2)) + 40), printed) if m else "(write `show <path> <from>-<to>`)" if q.startswith("show ") else look_up(ch, q)
         if used + len(t) > cap:
+            printed = collections.defaultdict(set, before)
             out.append(f"\n## {q}\n(left out, size)")
-            if left is not None:
-                left.append(q)
+            ch.left.append(q)
             if len(t) > cap:  # too large for any call: do not ask again
                 seen.add(q)
             continue
         seen.add(q)
-        if m:
-            shown.append((m.group(1), first, last))
-            t += f"\n(cut after line {last})" if last < int(m.group(3)) else ""
         used += len(t)
         out.append(f"\n## {q}\n{t}")
     return "".join(out)
@@ -1502,7 +1544,8 @@ def one_part(ch, out, effort, model, settle):
         texts["trim"] = TRIM
     if not after:
         texts["Altered"] = ALTERED
-    texts["Joins"] = JOINS
+    if settle:
+        texts["Joins"] = JOINS
     names = list(texts)
     first, cost[names[0]] = ask(out, texts[names[0]] + ASK_TAIL, "findings", effort, model)  # writes the cache
     with cf.ThreadPoolExecutor(9) as ex:
@@ -1519,7 +1562,7 @@ def one_part(ch, out, effort, model, settle):
     for src, name, head, title in (("Altered", "More", MORE, "Altered guarantees"), ("Joins", "Joined", JOINED, "What the change plugs into")):
         rows = far_from.get(src)
         if settle and rows:
-            far = fetch(ch, [q for f in rows for q in f["need"][:4]], 95_000, left=ch.left)
+            far = fetch(ch, [q for f in rows for q in f["need"][:4]], 95_000)
             asks.append((name, head + known + f"\n\n# {title}\n" + "\n".join(f"- {f['title']} ({f['trigger']}) {f['why']}" for f in rows)
                          + "\n\n# Code found for them\n" + far + ASK_TAIL))
     with cf.ThreadPoolExecutor(2) as ex:
@@ -1586,8 +1629,7 @@ def write_result(ch, out, rules, res, found, cost):
     if ch.broken:
         md.append("**Fixed rules that did not run to the end:** " + "; ".join(ch.broken) + "\n")
     if ch.left:
-        md.append(f"**Searches whose code did not fit** (what they would have shown was not judged): {', '.join(f'`{q}`' for q in ch.left[:12])}"
-                  + (f" and {len(ch.left) - 12} more" if len(ch.left) > 12 else "") + "\n")
+        md.append("**Searches whose code did not fit** (at least one question was judged without it): " + ", ".join(f"`{q}`" for q in dict.fromkeys(ch.left)) + "\n")
     libs = ch.src.libs()
     if not libs.ok:
         md.append("**craft-libs was not found at the pinned commit**, so findings that depend on it are unproven (see `RP_CRAFT_LIBS` in SKILL.md).\n")
@@ -1599,7 +1641,7 @@ def write_result(ch, out, rules, res, found, cost):
                   "<the line that makes it impossible>` or `<id> left <why, as the PR body says it>`. Then `rp.py run <out2> local --after "
                   f"{out} --body FILE` reviews the fixes.\n")
     groups = [("Answer each of these", ask_for), ("True but trivial: chosen, at the very edge, or there before (take what costs a line)", [x for x in res if x["verdict"] == "confirmed" and x not in ask_for]),
-              ("Not proven, and small or only about a test (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
+              ("Not proven, and trivial or only about a test or words (nobody found the deciding code; most of these are wrong)", [x for x in res if x["verdict"] == "open" and x not in ask_for]),
               ("Refuted (reopen one when its reason does not hold)", [x for x in res if x["verdict"] == "refuted"])]
     for name, rows in groups:
         md.append(f"\n## {name} ({len(rows)})\n")

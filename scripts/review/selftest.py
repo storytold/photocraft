@@ -1,6 +1,7 @@
 """selftest: the parts of rp.py without a model call, on a small repository made here. python3 -I selftest.py"""
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -149,7 +150,10 @@ git("commit", "-qm", "counts")
 git("update-ref", "refs/remotes/origin/main", "HEAD")
 put(COUNT, "**6 of 9 menu items live (66.7%).**\n")
 put(FLOOR, "pub const FLOOR: usize = 5;\nconst HEADLESS: u32 = 2;\n")
-put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\npub fn farther() {}\n")
+put("crates/a/src/far.rs", "pub fn calls_far() -> u32 {\n    far()\n}\npub fn long() {\n" + "    far();\n" * 200 + "}\n")
+put("crates/a/src/aa.rs", "pub fn farther() {}\n// a comment names Widg\nstruct WidgetBox;\n")
+put("scripts/long.py", "".join(f"x{i} = {i}\n" for i in range(3_000)))
+git("add", "scripts")
 
 
 def hits(name):
@@ -158,15 +162,40 @@ def hits(name):
 
 ch, pack = prep(os.path.join(d, "o8"))
 check("a scorecard and a FLOOR left behind are named", hits("generated-counts") == [(COUNT, 0), (FLOOR, 0)])
-left = []
-got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"], left=left)
-check("the code a change plugs into is found, exact places first and once", got.index("## show") < got.index("## readers far") and got.count("## show") == 1
-      and "far.rs:2 in fn calls_far" in got and not left)
+check("a script is in the pack whole", "+x2999 = 2999" in pack and not any("long.py" in x for x in ch.partly))
+got = rp.fetch(ch, ["readers far", "fn calls_far", "show crates/a/src/far.rs 1-3", "show crates/a/src/far.rs 2-3"])
+check("the code a change plugs into is found, exact places first", got.index("## show") < got.index("## readers far")
+      and "far.rs:2 in fn calls_far" in got and not ch.left)
 check("a search for a name does not find longer names", "lines hold it" in got and "farther" not in got)
-rp.fetch(ch, ["fn calls_far"], cap=5, left=left)
-check("a search that falls back says so", "without them" in rp.fetch(ch, ['readers "far"']) and "only inside longer names" in rp.fetch(ch, ["readers arthe"]))
+check("a search that falls back says so", "nowhere with the quotes" in rp.fetch(ch, ['readers "far"']) and "only inside longer names" in rp.fetch(ch, ["readers arthe"]))
+check("a name that stands only in a comment is searched inside longer names", "struct WidgetBox" in rp.fetch(ch, ["readers Widg"]))
+got = rp.fetch(ch, ["show crates/a/src/far.rs 1-20", "show crates/a/src/far.rs 10-30"])
+check("lines of overlapping ranges are shown once", all(len(re.findall(rf"(?m)^\s*{n}\b", got)) == 1 for n in (1, 9, 10, 20, 21, 30)))
 check("a shortened range says so", "(cut after line 161)" in rp.fetch(ch, ["show crates/a/src/far.rs 1-200"]))
-check("a search that did not fit is reported", left == ["fn calls_far"])
+check("a range shown already is not printed again, and a file's end is no cut", "(shown above)" in rp.fetch(ch, ["show crates/a/src/aa.rs 1-3", "show crates/a/src/aa.rs 1-900"]) and "cut after" not in rp.fetch(ch, ["show crates/a/src/aa.rs 1-900"]))
+check("the rest of a long range follows", "  162 \t" in rp.fetch(ch, ["show crates/a/src/far.rs 1-161", "show crates/a/src/far.rs 1-200"]))
+got = rp.fetch(ch, ["show crates/a/src/far.rs 11-171", "show crates/a/src/far.rs 172-190", "show crates/a/src/far.rs 1-195"])
+check("only the new lines around a shown range are printed, all of them", all(len(re.findall(rf"(?m)^\s*{n} \t", got)) == 1 for n in range(1, 196)) and "cut after" not in got)
+check("a request without a verb or a text is answered as such", "struct WidgetBox" in rp.fetch(ch, ["WidgetBox"]) and "no text" in rp.fetch(ch, ["readers "]) and "    1 \t" in rp.fetch(ch, ["show crates/a/src/aa.rs 2"]))
+
+
+class Shared:
+    """Stands for craft-libs: a whole name that this repository has only inside longer names."""
+    ok, new, code = True, "x", "pub fn draw(widg: bool) {\n    if Widg {}\n}\n"
+
+    def grep(self, pat):
+        return [("crates/w.rs", n, x) for n, x in enumerate(self.code.splitlines(), 1) if re.search(pat, x)]
+
+    def git(self, *a):
+        return self.code if a[1] == "x:crates/w.rs" else None
+
+
+libs, ch.src.libs = ch.src.libs, Shared
+check("a whole name in craft-libs is found beside longer names here", all(x in rp.fetch(ch, ["readers Widg"]) for x in ("struct WidgetBox", "if Widg {}", "1 lines of craft-libs")))
+check("a craft-libs file is shown, once", rp.fetch(ch, ["show crates/w.rs 1-3", "show craft-libs crates/w.rs 1-2"]).count("if Widg") == 1)
+ch.src.libs = libs
+rp.fetch(ch, ["fn calls_far"], cap=5)
+check("a search that did not fit is noted", ch.left == ["fn calls_far"])
 put("docs/scorecard.md", "**6 of 9 menu items live**\n")
 put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
 ch, pack = prep(os.path.join(d, "o9"))
@@ -193,8 +222,18 @@ def answer(out, text, key, *_):
 rp.ask, ch.left = answer, []
 try:
     rp.one_part(ch, os.path.join(d, "o9"), "low", "none", True)
+    fetch = rp.fetch
+    rp.fetch = lambda ch, needs, cap=0, seen=None: fetch(ch, needs, 5, seen)
+    finding = {"path": A, "line": 1, "title": "t", "trigger": "x", "why": "w", "need": ["fn calls_far"], "kind": "behaviour", "severity": "minor", "confidence": "high", "pass": "paths"}
+    rp.decide(ch, os.path.join(d, "o9"), "low", "none", [finding], {}, True)
+    rp.fetch = fetch
 finally:
     rp.ask = real
+check("a search of the settling question that did not fit is reported", set(ch.left) == {"fn calls_far"})
+rp.write_result(ch, os.path.join(d, "o9"), [], [], [], {})
+with open(os.path.join(d, "o9", "result.md"), encoding="utf-8") as f:
+    text = f.read()
+check("result.md names it, and the texts that were cut", "did not fit" in text and "`fn calls_far`" in text and "issue #1 (" in text)
 second = asked.get(rp.JOINED[:40], "")
 check("the code of a place the change plugs into reaches the question that judges it", "far is used" in second and "pub fn calls_far" in second)
 git("add", "-A")

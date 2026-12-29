@@ -123,7 +123,7 @@ frame; mask unlinked or disabled, vector mask; empty layer; several selected.
   About 80 confirmed findings were about text that did not match the code. Re-read it after the last fix, not before.
 - State what the PR leaves out and which behaviour of main it changes on purpose.
 - Every number or case the issue states ("measured", "not measured") against the code. Not measured keeps today's
-  behaviour, unless the issue says otherwise for it (32178: "They follow the same rule here"): name the line that keeps each of those cases out.
+  behaviour, unless the issue says otherwise for it (32178: "They follow the same rule here"): follow each of those cases through the change and compare the result with before.
 - In `ui-egui` a text the user sees goes through `tl!`, also the text of an `Err` that ends in the status bar.
 - Accessibility (AGENTS.md 21): role, translated name, state, keyboard focus, contrast in every theme, announcement of
   a change away from focus.
