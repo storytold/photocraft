@@ -1186,8 +1186,8 @@ fn desaturate_equalize_enabled(s: &Session, id: &str) -> std::result::Result<(),
 /// the one `"layer"` names), as in the reference application. Smart filters a document already
 /// holds still render through [`adjust_as_filter`]. Other pixel targets keep [`has_adjustable`]'s
 /// layer check, on the layer the call names; an alpha channel or Quick Mask keeps
-/// [`has_adjustable`]. `None` for any other command, and for a layer mask or a filter mask (not
-/// measured), which keep their own checks.
+/// [`has_adjustable`], and so does a layer mask (not measured). `None` for any other command, and
+/// for a filter mask (not measured), which keeps its own checks.
 pub(crate) fn desaturate_equalize_enabled_with(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
     use crate::channel_cmds::Target;
     let label = match id {
@@ -1196,7 +1196,9 @@ pub(crate) fn desaturate_equalize_enabled_with(s: &Session, id: &str, p: &Value)
         _ => return None,
     };
     match crate::channel_cmds::target_of(p) {
-        Target::Mask | Target::FilterMask => None,
+        // A layer mask the call names keeps the check it had before, not the panel's pixel target.
+        Target::Mask => Some(has_adjustable(s)),
+        Target::FilterMask => None,
         Target::Alpha(_) | Target::QuickMask => Some(has_adjustable(s)),
         Target::Pixels if matches!(smart_pixel_target(s, p), Ok(Some(_))) => Some(Err(format!("{label} is not available on a smart object"))),
         Target::Pixels => Some(adjustable_layer_ok(s, crate::commands::layer_param(s, p).ok())),
