@@ -395,6 +395,23 @@ fn selected_target(s: &Session, p: &Value, fits: impl Fn(&Layer) -> bool) -> Val
     p.insert("layer".into(), json!(target.id.0));
     Value::Object(p)
 }
+/// Refresh each stack that uses the changed Exposure curve, including inside groups and on
+/// hidden layers that may be shown later. A failed redraw must abort the profile edit.
+pub(crate) fn refresh_exposure_filters(doc: &mut Document) -> Result<()> {
+    let mut ids = Vec::new();
+    for (_, _, layer) in doc.walk() {
+        let LayerContent::Smart(sm) = &layer.content else { continue };
+        if sm.filters_enabled && sm.smart_filters.iter().any(|f| f.visible && f.command == "image.adjustments.exposure") {
+            filters::refuse_kept_filter(sm, None)?;
+            ids.push(layer.id);
+        }
+    }
+    for id in ids {
+        refresh_or_fail(doc, id)?;
+    }
+    Ok(())
+}
+
 fn linked_layers(doc: &Document) -> Vec<LayerId> {
     let embedded = photocraft_io::linked::embedded_uuids(&doc.metadata);
     doc.walk()
