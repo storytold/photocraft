@@ -197,7 +197,7 @@ impl crate::DocState {
         self.path = Some(path);
         self.source_filename = None;
         self.saved_revision = self.revision;
-        self.saved_channels = self.doc.channel_ids();
+        self.saved_channels = crate::doc_state::channels_by_name(&self.doc);
         self.file_in_question = false;
         self.before.saved = self.doc.canvas_state;
         renamed
