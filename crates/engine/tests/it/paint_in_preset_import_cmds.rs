@@ -77,10 +77,10 @@ fn a_replaced_groups_presets_are_forgotten_by_other_tools() {
     let mut s = Session::new();
     let data = photocraft_paint::tile::b64_encode(&abr_v2());
     s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy"})).unwrap();
-    s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into()), ("Pencil".into(), "Hard Round".into())];
+    s.tools.tool_presets = vec![("Eraser".into(), "9 px Round".into(), 0), ("Pencil".into(), "Hard Round".into(), 0)];
     s.execute("brush.presets.importAbr", json!({"data": data, "group": "Legacy", "replace": true})).unwrap();
     assert!(photocraft_paint::presets::find(&s.tools.presets, "9 px Round").is_some(), "re-imported under the same name");
-    let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n)| format!("{t}:{n}")).collect();
+    let refs: Vec<_> = s.tools.tool_presets.iter().map(|(t, n, _)| format!("{t}:{n}")).collect();
     assert_eq!(refs, ["Pencil:Hard Round"], "the built-in Hard Round stays; the replaced 9 px Round is forgotten");
 }
 

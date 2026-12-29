@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Colors",
             [],
             None,
-            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1 by default),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"foregroundHsb":[h,s,b]? (H 0..360, S and B 0..100 the foreground was picked as: the Color Picker reopens on them while the colour is unchanged, so black keeps its hue),"backgroundHsb":same?,"foregroundLab":[l,a,b]? (L 0..100, a and b -128..127 the foreground was picked as in a Lab document: the Color Picker reopens on them while the colour is unchanged),"backgroundLab":same?,"exactRgb":bool? (preserve finite RGB array components with a 32-bit document active; alpha stays clamped)}"##,
+            r##"{"foreground":"#rrggbb"|[r,g,b,a?]? (components 0..1; values outside are clamped to 0..1 by default),"background":same?,"foregroundCmyk":[c,m,y,k]? (inks 0..1 the foreground was picked as: a CMYK document is filled with exactly these),"backgroundCmyk":same?,"foregroundHsb":[h,s,b]? (H 0..360, S and B 0..100 the foreground was picked as: the Color Picker reopens on them while the colour is unchanged, so black keeps its hue),"backgroundHsb":same?,"foregroundLab":[l,a,b]? (L 0..100, a and b -128..127 the foreground was picked as in a Lab document: the Color Picker reopens on them while the colour is unchanged, and Edit › Fill writes exactly these into a Lab document where the foreground is opaque and the fill covers the pixel fully at 100 % opacity; soft edges and partial opacity mix them with the pixels beneath),"backgroundLab":same?,"exactRgb":bool? (preserve finite RGB array components with a 32-bit document active; alpha stays clamped)}"##,
             always,
             |s, p| {
                 let exact_rgb = p.get("exactRgb").and_then(Value::as_bool) == Some(true);
@@ -82,8 +82,9 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!("tools.defaultColors", "Default Foreground and Background Colors", [], Some("D"), "{}", always, |s, _| {
             // Quick Mask resets its own pair, regardless of which channel or layer mask is targeted.
+            // Every ink together resets to black over white, one channel to white over black (#28469).
             let [foreground, background] =
-                if !s.tools.quick_mask_on && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
+                if !s.tools.session_pair_shown() && s.tools.mask_swatches_active() { crate::ToolState::MASK_COLORS } else { crate::ToolState::PIXEL_COLORS };
             s.tools.foreground = foreground;
             s.tools.background = background;
             s.tools.clear_role_cmyk(0);
