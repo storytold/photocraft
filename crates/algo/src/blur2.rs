@@ -157,21 +157,31 @@ pub(crate) fn shape_blur(src: &Image, out: Rect, ctx: &Ctx, radius: f32, shape: 
     crate::shape_blur::Prepared::new(radius, shape).run(src, out, ctx)
 }
 
+/// `kernel` run by run and pixel by pixel.
 #[cfg(test)]
-fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, spans: &Spans) -> Vec<f32> {
+fn conv_spans(src: &Image, out: Rect, ctx: &Ctx, kernel: &crate::shape_blur::Prepared) -> Vec<f32> {
     let n = src.ch;
     let win = src.rect;
     let (ww, wh) = (win.width() as usize, win.height() as usize);
     let p = premul_window(src, win, ctx.alpha);
     let pre = Prefix::new(&p, ww, wh, n);
-    let mut acc = [0.0f64; MAXC];
+    let (runs, weights) = kernel.runs();
+    let mut part = [0.0f64; MAXC];
     let mut px = [0.0f32; MAXC];
+    let mut run = Spans { rows: vec![(0, 0, 0)], count: 1.0 };
     let mut res = Vec::with_capacity(out.width() as usize * out.height() as usize * n);
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
-            pre.mean(spans, x - win.x0, y - win.y0, &mut acc);
+            let mut acc = [0.0f64; MAXC];
+            for (span, weight) in runs.rows.iter().zip(&weights) {
+                run.rows[0] = *span;
+                pre.mean(&run, x - win.x0, y - win.y0, &mut part);
+                for (a, v) in acc.iter_mut().zip(&part).take(n) {
+                    *a += v * weight;
+                }
+            }
             for (p, a) in px.iter_mut().zip(&acc).take(n) {
-                *p = *a as f32;
+                *p = (*a / runs.count) as f32;
             }
             unpremul_px(&mut px[..n], ctx.alpha);
             res.extend_from_slice(&px[..n]);

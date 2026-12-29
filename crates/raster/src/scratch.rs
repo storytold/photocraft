@@ -233,6 +233,17 @@ fn drop_oldest<T>(list: &mut FreeList<T>, cap: usize) -> Option<Vec<T>> {
     Some(v)
 }
 
+/// Queue `e` to be freed once the lock is released. The queue grows fallibly: when even that
+/// small allocation fails, `e` is freed at once instead (freeing never allocates), so an
+/// eviction cannot abort the process under memory pressure.
+fn defer_free(evicted: &mut Vec<Evicted>, e: Evicted) {
+    if evicted.try_reserve(1).is_ok() {
+        evicted.push(e);
+    } else {
+        drop(e);
+    }
+}
+
 impl Pool {
     /// Remove the buffer returned longest ago, of any type. `None` when the pool is empty.
     fn evict_oldest(&mut self) -> Option<Evicted> {
@@ -316,7 +327,7 @@ fn pop<T: Pooled>(len: usize, slack: usize) -> Option<Vec<T>> {
                 let target = RETAINED.load(Ordering::Relaxed).saturating_sub(need).max(MISS_FLOOR.load(Ordering::Relaxed));
                 while RETAINED.load(Ordering::Relaxed) > target {
                     match pool.evict_oldest() {
-                        Some(e) => evicted.push(e),
+                        Some(e) => defer_free(&mut evicted, e),
                         None => break,
                     }
                 }
@@ -395,7 +406,7 @@ pub fn give<T: Pooled>(v: Vec<T>) {
         start_idle_release();
         while RETAINED.load(Ordering::Relaxed).saturating_add(bytes) > budget {
             match pool.evict_oldest() {
-                Some(e) => evicted.push(e),
+                Some(e) => defer_free(&mut evicted, e),
                 None => break,
             }
         }
