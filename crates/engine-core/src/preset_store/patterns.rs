@@ -17,7 +17,7 @@
 //! Built-in patterns are never written. A pattern file or index that fails to load is left on
 //! disk untouched and never overwritten or deleted; a missing index is an empty library.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{ColorTable, Pattern};
@@ -128,9 +128,10 @@ pub(super) struct PatternFiles {
     pub index_skipped: bool,
     /// Pattern files that failed to load: never written or deleted.
     pub skipped: HashSet<String>,
-    /// Patterns that couldn't be written (too large, I/O error): not retried this session, so
-    /// one failure is one warning.
-    pub failed: HashSet<String>,
+    /// Patterns that couldn't be written (too large, I/O error), by id, with their revision
+    /// ([`PatternLibrary::revs`]) then: not retried this session until the user brings in new
+    /// pixels for them, so one failure is one warning.
+    pub failed: HashMap<String, u64>,
     pub pixels_rev: u64,
     pub pending_removals: HashSet<String>,
 }
@@ -359,14 +360,17 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     for e in want {
         // A pattern that failed once this session is not encoded and tried again on every sync, and
         // its saved entry stays as it was: the files on disk still hold the old pixels.
-        let failed = files.failed.contains(&e.id);
+        let rev = library.revs.get(&e.id).copied().unwrap_or(0);
+        let failed = files.failed.get(&e.id) == Some(&rev);
         // Already on disk (a preview in the library included: its pixels never left the disk).
         if files.skipped.contains(&e.file) || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed) || library.stored.contains_key(&e.id))) {
             written.push(e);
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        let owned = have.contains(e.id.as_str()) || reclaimed.contains(&e.file);
+        // Each file on its own: a removal may have failed for the preview alone.
+        let owned = |f: &str| have.contains(e.id.as_str()) || reclaimed.contains(f);
+        let owned = Owned { file: owned(&e.file), preview: owned(&preview_name(&e.id)) };
         let result = if failed { Err(None) } else { write_pattern(backend, p, &e, owned).map_err(Some) };
         match result {
             Ok(()) => written.push(e),
@@ -381,7 +385,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
                 }
                 if let Some(err) = err {
                     warnings.push(err);
-                    files.failed.insert(e.id);
+                    files.failed.insert(e.id, rev);
                 }
             }
         }
@@ -443,7 +447,14 @@ pub(super) fn hide_deleted_builtins(library: &mut PatternLibrary, files: &Patter
     }
 }
 
-fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool) -> Result<(), String> {
+/// Which of a pattern's files the store may overwrite: its own (indexed, or queued for removal).
+#[derive(Clone, Copy)]
+struct Owned {
+    file: bool,
+    preview: bool,
+}
+
+fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: Owned) -> Result<(), String> {
     let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
     if bytes.len() as u64 > MAX_PATTERN_BYTES {
         return Err(format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20));
@@ -451,9 +462,9 @@ fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: boo
     if is_large(p.width, p.height) {
         // The preview first: a full file without one still loads (by making it).
         let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-        write_asset(backend, &preview_name(&e.id), &small, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+        write_asset(backend, &preview_name(&e.id), &small, owned.preview).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
     }
-    write_asset(backend, &e.file, &bytes, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
+    write_asset(backend, &e.file, &bytes, owned.file).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
 }
 
 /// The index itself is the atomic migration commit. Never consult stale PAT when it exists,

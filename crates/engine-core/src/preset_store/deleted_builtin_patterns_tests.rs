@@ -301,6 +301,7 @@ struct Flaky {
     mem: MemBackend,
     refuse_pat: std::sync::Arc<std::sync::atomic::AtomicBool>,
     refuse_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    refuse_preview_remove: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pat_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     index_writes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -316,6 +317,9 @@ impl Flaky {
     }
     fn refuse_remove(&self, on: bool) {
         self.refuse_remove.store(on, std::sync::atomic::Ordering::SeqCst);
+    }
+    fn refuse_preview_remove(&self, on: bool) {
+        self.refuse_preview_remove.store(on, std::sync::atomic::Ordering::SeqCst);
     }
     fn pat_writes(&self) -> usize {
         self.pat_writes.load(std::sync::atomic::Ordering::SeqCst)
@@ -351,7 +355,8 @@ impl PresetBackend for Flaky {
         self.mem.write(name, bytes)
     }
     fn remove(&self, name: &str) -> Result<(), String> {
-        if self.refuse_remove.load(std::sync::atomic::Ordering::SeqCst) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.refuse_remove.load(SeqCst) || (name.ends_with(".preview.pat") && self.refuse_preview_remove.load(SeqCst)) {
             return Err(format!("{name}: busy"));
         }
         self.mem.remove(name)
@@ -451,11 +456,16 @@ fn a_queued_file_removal_spares_a_pattern_that_came_back() {
 
 /// `p` with other pixels and another size (12 × 10, opaque white), under the same id and name.
 fn resized(p: &photocraft_doc::Pattern) -> photocraft_doc::Pattern {
+    sized(p, 12, 10, 1.0)
+}
+
+/// `p` as a `w` × `h` pattern filled with `value` in every channel, under the same id and name.
+fn sized(p: &photocraft_doc::Pattern, w: u32, h: u32, value: f32) -> photocraft_doc::Pattern {
     let fmt = p.surface.format();
     let mut surface = photocraft_raster::Surface::new(fmt);
-    let px = vec![1.0f32; 12 * 10 * fmt.channels()];
-    surface.write_region(photocraft_geom::Rect::new(0, 0, 12, 10), &px);
-    photocraft_doc::Pattern { width: 12, height: 10, surface, ..p.clone() }
+    let px = vec![value; w as usize * h as usize * fmt.channels()];
+    surface.write_region(photocraft_geom::Rect::new(0, 0, w as i32, h as i32), &px);
+    photocraft_doc::Pattern { width: w, height: h, surface, ..p.clone() }
 }
 
 /// After a replacement's pixels fail to write, later syncs keep the saved entry (its old size),
@@ -495,6 +505,79 @@ fn a_pattern_back_with_new_pixels_overwrites_its_queued_file() {
     let new_bytes = store.mem.files.lock().unwrap().get(&file).cloned();
     assert!(new_bytes.is_some_and(|b| b != old_bytes), "the new pixels were not written");
     assert_eq!(index(&store.mem)["patterns"].as_array().map(Vec::len), Some(1));
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (12, 10));
+}
+
+/// A large pattern deleted while only its preview file couldn't be removed, then brought back with
+/// other pixels: the queued preview is the store's own, so the new preview is written over it and
+/// the pattern is saved.
+#[test]
+fn a_pattern_back_after_only_its_preview_removal_failed_is_saved() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    s.patterns.upsert(sized(&grit, 200, 150, 1.0));
+    s.execute("pattern.list", json!({})).unwrap();
+    assert_eq!(index(&store.mem)["patterns"][0]["width"].as_u64(), Some(200));
+
+    store.refuse_preview_remove(true);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    store.refuse_preview_remove(false);
+    s.patterns.upsert(sized(&grit, 200, 150, 0.5));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(1), "Grit was left out: {saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    assert!(library_names(&t).iter().any(|n| n == "Grit"), "{:?}", library_names(&t));
+}
+
+/// A pattern whose write failed is tried again once the user replaces its pixels: the replacement
+/// is saved when the storage takes it.
+#[test]
+fn a_failed_pattern_is_written_again_when_its_pixels_are_replaced() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    store.refuse_pat(true);
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+
+    store.refuse_pat(false);
+    s.patterns.upsert(sized(&grit, 14, 9, 0.5));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    let entry = &saved["patterns"][0];
+    assert_eq!((entry["width"].as_u64(), entry["height"].as_u64()), (Some(14), Some(9)), "{saved}");
+
+    let t = restart(&settings(&s), &store.mem, false);
+    let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");
+    assert_eq!((back.width, back.height), (14, 9));
+}
+
+/// A pattern whose write failed, then deleted and imported again under its id: the import is
+/// written, not skipped as already failed.
+#[test]
+fn a_failed_pattern_deleted_and_imported_again_is_written() {
+    let store = Flaky::default();
+    let mut s = store.attach();
+    define_pattern(&mut s, "Grit", "#202020");
+    let grit = s.patterns.items.iter().find(|p| p.name == "Grit").unwrap().clone();
+    store.refuse_pat(true);
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+
+    store.refuse_pat(false);
+    s.execute("pattern.presets.edit", json!({"action": "delete", "preset": "Grit"})).unwrap();
+    s.patterns.upsert(resized(&grit));
+    s.execute("pattern.list", json!({})).unwrap();
+    let saved = index(&store.mem);
+    assert_eq!(saved["patterns"].as_array().map(Vec::len), Some(1), "the import was not saved: {saved}");
 
     let t = restart(&settings(&s), &store.mem, false);
     let back = t.patterns.items.iter().find(|p| p.name == "Grit").expect("Grit loads");

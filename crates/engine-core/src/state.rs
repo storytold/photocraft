@@ -397,11 +397,14 @@ pub struct PatternLibrary {
     /// Ids [`upsert`](Self::upsert) added or replaced (an import): the preset store keeps such a
     /// built-in when it attaches, though the user deleted it in an earlier session.
     pub upserted: std::collections::HashSet<String>,
+    /// By id, how often [`upsert`](Self::upsert) added or replaced the pattern: the preset store
+    /// tries a pattern it couldn't write again once the user brings in new pixels for it.
+    pub revs: std::collections::HashMap<String, u64>,
 }
 
 impl Default for PatternLibrary {
     fn default() -> Self {
-        PatternLibrary { items: builtin(), pixels_rev: 0, stored: Default::default(), upserted: Default::default() }
+        PatternLibrary { items: builtin(), pixels_rev: 0, stored: Default::default(), upserted: Default::default(), revs: Default::default() }
     }
 }
 
@@ -410,6 +413,7 @@ impl PatternLibrary {
     pub fn upsert(&mut self, pat: Pattern) {
         self.stored.remove(&pat.id);
         self.upserted.insert(pat.id.clone());
+        *self.revs.entry(pat.id.clone()).or_default() += 1;
         match self.items.iter_mut().find(|q| q.id == pat.id) {
             Some(q) => {
                 *q = pat;
