@@ -155,3 +155,18 @@ fn photocopy_darkness_1_stays_light_and_flat_areas_stay_paper() {
         }
     }
 }
+
+#[test]
+fn photocopy_wide_strong_bands_do_not_depend_on_the_tiling() {
+    // The widest bands with the strongest gain: tiles read far enough around themselves.
+    let b = Rect::new(0, 0, 256, 256);
+    let mut e = GalleryEffect::new(GalleryFilter::Photocopy);
+    e.set("detail", 24.0);
+    e.set("darkness", 50.0);
+    let fp = FilterParams::FilterGallery { effects: vec![e] };
+    let s = test_image(SampleType::F32);
+    let whole = apply_tiled(&s, &fp, b, b, None, 256, Some(b)).read_region(b);
+    let tiled = apply_tiled(&s, &fp, b, b, None, 32, Some(b)).read_region(b);
+    let worst = whole.iter().zip(&tiled).map(|(a, t)| (a - t).abs()).fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "differs across tilings by {worst}");
+}
