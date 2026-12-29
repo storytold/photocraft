@@ -267,15 +267,15 @@ fn display_geometry_scale(pixels_per_point: f32, native: f32) -> Option<f32> {
     Some(if cfg!(target_os = "windows") { pixels_per_point } else { pixels_per_point / native })
 }
 
-/// The frame of the window `ctx` draws, in the units of `Display::frame`. egui reports it in
+/// The frame of the window `viewport`, in the units of `Display::frame`. egui reports it in
 /// its own points, which include the UI zoom.
-fn window_frame(ctx: &egui::Context) -> Option<[f64; 4]> {
-    let (r, native) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().native_pixels_per_point));
+fn window_frame(ctx: &egui::Context, viewport: egui::ViewportId) -> Option<[f64; 4]> {
+    let (r, native, pixels_per_point) = ctx.input_for(viewport, |i| (i.viewport().outer_rect, i.viewport().native_pixels_per_point, i.pixels_per_point));
     let r = r?;
     // Win32 supplies physical desktop pixels, including origins on mixed-DPI desktops.
     // Convert the entire window rectangle back to that space. macOS and Linux keep their
     // existing OS-point basis; do not normalize each physical monitor origin independently.
-    let f = f64::from(display_geometry_scale(ctx.pixels_per_point(), native?)?);
+    let f = f64::from(display_geometry_scale(pixels_per_point, native?)?);
     let v = [f64::from(r.min.x) * f, f64::from(r.min.y) * f, f64::from(r.width()) * f, f64::from(r.height()) * f];
     v.iter().all(|x| x.is_finite()).then_some(v)
 }
@@ -283,14 +283,15 @@ fn window_frame(ctx: &egui::Context) -> Option<[f64; 4]> {
 /// The display showing most of the window `ctx` draws (`None`: unknown, e.g. no displays read
 /// or no window position, as on Wayland).
 pub fn view_display(app: &PhotocraftApp, ctx: &egui::Context) -> Option<u32> {
-    display_for_view(app, ctx)
+    window_display(app, ctx, ctx.viewport_id())
 }
 
-fn display_for_view(app: &PhotocraftApp, ctx: &egui::Context) -> Option<u32> {
-    if let Some(display) = root_output_display(app, ctx) {
+/// [`view_display`] of the window `viewport`, whichever window's pass asks: from what that window's last pass saw.
+pub(crate) fn window_display(app: &PhotocraftApp, ctx: &egui::Context, viewport: egui::ViewportId) -> Option<u32> {
+    if let Some(display) = root_output_display(app, viewport) {
         return display;
     }
-    display_at(&app.session.color().displays, window_frame(ctx)?)
+    display_at(&app.session.color().displays, window_frame(ctx, viewport)?)
 }
 
 #[cfg(target_os = "linux")]
@@ -302,8 +303,8 @@ fn set_root_output_name(app: &mut PhotocraftApp, name: Option<String>) {
 fn set_root_output_name(_app: &mut PhotocraftApp, _name: Option<String>) {}
 
 #[cfg(target_os = "linux")]
-fn root_output_display(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Option<u32>> {
-    if ctx.viewport_id() != egui::ViewportId::ROOT {
+fn root_output_display(app: &PhotocraftApp, viewport: egui::ViewportId) -> Option<Option<u32>> {
+    if viewport != egui::ViewportId::ROOT {
         return None;
     }
     let name = app.monitors.root_output_name.as_deref()?;
@@ -311,7 +312,7 @@ fn root_output_display(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Optio
 }
 
 #[cfg(not(target_os = "linux"))]
-fn root_output_display(_app: &PhotocraftApp, _ctx: &egui::Context) -> Option<Option<u32>> {
+fn root_output_display(_app: &PhotocraftApp, _viewport: egui::ViewportId) -> Option<Option<u32>> {
     None
 }
 
@@ -331,11 +332,11 @@ fn displays_changed(app: &PhotocraftApp, ctx: &egui::Context) -> bool {
     if c.displays.is_empty() || !matches!(c.monitor_detection, MonitorDetection::Found | MonitorDetection::Retained { .. }) {
         return false;
     }
-    let Some(d) = display_for_view(app, ctx).and_then(|id| c.displays.iter().find(|d| d.id == id)) else {
+    let Some(d) = view_display(app, ctx).and_then(|id| c.displays.iter().find(|d| d.id == id)) else {
         if root_output_name_known(app, ctx) {
             return true;
         }
-        return window_frame(ctx).is_some();
+        return window_frame(ctx, ctx.viewport_id()).is_some();
     };
     // egui's monitor size is the window's display (winit's rule, AppKit's on macOS).
     let size = ctx.input(|i| i.viewport().monitor_size);

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use crate::PhotocraftApp;
 
 pub(crate) mod print;
+mod printer_discovery;
+pub(crate) use printer_discovery::PrinterDiscovery;
 mod web;
 #[path = "file_ui/web_preview.rs"]
 mod web_preview;
@@ -35,7 +37,7 @@ fn opened(id: DialogId) -> Value {
 /// File › Scripts › Browse… lists Photoshop's script types (matching its filter, #2452) plus the
 /// JSON/text/droplet files the engine parses; selecting a Photoshop script gets the engine's
 /// "not Photoshop ExtendScript" error instead of hiding those files from the picker.
-const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
+pub(crate) const SCRIPT_EXTENSIONS: &[&str] = &["psjs", "ccjs", "jsx", "js", "jsxbin", "json", "txt", "pcdroplet"];
 
 /// The folder File › Package writes for the document `name`: "{name} Folder" in the interface
 /// language (#13098), as drawn on this thread. The app installs it as the session's

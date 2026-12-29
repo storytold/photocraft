@@ -10,13 +10,13 @@ use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::env::Env;
+use craft::ui::runtime::env::{Env, UnitKind};
 use craft::ui::sections::Section;
 use craft::ui::style::TypeRole;
 use photocraft_engine::type_extra_cmds::{KANA_FEATURE_TAG, PROPORTIONAL_METRICS_COMMAND, ROMAN_ITALIC_FEATURE_TAG};
 
 use super::defaults::{apply, apply_defaults, formatting_params, opentype_props, target, target_text};
-use super::editing::edit_home;
+use super::editing::{edit_home, name_edit_history};
 use super::{PhotocraftApp, fonts, json, values};
 
 /// The Character panel's OpenType buttons, in Photoshop's order: (feature tag, command id,
@@ -49,13 +49,16 @@ pub(crate) fn opentype_command(tag: &str) -> Option<&'static str> {
 
 /// [`EAST_ASIAN_OPENTYPE_BUTTONS`] as the Character controls draw them, pressed and enabled as the Type menu shows the
 /// same rows: Kana and Roman Italics need Japanese text in a font with the feature, Proportional Metrics is always on
-/// and greyed. A greyed button's tooltip says why.
-fn east_asian_opentype_rows(app: &PhotocraftApp) -> Vec<OpenTypeRow> {
+/// and greyed. A greyed button's tooltip says why. A pixel layer selected beside the type layers greys only the menu's
+/// rows (#32344). With `preview`, a preview of the target's document, Kana and Roman Italics are pressed as it has them.
+fn east_asian_opentype_rows(app: &PhotocraftApp, preview: Option<&photocraft_doc::Document>) -> Vec<OpenTypeRow> {
     EAST_ASIAN_OPENTYPE_BUTTONS
         .iter()
         .map(|&(tag, id, name, icon)| {
-            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(crate::view_cmds::checked(app, id).unwrap_or(false)));
-            if crate::menus::is_enabled(app, id) {
+            let previewed = (id != PROPORTIONAL_METRICS_COMMAND).then(|| values::japanese_toggle_in(app, preview, tag)).flatten();
+            let on = previewed.or_else(|| crate::view_cmds::checked(app, id)).unwrap_or(false);
+            let row = OpenTypeRow::new(tag, tl!(name), icon).on(Some(on));
+            if crate::menus::is_enabled_after_transform(app, id) {
                 row
             } else if id == PROPORTIONAL_METRICS_COMMAND {
                 row.disabled(tl!("Proportional Metrics is always on"))
@@ -115,14 +118,17 @@ fn type_sections(app: &mut PhotocraftApp, ui: &mut egui::Ui, character: bool, pa
 }
 
 fn character_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, anti_alias: bool) {
-    let shown = values::character_values(app);
-    let families = fonts::families();
-    let styles = values::style_names(app, &shown);
-    let face = values::face_axes(app);
+    // Properties shows the pending style of the Character Style Options dialog, as the canvas does (#28051).
+    let pending = if anti_alias { None } else { crate::type_panels_ui::color_picker::pending_doc(app) };
+    let pending = pending.as_deref();
+    let shown = values::character_values_in(app, pending);
+    let families = fonts::families_unless_scanning();
+    let styles = values::style_names_in(app, pending, &shown);
+    let face = values::face_axes(app, pending);
     let mut font_state = fonts::font_state(app);
     let digits = values::digit_entries();
     let languages = values::language_entries();
-    let east_asian = east_asian_opentype_rows(app);
+    let east_asian = east_asian_opentype_rows(app, pending);
     // Size and leading shown in points go down to 0.01 pt, as `type.setStyle` takes them (#17864).
     let mut controls =
         CharacterControls::new(tl!("Character"), &shown, &families, &styles).unit(unit).fine_point_sizes(true).digits(&digits).languages(&languages);
@@ -188,9 +194,17 @@ fn anti_alias_select(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit, standalone_panel: bool) {
     let shown = if standalone_panel { values::paragraph_panel_values(app) } else { values::paragraph_values(app) };
     let vertical = values::orientation(app) == TextOrientation::Vertical;
-    // PhotoCraft's layout does not hyphenate (#6710): the check box stays hidden.
-    let out = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical).hyphenate(false).show(ui);
+    // The reference's alerts were measured with the fields in points; in another unit they stay silent (#31463).
+    let alerts = unit.kind == UnitKind::Points;
+    let controls = ParagraphControls::new(tl!("Paragraph"), &shown).unit(unit).point_text(values::point_text(app)).vertical(vertical);
+    let out = controls.invalid_entries(alerts).show(ui);
     values::apply_paragraph_events(app, &out.edits);
+    // Text that is no number kept the value; a number outside the field's range committed the closest limit.
+    if let Some(alert) = out.invalid_entry.filter(|_| alerts) {
+        crate::tools::option_cells::invalid_entry_alert(app, ui, &alert);
+    } else if let Some(alert) = out.out_of_range.filter(|_| alerts) {
+        crate::tools::option_cells::range_alert(app, ui, &alert);
+    }
     if standalone_panel {
         list_buttons(app, ui);
     }
@@ -202,7 +216,7 @@ fn paragraph_controls(app: &mut PhotocraftApp, ui: &mut egui::Ui, unit: DocUnit,
 /// kind, as in the reference application. Without a type target it sets the list of new type.
 fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let shown = values::paragraph_panel_list(app);
-    Text::new(tl!("Lists")).role(TypeRole::BodyStrong).show(ui);
+    Text::new(tl!("Bullets and Numbering")).role(TypeRole::BodyStrong).show(ui);
     let buttons =
         [(values::ListKind::Bulleted, tl!("Bulleted list"), "list", "bullet"), (values::ListKind::Numbered, tl!("Numbered list"), "list_numbered", "numbered")];
     let mut picked = None;
@@ -232,6 +246,7 @@ fn list_buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
         None => apply(app, json!({ "list": list }), None),
     }
+    name_edit_history(app);
 }
 
 /// Type Options: anti-aliasing and orientation of the whole layer (the Type menu's commands).
@@ -293,3 +308,7 @@ mod character_panel_axes_tests;
 #[cfg(test)]
 #[path = "character_panel_east_asian_opentype_tests.rs"]
 mod character_panel_east_asian_opentype_tests;
+
+#[cfg(test)]
+#[path = "paragraph_panel_entry_alert_tests.rs"]
+mod paragraph_panel_entry_alert_tests;
