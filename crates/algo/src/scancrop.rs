@@ -2,10 +2,13 @@
 //! one's rotation, and cut them out upright.
 //!
 //! 1. **Background**: the median colour of the image border (a scanner lid is uniform).
-//! 2. **Foreground**: on a downsampled copy, close and open the mask of pixels distinct from the
-//!    background (fill gaps, drop dust). For each large enough 8-connected component, choose its
-//!    own edge threshold by Otsu's method (N. Otsu, *A Threshold Selection Method from Gray-Level
-//!    Histograms*, IEEE SMC 1979).
+//! 2. **Foreground**: on a downsampled copy, a threshold chosen by Otsu's method (N. Otsu, *A
+//!    Threshold Selection Method from Gray-Level Histograms*, IEEE SMC 1979) over the whole scan
+//!    finds the photos, after the mask is closed and opened morphologically (fills specks inside
+//!    photos, drops dust) and split into 8-connected components; tiny ones are dropped. A photo it
+//!    misses, because a darker one raised it, is found at the minimum contrast and measured with
+//!    a threshold of its own, as if it were alone on the scan. A threshold sorts a pixel the same
+//!    way on the working copy and at full resolution.
 //! 3. **Rotation**: the minimum-area enclosing rectangle of each component's convex hull
 //!    (H. Freeman, R. Shapira, *Determining the Minimum-Area Encasing Rectangle for an
 //!    Arbitrary Closed Curve*, CACM 1975: one side is collinear with a hull edge).
@@ -50,7 +53,21 @@ fn histogram(dist: &[f32]) -> Histogram {
     hist
 }
 
-fn otsu(hist: &Histogram) -> f32 {
+/// Which pixels an Otsu split keeps: those in a bin above the last one it put on the background side, and
+/// beyond the minimum contrast. The working copy and the full resolution both ask this, so a pixel is on the
+/// same side of it in both.
+#[derive(Clone, Copy)]
+struct Cut(usize);
+
+impl Cut {
+    const FLOOR: Cut = Cut(0);
+
+    fn keeps(self, distance: f32) -> bool {
+        bin(distance) > self.0 && distance > MIN_CONTRAST
+    }
+}
+
+fn otsu(hist: &Histogram) -> Cut {
     let total: f64 = hist.iter().sum();
     let sum: f64 = hist.iter().enumerate().map(|(i, h)| i as f64 * h).sum();
     let (mut wb, mut sb, mut best, mut thr) = (0.0, 0.0, 0.0, 0usize);
@@ -71,7 +88,7 @@ fn otsu(hist: &Histogram) -> f32 {
             thr = i;
         }
     }
-    ((thr as f32 + 0.5) / 255.0).max(MIN_CONTRAST)
+    Cut(thr)
 }
 
 /// Grows (`dilate`) or shrinks a mask by `r` pixels. `outside` is what lies beyond the scan.
@@ -388,42 +405,15 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     });
     let distance = |p: &[f32]| (p.iter().zip(&bg).map(|(v, b)| (v - b).powi(2)).sum::<f32>() / 3.0).sqrt();
     let dist: Vec<f32> = small.iter().map(|p| distance(p)).collect();
-    let thr = otsu(&histogram(&dist));
+    let cut = otsu(&histogram(&dist));
     let r = ((sw.max(sh) / 200) as i64).max(1);
     // The closing would join the shadow of the lid to a photo near the edge, so it goes first.
-    let dark: Vec<bool> = dist.iter().map(|d| *d > thr).collect();
-    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, scanned, |x, y| distance(&scanned(x, y)) > thr);
+    let dark: Vec<bool> = dist.iter().map(|d| cut.keeps(*d)).collect();
+    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, scanned, |x, y| cut.keeps(distance(&scanned(x, y))));
     let cut_off = |x: usize, y: usize| x < left[y] || w - 1 - x < right[y] || y < top[x] || h - 1 - y < bottom[x];
     let dist: Vec<f32> = shrink(&|x, y| if cut_off(x, y) { bg } else { scanned(x, y) }).iter().map(|p| distance(p)).collect();
-    // A scan-wide threshold can put an entire light print on the background side (#29945).
-    let dark: Vec<bool> = dist.iter().map(|d| *d > MIN_CONTRAST).collect();
     let total = dist.len() as f64;
     let large = |c: &[usize]| c.len() as f64 > total * 0.01;
-    let mut candidates = components(sw, sh, &dark, r);
-    candidates.retain(|c| large(c));
-    // Measure each print as if it were alone on the scan. Replace the other candidates with
-    // background in the histogram, keeping the actual noise and dust outside the prints.
-    let mut background = histogram(&dist);
-    for &i in candidates.iter().flatten() {
-        background[bin(dist[i])] -= 1.0;
-        background[0] += 1.0;
-    }
-    let mut thresholds = vec![MIN_CONTRAST; dist.len()];
-    let mut foreground = vec![false; dist.len()];
-    for c in candidates {
-        let mut hist = background;
-        hist[0] -= c.len() as f64;
-        for &i in &c {
-            hist[bin(dist[i])] += 1.0;
-        }
-        let thr = otsu(&hist);
-        for i in c {
-            thresholds[i] = thr;
-            foreground[i] = dist[i] > thr;
-        }
-    }
-    // A soft edge could have joined a speck of dust to a print. Clean up after thresholding.
-    let comps = components(sw, sh, &foreground, r);
     // A shadow at the edge that is too wide for a line is no photo either.
     let strip = 3 * r as usize;
     let is_shadow = |c: &[usize]| {
@@ -432,16 +422,51 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             .flatten()
             .any(|deepest| *deepest < strip)
     };
+    // The prints one threshold for the whole scan finds. Where it finds a print, its threshold holds: it also keeps a
+    // faint band or a soft edge beside the print out, and no other print can push it above the print itself.
+    let scan_cut = otsu(&histogram(&dist));
+    let dark: Vec<bool> = dist.iter().map(|d| scan_cut.keeps(*d)).collect();
+    let mut found = vec![false; dist.len()];
+    for c in components(sw, sh, &dark, r).iter().filter(|c| large(c) && !is_shadow(c)) {
+        c.iter().for_each(|&i| found[i] = true);
+    }
+    // That threshold can put an entire light print on the background side (#29945), so look for candidates at the
+    // minimum contrast, as for a single print.
+    let dark: Vec<bool> = dist.iter().map(|d| *d > MIN_CONTRAST).collect();
+    let mut candidates = components(sw, sh, &dark, r);
+    candidates.retain(|c| large(c));
+    let mut cuts = vec![Cut::FLOOR; dist.len()];
+    let mut foreground = vec![false; dist.len()];
+    for c in candidates {
+        let cut = if c.iter().any(|&i| found[i]) {
+            scan_cut
+        } else {
+            // Measure the print as if it were alone on the scan: the rest of the scan is background, so dust or another
+            // print elsewhere cannot move its threshold.
+            let mut hist = [0.0; 256];
+            hist[0] = (dist.len() - c.len()) as f64;
+            for &i in &c {
+                hist[bin(dist[i])] += 1.0;
+            }
+            otsu(&hist)
+        };
+        for i in c {
+            cuts[i] = cut;
+            foreground[i] = cut.keeps(dist[i]);
+        }
+    }
+    // A soft edge could have joined a speck of dust to a print. Clean up after thresholding.
+    let comps = components(sw, sh, &foreground, r);
     let mut out: Vec<FoundPhoto> = comps
         .iter()
         .filter(|c| large(c) && !is_shadow(c))
         .filter_map(|c| {
             // The stricter mask can split a candidate but cannot join two of them. Take the
             // threshold from an actual foreground pixel, not one added while closing a gap.
-            let thr = thresholds[*c.iter().find(|&&i| foreground[i])?];
-            let is_photo = |x: usize, y: usize| !cut_off(x, y) && distance(&scanned(x, y)) > thr;
+            let cut = cuts[*c.iter().find(|&&i| foreground[i])?];
+            let is_photo = |x: usize, y: usize| !cut_off(x, y) && cut.keeps(distance(&scanned(x, y)));
             // Without what was only filled in between the photo and the edge of the scan, or a speck.
-            let shown = c.iter().copied().filter(|&i| dist[i] > thr);
+            let shown = c.iter().copied().filter(|&i| cut.keeps(dist[i]));
             let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
