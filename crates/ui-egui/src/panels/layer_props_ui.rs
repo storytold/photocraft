@@ -73,8 +73,10 @@ fn half_step(unit: Unit, least: usize) -> f64 {
 /// doesn't. `step_px` is the field's [`half_step`], in px. The
 /// millionth over it covers only the float error of a value right on the half step: the next value the field
 /// can show may be barely more than half a step away.
-fn edit_tolerance(layer: &Layer, step_px: f64) -> f64 {
+/// A text box is fractional and scaled to the typed size, too.
+fn edit_tolerance(layer: &Layer, text_box: bool, step_px: f64) -> f64 {
     match &layer.content {
+        LayerContent::Text(_) if text_box => (step_px * (1.0 + 1e-6)).min(0.5),
         LayerContent::Shape(sh) if !sh.path.inverted => (step_px * (1.0 + 1e-6)).min(0.5),
         _ => 0.5,
     }
@@ -214,13 +216,55 @@ fn run(app: &mut PhotocraftApp, id: &str, params: Value) {
     }
 }
 
-/// The layer's Transform box as it is now, read again after an edit of the same pass.
+/// The layer's current content frame, read again after an edit of the same pass. For type this frames the painted letters.
 pub(crate) fn current_frame(app: &mut PhotocraftApp, id: LayerId) -> Option<[f64; 4]> {
     let doc = app.session.active()?.doc.clone();
     let layer = doc.layer(id)?;
     let surface = layer.surface()?;
     Some(frame(layer, app.layer_frame_bounds(layer, surface)))
 }
+
+/// The layer's own box and whether it is measured text. One line of upright point type selected alone has the text box
+/// that Free Transform frames (#31504). Other layers, joint selections without a joint box, and busy engines use [`frame`].
+fn own_frame(app: &mut PhotocraftApp, layer: &Layer, surface: &photocraft_raster::Surface) -> ([f64; 4], bool) {
+    if app.session.active().is_some_and(|st| st.selected_layers().len() == 1)
+        && let Some(bb) = point_type_box(app, layer)
+    {
+        return (bb, true);
+    }
+    (frame(layer, app.layer_frame_bounds(layer, surface)), false)
+}
+
+/// The text box of one line of upright point type, not rounded to pixels. `None` for any other layer: several lines,
+/// vertical, paragraph, warped, mirrored, turned and skewed type weren't measured. `None` too while the text engine is busy.
+fn point_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
+    let LayerContent::Text(t) = &layer.content else { return None };
+    let [a, b, c, d, _, _] = t.transform.m;
+    if !(a > 0.0 && d > 0.0 && b == 0.0 && c == 0.0) {
+        return None;
+    }
+    let st = app.session.active_tracked()?;
+    let protection = app.session.prefs().type_.missing_glyph_protection();
+    // Laying the text out in every pass would be slow: the box is kept until the document or the fonts change.
+    let key = (st.source(), st.revision, layer.id.0, photocraft_text::fonts::shared_generation(), protection);
+    let memo = egui::Id::unique("pc-properties-point-type-box");
+    if let Some((k, shown)) = app.ctx().data(|data| data.get_temp::<PointBox>(memo))
+        && k == key
+    {
+        return shown;
+    }
+    let Some(shown) = photocraft_engine::transform_cmds::try_point_type_box(&st.doc, layer, protection) else {
+        // The font scan ends on its own thread and wakes nobody, and a busy render is short: look again.
+        let wait = if photocraft_text::try_shared().is_none() { 0.5 } else { 0.016 };
+        craft::ui::runtime::frame::request_repaint_after(app.ctx(), wait);
+        return None;
+    };
+    app.ctx().data_mut(|data| data.insert_temp::<PointBox>(memo, (key, shown)));
+    shown
+}
+
+/// What [`point_type_box`] keeps: the document state, revision, layer, fonts and glyph protection it was measured at.
+type PointBox = ((u64, u64, u64, u64, bool), Option<[f64; 4]>);
 
 /// The X / Y part of a committed edit: a move of the reference point is one `layer.translate`.
 fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, after: &TransformRow) {
@@ -293,7 +337,11 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
-fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), events: &EditEvents<TransformRow>) {
+///
+/// `text_box`: the fields show the layer's measured text box ([`point_type_box`]), so a size scales from that kind of box.
+/// If a fresh measurement is unavailable, the size edit is skipped. Joint selections and an ink fallback scale from
+/// the layer's [`current_frame`].
+fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), text_box: bool, events: &EditEvents<TransformRow>) {
     // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
     // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
     if app.ui.transform.is_some() {
@@ -316,7 +364,12 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 (None, Some(_)) => tol.1,
                 _ => tol.0.min(tol.1),
             };
-            if let Some(bb) = current_frame(app, layer.id)
+            let bb = if text_box {
+                app.session.active().and_then(|st| st.doc.layer(layer.id)).and_then(|now| point_type_box(app, now))
+            } else {
+                current_frame(app, layer.id)
+            };
+            if let Some(bb) = bb
                 && let Some(params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
                 run(app, "edit.transform", params);
@@ -445,24 +498,25 @@ fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
 /// the fields take no caret and no edit; a click in them keeps Enter in the panel while Escape stays the transform's
 /// (#17887, #18645). A live shape's fields are greyed as well; the others keep their look. The key holds whether a box
 /// is open and, while one is, the focused widget, so a caret that lands in a field runs the section, which lets it go.
-/// `type_box`: the box is a type layer's changed Free Transform box ([`changed_type_box`]); its fields are greyed too.
-fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
+/// `text_box` marks a measured point-type box for size edits. `type_box` marks a type layer's changed Free Transform box
+/// ([`changed_type_box`]), whose fields are greyed too.
+fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], text_box: bool, type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
     // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
     let least = if line_row(layer, [bb[0], bb[1]]).is_some() { 2 } else { 1 };
     let units = app.ui.properties_field_units.shown(unit);
     let step = |unit: Unit, extent: f64| (unit.to_px(half_step(unit, least), dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
-    let tol = (edit_tolerance(layer, step(units[0], dw)), edit_tolerance(layer, step(units[1], dh)));
+    let tol = (edit_tolerance(layer, text_box, step(units[0], dw)), edit_tolerance(layer, text_box, step(units[1], dh)));
     let mut key = MemoKey::new();
     key.feed_hash(&(layer.id, bb.map(f64::to_bits), (unit, units), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
-    key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
+    key.feed_hash(&(boxed, text_box, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, text_box, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -497,6 +551,8 @@ struct TransformBody<'a> {
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
     tol: (f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds whether the fields show measured text")]
+    text_box: bool,
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
 }
@@ -504,7 +560,7 @@ struct TransformBody<'a> {
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, text_box, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
     let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
@@ -586,7 +642,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         None => {
             // The bound link already holds this pass's toggle; a toggle carries no edit.
             let linked = app.ui.properties_linked;
-            apply_transform(app, layer, linked, *tol, &out.events);
+            apply_transform(app, layer, linked, *tol, *text_box, &out.events);
         }
     }
     // The flip acts on the line shown here (#24703): without `layer` it would take every selected
@@ -702,10 +758,10 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
     if !components && let Some(s) = layer.surface() {
         let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| changed_pixel_box(app, layer).map(|bb| (bb, false)));
         match several.map(|bb| (bb, false)).or_else(changed) {
-            Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
+            Some((bb, type_box)) => transform_section(app, ui, layer, bb, false, type_box),
             None => {
-                let bb = frame(layer, app.layer_frame_bounds(layer, s));
-                transform_section(app, ui, layer, bb, false);
+                let (bb, text_box) = own_frame(app, layer, s);
+                transform_section(app, ui, layer, bb, text_box, false);
             }
         }
     }
@@ -1292,7 +1348,7 @@ mod tests {
         let step_px = 0.05;
         let bb = frame(layer, photocraft_compose::bounds::content_bounds(layer.surface().unwrap()));
         assert_eq!(bb[2] - bb[0], 400.25);
-        let tol = edit_tolerance(layer, step_px);
+        let tol = edit_tolerance(layer, false, step_px);
         assert!(tol < 0.25, "{tol}");
         let p = transform_params(id.0, bb, Some(400.0), None, false, tol).expect("a quarter-pixel edit applies");
         s.execute("edit.transform", p).unwrap();
@@ -1303,7 +1359,7 @@ mod tests {
         assert!(transform_params(id.0, bb, Some(400.3), None, false, tol).is_none());
         s.execute("layer.new.layer", json!({})).unwrap();
         let st = s.active().unwrap();
-        assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), step_px), 0.5, "a pixel layer keeps half a pixel");
+        assert_eq!(edit_tolerance(st.doc.layer(st.active_layer.unwrap()).unwrap(), false, step_px), 0.5, "a pixel layer keeps half a pixel");
     }
 }
 
@@ -1320,6 +1376,9 @@ mod properties_transform_live_tests;
 #[cfg(test)]
 #[path = "smart_object_position_history_tests.rs"]
 mod smart_object_position_history_tests;
+#[cfg(test)]
+#[path = "type_text_box_tests.rs"]
+mod type_text_box_tests;
 
 #[cfg(test)]
 #[path = "properties_transform_units_menu_tests.rs"]

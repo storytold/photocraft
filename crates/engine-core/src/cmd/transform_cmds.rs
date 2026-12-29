@@ -231,7 +231,13 @@ pub enum PointTypeFrame {
 /// Defer while the font scan or a render owns the engine. For unsupported
 /// layouts remember to read the ink bounds, even when the ink is still empty.
 pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<PointTypeFrame> {
-    let Some(t) = plain_point_type(layer) else { return Some(PointTypeFrame::Ink) };
+    Some(try_point_type_box(doc, layer, glyph_protection)?.and_then(rounded_point_box).map_or(PointTypeFrame::Ink, PointTypeFrame::Measured))
+}
+
+/// The text box of [`try_point_type_frame`] before it is rounded to whole pixels, `[x0, y0, x1, y1]`: `Some(None)` for a
+/// layer without a measured one, `None` while the engine is busy.
+pub fn try_point_type_box(doc: &Document, layer: &Layer, glyph_protection: bool) -> Option<Option<[f64; 4]>> {
+    let Some(t) = plain_point_type(layer) else { return Some(None) };
     let mut engine = match photocraft_text::try_shared()?.try_lock() {
         Ok(engine) => engine,
         Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
@@ -239,7 +245,7 @@ pub fn try_point_type_frame(doc: &Document, layer: &Layer, glyph_protection: boo
     };
     let layout = point_layout_for_policy(&mut engine, t, doc.resolution_dpi, glyph_protection)?;
     drop(engine);
-    Some(measured_point_box(t, layout).and_then(rounded_point_box).map_or(PointTypeFrame::Ink, PointTypeFrame::Measured))
+    Some(measured_point_box(t, layout))
 }
 
 // At startup the font scan can finish before the preference worker runs.

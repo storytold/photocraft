@@ -1,0 +1,188 @@
+//! #31504: for one line of upright point type the Transform fields of Properties show its text box, from the origin to
+//! the end of the last letter's advance and as high as the line, not the painted letters.
+
+use egui::accesskit::Role;
+use egui::{Key, Modifiers, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::{Value, json};
+
+use crate::PhotocraftApp;
+
+type H = Harness<'static, Box<PhotocraftApp>>;
+
+const ORIGIN: [f64; 2] = [100.0, 150.0];
+
+/// Properties over a type layer made with `params` on top of a 48 pt text at [`ORIGIN`].
+fn harness(params: Value) -> H {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 800, "height": 600, "background": "white"})).unwrap();
+    let mut all = json!({"x": ORIGIN[0], "y": ORIGIN[1], "text": "Hello World", "size": 48});
+    all.as_object_mut().unwrap().extend(params.as_object().unwrap().clone());
+    app.run("type.create", all).unwrap();
+    app.sync_views();
+    let mut h = Harness::builder()
+        .with_context(app.ctx().clone())
+        .with_size(vec2(800.0, 1600.0))
+        .with_step_dt(1.0 / 60.0)
+        .build_ui_state(|ui, app: &mut Box<PhotocraftApp>| crate::panels::properties::panel(app, ui), app);
+    PhotocraftApp::setup_context(&h.ctx, crate::theme::AppTheme::pro());
+    h.run_steps(4);
+    h
+}
+
+fn line(text: &str) -> H {
+    harness(json!({"text": text}))
+}
+
+/// The Transform fields: X, Y, W, H.
+fn values(h: &H) -> [f64; 4] {
+    ["X position", "Y position", "Width", "Height"]
+        .map(|label| h.query_all_by_role_and_label(Role::SpinButton, label).next().expect(label).accesskit_node().numeric_value().expect(label))
+}
+
+/// The painted letters: x, y, width, height.
+fn ink(h: &H) -> [f64; 4] {
+    let st = h.state().session.active().unwrap();
+    let b = st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().content_bounds();
+    [b.x0, b.y0, b.width() as i32, b.height() as i32].map(f64::from)
+}
+
+fn near(a: &[f64], b: &[f64]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0)
+}
+
+/// Types `text` into the Transform field `label` and presses Enter.
+fn type_into(h: &mut H, label: &str, text: &str) {
+    let field = |h: &H| h.query_all_by_role_and_label(Role::SpinButton, label).next().expect("the field").rect().center();
+    let at = field(h);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.key_press(Key::Enter);
+    h.run_steps(4);
+}
+
+#[test]
+fn the_fields_show_the_text_box_not_the_letters() {
+    let h = line("Hello World");
+    let ([x, y, w, hh], [ix, iy, iw, ih]) = (values(&h), ink(&h));
+    assert!((x - ORIGIN[0]).abs() <= 1.0, "X is the origin: {x}");
+    assert!(x < ix && x + w > ix + iw, "from the origin to the last advance: {x} + {w} around {ix} + {iw}");
+    assert!(y < iy && y + hh > iy + ih, "the whole line's height: {y} + {hh} around {iy} + {ih}");
+    // W is a sum of advances, so twice the text is twice as wide, which the letters' own width is not.
+    let (one, two) = (values(&line("nn")), values(&line("nnnn")));
+    assert!((two[2] - 2.0 * one[2]).abs() <= 1.0, "{two:?} twice {one:?}");
+}
+
+#[test]
+fn letters_with_the_same_advances_leave_the_fields() {
+    let (a, b) = (line("non"), line("onn"));
+    assert_ne!(ink(&a), ink(&b), "the painted letters differ");
+    // The letters' own bounds are whole pixels, so they differ by more than this.
+    let (a, b) = (values(&a), values(&b));
+    assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 0.1), "{a:?} and {b:?}");
+}
+
+#[test]
+fn a_typed_size_keeps_the_left_and_top_edges() {
+    let mut h = line("Hello World");
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(2);
+    let [x, y, w, hh] = values(&h);
+    let double = (w * 2.0).round();
+    type_into(&mut h, "Width", &double.to_string());
+    assert!(near(&values(&h), &[x, y, double, hh]), "{:?} from {:?}", values(&h), [x, y, w, hh]);
+    let taller = (hh * 1.5).round();
+    type_into(&mut h, "Height", &taller.to_string());
+    assert!(near(&values(&h), &[x, y, double, taller]), "{:?}", values(&h));
+}
+
+#[test]
+fn a_change_of_part_of_a_pixel_applies() {
+    let mut h = line("Hello World");
+    let before = values(&h)[2];
+    let typed = ((before + 0.3) * 10.0).round() / 10.0;
+    type_into(&mut h, "Width", &typed.to_string());
+    assert!((values(&h)[2] - typed).abs() < 0.05, "{} from {before}, typed {typed}", values(&h)[2]);
+}
+
+/// With several layers selected the fields show their joint box of painted pixels, and a typed size scales the active
+/// layer's letters by as much as before.
+#[test]
+fn a_size_typed_with_several_layers_selected_scales_from_the_letters() {
+    let mut h = line("Hello World");
+    let text = h.state().session.active().unwrap().active_layer.unwrap().0;
+    // A copy in the same place, so the joint box is that of one layer's letters.
+    h.state_mut().run("type.create", json!({"x": ORIGIN[0], "y": ORIGIN[1], "text": "Hello World", "size": 48})).unwrap();
+    h.state_mut().run("layer.select", json!({"layer": text, "mode": "add"})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(4);
+    let (shown, letters) = (values(&h), ink(&h));
+    assert!(near(&shown, &letters), "the joint box of the letters: {shown:?} and {letters:?}");
+    let double = letters[2] * 2.0;
+    type_into(&mut h, "Width", &double.to_string());
+    assert!((ink(&h)[2] - double).abs() <= 2.0, "{} for {double}", ink(&h)[2]);
+}
+
+#[test]
+fn a_joint_box_matching_the_text_box_still_scales_from_the_letters() {
+    let mut h = line("Hello World");
+    let st = h.state().session.active().unwrap();
+    let text = st.active_layer.unwrap();
+    let [x0, y0, x1, y1] = super::point_type_box(h.state(), st.doc.layer(text).unwrap()).unwrap();
+    // A diamond with strictly monotone sides reaches each bound at a vertex.
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let corners = [[x0, my], [mx, y0], [x1, my], [mx, y1]];
+    let knots: [_; 4] = std::array::from_fn(|i| {
+        let [x, y] = corners[i];
+        let [px, py] = corners[(i + 3) % 4];
+        let [nx, ny] = corners[(i + 1) % 4];
+        json!({"anchor": [x, y], "in": [(3.0 * x + px) / 4.0, (3.0 * y + py) / 4.0], "out": [(3.0 * x + nx) / 4.0, (3.0 * y + ny) / 4.0]})
+    });
+    let shape = h.state_mut().run("shape.create", json!({"kind": "path", "path": {"subpaths": [{"knots": knots}]}})).unwrap();
+    let shape = photocraft_doc::LayerId(shape["layer"].as_u64().unwrap());
+    assert_eq!(super::current_frame(h.state_mut(), shape), Some([x0, y0, x1, y1]));
+    h.state_mut().run("layer.select", json!({"layer": text.0, "mode": "add"})).unwrap();
+    h.state_mut().ui.properties_linked = false;
+    h.run_steps(4);
+    assert!(near(&values(&h), &[x0, y0, x1 - x0, y1 - y0]));
+
+    let [left, _, width, _] = ink(&h);
+    let double = width * 2.0;
+    type_into(&mut h, "Width", &double.to_string());
+    let [resized_left, _, resized_width, _] = ink(&h);
+    assert!((resized_width - double).abs() <= 2.0, "{resized_width} for {double}");
+    assert!((resized_left - left).abs() <= 2.0, "{resized_left} for {left}");
+}
+
+#[test]
+fn opening_free_transform_does_not_move_the_fields() {
+    let mut h = line("Hello World");
+    let before = values(&h);
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "edit.freeTransform", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.state().ui.transform.is_some());
+    assert_eq!(values(&h), before);
+}
+
+/// Not measured, so as before: the painted letters.
+#[test]
+fn other_type_keeps_the_letters_bounds() {
+    for (what, params) in
+        [("two lines", json!({"text": "Hello\nWorld"})), ("vertical", json!({"orientation": "vertical"})), ("paragraph", json!({"box": [100, 300, 400, 150]}))]
+    {
+        let h = harness(params);
+        assert!(near(&values(&h), &ink(&h)), "{what}: {:?} and {:?}", values(&h), ink(&h));
+    }
+    let mut h = line("Hello World");
+    h.state_mut().run("edit.transform", json!({"rotate": 90})).unwrap();
+    h.run_steps(4);
+    assert!(near(&values(&h), &ink(&h)), "turned: {:?} and {:?}", values(&h), ink(&h));
+}
