@@ -104,11 +104,51 @@ fn plugin_blending_uses_the_layers_label_only_when_it_has_an_editor() {
 
         let mut s = smart_layer();
         s.execute("plugin.run", json!({"id": id})).unwrap();
+        s.execute("layer.smartFilter.setVisible", json!({"index": 0, "visible": false})).unwrap();
+        let before = s.active().unwrap().history.past_len();
+        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5, "showFilter": true})).unwrap();
         let state = s.active().unwrap();
-        assert_eq!(super::smart(&state.doc, state.active_layer.unwrap()).unwrap().smart_filters[0].command, "plugin.run");
-        let before = state.history.past_len();
-        s.execute("layer.smartFilter.blendingOptions", json!({"opacity": 0.5})).unwrap();
-        assert_eq!(s.active().unwrap().history.past_len(), before + 1);
-        assert_eq!(s.active().unwrap().history.undo_label(), Some(expected));
+        let filter = &super::smart(&state.doc, state.active_layer.unwrap()).unwrap().smart_filters[0];
+        assert_eq!(filter.command, "plugin.run");
+        assert!(filter.visible);
+        assert_eq!(state.history.past_len(), before + 1);
+        assert_eq!(state.history.undo_label(), Some(expected));
     }
+}
+
+#[test]
+fn blending_a_hidden_missing_plugin_keeps_it_hidden() {
+    use photocraft_color::BlendMode;
+    use photocraft_doc::{LayerContent, SmartFilter};
+
+    let id = "test.blend-history.unavailable";
+    assert!(photocraft_plugins::registry::get(id).is_none());
+    let mut s = smart_layer();
+    s.edit("Keep missing plug-in", |doc, active| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(active.unwrap()).unwrap().content else { panic!("a smart object") };
+        sm.smart_filters.push(SmartFilter {
+            command: "plugin.run".into(),
+            params: json!({"id": id, "params": {}}),
+            blend: BlendMode::Normal,
+            opacity: 1.0,
+            visible: false,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    let bounds = Rect::new(0, 0, 32, 24);
+    let state = s.active().unwrap();
+    let smart = super::smart(&state.doc, state.active_layer.unwrap()).unwrap();
+    let pixels = smart.cache.as_ref().unwrap().read_region(bounds);
+    let before = state.history.past_len();
+    s.execute("layer.smartFilter.blendingOptions", json!({"index": 0, "blend": "multiply", "opacity": 0.5, "showFilter": true})).unwrap();
+    let state = s.active().unwrap();
+    let smart = super::smart(&state.doc, state.active_layer.unwrap()).unwrap();
+    assert!(!smart.smart_filters[0].visible);
+    assert_eq!(smart.smart_filters[0].blend, BlendMode::Multiply);
+    assert_eq!(smart.smart_filters[0].opacity, 0.5);
+    assert_eq!(smart.cache.as_ref().unwrap().read_region(bounds), pixels);
+    assert_eq!(state.history.past_len(), before + 1);
+    assert_eq!(state.history.undo_label(), Some("Smart Filter Blending Options"));
 }

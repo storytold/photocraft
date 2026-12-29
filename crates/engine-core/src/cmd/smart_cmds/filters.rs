@@ -453,14 +453,17 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
     let i = filter_index(CMD, p, sm)?;
     let filter = &sm.smart_filters[i];
     let installed = crate::commands::find(&filter.command);
+    let plugin = if filter.command == crate::plugin_cmds::RUN {
+        filter.params["id"].as_str().and_then(photocraft_plugins::registry::get)
+    } else {
+        None
+    };
+    let can_reveal = installed.is_some_and(|spec| spec.id != crate::plugin_cmds::RUN || plugin.is_some());
     let label = installed
         .filter(|spec| {
             if spec.id == crate::plugin_cmds::RUN {
                 // The editor uses the installed manifest; the Layers row uses the command label.
-                return filter.params["id"]
-                    .as_str()
-                    .and_then(photocraft_plugins::registry::get)
-                    .is_some_and(|plugin| !plugin.manifest().params.is_empty());
+                return plugin.as_ref().is_some_and(|plugin| !plugin.manifest().params.is_empty());
             }
             // The Smart Filter editor uses the filter's schema. Clouds are immediate in the menu
             // but still have editable parameters here. Keep the named custom editors as before.
@@ -482,8 +485,9 @@ pub(super) fn blending_options(s: &mut Session, p: &Value) -> Result<Value> {
         });
     edit_filters(s, p, label.as_deref().unwrap_or("Smart Filter Blending Options"), |sm| {
         let f = &mut sm.smart_filters[i];
-        // A hidden imported effect without an installed command can still store blending but cannot be rendered.
-        if installed.is_some() && sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
+        // A hidden unavailable effect can still store blending. Revealing it would
+        // refresh the stack without the effect, even for a registered plug-in command.
+        if can_reveal && sm.filters_enabled && p.get("showFilter").and_then(Value::as_bool) == Some(true) {
             f.visible = true;
         }
         if let Some(b) = blend {
