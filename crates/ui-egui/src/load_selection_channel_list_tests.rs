@@ -167,7 +167,6 @@ fn indexed_multichannel_bitmap_and_duotone_documents_keep_the_old_list() {
         for (command, params) in commands {
             app.run(command, params).unwrap();
         }
-        alpha(&mut app, "Alpha 1");
         let list = ids(&mut app);
         assert!(list.contains(&"selection".to_owned()), "{name}: the old list ends with Selection: {list:?}");
         assert!(list.len() > 2, "{name}: the composite comes first, as before: {list:?}");
