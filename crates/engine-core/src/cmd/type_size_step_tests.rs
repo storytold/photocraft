@@ -7,11 +7,11 @@ use serde_json::{Value, json};
 use crate::Session;
 use photocraft_doc::LayerContent;
 
-/// One point type layer of `size` pt, and its id.
+/// One point type layer of `size` pt, and its id. One narrow letter: at 1296 pt every letter costs a large raster.
 fn layer(size: f64) -> (Session, u64) {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 200})).unwrap();
-    let id = s.execute("type.create", json!({"x": 10, "y": 100, "text": "ABCDEFGH", "size": size})).unwrap()["layer"].as_u64().unwrap();
+    let id = s.execute("type.create", json!({"x": 10, "y": 100, "text": "I", "size": size})).unwrap()["layer"].as_u64().unwrap();
     (s, id)
 }
 
@@ -43,8 +43,8 @@ fn the_keys_step_one_point_and_five_with_alt() {
 
 #[test]
 fn a_one_point_step_stops_at_the_limits() {
-    assert_eq!(pressed(1293.0, "type.increaseSize", 4, json!({})), 1296.0);
-    assert_eq!(pressed(4.0, "type.decreaseSize", 5, json!({})), 1.0);
+    assert_eq!(pressed(1295.0, "type.increaseSize", 2, json!({})), 1296.0);
+    assert_eq!(pressed(2.0, "type.decreaseSize", 2, json!({})), 1.0);
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn the_key_limits_apply_to_the_shown_size_of_a_scaled_layer() {
     assert_eq!(pressed_at_200(3.0, "type.decreaseSizeMore", 1), 0.5);
     // Stored 647 pt shows 1294 pt: a 5 pt step would pass the shown 1296 pt and is ignored.
     assert_eq!(pressed_at_200(647.0, "type.increaseSizeMore", 1), 647.0);
-    assert_eq!(pressed_at_200(647.0, "type.increaseSize", 4), 648.0);
+    assert_eq!(pressed_at_200(647.0, "type.increaseSize", 3), 648.0);
 }
 
 #[test]

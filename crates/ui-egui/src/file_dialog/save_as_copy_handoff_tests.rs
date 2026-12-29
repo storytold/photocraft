@@ -50,7 +50,7 @@ fn save_as_offers_save_a_copy_and_a_note_naming_it_and_its_shortcut() {
     let save_as = last_request(&files);
     assert_eq!(save_as.actions.iter().map(|a| a.label.as_str()).collect::<Vec<_>>(), [tl!("Save a Copy…")], "one button of our own");
     let note = save_as.info.clone().expect("Save As carries the note");
-    assert!(note.contains(tl!("Save a Copy").as_ref()), "{note}");
+    assert!(note.contains(tl!("Save a Copy")), "{note}");
     let shortcut = crate::shortcuts::shortcut_label(&app, "file.saveACopy").expect("Save a Copy has a shortcut");
     assert!(note.contains(&shortcut), "the note names the shortcut: {note}");
     assert!(!note.contains("http"), "no online help link: {note}");
