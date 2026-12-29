@@ -92,7 +92,7 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             // 1..1000 %, as the descriptor brushes are clamped: the raw percent goes up to 65535.
             let spacing = if b.spacing == 0 { 0.25 } else { (f32::from(b.spacing) / 100.0).clamp(0.01, 10.0) };
             let base = BrushSettings { pressure_size: false, spacing, ..Default::default() };
-            let (brush, default_name) = match &b.tip {
+            let (mut brush, default_name) = match &b.tip {
                 LegacyTip::Computed { diameter, hardness, angle, roundness } => (
                     BrushSettings {
                         size: f32::from((*diameter).max(1)),
@@ -108,7 +108,12 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
                     (BrushSettings { size, tip: tip.into(), aliased: !b.anti_alias, ..base }, format!("Sampled Brush {}", i + 1))
                 }
             };
-            let name = if b.name.trim().is_empty() { default_name } else { b.name.trim().to_string() };
+            let own_name = Some(b.name.trim()).filter(|n| !n.is_empty()).map(str::to_string);
+            if !matches!(*brush.tip, TipShape::Round) {
+                // The made-up default names the preset, not the tip (#20184).
+                brush.tip_name.clone_from(&own_name);
+            }
+            let name = own_name.unwrap_or(default_name);
             out.presets.push(BrushPreset {
                 name,
                 brush,
@@ -145,20 +150,17 @@ pub fn map_file_with(f: &AbrFile, group: &str, ctl: &photocraft_raster::Interrup
             match m.preset(d) {
                 // The file's folders nest inside `group`, as Photoshop nests them inside a folder
                 // named after the imported file.
-                Some(brush) => {
+                Some((brush, tool_settings)) => {
                     let folder = f.folders.get(i).cloned().unwrap_or_default();
-                    // Keep explicitly captured tool options; absence is an ordinary brush preset.
+                    // Keep explicitly captured tool options; absence (or a lone strength, see
+                    // `export::lone_flow`) is an ordinary brush preset.
                     out.presets.push(BrushPreset {
                         name,
                         brush,
                         builtin: false,
                         group: group.to_string(),
                         folder,
-                        captures: PresetCaptures {
-                            size: boolean(d, "useBrushSize").unwrap_or(true),
-                            tool_settings: obj(d, "toolOptions").is_some(),
-                            ..Default::default()
-                        },
+                        captures: PresetCaptures { size: boolean(d, "useBrushSize").unwrap_or(true), tool_settings, ..Default::default() },
                     });
                 }
                 None => {
@@ -359,6 +361,13 @@ struct Mapper<'a> {
     tips: std::collections::HashMap<*const AbrSample, (photocraft_paint::tile::GrayTile, f32)>,
 }
 
+/// The name the file gives the sampled `tip` of the tip object `t`, not the preset's (#20184): `None`
+/// for a computed or an unnamed tip.
+fn sampled_tip_name(t: &Descriptor, tip: &TipShape) -> Option<String> {
+    let name = text(t, "Nm  ").filter(|_| !matches!(tip, TipShape::Round))?;
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 impl Mapper<'_> {
     /// A sampled tip (downsampled to [`MAX_TIP_EDGE`]) and its size (larger side).
     fn tip(&mut self, s: &AbrSample) -> (TipShape, f32) {
@@ -456,7 +465,8 @@ impl Mapper<'_> {
         }
     }
 
-    fn preset(&mut self, d: &Descriptor) -> Option<BrushSettings> {
+    /// The brush of one preset, and whether it captures tool settings.
+    fn preset(&mut self, d: &Descriptor) -> Option<(BrushSettings, bool)> {
         for (k, _) in &d.items {
             let k = String::from_utf8_lossy(k.as_bytes()).to_string();
             if !KNOWN.contains(&k.as_str()) {
@@ -466,6 +476,7 @@ impl Mapper<'_> {
         let mut b = BrushSettings { pressure_size: false, spacing: 0.25, ..Default::default() };
         if let Some(t) = obj(d, "Brsh") {
             let (tip, sampled_size) = self.tip_shape(t)?;
+            b.tip_name = sampled_tip_name(t, &tip);
             b.tip = tip.into();
             b.size = num(t, "Dmtr").map(|v| v as f32).or(sampled_size).unwrap_or(b.size).clamp(0.5, 5000.0);
             if let Some(v) = pct(t, "Hrdn") {
@@ -604,8 +615,16 @@ impl Mapper<'_> {
         b.noise = boolean(d, "Nose").unwrap_or(false);
         b.wet_edges = boolean(d, "Wtdg").unwrap_or(false);
         b.build_up = boolean(d, "Rpt ").unwrap_or(false);
+        // A lone Flow is a faint preset's strength, which goes back into Transfer: picking the preset
+        // then leaves the options bar alone.
+        let mut options = obj(d, "toolOptions");
+        if let Some(dynamic) = options.and_then(export::lone_flow).and_then(|strength| export::faint_dynamic(b.transfer.flow, strength)) {
+            b.transfer.enabled = true;
+            b.transfer.flow = dynamic;
+            options = None;
+        }
         // Tool options captured with the preset ("Include tool settings").
-        if let Some(to) = obj(d, "toolOptions") {
+        if let Some(to) = options {
             if let Some(v) = pct(to, "Opct") {
                 b.opacity = v.clamp(0.0, 1.0);
             }
@@ -640,7 +659,7 @@ impl Mapper<'_> {
                 }
             }
         }
-        Some(b)
+        Some((b, options.is_some()))
     }
 }
 
@@ -798,6 +817,27 @@ mod preset_capture_tests {
             assert_eq!(picked.size, preset.brush.size);
             assert_eq!(picked.tip, preset.brush.tip);
         }
+    }
+
+    /// A sampled tip is named by the file's tip name, not by the preset that uses it (#20184).
+    #[test]
+    fn abr_sampled_tip_name_is_the_tips_own_name() {
+        use craft_psd::descriptor::UnicodeString;
+        let text = |s: &str| Value::Text(UnicodeString::new_nul(s));
+        let sample = AbrSample { id: "tip-id".into(), width: 1, height: 1, depth: 8, data: vec![255] };
+        let preset = |tip_name: Option<&str>| {
+            let mut brsh = Descriptor::new("sampledBrush").with("sampledData", text("tip-id"));
+            if let Some(n) = tip_name {
+                brsh = brsh.with("Nm  ", text(n));
+            }
+            Descriptor::new("brushPreset").with("Nm  ", text("Preset name")).with("Brsh", Value::Descriptor(brsh))
+        };
+        let file = AbrFile { version: 6, samples: vec![sample], presets: vec![preset(Some("Leaf tip")), preset(None)], ..Default::default() };
+        let imported = map_file(&file, "Synthetic");
+        let [named, unnamed] = imported.presets.as_slice() else { panic!("two presets: {:?}", imported.warnings) };
+        assert_eq!(named.name, "Preset name");
+        assert_eq!(named.brush.tip_display_name(), "Leaf tip");
+        assert_eq!(unnamed.brush.tip_display_name(), "Sampled Brush");
     }
 
     #[test]

@@ -113,15 +113,32 @@ fn a_sharpening_filter_layer_clips_at_integer_depths() {
 #[test]
 fn small_tiles_render_what_one_tile_renders() {
     install_renderer();
-    for depth in SampleType::ALL {
+    // The compositor works in f32 at every depth; each tile size takes another one.
+    for (depth, tile) in [(SampleType::U8, 7), (SampleType::U16, 16), (SampleType::F32, 16)] {
         let d = doc(depth, W, |d| {
             vec![black(d, "Square", Rect::new(10, 6, 37, 29)), Layer::group("Group", vec![black(d, "Bar", Rect::new(44, 0, 50, H)), blur(2.0)]), blur(4.0)]
         });
         let whole = render_tiled(&d, d.bounds(), 4096);
-        for tile in [7, 16] {
-            let diff = max_diff(&render_tiled(&d, d.bounds(), tile), &whole);
-            assert!(diff < 1e-4, "{depth:?}, {tile} px tiles: {diff}");
-        }
+        let diff = max_diff(&render_tiled(&d, d.bounds(), tile), &whole);
+        assert!(diff < 1e-4, "{depth:?}, {tile} px tiles: {diff}");
+    }
+}
+
+/// A Clarity layer beneath a filter layer reads past the tile as well: the filter's input there is
+/// recomposited, not taken from the tile's own margin, where Clarity saw only part of its surroundings.
+#[test]
+fn a_filter_above_a_clarity_layer_does_not_seam() {
+    install_renderer();
+    // Both integer depths clip a filter's result; 32 bit does not.
+    for depth in [SampleType::U8, SampleType::F32] {
+        let d = doc(depth, 640, |d| {
+            let bars = (0..16).map(|i| black(d, "Bar", Rect::new(i * 40, 0, i * 40 + 11, H)));
+            let clarity = photocraft_doc::Adjustment::ClarityDehaze { clarity: -100.0, dehaze: 0.0 };
+            bars.chain([Layer::new("Clarity", LayerContent::Adjustment(clarity)), blur(40.0)]).collect()
+        });
+        let whole = render_tiled(&d, d.bounds(), 4096);
+        let diff = max_diff(&render_tiled(&d, d.bounds(), 64), &whole);
+        assert!(diff < 1e-4, "{depth:?}: tiles differ from the whole canvas by {diff}");
     }
 }
 
@@ -210,6 +227,27 @@ fn set_filter_layer_edits_the_filter_in_one_step() {
     assert_eq!(s.active().unwrap().doc.layer(id), doc.layer(id), "a refused edit changes nothing");
 }
 
+/// A filter layer stores the values it renders: scripted numbers past the dialog's range are kept at
+/// its limits, when the layer is made and when its parameters are replaced.
+#[test]
+fn filter_layers_store_scripted_values_at_the_limits() {
+    let (mut s, _) = edge_session();
+    let stored = |s: &Session, id: LayerId| match &s.active().unwrap().doc.layer(id).unwrap().content {
+        LayerContent::Filter(f) => f.params.clone(),
+        _ => panic!("not a filter layer"),
+    };
+    let made = s.execute("layer.newFilterLayer.sharpen.unsharpMask", json!({"amount": 1, "radius": 1001, "threshold": -5})).unwrap();
+    let id = LayerId(made["layer"].as_u64().unwrap());
+    let p = stored(&s, id);
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(1000.0), Some(0.0)));
+    s.execute("layer.setFilterLayer", json!({"layer": id.0, "params": {"amount": 600, "radius": 2}})).unwrap();
+    let p = stored(&s, id);
+    assert_eq!((p["amount"].as_f64(), p["radius"].as_f64()), (Some(500.0), Some(2.0)));
+    let made = s.execute("layer.newFilterLayer.noise.dustAndScratches", json!({"radius": 600, "threshold": 300})).unwrap();
+    let p = stored(&s, LayerId(made["layer"].as_u64().unwrap()));
+    assert_eq!((p["radius"].as_f64(), p["threshold"].as_f64()), (Some(500.0), Some(255.0)));
+}
+
 /// An edit beneath a filter layer can change pixels past its own bounds, so the whole canvas is
 /// redrawn; a step that changes no pixels still redraws nothing.
 #[test]
@@ -232,6 +270,43 @@ fn create_clipping_mask_refuses_a_filter_layer() {
     assert!(!s.active().unwrap().doc.layer(id).unwrap().clipped);
 }
 
+/// `layer.setProps` refuses to clip a filter layer as Create Clipping Mask does, also as one of
+/// several layers, and a refused call changes none of them. The layer's other properties, and
+/// `"clipped": false`, still go through.
+#[test]
+fn set_props_refuses_to_clip_a_filter_layer() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    let before = s.active().unwrap().doc.clone();
+    let steps = s.active().unwrap().history.past_len();
+    let refusal = s.execute("layer.createClippingMask", json!({"layer": id.0})).unwrap_err().to_string();
+    for params in [json!({"clipped": true}), json!({"layers": [edge.0, id.0], "clipped": true, "opacity": 0.5})] {
+        let refused = s.execute("layer.setProps", params.clone()).map_err(|e| e.to_string());
+        assert_eq!(refused, Err(refusal.clone()), "{params}");
+    }
+    let st = s.active().unwrap();
+    assert!(st.doc.layers == before.layers, "a refused call changes no layer");
+    assert_eq!(st.history.past_len(), steps, "a refused call adds no History step");
+    s.execute("layer.setProps", json!({"layer": id.0, "clipped": false, "opacity": 0.5})).unwrap();
+    assert!(s.active().unwrap().doc.layer(id).unwrap().opacity < 1.0);
+}
+
+/// The refusal comes before a floating selection drops: dropping it would add a Move step and
+/// discard the redo states.
+#[test]
+fn set_props_refusing_a_filter_layer_leaves_a_floating_selection_floating() {
+    let (mut s, edge) = edge_session();
+    let id = new_blur_layer(&mut s, 2.0);
+    s.execute("layer.select", json!({"layer": edge.0})).unwrap();
+    s.execute("select.rect", json!({"x": 4, "y": 4, "width": 8, "height": 8})).unwrap();
+    s.execute("select.float", json!({"dx": 10})).unwrap();
+    let steps = s.active().unwrap().history.past_len();
+    assert!(s.execute("layer.setProps", json!({"layer": id.0, "clipped": true})).is_err());
+    let st = s.active().unwrap();
+    assert!(crate::float_cmds::floating(st).is_some(), "the piece still floats");
+    assert_eq!(st.history.past_len(), steps, "no Move step");
+}
+
 /// A pixel layer, opaque `rgb` over `rect` and transparent elsewhere.
 fn solid(d: &Document, name: &str, rect: Rect, rgb: [f32; 3]) -> Layer {
     let mut l = Layer::raster(name, d.pixel_format());
@@ -241,21 +316,20 @@ fn solid(d: &Document, name: &str, rect: Rect, rgb: [f32; 3]) -> Layer {
     l
 }
 
-/// Stacked filter layers render the same in small tiles as in one, on every render: a thread
-/// waiting inside one tile's filter input that runs another tile must not carry its nesting over.
+/// Stacked filter layers render the same in small tiles as in one. That a tile never inherits the
+/// nesting of the thread it runs on is checked in the compositor
+/// (`a_tile_does_not_inherit_the_nesting_of_its_thread`).
 #[test]
-fn stacked_filter_layers_render_the_same_tiled_every_time() {
+fn stacked_filter_layers_render_the_same_tiled() {
     install_renderer();
     let d = doc(SampleType::U8, W, |d| {
         let mut v = vec![black(d, "Square", Rect::new(10, 6, 37, 29))];
-        v.extend((0..4).map(|_| blur(3.0)));
+        v.extend((0..3).map(|_| blur(3.0)));
         v
     });
     let whole = render_tiled(&d, d.bounds(), 4096);
-    for pass in 0..4 {
-        let diff = max_diff(&render_tiled(&d, d.bounds(), 7), &whole);
-        assert!(diff < 1e-4, "render {pass}: {diff}");
-    }
+    let diff = max_diff(&render_tiled(&d, d.bounds(), 7), &whole);
+    assert!(diff < 1e-4, "{diff}");
 }
 
 /// Over a transparent backdrop (the bottom of a group) a Multiply filter layer shows its result's
@@ -438,4 +512,24 @@ fn a_filter_layer_moved_into_a_clipping_group_keeps_the_layers_above_it() {
     assert!(!doc.layer(id).unwrap().clipped, "the filter layer is not clipped");
     assert!(!doc.layer(over).unwrap().clipped, "the layer above the filter does not clip to it");
     assert!(doc.layer(clip).unwrap().clipped && at(edge) < at(clip) && at(clip) < at(id), "the clipping group keeps its base: {order:?}");
+}
+
+/// A shape reaching past the canvas under a filter layer: the contents still render the picture that was converted.
+#[test]
+fn smart_object_contents_match_the_picture_with_a_shape_past_the_canvas() {
+    install_renderer();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": W, "height": H, "background": "transparent"})).unwrap();
+    s.execute("shape.create", json!({"kind": "ellipse", "rect": [-13, -9, 50, 40], "fill": "#e53532"})).unwrap();
+    s.execute("layer.newFilterLayer.pixelate.mosaic", json!({"cellSize": 8})).unwrap();
+    let d = s.active().unwrap().doc.clone();
+    let before = composite(&d);
+    let smart = crate::cmd::smart_cmds::layers_to_smart(&d, "Shape", d.layers.to_vec()).unwrap();
+    let LayerContent::Smart(so) = &smart.content else { panic!("not a Smart Object") };
+    let photocraft_doc::SmartSource::Embedded { file_name, bytes } = &so.source else { panic!("not embedded") };
+    let inner = crate::cmd::smart_cmds::decode_source(file_name, bytes).unwrap();
+    let (x, y) = (so.transform.m[4] as i32, so.transform.m[5] as i32);
+    let mut cold = render(&inner, Rect::from_xywh(-x, -y, W as u32, H as u32));
+    cold.rect = d.bounds();
+    assert!(max_diff(&cold, &before) <= 1.0 / 255.0, "the contents render the converted picture");
 }

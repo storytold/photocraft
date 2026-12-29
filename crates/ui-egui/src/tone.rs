@@ -6,9 +6,10 @@
 //! layer histogram follow the selection. Levels and Curves show the whole input.
 
 use std::sync::Arc;
+use std::sync::mpsc::TryRecvError;
 
 use photocraft_doc::adjust::ToneSpace;
-use photocraft_doc::{Document, Layer, LayerContent, LayerId};
+use photocraft_doc::{DocId, Document, Layer, LayerContent, LayerId};
 
 use crate::PhotocraftApp;
 
@@ -62,6 +63,16 @@ pub enum HistSource {
     /// A layer and everything beneath it, the layers above hidden (the Histogram panel's
     /// Adjustment Composite: what an adjustment layer outputs).
     UpTo(LayerId),
+}
+
+impl HistSource {
+    /// The layer the source is about.
+    fn layer(self) -> LayerId {
+        match self {
+            Self::BelowLayer(l) | Self::Layer(l) | Self::UpTo(l) => l,
+            Self::Channel { layer, .. } | Self::Colors { layer, .. } => layer,
+        }
+    }
 }
 
 /// Whether a composite histogram counts the whole input or only the selected pixels.
@@ -476,28 +487,85 @@ pub fn histograms(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace)
 /// Selection changes keep the pixels (#125), so a masked histogram must also match the
 /// current selection before it can be reused across revisions.
 pub(crate) fn histograms_with_scope(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Arc<Histograms> {
+    if let Some(h) = cached(app, source, space, scope) {
+        return h;
+    }
     let Some(st) = app.session.active() else { return Arc::new(Histograms::default()) };
+    let (doc_id, rev) = (st.doc.id, st.revision);
+    let t0 = crate::gpu_canvas::now_ms();
+    let h = Arc::new(compute_histograms(&st.doc, source, space, scope));
+    app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
+    app.tone_hist = Some((doc_id, source.layer(), rev, h.clone()));
+    h
+}
+
+/// The kept histograms, when they are the ones asked for and no pixel changed since.
+fn cached(app: &mut PhotocraftApp, source: HistSource, space: ToneSpace, scope: HistScope) -> Option<Arc<Histograms>> {
+    let st = app.session.active()?;
     let (doc_id, rev) = (st.doc.id, st.revision);
     let sel = if scope == HistScope::Selection { selection_key(&st.doc) } else { 0 };
     let want = tag(source, space, scope, sel);
-    let layer = match source {
-        HistSource::BelowLayer(l) | HistSource::Layer(l) | HistSource::UpTo(l) => l,
-        HistSource::Channel { layer, .. } | HistSource::Colors { layer, .. } => layer,
-    };
     if let Some((d, l, r, h)) = app.tone_hist.as_mut()
         && *d == doc_id
-        && *l == layer
+        && *l == source.layer()
         && (*r == rev || pixels_kept_since(st, *r))
         && h.tag == want
     {
         *r = rev;
-        return h.clone();
+        return Some(h.clone());
     }
-    let t0 = crate::gpu_canvas::now_ms();
-    let h = Arc::new(compute_histograms(&st.doc, source, space, scope));
-    app.perf.span("histogram", crate::gpu_canvas::now_ms() - t0);
-    app.tone_hist = Some((doc_id, layer, rev, h.clone()));
-    h
+    None
+}
+
+/// A count on a worker thread: its document, layer and revision, and the histograms with the
+/// milliseconds they took.
+pub(crate) type ToneJob = (DocId, LayerId, u64, std::sync::mpsc::Receiver<(Arc<Histograms>, f64)>);
+
+/// [`histograms`] of what `layer` receives, for a panel that is drawn all the time: counted on a
+/// worker thread, so a large document doesn't stop the window (#11559). Also returns whether they
+/// are current: until the count lands they are the last ones of this layer, or empty.
+pub fn input_histograms(app: &mut PhotocraftApp, ctx: &egui::Context, layer: LayerId, space: ToneSpace) -> (Arc<Histograms>, bool) {
+    let source = HistSource::BelowLayer(layer);
+    let landed = app.tone_hist_job.as_ref().map(|job| job.3.try_recv());
+    match landed {
+        Some(Ok((h, ms))) => {
+            app.perf.span("histogram", ms);
+            app.tone_hist = app.tone_hist_job.take().map(|(doc, layer, rev, _)| (doc, layer, rev, h));
+        }
+        // The worker died: count here, so that its failure shows as it would without a worker.
+        Some(Err(TryRecvError::Disconnected)) => {
+            app.tone_hist_job = None;
+            return (histograms(app, source, space), true);
+        }
+        _ => {}
+    }
+    if let Some(h) = cached(app, source, space, HistScope::WholeInput) {
+        return (h, true);
+    }
+    // One count at a time, whichever layer it is for: quick changes don't pile up.
+    if app.tone_hist_job.is_none() {
+        let job = app.session.active().filter(|_| app.background_jobs).and_then(|st| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let doc = st.doc.clone();
+            let count = move || {
+                let t0 = crate::gpu_canvas::now_ms();
+                let h = Arc::new(compute_histograms(&doc, source, space, HistScope::WholeInput));
+                let _ = tx.send((h, crate::gpu_canvas::now_ms() - t0));
+            };
+            std::thread::Builder::new().name("tone-histogram".into()).spawn(count).ok()?;
+            Some((st.doc.id, layer, st.revision, rx))
+        });
+        if job.is_none() {
+            return (histograms(app, source, space), true);
+        }
+        app.tone_hist_job = job;
+    }
+    // As in the Histogram panel: a worker thread cannot wake one settled region.
+    craft::ui::runtime::frame::request_repaint_after(ctx, 0.03);
+    let doc = app.session.active().map(|st| st.doc.id);
+    let want = tag(source, space, HistScope::WholeInput, 0);
+    let last = app.tone_hist.as_ref().filter(|(d, _, _, h)| Some(*d) == doc && h.tag == want);
+    (last.map(|(.., h)| h.clone()).unwrap_or_default(), false)
 }
 
 /// Whether no pixels changed since revision `seen` (selecting a layer, say): cached histograms of
@@ -509,12 +577,13 @@ pub(crate) fn pixels_kept_since(st: &photocraft_engine::DocState, seen: u64) -> 
 /// After an editor commits its own adjustment layer, the image below it is unchanged: keep the
 /// cached histogram valid for the new revision. Call with the revision seen before the commit.
 pub fn keep_after_commit(app: &mut PhotocraftApp, layer: LayerId, before: Option<u64>) {
-    let now = app.session.active().map(|s| s.revision);
-    if let (Some((_, l, r, _)), Some(before), Some(now)) = (app.tone_hist.as_mut(), before, now)
-        && *l == layer
-        && *r == before
-    {
-        *r = now;
+    let (Some(before), Some(now)) = (before, app.session.active().map(|s| s.revision)) else { return };
+    let kept = app.tone_hist.as_mut().map(|(_, l, r, _)| (l, r));
+    let counting = app.tone_hist_job.as_mut().map(|(_, l, r, _)| (l, r));
+    for (l, r) in kept.into_iter().chain(counting) {
+        if *l == layer && *r == before {
+            *r = now;
+        }
     }
 }
 
@@ -547,6 +616,40 @@ mod tests {
         let h = compute_histograms(&st.doc, HistSource::BelowLayer(st.active_layer.unwrap()), ToneSpace::Rgb, HistScope::WholeInput);
         assert!(h[0][255] > 0 && h[0][0] == 0, "sees the white image, not the inverted result");
         assert_eq!(h[9], [0; 256], "out-of-range channels are empty, not a panic");
+    }
+
+    /// #11559: Properties gets the last histogram, marked as not current, while a worker counts,
+    /// and a count that an edit overtook never passes for current.
+    #[test]
+    fn a_panels_histogram_is_counted_off_the_ui_thread_and_follows_the_pixels() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = true;
+        let ctx = egui::Context::default();
+        app.session.execute("file.new", json!({"width": 64, "height": 64})).unwrap(); // white
+        app.session.execute("layer.newAdjustmentLayer.levels", json!({})).unwrap();
+        let st = app.session.active().unwrap();
+        let (background, levels) = (st.doc.layers[0].id, st.active_layer.unwrap());
+        app.session.execute("layer.select", json!({"layer": background.0})).unwrap();
+        let landed = |app: &mut PhotocraftApp| {
+            for _ in 0..2000 {
+                if let (h, true) = input_histograms(app, &ctx, levels, ToneSpace::Rgb) {
+                    return h;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            panic!("the count never landed");
+        };
+        let (first, current) = input_histograms(&mut app, &ctx, levels, ToneSpace::Rgb);
+        assert!(!current && first.ch.is_empty(), "nothing counted yet");
+        let white = landed(&mut app);
+        assert!(white[0][255] > 0 && white[0][0] == 0);
+
+        app.session.execute("edit.fill", json!({"color": "#808080"})).unwrap();
+        let (meanwhile, current) = input_histograms(&mut app, &ctx, levels, ToneSpace::Rgb);
+        assert!(!current && Arc::ptr_eq(&meanwhile, &white), "the last one shows while the gray image is counted");
+        app.session.execute("edit.fill", json!({"color": "#000000"})).unwrap();
+        let black = landed(&mut app);
+        assert!(black[0][0] > 0 && black[0][128] == 0, "the overtaken count of the gray image is not current");
     }
 
     #[test]

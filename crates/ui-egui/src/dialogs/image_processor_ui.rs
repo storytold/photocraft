@@ -250,6 +250,11 @@ mod tests;
 #[path = "image_processor_settings_tests.rs"]
 mod settings_tests;
 
+pub(crate) mod first_raw;
+
+#[cfg(test)]
+#[path = "image_processor_open_first_tests.rs"]
+mod first_raw_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "../image_processor_dialog_tests.rs"]
 mod source_section_tests;

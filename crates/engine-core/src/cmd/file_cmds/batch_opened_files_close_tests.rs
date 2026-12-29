@@ -107,6 +107,25 @@ fn two_dirty_documents_are_both_written_to_the_folder_and_both_close() {
 }
 
 #[test]
+fn closing_the_tab_the_run_started_on_goes_back_to_the_one_used_before_it() {
+    let (dir, _workspace) = tmp("close-goes-back-to-used");
+    let source = png(&dir, "a.png", 8, 6, "#ff0000");
+    let output = join(&dir, "results");
+    let mut s = crate::session();
+    for name in ["x", "y", "z"] {
+        s.execute("file.new", json!({"name": name, "width": 8, "height": 6})).unwrap();
+    }
+    s.execute("file.openAs", json!({"path": source})).unwrap();
+    // x, then a.png: the run visits y and z after x, which must not count.
+    assert!(s.set_active(0));
+    assert!(s.set_active(3));
+    let result = s.execute("file.automate.batch", json!({"source": "open", "steps": [], "output": output, "format": "png"})).unwrap();
+    assert_eq!(result["errors"], json!([]), "{result}");
+    assert_eq!(open_names(&s), ["x", "y", "z"]);
+    assert_eq!(s.active_index(), Some(0));
+}
+
+#[test]
 fn a_never_saved_document_is_written_as_its_name_psd_and_stays_open() {
     let (dir, _workspace) = tmp("never-saved-headless");
     let output = join(&dir, "results");

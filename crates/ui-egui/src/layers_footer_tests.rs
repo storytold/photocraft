@@ -98,7 +98,7 @@ fn layer(h: &H, name: &str) -> Option<Layer> {
 }
 
 /// One new group holds A and B in order, is the only selected layer and is collapsed (its layers'
-/// rows are not drawn); one undo puts both back.
+/// rows are not drawn); its state has the reference name (#32089); one undo puts both back.
 fn grouped(h: &mut H) {
     let groups = groups(h);
     assert_eq!(groups.len(), 1);
@@ -108,6 +108,7 @@ fn grouped(h: &mut H) {
     assert_eq!(h.state().session.active().unwrap().selected_layers(), vec![groups[0].id], "the new group is selected");
     assert!(matches!(&groups[0].content, LayerContent::Group(g) if !g.expanded), "the new group is collapsed");
     assert!(row_drawn(h, &groups[0].name) && !row_drawn(h, "A") && !row_drawn(h, "B"), "only the group's row shows");
+    assert_eq!(h.state().session.active().unwrap().history.undo_label(), Some("Create Group from Layers"));
     h.state_mut().run("edit.undo", json!({})).unwrap();
     h.run_steps(2);
     assert!(self::groups(h).is_empty());
