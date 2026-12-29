@@ -79,9 +79,9 @@ fn each_color_mode_remembers_its_own_choice() {
     assert_eq!(answer_file(&mut app, "cmyk.tif", ASSIGN), LEAVE);
     // The prompt words a Duotone file as RGB, but its choice is not an RGB file's.
     assert_eq!(answer_file(&mut app, "duotone.tif", LEAVE), LEAVE);
-    assert_eq!(answer_file(&mut app, "gray.tif", LEAVE), LEAVE);
+    assert_eq!(answer_file(&mut app, "gray.tif", ASSIGN), LEAVE);
     let again = ["a.png", "cmyk.tif", "gray.tif"].map(|name| answer_file(&mut app, name, LEAVE));
-    assert_eq!(again, [ASSIGN, ASSIGN, LEAVE]);
+    assert_eq!(again, [ASSIGN, ASSIGN, ASSIGN]);
 }
 
 #[test]
