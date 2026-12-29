@@ -41,3 +41,41 @@ fn clicking_the_selected_note_restores_tool_defaults_without_an_edit() {
     assert_eq!(app.ui.analysis.note_color, [0.25, 0.5, 1.0]);
     assert_eq!(app.session.active().unwrap().history.past_len(), past);
 }
+
+/// A press and release in one pass clear the selection with no command and no gesture left running: the options bar's
+/// version still changes, so the memoized bar shows the defaults again.
+#[test]
+fn a_click_in_one_pass_refreshes_the_options_bar() {
+    use craft::ui::canvas::ToolHost;
+    use egui::{Event, Modifiers, PointerButton, vec2};
+
+    use crate::canvas::document_display::CanvasHost;
+
+    let mut window = egui_kittest::Harness::builder().with_size(vec2(1500.0, 900.0)).build_eframe(|cc| {
+        PhotocraftApp::setup_context(&cc.egui_ctx, Default::default());
+        let mut app = PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), crate::Services::default());
+        app.background_jobs = false;
+        app.run("file.new", json!({"width": 200, "height": 100})).unwrap();
+        app.ui.tool = Tool::Note;
+        app.ui.analysis.note_default_author = "Editor".into();
+        app.run("notes.add", json!({"x": 20, "y": 20, "author": "Reviewer"})).unwrap();
+        crate::panel_docking::show_panel(&mut app, "notes", Some(true)).unwrap();
+        super::super::select_note(&mut app, Some(0));
+        super::super::show_note_options(&mut app, 0);
+        app
+    });
+    window.run_steps(6);
+    let view = ToolHost::shown_space(&window.ctx, CanvasHost::main(0).canvas_id()).expect("the canvas is shown").view;
+    let pos = view.to_screen(craft::behavior::kurbo::Point::new(20.0, 20.0)) + vec2(2.0, 2.0);
+    window.hover_at(pos);
+    window.run_steps(2);
+    assert_eq!(super::super::selected_note(window.state()), Some(0));
+    assert_eq!(window.state().ui.analysis.note_author, "Reviewer");
+    let before = crate::panels::region_versions::options_bar(window.state());
+    let button = |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    window.input_mut().events.extend([button(true), button(false)]);
+    window.step();
+    window.run_steps(3);
+    assert_eq!(super::super::selected_note(window.state()), None, "the click cleared the selection");
+    assert_ne!(crate::panels::region_versions::options_bar(window.state()), before, "the memoized bar runs again");
+}
