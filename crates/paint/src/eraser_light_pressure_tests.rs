@@ -198,7 +198,8 @@ fn small_set_tips_at_high_pressure_keep_the_full_ceiling() {
     }
     // A 2.9 px tip is thin because it was set so, not because of light pressure.
     assert_legacy_coverage(&stroke(eraser(2.9), 0.99));
-    let rows = alpha_rows(&paint(&stroke(eraser(1.0), 0.99), PixelFormat::RGBA8));
+    // Along the middle of a row: between two rows a 1 px tip clears half of each (#31954).
+    let rows = alpha_rows(&paint(&stroke_at(1.0, 0.99, 100.5), PixelFormat::RGBA8));
     assert!(rows.iter().all(|a| *a < 128), "{rows:?}");
 }
 
@@ -295,8 +296,10 @@ fn size_jitter_does_not_turn_high_pressure_into_a_light_pressure_ceiling() {
     let mut outputs = Vec::new();
     for pressure in [0.999, 1.0] {
         let mut dabs = Vec::new();
-        DabBuilder::new(&brush)
-            .build(&StepInput { point: StrokePoint::new(20.0, 20.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0, timed: false }, &mut dabs);
+        DabBuilder::new(&brush).build(
+            &StepInput { point: StrokePoint::new(20.0, 20.0, pressure), direction: 0.0, initial_direction: 0.0, step: 0, path: 0.0, timed: false },
+            &mut dabs,
+        );
         assert_eq!(dabs.len(), 1);
         outputs.push(dabs[0]);
     }
