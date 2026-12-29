@@ -149,3 +149,115 @@ fn layer_kinds_without_a_measured_rule_take_every_type() {
         check(layer, &["visibility", "pixelReplacement", "textReplacement"]);
     }
 }
+
+fn painted_layer(name: &str) -> Layer {
+    let mut layer = pixel_layer(name);
+    layer.surface_mut().unwrap().fill_rect(Rect::new(0, 0, 8, 8), &[1.0, 0.0, 0.0, 1.0]);
+    layer
+}
+
+fn text_artwork() -> Layer {
+    let cache = painted_layer("ink").surface().cloned();
+    Layer::new("Type artwork", LayerContent::Text(TextLayer { text: "Art".into(), cache, ..Default::default() }))
+}
+
+fn conversion_session(art: Layer, visibility: LayerId, replacement: LayerId, ty: &str) -> (Session, LayerId) {
+    let base = painted_layer("Base");
+    let base_id = base.id;
+    let mut s = session(vec![base, art]);
+    define(&mut s, &[("base", base_id, "visibility"), ("art", visibility, "visibility"), ("replacement", replacement, ty)]).unwrap();
+    let replacement_value = if ty == "textReplacement" { json!({"kind": "text", "value": "New"}) } else { json!({"kind": "pixels", "value": "art.png"}) };
+    let values = [
+        json!({"variable": "base", "kind": "visibility", "value": true}),
+        json!({"variable": "art", "kind": "visibility", "value": false}),
+        merged(json!({"variable": "replacement"}), replacement_value),
+    ];
+    s.execute("image.variables.dataSets", json!({"dataSets": [{"name": "Set", "values": values}]})).unwrap();
+    (s, base_id)
+}
+
+fn redefine_listed_variables(s: &mut Session, expected: &[(&str, LayerId)]) {
+    let listed = s.execute("variables.list", json!({})).unwrap();
+    s.execute(DEFINE, json!({"defs": listed["defs"], "dataSets": listed["dataSets"]})).unwrap();
+    let defs: Vec<_> = listed["defs"].as_array().unwrap().iter().map(|d| (d["name"].as_str().unwrap(), LayerId(d["layer"].as_u64().unwrap()))).collect();
+    assert_eq!(defs, expected);
+    let values: Vec<_> = listed["dataSets"][0]["values"].as_array().unwrap().iter().map(|v| v["variable"].as_str().unwrap()).collect();
+    assert_eq!(values, expected.iter().map(|(name, _)| *name).collect::<Vec<_>>());
+}
+
+#[test]
+fn mockup_conversion_keeps_artwork_visibility_and_drops_replacements() {
+    let pixels = painted_layer("Pixel artwork");
+    let pixel_id = pixels.id;
+    let text = text_artwork();
+    let text_id = text.id;
+    let child = painted_layer("Inside artwork");
+    let child_id = child.id;
+    let group = Layer::group("Grouped artwork", vec![child]);
+    for (art, replacement, ty) in [(pixels, pixel_id, "pixelReplacement"), (text, text_id, "textReplacement"), (group, child_id, "pixelReplacement")] {
+        let id = art.id;
+        let (mut s, base) = conversion_session(art, id, replacement, ty);
+        let before = s.active().unwrap().doc.variables.clone();
+        s.execute("layer.select", json!({"layers": [base.0, id.0]})).unwrap();
+        let result = s.execute("layer.convertToMockup", json!({})).unwrap();
+        let mockup = LayerId(result["layer"].as_u64().unwrap());
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.variables, before);
+        assert!(s.redo());
+        redefine_listed_variables(&mut s, &[("base", base), ("art", mockup)]);
+    }
+}
+
+#[test]
+fn drawing_a_frame_around_a_layer_keeps_visibility_and_drops_replacements() {
+    let path = crate::vector_cmds::shape_path(&json!({"kind": "rect", "rect": [0, 0, 8, 8]})).unwrap();
+    let cache = painted_layer("ink").surface().cloned();
+    let shape = Layer::new("Shape artwork", LayerContent::Shape(ShapeLayer { path, fill: Some(red()), cache, ..Default::default() }));
+    for (art, ty) in [(painted_layer("Pixel artwork"), "pixelReplacement"), (text_artwork(), "textReplacement"), (shape, "pixelReplacement")] {
+        let id = art.id;
+        let (mut s, base) = conversion_session(art, id, id, ty);
+        s.execute("layer.new.frame", json!({"layer": id.0, "x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+        assert!(matches!(s.active().unwrap().doc.layer(id).unwrap().content, LayerContent::Smart(_)));
+        redefine_listed_variables(&mut s, &[("base", base), ("art", id)]);
+    }
+}
+
+#[test]
+fn moving_pixels_into_a_frame_drops_pixel_replacement_and_copying_keeps_it_on_the_source() {
+    let art = painted_layer("Pixel artwork");
+    let id = art.id;
+    let (mut s, base) = conversion_session(art, id, id, "pixelReplacement");
+    let result = s.execute("layer.new.frame", json!({"x": 0, "y": 0, "width": 8, "height": 8})).unwrap();
+    let frame = result["layer"].as_u64().unwrap();
+    s.execute("layer.frame.setContent", json!({"layer": frame, "content": id.0, "copy": true})).unwrap();
+    redefine_listed_variables(&mut s, &[("base", base), ("art", id), ("replacement", id)]);
+    let before = s.active().unwrap().doc.variables.clone();
+    assert!(s.execute("layer.frame.setContent", json!({"layer": frame, "content": id.0})).is_err());
+    assert_eq!(s.active().unwrap().doc.variables, before);
+    s.edit("Lock frame", |doc, _| {
+        doc.layer_mut(LayerId(frame)).unwrap().locks.all = true;
+        Ok(())
+    })
+    .unwrap();
+    let move_into_frame = json!({"layer": frame, "content": id.0, "replace": true});
+    let locked = s.active().unwrap().doc.clone();
+    assert!(s.execute("layer.frame.setContent", move_into_frame.clone()).unwrap_err().to_string().contains("locked"));
+    assert!(s.active().unwrap().doc == locked);
+    assert!(s.undo());
+    s.execute("layer.frame.setContent", move_into_frame).unwrap();
+    redefine_listed_variables(&mut s, &[("base", base), ("art", id)]);
+}
+
+#[test]
+fn frame_from_layers_drops_the_variables_of_layers_moved_into_the_contents() {
+    for art in [painted_layer("Painted artwork"), pixel_layer("Empty artwork")] {
+        let id = art.id;
+        let (mut s, base) = conversion_session(art, id, id, "pixelReplacement");
+        let before = s.active().unwrap().doc.variables.clone();
+        s.execute("layer.new.frameFromLayers", json!({"layer": id.0})).unwrap();
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().doc.variables, before);
+        assert!(s.redo());
+        redefine_listed_variables(&mut s, &[("base", base)]);
+    }
+}

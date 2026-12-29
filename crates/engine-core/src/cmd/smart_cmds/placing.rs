@@ -717,15 +717,19 @@ pub(crate) fn convert_layer(doc: &mut Document, id: LayerId) -> Result<LayerId> 
         single_layer_to_smart(doc, l, false, |inner| converted_layers(doc, &l.name, vec![inner]))?
     };
     let new_id = so.id;
-    // The layer's Visibility variable follows it to the smart object; its other types, which a smart object can't
-    // have, go with the variables of the layers inside it, and their data set values (#26715).
-    let mut converted = HashSet::new();
-    subtree_ids(doc.layer(id).ok_or(EngineError::NoLayer(id))?, &mut converted);
     doc.insert_above(Some(id), so);
-    doc.remove(id).ok_or(EngineError::NoLayer(id))?;
-    crate::variables_cmds::drop_variables_where(doc, |d| converted.contains(&d.layer) && !(d.layer == id && d.kind == VarKind::Visibility));
+    let converted = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    drop_converted_layer_variables(doc, &converted);
     retarget_layer_refs(doc, id, new_id, source_opacity);
     Ok(new_id)
+}
+
+/// The converted layer's Visibility variable stays on its smart object. Drop its other variables and all those
+/// of the layers inside it, with their data set values (#26715).
+pub(crate) fn drop_converted_layer_variables(doc: &mut Document, converted: &Layer) {
+    let mut ids = HashSet::new();
+    subtree_ids(converted, &mut ids);
+    crate::variables_cmds::drop_variables_where(doc, |d| ids.contains(&d.layer) && !(d.layer == converted.id && d.kind == VarKind::Visibility));
 }
 
 /// Refuses to nest a smart object whose Edit Contents document is open: saving that document writes back into
@@ -753,9 +757,8 @@ fn comp_saves_higher_opacity(doc: &Document, layer: LayerId, opacity: f32) -> bo
         .any(|comp| comp.states.iter().any(|st| st.layer == layer && st.appearance.as_ref().is_some_and(|a| a.opacity > opacity + 1e-6)))
 }
 
-/// Points comps, variables and slices at the smart object that replaced layer `from` (Convert to
-/// Smart Object has dropped the variables a smart object can't have already). The
-/// layer's opacity now lives inside the contents (#18463), so a comp's saved opacity is rebased
+/// Points comps, surviving variables and slices at the smart object that replaced layer `from`.
+/// When the layer's opacity moved into the contents (#18463), a comp's saved opacity is rebased
 /// against it: applying the comp keeps the opacity it recorded (as far as 100 % on the smart
 /// object allows) instead of multiplying it in twice.
 pub(super) fn retarget_layer_refs(doc: &mut Document, from: LayerId, to: LayerId, source_opacity: f32) {

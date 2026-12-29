@@ -150,9 +150,8 @@ pub(crate) fn bound_layers(doc: &Document) -> HashSet<LayerId> {
 }
 
 /// Drops the variables of the layers in `bound` (from [`bound_layers`]) that the edit removed, and the data set values
-/// that named them, as deleting a layer does in the reference application (#26707). A variable whose layer was
-/// already missing before the edit is not the delete's to drop. The layer deletes call this inside their own edit,
-/// so Undo brings both back.
+/// that named them. This covers deleted layers (#26707) and layers moved into a frame's smart object contents.
+/// A variable whose layer was already missing before the edit is kept. Undo brings back both definitions and values.
 pub(crate) fn drop_unbound(doc: &mut Document, bound: &HashSet<LayerId>) {
     let removed: HashSet<LayerId> = bound.iter().copied().filter(|&id| doc.layer(id).is_none()).collect();
     drop_variables_of(doc, &removed);
@@ -166,8 +165,8 @@ pub(crate) fn drop_variables_of(doc: &mut Document, layers: &HashSet<LayerId>) {
     }
 }
 
-/// Drops the variables `goes` picks, and the data set values that named them. Convert to Smart Object calls this
-/// inside its own edit.
+/// Drops the variables `goes` picks, and the data set values that named them. Smart object conversions call this
+/// inside their own edit.
 pub(crate) fn drop_variables_where(doc: &mut Document, goes: impl Fn(&VariableDef) -> bool) {
     let (gone, kept): (Vec<VariableDef>, Vec<VariableDef>) = std::mem::take(&mut doc.variables.defs).into_iter().partition(|d| goes(d));
     doc.variables.defs = kept;
