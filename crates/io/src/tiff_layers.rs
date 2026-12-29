@@ -243,7 +243,10 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
-        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
+        crate::annotations_map::import_analysis_resources(
+            &mut r.document,
+            crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref()),
+        );
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -425,6 +428,7 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let (mut file, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psd_opts, ctl))?;
     // A cancelled conversion stops early with an incomplete model: never encode it.
     ctl.check().map_err(|_| IoError::Cancelled)?;
+    let model_warnings_from = warnings.len();
     warnings.extend(w);
     let order = if codecs::tiff_writes_little_endian() { ByteOrder::Little } else { ByteOrder::Big };
     let mut has_alpha = file.layer_info.as_ref().is_some_and(|l| l.merged_alpha);
@@ -435,6 +439,8 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
             let psb_opts = PsdExportOptions { force_psb: true, ..psd_opts };
             let (psb, w) = crate::with_span(ctl, 0.0, TIFF_MODEL_DONE, |ctl| crate::psd_export::document_to_psd_interruptible(doc, &psb_opts, ctl))?;
             ctl.check().map_err(|_| IoError::Cancelled)?;
+            // The PSB model makes every warning of the PSD model again: keep one set.
+            warnings.truncate(model_warnings_from);
             warnings.extend(w);
             warnings.push("layer data exceeds 4 GB; written with PSB-sized lengths, which some readers do not open".into());
             file = psb;
@@ -768,7 +774,7 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// when there are no channels. The measurement scale and the count groups go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
@@ -784,6 +790,7 @@ pub(crate) fn flat_transparency_and_channels(
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
     crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
+    crate::annotations_map::write_tiff_counts(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     Ok(warnings)
 }
 

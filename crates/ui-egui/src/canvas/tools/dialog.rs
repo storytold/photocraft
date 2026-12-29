@@ -89,6 +89,19 @@ struct DialogTool<'a> {
     sample_pasteboard: bool,
 }
 
+impl DialogTool<'_> {
+    /// Hands the Color Picker the colour the canvas shows at `pointer` when that is on the pasteboard. Returns whether
+    /// it did.
+    fn pick_pasteboard(&self, at: [f64; 2], pointer: &ToolPointer, cx: &ToolContext<'_>) -> bool {
+        if !self.sample_pasteboard || !cx.rect.contains(pointer.pos) {
+            return false;
+        }
+        let Some(space) = cx.space() else { return false };
+        let drawn = || space.surround_color_at(self.scope.ctx(), pointer.pos);
+        self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard(), drawn))
+    }
+}
+
 impl CanvasTool for DialogTool<'_> {
     fn takes(&self, button: PointerButton, _mods: Mods) -> bool {
         button == PointerButton::Primary || (button == PointerButton::Secondary && self.sample_pasteboard)
@@ -96,9 +109,7 @@ impl CanvasTool for DialogTool<'_> {
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
         let at = doc_point(pointer, cx);
-        let sampled_pasteboard = self.sample_pasteboard
-            && cx.rect.contains(pointer.pos)
-            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())));
+        let sampled_pasteboard = self.pick_pasteboard(at, pointer, cx);
         if pointer.button == PointerButton::Secondary {
             // The secondary press on the image is let through to the canvas menu only under the foreground or
             // background picker's Eyedropper, whose menu holds the sampling options (#19715). Under any other tool it
@@ -156,10 +167,7 @@ impl CanvasTool for DialogTool<'_> {
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         let Some(start) = self.state.press else { return };
         let at = doc_point(pointer, cx);
-        if self.sample_pasteboard
-            && cx.rect.contains(pointer.pos)
-            && cx.space().is_some_and(|space| self.scope.with_app(|app| canvas_input::pick_pasteboard(app, at, space.pasteboard())))
-        {
+        if self.pick_pasteboard(at, pointer, cx) {
             return;
         }
         let total = [at[0] - start[0], at[1] - start[1]];

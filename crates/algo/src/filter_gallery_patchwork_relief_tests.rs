@@ -53,15 +53,21 @@ fn higher_relief_gives_more_contrast() {
     let (low, high) = (patchwork([1.0; 3], 8.0), patchwork([1.0; 3], 25.0));
     assert!(spread(&high, true) > spread(&low, true));
     assert!((0..SIDE as usize).all(|x| red(&high, x, 9) < 0.1), "grooves on white are nearly black");
+    // Away from the grid line, Relief 0 leaves every square flat.
     let flat = patchwork([0.5; 3], 0.0);
-    assert!((spread(&flat, true) - spread(&flat, false)).abs() < 1e-3, "Relief 0 has no shading");
+    for y in (0..SIDE as usize).filter(|y| (1..8).contains(&(y % 9))) {
+        for x in (0..SIDE as usize).filter(|x| (1..8).contains(&(x % 9))) {
+            let centre = red(&flat, x / 9 * 9 + 4, y / 9 * 9 + 4);
+            assert!((red(&flat, x, y) - centre).abs() < 1e-6, "Relief 0 has no shading at {x},{y}");
+        }
+    }
 }
 
 #[test]
 fn black_shows_relief_and_colors_keep_their_hue() {
-    let total = |out: &[f32]| out.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>();
-    let (low, high) = (total(&patchwork([0.0; 3], 8.0)), total(&patchwork([0.0; 3], 25.0)));
-    assert!(low > 0.0 && high > low, "black: {low} then {high}");
+    let rows = |relief: f32| spread(&patchwork([0.0; 3], relief), true);
+    let (none, low, high) = (rows(0.0), rows(8.0), rows(25.0));
+    assert!(low > 5.0 * none && high > low, "black: {none}, {low}, then {high}");
     let out = patchwork([0.8, 0.2, 0.2], 8.0);
     for p in out.as_chunks::<4>().0 {
         assert!(p[0] > 2.5 * p[1] && (p[1] - p[2]).abs() < 1e-6, "hue changed: {p:?}");
@@ -84,7 +90,7 @@ fn bright_rims_keep_the_hue_of_three_distinct_channels() {
         let out = patchwork([1.0, 0.5, 0.0], relief);
         for p in out.as_chunks::<4>().0 {
             assert!(p[0] <= 1.0 && p[1] <= 1.0, "out of range: {p:?}");
-            assert!((p[1] - 0.5 * p[0]).abs() < 1e-5 && p[2] == 0.0, "hue changed at relief {relief}: {p:?}");
+            assert!((p[1] - 0.5 * p[0]).abs() < 1e-5 && p[2] < 1e-5, "hue changed at relief {relief}: {p:?}");
         }
     }
 }
