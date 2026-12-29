@@ -164,9 +164,11 @@ pub struct ImportDataSetsParams {
     pub delimiter: Option<String>,
     /// Name each data set after its first column (default false).
     #[serde(default, rename = "useFirstColumnForNames", deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
     pub use_first_column_for_names: Option<bool>,
     /// Replace the document's existing data sets with the file's (default true); false appends.
     #[serde(default, deserialize_with = "bool_not_null")]
+    #[schemars(with = "bool")]
     pub replace: Option<bool>,
 }
 
