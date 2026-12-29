@@ -115,3 +115,28 @@ fn amount_0_and_100_keep_todays_results() {
         assert!(worst <= 1.0 / 255.0 + 1e-6, "amount {amount}: largest difference {worst}");
     }
 }
+
+/// When one side grows and the other shrinks, the size between them is never larger than the area before or after:
+/// a 60000 x 1 layer scaled to 1 x 60000 at Amount 50 would otherwise carve through 30001 x 30001 px (about 14 GB).
+#[test]
+fn the_carved_size_between_opposite_axes_stays_within_the_larger_area() {
+    for ((w, h), (nw, nh)) in [((60_000, 1), (1, 60_000)), ((10_000, 100), (100, 10_000)), ((600, 400), (300, 800))] {
+        let bound = (w * h).max(nw * nh);
+        for amount in [0.25, 0.5, 0.75] {
+            let (cw, ch) = super::carve_size((w, h), (nw, nh), amount);
+            assert!(cw * ch <= bound, "{w}x{h} -> {nw}x{nh} at {amount}: {cw}x{ch} is larger than {bound} px");
+            assert!(cw >= 1 && ch >= 1);
+        }
+    }
+}
+
+/// Amount 0 and 100 carve to the old size and the new one, and sizes that only shrink or grow are not touched.
+#[test]
+fn the_carved_size_at_amount_0_and_100_is_the_old_and_the_new_size() {
+    for ((w, h), (nw, nh)) in [((60_000, 1), (1, 60_000)), ((600, 400), (300, 400)), ((600, 400), (1200, 800))] {
+        assert_eq!(super::carve_size((w, h), (nw, nh), 0.0), (w, h));
+        assert_eq!(super::carve_size((w, h), (nw, nh), 1.0), (nw, nh));
+    }
+    assert_eq!(super::carve_size((600, 400), (300, 400), 0.5), (450, 400));
+    assert_eq!(super::carve_size((600, 400), (1200, 800), 0.5), (900, 600));
+}

@@ -108,16 +108,35 @@ fn cas_pixels(
         });
     }
     ctx.check()?;
-    // The size the carving takes the area to: `amount` of the way from its size to the new one.
-    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 1.0 };
-    let part = |from: usize, to: usize| ((from as f64 + (to as f64 - from as f64) * f64::from(amount)).round() as usize).max(1);
-    let (cw, ch) = (part(w, nw), part(h, nh));
+    let (cw, ch) = carve_size((w, h), (nw, nh), amount);
     let carved: std::borrow::Cow<[f32]> = if (cw, ch) == (w, h) {
         img.into()
     } else {
         ctx.stage(0.05, 0.95, label, |ctl| carve_with(w, h, n, img, protect.as_deref(), cw, ch, ctl)).map_err(|_| EngineError::Cancelled)?.into()
     };
     Ok(if (cw, ch) == (nw, nh) { carved.into_owned() } else { resize_bilinear(cw, ch, n, &carved, nw, nh) })
+}
+
+/// The size the carving takes a `w`×`h` area to: `amount` (0..1) of the way from its size to `nw`×`nh`. When one side
+/// grows and the other shrinks, that size can hold far more pixels than the area before or after (60000 × 1 to
+/// 1 × 60000 at Amount 50 is 30001 × 30001); both sides then shrink in proportion until it holds no more than the
+/// larger of the two.
+fn carve_size((w, h): (usize, usize), (nw, nh): (usize, usize), amount: f32) -> (usize, usize) {
+    let amount = if amount.is_finite() { amount.clamp(0.0, 1.0) } else { 1.0 };
+    let part = |from: usize, to: usize| ((from as f64 + (to as f64 - from as f64) * f64::from(amount)).round() as usize).max(1);
+    let (cw, ch) = (part(w, nw), part(h, nh));
+    let bound = w.saturating_mul(h).max(nw.saturating_mul(nh)).max(1);
+    let area = cw.saturating_mul(ch);
+    if area <= bound {
+        return (cw, ch);
+    }
+    let s = (bound as f64 / area as f64).sqrt();
+    let (mut cw, mut ch) = (((cw as f64 * s).floor() as usize).max(1), ((ch as f64 * s).floor() as usize).max(1));
+    // Rounding up to 1 px can still leave one side over: take the other one down.
+    if cw.saturating_mul(ch) > bound {
+        if cw == 1 { ch = bound } else { cw = (bound / ch).max(1) }
+    }
+    (cw, ch)
 }
 
 #[cfg(test)]
