@@ -354,12 +354,14 @@ pub(crate) fn check(app: &mut PhotocraftApp, result: &ParamResult) -> Result<(),
 }
 
 /// Runs `path.stroke` with the brush of the tool it names, not the live brush (the last brush tool's,
-/// #16182), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
+/// #16182) and that tool's own options (#29319), and puts the live brush back after. Clone Stamp and Healing Brush without a source point
 /// are refused here in the user's words, not the command's (#29338).
 pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), String> {
     let tool = params.get("tool").and_then(Value::as_str).unwrap_or("brush");
     let Some(&(_, _, tool)) = STROKE_TOOLS.iter().find(|(key, _, _)| *key == tool) else { return app.run("path.stroke", params).map(drop) };
-    if matches!(tool, Tool::CloneStamp | Tool::Healing) && app.session.presets().clone.active().source.is_none() {
+    // The Healing Brush's Source: Pattern asks for no source point.
+    let paints_pattern = tool == Tool::Healing && app.ui.tool_options.healing_source == "pattern";
+    if matches!(tool, Tool::CloneStamp | Tool::Healing) && !paints_pattern && app.session.presets().clone.active().source.is_none() {
         let message = if cfg!(target_os = "macos") {
             tl!("No source point is set. Option-click the image with the Clone Stamp or Healing Brush to set one.")
         } else {
@@ -367,17 +369,41 @@ pub(crate) fn stroke(app: &mut PhotocraftApp, mut params: Value) -> Result<(), S
         };
         return Err(message.to_string());
     }
-    // Capture the chosen tool's mode in the command so Action replay keeps it too.
-    if tool == Tool::SpotHealing
-        && let Some(fields) = params.as_object_mut()
-    {
-        fields.entry("mode").or_insert_with(|| json!(app.ui.tool_options.spot_mode));
-    }
     let brush = crate::paint_mouse::tool_brush(app, tool);
     let live = std::mem::replace(&mut *app.session.tools.brush, brush);
+    // The options go in the command, so Action replay keeps them too.
+    if let (Some(fields), Some(Value::Object(options))) = (params.as_object_mut(), tool_options(app, tool)) {
+        for (key, value) in options {
+            fields.entry(key).or_insert(value);
+        }
+    }
     let result = app.run("path.stroke", params);
     *app.session.tools.brush = live;
     result.map(drop)
+}
+
+/// What `tool`'s options bar adds to a stroke drawn by hand, read with that tool's brush as the session's.
+/// `None` for the tools whose brush holds all their options.
+fn tool_options(app: &PhotocraftApp, tool: Tool) -> Option<Value> {
+    use crate::retouch_ui;
+    let o = &app.ui.tool_options;
+    let mut options = match tool {
+        Tool::CloneStamp | Tool::Healing => retouch_ui::clone_params_with(app, tool, tool)?,
+        Tool::PatternStamp => retouch_ui::pattern_stamp_params(app, &[]),
+        Tool::SpotHealing => json!({"type": o.spot_type, "mode": o.spot_mode, "sampleAllLayers": o.sample_all.spot_healing}),
+        Tool::HistoryBrush => retouch_ui::history_brush_params_with(app, tool, false),
+        Tool::ColorReplacement => retouch_ui::color_replacement_params(app),
+        Tool::BackgroundEraser => crate::eraser_ui::background_eraser_params(app, &[], false, false),
+        _ => retouch_ui::dab_params(app, tool)?.1,
+    };
+    // The path gives the points, and each subpath its own jitter; the command finds its target; and a path is not
+    // carried on across the canvas edges in Pattern Preview.
+    if let Some(fields) = options.as_object_mut() {
+        for key in ["points", "seed", "target", "wrap"] {
+            fields.remove(key);
+        }
+    }
+    Some(options)
 }
 
 /// The engine parameters a dialog's confirmed values make; `None` for a key the family does not own.
