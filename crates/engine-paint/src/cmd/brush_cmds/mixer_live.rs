@@ -234,7 +234,7 @@ impl LiveMixer {
         }
         let mut doc = (*current.doc).clone();
         let selection = doc.selection.clone();
-        let (target, lock) = crate::channel_cmds::paint_target_surface(&mut doc, layer, p, false)?;
+        let (target, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let pre = target.clone();
         let work = Surface::new(PixelFormat { sample: SampleType::F32, ..pre.format() });
         let core = Core {

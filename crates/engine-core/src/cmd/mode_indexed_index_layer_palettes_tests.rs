@@ -66,7 +66,8 @@ fn a_transparent_canvas_extension_frees_the_index_layers_locks() {
     }
 }
 
-/// With an alpha channel in the document, a flat TIFF would composite the clear pixel over white.
+/// With an alpha channel in the document, a flat TIFF would composite the clear pixel over white. The layered TIFF
+/// is RGB, so the Index layer's Indexed-only locks are not written with it.
 #[test]
 fn a_tiff_of_the_index_layer_keeps_its_clear_pixel() {
     for palette in ["selective", "exact"] {
@@ -80,7 +81,17 @@ fn a_tiff_of_the_index_layer_keeps_its_clear_pixel() {
         let opts = photocraft_io::ExportOptions { tiff_layers: true, ..Default::default() };
         let bytes = photocraft_io::export(doc, "x.tif", &opts).unwrap().bytes;
         let back = photocraft_io::import("x.tif", &bytes).unwrap().document;
-        let px = back.layers.first().and_then(|l| l.surface()).expect("a raster layer").rgba(1, 0);
-        assert_eq!(px[3], 0.0, "{palette}: the clear pixel is still clear after reopening");
+        let layer = back.layers.first().expect("a layer");
+        assert_eq!(layer.surface().expect("a raster layer").rgba(1, 0)[3], 0.0, "{palette}: the clear pixel is still clear after reopening");
+        assert!(!layer.locks.any(), "{palette}: the reopened RGB layer has none of the Index layer's locks");
     }
+}
+
+/// A fully opaque Indexed document is a plain Background: a flat TIFF holds it exactly.
+#[test]
+fn an_opaque_indexed_background_is_not_a_layered_tiff() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 2, "height": 1, "background": "white"})).unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "selective", "colors": 8, "forced": "none", "dither": "none"})).unwrap();
+    assert!(!photocraft_io::tiff_layers::would_write_layers(&s.active().unwrap().doc));
 }

@@ -93,25 +93,6 @@ pub fn target_surface<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Val
     }
 }
 
-/// Whether `layer`'s pixels are the Index layer of an Indexed Color document with a transparent colour table entry
-/// (the Background, whose transparency lock shows its clear pixels but does not keep them clear): a paint operation
-/// on them paints the clear pixels too, as on the transparent area of the palette-less layer before the lock.
-pub fn is_paintable_index_layer(doc: &Document, layer: Option<LayerId>, p: &Value) -> bool {
-    target_of(p) == Target::Pixels
-        && doc.mode == ColorMode::Indexed
-        && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
-        && layer.is_some_and(|id| doc.is_background(id))
-}
-
-/// [`target_surface`] for an operation that paints (Brush, Paint Bucket, Fill, Gradient): the Index layer's own
-/// transparency lock does not stop it from painting its clear pixels. An operation that erases (`erasing`: the
-/// Eraser, a Clear mode) keeps the lock, which makes it paint the background colour or refuses it.
-pub fn paint_target_surface<'a>(doc: &'a mut Document, layer: Option<LayerId>, p: &Value, erasing: bool) -> Result<(&'a mut Surface, bool)> {
-    let paints_clear = !erasing && is_paintable_index_layer(doc, layer, p);
-    let (surf, lock) = target_surface(doc, layer, p)?;
-    Ok((surf, lock && !paints_clear))
-}
-
 /// Read the explicitly targeted layer pixels, layer mask, saved channel or Quick Mask.
 pub fn read_target_surface<'a>(doc: &'a Document, layer: Option<LayerId>, p: &Value) -> Result<&'a Surface> {
     match target_of(p) {

@@ -462,7 +462,7 @@ fn stroke_with(s: &mut Session, cmd: &str, p: &Value, label: &str, brush: BrushS
             let bitmap_eraser = is_bitmap_eraser(doc, p, &brush) && !short_low_flow;
             let canvas = doc.bounds();
             let mode = doc.mode;
-            let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, id, p, brush.erase || brush_clear)?;
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             let clip = paintable_area(canvas, surf);
             let mut brush = brush;
             if threshold {
@@ -910,7 +910,7 @@ pub fn refuses_stroke_mode(s: &Session, p: &Value, behind: bool) -> bool {
     match target_of(p) {
         Target::Mask => true,
         Target::Pixels if crate::color_channels::target(s, p).is_ok_and(|channels| channels.is_none()) => {
-            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency && !crate::channel_cmds::is_paintable_index_layer(&st.doc, Some(id), p))
+            layer_id(s, p).is_ok_and(|id| st.doc.effective_locks(id).transparency)
         }
         _ => false,
     }
@@ -1041,7 +1041,7 @@ fn fill_region(s: &mut Session, p: &Value, label: &str, brush: BrushSettings, pt
             let sel = doc.selection.clone();
             let canvas = doc.bounds();
             let table = if threshold { paint_color_table(doc, p) } else { None };
-            let (surf, lock) = crate::channel_cmds::paint_target_surface(doc, id, p, brush.erase || clear_mode(p))?;
+            let (surf, lock) = crate::channel_cmds::target_surface(doc, id, p)?;
             // The polygon's whole-pixel bounds, grown by the feather's reach (3σ) so a soft edge
             // fades out instead of being clipped.
             let (mut bx0, mut by0, mut bx1, mut by1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -1207,7 +1207,7 @@ impl LiveStroke {
         let bitmap_eraser = is_bitmap_eraser(&doc, p, &brush);
         let canvas = doc.bounds();
         let mode = doc.mode;
-        let (surf, lock) = crate::channel_cmds::paint_target_surface(&mut doc, layer, p, brush.erase || clear_mode(p))?;
+        let (surf, lock) = crate::channel_cmds::target_surface(&mut doc, layer, p)?;
         let clip = paintable_area(canvas, surf);
         if bitmap_eraser {
             brush.aliased = true;
