@@ -560,6 +560,30 @@ pub(crate) mod params {
                 let message = contact_sheet_ui::value_message(&env, &(-999.0..=999.0));
                 range = Some(craft::ui::dialog::Alert::new(tl!("Displace"), message));
             }
+            if key.as_deref() == Some(photocraft_engine::lens_cmds::LENS) {
+                let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());
+                if range.is_some()
+                    && let Some(command) = photocraft_engine::commands::find(photocraft_engine::lens_cmds::LENS)
+                {
+                    // Read the limits from the command, including when the field already stood at the nearest end.
+                    let mut limits = Param::parse_list(command.params).into_iter().filter_map(|row| {
+                        let craft::ui::patterns::form_dialogs::ParamKind::Range { min, max, .. } = row.kind else { return None };
+                        let meant = if edited.is_empty() {
+                            let fields = dialog.fields();
+                            fields.number(&row.key).or_else(|| fields.int(&row.key).map(|n| n as f64)).is_some_and(|n| n <= min || n >= max)
+                        } else {
+                            edited.contains(&row.key)
+                        };
+                        meant.then_some(min..=max)
+                    });
+                    if let Some(bounds) = limits.next()
+                        && limits.all(|other| other == bounds)
+                    {
+                        let env = craft::ui::runtime::env::Env::of_root(ctx);
+                        range = Some(craft::ui::dialog::Alert::new(tl!("Lens Correction"), contact_sheet_ui::value_message(&env, &bounds)));
+                    }
+                }
+            }
             // These filters' alerts carry their name and plain limits, from the rows that were edited last.
             if let Some(command) = key.as_deref().filter(|command| filter_dialog::words_range_alerts(command)) {
                 let edited = filter_dialog::rows_in_hand(ctx, id, dialog.take_edited());

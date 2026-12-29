@@ -2826,6 +2826,8 @@ fn lens_blur_refuses_a_depth_channel_after_the_document_changed() {
 
 #[path = "lens_correction_defaults_tests.rs"]
 mod lens_correction_defaults_tests;
+#[path = "lens_decimals_tests.rs"]
+mod lens_decimals_tests;
 #[path = "lens_labels_tests.rs"]
 mod lens_labels_tests;
 
