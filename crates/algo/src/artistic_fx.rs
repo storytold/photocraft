@@ -460,7 +460,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::PaletteKnife => kuwahara_reach((g("strokeSize") / 3.0).max(1.0) as usize) + gs(g("softness") * 0.5),
         F::PlasticWrap => gs(plastic_sigma(e)) + 2,
         F::PosterEdges => gs(0.6 + g("edgeThickness") * 0.6) + 2,
-        F::SmudgeStick => (g("strokeLength") * 1.5) as i32 + 2,
+        F::SmudgeStick => (0.8 * g("strokeLength").sqrt()).round() as i32 + 2,
         F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
         F::Underpainting => gs(0.5 + g("brushSize") * 0.4),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
@@ -1015,12 +1015,32 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             texturize_by(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"), |p| 0.15 + 0.85 * (1.0 - clamp01(lum(p))));
         }
         F::SmudgeStick => {
-            line_blur3(&mut win.c, w, h, (1, 1), (g("strokeLength") * 1.5) as usize);
+            let length = g("strokeLength");
             let (area, inten) = (g("highlightArea"), g("intensity"));
-            for p in &mut win.c {
-                // All tones get darker by the same share, white too (#28520).
-                *p = highlights(map(*p, |v| v * 0.8275), brightness(p), area, inten);
-            }
+            let tones: Vec<_> = win.c.iter().map(brightness).collect();
+            let origin = win.r;
+            let extra = 0.8 * length.sqrt();
+            par_rows(&mut win.c, w, 1, |y, row| {
+                for (x, p) in row.iter_mut().enumerate() {
+                    let (px, py) = (origin.x0 + x as i32, origin.y0 + y as i32);
+                    let streak = if length == 0.0 { hash01(px, py, 0, 59) } else { strokes(px, py, (1, 1), 1.5 * length, 0.7, 59) };
+                    // Spread the darkest tone under the tip, retaining the hue
+                    // at this pixel so neighbouring colours keep a crisp border.
+                    let at = |x: usize, y: usize| tones[y * w + x];
+                    let mut m = at(x, y).min(at((x + 1).min(w - 1), y)).min(at(x, (y + 1).min(h - 1)));
+                    for d in 1..=2 {
+                        m = m.min(at(x.saturating_sub(d), y)).min(at(x, y.saturating_sub(d)));
+                    }
+                    // Longer strokes pick up more of the dark tone above and
+                    // to the left. Vary their tips along the same fine streaks.
+                    let end = 2 + (extra * (1.0 - streak)).round() as usize;
+                    for d in 1..=end {
+                        m = m.min(at(x.saturating_sub(d), y.saturating_sub(d)));
+                    }
+                    let grain = 0.12 * streak.powi(3) * (1.0 - clamp01(m));
+                    *p = highlights(with_brightness(*p, m * 0.8275 + grain), m, area, inten);
+                }
+            });
         }
         F::Sponge => {
             kuwahara(win, 1 + g("brushSize") as usize);
