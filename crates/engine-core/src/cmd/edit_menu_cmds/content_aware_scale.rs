@@ -29,6 +29,25 @@ pub(crate) fn relative_content_aware_scale(p: &Value) -> bool {
     ["reference", "dx", "dy"].iter().any(|key| p.get(*key).is_some_and(|v| !v.is_null()))
 }
 
+/// A reopened selection can lose the rectangle recorded by a solid fill.
+/// Prove solidity a tile at a time before using its bounding box as the edit boundary.
+fn solid_selection(mask: &Surface) -> Result<bool> {
+    if mask.readable_solid_selection().is_some() {
+        return Ok(true);
+    }
+    let bounds = mask.content_bounds();
+    mask.scratch_health().map_err(EngineError::Other)?;
+    if bounds.is_empty() || bounds.tile_count() > mask.tile_count() as u64 || mask.default_pixel().first() != Some(&0.0) {
+        return Ok(false);
+    }
+    for tile in bounds.tiles() {
+        if !mask.try_read_region(tile.rect().intersect(&bounds))?.iter().all(|&v| v == 1.0) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let cmd = "edit.contentAwareScale";
     // A call naming its `"layer"` (the open box's commit) scales that layer whatever else is selected.
@@ -43,26 +62,28 @@ fn cas_plan(s: &Session, p: &Value) -> Result<CasPlan> {
     let doc = st.doc.clone();
     // Relative action playback used to go through Free Transform. Preserve its position lock
     // and refuse a mask that the rectangular scale operation would erase outside the selection.
-    if relative_content_aware_scale(p) {
-        let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    let relative = relative_content_aware_scale(p);
+    let layer = doc.layer(id).ok_or(EngineError::NoLayer(id))?;
+    if relative {
         if layer.mask.as_ref().is_some_and(|mask| mask.linked) || layer.vector_mask.as_ref().is_some_and(|mask| mask.linked) {
             return Err(EngineError::Other("Relative Content-Aware Scale cannot transform a linked mask.".into()));
         }
         match &doc.selection {
             None if doc.effective_locks(id).position => return Err(EngineError::Other("The layer position is locked.".into())),
-            Some(mask) if mask.readable_solid_selection().is_none() => {
+            Some(mask) if !solid_selection(mask)? => {
                 return Err(EngineError::Other("Relative Content-Aware Scale requires a solid rectangular selection or no selection.".into()));
             }
             _ => {}
         }
     }
     // Only the shown pixels would be scaled, and they must stay one of the layer's variations.
-    if doc.layer(id).is_some_and(|l| l.generative.is_some()) {
+    if layer.generative.is_some() {
         return Err(EngineError::Other(crate::generative_cmds::PAINT_REFUSAL.into()));
     }
-    let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
+    let surf = layer.surface().ok_or(EngineError::NoLayer(id))?;
     let region = match &doc.selection {
         Some(sel) => sel.content_bounds().intersect(&doc.bounds()),
+        None if relative => crate::transform_cmds::whole_layer_bounds(&doc, layer),
         None => surf.content_bounds(),
     };
     if region.is_empty() {
@@ -194,7 +215,7 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
                 // solid rectangle does; any other selection stays as it was. An unreadable scratch
                 // tile in another document neither hides this proof nor stops the new one.
-                if doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
+                if selected_transform || doc.selection.as_ref().and_then(Surface::readable_solid_selection).is_some() {
                     let moved = dst.intersect(&doc.bounds());
                     // A box wholly off the canvas leaves no selection, never an empty one.
                     doc.selection = if moved.is_empty() {

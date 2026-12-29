@@ -5337,6 +5337,27 @@ fn content_aware_scale_keeps_native_placement_and_lock_semantics_across_reload()
 }
 
 #[test]
+fn content_aware_transform_uses_visible_extent_only_for_relative_placement() {
+    use photocraft_geom::Rect;
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 200, "height": 100})).unwrap();
+    s.execute("layer.new.layer", json!({})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        surf.fill_rect(Rect::new(20, 20, 100, 80), &[0.8, 0.6, 0.5, 1.0]);
+        surf.write_pixel(179, 40, &[1.0, 0.0, 0.0, 0.0]);
+        Ok(())
+    })
+    .unwrap();
+    let cmd = "edit.contentAwareScale";
+    let native = s.execute(cmd, json!({"scaleX":50})).unwrap();
+    assert_eq!(native["bounds"], json!([20, 20, 80, 60]));
+    s.undo();
+    let recorded = s.execute(cmd, json!({"scaleX":50,"reference":"center"})).unwrap();
+    assert_eq!(recorded["bounds"], json!([40, 20, 40, 60]));
+}
+
+#[test]
 fn content_aware_transform_keeps_destination_pixels_under_transparency_and_refuses_linked_masks() {
     use photocraft_geom::Rect;
     let mut s = crate::session();
@@ -5347,7 +5368,8 @@ fn content_aware_transform_keeps_destination_pixels_under_transparency_and_refus
             let id = active.unwrap();
             let pixels = doc.layer_mut(id).unwrap().surface_mut().unwrap();
             pixels.fill_rect(Rect::new(0, 0, 1, 1), &[1.0, 0.0, 0.0, 1.0]);
-            pixels.fill_rect(Rect::new(11, 0, 12, 1), &[0.0, 0.0, 1.0, 1.0]);
+            pixels.fill_rect(Rect::new(2, 0, 3, 1), &[1.0, 0.0, 0.0, 0.5]);
+            pixels.fill_rect(Rect::new(11, 0, 13, 1), &[0.0, 0.0, 1.0, 1.0]);
             Ok(id)
         })
         .unwrap();
@@ -5359,11 +5381,20 @@ fn content_aware_transform_keeps_destination_pixels_under_transparency_and_refus
         .with("Ofst", D::Descriptor(desc("Ofst").with("Hrzn", px(10.0)).with("Vrtc", px(0.0))));
     let action = mapped_recording("Trnf", d).actions.remove(0);
     let step = &action.steps[0];
-    s.execute("select.rect", json!({"x":0,"y":0,"width":2,"height":1})).unwrap();
+    s.execute("select.rect", json!({"x":0,"y":0,"width":3,"height":1})).unwrap();
+    let bytes = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    let mut s = crate::session();
+    s.add_document(photocraft_format::load_from_bytes(&bytes).unwrap(), None);
     s.execute(&step.command, step.params.clone()).unwrap();
     let pixels = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap();
+    assert_eq!(pixels.pixel(0, 0)[3], 0.0);
+    assert_eq!(pixels.pixel(1, 0)[3], 0.0);
+    assert_eq!(pixels.pixel(2, 0)[3], 0.0);
     assert_eq!(pixels.pixel(10, 0), [1.0, 0.0, 0.0, 1.0]);
     assert_eq!(pixels.pixel(11, 0), [0.0, 0.0, 1.0, 1.0]);
+    let mixed = pixels.pixel(12, 0);
+    assert!(mixed[0] > 0.0 && mixed[2] > 0.0 && mixed[3] == 1.0);
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().content_bounds(), Rect::new(10, 0, 13, 1));
     s.execute("select.deselect", json!({})).unwrap();
     s.execute("layer.layerMask.revealAll", json!({})).unwrap();
     let revision = s.active().unwrap().revision;
