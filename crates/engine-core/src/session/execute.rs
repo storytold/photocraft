@@ -38,6 +38,9 @@ impl Session {
         if id == "layer.new.layer" {
             crate::new_layer::precheck_mode(self, params)?;
         }
+        if id == crate::pattern_fill_cmds::CREATE {
+            crate::pattern_cmds::precheck_fill_props(self, params)?;
+        }
         if id == "layer.frame.setContent" {
             crate::frame_cmds::precheck_set_content(self, params)?;
         }
@@ -124,6 +127,9 @@ impl Session {
             return Err(EngineError::Disabled(id.into(), "not available in 32-bit documents".into()));
         }
         if let Some(why) = color_channels::refusal(self, id, &run_params) {
+            return Err(EngineError::Disabled(id.into(), why));
+        }
+        if let Some(why) = commands::layer_style_background_refusal(self, id, &run_params) {
             return Err(EngineError::Disabled(id.into(), why));
         }
         // Both judge the target the command runs with, as `is_enabled_with` does (#10469).
@@ -388,6 +394,15 @@ impl Session {
         if let Some(why) = color_channels::refusal(self, spec.id, params) {
             return Err(why);
         }
+        // Resolve a named style receiver without changing the active layer; preserve Lock All on effects.
+        if commands::layer_style_rejects_background(spec.id) {
+            commands::layer_style_allowed_with(self, params)?;
+            if spec.id != "layer.layerStyle.blendingOptions" {
+                let target = commands::layer_param(self, params).map_err(|e| e.to_string())?;
+                crate::layer_style::check_not_lock_all(self, target).map_err(|e| e.to_string())?;
+            }
+            return Ok(());
+        }
         if self.names_existing_layer(spec.id, params) {
             return Ok(());
         }
@@ -645,6 +660,9 @@ impl Session {
         };
         let Some(d) = self.active_mut() else { return Ok(None) };
         if d.doc.layer(target).is_none() {
+            if commands::layer_style_rejects_background(spec.id) {
+                return Err(EngineError::UnknownLayer { id: target, known: commands::layer_listing(&d.doc) });
+            }
             return Ok(None);
         }
         let active = d.active_layer;

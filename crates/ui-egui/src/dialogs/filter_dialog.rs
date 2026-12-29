@@ -32,6 +32,7 @@ use crate::PhotocraftApp;
 
 pub(crate) mod artboard_from_layers_preset;
 mod color_settings_presets;
+pub(crate) mod emboss_angle;
 pub(crate) use artboard_from_layers_preset::reconcile as reconcile_artboard_preset;
 pub(crate) mod rows;
 pub(crate) mod warp_text_styles;
@@ -135,6 +136,7 @@ fn filter_slider_scale(command: &str, p: &mut Param) {
         ("filter.blur.gaussianBlur", "radius") => GAUSSIAN_BLUR_RADIUS,
         ("filter.noise.dustAndScratches", "radius") => SliderScale::Table(DUST_RADIUS_TRACK),
         ("filter.noise.dustAndScratches", "threshold") => SliderScale::Table(DUST_THRESHOLD_TRACK),
+        ("filter.distort.wave", "generators" | "wavelengthMin" | "wavelengthMax" | "amplitudeMin" | "amplitudeMax") => SliderScale::Linear,
         ("filter.noise.median", "radius") => SliderScale::Table(MEDIAN_RADIUS_TRACK),
         ("filter.other.highPass" | "filter.sharpen.unsharpMask", "radius") => SliderScale::Table(RADIUS_TRACK),
         ("filter.sharpen.unsharpMask", "amount") => SliderScale::Table(UNSHARP_AMOUNT_TRACK),
@@ -579,10 +581,16 @@ fn document_derived(command: &str, key: &str) -> bool {
         || command == "view.proofSetup"
 }
 
+const PATTERN_FILL_CREATE: &str = photocraft_engine::pattern_fill_cmds::CREATE;
+
+/// The layer properties `layer.newFillLayer.pattern` takes besides the pattern's placement.
+const PATTERN_LAYER_PROPERTIES: [&str; 5] = ["name", "labelColor", "mode", "opacity", "clipped"];
+
 /// The values of a recorded step that `command`'s form has no row for but its answer must keep:
 /// New Artboard from Layers hides Background and Color, and a step recorded with another
 /// background still makes that artboard. A Convert to Frame step can name the layer it converts. Equalize's editor asks
-/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381).
+/// only for its scope, so the layer and the mask or channel target a step names stay with it (#30381). An imported Flame
+/// step hides the recorded descriptor it is saved back from. A Pattern Fill step keeps the layer properties it recorded.
 pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Value> {
     if command == crate::equalize_ui::COMMAND {
         return ["layer", "target"]
@@ -593,6 +601,8 @@ pub(crate) fn hidden_values(command: &str, recorded: &Value) -> Map<String, Valu
     let hidden: &[&str] = match command {
         "layer.new.artboardFromLayers" => &["background", "color"],
         "layer.frame.convert" => &["layer"],
+        "filter.render.flame" => &[photocraft_engine::atn_cmds::FLAME_SOURCE],
+        PATTERN_FILL_CREATE => &PATTERN_LAYER_PROPERTIES,
         _ => &[],
     };
     hidden.iter().filter_map(|key| recorded.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect()
@@ -610,7 +620,8 @@ pub(crate) fn add_hidden_values(params: &mut Value, hidden: &Map<String, Value>)
 /// The commands whose dialog reopens with the values of the last successful run, also a run from an action, a script
 /// or the control channel, as the reference does for Auto-Blend Layers (#14209), De-Interlace (#28012), Displace (#29517),
 /// Pinch (#31643), Ripple (#31800), Spherize (#32056), Twirl (#32310), Shear (#31935), ZigZag (#32482), Fibers (#29846),
-/// Lens Flare (#30718) and Wave (#32453). A dialog run remembers its values itself on OK.
+/// Lens Flare (#30718), Wave (#32453), Wind (#32465), Extrude (#29822), Pointillize (#31661), Tiles (#32176) and
+/// Mezzotint (#30880). A dialog run remembers its values itself on OK.
 const STICKY_RUNS: &[&str] = &[
     "edit.autoBlendLayers",
     "filter.video.deInterlace",
@@ -624,19 +635,30 @@ const STICKY_RUNS: &[&str] = &[
     "filter.render.fibers",
     "filter.distort.zigZag",
     "filter.distort.shear",
+    "filter.stylize.wind",
+    "filter.stylize.extrude",
+    "filter.pixelate.pointillize",
+    "filter.stylize.tiles",
+    "filter.pixelate.mezzotint",
     super::stroke_ui::COMMAND,
 ];
+
+/// Commands of [`STICKY_RUNS`] whose dialog keeps its own seed after a run: only their settings follow (#32465,
+/// #29822, #31661, #32176, #30880). Pointillize's and Tiles' colours have no field in their dialogs.
+const SEED_NOT_REMEMBERED: &[&str] =
+    &["filter.stylize.wind", "filter.stylize.extrude", "filter.pixelate.pointillize", "filter.stylize.tiles", "filter.pixelate.mezzotint"];
 
 /// Remembers, for the next opening of their dialog, the values the runs journaled from `from` on passed (#14209): only
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
-/// of a new Crystallize or De-Interlace run itself, as the journal lacks one inside a Conditional (#27720, #28012).
+/// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
+/// (#27720, #28012); each is taken once, after the journal's runs.
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
-    let cells = app.session.take_filter_run("filter.pixelate.crystallize").map(|p| ("filter.pixelate.crystallize".to_owned(), p));
-    let fields = app.session.take_filter_run("filter.video.deInterlace").map(|p| ("filter.video.deInterlace".to_owned(), p));
-    for (command, passed) in runs.into_iter().chain(cells).chain(fields) {
+    let filters = std::iter::once("filter.pixelate.crystallize").chain(STICKY_RUNS.iter().copied().filter(|id| id.starts_with("filter.")));
+    let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
+    for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
     }
 }
@@ -669,10 +691,23 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
         }
         return;
     }
+    // Extrude draws with a size of 2 to 255 and a depth of 1 to 255 whatever a script passed: the dialog remembers what ran.
+    let mut passed = passed.clone();
+    if command == "filter.stylize.extrude"
+        && let Some(photocraft_algo::FilterParams::Extrude { size, depth, .. }) =
+            photocraft_engine::filters::params_for(command, &Value::Object(passed.clone()))
+    {
+        for (key, ran) in [("size", size), ("depth", depth)] {
+            if passed.get(key).is_some_and(Value::is_number) {
+                passed.insert(key.into(), json!(f64::from(ran)));
+            }
+        }
+    }
     // Shear draws the curve of `points` when a run passes one, and reads Amount only without it.
-    let shear_curve = command == "filter.distort.shear" && shear_points_used(passed);
+    let shear_curve = command == "filter.distort.shear" && shear_points_used(&passed);
     let mut changed = false;
-    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered()) {
+    let keeps_seed = SEED_NOT_REMEMBERED.contains(&command);
+    for param in params(app, command, spec.params).iter().filter(|p| p.is_remembered() && !(keeps_seed && p.key == "seed")) {
         if shear_curve && param.key == "amount" {
             continue;
         }
@@ -755,6 +790,11 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == "layer.new.artboardFromLayers" && matches!(p.key.as_str(), "background" | "color") {
                 return false;
             }
+            // The new layer's properties come from the menu's own New Layer form. This editor has no row that holds
+            // a name, a label colour or a blend mode, and would send a number for each.
+            if command == PATTERN_FILL_CREATE && PATTERN_LAYER_PROPERTIES.contains(&p.key.as_str()) {
+                return false;
+            }
             // The library shape of a recorded action or a smart filter. The form would send zeros for it (#31907).
             if command == rows::SHAPE_BLUR && rows::LIBRARY_SHAPE_KEYS.contains(&p.key.as_str()) {
                 return false;
@@ -778,13 +818,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
                 options.extend(names.iter().enumerate().map(|(i, name)| (i.to_string(), Label::from(name.clone()))));
                 return Param::new(p.key, p.label, ParamKind::choice(options, Some("-1".into()))).not_remembered();
             }
-            if uses_angle_dial(command, &p.key)
-                && let ParamKind::Range { min, max, default, .. } = p.kind
-            {
-                // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
-                let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
-                p = Param::new(p.key, p.label, kind);
-            }
+            p = angle_row(command, p);
             p = oil_paint_lighting_row(command, p);
             // Convert to Frame's rows in Record Again: the menu dialog's Name text (#29647) and its
             // 4 to 32000 px fields that read `in`, `cm` and `%` (#17323, #17324, #20578).
@@ -1327,6 +1361,9 @@ fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result
     if command == super::fade_modes::COMMAND {
         remember_fade_opacity(ctx, &result.fields);
     }
+    if filter_of(command) == emboss_angle::COMMAND {
+        emboss_angle::remember(ctx, command, &result.fields);
+    }
     if command == MATCH_COLOR {
         super::match_color_amounts::remember(ctx, &result.fields);
     }
@@ -1487,8 +1524,10 @@ fn range_rows(command: &str) -> &'static [(&'static str, [f64; 2], Option<Asks>)
     match command {
         "filter.blur.boxBlur" => &[("radius", [1.0, 2000.0], Some(Asks::Integer))],
         "filter.blur.motionBlur" => &[("angle", [-180.0, 180.0], Some(Asks::Integer)), ("distance", [1.0, 2000.0], Some(Asks::Integer))],
+        "filter.blur.shapeBlur" => &[("radius", [5.0, 1000.0], Some(Asks::Integer))],
         "filter.distort.pinch" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.ripple" => &[("amount", [-999.0, 999.0], Some(Asks::Value))],
+        "filter.distort.spherize" => &[("amount", [-100.0, 100.0], Some(Asks::Value))],
         "filter.distort.twirl" => &[("angle", [-999.0, 999.0], Some(Asks::Value))],
         "filter.render.fibers" => &[("variance", [1.0, 64.0], Some(Asks::Value)), ("strength", [1.0, 64.0], Some(Asks::Value))],
         "filter.render.lensFlare" => &[("brightness", [10.0, 300.0], Some(Asks::Value)), ("centerX", [0.0, 1.0], None), ("centerY", [0.0, 1.0], None)],
@@ -2112,6 +2151,12 @@ fn open_as(
             .and_then(|saved| saved.number("opacity"))
     {
         fields.set("opacity", opacity);
+    }
+    // Emboss opens with the last confirmed Angle; Reset gives the default, as for its other rows.
+    if filter_of(command) == emboss_angle::COMMAND
+        && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
+    {
+        fields.set("angle", angle);
     }
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
@@ -2910,17 +2955,25 @@ fn proof_setup_defaults(app: &PhotocraftApp, fields: &mut Map<String, Value>) {
 /// o'clock): a light or a blur direction, edited on a dial as in Photoshop's Motion Blur, Emboss
 /// and Global Light (#3152). Rotation amounts (Twirl, Rotate Arbitrary, Crop, Lens Correction,
 /// the Blur Gallery shapes) and angles with another zero (Flame's points up) keep the slider.
-const ANGLE_DIAL: &[&str] = &[
-    MOTION_BLUR,
-    "filter.stylize.emboss",
-    "filter.stylize.oilPaint",
-    "filter.render.lightingEffects",
-    "filter.render.relight",
-    "layer.layerStyle.globalLight",
-];
+/// Emboss draws its own dial and field ([`emboss_angle`]).
+const ANGLE_DIAL: &[&str] = &[MOTION_BLUR, "filter.stylize.oilPaint", "filter.render.lightingEffects", "filter.render.relight", "layer.layerStyle.globalLight"];
 
 fn uses_angle_dial(command: &str, key: &str) -> bool {
     key == "angle" && ANGLE_DIAL.contains(&command)
+}
+
+/// `p` with its dial when it is a direction angle.
+fn angle_row(command: &str, p: Param) -> Param {
+    let ParamKind::Range { min, max, default, .. } = p.kind else { return p };
+    if command == emboss_angle::COMMAND && p.key == "angle" {
+        return emboss_angle::param(p.label, min, max, default);
+    }
+    if !uses_angle_dial(command, &p.key) {
+        return p;
+    }
+    // Global Light's angle runs -360 to 360 in whole degrees; every other dial is one turn.
+    let kind = if command == "layer.layerStyle.globalLight" { ParamKind::angle_in(min, max, default, 0) } else { ParamKind::angle(default) };
+    Param::new(p.key, p.label, kind)
 }
 
 /// What OK on an edited smart filter runs (`smart_ui::confirm_command`).
@@ -3153,6 +3206,8 @@ pub(super) fn finish(
     let held_batch_output = (cmd == BATCH_COMMAND).then(|| saved_batch_output(ctx));
     // Crystallize's size likewise: a cancelled or failed job must not change what the dialog opens with (#27720).
     let held_size = (cmd == "filter.pixelate.crystallize").then(|| saved_field(ctx, &cmd, "cellSize"));
+    // So do the settings of the filters of [`SEED_NOT_REMEMBERED`] (#32465, #29822, #31661, #32176, #30880).
+    let held_settings = held_settings(app, ctx, &cmd);
     let outcome = crate::actions::run_step_dialog(app, result.id, &cmd, params.clone());
     if outcome.is_ok()
         && let Some(before) = held_flatten
@@ -3255,6 +3310,13 @@ pub(super) fn finish(
         {
             restore_field(ctx, &cmd, "cellSize", before);
         }
+        if let Ok(reply) = &outcome
+            && crate::jobs_ui::pending_job(reply).is_some()
+        {
+            for (field, before) in held_settings {
+                restore_field(ctx, &cmd, &field, before);
+            }
+        }
         if cmd == DIFFUSE
             && let Ok(reply) = &outcome
         {
@@ -3291,6 +3353,17 @@ const BATCH_COMMAND: &str = "file.automate.batch";
 /// The Output Folder the interactive Batch form remembered, if any.
 fn saved_batch_output(ctx: &egui::Context) -> Option<FieldValue> {
     saved_field(ctx, BATCH_COMMAND, "output")
+}
+
+/// What the dialog of `command` remembers for each setting a run of it takes over, before an OK stores the dialog's own:
+/// the fields of a filter of [`SEED_NOT_REMEMBERED`] but its seed. Empty for any other command.
+fn held_settings(app: &mut PhotocraftApp, ctx: &egui::Context, command: &str) -> Vec<(String, Option<FieldValue>)> {
+    let Some(spec) = photocraft_engine::commands::find(command).filter(|_| SEED_NOT_REMEMBERED.contains(&command)) else { return Vec::new() };
+    params(app, command, spec.params)
+        .iter()
+        .filter(|p| p.is_remembered() && p.key != "seed")
+        .map(|p| (p.key.clone(), saved_field(ctx, command, &p.key)))
+        .collect()
 }
 
 /// What `command`'s dialog remembers for `field`, if anything.
@@ -3357,7 +3430,7 @@ fn restore_convert_flatten_memory(app: &mut PhotocraftApp, before: Option<Value>
 /// in their result's `errors`; the status bar and a notice say which files failed and why, so a run
 /// that fails on every file isn't silent (#10682). Each file is named by its whole path: files of
 /// the same name in different subfolders are told apart.
-fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
+pub(crate) fn report_file_errors(app: &mut PhotocraftApp, command: &str, r: &Value) {
     let Some(errors) = r.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) else { return };
     let lines: Vec<String> = errors
         .iter()
@@ -3616,7 +3689,7 @@ fn is_smart_edit(command: &str) -> bool {
     matches!(command, "layer.smartFilter.setParams" | "layer.smartFilter.blendingOptions")
 }
 
-/// Each stage constrains the proxy factor; an unscalable filter keeps full-resolution preview. `exact_cells` is
+/// Each rendered stage constrains the proxy factor. An unscalable filter keeps full-resolution preview. `exact_cells` is
 /// false where a full-size preview freezes the page (the web build): see [`planned_factor`].
 pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value, k: u32, exact_cells: bool) -> u32 {
     if !is_smart_edit(command) {
@@ -3624,11 +3697,21 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     }
     let Some(layer) = params.get("layer").and_then(Value::as_u64).and_then(|id| doc.layer(photocraft_doc::LayerId(id))) else { return 1 };
     let photocraft_doc::LayerContent::Smart(sm) = &layer.content else { return 1 };
+    if !sm.filters_enabled {
+        return k;
+    }
+    // Blending Options hides the filters above the edited one in the preview document (#26617).
+    let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let mut stages = sm.smart_filters.as_slice();
+    if command == "layer.smartFilter.blendingOptions"
+        && let Some(i) = index
+    {
+        stages = stages.get(..=i).unwrap_or(stages);
+    }
     // The edited filter runs with the parameters the edit leaves it (merged into the stored ones, or replacing
     // them), not with its stored ones: its old settings no longer constrain the factor.
-    let edited = (command == "layer.smartFilter.setParams")
-        .then(|| params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()))
-        .flatten()
+    let edited = index
+        .filter(|_| command == "layer.smartFilter.setParams")
         .and_then(|index| sm.smart_filters.get(index).map(|f| (index, f)))
         .zip(params.get("params"))
         .map(|((index, f), new)| {
@@ -3647,7 +3730,7 @@ pub(crate) fn smart_preview_factor(doc: &Document, command: &str, params: &Value
     // returns the factor it was given (#27718). Each pass only lowers it, so this ends at 1 at the latest.
     let mut factor = k;
     loop {
-        let next = sm.smart_filters.iter().enumerate().fold(factor, |k, (i, f)| match &edited {
+        let next = stages.iter().enumerate().filter(|(_, f)| f.visible).fold(factor, |k, (i, f)| match &edited {
             Some((index, merged)) if *index == i => planned_factor(&f.command, merged, k, exact_cells),
             _ => planned_factor(&f.command, &f.params, k, exact_cells),
         });
@@ -3823,6 +3906,8 @@ mod custom_filter_remember_tests;
 #[cfg(test)]
 #[path = "define_brush_name_length_tests.rs"]
 mod define_brush_name_length_tests;
+#[cfg(test)]
+mod emboss_angle_range_tests;
 #[cfg(test)]
 #[path = "expand_selection_labels_tests.rs"]
 mod expand_selection_labels_tests;

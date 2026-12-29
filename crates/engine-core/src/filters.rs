@@ -22,6 +22,17 @@ pub(crate) use validation::{validate_params, validate_stored_params};
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
+/// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
+/// as the reference application draws them (#29756).
+/// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
+fn emboss_angle(angle: f64) -> f32 {
+    (match angle.clamp(-360.0, 360.0) {
+        a if a.abs() == 360.0 => 180.0,
+        a if a > 180.0 => a - 360.0,
+        a if a < -180.0 => a + 360.0,
+        a => a,
+    }) as f32
+}
 fn i(p: &Value, k: &str, d: i32) -> i32 {
     // Clamped like the neighbouring filter params: an out-of-range value saturates instead of
     // wrapping through `as i32` (`3e9` used to come back as a negative offset).
@@ -192,7 +203,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
-            angle: f(p, "angle", 135.0).clamp(-180.0, 180.0),
+            angle: emboss_angle(p.get("angle").and_then(Value::as_f64).unwrap_or(135.0)),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
             amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
         },
@@ -282,7 +293,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, false, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -638,9 +649,13 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
+            | "filter.sharpen.sharpen"
+            | "filter.sharpen.sharpenEdges"
+            | "filter.sharpen.sharpenMore"
             | "filter.sharpen.unsharpMask"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
+            | "filter.stylize.extrude"
             | "filter.video.ntscColors"
     )
 }
@@ -1246,7 +1261,7 @@ pub fn specs() -> Vec<CommandSpec> {
         filter_cmd!("filter.noise.median", "Median…", ["Filter", "Noise"], r##"{"radius":1..500=1}"##),
         filter_cmd!("filter.noise.dustAndScratches", "Dust & Scratches…", ["Filter", "Noise"], r##"{"radius":1..500=1,"threshold":0..255=0}"##),
         filter_cmd!("filter.pixelate.mosaic", "Mosaic…", ["Filter", "Pixelate"], r##"{"cellSize":2..200=10}"##),
-        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-180..180=135,"height":1..100=3,"amount":1..500=100}"##),
+        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-360..360=135,"height":1..100=3,"amount":1..500=100}"##),
         filter_cmd!("filter.stylize.findEdges", "Find Edges", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.stylize.solarize", "Solarize", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.distort.twirl", "Twirl…", ["Filter", "Distort"], r##"{"angle":-999..999=50}"##),
@@ -1452,6 +1467,8 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+mod emboss_angle_range_tests;
 #[cfg(test)]
 #[path = "shear_empty_layer_tests.rs"]
 mod shear_empty_layer_tests;

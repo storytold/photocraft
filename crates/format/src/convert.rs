@@ -904,6 +904,7 @@ impl Loader<'_> {
             text_styles: m.text_styles.clone(),
             slices,
             from_artboard,
+            first_ids: Default::default(),
             effects_hidden: false,
             canvas_state: Default::default(),
         };

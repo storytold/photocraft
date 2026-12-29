@@ -71,6 +71,31 @@ fn is_smart(doc: &Document, id: LayerId) -> bool {
 }
 
 #[test]
+fn a_fill_or_shape_cannot_silently_keep_its_pixels_when_a_data_set_is_applied() {
+    let dir = tempfile::tempdir().unwrap();
+    let replacement = png(dir.path(), "replacement.png", 2, 2, "#00ff00");
+    for (command, params) in
+        [("layer.newFillLayer.solidColor", json!({"color": "#ff0000"})), ("shape.create", json!({"kind": "rect", "rect": [1, 1, 3, 3], "fill": "#ff0000"}))]
+    {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 8})).unwrap();
+        s.execute(command, params).unwrap();
+        let layer = s.active().unwrap().active_layer.unwrap();
+        define(&mut s, layer, json!({}));
+        sets(&mut s, &[("variation", &replacement)]);
+        let before = s.active().unwrap().doc.clone();
+        let name = &before.layer(layer).unwrap().name;
+        let error = s.execute("image.applyDataSet", json!({"index": 0})).unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+        assert_eq!(s.active().unwrap().doc, before);
+        assert!(data_set_preview(&s, 0).is_err());
+        let out = dir.path().join("export");
+        assert!(s.execute("file.export.dataSetsAsFiles", json!({"dir": out, "missingImage": "skip"})).is_err());
+        assert!(!out.exists());
+    }
+}
+
+#[test]
 fn data_sets_as_files_replace_the_pixels_of_a_smart_object() {
     // The issue's steps: one.png shows blue and two.png green, not the original red.
     let dir = scratch("export");
