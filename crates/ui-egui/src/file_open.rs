@@ -279,6 +279,13 @@ fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
     Some(reason.replace(&format!("“{path}”"), "the file"))
 }
 
+/// Whether an import failed over the file's format or data: the reader that gave up names itself first. A file that is
+/// only too large says so.
+fn unreadable_format_reason(reason: &str) -> bool {
+    let readers = ["codec: ", "PSD: ", "pcraft: ", "SVG: ", "XCF: ", "Krita: ", "OpenRaster: ", "PDN: ", "unknown file format: ", "unsupported: "];
+    readers.iter().any(|reader| reason.starts_with(reader)) && !["memory", "limit", "exceed", "budget"].iter().any(|word| reason.contains(word))
+}
+
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
 // its missing file-header signature means unrecognized content; damaged internal signatures
 // (8BIM, etc.) and a recognized 8BPS file's other parse errors must retain their reasons.
@@ -583,6 +590,24 @@ impl PhotocraftApp {
         } else {
             let template = "PhotoCraft cannot read \"{name}\" as footage: {error}";
             crate::i18n::fmt(tl!(template), &[("name", &name), ("error", &reason)])
+        };
+        self.show_open_failure_alerts(vec![message.clone()]);
+        message
+    }
+
+    /// Show a file that Relink to File… could not read in an OK alert, and return the alert's text (#31767). An error
+    /// that is not about the file's contents is returned unchanged.
+    pub(crate) fn relink_read_failed(&mut self, path: &str, error: String) -> String {
+        let name = display_name(path);
+        let unreadable = format!("{} \"{name}\": ", photocraft_engine::smart_cmds::UNREADABLE_CONTENTS);
+        let Some((_, reason)) = error.split_once(&unreadable) else { return error };
+        log::warn!("{name}: {reason}");
+        let message = if unreadable_format_reason(reason) {
+            crate::i18n::fmt(tl!("Could not relink the smart object: \"{name}\" is damaged or in a format PhotoCraft cannot open."), &[("name", &name)])
+        } else {
+            // Too little memory, say: the file itself may be fine.
+            let template = "Could not relink the smart object to \"{name}\": {error}";
+            crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
         };
         self.show_open_failure_alerts(vec![message.clone()]);
         message

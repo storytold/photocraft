@@ -88,6 +88,12 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
     crate::file_cmds::import_placed(file_name, bytes).map(|document| (document, Vec::new())).map_err(|e| vector_refusal(file_name, bytes).unwrap_or(e))
 }
 
+/// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
+pub const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
+
+/// How the error for an SVG that can't be rendered starts: it goes on with why, and does not name the file.
+const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
+
 /// Reuse the central format decision made by this render operation.
 fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<Document> {
     if svg {
@@ -95,12 +101,18 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
         // turn a partial SVG import into silently complete smart-object contents.
         return photocraft_io::svg::import_svg_bounded_images_strict(file_name, bytes, 24_000_000)
             .map(|imported| imported.document)
-            .map_err(|e| other(format!("can't read SVG smart object contents: {e}")));
+            .map_err(|e| unreadable_contents(file_name, &e.to_string()));
     }
     crate::file_cmds::import_placed(file_name, bytes).map_err(|e| match vector_refusal(file_name, bytes) {
         Some(refusal) => refusal,
-        None => other(format!("can't read smart object contents \"{file_name}\": {e}")),
+        None => unreadable_contents(file_name, &e.to_string()),
     })
+}
+
+/// The error for contents that can't be read, naming the file once: `reason` often starts with its name.
+fn unreadable_contents(file_name: &str, reason: &str) -> EngineError {
+    let reason = reason.strip_prefix(file_name).and_then(|rest| rest.strip_prefix(": ")).unwrap_or(reason);
+    other(format!("{UNREADABLE_CONTENTS} \"{file_name}\": {reason}"))
 }
 
 /// The refusal for AI, PDF and EPS artwork that can't be read as smart-object contents. These have no
@@ -833,7 +845,15 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.smartObjects.relinkToFile", "Relink to File…", SO, r##"{"layer":id?,"path":str}"##, one_relinkable_smart, |s, p| {
             lock_all(s, &contents::replace_targets(s, p)?)?;
             let path = path_param("layer.smartObjects.relinkToFile", p)?.to_string();
-            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path }))
+            let file_name = base_name(&path);
+            set_source(s, p, "Relink to File", false, false, |_, _| Ok(SmartSource::Linked { path })).map_err(|e| match e {
+                // The SVG renderer only sees the file's bytes: name the file here (#31767).
+                EngineError::Other(message) => match message.strip_prefix(UNREADABLE_SVG) {
+                    Some(reason) => unreadable_contents(&file_name, reason),
+                    None => EngineError::Other(message),
+                },
+                e => e,
+            })
         }),
         spec!(
             "layer.smartObjects.updateModifiedContent",

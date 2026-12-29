@@ -1,0 +1,96 @@
+//! #31767: Relink to File… shows a file it can't read in an alert in plain words.
+
+use craft::host::{Picked, ScriptedFiles};
+use photocraft_doc::Document;
+use serde_json::json;
+use std::sync::Arc;
+
+use crate::{PhotocraftApp, Services};
+
+const RELINK: &str = "layer.smartObjects.relinkToFile";
+
+/// A document whose active layer is a smart object. The next file dialog answers with `path`.
+fn app(path: &str) -> Box<PhotocraftApp> {
+    let services = Services { files: Some(Arc::new(ScriptedFiles::answering(vec![Picked::Paths(vec![path.into()])]))), ..Default::default() };
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), services);
+    app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+    app.run("layer.duplicate", json!({})).unwrap();
+    app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
+    app
+}
+
+fn alerts(app: &PhotocraftApp) -> Vec<String> {
+    let dialogs = app.framework.dialogs.open_dialogs().into_iter().filter(|d| d.key.as_deref() == Some("alert"));
+    dialogs.map(|d| d.fields.unwrap()["message"].as_str().unwrap().to_owned()).collect()
+}
+
+fn document(app: &PhotocraftApp) -> (Arc<Document>, usize) {
+    let state = app.session.active().unwrap();
+    (state.doc.clone(), state.history.past_len())
+}
+
+/// Files that can't be read: no image at all, or an image cut off in the middle.
+fn unreadable() -> Vec<(&'static str, Vec<u8>)> {
+    let app = app("");
+    let cut = |name: &str| {
+        let bytes = photocraft_io::export(&app.session.active().unwrap().doc, name, &Default::default()).unwrap().bytes;
+        bytes[..bytes.len() / 3].to_vec()
+    };
+    let text = b"ordinary text".to_vec();
+    vec![
+        ("notes.txt", text.clone()),
+        ("fake.png", text.clone()),
+        ("fake.psd", text),
+        ("cut.png", cut("cut.png")),
+        ("cut.psd", cut("cut.psd")),
+        ("cut.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\"".to_vec()),
+    ]
+}
+
+#[test]
+fn an_unreadable_file_shows_one_alert_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in unreadable() {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = app(path.to_str().unwrap());
+        let before = document(&app);
+        let ctx = app.ctx().clone();
+        crate::menus::invoke(&mut app, &ctx, RELINK, json!({})).unwrap();
+        app.poll_file_dialog();
+
+        let shown = alerts(&app);
+        assert_eq!(shown.len(), 1, "{name}: {shown:?}");
+        assert_eq!(shown[0].matches(name).count(), 1, "the file is named once: {}", shown[0]);
+        assert!(shown[0].contains("format PhotoCraft cannot open"), "{name}: {}", shown[0]);
+        assert!(!["codec", "PSD:", "SVG:"].iter().any(|word| shown[0].contains(word)), "{}", shown[0]);
+        assert_eq!(app.ui.status, shown[0]);
+        let after = document(&app);
+        assert!(Arc::ptr_eq(&before.0, &after.0) && before.1 == after.1, "{name}: the document is unchanged");
+    }
+}
+
+#[test]
+fn a_command_with_a_path_returns_the_error_without_an_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, bytes) in unreadable() {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let mut app = app("");
+        let ctx = app.ctx().clone();
+        let error = crate::menus::invoke(&mut app, &ctx, RELINK, json!({"path": path.to_str().unwrap()})).unwrap_err();
+        assert_eq!(error.matches(name).count(), 1, "the file is named once: {error}");
+        assert_eq!(alerts(&app), Vec::<String>::new());
+    }
+}
+
+/// An error that is not about the file's contents stays as it was: in the status bar.
+#[test]
+fn a_missing_file_keeps_its_error() {
+    let mut app = app("/no/such/folder/art.png");
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, RELINK, json!({})).unwrap();
+    app.poll_file_dialog();
+    assert!(app.ui.status_error && !app.ui.status.is_empty());
+    assert_eq!(alerts(&app), Vec::<String>::new());
+}
