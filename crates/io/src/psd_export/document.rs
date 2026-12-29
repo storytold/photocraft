@@ -513,8 +513,9 @@ fn kept_merged_image<'a>(doc: &'a Document, ex: &mut Ex<'_>, fmt: PixelFormat) -
     if fmt.mode != doc.mode || kept.version != ex.version.as_u16() || kept.depth != depth || kept.mode != mode.as_u16() {
         return None;
     }
-    // A 32-bit merged image is written raw only, as the render does.
-    if fmt.sample == SampleType::F32 && Compression::from_u16(kept.compression) != Compression::Raw {
+    // With compression on, a 32-bit merged image is written raw only, as the render does. With it off, a compressed
+    // one is decoded below and written raw, so it can be kept.
+    if fmt.sample == SampleType::F32 && !ex.uncompressed && Compression::from_u16(kept.compression) != Compression::Raw {
         return None;
     }
     let has_alpha = kept.has_alpha;

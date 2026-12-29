@@ -64,6 +64,31 @@ fn on_an_unchanged_reopened_file_keeps_its_merged_pixels_and_writes_them_raw() {
     }
 }
 
+/// A 32-bit file may store a compressed merged image that differs from its layers. With compression on, a save
+/// renders the layers again (32-bit merged images are written raw only); with it off, the stored pixels are kept
+/// and written raw.
+#[test]
+fn on_a_compressed_32_bit_merged_image_keeps_its_stored_pixels_and_writes_them_raw() {
+    let mut file = PsdFile::from_bytes(&save(&document(SampleType::F32), false)).unwrap();
+    let mut planes = file.decode_merged().unwrap();
+    let plane = 61 * 37 * 4;
+    let (red, blue) = (0.0_f32.to_be_bytes(), 1.0_f32.to_be_bytes());
+    for (i, chunk) in planes[..plane].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *chunk = if i % 2 == 0 { red } else { blue };
+    }
+    for compression in [Compression::Zip, Compression::ZipPrediction] {
+        let image = craft_psd::ImageData::encode(compression, &planes, &file.header).unwrap();
+        file.image_data = image;
+        let bytes = file.to_bytes().unwrap();
+        let opened = import("stored.psd", &bytes).unwrap().document;
+        let kept = PsdFile::from_bytes(&save(&opened, true)).unwrap();
+        assert_eq!(kept.image_data.compression, Compression::Raw, "{compression:?}: merged image");
+        assert_eq!(kept.image_data.decode(&kept.header).unwrap(), planes, "{compression:?}: the stored merged pixels");
+        let rendered = PsdFile::from_bytes(&save(&opened, false)).unwrap();
+        assert_ne!(rendered.image_data.decode(&rendered.header).unwrap(), planes, "{compression:?}: compression on renders the layers");
+    }
+}
+
 /// With Maximize Compatibility off the merged image is the white placeholder; the issue did not measure it with the
 /// setting on, so it keeps today's compression (a full-canvas white plane is tiny as RLE).
 #[test]
