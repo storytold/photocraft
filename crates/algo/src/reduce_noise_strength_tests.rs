@@ -1,0 +1,51 @@
+//! Brightness smoothing at low Preserve Details (#30177).
+use crate::{Distribution, FilterParams, apply};
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+fn levels(px: &[f32]) -> f32 {
+    255.0 * (0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2])
+}
+
+fn noise(image: &Surface, patch: Rect) -> f32 {
+    let values = image.read_region(patch);
+    let pixels = values.as_chunks::<3>().0;
+    let mean = pixels.iter().map(|px| levels(px)).sum::<f32>() / pixels.len() as f32;
+    (pixels.iter().map(|px| (levels(px) - mean).powi(2)).sum::<f32>() / pixels.len() as f32).sqrt()
+}
+
+#[test]
+fn smooth_noise_and_a_lone_dark_pixel_but_keep_a_line_an_edge_and_colour_differences() {
+    let area = Rect::new(0, 0, 200, 100);
+    let patch = Rect::new(94, 12, 188, 88);
+    let mut image = Surface::new(PixelFormat::new(ColorMode::Rgb, SampleType::U8, false));
+    image.fill_rect(area, &[0.5; 3]);
+    let add = FilterParams::AddNoise { amount: 10.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 56 };
+    let mut src = apply(&image, &add, area, area, None);
+    src.fill_rect(Rect::new(0, 0, 16, 100), &[0.12; 3]);
+    src.fill_rect(Rect::new(16, 0, 32, 100), &[0.87; 3]);
+    src.fill_rect(Rect::new(48, 0, 49, 100), &[0.96; 3]);
+    src.write_pixel(72, 50, &[29.0 / 255.0, 0.0, 1.0 / 255.0]);
+    let run = |strength, preserve_details| {
+        let p = FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise: 0.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+        apply(&src, &p, area, area, None)
+    };
+    let full = run(10.0, 0.0);
+    let input = noise(&src, patch);
+    let low = noise(&run(3.0, 0.0), patch);
+    let high = noise(&full, patch);
+    let at = |x| levels(&full.pixel(x, 50));
+    assert!((input - 17.5).abs() < 1.0);
+    assert!((low - 8.0).abs() < 1.5 && (high - 5.3).abs() < 1.0, "noise at strengths 3 and 10: {low}, {high}");
+    assert!((at(72) - 100.0).abs() < 15.0, "dark speck at {}", at(72));
+    assert!(at(48) > 215.0 && at(16) - at(15) > 170.0, "line {}, edge {} to {}", at(48), at(15), at(16));
+    for (s, keep) in [(6.0, 60.0), (10.0, 100.0)] {
+        assert!((input - noise(&run(s, keep), patch)).abs() < 2.0);
+    }
+    for (a, b) in src.read_region(patch).as_chunks::<3>().0.iter().zip(full.read_region(patch).as_chunks::<3>().0) {
+        for c in 1..3 {
+            assert!(((a[c] - a[0]) - (b[c] - b[0])).abs() < 1.5 / 255.0);
+        }
+    }
+}

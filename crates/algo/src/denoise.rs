@@ -178,13 +178,23 @@ fn guide_moments(g: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 }
 
 /// Self-guided luminance: mean(p) = mean(g), mean(g*p) = mean(g*g).
-fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+fn guided_luma(g: &[f32], w: usize, h: usize, r: usize, eps: f32, boost: f32) -> Vec<f32> {
+    let line_variance = (36.0_f32 / 255.0).powi(2);
     let mut ab = guide_moments(g, w, h, r);
     for pair in ab.as_chunks_mut::<2>().0.iter_mut() {
         let mean = pair[0];
         let covariance = pair[1] - mean * mean;
+        // Fit to #30177: at full boost keep at most a third of the local variation.
+        // A deviation of 24 levels still includes isolated specks. By 36 (a thin line
+        // on grey) leave the edge response alone.
+        let variance = covariance.max(0.0);
+        let mut denominator = variance + eps;
+        if boost > 0.0 && variance < line_variance {
+            let edge = crate::fxutil::smoothstep((24.0_f32 / 255.0).powi(2), line_variance, variance);
+            denominator += 2.0 * variance * boost * (1.0 - edge);
+        }
         // Keep the original unclamped numerator, including roundoff below zero.
-        let a = covariance / (covariance.max(0.0) + eps);
+        let a = covariance / denominator;
         pair[0] = a;
         pair[1] = mean - a * mean;
     }
@@ -278,8 +288,13 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         let r = (1.0 + spec.strength.clamp(0.0, 10.0) * 0.4).round() as usize;
         let keep = spec.preserve.clamp(0.0, 100.0) / 100.0;
         let eps = (0.004 + 0.05 * s).powi(2) * (1.05 - keep);
-        let d = guided_luma(&yv, ww, wh, r.min(MAX_LUMA_R), eps);
-        let k = s.sqrt();
+        // At low Preserve Details, suppress local variation in flat regions and
+        // mix in more of the result even at moderate strength. Both changes fade out
+        // by the default Preserve Details setting.
+        let boost = (1.0 - keep / 0.6).max(0.0).powi(2);
+        let d = guided_luma(&yv, ww, wh, r.min(MAX_LUMA_R), eps, boost);
+        let mix = s.sqrt();
+        let k = mix + boost * mix * (1.0 - mix);
         for (v, dv) in yv.iter_mut().zip(d) {
             *v += (dv - *v) * k;
         }
@@ -388,7 +403,7 @@ mod tests {
                 for r in [0, 1, MAX_LUMA_R, MAX_CHROMA_R, 25] {
                     for eps in [0.000001, 0.0036] {
                         let expected = reference_guided(&g, &g, w, h, r, eps);
-                        let actual = guided_luma(&g, w, h, r, eps);
+                        let actual = guided_luma(&g, w, h, r, eps, 0.0);
                         assert_bits(&actual, &expected);
                         for amount in [0.01, 0.45, 1.0] {
                             let mut actual_p = p.clone();
@@ -428,7 +443,10 @@ mod tests {
         let s = spec.strength / 10.0;
         let eps = (0.004 + 0.05 * s).powi(2) * (1.05 - spec.preserve / 100.0);
         let smooth = reference_guided(&luma, &luma, w, h, (1.0 + spec.strength * 0.4).round() as usize, eps);
-        let cleaned: Vec<f32> = luma.iter().zip(&smooth).map(|(&v, &d)| v + (d - v) * s.sqrt()).collect();
+        // These high-contrast windows keep the original regularisation. At 30% Preserve
+        // Details the stronger blend has a quarter of its weight.
+        let mix = s.sqrt() + 0.25 * s.sqrt() * (1.0 - s.sqrt());
+        let cleaned: Vec<f32> = luma.iter().zip(&smooth).map(|(&v, &d)| v + (d - v) * mix).collect();
         let col = spec.color / 100.0;
         let chroma_r = (1.0 + col * 8.0).round() as usize;
         let chroma_eps = (0.01 + 0.05 * col).powi(2);

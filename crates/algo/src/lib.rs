@@ -2260,6 +2260,8 @@ mod reduce_noise_jpeg_tests;
 #[cfg(test)]
 mod reduce_noise_sharpen_tests;
 #[cfg(test)]
+mod reduce_noise_strength_tests;
+#[cfg(test)]
 mod ripple_pattern_tests;
 #[cfg(test)]
 mod shear_curve_interpolation_tests;
