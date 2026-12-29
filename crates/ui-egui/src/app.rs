@@ -57,6 +57,7 @@ impl PhotocraftApp {
             shown_scratch_error: None,
             blocked_scratch_status: None,
             services,
+            printer_discovery: None,
             canvases: HashMap::new(),
             raster_logs: HashMap::new(),
             navigator_textures: HashMap::new(),
@@ -86,6 +87,7 @@ impl PhotocraftApp {
             dock_model: Default::default(),
             preset_art: Default::default(),
             move_preview: None,
+            move_spare: None,
             move_drop: None,
             move_hover: None,
             move_boundary: None,
@@ -190,6 +192,7 @@ impl PhotocraftApp {
             kept: Default::default(),
             color_range: None,
             adjust_preview: None,
+            adjust_cpu_job: None,
             live_adjust_preview: None,
             levels_clipping: None,
             #[cfg(not(target_arch = "wasm32"))]
