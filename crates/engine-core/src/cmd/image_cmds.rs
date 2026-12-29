@@ -1390,7 +1390,21 @@ fn crop_with(s: &mut Session, p: &Value, keep_background: bool) -> Result<Value>
             filled = crate::crop_fill::fill_uncovered(doc, *active, &crate::crop_fill::Coverage::crop(r, original.width, original.height), layer_0)?;
         }
         // crop_doc already translated the selection to the new origin.
-        if tool_frame || target.size.is_some() {
+        // Reveal All keeps hard selections when the canvas grows left, right or down.
+        // A feathered mask or growth above the canvas keeps the original clearing rule.
+        let keep_selection = keep_background
+            && r.y0 >= 0
+            && doc.selection.as_ref().is_some_and(|mask| {
+                let sample = mask.format().sample;
+                let hard = |bytes: &[u8]| {
+                    bytes.chunks_exact(sample.bytes()).all(|value| {
+                        let coverage = photocraft_color::read_sample(value, sample, 0);
+                        coverage == 0.0 || coverage == 1.0
+                    })
+                };
+                hard(mask.default_bytes()) && mask.tiles().all(|(_, tile)| hard(&tile.bytes()))
+            });
+        if (tool_frame || target.size.is_some()) && !keep_selection {
             doc.selection = None;
         }
         target.apply(doc)
