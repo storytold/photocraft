@@ -81,6 +81,10 @@ mod mixed_selection_page_tests;
 mod type_size_in_box_tests;
 
 #[cfg(test)]
+#[path = "type_locked_alert_tests.rs"]
+mod type_locked_alert_tests;
+
+#[cfg(test)]
 #[path = "properties_type_size_typed_box_tests.rs"]
 mod type_size_typed_box_tests;
 
