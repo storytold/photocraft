@@ -474,8 +474,6 @@ pub struct Session {
 #[cfg(test)]
 mod actions_record_purge_tests;
 #[cfg(test)]
-mod add_noise_empty_layer_tests;
-#[cfg(test)]
 mod add_noise_lab_tests;
 #[cfg(test)]
 mod alpha_channel_default_name_tests;
@@ -507,6 +505,8 @@ mod displace_map_modes_tests;
 mod displace_map_transparency_tests;
 #[cfg(test)]
 mod embed_all_linked_tests;
+#[cfg(test)]
+mod empty_layer_named_refusal_tests;
 #[cfg(test)]
 mod fill_layer_mode_tests;
 #[cfg(test)]

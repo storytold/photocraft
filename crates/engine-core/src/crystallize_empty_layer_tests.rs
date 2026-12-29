@@ -272,7 +272,7 @@ fn an_opaque_default_layer_with_pixels_only_outside_the_canvas_runs() {
 #[test]
 fn an_empty_selected_part_and_other_filters_behave_as_before() {
     let (mut s, painted, empty) = session();
-    s.execute("filter.pixelate.mosaic", json!({"cellSize": 5, "layer": empty.0})).expect("Mosaic is not part of this");
+    s.execute("filter.other.minimum", json!({"radius": 5, "layer": empty.0})).expect("Minimum is not part of this");
     s.execute("layer.select", json!({"layer": painted.0})).unwrap();
     s.execute("select.rect", json!({"x": 26, "y": 26, "width": 4, "height": 4})).unwrap();
     s.execute(CRYSTALLIZE, json!({"cellSize": 5})).expect("the layer has pixels");

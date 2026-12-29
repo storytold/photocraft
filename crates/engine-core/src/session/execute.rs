@@ -168,7 +168,7 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // The filters that need pixels, on an empty layer likewise (#27300, #27719, #30223, #31760).
+        // The filters that need pixels, on an empty layer likewise (#27300, #27719, #30223, #30781, #31134, #31314, #31760).
         if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, id, &run_params)?;
         }

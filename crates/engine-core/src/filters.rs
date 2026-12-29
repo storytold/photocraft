@@ -626,12 +626,21 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
 /// The alert for a filter that cannot run on an empty pixel layer.
 pub const SELECTED_AREA_EMPTY: &str = "Could not complete the command because the selected area is empty.";
 
-/// Add Noise's refusal on an empty pixel layer, worded as Box Blur's (#27300).
+/// Refusals on an empty pixel layer that name the filter, as Box Blur's does (#27300, #30781, #31134, #31314).
 pub const ADD_NOISE_EMPTY: &str = "Could not complete the Add Noise command because the selected area is empty.";
+pub const MAXIMUM_EMPTY: &str = "Could not complete the Maximum command because the selected area is empty.";
+pub const MOSAIC_EMPTY: &str = "Could not complete the Mosaic command because the selected area is empty.";
+pub const OIL_PAINT_EMPTY: &str = "Could not complete the Oil Paint command because the selected area is empty.";
 
 /// What the filter `id` of [`requires_pixels`] says on an empty pixel layer.
 pub(crate) fn empty_layer_message(id: &str) -> &'static str {
-    if id == "filter.noise.addNoise" { ADD_NOISE_EMPTY } else { SELECTED_AREA_EMPTY }
+    match id {
+        "filter.noise.addNoise" => ADD_NOISE_EMPTY,
+        "filter.other.maximum" => MAXIMUM_EMPTY,
+        "filter.pixelate.mosaic" => MOSAIC_EMPTY,
+        "filter.stylize.oilPaint" => OIL_PAINT_EMPTY,
+        _ => SELECTED_AREA_EMPTY,
+    }
 }
 
 /// Whether the filter `id` is refused on an empty pixel layer. Other filters still run there: some, like Clouds, fill it.
@@ -651,10 +660,12 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.noise.median"
             | "filter.noise.reduceNoise"
             | "filter.other.hsbHsl"
+            | "filter.other.maximum"
             | "filter.pixelate.crystallize"
             | "filter.pixelate.facet"
             | "filter.pixelate.fragment"
             | "filter.pixelate.mezzotint"
+            | "filter.pixelate.mosaic"
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
@@ -665,6 +676,7 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
             | "filter.stylize.extrude"
+            | "filter.stylize.oilPaint"
             | "filter.video.ntscColors"
     )
 }
