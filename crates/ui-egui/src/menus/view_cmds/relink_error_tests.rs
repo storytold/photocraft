@@ -47,6 +47,28 @@ fn unreadable() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+/// Relinks to a file `name` with `bytes` through the file dialog, and returns the alerts it shows.
+fn relinked(name: &str, bytes: &[u8]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let mut app = app(path.to_str().unwrap());
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, RELINK, json!({})).unwrap();
+    app.poll_file_dialog();
+    alerts(&app)
+}
+
+/// A drawing PhotoCraft only finds too deep is not called damaged.
+#[test]
+fn a_drawing_nested_too_deeply_keeps_its_reason() {
+    let depth = 2000;
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">{}{}</svg>", "<g>".repeat(depth), "</g>".repeat(depth));
+    let shown = relinked("deep.svg", svg.as_bytes());
+    assert_eq!(shown.len(), 1, "{shown:?}");
+    assert!(shown[0].contains("nested") && !shown[0].contains("damaged"), "{}", shown[0]);
+}
+
 #[test]
 fn an_unreadable_file_shows_one_alert_in_plain_words() {
     let dir = tempfile::tempdir().unwrap();

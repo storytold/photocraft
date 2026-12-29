@@ -89,7 +89,7 @@ fn decode_source_with_warnings(file_name: &str, bytes: &[u8]) -> Result<(Documen
 }
 
 /// How the error for smart-object contents that can't be read starts: it goes on with the quoted file name, `: ` and why.
-pub const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
+const UNREADABLE_CONTENTS: &str = "can't read smart object contents";
 
 /// How the error for an SVG that can't be rendered starts: it goes on with why, and does not name the file.
 const UNREADABLE_SVG: &str = "can't render the SVG smart object: ";
@@ -107,6 +107,11 @@ fn decode_source_classified(file_name: &str, bytes: &[u8], svg: bool) -> Result<
         Some(refusal) => refusal,
         None => unreadable_contents(file_name, &e.to_string()),
     })
+}
+
+/// Why the contents in the file at `path` can't be read, when that is what `error` says.
+pub fn unreadable_contents_reason<'a>(path: &str, error: &'a str) -> Option<&'a str> {
+    error.split_once(&format!("{UNREADABLE_CONTENTS} \"{}\": ", base_name(path))).map(|(_, reason)| reason)
 }
 
 /// The error for contents that can't be read, naming the file once: `reason` often starts with its name.
