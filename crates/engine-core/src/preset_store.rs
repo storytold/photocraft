@@ -1298,6 +1298,7 @@ impl PresetStore {
         let mut pending = false;
         // Groups whose file could not be written this time: a file they were loaded from stays.
         let mut unsaved: HashSet<&str> = HashSet::new();
+        let mut merged_groups: Vec<(String, Vec<BrushPreset>)> = Vec::new();
         // The second pass drops the presets the first one had to keep, where their new group has
         // been written since (two groups that swapped presets, for one).
         for last_pass in [false, true] {
@@ -1326,8 +1327,11 @@ impl PresetStore {
                 let retained = self.retained_presets(file, idx, presets, &unwritten);
                 pending |= last_pass && !retained.is_empty();
                 match self.write_group_retaining(file, group, idx, presets, retained) {
-                    Ok(kept_any) => {
+                    Ok((kept_any, merged)) => {
                         unwritten.written(idx, presets);
+                        if let Some(rebuilt) = merged {
+                            merged_groups.push((group.clone(), rebuilt));
+                        }
                         if kept_any {
                             again.push(k);
                         }
@@ -1413,8 +1417,14 @@ impl PresetStore {
                 }
             }
         }
+        if !merged_groups.is_empty() {
+            apply_merged_groups(presets, merged_groups);
+            want = IndexFile::for_library(presets, files);
+        }
         want.groups.retain(|file| self.groups.contains_key(file));
-        self.sync_index(want, presets);
+        if !self.sync_index(want, presets) {
+            pending = true;
+        }
         if !pending {
             self.sync_warned.clear();
         }
@@ -1422,17 +1432,18 @@ impl PresetStore {
     }
 
     /// Compare-and-swap `index.json`, three-way merging with another session's index when stale.
-    fn sync_index(&mut self, want: IndexFile, presets: &mut std::sync::Arc<Vec<BrushPreset>>) {
+    /// Returns `false` when the index could not be committed and should be retried.
+    fn sync_index(&mut self, want: IndexFile, presets: &mut std::sync::Arc<Vec<BrushPreset>>) -> bool {
         let same = self.index.as_ref().is_some_and(|i| {
             i.groups == want.groups && i.hidden_builtins == want.hidden_builtins && i.order == want.order && i.entry_order == want.entry_order
         });
         if same {
-            return;
+            return true;
         }
         let empty = want.groups.is_empty() && want.hidden_builtins.is_empty() && want.order.is_empty();
         if empty && self.index.is_none() && self.index_hash.is_none() {
             self.index = Some(want);
-            return;
+            return true;
         }
         let base_index = self.index.clone().unwrap_or_default();
         let mut candidate = want;
@@ -1444,7 +1455,7 @@ impl PresetStore {
                 Ok(b) => b,
                 Err(e) => {
                     self.warnings.push(format!("Couldn't save the brush preset index: {e}"));
-                    return;
+                    return false;
                 }
             };
             match self.backend.compare_and_swap(INDEX_FILE, expected_hash, MAX_INDEX_BYTES, &bytes) {
@@ -1454,7 +1465,8 @@ impl PresetStore {
                 }
                 Err(CasError::Failed(e)) => {
                     self.warnings.push(format!("Couldn't save the brush preset index: {e}"));
-                    return;
+                    self.retry_wanted = true;
+                    return false;
                 }
                 Err(CasError::Stale(remote_bytes)) => {
                     let remote_ix = match &remote_bytes {
@@ -1462,7 +1474,7 @@ impl PresetStore {
                             Ok(ix) => ix,
                             Err(e) => {
                                 self.warnings.push(format!("Couldn't save the brush preset index: {INDEX_FILE} changed and could not be read: {e}"));
-                                return;
+                                return false;
                             }
                         },
                         None => IndexFile::default(),
@@ -1473,16 +1485,20 @@ impl PresetStore {
                 }
             }
         }
-        if let Some((saved_ix, new_hash)) = committed {
-            if merged_from_remote {
-                let hidden: HashSet<String> = saved_ix.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
-                if presets.iter().any(|p| p.builtin && hidden.contains(&p.name.to_ascii_lowercase())) {
-                    std::sync::Arc::make_mut(presets).retain(|p| !(p.builtin && hidden.contains(&p.name.to_ascii_lowercase())));
-                }
+        let Some((saved_ix, new_hash)) = committed else {
+            self.warnings.push(format!("Couldn't save the brush preset index: {INDEX_FILE} changed concurrently in another session"));
+            self.retry_wanted = true;
+            return false;
+        };
+        if merged_from_remote {
+            let hidden: HashSet<String> = saved_ix.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+            if presets.iter().any(|p| p.builtin && hidden.contains(&p.name.to_ascii_lowercase())) {
+                std::sync::Arc::make_mut(presets).retain(|p| !(p.builtin && hidden.contains(&p.name.to_ascii_lowercase())));
             }
-            self.index = Some(saved_ix);
-            self.index_hash = Some(new_hash);
         }
+        self.index = Some(saved_ix);
+        self.index_hash = Some(new_hash);
+        true
     }
 
     /// Write one tip file (`others` bytes are already used by the rest of the store).
@@ -1515,7 +1531,7 @@ impl PresetStore {
     }
 
     /// [`Self::write_group`] for a group's presets (`idx`) plus the `retained` ones. Writes nothing
-    /// when the file already holds exactly that. `true` when presets were retained.
+    /// when the file already holds exactly that. Returns `(kept_any, merged_presets)`.
     fn write_group_retaining(
         &mut self,
         file: &str,
@@ -1523,7 +1539,7 @@ impl PresetStore {
         idx: &[usize],
         presets: &mut Arc<Vec<BrushPreset>>,
         mut retained: Vec<(usize, BrushPreset)>,
-    ) -> Result<bool, WriteError> {
+    ) -> Result<(bool, Option<Vec<BrushPreset>>), WriteError> {
         let kept_any = !retained.is_empty();
         if kept_any {
             let current: Vec<&BrushPreset> = idx.iter().filter_map(|&i| presets.get(i)).collect();
@@ -1532,13 +1548,13 @@ impl PresetStore {
                 return Err(WriteError::permanent(format!("{} presets (limit {MAX_PRESETS_PER_GROUP})", want.len())));
             }
             if self.groups.get(file).is_some_and(|s| !s.stale && s.presets.iter().eq(want.iter().copied())) {
-                return Ok(true);
+                return Ok((true, None));
             }
         }
         let current: Vec<&mut BrushPreset> = Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
         let mut items = with_retained(current, retained.iter_mut().map(|(at, p)| (*at, p)));
-        self.write_group(file, group, &mut items)?;
-        Ok(kept_any)
+        let merged = self.write_group(file, group, &mut items)?;
+        Ok((kept_any, merged))
     }
 
     /// The stored tips of the presets in groups whose file isn't up to date: they stay on disk
@@ -1611,7 +1627,7 @@ impl PresetStore {
             let mut items: Vec<_> = std::sync::Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
             match self.write_group(file, group, &mut items) {
                 // The rewrite dropped presets, so the pending write may fit now: try again.
-                Ok(()) => self.retry_wanted = true,
+                Ok(_) => self.retry_wanted = true,
                 Err(e) => {
                     let message = format!("Couldn't save brush presets `{group}`: {}", e.message);
                     if self.sync_warned.insert(message.clone()) {
@@ -1625,8 +1641,9 @@ impl PresetStore {
 
     /// Write a group file (and any tip or preview file it needs that isn't on disk yet). Once it
     /// is written, the presets' bitmaps become stored tiles without their full bitmaps; on an
-    /// error the presets are left unchanged.
-    fn write_group(&mut self, file: &str, group: &str, items: &mut [&mut BrushPreset]) -> Result<(), WriteError> {
+    /// error the presets are left unchanged. Returns `Some(merged_presets)` when a stale conflict
+    /// was merged from another session so the caller can reconcile its live library.
+    fn write_group(&mut self, file: &str, group: &str, items: &mut [&mut BrushPreset]) -> Result<Option<Vec<BrushPreset>>, WriteError> {
         // `open` skips a group file whose name is longer, so the presets would vanish on restart.
         if group.len() > MAX_GROUP_NAME_BYTES {
             return Err(WriteError::permanent(format!("group name of {} bytes (limit {MAX_GROUP_NAME_BYTES})", group.len())));
@@ -1689,6 +1706,7 @@ impl PresetStore {
             current_names: true,
         });
         let mut expected_hash = self.groups.get(file).and_then(|s| s.hash);
+        let mut merged_from_remote = false;
         let mut committed = None;
         for _ in 0..MAX_CAS_ATTEMPTS {
             if candidate.presets.len() > MAX_PRESETS_PER_GROUP {
@@ -1721,6 +1739,7 @@ impl PresetStore {
                     };
                     candidate = merge::merge_group(&base_file, &candidate, &remote_gf);
                     expected_hash = remote_bytes.as_deref().map(record_hash);
+                    merged_from_remote = true;
                 }
             }
         }
@@ -1730,28 +1749,66 @@ impl PresetStore {
         for (p, refs) in items.iter_mut().zip(tiles) {
             set_stored(&mut p.brush, refs);
         }
-        let presets = items.iter().map(|p| (**p).clone()).collect();
         for h in &hashes {
             self.fresh_tips.remove(h);
         }
-        // Include any tip hashes referenced by presets merged from another session so orphan GC
-        // never removes them.
-        for p in &saved_gf.presets {
-            for h in p.tips.hashes() {
-                if !hashes.contains(h) {
-                    hashes.push(h.clone());
-                }
-                self.tips.entry(h.clone()).or_insert(0);
-                if let Some(info) = saved_gf.tips.get(h) {
-                    if !hashes.contains(&info.preview) {
-                        hashes.push(info.preview.clone());
-                    }
-                    self.tips.entry(info.preview.clone()).or_insert(0);
+        let (presets, merged_return) = if merged_from_remote {
+            let (rebuilt, rebuilt_hashes) = self.decode_merged_group(&saved_gf, group);
+            hashes = rebuilt_hashes;
+            (rebuilt.clone(), Some(rebuilt))
+        } else {
+            (items.iter().map(|p| (**p).clone()).collect(), None)
+        };
+        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: written_len, stale: false, hash: Some(written_hash), base_file: saved_gf });
+        Ok(merged_return)
+    }
+
+    /// Decode a merged [`GroupFile`] back into live [`BrushPreset`]s and register any remotely
+    /// added tip hashes in `self.tips` so orphan GC never deletes them.
+    fn decode_merged_group(&mut self, gf: &GroupFile, group: &str) -> (Vec<BrushPreset>, Vec<String>) {
+        let mut tip_sizes = self.tips.clone();
+        if let Ok(listed) = self.backend.list() {
+            let prefix = format!("{TIPS_DIR}/");
+            let suffix = format!(".{TIP_EXT}");
+            for (n, sz) in listed {
+                if let Some(h) = n.strip_prefix(&prefix).and_then(|s| s.strip_suffix(&suffix)) {
+                    tip_sizes.insert(h.to_string(), sz);
                 }
             }
         }
-        self.groups.insert(file.to_string(), Synced { presets, tips: hashes, bytes: written_len, stale: false, hash: Some(written_hash), base_file: saved_gf });
-        Ok(())
+        let wanted: Vec<String> = {
+            let mut seen = HashSet::new();
+            gf.presets.iter().flat_map(|p| p.tips.hashes()).filter(|h| seen.insert(h.as_str())).cloned().collect()
+        };
+        let info: HashMap<String, TipInfo> = gf.tips.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        let (tiles, _) = load_tiles(self.backend.as_ref(), &wanted, &tip_sizes, &info, &mut self.warnings);
+        let mut items = Vec::with_capacity(gf.presets.len());
+        let mut hashes = Vec::new();
+        for sp in &gf.presets {
+            if let Some(brush) = join_tips(sp.brush.clone(), &sp.tips, &tiles) {
+                for h in sp.tips.hashes() {
+                    hashes.push(h.clone());
+                    if let Some(sz) = tip_sizes.get(h) {
+                        self.tips.insert(h.clone(), *sz);
+                    }
+                    if let Some(i) = info.get(h).filter(|i| tip_sizes.contains_key(&i.preview)) {
+                        hashes.push(i.preview.clone());
+                        if let Some(sz) = tip_sizes.get(&i.preview) {
+                            self.tips.insert(i.preview.clone(), *sz);
+                        }
+                    }
+                }
+                items.push(BrushPreset {
+                    name: sp.name.clone(),
+                    brush,
+                    builtin: false,
+                    group: group.to_string(),
+                    folder: sanitize_folder(sp.folder.clone()),
+                    captures: sp.captures.clone(),
+                });
+            }
+        }
+        (items, hashes)
     }
 
     /// Write the pattern library's changes (see [`patterns`]).
@@ -2181,7 +2238,7 @@ impl PresetStoreExt for Session {
                 }
             }
         }
-        new_patterns.pixels_rev = self.patterns.pixels_rev;
+        new_patterns.pixels_rev = self.patterns.pixels_rev.wrapping_add(1);
         store.patterns.pixels_rev = new_patterns.pixels_rev;
         self.patterns = new_patterns;
 
@@ -2217,12 +2274,25 @@ impl PresetStoreExt for Session {
             }
         }
         *self.tools.presets = rebuilt_arc;
+        self.tools.presets_rev = self.tools.presets_rev.wrapping_add(1);
         self.tools.forget_missing_presets();
         store.synced_rev = Some(self.tools.presets_rev);
         if let Ok(slot) = self.slot_mut::<Option<PresetStore>>() {
             *slot = Some(store);
         }
         warnings
+    }
+}
+
+/// Replace each merged group's non-builtin presets in the session's live library at the group's
+/// first occurrence, keeping all other groups and built-ins in place.
+fn apply_merged_groups(presets: &mut Arc<Vec<BrushPreset>>, merged_groups: Vec<(String, Vec<BrushPreset>)>) {
+    let lib = Arc::make_mut(presets);
+    for (group, rebuilt) in merged_groups {
+        let first_pos = lib.iter().position(|p| !p.builtin && p.group == group);
+        lib.retain(|p| p.builtin || p.group != group);
+        let at = first_pos.unwrap_or(lib.len()).min(lib.len());
+        lib.splice(at..at, rebuilt);
     }
 }
 

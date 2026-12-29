@@ -312,7 +312,11 @@ impl Bridge {
             }
             (Batch::Files(files), Ok(())) => {
                 for (name, entry) in files {
-                    s.file_revisions.insert(name.clone(), entry.revision);
+                    if entry.bytes.is_none() && name.starts_with("tips/") {
+                        s.file_revisions.remove(&name);
+                    } else {
+                        s.file_revisions.insert(name.clone(), entry.revision);
+                    }
                     if !s.dirty.contains(&name) {
                         s.committed_base.remove(&name);
                     } else {
@@ -1137,5 +1141,74 @@ mod tests {
         assert!(reconcile_remote(&bridge, &mut tab));
         assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
         assert_eq!(idb.records[PATTERNS_FILE].1.as_ref(), Some(&corrupt), "corrupt remote record must never be overwritten");
+    }
+
+    #[test]
+    fn deleted_tip_can_be_recreated_without_spurious_stale_conflict() {
+        let mut idb = MockIdb::default();
+        let (bridge, mut tab) = idb.hydrate();
+        let tip = "tips/deadbeef.pctip";
+        bridge.write(tip, b"tip bytes").unwrap();
+        assert_eq!(idb.flush(&bridge, &mut tab), 0);
+        assert!(idb.records.contains_key(tip));
+
+        // Deleting a tip removes its key from IndexedDB (no tombstone), so its revision resets to 0.
+        bridge.remove(tip).unwrap();
+        assert_eq!(idb.flush(&bridge, &mut tab), 0);
+        assert!(!idb.records.contains_key(tip));
+
+        // Recreating the same content-addressed tip must send base 0 and commit with zero conflicts.
+        bridge.write(tip, b"tip bytes").unwrap();
+        let batch = bridge.begin().unwrap();
+        assert_eq!(file_batch(&batch)[tip].base, 0);
+        assert!(idb.commit(&batch).is_ok());
+        bridge.finish(batch, Ok(()));
+        assert!(!bridge.unsaved());
+        assert!(bridge.error().is_none());
+    }
+
+    #[test]
+    fn two_tabs_sharing_indexed_store_merge_type_styles() {
+        use photocraft_doc::TextStyles;
+        use photocraft_doc::text_styles::{CharacterStyleDef, ParagraphStyleDef};
+
+        let make_styles = |name: &str| TextStyles {
+            character: vec![CharacterStyleDef { id: 1, name: name.into(), attrs: json!({"size_pt": 18.0}).as_object().unwrap().clone() }],
+            paragraph: vec![ParagraphStyleDef {
+                id: 1,
+                name: name.into(),
+                para_attrs: json!({"align": "Left"}).as_object().unwrap().clone(),
+                char_attrs: json!({"size_pt": 18.0}).as_object().unwrap().clone(),
+            }],
+            ..Default::default()
+        };
+
+        let mut idb = MockIdb::default();
+        let (seed_bridge, mut seed) = idb.hydrate();
+        seed.preset_store().unwrap().write_type_styles(&make_styles("Base")).unwrap();
+        assert_eq!(idb.flush(&seed_bridge, &mut seed), 0);
+
+        let (bridge_a, mut tab_a) = idb.hydrate();
+        let (bridge_b, mut tab_b) = idb.hydrate();
+
+        let mut styles_a = tab_a.preset_store().unwrap().read_type_styles().unwrap();
+        styles_a.character.push(make_styles("From A").character.remove(0));
+        tab_a.preset_store().unwrap().write_type_styles(&styles_a).unwrap();
+        assert_eq!(idb.flush(&bridge_a, &mut tab_a), 0);
+
+        let mut styles_b = tab_b.preset_store().unwrap().read_type_styles().unwrap();
+        styles_b.character.push(make_styles("From B").character.remove(0));
+        tab_b.preset_store().unwrap().write_type_styles(&styles_b).unwrap();
+        let conflicts = idb.flush(&bridge_b, &mut tab_b);
+        assert!(conflicts >= 1, "stale type-styles.json write must be detected by revision CAS");
+        assert!(!bridge_b.unsaved());
+        assert!(bridge_b.error().is_none());
+
+        let (_, tab_c) = idb.hydrate();
+        let merged = tab_c.preset_store().unwrap().read_type_styles().unwrap();
+        let names: Vec<&str> = merged.character.iter().map(|s| s.name.as_str()).collect();
+        assert!(names.contains(&"Base"), "{names:?}");
+        assert!(names.contains(&"From A"), "Tab A's type style must survive: {names:?}");
+        assert!(names.contains(&"From B"), "Tab B's type style must be saved: {names:?}");
     }
 }

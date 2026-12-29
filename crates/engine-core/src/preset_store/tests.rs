@@ -1952,15 +1952,24 @@ fn two_sessions_preserve_each_others_brush_index_and_group_changes() {
     tab_b.brush_presets_changed();
     tab_b.sync_preset_store();
 
+    // A second edit+sync to the same group in Tab B must NOT overwrite Tab A's merged additions
+    // or resurrect Tab A's deletions from a stale live preset list.
+    std::sync::Arc::make_mut(&mut *tab_b.tools.presets).push(sampled("From B 2", "Shared", tip8(8, 8, 5)));
+    tab_b.brush_presets_changed();
+    tab_b.sync_preset_store();
+
     // Reopening from the shared backend must keep BOTH tabs' deletions and additions.
     let (reopened, warnings) = mem_session(&mem);
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &builtin_a).is_none(), "Tab A's deleted built-in must not come back");
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, &builtin_b).is_none(), "Tab B's deleted built-in must stay deleted");
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Shared 1").is_none(), "Tab A's deleted group preset must not come back");
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "Shared 2").is_some());
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "From A").is_some(), "Tab A's added preset must survive Tab B's save");
-    assert!(photocraft_paint::presets::find(&reopened.tools.presets, "From B").is_some(), "Tab B's added preset must be saved");
+    for lib in [&tab_b.tools.presets, &reopened.tools.presets] {
+        assert!(photocraft_paint::presets::find(lib, &builtin_a).is_none(), "Tab A's deleted built-in must not come back");
+        assert!(photocraft_paint::presets::find(lib, &builtin_b).is_none(), "Tab B's deleted built-in must stay deleted");
+        assert!(photocraft_paint::presets::find(lib, "Shared 1").is_none(), "Tab A's deleted group preset must not come back");
+        assert!(photocraft_paint::presets::find(lib, "Shared 2").is_some());
+        assert!(photocraft_paint::presets::find(lib, "From A").is_some(), "Tab A's added preset must survive Tab B's subsequent saves");
+        assert!(photocraft_paint::presets::find(lib, "From B").is_some(), "Tab B's first added preset must be saved");
+        assert!(photocraft_paint::presets::find(lib, "From B 2").is_some(), "Tab B's second added preset must be saved");
+    }
 }
 
 #[test]
