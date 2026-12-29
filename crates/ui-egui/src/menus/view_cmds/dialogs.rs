@@ -2964,6 +2964,12 @@ pub(super) fn front(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, para
                 let (PickedFile::Path(path) | PickedFile::Contents(path, _)) = file;
                 // Before the switch to `doc`, which ends a Pen path being drawn in another tab.
                 check_footage_file(&path).map_err(|e| app.footage_read_failed(&path, &e))?;
+                if (app.ui.text_edit.is_some() || app.ui.pen.is_some())
+                    && let Some(target) = app.session.documents().iter().find(|st| st.doc.id == doc)
+                {
+                    let checked = photocraft_engine::video_cmds::check_picked_series(&app.session, &path, target.doc.pixel_format());
+                    checked.map_err(|e| app.footage_read_failed(&path, &e))?;
+                }
                 app.with_document(doc, |app| {
                     let r = app.run_typed(&cmd, json!({"path": path}));
                     footage_imported(app, &path, r.as_ref().ok(), false);

@@ -147,7 +147,20 @@ fn a_missing_file_leaves_an_empty_type_mask_open() {
 #[test]
 fn a_missing_file_leaves_a_pen_path_in_another_tab_open() {
     let dir = tempfile::tempdir().unwrap();
-    let mut app = app_picking(vec![picked(&dir.path().join("gone.png"))]);
+    refused_with_pen_open(&dir.path().join("gone.png"));
+}
+
+#[test]
+fn a_readable_still_leaves_a_mask_and_another_tabs_pen_path_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("still.png");
+    std::fs::write(&path, png()).unwrap();
+    refused_with_the_mask_open(&path);
+    refused_with_pen_open(&path);
+}
+
+fn refused_with_pen_open(path: &Path) {
+    let mut app = app_picking(vec![picked(path)]);
     let ctx = app.ctx().clone();
     super::invoke(&mut app, &ctx, COMMAND, json!({})).unwrap();
     app.run("file.new", json!({"width": 8, "height": 8})).unwrap();

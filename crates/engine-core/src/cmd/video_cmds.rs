@@ -804,7 +804,14 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
             }
         }
         let mut doc = crate::file_cmds::import_with_options(&name, &bytes, opts)?;
-        standalone_still = !folder && format != Some(photocraft_formats::Format::WebP);
+        // The extension can misidentify a different still as WebP. An animated PNG
+        // retains the loader's existing first-frame import.
+        standalone_still = !folder
+            && match photocraft_codecs::detect(&bytes) {
+                Some(photocraft_codecs::Format::WebP) => false,
+                Some(photocraft_codecs::Format::Png) => doc.file_encoding.source_images.is_none_or(|n| n <= 1),
+                _ => true,
+            };
         // A Targa's alpha opens as a channel (as in Photoshop); a frame's alpha is transparency.
         if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("tga")) {
             photocraft_io::tga_alpha_channel_to_transparency(&mut doc);
@@ -818,6 +825,30 @@ fn load_frames(path: &str, fmt: photocraft_color::PixelFormat, opts: &photocraft
     Ok(Footage { frames, standalone_still, fps, fps_stated, warnings })
 }
 
+/// Shared with the picker so the alert can translate the same reason returned to scripts.
+pub const NOT_A_SERIES: &str = "This still image is not part of a numbered series.";
+
+fn numbered(path: &str) -> bool {
+    std::path::Path::new(path).file_stem().is_some_and(|stem| stem.as_encoded_bytes().iter().any(u8::is_ascii_digit))
+}
+
+fn new_layer_footage(s: &Session, path: &str, fmt: photocraft_color::PixelFormat) -> Result<Footage> {
+    let footage = load_frames(path, fmt, &footage_import_options(s))?;
+    if footage.standalone_still && !numbered(path) {
+        return Err(EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: NOT_A_SERIES.into() });
+    }
+    Ok(footage)
+}
+
+/// Check an unnumbered file picked while an unfinished edit is open. The command
+/// still checks its own read since a file can change after the picker returns.
+pub fn check_picked_series(s: &Session, path: &str, fmt: photocraft_color::PixelFormat) -> Result<()> {
+    if !numbered(path) {
+        new_layer_footage(s, path, fmt)?;
+    }
+    Ok(())
+}
+
 fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
     let path = p
         .get("path")
@@ -825,13 +856,7 @@ fn new_from_file(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::BadParams { cmd: "layer.videoLayers.newVideoLayerFromFile".into(), msg: "need `path`".into() })?
         .to_string();
     let fmt = s.active().ok_or(EngineError::NoDocument)?.doc.pixel_format();
-    let Footage { frames, standalone_still, fps: footage_fps, warnings, .. } = load_frames(&path, fmt, &footage_import_options(s))?;
-    if standalone_still && !std::path::Path::new(&path).file_stem().is_some_and(|stem| stem.as_encoded_bytes().iter().any(u8::is_ascii_digit)) {
-        return Err(EngineError::BadParams {
-            cmd: "layer.videoLayers.newVideoLayerFromFile".into(),
-            msg: "This still image is not part of a numbered series.".into(),
-        });
-    }
+    let Footage { frames, fps: footage_fps, warnings, .. } = new_layer_footage(s, &path, fmt)?;
     // An explicit `fps` wins, then the rate the footage implies, then 30.
     let fps = crate::timeline_cmds::fps_param("layer.videoLayers.newVideoLayerFromFile", p)?.or(footage_fps).unwrap_or(30.0);
     let n = frames.len();

@@ -5,6 +5,58 @@ use serde_json::json;
 const NEW: &str = "layer.videoLayers.newVideoLayerFromFile";
 
 #[test]
+fn a_refused_still_leaves_a_moved_selection_floating() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 12, "height": 8,"background":"white"})).unwrap();
+    let path = dir.path().join("still.png");
+    std::fs::write(&path, photocraft_io::export(&s.active().unwrap().doc, "png", &Default::default()).unwrap().bytes).unwrap();
+    s.execute("select.rect", json!({"x":1,"y":1,"width":4,"height":4})).unwrap();
+    s.execute("select.float", json!({"dx":3,"dy":1})).unwrap();
+    let before = s.active().unwrap();
+    let (steps, revision) = (before.history.past_len(), before.revision);
+    assert!(s.execute(NEW, json!({"path":path})).unwrap_err().to_string().contains("numbered series"));
+    let st = s.active().unwrap();
+    assert_eq!(st.history.past_len(), steps);
+    assert_eq!(st.revision, revision);
+    assert_eq!(crate::float_cmds::floating(st).unwrap().offset, (3, 1));
+}
+
+#[test]
+fn a_webp_extension_does_not_exempt_a_still_of_another_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8,"height":8})).unwrap();
+    let path = dir.path().join("cover.webp");
+    // One red RGBE pixel in a flat Radiance scanline generated here.
+    let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n".to_vec();
+    bytes.extend_from_slice(&[128, 0, 0, 129]);
+    std::fs::write(&path, bytes).unwrap();
+    assert!(s.execute(NEW, json!({"path":path})).unwrap_err().to_string().contains("numbered series"));
+}
+
+#[test]
+fn animated_png_keeps_its_first_frame_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 8,"height":8})).unwrap();
+    let path = dir.path().join("animation.png");
+    // Generate two single-pixel frames locally.
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_animated(2, 0).unwrap();
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255, 0, 0]).unwrap();
+        writer.write_image_data(&[0, 0, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    std::fs::write(&path, bytes).unwrap();
+    assert_eq!(s.execute(NEW, json!({"path":path})).unwrap()["frames"], 1);
+}
+
+#[test]
 fn standalone_stills_require_a_number_in_the_file_stem_before_the_document_changes() {
     let dir = tempfile::Builder::new().prefix("take42").tempdir().unwrap();
     let mut s = crate::session();

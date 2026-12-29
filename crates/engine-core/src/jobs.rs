@@ -2129,6 +2129,7 @@ impl Session {
             || adjustment
             || id == "filter.distort.displace"
             || crate::video_cmds::PIXEL_CHECKED_IDS.contains(&id)
+            || id == "layer.videoLayers.newVideoLayerFromFile"
         {
             self.active.and_then(|index| {
                 self.docs
