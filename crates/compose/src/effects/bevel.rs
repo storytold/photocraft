@@ -95,7 +95,7 @@ fn is_partial(v: f32) -> bool {
 
 /// For every pixel, whether a partially covered pixel of `shape` lies within `r` pixels of it
 /// (a square window; pixels off the map are not partial, as `Map::get` reads them as 0).
-/// `fs_mbevelshade` computes the same window per pixel.
+/// `fs_mpartial` computes the same window in two passes.
 fn partial_within(shape: &Map, r: i32) -> Vec<bool> {
     let (w, h) = (shape.w, shape.h);
     let r = r.max(0) as usize;
@@ -330,7 +330,7 @@ pub(super) fn bevel_maps_for(
     // past the blur's reach (a raised 4-neighbour: it still slopes; psd-tools layer_effects'
     // emboss shadow runs one row past it).
     // Outer bevels too: the pixel where the ramp reaches zero still slopes, so an outer chisel
-    // bevel shades it at half strength, at `size + 1½` px out (Photoshop 27.11); an outer Smooth
+    // bevel shades it at half strength, at `size + 1½` px out; an outer Smooth
     // bevel whose blur raises fewer than `size` pixels shades `size` pixels outside the shape,
     // away from anti-aliased edges (see `BevelGeom::reach_past`).
     // An outer Smooth bevel reaches past only away from partially covered pixels (anti-aliased

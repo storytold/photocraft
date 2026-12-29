@@ -898,8 +898,9 @@ fn anti_aliased_satin_shifts_both_copies() {
     }
 }
 
-/// An outer Smooth bevel past a hard edge (#25694): the shading stages carry the CPU's window, in
-/// which a partially covered shape pixel withholds the reach, and read the shape that far.
+/// An outer Smooth bevel past a hard edge (#25694): the CPU's window, in which a partially covered
+/// shape pixel withholds the reach, is computed once as a row and a column pass that both shading
+/// stages read.
 #[test]
 fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
     use crate::plan::Kernel;
@@ -930,9 +931,14 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
         let p = program(e, &GlobalLight::default(), false);
         p.stages.iter().filter(|s| s.kernel == Kernel::MBevelShade).map(|s| (s.p3, s.radius)).collect()
     };
+    let window = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MPartial).map(|s| (s.p0, s.radius)).collect()
+    };
     // Size 7: the tent blur has radius 6, so the window is 7 px.
-    let smooth = shading(&bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0));
-    assert_eq!(smooth, vec![([1.0, 0.0, 0.0, 7.0], 7); 2]);
+    let hard = bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0);
+    assert_eq!(window(&hard), vec![([0.0, 7.0, 0.0, 0.0], 7), ([1.0, 7.0, 0.0, 0.0], 7)]);
+    assert_eq!(shading(&hard), vec![([1.0, 0.0, 0.0, 1.0], 1); 2]);
     // Chisel, softened and even-size Smooth bevels have no window (or no reach to restrict).
     for e in [
         bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0),
@@ -940,6 +946,7 @@ fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
         bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
         bevel(BevelStyle::Emboss, BevelTechnique::Smooth, 7.0, 0.0),
     ] {
+        assert!(window(&e).is_empty(), "{e:?}");
         for (p3, _) in shading(&e) {
             assert_eq!(p3[3], 0.0, "{e:?}");
         }

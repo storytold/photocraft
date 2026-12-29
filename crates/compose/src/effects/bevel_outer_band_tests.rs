@@ -116,8 +116,9 @@ fn a_partial_pixel_withholds_the_reach_only_within_the_window() {
     assert_eq!(highlight_rows_with_partial(20, 15, 0.5), SIZE - 1);
     // ...in row 16 (8 rows away) it does not.
     assert_eq!(highlight_rows_with_partial(20, 16, 0.5), SIZE);
-    // A pixel at the very edge of coverage (within INSIDE_EPS) is no partial pixel.
-    assert_eq!(highlight_rows_with_partial(20, 16, 1.0 - 1e-4), SIZE);
+    // A pixel at the very edge of coverage (within INSIDE_EPS) is no partial pixel, even inside
+    // the window.
+    assert_eq!(highlight_rows_with_partial(20, 15, 1.0 - 1e-4), SIZE);
 }
 
 #[test]

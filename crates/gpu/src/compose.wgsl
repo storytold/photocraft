@@ -2057,19 +2057,30 @@ fn fs_mbevelh(in: VOut) -> @location(0) vec4<f32> {
     return mout(h);
 }
 
-// Whether a partially covered pixel of the shape (`layer_tex`) lies within `r` pixels of `p` (a
-// square window; off the region reads 0), as `effects::bevel::partial_within`.
-fn partial_near(p: vec2<i32>, r: i32) -> bool {
-    for (var dy = -r; dy <= r; dy++) {
-        for (var dx = -r; dx <= r; dx++) {
-            let q = p + vec2(dx, dy);
-            if (inside(q, chunk.size)) {
-                let v = textureLoad(layer_tex, q, 0).r;
-                if (v > INSIDE_EPS && v < 1.0 - INSIDE_EPS) { return true; }
+// One pass of `effects::bevel::partial_within` over a square window of p0.y px: p0.x = 0 marks
+// the pixels with a partially covered shape pixel (A) within reach along the row, p0.x = 1 those
+// with a pixel that pass (A) marked within reach down the column. Off the region reads unmarked.
+@fragment
+fn fs_mpartial(in: VOut) -> @location(0) vec4<f32> {
+    let p = local(in.pos);
+    let r = i32(op.p0.y);
+    let columns = op.p0.x > 0.5;
+    var dir = vec2(1, 0);
+    if (columns) { dir = vec2(0, 1); }
+    var found = 0.0;
+    for (var k = -r; k <= r; k++) {
+        let q = p + dir * k;
+        if (inside(q, chunk.size)) {
+            let v = textureLoad(tex_a, q, 0).r;
+            var hit = v > INSIDE_EPS && v < 1.0 - INSIDE_EPS;
+            if (columns) { hit = v > 0.5; }
+            if (hit) {
+                found = 1.0;
+                break;
             }
         }
     }
-    return false;
+    return mout(found);
 }
 
 // Bevel shading of the blurred height map A over shape S (`layer_tex`): p0 = light vector,
@@ -2086,9 +2097,9 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
     if (op.p1.y > 1.5 || op.p3.x > 0.5) {
         hmax = max(max(hmax, max(ra(p + vec2(1, 0)), ra(p - vec2(1, 0)))), max(ra(p + vec2(0, 1)), ra(p - vec2(0, 1))));
     }
-    // p3.w: that reach is withheld within this many pixels of a partially covered shape pixel
-    // (`BevelGeom::reach_hard_radius`).
-    if (op.p3.w > 0.5 && own <= 1e-5 && hmax > 1e-5 && s < 1.0 - INSIDE_EPS && partial_near(p, i32(op.p3.w))) {
+    // p3.w: that reach is withheld where B marks a partially covered shape pixel within
+    // `BevelGeom::reach_hard_radius` (`fs_mpartial`).
+    if (op.p3.w > 0.5 && own <= 1e-5 && hmax > 1e-5 && textureLoad(tex_b, p, 0).r > 0.5) {
         hmax = own;
     }
     let outside = select(0.0, 1.0, s < 1.0 - INSIDE_EPS && hmax > 1e-5);
