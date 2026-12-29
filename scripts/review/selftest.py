@@ -164,12 +164,22 @@ check("the code a change plugs into is found, exact places first and once", got.
       and "far.rs:2 in fn calls_far" in got and not left)
 check("a search for a name does not find longer names", "lines hold it" in got and "farther" not in got)
 rp.fetch(ch, ["fn calls_far"], cap=5, left=left)
+check("a search that falls back says so", "without them" in rp.fetch(ch, ['readers "far"']) and "only inside longer names" in rp.fetch(ch, ["readers arthe"]))
 check("a shortened range says so", "(cut after line 161)" in rp.fetch(ch, ["show crates/a/src/far.rs 1-200"]))
 check("a search that did not fit is reported", left == ["fn calls_far"])
 put("docs/scorecard.md", "**6 of 9 menu items live**\n")
 put(FLOOR, "pub const FLOOR: usize = 6;\nconst HEADLESS: u32 = 2;\n")
 ch, pack = prep(os.path.join(d, "o9"))
 check("counts that moved together are fine", hits("generated-counts") == [])
+put(COUNT, "**4 of 9 menu items live (44.4%).**\n")
+put(FLOOR, "pub const FLOOR: usize = 5;\n")
+put("docs/scorecard.md", "**5 of 9**, and another line\n")
+ch, pack = prep(os.path.join(d, "o10"))
+check("a scorecard edited elsewhere is still behind, and FLOOR is never to be lowered", hits("generated-counts") == [(COUNT, 0)])
+ch.src.meta["body"] = "THE START " + "x" * 30_000 + " THE END"
+ch.src.meta["issues"] = [{"number": n, "title": f"issue {n}", "body": "long " * 5_000 + f"done when {n}"} for n in (1, 2, 3)]
+pack = rp.pack(ch, [])
+check("long texts are read at both ends, and what is left out is named", all(x in pack for x in ("THE START", "THE END", "done when 1", "done when 2", "characters are not shown", "issue 3 (its text")))
 real, asked = rp.ask, {}
 
 

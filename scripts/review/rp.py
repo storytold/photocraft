@@ -42,7 +42,7 @@ import review as rv  # noqa: E402
 
 os.environ["GIT_NO_LAZY_FETCH"] = "1"  # a partial clone must not fetch missing blobs one by one
 CAP = {"changed": 200_000, "defs": 60_000, "callers": 45_000, "writers": 14_000, "tests": 130_000, "gone": 60_000, "docs": 24_000,
-       "pr": 40_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
+       "pr": 60_000, "rules": 24_000, "past": 5_000, "libs": 60_000, "siblings": 9_000, "last": 20_000}
 PUBLISHED = "https://github.com/storytold/craft-libs.git"  # where craft-libs commits are published
 # variables that point git at another repository than the one `-C` names
 GIT_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
@@ -709,8 +709,8 @@ def r_counts(ch):
         yield p, 0, f"{went}, docs/scorecard.md does not say so: run `cargo xtask scorecard`"
     f = "crates/ui-egui/src/menus/parity.rs"
     floor = [re.search(r"\bFLOOR: usize = (\d+)", ch.src.text(f, r)) for r in (base, None)]
-    if all(floor) and int(floor[1].group(1)) - int(floor[0].group(1)) != int(now.group(1)) - int(was.group(1)):
-        yield f, 0, f"{went}, `FLOOR` did not move by the same number ({floor[0].group(1)} to {floor[1].group(1)})"
+    if all(floor) and int(now.group(1)) > int(was.group(1)) and floor[0].group() == floor[1].group():  # it is never lowered
+        yield f, 0, f"{went}, `FLOOR` is still {floor[1].group(1)}: raise it?"
 
 
 def check(ch):
@@ -1248,16 +1248,24 @@ def ends(text):
 
 
 def places(s, asked, **kw):
-    """The lines a search asks for: the text with its quotes, else without them, else also inside longer names."""
-    bare = asked.strip().strip("\"'`")
-    quoted = re.fullmatch(r'"[^"]+"', asked.strip())
-    return (s.grep([asked.strip()], **kw) if quoted else []) or s.grep([ends(bare)], fixed=False, names=[bare], **kw) or s.grep([bare], **kw)
+    """(lines, note): the text with its quotes, else without them, else also inside longer names. The note says which."""
+    text = asked.strip()
+    bare = text.strip("\"'`")
+    quoted = bool(re.fullmatch(r'"[^"]+"', text))
+    rows = s.grep([text], **kw) if quoted else []
+    if rows:
+        return rows, ""
+    rows = s.grep([ends(bare)], fixed=False, names=[bare], **kw)
+    if rows:
+        return rows, "\n(no line holds it with its quotes; these hold it without them)" if quoted else ""
+    return s.grep([bare], **kw), "\n(only inside longer names)"
 
 
 def readers(ch, text, most=12):
     """Lines that hold `text`, outside tests first, each with its function's head and surroundings."""
     s, out, last = ch.src, [], None
-    hits = sorted((h for h in places(s, text) if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
+    rows, note = places(s, text)
+    hits = sorted((h for h in rows if not h[2].strip().startswith("//")), key=lambda h: is_test(h[0]))
     for path, ln, _ in [h for h in hits if not is_test(h[0])][:most] or hits[:3]:
         if last and last[0] == path and ln <= last[1]:
             continue
@@ -1265,7 +1273,7 @@ def readers(ch, text, most=12):
         a, z = max(1, ln - 7), ln + 9
         out.append(f"{path}:{ln}" + (f" in fn {it[0]} ({it[2]}-{it[3]})" if it else "") + "\n" + excerpt(ch, path, a, z, mark=False))
         last = (path, z)
-    return "\n".join(out) + (f"\n({len(hits)} lines hold it)" if hits else "")
+    return "\n".join(out) + (f"\n({len(hits)} lines hold it){note}" if hits else "")
 
 
 def fetch(ch, needs, cap=70_000, seen=None, left=None):
@@ -1292,12 +1300,16 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
             t = excerpt(ch, path, first, last, mark=False)
         elif q.startswith("fn "):
             name = re.sub(r"\W.*", "", q[3:].strip().split("::")[-1])
-            for path, ln, _ in s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])[:2]:
+            all_of = s.grep([rf"\bfn {re.escape(name)}\b"], fixed=False, names=[f"fn {name}"])
+            for path, ln, _ in all_of[:2]:
                 it = next((i for i in items(s.text(path)) if i[0] == name and i[2] <= ln <= i[3]), None)
                 if it:
                     t += f"{path}:{it[2]}-{it[3]}\n" + excerpt(ch, path, it[2], min(it[3], it[2] + 130), mark=False) + "\n"
+            if t and all_of[2:]:
+                t += f"(also in {', '.join(f'{a}:{b}' for a, b, _ in all_of[2:12])}{' and more' if all_of[12:] else ''})"
         elif q.startswith("grep "):
-            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in places(s, q[5:], paths=("crates", "apps", "docs"))[:25])
+            rows, note = places(s, q[5:], paths=("crates", "apps", "docs"))
+            t = "\n".join(f"{a}:{b}: {c.strip()[:150]}" for a, b, c in rows[:25]) + (f"\n({len(rows)} lines hold it, 25 shown)" if rows[25:] else "") + (note if rows else "")
         elif q.startswith("readers "):
             t = readers(ch, q[8:])
         if not t.strip():  # not in this repository: look in craft-libs at the pinned rev
@@ -1307,7 +1319,8 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
             elif q.startswith("fn "):
                 t = lib_code(libs, libs.grep(rf"\bfn {re.escape(name)}\b"), 3)
             elif q.startswith("readers "):
-                t = lib_code(libs, libs.grep(ends(q[8:].strip().strip("\"'`"))), 8)
+                rows = libs.grep(ends(q[8:].strip().strip("\"'`")))
+                t = lib_code(libs, rows, 8) + (f"\n({len(rows)} lines of craft-libs hold it)" if rows else "")
             else:
                 t = "\n".join(f"craft-libs {a}:{b}: {c.strip()[:150]}" for a, b, c in
                               libs.grep(re.escape(q.split(" ", 1)[-1].strip().strip("\"'`")))[:15])
@@ -1318,7 +1331,7 @@ def fetch(ch, needs, cap=70_000, seen=None, left=None):
             pat = rf"\b(struct|enum|trait) {names[0]}\b" + (rf"|\bfn {names[1]}\b" if names[1] and names[1] != "new" else "")
             if not re.search(rf"\b(struct|enum|trait) {names[0]}\b", t):
                 t += "\n" + lib_code(libs, libs.grep(pat), 3)
-        t = t or "(nothing found; only Rust, docs and shader files of crates, apps and docs and the pinned craft-libs are searched)"
+        t = t or "(nothing found; searched: Rust, shader, toml and md files of crates and apps, for `grep` also docs, and the pinned craft-libs)"
         if used + len(t) > cap:
             out.append(f"\n## {q}\n(left out, size)")
             if left is not None:
