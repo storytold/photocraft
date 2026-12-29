@@ -168,9 +168,9 @@ mod channel_index {
     }
 
     #[test]
-    fn the_older_state_has_no_channel_at_the_new_index() {
+    fn history_reads_alpha_at_its_old_index_when_its_new_index_is_past_the_end() {
         let (mut s, state) = with_a_spot_after(&["Alpha 1"]);
-        // The older state has one channel, so index 1 does not exist there.
+        // Alpha 1 moved to index 1. The older state has only index 0, where Alpha 1 used to be.
         fill(&mut s, "white", 1);
         s.execute("edit.fill", json!({"contents": "history", "state": state, "target": {"channel": 1}})).unwrap();
         assert_eq!(tone(&s, 1), 0.0);

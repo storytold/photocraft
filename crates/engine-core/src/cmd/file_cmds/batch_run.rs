@@ -2036,6 +2036,12 @@ impl OpenedBatch {
             ensure_opened_output_does_not_replace_another_document(s, *id, out)?;
             let ext = if self.format == "same" { same_format(path) } else { self.format.trim_start_matches('.').to_ascii_lowercase() };
             let warnings = save_doc_as(&doc, out, &ext, self.save.clone())?;
+            // Revert reads the original file, not a batch copy in another folder.
+            if let Some(state) = s.document_mut(doc.id)
+                && state.path.as_deref().is_some_and(|path| super::paths::same_destination(path, out))
+            {
+                state.saved_channels = crate::doc_state::channels_by_name(&doc);
+            }
             if !warnings.is_empty() {
                 self.notices.push(json!({"file": out, "warnings": warnings}));
             }
@@ -2220,6 +2226,34 @@ mod output_encoding_tests {
             doc.layers.push(Layer::new(name, LayerContent::Raster(Surface::from_interleaved(format, area, &pixels))));
         }
         doc
+    }
+
+    #[test]
+    fn revert_after_an_opened_batch_follows_the_channels_written_to_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = tempfile::tempdir().unwrap();
+        let path = dir.path().join("channels.psd");
+        for overwrite in [false, true] {
+            let mut s = crate::session();
+            s.execute("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
+            s.execute("channel.new", json!({"name": "Alpha"})).unwrap();
+            let original = s.active().unwrap().doc.clone();
+            save_doc_as(&original, path.to_str().unwrap(), "psd", SaveOpts::default()).unwrap();
+            s.saved_to(path.to_string_lossy().into_owned());
+            s.execute("channel.delete", json!({"channel": "Alpha"})).unwrap();
+            s.execute("channel.new", json!({"name": "Replacement"})).unwrap();
+            let edited = s.active().unwrap().doc.clone();
+            let output = if overwrite { &dir } else { &copy };
+            let policy = BatchPolicy::parse(&json!({}), "file.automate.batch").unwrap();
+            let mut batch = OpenedBatch::new(&s, &json!({}), output.path().to_str().unwrap(), "psd", &policy, SaveOpts::default()).unwrap();
+            batch.advance(&mut s, &[("file.save".into(), json!({}))]).unwrap().unwrap();
+            // Inspect the document between turns, before finish closes the saved tabs.
+            s.execute("channel.rename", json!({"channel": "Replacement", "name": "Other"})).unwrap();
+            s.execute("file.revert", json!({})).unwrap();
+            let reverted = &s.active().unwrap().doc;
+            assert_eq!(reverted.channel_in(0, &edited), overwrite.then_some(0));
+            assert_eq!(reverted.channel_in(0, &original), (!overwrite).then_some(0));
+        }
     }
 
     #[test]
