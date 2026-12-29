@@ -24,8 +24,7 @@ pub(super) fn instances(doc: &Document, contents_id: SmartContentsId) -> Vec<Lay
 /// (`fit`, #8065).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fit {
-    /// Fill the frame exactly, per axis when the shapes differ: the reference application's
-    /// Replace Contents, and the default.
+    /// Fill the frame exactly, per axis when the shapes differ.
     Contents,
     /// Scale uniformly until the frame is covered, centred on it; what spills past the frame is
     /// not cropped.
@@ -35,20 +34,27 @@ pub enum Fit {
     /// Keep the placement as it is: the new contents are mapped by the old transform, at their
     /// own pixel size from the source origin.
     None,
+    /// Keep each instance's scale, rotation and centre, and show the new contents at their own size
+    /// under them: one source pixel of the new file is as large as one of the old contents, times the
+    /// ratio of the two resolutions, so a file keeps its size in inches against the old contents. The
+    /// reference application's Replace Contents, and the default (#29371). A layer with a warp or
+    /// Distort/Perspective, not measured there, fills its frame as with [`Fit::Contents`].
+    Scale,
 }
 
 impl Fit {
-    /// The `fit` parameter: absent or null means [`Fit::Contents`]; anything else but the four
+    /// The `fit` parameter: absent or null means [`Fit::Scale`]; anything else but the five
     /// names is refused, before the document changes.
     pub fn from_params(cmd: &str, p: &Value) -> Result<Fit> {
         match p.get("fit") {
-            None | Some(Value::Null) => Ok(Fit::Contents),
+            None | Some(Value::Null) => Ok(Fit::Scale),
             Some(v) => match v.as_str() {
+                Some("scale") => Ok(Fit::Scale),
                 Some("contents") => Ok(Fit::Contents),
                 Some("cover") => Ok(Fit::Cover),
                 Some("contain") => Ok(Fit::Contain),
                 Some("none") => Ok(Fit::None),
-                _ => Err(bad(cmd, "`fit` is \"contents\", \"cover\", \"contain\" or \"none\"")),
+                _ => Err(bad(cmd, "`fit` is \"scale\", \"contents\", \"cover\", \"contain\" or \"none\"")),
             },
         }
     }
@@ -70,7 +76,7 @@ pub(super) fn set_source(
     let id = layer_param(s, p)?;
     let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
     let new = make(&doc.metadata, &smart(doc, id)?.source)?;
-    set_shared_source(s, id, label, keep_psd, new, None, alone)
+    set_shared_source(s, id, label, keep_psd, new, None, None, alone)
 }
 
 /// The name of `source`'s file without its extension, as Replace Contents matches it against layer
@@ -88,7 +94,18 @@ fn source_stem(meta: &Metadata, source: &SmartSource) -> Option<String> {
 }
 
 // Keep the shared-instance transaction out of the per-command source-builder instantiations.
-fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, new: SmartSource, fit: Option<Fit>, alone: bool) -> Result<Value> {
+// `new_ppi` is the new contents' resolution, for [`Fit::Scale`].
+#[allow(clippy::too_many_arguments)]
+fn set_shared_source(
+    s: &mut Session,
+    id: LayerId,
+    label: &str,
+    keep_psd: bool,
+    new: SmartSource,
+    fit: Option<Fit>,
+    new_ppi: Option<f64>,
+    alone: bool,
+) -> Result<Value> {
     // `Fit::None` keeps every placement, so it measures only a warped instance, to report a warp
     // left on the replaced contents' box.
     let keep_placement = fit == Some(Fit::None);
@@ -101,6 +118,13 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
         let changed = if alone { vec![id] } else { instances(doc, contents_id) };
         let mut warnings = std::collections::BTreeSet::new();
         let replacement = if replacing { source_stem(&doc.metadata, &new) } else { None };
+        // The old contents' resolution against the new one's: what one new source pixel is worth in
+        // old ones under [`Fit::Scale`]. Read once, before any instance changes: they share contents.
+        let ratio = match (fit, new_ppi) {
+            (Some(Fit::Scale), Some(new_ppi)) => contents_ppi(doc, smart(doc, id)?).map_or(1.0, |old| old / new_ppi),
+            _ => 1.0,
+        };
+        let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
         for &instance in &changed {
             if !keep_psd {
                 restate_psd_placement(doc, instance)?;
@@ -112,6 +136,11 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 Some(format!("{stem}{suffix}"))
             });
             let kept_warp = keep_placement && sm.warp.as_ref().is_some_and(|w| !w.is_identity());
+            // A warped or distorted layer was not measured keeping its scale: it fills its frame.
+            let fit = match fit {
+                Some(Fit::Scale) if sm.perspective.is_some() || sm.warp.as_ref().is_some_and(|w| !w.is_identity()) => Some(Fit::Contents),
+                fit => fit,
+            };
             // The frame the replaced contents filled, measured while they are still the source.
             let frame = if fit.is_some() || kept_warp { contents_frame(doc, sm) } else { None };
             warnings.extend(unreadable_warp_note(doc, instance)?);
@@ -125,7 +154,7 @@ fn set_shared_source(s: &mut Session, id: LayerId, label: &str, keep_psd: bool, 
                 detach_psd(doc.layer_mut(instance).ok_or(EngineError::NoLayer(instance))?);
             }
             if let Some(fit) = fit {
-                warnings.extend(fit_replaced_contents(doc, instance, frame, fit)?);
+                warnings.extend(fit_replaced_contents(doc, instance, frame, fit, ratio)?);
             }
             if kept_warp {
                 warnings.extend(kept_warp_warning(doc, instance, frame)?);
@@ -297,10 +326,45 @@ fn fit_map(old: [f64; 4], new: [f64; 4], fit: Fit) -> Option<Affine> {
         Fit::Cover => (kx.max(ky), kx.max(ky)),
         Fit::Contain => (kx.min(ky), kx.min(ky)),
         Fit::None => return Some(Affine::IDENTITY),
+        // Not a fit to the frame: [`scale_map`] places these.
+        Fit::Scale => return None,
     };
     // Centred on the frame: for `Contents` the slack is zero on both axes.
     let (ex, ey) = ((ow - kx * nw) / 2.0, (oh - ky * nh) / 2.0);
     Some(Affine { m: [kx, 0.0, 0.0, ky, x0 + ex - kx * u0, y0 + ey - ky * v0] })
+}
+
+/// [`Fit::Scale`]'s map: the new contents' box `new`, scaled by `ratio` (old source pixels per new
+/// one), centred where the centre of `old`, the frame of the replaced contents, was. `None` when a box
+/// is degenerate.
+fn scale_map(old: [f64; 4], new: [f64; 4], ratio: f64) -> Option<Affine> {
+    let [x0, y0, x1, y1] = old;
+    let [u0, v0, u1, v1] = new;
+    if [x1 - x0, y1 - y0, u1 - u0, v1 - v0, ratio].iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return None;
+    }
+    let (cx, cy, cu, cv) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (u0 + u1) / 2.0, (v0 + v1) / 2.0);
+    Some(Affine { m: [ratio, 0.0, 0.0, ratio, cx - ratio * cu, cy - ratio * cv] })
+}
+
+/// The resolution of `sm`'s contents, in source pixels per inch, as [`contents_frame`] measures them:
+/// a native vector's stored preview and a PSD placed record's size are in points (72 per inch), any
+/// other contents carry their own resolution. `None` when the contents can't be read.
+fn contents_ppi(doc: &Document, sm: &SmartObject) -> Option<f64> {
+    if preview_frame_box(doc, sm).is_some() {
+        return Some(72.0);
+    }
+    let read = source_bytes(&doc.metadata, &sm.source).and_then(|(name, bytes)| {
+        // A `.pcraft` bundle names its resolution in its manifest, without drawing its layers.
+        if photocraft_format::is_pcraft(&bytes) {
+            return photocraft_format::read_manifest(&bytes).ok().map(|m| m.document.resolution_dpi);
+        }
+        decode_source(&name, &bytes).ok().map(|d| d.resolution_dpi)
+    });
+    match read.map(f64::from).filter(|ppi| ppi.is_finite() && *ppi > 0.0) {
+        Some(ppi) => Some(ppi),
+        None => placed_frame(sm).map(|_| 72.0),
+    }
 }
 
 /// Whether the fit changes the placement at all: the new contents already sit in the frame, so
@@ -397,14 +461,18 @@ const MAX_ROUNDING_SLACK: f64 = 0.05;
 /// measured, art of another shape being stretched to fill the frame, and a warp that could not
 /// follow the fit. Contents whose shape matches the frame, and a replacement that changes nothing,
 /// say nothing.
-fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>, fit: Fit) -> Result<Vec<String>> {
+fn fit_replaced_contents(doc: &mut Document, id: LayerId, frame: Option<[f64; 4]>, fit: Fit, ratio: f64) -> Result<Vec<String>> {
     let name = doc.layer(id).map(|l| l.name.clone()).unwrap_or_default();
     let kept =
         format!("layer \"{name}\": the frame of the replaced contents could not be measured, so its transform was kept: the new contents may not fit it");
     let (Some(old), Some(new)) = (frame, contents_frame(doc, smart(doc, id)?)) else { return Ok(vec![kept]) };
     let [x0, y0, x1, y1] = old;
     let [u0, v0, u1, v1] = new;
-    let Some(m) = fit_map(old, new, fit) else { return Ok(vec![kept]) };
+    let m = match fit {
+        Fit::Scale => scale_map(old, new, ratio),
+        _ => fit_map(old, new, fit),
+    };
+    let Some(m) = m else { return Ok(vec![kept]) };
     if already_fitted(&m) {
         return Ok(Vec::new());
     }
@@ -662,14 +730,16 @@ pub fn replace_contents_from_bytes(s: &mut Session, p: &Value, file_name: &str, 
 
 /// Replace Contents from a file's name and bytes: what the desktop and web file pickers hand over.
 pub fn replace_contents_bytes(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>) -> Result<Value> {
-    replace_contents_fit(s, id, file_name, bytes, Fit::Contents)
+    replace_contents_fit(s, id, file_name, bytes, Fit::Scale)
 }
 
 /// [`replace_contents_bytes`] with the new contents placed as `fit` says.
 pub fn replace_contents_fit(s: &mut Session, id: LayerId, file_name: &str, bytes: Vec<u8>, fit: Fit) -> Result<Value> {
     super::lock_all(s, &replace_targets_of(s, id)?)?;
-    decode_source(file_name, &bytes)?; // fail before touching the document
-    set_shared_source(s, id, "Replace Contents", false, SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) }, Some(fit), false)
+    let ppi = decode_source(file_name, &bytes)?.resolution_dpi; // fail before touching the document
+    let ppi = Some(f64::from(ppi)).filter(|ppi| ppi.is_finite() && *ppi > 0.0);
+    let new = SmartSource::Embedded { file_name: file_name.to_string(), bytes: Arc::new(bytes) };
+    set_shared_source(s, id, "Replace Contents", false, new, Some(fit), ppi, false)
 }
 
 /// Image › Variables Pixel Replacement on a smart object (#18043): `id` alone gets `source` as its
@@ -1004,6 +1074,9 @@ mod edit_contents_topmost_tests;
 #[path = "embed_linked_same_file_tests.rs"]
 mod embed_linked_same_file_tests;
 
+#[cfg(test)]
+#[path = "replace_contents_keeps_scale_tests.rs"]
+mod replace_contents_keeps_scale_tests;
 #[cfg(test)]
 #[path = "replace_layer_name_tests.rs"]
 mod replace_layer_name_tests;

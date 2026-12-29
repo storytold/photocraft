@@ -6,6 +6,9 @@
 //! into it; and it is the same frame every further Replace Contents puts art into, because the fit
 //! maps each replacement's box exactly onto it. A warp belongs to the contents' source space, so
 //! it follows the fit instead of being left behind on the replaced contents' pixels.
+//!
+//! Since #29371 the frame is filled with `fit: "contents"`, which these tests pass: the default keeps
+//! the layer's scale instead (`replace_contents_keeps_scale_tests.rs`).
 
 use super::*;
 use photocraft_doc::VectorPreview;
@@ -120,9 +123,10 @@ fn temp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-/// Replaces `id`'s contents with a fresh PNG of `w` × `h` px and returns the command's result.
+/// Replaces `id`'s contents with a fresh PNG of `w` × `h` px, filling the frame, and returns the
+/// command's result.
 fn replace(s: &mut Session, dir: &std::path::Path, id: LayerId, name: &str, w: u32, h: u32) -> Value {
-    s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(dir, name, w, h)})).unwrap()
+    s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(dir, name, w, h), "fit": "contents"})).unwrap()
 }
 
 /// The issue's case: a vector smart object whose `.ai` contents measure 20 × 10 source pixels,
@@ -431,7 +435,8 @@ fn an_edited_ai_replacement_is_refused_with_the_way_out() {
 fn a_readable_replacement_named_like_a_vector_still_replaces() {
     let dir = temp_dir("misnamed");
     let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
-    let r = s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(&dir, "actually-a-png.pdf", 40, 20)})).unwrap();
+    let r =
+        s.execute("layer.smartObjects.replaceContents", json!({"layer": id.0, "path": png(&dir, "actually-a-png.pdf", 40, 20), "fit": "contents"})).unwrap();
     assert_eq!(r["warnings"], json!([]), "the file reads, so its name says nothing: {r}");
     let doc = s.active().unwrap().doc.clone();
     assert!(same_corners(&corners(&doc, &smart_of(&doc, id)), &FRAME), "and it is fitted like any other");
