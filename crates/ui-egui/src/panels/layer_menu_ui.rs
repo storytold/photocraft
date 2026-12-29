@@ -180,6 +180,11 @@ pub(crate) fn plain_group(l: &Layer) -> bool {
     l.is_group() && l.artboard().is_none() && l.frame.is_none()
 }
 
+/// Whether a plain group has something to copy as CSS: it has children and is shown.
+pub(crate) fn group_copyable(l: &Layer) -> bool {
+    !l.children().is_none_or(<[Layer]>::is_empty) && l.visible
+}
+
 /// Whether the row menu is one of the group menus: the right-clicked plain group's own, or, with several layers
 /// selected (`multi`), the menu of a selection with a plain group in it (`selection_has_group`). A selection
 /// without a group keeps the layer menu (#17357 measured selections with a group only).
@@ -251,7 +256,7 @@ fn group_entries(l: &Layer) -> Vec<Entry> {
         v.push(None);
     }
     // The reference's Copy SVG follows; PhotoCraft has no Copy SVG command yet.
-    if !empty && !hidden {
+    if group_copyable(l) {
         v.push(Some((tl!("Copy CSS"), "layer.copyCSS")));
     }
     v
@@ -485,8 +490,9 @@ pub fn entries(l: &Layer, multi: bool, has_selection: bool) -> Vec<Entry> {
 
 /// The layer style menu of a layer's `fx` badge and its effect rows ("Effects" or one effect) (#2846, #18488), in
 /// Photoshop's order. It acts on that layer, like Layer ▸ Layer Style; `effects_on` says which way the first entry
-/// turns the layer's effects.
-pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
+/// turns the layer's effects. `all_hidden` is the document's [`photocraft_doc::Document::effects_hidden`]: Hide All Effects reads, and
+/// runs, Show All Effects.
+pub fn effects_entries(effects_on: bool, all_hidden: bool) -> Vec<Entry> {
     let toggle = if effects_on { tl!("Disable Layer Effects") } else { tl!("Enable Layer Effects") };
     vec![
         Some((toggle, EFFECTS_TOGGLE)),
@@ -510,7 +516,11 @@ pub fn effects_entries(effects_on: bool) -> Vec<Entry> {
         None,
         Some((tl!("Global Light…"), "layer.layerStyle.globalLight")),
         Some((tl!("Create Layer"), "layer.layerStyle.createLayer")),
-        Some((tl!("Hide All Effects"), "layer.layerStyle.hideAllEffects")),
+        if all_hidden {
+            Some((tl!("Show All Effects"), "layer.layerStyle.showAllEffects"))
+        } else {
+            Some((tl!("Hide All Effects"), "layer.layerStyle.hideAllEffects"))
+        },
         Some((tl!("Scale Effects…"), "layer.layerStyle.scaleEffects")),
     ]
 }

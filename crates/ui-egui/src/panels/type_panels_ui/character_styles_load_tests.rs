@@ -1,7 +1,11 @@
 //! #27577: the panel menu entry, its file dialog and the question for names the document already has.
 
+use std::sync::Arc;
+
 use craft::host::{Picked, ScriptedFiles};
-use craft::ui::runtime::commands::CommandSet as _;
+use craft::text::ui::style_panel::TextStyleCommand;
+use craft::ui::menu::PanelRow;
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
 
 use super::*;
 use crate::Services;
@@ -37,7 +41,9 @@ fn list(styles: &[(&str, f64)]) -> Vec<(String, f64)> {
 }
 
 fn enabled(app: &PhotocraftApp) -> bool {
-    source_states(app, "characterStyles").iter().any(|(command, state)| command.id == LOAD_CHARACTER_STYLES && state.is_enabled())
+    crate::type_panels_ui::styles::character_source_states(app, "characterStyles")
+        .iter()
+        .any(|(command, state)| command.id == LOAD_CHARACTER_STYLES && state.is_enabled())
 }
 
 /// Clicks the menu row and picks `path` in the file dialog.
@@ -95,6 +101,62 @@ fn a_file_with_known_names_asks_and_each_answer_does_what_it_says() {
         assert_eq!(sizes(&app), list(expected), "{choice:?}");
         assert!(!app.ui.status_error, "{}", app.ui.status);
     }
+}
+
+/// The answer is about the styles the question counted: a file that changed since is asked about again.
+#[test]
+fn a_file_that_changed_while_the_question_was_open_is_asked_about_again() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, files, path) = app(temp.path());
+    pick_file(&mut app, &files, &path);
+    let first = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open");
+    let own = app.session.active().unwrap().doc.id;
+    document(&mut app, &[("Big", 30.0)]);
+    app.run("file.saveACopy", json!({"path": path})).unwrap();
+    let ctx = app.ctx().clone();
+    let big = |app: &PhotocraftApp| {
+        let doc = &app.session.documents().iter().find(|st| st.doc.id == own).unwrap().doc;
+        doc.text_styles.character.iter().map(|d| (d.name.clone(), d.attrs["size_pt"].as_f64().unwrap().round())).collect::<Vec<_>>()
+    };
+    crate::dialogs::confirm(&mut app, &ctx, first).unwrap();
+    assert_eq!(big(&app), list(&[("Big", 20.0)]), "the answer was about another file");
+    let second = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open again");
+    crate::dialogs::confirm(&mut app, &ctx, second).unwrap();
+    assert_eq!(big(&app), list(&[("Big", 30.0)]));
+}
+
+/// #31490: the Paragraph Styles menu's entry loads that kind, through the same question.
+#[test]
+fn the_paragraph_styles_entry_asks_and_replaces_paragraph_styles_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut app, files, path) = app(temp.path());
+    let head = |app: &mut PhotocraftApp, align: &str| {
+        app.run("type.paragraphStyle.new", json!({"name": "Head", "attrs": {"align": align}, "fromSelection": false})).unwrap();
+    };
+    head(&mut app, "center");
+    app.run("file.saveACopy", json!({"path": path})).unwrap();
+    document(&mut app, &[]);
+    head(&mut app, "right");
+    let load_enabled = |app: &PhotocraftApp| {
+        let states = crate::type_panels_ui::styles::paragraph_source_states(app, "paragraphStyles");
+        states.iter().any(|(command, state)| command.id == LOAD_PARAGRAPH_STYLES && state.is_enabled())
+    };
+    app.ui.type_panels.style_selection[1].items = vec![0, 1];
+    assert!(!load_enabled(&app), "two styles are selected");
+    app.ui.type_panels.style_selection[1].items = vec![1];
+    assert!(load_enabled(&app));
+
+    let ctx = app.ctx().clone();
+    crate::menus::invoke(&mut app, &ctx, LOAD_PARAGRAPH_STYLES, json!({})).unwrap();
+    files.answer(Picked::Paths(vec![path.into()])).expect("a file dialog is open");
+    app.poll_file_dialog();
+    let id = alerts::prompt_tagged::<HeldLoad>(&app).expect("the question is open");
+    assert_eq!(held_command(&app, id).unwrap().0, LOAD_PARAGRAPH_STYLES, "what automation is judged by");
+    crate::dialogs::confirm(&mut app, &ctx, id).unwrap();
+    let styles = &app.session.active().unwrap().doc.text_styles;
+    assert_eq!(styles.paragraph.len(), 1);
+    assert_eq!(styles.paragraph[0].para_attrs["align"], "Center");
+    assert!(styles.character.is_empty(), "character styles stay out");
 }
 
 #[test]

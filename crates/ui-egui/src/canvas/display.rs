@@ -131,11 +131,42 @@ pub(crate) fn canvas_display(
 ) -> (Option<std::sync::Arc<photocraft_engine::display_color::CanvasDisplay>>, u64) {
     match app.session.color().canvas_display_for(doc, display.or(app.session.color().main_display)) {
         Ok(d) => {
-            let k = d.key ^ ink_preview_key(doc);
+            let k = d.key ^ ink_preview_key(doc) ^ active_only_key(app, doc);
             (Some(d), k)
         }
-        Err(_) => (None, ink_preview_key(doc)),
+        Err(_) => (None, ink_preview_key(doc) ^ active_only_key(app, doc)),
     }
+}
+
+/// What View › Show Active Layer Only adds to `doc`'s display keys (#9705): 0 while it is off (or no layer is active),
+/// else a key of the layer it shows. Folded into [`canvas_display`]'s key and the GPU texture's key, so turning it on or
+/// off, or making another layer active, draws the whole canvas again instead of only an edit's damage. The clipping base
+/// of the active layer and of each group holding it is folded in, as the view shows it: making or releasing a clipping
+/// mask changes what draws beyond the damage of the clipped layer's own bounds. So are the groups holding it: moving
+/// the layer into another group or artboard draws that one (an artboard's background) instead.
+pub(crate) fn active_only_key(app: &PhotocraftApp, doc: &Document) -> u64 {
+    const MIX: u64 = 0x9e37_79b9_7f4a_7c15;
+    let Some((st, layer)) =
+        app.session.documents().iter().find(|st| st.doc.id == doc.id).filter(|st| st.active_layer_only).and_then(|st| st.active_layer.map(|l| (st, l)))
+    else {
+        return 0;
+    };
+    let mut key = layer.0.wrapping_add(1).wrapping_mul(MIX);
+    let mut level: &[photocraft_doc::Layer] = &st.doc.layers;
+    for &at in st.doc.path_of(layer).iter().flatten() {
+        // The groups holding the layer are drawn too: moving it into another group or artboard draws that one instead.
+        if let Some(here) = level.get(at) {
+            key = (key ^ here.id.0.wrapping_add(1)).wrapping_mul(MIX).rotate_left(23);
+        }
+        let clipped = level.get(at).is_some_and(|l| l.clipped);
+        let base = level.get(..at).filter(|_| clipped).and_then(|below| below.iter().rev().find(|l| !l.clipped));
+        if let Some(base) = base {
+            key = (key ^ base.id.0.wrapping_add(1)).wrapping_mul(MIX).rotate_left(23);
+        }
+        let Some(children) = level.get(at).and_then(photocraft_doc::Layer::children) else { break };
+        level = children;
+    }
+    key | 1 << 60
 }
 
 /// What a Multichannel document's ink preview depends on beyond its pixels: Color Settings ›
@@ -189,8 +220,67 @@ pub(crate) fn type_mask_base_key(layer: photocraft_doc::LayerId) -> u64 {
     (1 << 52) | (layer.0 & ((1 << 40) - 1))
 }
 
-/// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass.
+/// [`display_doc`] with the gradient `live` a tool proposes this pass. Nothing is kept for the next pass. Under View ›
+/// Show Active Layer Only the document or preview shown has every layer of the document hidden but the active one, the
+/// groups that hold it and its clipping base ([`active_only`]); the preview key stays the preview's own, and the display
+/// keys carry the view ([`active_only_key`]).
 pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
+    let (doc, key) = display_doc_previews(app, idx, live);
+    (active_only(app, idx, doc), key)
+}
+
+/// View › Show Active Layer Only (#9705): `doc` (document `idx` or a preview of it) with every layer of the document
+/// hidden but its active layer, the groups that hold it and its clipping base, built once per shown document and layer;
+/// `doc` itself while the view is off or no layer is active. Layers only the preview has (an adjustment preview's
+/// temporary layer, a gradient's new layer, the inks of a Duotone document) stay as the preview has them. Only the
+/// canvas picture changes: the document keeps every layer's visibility.
+pub(crate) fn active_only(app: &mut PhotocraftApp, idx: usize, doc: std::sync::Arc<Document>) -> std::sync::Arc<Document> {
+    prune_active_only(app);
+    let Some(st) = app.session.documents().get(idx).filter(|st| st.active_layer_only) else {
+        return doc;
+    };
+    let Some(mut layer) = st.active_layer else { return doc };
+    // A gradient drawn on an empty active layer converts it in place under the preview's own id: that layer is the
+    // active one in the preview.
+    if doc.layer(layer).is_none() && doc.layer(crate::gradient_ui::PREVIEW_LAYER).is_some() {
+        layer = crate::gradient_ui::PREVIEW_LAYER;
+    }
+    let session_doc = st.doc.clone();
+    let slot = app.active_only_memo.entry(doc.id).or_default();
+    if let Some((_, _, shown)) = slot.iter().find(|(from, shown_layer, _)| *shown_layer == layer && from.ptr_eq(&std::sync::Arc::downgrade(&doc))) {
+        return shown.clone();
+    }
+    let Some(shown) = photocraft_engine::select_extra_cmds::active_layer_only(&doc, &session_doc, layer).map(std::sync::Arc::new) else {
+        return doc;
+    };
+    // One copy per live document or preview the callers show (the canvas's and the Navigator's differ while a gradient
+    // is proposed), a few at most.
+    if slot.len() >= 4 {
+        slot.remove(0);
+    }
+    slot.push((std::sync::Arc::downgrade(&doc), layer, shown.clone()));
+    shown
+}
+
+/// Drops View › Show Active Layer Only's copies of closed documents, of documents whose view is off and of previews
+/// that are gone, so they do not hold the pixels they share (each pass and after each command, and before each use).
+pub(crate) fn prune_active_only(app: &mut PhotocraftApp) {
+    let session = &app.session;
+    app.active_only_memo.retain(|id, shown| {
+        shown.retain(|(from, _, _)| from.strong_count() > 0);
+        !shown.is_empty() && session.documents().iter().any(|st| st.doc.id == *id && st.active_layer_only)
+    });
+}
+
+/// The document or live preview [`display_doc_live`] shows, before View › Show Active Layer Only: what the document's
+/// own values (the histogram) count, whatever the view hides.
+pub(crate) fn display_doc_previews(app: &mut PhotocraftApp, idx: usize, live: LiveProposal<'_>) -> (std::sync::Arc<Document>, u64) {
+    // A comparison with the original holds every edit back, so its current side shows the committed document and no
+    // preview of an edit still being chosen.
+    if app.session.active_index() == Some(idx) && super::compare_split::on(app) {
+        let snapshot = app.session.documents()[idx].doc.clone();
+        return committed_display(app, snapshot);
+    }
     if let Some(shown) = crate::frame_tool::display_doc(app, idx) {
         return shown;
     }
@@ -324,7 +414,11 @@ pub(crate) fn display_doc_live(app: &mut PhotocraftApp, idx: usize, live: LivePr
             return (doc, key);
         }
     }
-    // Duotone documents display through their inks.
+    committed_display(app, snapshot)
+}
+
+/// The committed document `snapshot` as the canvas draws it: a Duotone one through its inks.
+fn committed_display(app: &mut PhotocraftApp, snapshot: std::sync::Arc<Document>) -> (std::sync::Arc<Document>, u64) {
     if let Some(shown) = memo_display(app, &snapshot, 1 << 41, || photocraft_engine::mode_cmds::display_document(&snapshot)) {
         return (shown, 1 << 41);
     }
@@ -362,7 +456,8 @@ const DISPLAY_LUT: usize = 33;
 /// Keep the GPU display LUT under `key` (the document's texture or a preview of it) in step with
 /// `doc`'s colour management: document → monitor profile and View › Proof Colors / Gamut
 /// Warning (the 32-bit preview is applied by the canvas shader, see [`hdr_preview`]). Returns the canvas `display` mode (0 none — the identity, e.g. sRGB on
-/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper).
+/// an sRGB monitor —, 1 LUT, 2 LUT + gamut warning, 3 matrix/shaper, 4 as 2 mixed in linear light,
+/// see [`gamut_mode`]).
 pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Document, key: u64, display: Option<u32>) -> u8 {
     let Some(gpu) = app.gpu.clone() else { return 0 };
     let output = display.unwrap_or(0);
@@ -371,7 +466,7 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
     if let Some((s, mode)) = gpu.display_lut_signature(key, output)
         && s == sig
     {
-        return mode;
+        return gamut_mode(app, doc, display, mode);
     }
     // Keep the curve/matrix/curve stages separate: interpolating a finished display
     // transform on a 33³ lattice crushes shadows when the monitor curve is steep near zero.
@@ -398,12 +493,146 @@ pub(super) fn sync_display_lut(app: &mut PhotocraftApp, doc: &photocraft_doc::Do
         }
     };
     gpu.cache_display_lut_signature(key, output, sig, mode);
-    mode
+    gamut_mode(app, doc, display, mode)
+}
+
+/// The gamut warning below 100 % opacity mixes with the picture in linear light (`display` mode 4) in an 8-bit RGB
+/// document on an sRGB monitor, the case measured in the reference application (#26000); other documents and monitors
+/// keep the mix of the encoded values (mode 2). Asked on every call: the LUT's signature leaves out the bit depth.
+fn gamut_mode(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>, mode: u8) -> u8 {
+    if mode == 2 && warns_in_linear_light(app, doc, display) { 4 } else { mode }
+}
+
+/// Whether [`gamut_mode`]'s rule mixes the gamut warning over `doc` on `display` in linear light.
+fn warns_in_linear_light(app: &PhotocraftApp, doc: &photocraft_doc::Document, display: Option<u32>) -> bool {
+    doc.mode == photocraft_color::ColorMode::Rgb
+        && doc.depth == photocraft_doc::SampleType::U8
+        && app.session.color().canvas_display_for(doc, display).is_ok_and(|d| d.monitor_is_srgb)
 }
 
 /// View › 32-bit Preview Options for the GPU canvas shader: (exposure, gamma) when active.
 pub(super) fn hdr_preview(app: &PhotocraftApp, doc: &photocraft_doc::Document) -> Option<[f32; 2]> {
     app.session.color().hdr_preview(doc).map(|h| [h.exposure, h.gamma])
+}
+
+/// What the GPU canvas's shader does to a document's texels beyond their plain conversion to the monitor: the 32-bit
+/// preview, Proof Colors and Gamut Warning. A picture read on the CPU beside the GPU canvas (the opened image in a
+/// comparison) goes through it, so both show the same view of their pixels.
+pub(super) struct ShaderLook {
+    /// Changes with everything below.
+    pub(super) key: u64,
+    encode_srgb: bool,
+    /// The 32-bit preview's factor for linear light and the exponent after it.
+    hdr: Option<[f32; 2]>,
+    table: LookTable,
+    /// Where the colours are outside the proof gamut (red above one half), and the warning's colour and opacity.
+    warning: Option<(craft::cms::Lut3d, crate::gpu_canvas::CanvasStyle)>,
+    /// The warning mixes in linear light, as over the current document ([`gamut_mode`]).
+    linear_warning: bool,
+}
+
+/// How the texture values become monitor values.
+enum LookTable {
+    None,
+    Transform(std::sync::Arc<craft::cms::Transform>),
+    Lut(craft::cms::Lut3d),
+}
+
+impl ShaderLook {
+    /// The look of `doc` on `display` beside the document `current`, with that one's 32-bit preview `hdr`
+    /// ([`hdr_preview`]) and its mix of the gamut warning, kept from pass to pass; `None` while the canvas shows its
+    /// plain conversion.
+    pub(super) fn of(
+        app: &PhotocraftApp,
+        doc: &Document,
+        current: &Document,
+        display: Option<u32>,
+        hdr: Option<[f32; 2]>,
+    ) -> Option<std::sync::Arc<ShaderLook>> {
+        let color = app.session.color();
+        let warns = color.proof_ref(doc.id).is_some_and(|proof| proof.gamut_warning);
+        if !warns && !color.proof_ref(doc.id).is_some_and(|proof| proof.enabled) && hdr.is_none() {
+            return None;
+        }
+        let style = crate::prefs_ui::canvas_style(app);
+        let bits = (style.gamut_color.map(f32::to_bits), style.gamut_opacity.to_bits());
+        // The signature leaves out the bit depth, which picks the warning's mix.
+        let linear_warning = warns && warns_in_linear_light(app, current, display);
+        let looks = (hdr.map(|hdr| hdr.map(f32::to_bits)), bits, linear_warning);
+        let key = egui::Id::unique((doc.id.0, color.display_signature_for(doc, display), looks)).value();
+        let slot = egui::Id::unique("pc-shader-look");
+        if let Some(kept) = app.ctx().data(|data| data.get_temp::<std::sync::Arc<ShaderLook>>(slot)).filter(|kept| kept.key == key) {
+            return Some(kept);
+        }
+        let encode_srgb = color.canvas_display_for(doc, display).is_ok_and(|shown| shown.encode_srgb);
+        let hdr = hdr.map(|[exposure, gamma]| [exposure.exp2(), 1.0 / gamma]);
+        let (mut table, mut warning) = (LookTable::None, None);
+        // The order `sync_display_lut` asks in.
+        if let Ok(Some(_)) = color.gpu_canvas_matrix_shaper_for(doc, display) {
+            table = color.display_transform_for(doc, display).map_or(LookTable::None, LookTable::Transform);
+        } else if let Ok(Some(bytes)) = color.gpu_canvas_lut_for(doc, DISPLAY_LUT, display) {
+            let texels = bytes.as_chunks::<4>().0;
+            let at = |rgb: [f32; 3]| {
+                let [r, g, b] = rgb.map(|v| (v * (DISPLAY_LUT - 1) as f32).round() as usize);
+                texels.get(r + (g + b * DISPLAY_LUT) * DISPLAY_LUT).map_or([0.0; 4], |texel| texel.map(|v| f32::from(v) / 255.0))
+            };
+            if let Ok(lut) = craft::cms::Lut3d::from_fn(DISPLAY_LUT, |rgb| at(rgb).first_chunk().copied().unwrap_or_default()) {
+                table = LookTable::Lut(lut);
+            }
+            if warns && let Ok(outside) = craft::cms::Lut3d::from_fn(DISPLAY_LUT, |rgb| [at(rgb)[3]; 3]) {
+                warning = Some((outside, style));
+            }
+        }
+        let look = std::sync::Arc::new(ShaderLook { key, encode_srgb, hdr, table, warning, linear_warning });
+        app.ctx().data_mut(|data| data.insert_temp(slot, look.clone()));
+        Some(look)
+    }
+
+    /// One straight-alpha composite pixel as the shader shows it, but for a [`LookTable::Transform`].
+    fn pixel(&self, px: &mut [f32; 4]) {
+        use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+        let mut c = [px[0], px[1], px[2]];
+        if self.encode_srgb {
+            c = c.map(linear_to_srgb);
+        }
+        if let Some([factor, exponent]) = self.hdr {
+            c = c.map(|v| linear_to_srgb((srgb_to_linear(v.max(0.0)) * factor).max(1e-12).powf(exponent).min(1.0)));
+        }
+        c = c.map(|v| v.clamp(0.0, 1.0));
+        let mut shown = if let LookTable::Lut(lut) = &self.table { lut.sample(c) } else { c };
+        if let Some((outside, style)) = &self.warning
+            && outside.sample(c)[0] > 0.5
+        {
+            for (v, warning) in shown.iter_mut().zip(style.gamut_color) {
+                *v = if self.linear_warning {
+                    let under = srgb_to_linear(*v);
+                    linear_to_srgb(under + (srgb_to_linear(warning) - under) * style.gamut_opacity)
+                } else {
+                    *v + (warning - *v) * style.gamut_opacity
+                };
+            }
+        }
+        px[..3].copy_from_slice(&shown);
+    }
+
+    /// `buf` as the GPU canvas shows it.
+    pub(super) fn image(&self, mut buf: photocraft_compose::Buffer) -> egui::ColorImage {
+        let convert = |part: &mut [[f32; 4]]| {
+            part.iter_mut().for_each(|px| self.pixel(px));
+            if let LookTable::Transform(transform) = &self.table {
+                // An RGB transform; were it refused, the pixels stay unconverted.
+                let _ = transform.apply(part.as_flattened_mut(), 4);
+            }
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            buf.px.par_chunks_mut(16 * 1024).for_each(convert);
+        }
+        #[cfg(target_arch = "wasm32")]
+        convert(&mut buf.px);
+        buffer_to_image(&buf)
+    }
 }
 
 #[cfg(test)]

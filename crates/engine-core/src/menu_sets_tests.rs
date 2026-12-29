@@ -817,11 +817,22 @@ fn the_dedupe_keeps_the_first_file_of_a_case_colliding_name_and_says_the_rest() 
     assert!(errors[1].contains("Darkroom.MNU") && errors[1].contains("darkroom.MNU"), "{:?}", errors[1]);
 }
 
-/// The same rule end to end, on a folder that really holds both spellings. Windows refuses to make
-/// the pair - `x.MNU` and `x.mnu` are one file there - so this runs on case-sensitive runners only.
-#[cfg(not(windows))]
+/// Whether the file system under the temp folder folds case: a file written as `probe.mnu` is found as `PROBE.MNU`.
+/// Windows and macOS usually do, but a macOS volume can be case-sensitive, so the file system is asked, not the OS.
+fn temp_folder_folds_case() -> bool {
+    let tmp = tempfile::tempdir().expect("a temp folder");
+    std::fs::write(tmp.path().join("probe.mnu"), "").expect("the probe file is written");
+    tmp.path().join("PROBE.MNU").try_exists().expect("the probe's other spelling can be looked up")
+}
+
+/// The same rule end to end, on a folder that really holds both spellings. A file system that folds case cannot make
+/// the pair - `x.MNU` and `x.mnu` are one file there - so this runs on case-sensitive file systems only (the one
+/// below runs on the others).
 #[test]
 fn two_case_colliding_files_in_one_folder_are_one_set_and_are_said() {
+    if temp_folder_folds_case() {
+        return;
+    }
     let (_tmp, dir) = folder_with(&[("x.MNU", &mnu(&row(10, 2, 0, 1, 0))), ("x.mnu", &mnu(&row(31, 2, 0, 0, 5)))]);
     let (files, errors) = read_sets(&dir);
     assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["x"], "one set, from the first file in sort order");
@@ -833,13 +844,15 @@ fn two_case_colliding_files_in_one_folder_are_one_set_and_are_said() {
     assert!(first.contains("name the same set"), "{first}");
 }
 
-/// The Windows guard the pair above cannot be: the file system itself folds the extension case, so
-/// the menu-sets folder can never hold two spellings of one set name. This pins that practical
-/// half honestly: writing `x.MNU` over the standing `x.mnu` rewrites one file, and the folder
-/// reads back as one set with nothing said.
-#[cfg(windows)]
+/// The guard for a file system that folds case (Windows, usually macOS) the pair above cannot be: the file system
+/// itself folds the extension case, so the menu-sets folder can never hold two spellings of one set name. This pins
+/// that practical half honestly: writing `x.MNU` over the standing `x.mnu` rewrites one file, and the folder
+/// reads back as one set with nothing said. It runs on case-insensitive file systems only.
 #[test]
 fn a_case_insensitive_folder_cannot_hold_two_spellings_of_one_set_name() {
+    if !temp_folder_folds_case() {
+        return;
+    }
     let (_tmp, dir) = folder_with(&[("x.mnu", &mnu(&row(10, 2, 0, 1, 0)))]);
     std::fs::write(dir.join("x.MNU"), mnu(&row(31, 2, 0, 0, 5))).expect("the second spelling is the same file");
     let left: Vec<String> = std::fs::read_dir(&dir).expect("the folder").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
