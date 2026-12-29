@@ -121,6 +121,26 @@ pub struct DataSetRow {
     pub values: Vec<SetValue>,
 }
 
+impl DataSetRow {
+    fn fill_values(&mut self, defs: &[VarDef]) {
+        let missing: Vec<_> = {
+            let mut present: HashSet<_> = self.values.iter().map(|value| value.variable.as_str()).collect();
+            defs.iter()
+                .filter(|&def| present.insert(def.name.as_str()))
+                .map(|def| {
+                    let (kind, value) = match def.ty.as_str() {
+                        "visibility" => ("visibility", Cell::Flag(true)),
+                        "pixelReplacement" => ("pixels", Cell::Text(String::new())),
+                        _ => ("text", Cell::Text(String::new())),
+                    };
+                    SetValue { variable: def.name.clone(), kind: kind.into(), value }
+                })
+                .collect()
+        };
+        self.values.extend(missing);
+    }
+}
+
 /// What the dialog edits. Its JSON is what `ui.inspect` lists and `ui.dialog.set` takes.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,28 +233,6 @@ impl VariablesState {
     /// Keeps `cur` within the rows.
     fn clamp(&mut self) {
         self.cur = self.cur.min(self.data_sets.len().saturating_sub(1));
-    }
-
-    /// Gives every data set one value per variable.
-    fn fill_values(&mut self) {
-        for set in &mut self.data_sets {
-            let missing: Vec<_> = {
-                let mut present: HashSet<_> = set.values.iter().map(|value| value.variable.as_str()).collect();
-                self.defs
-                    .iter()
-                    .filter(|&def| present.insert(def.name.as_str()))
-                    .map(|def| {
-                        let (kind, value) = match def.ty.as_str() {
-                            "visibility" => ("visibility", Cell::Flag(true)),
-                            "pixelReplacement" => ("pixels", Cell::Text(String::new())),
-                            _ => ("text", Cell::Text(String::new())),
-                        };
-                        SetValue { variable: def.name.clone(), kind: kind.into(), value }
-                    })
-                    .collect()
-            };
-            set.values.extend(missing);
-        }
     }
 }
 
@@ -435,11 +433,13 @@ struct ValueTable {
     selected: Option<usize>,
     /// The editor writes through to the form, but the table keeps the pre-edit summary until blur.
     editing: Option<String>,
+    /// Missing values are filled once per set of definitions or imported data.
+    values_filled: bool,
 }
 
 impl Default for ValueTable {
     fn default() -> Self {
-        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None }
+        Self { sort: ColumnSort::ascending(NAME), selected: None, editing: None, values_filled: false }
     }
 }
 
@@ -502,6 +502,7 @@ impl ValueTable {
     fn page_changed(&mut self, previous: Page, current: Page) {
         if previous != current && current == Page::DataSets {
             self.sort = ColumnSort::ascending(NAME);
+            self.values_filled = false;
         }
     }
 
@@ -617,7 +618,12 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         Text::new(label(tl!("Define at least one variable first."))).show(ui);
         return None;
     }
-    state.fill_values();
+    if !table.values_filled {
+        for set in &mut state.data_sets {
+            set.fill_values(&state.defs);
+        }
+        table.values_filled = true;
+    }
     state.clamp();
     let total = state.data_sets.len();
     let previous = state.cur;
@@ -635,9 +641,10 @@ fn data_sets_page(ui: &mut egui::Ui, state: &mut VariablesState, layers: &[(u64,
         }
         if Button::new(label(tl!("New"))).show(ui).clicked() {
             let name = default_data_set_name(&state.data_sets);
-            state.data_sets.push(DataSetRow { name, values: Vec::new() });
+            let mut set = DataSetRow { name, values: Vec::new() };
+            set.fill_values(&state.defs);
+            state.data_sets.push(set);
             state.cur = state.data_sets.len() - 1;
-            state.fill_values();
         }
         if total > 0 && Button::new(label(tl!("Delete"))).show(ui).clicked() {
             state.data_sets.remove(state.cur);
@@ -727,8 +734,12 @@ impl StackDialog for VariablesDialog {
             "defs" => {
                 self.state.defs = serde_json::from_value(value).map_err(bad)?;
                 self.table.selected = None;
+                self.table.values_filled = false;
             }
-            "dataSets" => self.state.data_sets = serde_json::from_value(value).map_err(bad)?,
+            "dataSets" => {
+                self.state.data_sets = serde_json::from_value(value).map_err(bad)?;
+                self.table.values_filled = false;
+            }
             "page" => {
                 let page = serde_json::from_value(value).map_err(bad)?;
                 if self.state.page == page {
@@ -802,6 +813,7 @@ pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
                     fresh.cur = state.cur;
                     fresh.clamp();
                     dialog.state = fresh;
+                    dialog.table.values_filled = false;
                 }
             }
             Err(error) => app.ui.status = error,

@@ -211,12 +211,13 @@ fn enter_without_blur_keeps_the_summary_and_value_order_frozen() {
 #[test]
 fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
     let mut h = page();
-    let state = &mut h.state_mut().state;
-    let mut duplicate_title = state.data_sets[0].values[1].clone();
+    let ctx = h.ctx.clone();
+    let mut sets = h.state().state.data_sets.clone();
+    let mut duplicate_title = sets[0].values[1].clone();
     duplicate_title.value = Cell::Text("Later entry".into());
-    state.data_sets[0].values.push(duplicate_title.clone());
-    state.data_sets[1].values.truncate(1);
-    state.defs.push(state.defs[2].clone());
+    sets[0].values.push(duplicate_title.clone());
+    sets[1].values.truncate(1);
+    h.state_mut().set_json_field(&ctx, "dataSets", json!(sets)).unwrap();
     h.run_steps(2);
 
     let second = &h.state().state.data_sets[1].values;
@@ -230,6 +231,18 @@ fn table_updates_the_first_saved_value_and_fills_missing_names_once() {
     assert_eq!(first.iter().map(|v| v.variable.as_str()).collect::<Vec<_>>(), ["Photo", "Title", "Badge", "Title"]);
     assert_eq!(first[1].value, Cell::Text("Zulu".into()));
     assert_eq!(first[3], duplicate_title);
+
+    let mut defs = h.state().state.defs.clone();
+    let mut new = defs[2].clone();
+    new.name = "Other Photo".into();
+    defs.extend([new.clone(), new]);
+    h.state_mut().set_json_field(&ctx, "defs", json!(defs)).unwrap();
+    h.run_steps(2);
+    for set in &h.state().state.data_sets {
+        let added: Vec<_> = set.values.iter().filter(|cell| cell.variable == "Other Photo").collect();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].value, Cell::Text(String::new()));
+    }
 }
 
 #[test]

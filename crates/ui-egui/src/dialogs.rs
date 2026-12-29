@@ -716,11 +716,11 @@ pub(crate) const PROMPTS: &[PromptRow] = &[
     type_styles_clash_prompt::answer,
     crate::analysis::dialogs::existing_marker_answer,
     delete_brush_group_alert::answer,
-    delete_character_styles_prompt::answer,
     delete_group_alert::answer,
     delete_layer_prompt::answer,
     delete_layer_prompt::answer_menu,
     delete_layer_comp_prompt::answer,
+    delete_text_styles_prompt::answer,
     mask_trash_prompt::answer,
     disk_change_prompt::answer,
     #[cfg(not(target_arch = "wasm32"))]
@@ -863,6 +863,8 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
+    // Emboss's Angle typed past its range (#29756).
+    crate::filter_dialog::emboss_angle::show_alert(app, ctx);
     // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
     match_color_amounts::show_alert(app, ctx);
     // Shadows/Highlights' Color or Midtone typed past its range (#26567).
@@ -1243,10 +1245,10 @@ mod define_pattern_empty_name_tests;
 #[cfg(test)]
 mod deinterlace_dialog_layout_tests;
 pub(crate) mod delete_brush_group_alert;
-pub(crate) mod delete_character_styles_prompt;
 pub mod delete_group_alert;
 pub(crate) mod delete_layer_comp_prompt;
 pub mod delete_layer_prompt;
+pub(crate) mod delete_text_styles_prompt;
 #[cfg(test)]
 mod diffuse_mode_tests;
 #[cfg(test)]
@@ -1462,5 +1464,9 @@ pub(crate) mod flatten_hidden_alert;
 #[cfg(test)]
 mod flatten_hidden_alert_tests;
 #[cfg(test)]
+mod mezzotint_last_type_tests;
+#[cfg(test)]
 mod purge_confirmation_tests;
 pub(crate) mod purge_prompt;
+#[cfg(test)]
+mod wind_scripted_values_tests;

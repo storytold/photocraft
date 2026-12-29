@@ -871,6 +871,7 @@ fn import_path(
     expected: Option<&SourceFingerprint>,
     ctl: &photocraft_raster::Interrupt,
     opened: &mut Option<photocraft_io::FileIdentity>,
+    raw_source: Option<&mut Option<Vec<u8>>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     let expected = match expected {
         None => None,
@@ -879,7 +880,7 @@ fn import_path(
     };
     // Bounded reads, and a clear error for a file larger than memory (#375); a PSD/PSB is
     // streamed from the open file instead of being read whole.
-    photocraft_io::import_file_for_open_verified(name, std::path::Path::new(path), expected, opts, ctl, opened)
+    photocraft_io::import_verified_with_raw_source(name, std::path::Path::new(path), expected, opts, ctl, opened, raw_source)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -890,6 +891,7 @@ fn import_path(
     _: Option<&SourceFingerprint>,
     _: &photocraft_raster::Interrupt,
     _: &mut Option<photocraft_io::FileIdentity>,
+    _: Option<&mut Option<Vec<u8>>>,
 ) -> std::result::Result<(photocraft_io::ImportResult, bool), photocraft_io::IoError> {
     Err(photocraft_io::IoError::Read(format!("cannot open paths on the web: {path}")))
 }
@@ -1213,6 +1215,7 @@ pub fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::Impor
         max_group_depth: prefs.file_handling.rasterize_svg_groups_deeper_than as usize,
         demosaic: prefs.raw_defaults.demosaic.method(),
         keep_raw: false,
+        camera_matching: prefs.raw_defaults.camera_matching(),
         ignore_rotation: prefs.file_handling.ignore_rotation_metadata,
         pdf_dpi: prefs.file_handling.pdf_dpi,
         pdf_pages: match (prefs.file_handling.pdf_first_page, prefs.file_handling.pdf_last_page) {
@@ -1553,8 +1556,9 @@ impl Session {
         opts.psd_approved_estimate = approved_estimate;
         let test_memory_scope = photocraft_io::memory::TestMemoryScope::capture();
         enum WorkResult {
-            // The import, whether it is damaged, and what its Document Fonts folder gave.
-            Decoded(Box<(photocraft_io::ImportResult, bool)>, crate::document_fonts::Activation),
+            // The import, whether it is damaged, the native RAW source kept for the opening
+            // preset, and what its Document Fonts folder gave.
+            Decoded(Box<(photocraft_io::ImportResult, bool)>, Option<Vec<u8>>, crate::document_fonts::Activation),
             PreflightNeeded { required: u64, soft_limit: u64, hard_limit: u64, available_ram: Option<u64>, source: OpenSource, fingerprint: SourceFingerprint },
         }
         self.start_job_with_spawn(
@@ -1588,7 +1592,7 @@ impl Session {
                         ctx.progress(0.02, "Decoding");
                         let res = ctx.stage(0.02, 0.95, "Decoding", |ctl| photocraft_io::import_for_open_with(&name_w, &bytes, &opts, ctl));
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), Default::default()),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), None, Default::default()),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // The buffer cannot change while it is decoded, so the identity
                                 // captured before reading is still exact.
@@ -1611,9 +1615,12 @@ impl Session {
                         });
                         ctx.check()?;
                         let mut opened = None;
-                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened));
+                        let mut raw_source = None;
+                        let res = ctx.stage(0.0, 0.95, "Decoding", |ctl| {
+                            import_path(&name_w, &p, &opts, expected_fingerprint.as_ref(), ctl, &mut opened, confirm_damage.then_some(&mut raw_source))
+                        });
                         match res {
-                            Ok(imported) => WorkResult::Decoded(Box::new(imported), fonts),
+                            Ok(imported) => WorkResult::Decoded(Box::new(imported), raw_source, fonts),
                             Err(photocraft_io::IoError::PsdApprovalRequired { required, soft_limit, hard_limit, available_ram }) if confirm_damage => {
                                 // This identity is the one read from the handle that was
                                 // estimated, and the verified import refused a handle that is
@@ -1633,7 +1640,7 @@ impl Session {
 
                 match &outcome {
                     WorkResult::PreflightNeeded { .. } => Ok(outcome),
-                    WorkResult::Decoded(imported, _) => {
+                    WorkResult::Decoded(imported, ..) => {
                         ctx.progress(0.95, "Preparing layers");
                         warm_layer_bounds(&imported.0.document, || ctx.check())?;
                         if crate::type_extra_cmds::has_type_layers(&imported.0.document) {
@@ -1676,7 +1683,7 @@ impl Session {
                         "uncertainCapacityWarning": uncertain_capacity,
                     }))
                 }
-                WorkResult::Decoded(imported, document_fonts) => {
+                WorkResult::Decoded(imported, raw_source, document_fonts) => {
                     let (mut r, damaged) = *imported;
                     r.warnings.extend(document_fonts.warnings);
                     let document_fonts = document_fonts.families;
@@ -1693,6 +1700,7 @@ impl Session {
                     let id = s.documents().get(index).ok_or(EngineError::NoDocument)?.doc.id;
                     if let Some(st) = s.active_mut() {
                         st.source_read_only = r.source_read_only;
+                        st.opening_raw_source = raw_source.map(Arc::new);
                     }
                     Ok(json!({"document": index, "docId": id.0, "name": name_a, "warnings": r.warnings, "color": color, "documentFonts": document_fonts}))
                 }
@@ -2088,7 +2096,9 @@ impl Session {
         // The offer belongs to this one dispatch. Early errors drop it locally, including
         // authorization, validation, floating-selection and admission failures.
         let live_commit = self.live_commit.take();
-        self.sync_scratch_state();
+        if !crate::commands::layer_style_rejects_background(id) {
+            self.sync_scratch_state();
+        }
         self.sync_mask_overlays();
         // A refused Exact conversion, Fill, Fill Path, Replace Color, Warp or Content-Aware Scale must also undo
         // its automatic floating-selection drop: their refusals (a palette that doesn't fit, a pattern too large
@@ -2271,6 +2281,10 @@ impl Session {
         }
         // Pixel commands follow the Channels panel target unless the caller names one.
         let run_params = self.admit(id, spec, &params)?;
+        // A refusal must not apply a new History budget and prune undo states.
+        if crate::commands::layer_style_rejects_background(id) {
+            self.sync_scratch_state();
+        }
         // This UI-only disclosure preference applies to both `execute` and `start`:
         // desktop UI normally calls `start`, even for synchronous Layer Style commands.
         // The layer the command will change, named as the command accepts it (id or name), else the
@@ -2982,6 +2996,22 @@ mod mosaic_multichannel_tests;
 #[cfg(test)]
 #[path = "pixelate_multichannel_tests.rs"]
 mod pixelate_multichannel_tests;
+
+#[cfg(test)]
+#[path = "minimum_multichannel_tests.rs"]
+mod minimum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "maximum_multichannel_tests.rs"]
+mod maximum_multichannel_tests;
+
+#[cfg(test)]
+#[path = "median_multichannel_tests.rs"]
+mod median_multichannel_tests;
+
+#[cfg(test)]
+#[path = "dust_and_scratches_multichannel_tests.rs"]
+mod dust_and_scratches_multichannel_tests;
 
 #[cfg(test)]
 #[path = "../../io/tests/support/recovery_psd.rs"]

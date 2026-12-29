@@ -132,6 +132,7 @@ pub(super) struct PrefsCustom {
     adapters: Vec<String>,
     /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
     reachable_ram: Option<u64>,
+    raw_cameras: super::fields::raw_opening_defaults::Cameras,
     /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
     scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
@@ -197,6 +198,7 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             reachable_ram: photocraft_engine::memory::reachable_memory(),
+            raw_cameras: super::fields::raw_opening_defaults::cameras(app),
             scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
@@ -300,6 +302,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
+            super::fields::raw_opening_defaults::GLOBAL => super::fields::raw_opening_defaults::rows(ui, draft, &self.raw_cameras),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),

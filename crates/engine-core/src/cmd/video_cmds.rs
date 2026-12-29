@@ -536,12 +536,20 @@ fn restore_all(s: &mut Session, _p: &Value) -> Result<Value> {
     })
 }
 
-fn show_altered(s: &mut Session, _p: &Value) -> Result<Value> {
+/// Show Altered Video: `show` true or false sets the state, as a recorded Show / Hide Altered
+/// Video step does; omitted or `null`, the menu item toggles. Any other `show` is refused.
+fn show_altered(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "layer.videoLayers.showAlteredVideo";
+    let show = match p.get("show") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| EngineError::BadParams { cmd: CMD.into(), msg: "\"show\" must be true or false".into() })?),
+    };
     // The history state is named after what the step does (#30676).
     let video = s.active().and_then(|st| st.active_layer.and_then(|id| st.doc.layer(id))).and_then(|l| l.video.as_ref());
-    let label = if video.is_some_and(|v| v.show_altered) { "Hide Altered Video" } else { "Show Altered Video" };
-    edit_video(s, label, |v| {
-        v.show_altered = !v.show_altered;
+    let shown = video.is_some_and(|v| v.show_altered);
+    let label = if show.unwrap_or(!shown) { "Show Altered Video" } else { "Hide Altered Video" };
+    edit_video(s, label, move |v| {
+        v.show_altered = show.unwrap_or(!v.show_altered);
         Ok(())
     })
 }
@@ -1264,7 +1272,10 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("layer.videoLayers.deleteFrame", "Delete Frame", vl, change_frames_enabled, |s, p| delete_frame(s, p)),
         spec!("layer.videoLayers.restoreFrame", "Restore Frame", vl, restore_frame_enabled, |s, p| restore_frame(s, p)),
         spec!("layer.videoLayers.restoreAllFrames", "Restore All Frames", vl, restore_all_enabled, |s, p| restore_all(s, p)),
-        spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, one_video, |s, p| show_altered(s, p)),
+        CommandSpec {
+            params: "{\"show\":bool|null? (omitted or null: toggle; other values are refused)} → {}",
+            ..spec!("layer.videoLayers.showAlteredVideo", "Show Altered Video", vl, one_video, |s, p| show_altered(s, p))
+        },
         spec!("layer.videoLayers.rasterize", "Rasterize", vl, rasterize_one_enabled, |s, p| rasterize(s, p)),
         spec!("layer.rasterize.video", "Video", &["Layer", "Rasterize"], rasterize_enabled, |s, p| rasterize(s, p)),
         spec!("layer.videoLayers.newVideoLayerFromFile", "New Video Layer from File…", vl, video_from_file_enabled, |s, p| new_from_file(s, p)),
