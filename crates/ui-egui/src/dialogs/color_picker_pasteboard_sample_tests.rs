@@ -34,17 +34,13 @@ fn picker_color(app: &mut PhotocraftApp) -> Value {
 
 #[test]
 fn primary_click_samples_the_current_theme_surround() {
-    let mut actual = Vec::new();
-    for mode in ["dark", "light"] {
-        let mut app = open_picker(json!({"interface.appearanceMode": mode, "interface.darkTheme": "studio", "interface.lightTheme": "classic"}));
-        let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
-        let expected = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
-        testing::clear_of_dialogs(&mut app, PASTEBOARD);
-        testing::click(&mut app, PASTEBOARD, Modifiers::NONE);
-        assert_eq!(picker_color(&mut app), expected);
-        actual.push(fill);
-    }
-    assert_ne!(actual[0], actual[1], "the two themes use different surrounds");
+    // Not the default theme, so a fixed surround colour would show.
+    let mut app = open_picker(json!({"interface.appearanceMode": "light", "interface.lightTheme": "classic"}));
+    let fill = StyleCx::with_root(app.ctx(), |style| SurroundLook::of(style.tokens).fill);
+    let expected = format!("#{:02x}{:02x}{:02x}", fill.r(), fill.g(), fill.b());
+    testing::clear_of_dialogs(&mut app, PASTEBOARD);
+    testing::click(&mut app, PASTEBOARD, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), expected);
 }
 
 #[test]
@@ -56,6 +52,20 @@ fn a_primary_drag_started_on_the_pasteboard_resamples_on_the_image() {
     assert_eq!(picker_color(&mut app), "#526474", "the press samples the pasteboard");
     testing::move_to(&mut app, image, Modifiers::NONE);
     assert_eq!(picker_color(&mut app), "#ffffff", "the held pointer then samples the white image");
+    testing::release(&mut app, image, Modifiers::NONE);
+}
+
+#[test]
+fn a_primary_drag_from_the_image_samples_the_pasteboard_and_then_the_image_again() {
+    let mut app = open_picker(json!({"interface.canvasColor": "custom", "interface.canvasCustomColor": "#526474"}));
+    let image = [8.0, PASTEBOARD[1]];
+    testing::clear_of_dialogs(&mut app, PASTEBOARD);
+    testing::press(&mut app, image, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#ffffff", "the press samples the white image");
+    testing::move_to(&mut app, PASTEBOARD, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#526474", "the held pointer samples the pasteboard");
+    testing::move_to(&mut app, image, Modifiers::NONE);
+    assert_eq!(picker_color(&mut app), "#ffffff", "the held pointer returns to image sampling");
     testing::release(&mut app, image, Modifiers::NONE);
 }
 

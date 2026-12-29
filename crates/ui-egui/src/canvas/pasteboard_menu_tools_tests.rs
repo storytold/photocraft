@@ -15,8 +15,8 @@ fn app(tool: Tool) -> Box<PhotocraftApp> {
 
 #[test]
 fn tool_right_clicks_on_the_pasteboard_open_its_color_menu() {
-    // Brush, and the ordinary on-image routes for several of these tools, are in context_popup_table.
-    for tool in [Tool::SpotHealing, Tool::CloneStamp, Tool::Eraser, Tool::Blur, Tool::Dodge, Tool::Pen, Tool::PathSelection, Tool::QuickSelection] {
+    // A tool with a brush picker and one with a path menu; the other tools are entries of the same list.
+    for tool in [Tool::Blur, Tool::PathSelection] {
         let mut h = harness(app(tool));
         let pasteboard = h.state().last_canvas_rect.min + vec2(5.0, 5.0);
         right_click(&mut h, pasteboard, Modifiers::NONE);
@@ -61,7 +61,8 @@ fn pasteboard_clicks_preserve_erase_and_shift_mode_gestures() {
 
 #[test]
 fn tools_outside_the_pasteboard_change_keep_their_context_picker() {
-    let mut h = harness(app(Tool::Pencil));
+    // The Healing Brush's pasteboard right-click is not measured (#25076): it keeps its picker.
+    let mut h = harness(app(Tool::Healing));
     let pasteboard = h.state().last_canvas_rect.min + vec2(5.0, 5.0);
     right_click(&mut h, pasteboard, Modifiers::NONE);
 

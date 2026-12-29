@@ -105,22 +105,25 @@ fn shift_clicked_one_pixel_line_uses_the_clicked_pixels_not_subpixel_positions()
     let fractions = [("TL", (0.05, 0.05)), ("TR", (0.95, 0.05)), ("BL", (0.05, 0.95)), ("BR", (0.95, 0.95)), ("C", (0.5, 0.5))];
     let starts = [&fractions[0], &fractions[1], &fractions[2], &fractions[3]];
 
+    let paint = |start: (f64, f64), end: (f64, f64)| {
+        let mut app = app();
+        app.run("tools.setBrush", json!({"brush": {"size": 1.0, "hardness": 1.0}})).unwrap();
+        for (point, mods) in [(start, Modifiers::NONE), (end, Modifiers::SHIFT)] {
+            tool_event(&mut app, ToolEvent::Down { x: point.0, y: point.1, pressure: 1.0 }, mods);
+            tool_event(&mut app, ToolEvent::Up { x: point.0, y: point.1 }, mods);
+        }
+        let painted_layer = layer(&app);
+        let surface = painted_layer.surface().unwrap();
+        (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| surface.rgba(x, y)[3] > 0.0).collect::<Vec<_>>()
+    };
+    let centered = paint((10.5, 10.5), (60.5, 45.5));
+    assert!(centered.contains(&(10, 10)) && centered.contains(&(60, 45)), "the control paints both clicked pixels");
+
     for (start_name, start_fraction) in starts {
         for (end_name, end_fraction) in fractions {
-            let paint = |raw: bool| {
-                let mut app = app();
-                app.run("tools.setBrush", json!({"brush": {"size": 1.0, "hardness": 1.0}})).unwrap();
-                let at = |origin: f64, fraction: f64| origin + if raw { fraction } else { 0.5 };
-                let start = (at(10.0, start_fraction.0), at(10.0, start_fraction.1));
-                let end = (at(60.0, end_fraction.0), at(45.0, end_fraction.1));
-                for (point, mods) in [(start, Modifiers::NONE), (end, Modifiers::SHIFT)] {
-                    tool_event(&mut app, ToolEvent::Down { x: point.0, y: point.1, pressure: 1.0 }, mods);
-                    tool_event(&mut app, ToolEvent::Up { x: point.0, y: point.1 }, mods);
-                }
-                (0..80).flat_map(|y| (0..120).map(move |x| (x, y))).filter(|&(x, y)| rgba(&app, x, y)[3] > 0.0).collect::<Vec<_>>()
-            };
-
-            assert_eq!(paint(true), paint(false), "{start_name}->{end_name}");
+            let start = (10.0 + start_fraction.0, 10.0 + start_fraction.1);
+            let end = (60.0 + end_fraction.0, 45.0 + end_fraction.1);
+            assert_eq!(paint(start, end), centered, "{start_name}->{end_name}");
         }
     }
 }
@@ -142,6 +145,98 @@ fn shift_clicked_pencil_does_not_split_a_click_near_a_pixel_boundary() {
 
     assert_eq!(rgba(&app, 29, 29)[3], 0.0, "the click should remain in the pixel chosen by the line walker");
     assert_eq!(rgba(&app, 30, 30)[3], 1.0);
+}
+
+/// Zoomed in, a click anywhere inside pixel p paints an even tip around p's top-left corner, and a drag along the
+/// lower half of a row stays on it, also with the Eraser's Pencil mode painting from the history (#33053).
+#[test]
+fn even_sizes_paint_from_the_pixel_under_the_pointer() {
+    let columns_and_rows = |app: &PhotocraftApp| {
+        let painted_layer = layer(app);
+        let s = painted_layer.surface().unwrap();
+        let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+        let columns: Vec<_> = (0..120).filter(|&x| (0..80).any(|y| hit(x, y))).collect();
+        let rows: Vec<_> = (0..80).filter(|&y| (0..120).any(|x| hit(x, y))).collect();
+        (columns, rows)
+    };
+    for size in [2, 4] {
+        let half = size / 2;
+        let rows: Vec<i32> = (20 - half..20 + half).collect();
+        // A pointer on a pixel edge, or short of it by the rounding of a window's position at a fractional display scale
+        // (30 - 5e-5 is about three times that error at 125 %), is in the pixel after the edge.
+        for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75), (0.0, 0.0), (-5e-5, -5e-5)] {
+            let mut app = app();
+            app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
+            drag(&mut app, &[(30.0 + fx, 20.0 + fy)], Modifiers::NONE);
+            assert_eq!(columns_and_rows(&app), ((30 - half..30 + half).collect(), rows.clone()), "size {size} at +{fx},+{fy}");
+        }
+        let mut app = app();
+        app.run("tools.setBrush", json!({"brush": {"size": size}})).unwrap();
+        drag(&mut app, &[(30.75, 20.75), (40.75, 20.75), (50.75, 20.75)], Modifiers::NONE);
+        assert_eq!(columns_and_rows(&app), ((30 - half..50 + half).collect(), rows), "size {size} drag");
+    }
+
+    let mut app = app();
+    app.run("paint.pencil", json!({"points": [[60.0, 40.0]], "size": 400})).unwrap();
+    app.run("history.setSource", json!({"state": 1})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 2, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool_options.eraser_mode = "pencil".into();
+    app.ui.tool_options.erase_to_history = true;
+    drag(&mut app, &[(30.75, 20.75)], Modifiers::NONE);
+    assert_eq!(columns_and_rows(&app), (vec![29, 30], vec![19, 20]), "erase to history");
+}
+
+/// The Pencil-mode Eraser erasing to history, on a layer made after the source state, with the even size 2.
+fn erase_to_history_app() -> Box<PhotocraftApp> {
+    let mut app = app();
+    app.run("paint.pencil", json!({"points": [[60.0, 40.0]], "size": 400})).unwrap();
+    app.run("history.setSource", json!({"state": 1})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    app.ui.tool = Tool::Eraser;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 2, "smoothing": {"amount": 0.0}}})).unwrap();
+    app.ui.tool_options.eraser_mode = "pencil".into();
+    app.ui.tool_options.erase_to_history = true;
+    app
+}
+
+/// The ⇧-click line after an even-sized Erase to History stroke starts in the pixel the stroke ended in, whichever half
+/// of it the stroke was released in (#33053).
+#[test]
+fn a_shift_click_line_starts_where_an_even_erase_to_history_stroke_ended() {
+    for (fx, fy) in [(0.0, 0.0), (0.25, 0.25), (0.75, 0.75)] {
+        let mut app = erase_to_history_app();
+        drag(&mut app, &[(50.0 + fx, 20.0 + fy)], Modifiers::NONE);
+        drag(&mut app, &[(80.0 + fx, 20.0 + fy)], Modifiers::SHIFT);
+        let (id, p) = last(&app);
+        assert_eq!((id.as_str(), &p["eraseToHistory"]), ("paint.historyBrush", &json!(true)), "+{fx},+{fy}");
+        let painted_layer = layer(&app);
+        let s = painted_layer.surface().unwrap();
+        let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+        // Size 2 around the corner (50, 20) to the corner (80, 20): pixels 49..=79 in x, 19..=20 in y.
+        assert!(hit(49, 19) && hit(49, 20) && hit(79, 19) && hit(79, 20), "+{fx},+{fy}: the line joins the stroke and ends at the click");
+        assert!(!hit(48, 19) && !hit(48, 20) && !hit(49, 18) && !hit(50, 18), "+{fx},+{fy}: the line starts one pixel up or left");
+    }
+}
+
+/// A tool key pressed during a Pencil-mode Erase to History stroke leaves the stroke on the grid it began on.
+#[test]
+fn an_even_erase_to_history_stroke_keeps_its_grid_after_a_tool_key() {
+    let mut app = erase_to_history_app();
+    tool_event(&mut app, ToolEvent::Down { x: 60.75, y: 40.75, pressure: 1.0 }, Modifiers::NONE);
+    app.ui.tool = Tool::Brush;
+    crate::paint_mouse::sync_tool_brush(&mut app);
+    app.run("tools.setBrush", json!({"brush": {"size": 90}})).unwrap();
+    tool_event(&mut app, ToolEvent::Up { x: 60.75, y: 40.75 }, Modifiers::NONE);
+    let painted_layer = layer(&app);
+    let s = painted_layer.surface().unwrap();
+    let hit = |x: i32, y: i32| s.rgba(x, y)[3] > 0.0;
+    let columns: Vec<_> = (0..120).filter(|&x| (0..80).any(|y| hit(x, y))).collect();
+    let rows: Vec<_> = (0..80).filter(|&y| (0..120).any(|x| hit(x, y))).collect();
+    assert_eq!((columns, rows), (vec![59, 60], vec![39, 40]));
 }
 
 #[test]
@@ -339,7 +434,7 @@ fn a_shift_click_erase_to_history_line_commits_its_live_pixels_unsmoothed() {
         // The Pencil tip's line runs between the clicked pixels' centres.
         let c = if mode == "pencil" { 0.5 } else { 0.0 };
         assert_eq!(ends, vec![[40.0 + c, 30.0 + c], [100.0 + c, 60.0 + c]], "{mode}");
-        assert_eq!(p["smoothing"], json!(0.0), "{mode}: {p}");
+        assert_eq!(p["smoothing"], json!(false), "{mode}: {p}");
         assert!(p["brush"].is_object(), "{mode}: the brush from the press: {p}");
         assert!(app.retouch_from_live, "{mode}: the release took the live pixels instead of rendering the line again");
         // The line reaches the click: the source is painted back at its far end.
@@ -466,13 +561,17 @@ fn a_tool_key_mid_stroke_paints_what_the_stroke_paints_without_it() {
     ];
     // Each choice, not every mode with every case (#16041): the brush is captured once, at the
     // press, whatever the mode, so History Brush takes every case and each Erase to History mode
-    // one, for its own flags: Brush and Pencil with the sampled tip, Block with smoothing (the only
-    // brush setting Block keeps).
-    let runs = cases.iter().map(|c| ("", c)).chain([("brush", &cases[2]), ("pencil", &cases[2]), ("block", &cases[4])]);
+    // one, for its own flags: Brush and Pencil with the sampled tip, Block below.
+    let runs = cases.iter().map(|c| ("", c)).chain([("brush", &cases[2]), ("pencil", &cases[2])]);
     for (mode, (what, pressed, switched)) in runs {
         let plain = history_stroke_pixels(mode, pressed, None);
         assert!(history_stroke_pixels(mode, pressed, Some(switched)) == plain, "{mode} {what}: the switch changed the stroke");
         // The switched-to brush paints differently, so the comparison means something.
         assert!(history_stroke_pixels(mode, switched, None) != plain, "{mode} {what}: both brushes paint alike");
     }
+    // Block ignores smoothing (#28496; `eraser_block_history_smoothing_tests`), so no case paints
+    // differently for it: it is only held to the key leaving its stroke as it was.
+    let (what, pressed, switched) = &cases[4];
+    let plain = history_stroke_pixels("block", pressed, None);
+    assert!(history_stroke_pixels("block", pressed, Some(switched)) == plain, "block {what}: the switch changed the stroke");
 }

@@ -1,7 +1,9 @@
 //! #14293: with a saved path or the Work Path targeted while a shape layer (or a layer with a
 //! vector mask) is active, Define Custom Shape stores both paths together in one shape, at their
 //! document positions; an open path is closed in the result. With a pixel layer active only the
-//! targeted path is stored, and a missing or empty path is still an error.
+//! targeted path is stored, and a missing or empty path is still an error. Stored shapes are plain
+//! outlines (#14294), so overlapping paths come out as one union with its own anchors and winding:
+//! those tests compare what the stored shape fills, not its anchors.
 
 use photocraft_doc::vector::{Path, PathOp, Subpath, VectorMask};
 use photocraft_doc::{Color, ColorMode, Document, Fill, Layer, LayerContent, LayerId, NamedPath, SampleType, ShapeLayer, Size};
@@ -47,7 +49,7 @@ fn fixture() -> Fixture {
     let ell = doc.insert_above(None, shape_layer("Ell", ell_path()));
     let paint = doc.insert_above(None, Layer::new("Paint", LayerContent::Raster(photocraft_raster::Surface::new(doc.pixel_format()))));
     for (name, path) in [("Tri", tri_path()), ("Open", open_path())] {
-        doc.paths.push(NamedPath { name: name.into(), path, psd_raw: None });
+        doc.paths.push(NamedPath { name: name.into(), path, psd_raw: None, symmetry: None });
     }
     let mut s = crate::session();
     s.add_document(doc, None);
@@ -89,12 +91,18 @@ fn holds_exactly(stored: &Path, parts: &[Path]) -> bool {
     want == got
 }
 
+/// `stored` fills what any of `parts` fills, and nothing else, whatever its anchors and winding.
+fn fills_exactly(stored: &Path, parts: &[Path]) -> bool {
+    let (s, parts): (Vec<f32>, Vec<Vec<f32>>) = (area(stored), parts.iter().map(area).collect());
+    s.iter().enumerate().all(|(i, v)| (v - parts.iter().map(|p| p[i]).fold(0.0, f32::max)).abs() < 1e-3)
+}
+
 #[test]
 fn a_targeted_saved_path_is_stored_together_with_the_active_shape_layer() {
     let mut f = fixture();
     f.select(f.rect);
     let stored = f.define("Rect + Tri", json!({"path": "Tri"}));
-    assert!(holds_exactly(&stored, &[rect_path(), tri_path()]), "both paths: {:?}", anchors(&stored));
+    assert!(fills_exactly(&stored, &[rect_path(), tri_path()]), "both paths: {:?}", anchors(&stored));
     assert_eq!(stored.control_bounds(), Some((20.0, 100.0, 350.0, 380.0)), "at their document offsets");
 }
 
@@ -127,18 +135,18 @@ fn the_work_path_and_overlapping_paths_are_stored_together_too() {
     let work = Path::new(vec![Subpath::polygon(&[(250.0, 50.0), (320.0, 50.0), (320.0, 120.0)])]);
     let (o, w) = (over.clone(), work.clone());
     f.edit(move |doc| {
-        doc.paths.push(NamedPath { name: "Over".into(), path: o, psd_raw: None });
+        doc.paths.push(NamedPath { name: "Over".into(), path: o, psd_raw: None, symmetry: None });
         doc.work_path = Some(w);
     });
     f.select(f.rect);
 
+    // The targeted path adds its own shape: Rect and the whole square, no cut into Rect.
+    let added = Path::new(vec![Subpath::polygon(&[(300.0, 150.0), (400.0, 150.0), (400.0, 250.0), (300.0, 250.0)])]);
     let stored = f.define("Rect + Over", json!({"path": "Over"}));
-    assert!(holds_exactly(&stored, &[rect_path(), over.clone()]), "both paths: {:?}", anchors(&stored));
-    let i = anchors(&stored).iter().position(|a| *a == anchors(&over)[0]).unwrap();
-    assert_eq!(stored.effective_op(i), PathOp::Combine, "the targeted path adds its own shape");
+    assert!(fills_exactly(&stored, &[rect_path(), added]), "both paths: {:?}", anchors(&stored));
 
     let stored = f.define("Rect + Work", json!({"path": "work"}));
-    assert!(holds_exactly(&stored, &[rect_path(), work]), "both paths: {:?}", anchors(&stored));
+    assert!(fills_exactly(&stored, &[rect_path(), work]), "both paths: {:?}", anchors(&stored));
 }
 
 #[test]
@@ -148,13 +156,13 @@ fn a_targeted_path_is_stored_together_with_the_active_layers_vector_mask() {
     f.edit(move |doc| doc.layer_mut(paint).unwrap().vector_mask = Some(VectorMask::new(rect_path())));
     f.select(paint);
     let stored = f.define("Mask + Tri", json!({"path": "Tri"}));
-    assert!(holds_exactly(&stored, &[rect_path(), tri_path()]), "both paths: {:?}", anchors(&stored));
+    assert!(fills_exactly(&stored, &[rect_path(), tri_path()]), "both paths: {:?}", anchors(&stored));
 }
 
 #[test]
 fn a_missing_or_empty_targeted_path_is_still_an_error_with_a_shape_layer_active() {
     let mut f = fixture();
-    f.edit(|doc| doc.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None }));
+    f.edit(|doc| doc.paths.push(NamedPath { name: "Empty".into(), path: Path::default(), psd_raw: None, symmetry: None }));
     f.select(f.rect);
     let before = f.s.edit_state.custom_shapes.len();
     for path in ["Nope", "Empty", "work"] {
@@ -199,11 +207,10 @@ fn a_cut_in_either_path_stays_inside_that_paths_own_area() {
             if let LayerContent::Shape(sh) = &mut doc.layer_mut(rect).unwrap().content {
                 sh.path = l;
             }
-            doc.paths.push(NamedPath { name: "Target".into(), path: t, psd_raw: None });
+            doc.paths.push(NamedPath { name: "Target".into(), path: t, psd_raw: None, symmetry: None });
         });
         f.select(f.rect);
         let stored = f.define("Both", json!({"path": "Target"}));
-        assert!(holds_exactly(&stored, &[layer.clone(), targeted.clone()]), "both paths: {:?}", anchors(&stored));
         assert!(fills_the_union(&stored, &layer, &targeted), "the layer and the targeted path each keep their own area");
     }
 }
@@ -220,7 +227,7 @@ fn paths_that_cannot_keep_both_areas_are_refused() {
             if let LayerContent::Shape(sh) = &mut doc.layer_mut(rect).unwrap().content {
                 sh.path = layer;
             }
-            doc.paths.push(NamedPath { name: "Target".into(), path: targeted, psd_raw: None });
+            doc.paths.push(NamedPath { name: "Target".into(), path: targeted, psd_raw: None, symmetry: None });
         });
         f.select(f.rect);
         let before = f.s.edit_state.custom_shapes.len();

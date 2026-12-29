@@ -29,7 +29,8 @@ fn fs_box(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     }
     let m = acc / f32(2 * r + 1);
     if S.misc.z == 1u {
-        let a = (m.z - m.x * m.y) / (m.w - m.x * m.x + bitcast<f32>(S.misc.w));
+        // The variance clamped at 0, as develop's `guided`: rounding must not cancel a tiny eps.
+        let a = (m.z - m.x * m.y) / (max(m.w - m.x * m.x, 0.0) + bitcast<f32>(S.misc.w));
         return vec4(a, m.y - a * m.x, 0.0, 1.0);
     }
     if S.misc.z == 2u {

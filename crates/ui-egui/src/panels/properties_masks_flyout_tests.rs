@@ -40,7 +40,7 @@ fn properties_lists_and_enables_only_the_targeted_pixel_mask_commands() {
     );
     let states = (panel.states)(&app, panel.id);
     for ((command, state), label) in
-        states.iter().zip(["Mask Options…", "Add Mask to Selection", "Subtract Mask from Selection", "Intersect Mask with Selection"])
+        states.iter().zip(["Mask Options…", "Add Mask To Selection", "Subtract Mask From Selection", "Intersect Mask With Selection"])
     {
         assert!(ids.contains(&Some(command.id.as_str())));
         assert_eq!(*state, CommandState::new().title(label));
@@ -60,6 +60,31 @@ fn properties_mask_options_opens_the_existing_layer_mask_dialog() {
     let ctx = app.ctx().clone();
     assert!(registry::run_fired(&mut app, &ctx, &CommandRef::new("layersPanel:maskOptions")));
     assert_eq!(crate::dialogs::params::captured(&app, "channel.options")["channel"], json!("mask"));
+}
+
+#[test]
+fn properties_mask_labels_reuse_catalog_translations_and_keep_title_case_fallbacks() {
+    let german = crate::i18n::fixture_lang("de", "\tAdd Mask To Selection\tTitle-case catalog\n\tAdd Mask to Selection\tSentence-case catalog\n");
+    let label = |language, title_case: &'static str, sentence_case: &'static str| {
+        super::mask_load_label(language, title_case, crate::i18n::tr(language, title_case), sentence_case)
+    };
+    assert_eq!(label(german, "Add Mask To Selection", "Add Mask to Selection"), "Title-case catalog");
+    let german = crate::i18n::fixture_lang("de", "\tAdd Mask to Selection\tMaske zur Auswahl hinzufügen\n");
+    assert_eq!(label(german, "Add Mask To Selection", "Add Mask to Selection"), "Maske zur Auswahl hinzufügen");
+    assert_eq!(label(german, "Subtract Mask From Selection", "Subtract Mask from Selection"), "Subtract Mask From Selection");
+    assert_eq!(label(crate::i18n::Lang::EN, "Add Mask To Selection", "Add Mask to Selection"), "Add Mask To Selection");
+}
+
+#[test]
+fn properties_command_states_use_translated_mask_labels_for_the_active_locale() {
+    let german = crate::i18n::fixture_lang("de", "\tAdd Mask to Selection\tMaske zur Auswahl hinzufügen\n");
+    let app = with_mask();
+    crate::i18n::with_language(german, || {
+        let panel = registry::entry("properties").unwrap();
+        let states = (panel.states)(&app, panel.id);
+        let (_, state) = states.iter().find(|(command, _)| command.id == "layersPanel:loadMask:add").unwrap();
+        assert_eq!(*state, CommandState::new().title("Maske zur Auswahl hinzufügen"));
+    });
 }
 
 #[test]

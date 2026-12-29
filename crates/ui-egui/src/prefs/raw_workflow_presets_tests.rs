@@ -5,7 +5,7 @@
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use photocraft_engine::prefs::{RawColorSpace, RawDefaults, RawDepth, RawSharpen, RawSharpenAmount, SavedPrefsExt};
+use photocraft_engine::prefs::{RawColorSpace, RawDefaults, RawDepth, RawResolutionUnit, RawSharpen, RawSharpenAmount, SavedPrefsExt};
 use serde_json::json;
 
 use super::super::{apply_window, save_preferences, window_open};
@@ -44,7 +44,9 @@ fn raw(h: &H) -> RawDefaults {
 fn new_workflow_preset_names_the_settings_and_chooses_them_across_a_restart() {
     let (_, files) = super::super::tests::app_with_store();
     let mut h = window(&files, |app| {
-        app.session.execute("prefs.set", json!({"values": {"rawDefaults.resolution": 240, "rawDefaults.sharpenFor": "glossy"}})).unwrap();
+        app.session
+            .execute("prefs.set", json!({"values": {"rawDefaults.resolution": 240, "rawDefaults.resolutionUnit": "cm", "rawDefaults.sharpenFor": "glossy"}}))
+            .unwrap();
     });
     assert_eq!(preset_shown(&h), "Custom");
     let preset = h.get_by_role_and_label(Role::ComboBox, "Preset").rect();
@@ -69,6 +71,7 @@ fn new_workflow_preset_names_the_settings_and_chooses_them_across_a_restart() {
     assert_eq!(saved.workflow_preset, "Print");
     assert_eq!(saved.workflow_presets.len(), 1);
     assert_eq!((saved.workflow_presets[0].resolution, saved.workflow_presets[0].sharpen_for), (240, RawSharpen::Glossy));
+    assert_eq!(saved.workflow_presets[0].resolution_unit, RawResolutionUnit::PixelsPerCentimeter);
     save_preferences(h.state_mut()).unwrap();
 
     let restarted = window(&files, |_| {});
@@ -77,10 +80,10 @@ fn new_workflow_preset_names_the_settings_and_chooses_them_across_a_restart() {
 }
 
 #[test]
-fn escape_and_cancel_keep_custom() {
+fn a_prompt_left_by_escape_cancel_or_the_closing_window_keeps_custom() {
+    let (_, files) = super::super::tests::app_with_store();
+    let mut h = window(&files, |_| {});
     for escape in [true, false] {
-        let (_, files) = super::super::tests::app_with_store();
-        let mut h = window(&files, |_| {});
         pick(&mut h, "New Workflow Preset…");
         h.event(egui::Event::Text("Discard".into()));
         h.run_steps(2);
@@ -96,14 +99,30 @@ fn escape_and_cancel_keep_custom() {
         assert_eq!(preset_shown(&h), "Custom");
         apply_window(h.state_mut()).unwrap();
         assert!(raw(&h).workflow_presets.is_empty(), "escape {escape}");
+        h.run_steps(2);
     }
+
+    // Preferences closed while the prompt is open, here by the dialog host as automation does, opens again without it.
+    pick(&mut h, "New Workflow Preset…");
+    h.event(egui::Event::Text("Unfinished".into()));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().framework.dialogs.cancel_by_id(&ctx, craft::ui::dialog::dialog_id("photocraft.preferences")));
+    h.run_steps(4);
+    assert!(!window_open(h.state()));
+    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the prompt goes with the window");
+    super::super::open_preferences(h.state_mut(), "rawDefaults");
+    h.run_steps(4);
+    assert!(window_open(h.state()));
+    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the reopened window has no prompt");
+    assert_eq!(preset_shown(&h), "Custom");
 }
 
 #[test]
 fn choosing_a_preset_fills_the_settings() {
     let (_, files) = super::super::tests::app_with_store();
     let mut h = window(&files, |app| {
-        let preset = json!([{"name": "Web", "colorSpace": "srgb", "bitDepth": "8", "resolution": 72, "sharpenFor": "screen", "sharpenAmount": "low", "openAsSmartObject": true}]);
+        let preset = json!([{"name": "Web", "colorSpace": "srgb", "bitDepth": "8", "resolution": 72, "resolutionUnit": "cm", "sharpenFor": "screen", "sharpenAmount": "low", "openAsSmartObject": true}]);
         app.session.execute("prefs.set", json!({"path": "rawDefaults.workflowPresets", "value": preset})).unwrap();
     });
     assert_eq!(preset_shown(&h), "Custom", "a saved preset is not chosen by itself");
@@ -115,7 +134,9 @@ fn choosing_a_preset_fills_the_settings() {
         (raw.color_space, raw.bit_depth, raw.resolution, raw.sharpen_for, raw.sharpen_amount, raw.open_as_smart_object),
         (RawColorSpace::Srgb, RawDepth::Eight, 72, RawSharpen::Screen, RawSharpenAmount::Low, true)
     );
+    assert_eq!(raw.resolution_unit, RawResolutionUnit::PixelsPerCentimeter);
     assert_eq!(raw.workflow_preset, "Web");
+    assert_eq!(raw.workflow_presets[0].resolution_unit, RawResolutionUnit::PixelsPerCentimeter, "the saved preset keeps its unit");
 }
 
 /// Each workflow setting, changed away from a chosen preset, shows Custom; settings outside the workflow do not.
@@ -124,10 +145,11 @@ fn changing_any_workflow_setting_shows_custom() {
     let mut chosen = RawDefaults::default();
     save(&mut chosen, "Mine");
     assert_eq!(shown(&chosen).map(|p| p.name.as_str()), Some("Mine"));
-    let edits: [fn(&mut RawDefaults); 6] = [
+    let edits: [fn(&mut RawDefaults); 7] = [
         |r| r.color_space = RawColorSpace::ProPhoto,
         |r| r.bit_depth = RawDepth::Eight,
         |r| r.resolution += 1,
+        |r| r.resolution_unit = RawResolutionUnit::PixelsPerCentimeter,
         |r| r.sharpen_for = RawSharpen::Matte,
         |r| r.sharpen_amount = RawSharpenAmount::High,
         |r| r.open_as_smart_object = !r.open_as_smart_object,
@@ -167,25 +189,4 @@ fn settings_without_presets_load_as_custom_and_prefs_set_reaches_them() {
     let values = json!({"rawDefaults.workflowPresets": next.workflow_presets, "rawDefaults.workflowPreset": "Saved"});
     s.execute("prefs.set", json!({ "values": values })).unwrap();
     assert_eq!(shown(&s.prefs().raw_defaults).map(|p| p.name.as_str()), Some("Saved"));
-}
-
-/// Preferences closed while the prompt is open, here by the dialog host as automation does, opens again without it.
-#[test]
-fn a_reopened_window_starts_without_the_prompt() {
-    let (_, files) = super::super::tests::app_with_store();
-    let mut h = window(&files, |_| {});
-    pick(&mut h, "New Workflow Preset…");
-    h.event(egui::Event::Text("Unfinished".into()));
-    h.run_steps(2);
-    let ctx = h.ctx.clone();
-    assert!(h.state_mut().framework.dialogs.cancel_by_id(&ctx, craft::ui::dialog::dialog_id("photocraft.preferences")));
-    h.run_steps(4);
-    assert!(!window_open(h.state()));
-    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the prompt goes with the window");
-
-    super::super::open_preferences(h.state_mut(), "rawDefaults");
-    h.run_steps(4);
-    assert!(window_open(h.state()));
-    assert!(h.query_by_role_and_label(Role::Dialog, PROMPT).is_none(), "the reopened window has no prompt");
-    assert_eq!(preset_shown(&h), "Custom");
 }

@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
+use craft::behavior::geometry::CropBox;
+use craft::behavior::kurbo::Rect as DocRect;
 use egui::accesskit::Role;
-use egui::{Key, Modifiers, Rect, pos2};
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
+use crate::control::{ControlRequest, Reply, handle};
 use crate::input::shortcut_dispatch::tests::app_harness;
 use crate::{PhotocraftApp, Services};
 
@@ -84,28 +87,66 @@ fn shift_tab_hides_and_restores_the_transform_task_bar_without_editing() {
     assert_eq!(active.history.past_len(), history);
 }
 
+/// Window > Contextual Task Bar is the Free Transform bar's one way to hide (it has no More menu, #16756).
 #[test]
-fn restoring_the_dock_respects_both_explicit_ways_to_hide_the_task_bar() {
-    for hide_from_window_menu in [true, false] {
-        let mut h = open_transform();
-        if hide_from_window_menu {
-            invoke(&mut h, "window.panel.contextualTaskBar");
-        } else {
-            let [x0, y0, x1, y1] = super::shown_rect(h.state(), &h.ctx).unwrap();
-            let bar = Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
-            h.query_all_by_label("More options")
-                .find(|node| bar.contains(node.rect().center()))
-                .expect("the transform task bar has its own More options button")
-                .click();
-            h.run_steps(4);
-            h.get_by_label("Hide bar").click();
-            h.run_steps(4);
-        }
-        assert!(!h.state().ui.panels.context_task_bar);
+fn restoring_the_dock_respects_the_window_menu_hiding_the_task_bar() {
+    let mut h = open_transform();
+    invoke(&mut h, "window.panel.contextualTaskBar");
+    assert!(!h.state().ui.panels.context_task_bar);
+    shift_tab(&mut h);
+    assert!(!dock_shown(&h) && !task_bar_shown(&h));
+    shift_tab(&mut h);
+    assert!(dock_shown(&h) && !task_bar_shown(&h));
+    assert!(h.state().ui.transform.is_some());
+}
+
+fn crop_bar_shown(h: &AppHarness) -> bool {
+    let mut bars = h.query_all_by_role_and_label(Role::Group, "Contextual Task Bar");
+    bars.any(|bar| bar.query_by_role_and_label(Role::Button, "Straighten").is_some())
+}
+
+#[test]
+fn shift_tab_hides_and_restores_the_crop_task_bar_with_the_dock() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    let mut h = app_harness(app);
+    invoke(&mut h, "view.screenMode.standard");
+    let ctx = h.ctx.clone();
+    let (request, _reply) = ControlRequest::new("ui.set", json!({"tool": "crop"}));
+    let Reply::Done(reply) = handle(h.state_mut(), &ctx, &request) else { panic!("ui.set: expected an immediate reply") };
+    assert_eq!(reply["ok"], true, "ui.set tool crop: {reply}");
+    h.state_mut().canvas_tools.crop.tool.crop_to(CropBox::new(DocRect::new(100.0, 100.0, 300.0, 200.0), 0.0));
+    h.run_steps(4);
+    assert!(dock_shown(&h) && crop_bar_shown(&h), "the fixture shows the dock and the crop task bar");
+
+    for shown in [false, true] {
         shift_tab(&mut h);
-        assert!(!dock_shown(&h) && !task_bar_shown(&h));
+        assert_eq!(dock_shown(&h), shown);
+        assert_eq!(crop_bar_shown(&h), shown, "the crop task bar follows the dock");
+        assert_eq!(crate::crop_task_bar::eligible(h.state()), shown);
+        assert!(h.state().canvas_tools.crop.tool.frame().is_some(), "Shift+Tab keeps the crop frame");
+    }
+}
+
+fn any_task_bar_shown(h: &AppHarness) -> bool {
+    h.query_all_by_role_and_label(Role::Group, "Contextual Task Bar").next().is_some()
+}
+
+/// The image-layer bar is the canvas's fallback when no other bar draws, so it must hide with the dock too, or
+/// Shift+Tab swaps the selection bar for it (#20125).
+#[test]
+fn shift_tab_hides_every_task_bar_over_a_selection_on_a_pixel_layer() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 400, "height": 300})).unwrap();
+    app.run("select.rect", json!({"x": 100, "y": 100, "width": 100, "height": 60})).unwrap();
+    let mut h = app_harness(app);
+    invoke(&mut h, "view.screenMode.standard");
+    assert!(dock_shown(&h) && any_task_bar_shown(&h), "the fixture shows the dock and a task bar");
+
+    for shown in [false, true] {
         shift_tab(&mut h);
-        assert!(dock_shown(&h) && !task_bar_shown(&h));
-        assert!(h.state().ui.transform.is_some());
+        assert_eq!(dock_shown(&h), shown);
+        assert_eq!(any_task_bar_shown(&h), shown, "no task bar takes the hidden one's place");
+        assert_eq!(crate::tools::place_action_bar::eligible(h.state()), shown, "ui.inspect reports the image bar hidden with the dock");
     }
 }

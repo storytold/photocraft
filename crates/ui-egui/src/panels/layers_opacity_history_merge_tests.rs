@@ -98,3 +98,17 @@ fn reselecting_the_active_layer_ends_the_sequence_without_a_history_step() {
         assert_eq!(value(&app, upper, fill), 0.75);
     }
 }
+
+#[test]
+fn a_direct_reselection_of_the_active_layer_ends_the_sequence() {
+    // A tool (the Type tool's click) selects through the session, not the `layer.select` command:
+    // no journal entry and no active-layer change, only the document revision moves.
+    let (mut app, _, upper) = setup();
+    let before = steps(&app);
+    commit(&mut app, false, 100.0, 75.0);
+    app.session.select_layer(upper).unwrap();
+    commit(&mut app, false, 75.0, 50.0);
+    assert_eq!(steps(&app), before + 2);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(value(&app, upper, false), 0.75);
+}
