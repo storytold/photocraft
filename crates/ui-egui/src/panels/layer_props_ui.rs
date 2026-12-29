@@ -922,6 +922,7 @@ pub fn quick_actions(content: &LayerContent) -> &'static [(&'static str, &'stati
     match content {
         LayerContent::Raster(_) => &[("Remove Background", "layer.removeBackground"), ("Select Subject", "select.subject")],
         LayerContent::Text(_) => &[
+            ("Convert to Frame", "layer.frame.convert"),
             ("Convert to Shape", "type.convertToShape"),
             ("Convert to Paragraph Text", "type.convertToParagraphText"),
             ("Convert to Point Text", "type.convertToPointText"),
@@ -1004,6 +1005,10 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
 mod quick_actions_collapsed_tests;
 
 #[cfg(test)]
+#[path = "type_convert_to_frame_tests.rs"]
+mod type_convert_to_frame_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1047,7 +1052,11 @@ mod tests {
         let ty = layers.iter().find(|(k, _)| *k == "type").unwrap().1;
         app.run("layer.select", json!({"layer": ty})).unwrap();
         let shown: Vec<&str> = visible_quick_actions(&app, &layer_of(&app, ty).content).iter().map(|(l, _)| *l).collect();
-        assert_eq!(shown, ["Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"], "point type has no Convert to Point Text");
+        assert_eq!(
+            shown,
+            ["Convert to Frame", "Convert to Shape", "Convert to Paragraph Text", "Create Warped Text", "Rasterize Type"],
+            "point type has no Convert to Point Text"
+        );
     }
 
     /// The panel's Remove Background goes away with the layer's own Lock all only (#23448): not with a lock on its
