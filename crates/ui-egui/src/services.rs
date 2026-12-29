@@ -120,9 +120,9 @@ pub struct ExportSettings {
     /// JPEG quality 1–100 (None = codec default).
     pub jpeg_quality: Option<u8>,
     /// JPEG chroma sampling: `Some(true)` is 4:2:0, `Some(false)` keeps full 4:4:4 colour detail.
-    /// Unset (Save, Save As, Save a Copy, `app.save`), it follows the quality as the reference
-    /// application's Save As does: 4:2:0 below quality 7, 4:4:4 from 7 up
-    /// ([`photocraft_engine::file_cmds::jpeg_chroma_subsampled`]). Export As sets it from its own
+    /// Unset, it follows the quality as the reference application's Save As does: 4:2:0 below
+    /// quality 7, 4:4:4 from 7 up ([`photocraft_engine::file_cmds::jpeg_chroma_subsampled`]). A save
+    /// at an opened JPEG's own quality goes by the nearest 0–12 quality. Export As sets it from its own
     /// Quality steps, keeping full chroma at steps 5 to 7.
     pub jpeg_chroma_subsampling: Option<bool>,
     /// The JPEG quantisation tables to write in place of the ones [`Self::jpeg_quality`] scales

@@ -765,6 +765,7 @@ impl PhotocraftApp {
         if let Some(st) = self.session.active() {
             let e = &st.doc.file_encoding;
             settings.jpeg_quality = e.jpeg_quality.map(|q| q.clamp(1, 100));
+            settings.jpeg_chroma_subsampling = settings.jpeg_quality.map(photocraft_engine::file_cmds::jpeg_own_chroma_subsampled);
             settings.webp_lossless = e.webp_lossless.unwrap_or(settings.webp_lossless);
             settings.webp_quality = e.webp_quality.map(|q| q.min(100));
             settings.document_path = st.link_path().map(std::path::PathBuf::from);
@@ -1323,6 +1324,7 @@ impl PhotocraftApp {
         let mut settings = self.with_pdf_choice(&choices, &state.doc, &target, settings, true).map_err(invalid)?;
         if let Some(quality) = quality_percent {
             settings.jpeg_quality = Some(quality);
+            settings.jpeg_chroma_subsampling = None;
             settings.webp_quality = Some(quality);
             settings.webp_lossless = false;
         }

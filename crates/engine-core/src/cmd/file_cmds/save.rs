@@ -258,6 +258,18 @@ pub fn jpeg_chroma_subsampled(quality: u8) -> bool {
     quality < jpeg_quality(7.0)
 }
 
+/// The 0–12 quality nearest an encoder quality (1–100), the inverse of [`jpeg_quality`].
+pub fn jpeg_quality_step(quality: u8) -> u8 {
+    (f64::from(quality.clamp(1, 100) - 1) / 99.0 * 12.0).round() as u8
+}
+
+/// [`jpeg_chroma_subsampled`] for a save that keeps an opened JPEG's own encoder quality `own`: it goes
+/// by the nearest 0–12 quality, which JPEG Options shows for the file, so 55 to 58 count as 7. The
+/// dialog, a save that doesn't ask and the replay of either write the same file.
+pub fn jpeg_own_chroma_subsampled(own: u8) -> bool {
+    jpeg_chroma_subsampled(jpeg_quality(f64::from(jpeg_quality_step(own))))
+}
+
 /// The DPX bits per sample in `p` (`"dpxBits": 8 | 10 | 12 | 16`; absent or null: the document's
 /// depth). Anything else is a bad parameter of command `cmd`.
 pub fn dpx_bits_param(p: &Value, cmd: &str) -> Result<Option<photocraft_io::DpxBits>> {
@@ -646,7 +658,10 @@ pub(super) fn encode_with_interrupt(doc: &Document, path: &str, save: impl Into<
     if let Some(f) = save.jpeg_format {
         opts.encode.jpeg_format = f;
     }
-    opts.encode.jpeg_chroma_subsampling = save.jpeg_chroma_subsampling.unwrap_or_else(|| jpeg_chroma_subsampled(opts.encode.jpeg_quality));
+    opts.encode.jpeg_chroma_subsampling = save.jpeg_chroma_subsampling.unwrap_or_else(|| match doc.file_encoding.jpeg_quality {
+        Some(own) if save.quality.is_none() => jpeg_own_chroma_subsampled(own),
+        _ => jpeg_chroma_subsampled(opts.encode.jpeg_quality),
+    });
     photocraft_io::export_with(doc, path, &opts, ctl).map(|r| (r.bytes, r.warnings)).map_err(|e| match e {
         photocraft_io::IoError::Cancelled => EngineError::Cancelled,
         error => EngineError::Other(format!("{path}: {error}")),

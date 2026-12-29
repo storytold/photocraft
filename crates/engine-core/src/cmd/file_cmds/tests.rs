@@ -2474,7 +2474,7 @@ fn red_and_blue_columns(s: &mut Session) {
             return Err(EngineError::Other("the layer has no surface".into()));
         };
         let n = surf.channels().min(4);
-        let column = |x: u32| if x % 2 == 0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
+        let column = |x: u32| if x.is_multiple_of(2) { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 0.0, 1.0, 1.0] };
         let data: Vec<f32> = (0..h).flat_map(|_| (0..w).flat_map(move |x| column(x).into_iter().take(n))).collect();
         surf.write_region(Rect::new(0, 0, w as i32, h as i32), &data);
         Ok(())
@@ -2508,6 +2508,21 @@ fn jpeg_saves_keep_the_colour_whole_from_quality_seven() {
                 assert_eq!(kept, !subsampled, "{depth}-bit {format} quality {quality}: the columns read {red:?} and {blue:?}");
             }
         }
+    }
+}
+
+/// A save that keeps an opened JPEG's own quality goes by the 0–12 quality nearest to it, as JPEG
+/// Options shows it, so 57 is written as 7 is, with its colour whole. A quality that is given
+/// decides alone.
+#[test]
+fn a_jpeg_saved_at_its_own_quality_goes_by_the_nearest_step() {
+    let out = join(&tmp("jpeg-sampling-own"), "a.jpg");
+    for (own, given, subsampled) in [(54u8, json!(null), true), (57, json!(null), false), (57, json!(6), true), (54, json!(7), false)] {
+        let mut s = session(40, 30, 8);
+        std::sync::Arc::make_mut(s.active_mut().unwrap().doc_mut()).file_encoding.jpeg_quality = Some(own);
+        s.execute("file.saveACopy", json!({"path": out, "quality": given})).unwrap();
+        let factors = jpeg_sampling_factors(&std::fs::read(&out).unwrap());
+        assert_eq!(factors[0] > factors[1], subsampled, "own quality {own}, given {given}: {factors:?}");
     }
 }
 

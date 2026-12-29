@@ -34,9 +34,9 @@ mod size_readout;
 /// The highest quality on Photoshop's JPEG scale.
 pub const MAX_QUALITY: u8 = 12;
 
-/// Whether OK at step `quality` (0–12) writes the colour subsampled: below 7, as at the step's
-/// encoder quality. An opened JPEG left on its own step keeps its exact quality, which can sit just
-/// under the switch at 59 (55 to 58 are shown as 7), so the dialog goes by the step it shows.
+/// Whether a save at step `quality` (0–12) writes the colour subsampled: below 7. One that keeps an
+/// opened JPEG's own exact quality goes by the step that is shown for it
+/// ([`photocraft_engine::file_cmds::jpeg_own_chroma_subsampled`]).
 pub(crate) fn subsampled_at(quality: u8) -> bool {
     photocraft_engine::file_cmds::jpeg_chroma_subsampled(photocraft_engine::file_cmds::jpeg_quality(f64::from(quality)))
 }
@@ -55,6 +55,7 @@ impl JpegChoice {
     pub fn apply(self, settings: ExportSettings) -> ExportSettings {
         ExportSettings {
             jpeg_quality: self.quality.map(|q| photocraft_engine::file_cmds::jpeg_quality(f64::from(q))).or(settings.jpeg_quality),
+            jpeg_chroma_subsampling: self.quality.map(subsampled_at).or(settings.jpeg_chroma_subsampling),
             jpeg_format: self.format,
             ..settings
         }
@@ -115,8 +116,7 @@ pub fn recorded_choice(params: &Value, cmd: &str) -> Result<Option<JpegChoice>, 
 
 /// The 0–12 quality nearest an encoder quality (1–100), the inverse of the engine's mapping.
 pub fn quality_from_percent(q: u32) -> u8 {
-    let q = f64::from(q.clamp(1, 100));
-    ((q - 1.0) / 99.0 * f64::from(MAX_QUALITY)).round() as u8
+    photocraft_engine::file_cmds::jpeg_quality_step(u8::try_from(q).unwrap_or(100))
 }
 
 /// Where the prompt starts.
@@ -329,7 +329,6 @@ pub(crate) fn finish(app: &mut PhotocraftApp, ctx: &egui::Context, save: ParkedS
     if own.is_some() {
         settings.jpeg_quality = own;
     }
-    settings.jpeg_chroma_subsampling = Some(subsampled_at(quality));
     let copy = save.copy_now(app);
     let ParkedSave { doc, path, record, .. } = save;
     app.write_answered_save(ctx, doc, path, &settings, copy, (record, step));
@@ -411,8 +410,8 @@ mod tests {
 
     /// The colour of an RGB JPEG is subsampled below quality 7 and kept at full resolution from 7
     /// up, as the reference application's Save As writes it, whatever the Format Option. A save
-    /// at an exact encoder quality (`app.save`'s `qualityPercent`, a script saving an opened JPEG at
-    /// its own quality) takes the same switch, at 59, what quality 7 maps to.
+    /// at an exact encoder quality (`app.save`'s `qualityPercent`) takes the same switch, at 59, what
+    /// quality 7 maps to.
     #[test]
     fn quality_seven_keeps_the_colour_at_full_resolution() {
         let doc = photocraft_doc::Document::with_background(
