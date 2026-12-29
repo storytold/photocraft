@@ -10,7 +10,7 @@ use photocraft_algo::selection as sel;
 use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::{Document, Layer, LayerContent, LayerId, LayerMask, SmartObject, SmartSource};
 use photocraft_geom::Rect;
-use photocraft_raster::{from_rgba_into, to_rgba};
+use photocraft_raster::{Surface, from_rgba_into, to_rgba};
 use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, color_param, layer_param};
@@ -124,8 +124,16 @@ pub fn step_key(s: &Session, what: &str) -> String {
 /// Quick Mask or the layer mask (`Session::execute` fills that in from the Channels panel), that
 /// grayscale surface is rewritten instead, as the core filters do (#935). With `whole` the whole
 /// canvas is rewritten: `f` still gets the selection coverage, and every pixel takes its result
-/// in full.
-fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl FnOnce(Rect, &mut [[f32; 4]], &[f32])) -> Result<Value> {
+/// in full. `stored` runs first, with the same coverage and the selection to mix its result by: when
+/// it changes the surface's own channels itself and returns true, `f` does not run.
+fn map_pixels_in(
+    s: &mut Session,
+    label: &str,
+    p: &Value,
+    whole: bool,
+    stored: impl FnOnce(&mut Surface, Rect, &[f32], Option<&Surface>) -> bool,
+    f: impl FnOnce(Rect, &mut [[f32; 4]], &[f32]),
+) -> Result<Value> {
     let id = layer_param(s, p)?;
     let channel = crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels;
     s.edit(label, |doc, _| {
@@ -146,15 +154,20 @@ fn map_pixels_in(s: &mut Session, label: &str, p: &Value, whole: bool, f: impl F
         if area.is_empty() {
             return Ok(());
         }
+        let w = area.width() as usize;
+        let count = w * area.height() as usize;
+        let cover: Vec<f32> = match &selection {
+            Some(m) => (0..count).map(|i| m.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0)).collect(),
+            None => vec![1.0; count],
+        };
+        if stored(surf, area, &cover, selection.as_ref().filter(|_| !whole)) {
+            surf.prune();
+            return Ok(());
+        }
         let fmt = surf.format();
         let n = fmt.channels();
         let mut raw = surf.read_region(area);
         let orig: Vec<[f32; 4]> = raw.chunks_exact(n).map(|p| to_rgba(&fmt, p)).collect();
-        let w = area.width() as usize;
-        let cover: Vec<f32> = match &selection {
-            Some(m) => (0..orig.len()).map(|i| m.sample_channel(area.x0 + (i % w) as i32, area.y0 + (i / w) as i32, 0)).collect(),
-            None => vec![1.0; orig.len()],
-        };
         let mut px = orig.clone();
         f(area, &mut px, &cover);
         let mut enc = [0.0f32; 8];
@@ -337,7 +350,8 @@ pub fn equalize_needs_selected_area_only(s: &Session, p: &Value) -> Result<bool>
 }
 
 /// Histogram equalization, like Photoshop's: one CDF over the R, G and B values of
-/// the selected pixels, applied to every channel. With a selection, `selectedAreaOnly: false`
+/// the selected pixels, applied to every channel. A CMYK or Lab layer goes by its own
+/// channels ([`equalize_stored`]). With a selection, `selectedAreaOnly: false`
 /// applies the selection's mapping to the layer within the canvas (Photoshop's Equalize Entire
 /// Image Based On Selected Area).
 fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
@@ -358,52 +372,79 @@ fn equalize(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     let depth = s.active().ok_or(EngineError::NoDocument)?.doc.depth;
-    map_pixels_in(s, "Equalize", p, whole, |_, px, cover| equalize_pixels(px, cover, depth))
+    map_pixels_in(s, "Equalize", p, whole, equalize_stored, |_, px, cover| equalize_pixels(px, cover, depth))
+}
+
+/// [`equalize`] on the stored channels of `area` in a CMYK or Lab surface, with no trip through RGB (#30383): the four inks
+/// share one table, and in Lab only the lightness changes. `cover` weighs the pixels in the histogram, `mix` mixes the
+/// result with the pixels before. `false`, with nothing changed, for any other colour model.
+pub(crate) fn equalize_stored(surf: &mut Surface, area: Rect, cover: &[f32], mix: Option<&Surface>) -> bool {
+    use photocraft_color::ColorMode;
+    let fmt = surf.format();
+    let equalized = match fmt.mode {
+        ColorMode::Cmyk => 4,
+        ColorMode::Lab => 1,
+        _ => return false,
+    };
+    // CMYK stores ink; the table goes from dark to light.
+    let tone = |v: f32| if fmt.mode == ColorMode::Cmyk { 1.0 - v } else { v };
+    let raw = surf.read_region(area);
+    let counted = raw.chunks_exact(fmt.channels()).zip(cover).filter(|(px, k)| **k > 0.0 && (!fmt.alpha || px.last().is_some_and(|a| *a > 0.0)));
+    let Some(table) = equalize_table(counted.flat_map(|(px, _)| px.iter().take(equalized)).map(|v| tone(*v)), fmt.sample) else { return true };
+    let out = crate::pixels::adjusted_channels(surf, area, mix, |channels| {
+        for v in channels.iter_mut().take(equalized) {
+            *v = tone(table[level(tone(*v))]);
+        }
+    });
+    surf.write_region(area, &out);
+    true
 }
 
 /// [`equalize`] on straight RGBA pixels with a coverage weight each (also run as a smart filter),
 /// in a document of bit depth `depth`.
 pub(crate) fn equalize_pixels(px: &mut [[f32; 4]], cover: &[f32], depth: photocraft_color::SampleType) {
-    {
-        let mut hist = [0f64; 256];
-        for (p, &k) in px.iter().zip(cover) {
-            if k > 0.0 && p[3] > 0.0 {
-                for &v in &p[..3] {
-                    hist[(v.clamp(0.0, 1.0) * 255.0).round() as usize] += 1.0;
-                }
-            }
+    let counted = px.iter().zip(cover).filter(|(p, k)| **k > 0.0 && p[3] > 0.0);
+    let Some(table) = equalize_table(counted.flat_map(|(p, _)| &p[..3]).copied(), depth) else { return };
+    for v in px.iter_mut().flat_map(|p| &mut p[..3]) {
+        *v = table[level(*v)];
+    }
+}
+
+/// The histogram bin of a value: 256 of them at every depth (like Photoshop).
+fn level(v: f32) -> usize {
+    (v.clamp(0.0, 1.0) * 255.0).round() as usize
+}
+
+/// What each [`level`] becomes when the histogram of `values` is spread evenly; `None` without values.
+fn equalize_table(values: impl Iterator<Item = f32>, depth: photocraft_color::SampleType) -> Option<[f32; 256]> {
+    let mut hist = [0f64; 256];
+    for v in values {
+        hist[level(v)] += 1.0;
+    }
+    let total: f64 = hist.iter().sum();
+    if total == 0.0 {
+        return None;
+    }
+    let first = hist.iter().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+    let mut lut = [0f32; 256];
+    let mut acc = 0.0;
+    if depth == photocraft_color::SampleType::U8 {
+        let last = hist.iter().rev().copied().find(|v| *v > 0.0).unwrap_or(0.0);
+        // Stretch the distance between the centres of the first and last occupied bins.
+        let span = total - (first + last) / 2.0;
+        for (i, h) in hist.iter().enumerate() {
+            let midpoint = acc + h / 2.0;
+            lut[i] = if span > 0.0 { ((midpoint - first / 2.0) / span).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
+            acc += h;
         }
-        let total: f64 = hist.iter().sum();
-        if total == 0.0 {
-            return;
-        }
-        let first = hist.iter().copied().find(|v| *v > 0.0).unwrap_or(0.0);
-        let mut lut = [0f32; 256];
-        let mut acc = 0.0;
-        if depth == photocraft_color::SampleType::U8 {
-            let last = hist.iter().rev().copied().find(|v| *v > 0.0).unwrap_or(0.0);
-            // Stretch the distance between the centres of the first and last occupied bins.
-            let span = total - (first + last) / 2.0;
-            for (i, h) in hist.iter().enumerate() {
-                let midpoint = acc + h / 2.0;
-                lut[i] = if span > 0.0 { ((midpoint - first / 2.0) / span).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
-                acc += h;
-            }
-        } else {
-            // 16 and 32 bits keep the table that maps each bin by the end of its histogram step.
-            for (i, h) in hist.iter().enumerate() {
-                acc += h;
-                lut[i] = if total > first { ((acc - first) / (total - first)).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
-            }
-        }
-        // Same 256 bins as the histogram, at every depth (like Photoshop).
-        let map = |v: f32| lut[(v.clamp(0.0, 1.0) * 255.0).round() as usize];
-        for p in px.iter_mut() {
-            for v in &mut p[..3] {
-                *v = map(*v);
-            }
+    } else {
+        // 16 and 32 bits keep the table that maps each bin by the end of its histogram step.
+        for (i, h) in hist.iter().enumerate() {
+            acc += h;
+            lut[i] = if total > first { ((acc - first) / (total - first)).clamp(0.0, 1.0) as f32 } else { i as f32 / 255.0 };
         }
     }
+    Some(lut)
 }
 
 // ---------- transform presets ----------
@@ -2107,3 +2148,6 @@ mod reveal_all_fill_tests;
 #[cfg(test)]
 #[path = "equalize_formula_tests.rs"]
 mod equalize_formula_tests;
+#[cfg(test)]
+#[path = "equalize_native_channels_tests.rs"]
+mod equalize_native_channels_tests;
