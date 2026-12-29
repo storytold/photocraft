@@ -17,20 +17,25 @@ fn type_density(h: &mut Harness<'_, Box<PhotocraftApp>>, value: &str) {
     h.run_steps(4);
 }
 
-/// #25854: a Filter preset pick, a Color Picker OK and Density edits on one Photo Filter layer are one History step,
+/// #25854: a Density edit, a Filter preset pick, a Color Picker OK and another Density edit on one Photo Filter layer are one History step,
 /// and one Undo restores the layer from before the first of them.
 #[test]
-fn photo_filter_preset_pick_colour_ok_and_density_edits_are_one_history_step() {
+fn photo_filter_density_preset_pick_and_colour_ok_are_one_history_step() {
     let mut h = app_harness("photoFilter", "rgb", 8);
     let original: Adjustment = layer(&h).1;
     let history = history_len(&h);
+
+    type_density(&mut h, "60");
+    let typed = layer(&h).1;
+    assert_ne!(typed, original, "typing changed the density");
+    assert_eq!(history_len(&h), history + 1, "typing is a History step");
 
     h.get_by_role_and_label(Role::ComboBox, "Filter").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::ListBoxOption, "Cooling Filter (80)").click();
     h.run_steps(4);
-    assert_ne!(layer(&h).1, original, "the pick changed the filter");
-    assert_eq!(history_len(&h), history + 1, "the pick is a History step");
+    assert_ne!(layer(&h).1, typed, "the pick changed the filter");
+    assert_eq!(history_len(&h), history + 1, "the pick joins the Density step");
 
     h.get_by_role_and_label(Role::RadioButton, "Color").click();
     h.run_steps(3);
@@ -40,14 +45,14 @@ fn photo_filter_preset_pick_colour_ok_and_density_edits_are_one_history_step() {
     crate::dialogs::confirm(h.state_mut(), &ctx, picker).expect("OK is enabled");
     h.run_steps(4);
     assert_eq!(photo_filter_color(&layer(&h).1), [0.0, 1.0, 0.0]);
-    assert_eq!(history_len(&h), history + 1, "the colour joins the pick's step");
+    assert_eq!(history_len(&h), history + 1, "the colour joins it too");
 
-    for value in ["30", "55", "70"] {
-        type_density(&mut h, value);
-    }
-    assert_eq!(history_len(&h), history + 1, "Density edits join the same step");
+    let coloured = layer(&h).1;
+    type_density(&mut h, "55");
+    assert_ne!(layer(&h).1, coloured, "typing changed the density");
+    assert_eq!(history_len(&h), history + 1, "and so does the next Density edit");
 
     h.state_mut().run("edit.undo", serde_json::json!({})).unwrap();
     h.run_steps(4);
-    assert_eq!(layer(&h).1, original, "one Undo restored the layer from before the pick");
+    assert_eq!(layer(&h).1, original, "one Undo restored the layer from before them all");
 }

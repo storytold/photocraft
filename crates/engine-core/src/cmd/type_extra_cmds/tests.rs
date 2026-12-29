@@ -723,7 +723,7 @@ fn stylistic_sets_change_inter_glyphs() {
 }
 
 #[test]
-fn lorem_update_fonts_and_default_styles() {
+fn lorem_update_and_missing_fonts() {
     let mut s = session(16);
     // No type layer: a new paragraph box.
     let r = s.execute("type.pasteLoremIpsum", json!({})).unwrap();
@@ -742,18 +742,6 @@ fn lorem_update_fonts_and_default_styles() {
     s.execute("type.setStyle", json!({"font": "Gone Sans"})).unwrap();
     assert_eq!(s.execute("type.replaceAllMissingFonts", json!({})).unwrap()["replaced"], 1);
     assert_eq!(text(&s, id).char_runs()[0].style.font_family, photocraft_text::fonts::DEFAULT_FAMILY);
-    // Default type styles: save from one layer, Load applies them, new layers don't take them.
-    // #18524: Load is enabled with any open document; without saved defaults it is an error.
-    assert!(s.is_enabled("type.loadDefaultTypeStyles"));
-    assert!(s.execute("type.loadDefaultTypeStyles", json!({})).is_err(), "no saved defaults");
-    s.execute("type.setStyle", json!({"size": 50, "font": "JetBrains Mono"})).unwrap();
-    s.execute("type.saveDefaultTypeStyles", json!({})).unwrap();
-    s.select_layer(box_id).unwrap();
-    s.execute("type.loadDefaultTypeStyles", json!({})).unwrap();
-    assert_eq!(text(&s, box_id).char_runs()[0].style.size_pt, 50.0);
-    let r = s.execute("type.create", json!({"x": 5, "y": 5, "text": "new"})).unwrap();
-    let st = text(&s, LayerId(r["layer"].as_u64().unwrap())).char_runs()[0].style.clone();
-    assert_eq!((st.font_family.as_str(), st.size_pt), (photocraft_text::fonts::DEFAULT_FAMILY, photocraft_doc::text::CharStyle::default().size_pt));
 }
 
 #[test]

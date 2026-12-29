@@ -6,7 +6,7 @@
 use craft::behavior::geometry::quad::BoxState;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::behavior::{ColumnWidth, EditEvent, EditEvents, IconId, Mixed, RulerUnits, Ticks};
-use craft::draw::ui::{SizeUnit, TransformFields, TransformGroups, TransformRow};
+use craft::draw::ui::{SizeUnit, TransformField, TransformFields, TransformGroups, TransformRow};
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::canvas::{CanvasRulers, RulerText};
 use craft::ui::contract::{Bind, Entry, MemoKey, MemoProps, MemoView, Props as _, Show as _, ShowContainer as _, Sizing};
@@ -14,8 +14,8 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::{Grid, Row};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::UnitKind;
 use craft::ui::sections::Section;
-use photocraft_algo::transform::Homography;
 use photocraft_doc::{Layer, LayerContent, LayerId, LiveShape};
 use photocraft_engine::prefs::Unit;
 use photocraft_geom::Interpolation;
@@ -34,7 +34,7 @@ const ONE_COLUMN: &[ColumnWidth] = &[ColumnWidth::fill(1.0)];
 /// `edit.transform` params that scale the content box `b` = [x0, y0, x1, y1] to `w` x `h`, keeping
 /// the top-left corner (Photoshop's Properties W/H fields), or `layer.translate` params for X/Y.
 /// `tol` is the smallest change, in px, that counts as an edit (see [`edit_tolerance`]).
-pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>, linked: bool, tol: f32) -> Option<Value> {
+pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f64>, h: Option<f64>, linked: bool, tol: f64) -> Option<Value> {
     // Keep the transform geometry in f64. Rounding the linked W/H ratio and
     // quad corners to f32 can introduce a tiny anisotropic scale, which makes
     // a diagonal live ArrowLine lose its editable parameters after resizing.
@@ -42,7 +42,8 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
     if !bw.is_finite() || !bh.is_finite() || bw <= 0.0 || bh <= 0.0 {
         return None;
     }
-    let (mut nw, mut nh) = (w.map(f64::from).unwrap_or(bw).max(1.0), h.map(f64::from).unwrap_or(bh).max(1.0));
+    // Only a dimension the user typed is held to the 1 px minimum; an unedited one keeps its own (maybe subpixel) size.
+    let (mut nw, mut nh) = (w.map_or(bw, |v| v.max(1.0)), h.map_or(bh, |v| v.max(1.0)));
     if linked {
         if w.is_some() {
             nh = (nw * bh / bw).max(1.0);
@@ -50,7 +51,7 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
             nw = (nh * bw / bh).max(1.0);
         }
     }
-    if (nw - bw).abs() < f64::from(tol) && (nh - bh).abs() < f64::from(tol) {
+    if (nw - bw).abs() < tol && (nh - bh).abs() < tol {
         return None;
     }
     let (x0, y0) = (b[0], b[1]);
@@ -58,27 +59,40 @@ pub fn transform_params(layer: u64, b: [f64; 4], w: Option<f32>, h: Option<f32>,
     Some(json!({"layer": layer, "rect": b, "quad": quad}))
 }
 
+/// Half the last decimal a field shows in `unit`, in that unit. At least `least` decimals count: the pixel field shows
+/// none, yet a shape 400.25 px wide typed as 400 is an edit.
+fn half_step(unit: Unit, least: usize) -> f64 {
+    let decimals = (*unit_kind(unit).decimals().end()).max(least);
+    0.5 / 10f64.powi(decimals as i32)
+}
+
 /// The smallest W/H change, in px, that counts as an edit. A pixel frame is whole pixels: under
 /// half a pixel is noise. A shape's path is fractional and is scaled to exactly the typed size,
 /// so anything past the field's own rounding (half its last shown decimal) is an edit: 400.25 px
 /// typed as 400 applies, while focusing and leaving the field (which re-reads its rounded text)
-/// doesn't. `step_px` is one shown decimal step of the ruler unit, in px.
-fn edit_tolerance(layer: &Layer, step_px: f64) -> f32 {
+/// doesn't. `step_px` is the field's [`half_step`], in px. The
+/// millionth over it covers only the float error of a value right on the half step: the next value the field
+/// can show may be barely more than half a step away.
+fn edit_tolerance(layer: &Layer, step_px: f64) -> f64 {
     match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => (step_px as f32 + 1e-3).min(0.5),
+        LayerContent::Shape(sh) if !sh.path.inverted => (step_px * (1.0 + 1e-6)).min(0.5),
         _ => 0.5,
     }
 }
 
+/// An outline no wider or higher than this, in px, is flat: the points computed along a straight curve miss its line
+/// by a rounding error, which is no size to scale from.
+pub(crate) const FLAT: f64 = 1e-6;
+
 /// The box the Transform fields show and edit, [x0, y0, x1, y1]: the layer's pixel frame `px`,
-/// or for a shape its path's geometry, as Photoshop's Properties shows it, without the pixels its
-/// stroke adds around it; W/H then scale the path to exactly the typed size.
+/// or for a shape its outline, without the handles that reach past the curve (#33438) and without
+/// the pixels its stroke adds around it; W/H then scale the path to exactly the typed size.
 pub(crate) fn frame(layer: &Layer, px: photocraft_geom::Rect) -> [f64; 4] {
     let path = match &layer.content {
-        LayerContent::Shape(sh) if !sh.path.inverted => sh.path.control_bounds().filter(|c| c.2 > c.0 && c.3 > c.1),
+        LayerContent::Shape(sh) if !sh.path.inverted => crate::vector_ui::outline_bounds(&sh.path).filter(|b| b.width() > FLAT && b.height() > FLAT),
         _ => None,
     };
-    path.map_or([f64::from(px.x0), f64::from(px.y0), f64::from(px.x1), f64::from(px.y1)], |c| [c.0, c.1, c.2, c.3])
+    path.map_or([f64::from(px.x0), f64::from(px.y0), f64::from(px.x1), f64::from(px.y1)], |b| [b.x0, b.y0, b.x1, b.y1])
 }
 
 /// A live line's Transform box (#13265): the box before the transform, `length` x `thickness` at
@@ -115,6 +129,59 @@ pub(crate) fn line_row(layer: &Layer, corner: [f64; 2]) -> Option<(Rect, Transfo
     Some((rect, TransformRow::new(BoxState::new(quad, Point::new(corner[0], corner[1])), 0.0), live.clone()))
 }
 
+/// The units menu of the Transform fields, in the reference application's order.
+const FIELD_UNITS: [Unit; 6] = [Unit::Pixels, Unit::Inches, Unit::Centimeters, Unit::Millimeters, Unit::Points, Unit::Picas];
+
+/// The units picked from the Transform fields' own menus (#25388): each changes how its one field shows, in every layer
+/// and document. They stand over the Units & Rulers unit they were picked under; once that changes, all fields follow
+/// it again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FieldUnits {
+    /// The Units & Rulers unit the picks were made under.
+    under: Unit,
+    /// The unit picked for W, H, X and Y.
+    picked: [Option<Unit>; 4],
+}
+
+impl FieldUnits {
+    /// The units W, H, X and Y show in while the Units & Rulers unit is `rulers`.
+    fn shown(self, rulers: Unit) -> [Unit; 4] {
+        if self.under == rulers { self.picked.map(|unit| unit.unwrap_or(rulers)) } else { [rulers; 4] }
+    }
+
+    /// Drops the picks once the Units & Rulers unit is no longer the one they were made under, so that going back to
+    /// that unit does not bring them back.
+    fn follow(&mut self, rulers: Unit) {
+        if self.under != rulers {
+            *self = Self { under: rulers, picked: [None; 4] };
+        }
+    }
+
+    /// Takes the pick a field's menu reported.
+    fn pick(&mut self, rulers: Unit, (field, kind): (TransformField, UnitKind)) {
+        let at = match field {
+            TransformField::W => 0,
+            TransformField::H => 1,
+            TransformField::X => 2,
+            TransformField::Y => 3,
+            _ => return,
+        };
+        let Some(unit) = FIELD_UNITS.into_iter().find(|&unit| unit_kind(unit) == kind) else { return };
+        self.follow(rulers);
+        self.picked[at] = Some(unit);
+    }
+}
+
+/// The rows of the Transform fields' units menu. None while a transform box is `boxed`: a right-click then opens no menu,
+/// not the text one either.
+fn field_unit_entries(boxed: bool) -> Vec<Entry<UnitKind>> {
+    if boxed {
+        return Vec::new();
+    }
+    let names = [tl!("Pixels"), tl!("Inches"), tl!("Centimeters"), tl!("Millimeters"), tl!("Points"), tl!("Picas")];
+    FIELD_UNITS.into_iter().zip(names).map(|(unit, name)| Entry::new(unit_kind(unit), name)).collect()
+}
+
 /// The Units & Rulers unit, the document's resolution and the points per inch: what a length shown in
 /// the rulers' unit needs.
 fn ruler_unit(app: &PhotocraftApp) -> (Unit, f64, f64) {
@@ -126,6 +193,11 @@ fn ruler_unit(app: &PhotocraftApp) -> (Unit, f64, f64) {
 /// The framework's text for lengths in `unit` along an axis `extent` px long (the 100% of percent).
 fn ruler_text(unit: Unit, dpi: f64, ppi: f64, extent: f64) -> RulerText {
     RulerText::new(RulerUnits::new(unit.from_px(1.0, dpi, extent, ppi), Ticks::decimal(unit == Unit::Pixels)), unit_kind(unit))
+}
+
+/// The texts of W, H, X and Y, each in its own unit, in a document of `dw` x `dh` px.
+fn field_texts([w, h, x, y]: [Unit; 4], dpi: f64, ppi: f64, dw: f64, dh: f64) -> [RulerText; 4] {
+    [ruler_text(w, dpi, ppi, dw), ruler_text(h, dpi, ppi, dh), ruler_text(x, dpi, ppi, dw), ruler_text(y, dpi, ppi, dh)]
 }
 
 /// The width and height of a row's box.
@@ -157,10 +229,19 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
         return;
     }
     let (dx, dy) = (dx.round() as i32, dy.round() as i32);
-    if dx != 0 || dy != 0 {
-        let params = crate::move_ui::pattern_wrap(app, json!({"layer": layer.id.0, "dx": dx, "dy": dy}));
-        run(app, "layer.translate", params);
+    if dx == 0 && dy == 0 {
+        return;
     }
+    // `nest`: a move by hand keeps a smart object's pixels, so the fields land on what was typed (#28338).
+    let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
+    // A smart object moved here is the reference's one "Free Transform" step (#31368). It is the same move as for any
+    // other layer (canvas, linked layers, locks, hidden layers); only the step's name differs. A move that wraps the
+    // pattern preview stays "Move".
+    if matches!(layer.content, LayerContent::Smart(_)) && !crate::view_cmds::pattern_preview_on(app) {
+        params["stepName"] = json!("Free Transform");
+    }
+    let params = crate::move_ui::pattern_wrap(app, params);
+    run(app, "layer.translate", params);
 }
 
 /// The live line of layer `id` as it is now, read again after an edit of the same pass.
@@ -176,15 +257,15 @@ fn current_line(app: &PhotocraftApp, id: LayerId) -> Option<LiveShape> {
 /// [`line_frame_scale`](photocraft_engine::vector_cmds::line_frame_scale), one "Scale Paths" step;
 /// X / Y move it. The angle only shows the line's (typed angles were not measured), and a
 /// mirrored, zero or non-finite size is no edit.
-fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol: (f64, f64), events: &EditEvents<TransformRow>) {
     for event in events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
             continue;
         };
         let (bw, bh) = box_size(before);
         let (aw, ah) = box_size(after);
-        let w_changed = (aw - bw).abs() >= f64::from(tol.0);
-        let h_changed = (ah - bh).abs() >= f64::from(tol.1);
+        let w_changed = (aw - bw).abs() >= tol.0;
+        let h_changed = (ah - bh).abs() >= tol.1;
         let parts = after.state.parts(rect, after.skew_v);
         let mirrored = !(parts.w > 0.0 && parts.h > 0.0);
         if (w_changed || h_changed)
@@ -212,7 +293,7 @@ fn apply_line_transform(app: &mut PhotocraftApp, layer: &Layer, rect: Rect, tol:
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
-fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f32, f32), events: &EditEvents<TransformRow>) {
+fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f64, f64), events: &EditEvents<TransformRow>) {
     // While a transform box is open the section is a read-out ([`transform_section`]): an edit here would change the
     // layer under the box, which holds its own copy, and Done or Cancel would then mix the two.
     if app.ui.transform.is_some() {
@@ -224,12 +305,12 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
         };
         let (bw, bh) = box_size(before);
         let (aw, ah) = box_size(after);
-        let w_changed = (aw - bw).abs() >= f64::from(tol.0);
-        let h_changed = (ah - bh).abs() >= f64::from(tol.1);
+        let w_changed = (aw - bw).abs() >= tol.0;
+        let h_changed = (ah - bh).abs() >= tol.1;
         if w_changed || h_changed {
             // Linked, the typed side carries the other one along.
-            let w = w_changed.then_some(aw as f32);
-            let h = (h_changed && !(linked && w.is_some())).then_some(ah as f32);
+            let w = w_changed.then_some(aw);
+            let h = (h_changed && !(linked && w.is_some())).then_some(ah);
             let tolerance = match (w, h) {
                 (Some(_), None) => tol.0,
                 (None, Some(_)) => tol.1,
@@ -245,6 +326,36 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
     }
 }
 
+/// Follows the Properties › Transform fields' hold on the keyboard while a transform box is open ([`follow_transform_hold`])
+/// and, while it lasts, takes Ctrl/Cmd+A, the digits and Tab for the panel (#25387): no widget has the focus after a click
+/// in the fields, so these keys would select all, set an opacity and hide the panels behind the box. Every other key keeps
+/// what it does.
+pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    use craft::keymap::{Chord, Key, Mods};
+    const DIGITS: [Key; 10] = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+    // Here because it runs in every pass, also while Properties is hidden (#25388).
+    app.ui.properties_field_units.follow(app.session.prefs().units_and_rulers.rulers);
+    follow_transform_hold(app, ctx);
+    let here = app.properties_transform_rect.is_some_and(|(viewport, ..)| viewport == ctx.viewport_id());
+    // A capture takes the key from every widget, so none is made while one has the focus or a dialog or popup is open.
+    // It lasts until the window's next input and is made again in each pass of the hold.
+    if !app.properties_transform_holds_enter || !here || app.dialog_open() || ctx.any_popup_open() || ctx.memory(|m| m.focused()).is_some() {
+        return;
+    }
+    let owner = egui::Id::unique("photocraft-properties-transform-keys");
+    for chord in [Chord::new(Mods::CMD, Key::A), Chord::plain(Key::Tab)].into_iter().chain(DIGITS.map(Chord::plain)) {
+        craft::ui::runtime::keys::capture(ctx, owner, chord);
+    }
+    // A key of this pass (Escape cancelling the box, Shift+Tab hiding the panels) can end the hold after the captures
+    // above were made, and a capture reaches the window's next input hook. One more pass, which makes none, lets the
+    // next key reach the document instead of being withheld by that one. It is asked for only after a key press, so an
+    // idle hold repaints nothing. The runtime's own record of the pass's keys is read, not egui's input: the runtime
+    // takes a bare Escape and Tab out of egui's input and answers them itself.
+    if craft::ui::runtime::keys::keyed(ctx) {
+        ctx.request_repaint();
+    }
+}
+
 /// Keeps track of whether a Properties › Transform field click holds Enter while a transform box
 /// is open (#18645). Clicking inside the section's fields keeps Enter in the panel without putting
 /// a caret in them; clicking anywhere else, moving keyboard focus outside those fields (also to another
@@ -253,7 +364,7 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
 /// It runs in the pass of every viewport that can be pressed (the main window, each panel body, each floating
 /// document window): the fields' rect is in the coordinates of the viewport that shows them, so only a press of that
 /// viewport can land in it, and a press of any other viewport ends the hold.
-pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Context) {
+fn follow_transform_hold(app: &mut PhotocraftApp, ctx: &egui::Context) {
     // Shift+Tab and Tab hide the panel without a change of the layout.
     let chrome = craft::ui::shell::chrome_state(ctx, egui::ViewportId::ROOT);
     if app.home_screen_up() || app.ui.transform.is_none() || !crate::type_font_preview::panel_shown(app, chrome, "properties") {
@@ -315,7 +426,8 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
     }
 }
 
-/// The Transform section: X, Y, W and H with the aspect link, in the Units & Rulers unit. The reference
+/// The Transform section: X, Y, W and H with the aspect link, in the Units & Rulers unit or the one picked from the
+/// field's right-click menu ([`FieldUnits`]). The reference
 /// point is the box's top-left corner, so W and H scale from it and X and Y are its position.
 ///
 /// A live line (#13265) shows its own rotated box instead ([`line_row`]): W its length, H its
@@ -337,19 +449,20 @@ pub(crate) fn sync_transform_panel_focus(app: &mut PhotocraftApp, ctx: &egui::Co
 fn transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, bb: [f64; 4], type_box: bool) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    // Half the last decimal the fields show: a live line shows two (#13265), so a hundredth of a pixel is an edit.
-    let half = if line_row(layer, [bb[0], bb[1]]).is_some() { 0.005 } else { 0.05 };
-    let step = |extent: f64| (unit.to_px(half, dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
-    let tol = (edit_tolerance(layer, step(dw)), edit_tolerance(layer, step(dh)));
+    // A live line shows at least two decimals (#13265), so a hundredth of a pixel is an edit.
+    let least = if line_row(layer, [bb[0], bb[1]]).is_some() { 2 } else { 1 };
+    let units = app.ui.properties_field_units.shown(unit);
+    let step = |unit: Unit, extent: f64| (unit.to_px(half_step(unit, least), dpi, extent, ppi) - unit.to_px(0.0, dpi, extent, ppi)).abs();
+    let tol = (edit_tolerance(layer, step(units[0], dw)), edit_tolerance(layer, step(units[1], dh)));
     let mut key = MemoKey::new();
-    key.feed_hash(&(layer.id, bb.map(f64::to_bits), format!("{unit:?}"), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
+    key.feed_hash(&(layer.id, bb.map(f64::to_bits), (unit, units), [dpi, ppi, dw, dh].map(f64::to_bits), tol.0.to_bits(), tol.1.to_bits()));
     key.feed_hash(&(app.ui.properties_linked, app.session.prefs.settings_rev(), crate::i18n::current().code()));
     let boxed = app.ui.transform.is_some();
     key.feed_hash(&(boxed, type_box, boxed.then(|| ui.ctx().memory(|m| m.focused()))));
     // A live line shows its own rotated box (#13265): its ends and thickness, which a flip changes while the box
     // around the line stays the same.
     key.feed_hash(&line_row(layer, [bb[0], bb[1]]).map(|(_, _, live)| format!("{live:?}")));
-    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box };
+    let body = TransformBody { key: key.finish(), app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box };
     // The fields' rect is what the view returns: a replay returns it shifted to the section's new place, which a rect
     // saved from inside the run would not be (#18645). `show_panel` keeps it from the panel's own return, in the same way.
     // Only the part the scrolled panel shows takes a click; scrolled out of view the section still exists, so it keeps
@@ -378,10 +491,12 @@ struct TransformBody<'a> {
     bb: [f64; 4],
     #[memo_props(covered_by = "key", reason = "the key holds the unit, the resolution and the points per inch")]
     unit: (Unit, f64, f64),
+    #[memo_props(covered_by = "key", reason = "the key holds each field's unit")]
+    units: [Unit; 4],
     #[memo_props(covered_by = "key", reason = "the key holds the document's size")]
     doc: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds the tolerances")]
-    tol: (f32, f32),
+    tol: (f64, f64),
     #[memo_props(covered_by = "key", reason = "the key holds whether the box is a type layer's changed one")]
     type_box: bool,
 }
@@ -389,9 +504,9 @@ struct TransformBody<'a> {
 /// The Transform section's run: the fields, then the edits they report. It returns where the section's body stands
 /// (`None` for a closed section), which a replay returns moved with the section.
 fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
-    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), doc: (dw, dh), tol, type_box, .. } = body;
+    let TransformBody { app, layer, bb, unit: (unit, dpi, ppi), units, doc: (dw, dh), tol, type_box, .. } = body;
     let (unit, dpi, ppi, dw, dh, bb) = (*unit, *dpi, *ppi, *dw, *dh, *bb);
-    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let [w_text, h_text, x_text, y_text] = field_texts(*units, dpi, ppi, dw, dh);
     let line = line_row(layer, [bb[0], bb[1]]);
     // `TransformGroups` is non-exhaustive: start from none and switch the shown groups on.
     let mut groups = TransformGroups::NONE;
@@ -407,6 +522,7 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
     let is_line = line.is_some();
     let mut unlinked = false;
     let boxed = app.ui.transform.is_some();
+    let entries = field_unit_entries(boxed);
     let greyed = boxed && (*type_box || matches!(layer.content, LayerContent::Shape(_)));
     // Only the fields go greyed or read-only: the section's header (its open and close toggle) stays usable while a
     // box is open. One nesting with or without a box, so the fields keep their ids when a box opens or closes.
@@ -427,7 +543,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
                     .groups(groups)
                     .document(Size::new(dw, dh))
                     .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-                    .size_unit(SizeUnit::length(x_text, y_text));
+                    .size_unit(SizeUnit::length(w_text, h_text))
+                    .length_units(&entries)
+                    .pixels_per_inch(dpi);
                 if is_line {
                     // A line's W, X and Y are rarely whole pixels: show two decimals, as the reference does
                     // (W 223.61, X 399.78, Y 299.56), and keep a unit's own when it has more.
@@ -460,6 +578,9 @@ fn transform_body(body: &mut TransformBody<'_>, ui: &mut egui::Ui) -> Option<egu
         return body;
     }
     let Some((out, flip)) = shown.inner else { return body };
+    if let Some(picked) = out.length_unit_picked {
+        app.ui.properties_field_units.pick(unit, picked);
+    }
     match line {
         Some((rect, ..)) => apply_line_transform(app, layer, rect, *tol, &out.events),
         None => {
@@ -535,19 +656,6 @@ fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     Some([lo(xs), lo(ys), hi(xs), hi(ys)])
 }
 
-/// The corners of `bounds` where a box that opened on the rect `frame` and now has the corners `quad` takes them.
-/// `None` for a box without area, and for a perspective that puts a corner behind its horizon.
-fn carried(bounds: photocraft_geom::Rect, frame: [f64; 4], quad: [Point; 4]) -> Option<[Point; 4]> {
-    let [x0, y0, x1, y1] = [bounds.x0, bounds.y0, bounds.x1, bounds.y1].map(f64::from);
-    if [x0, y0, x1, y1] == frame {
-        return Some(quad);
-    }
-    let map = Homography::rect_to_quad(frame, quad.map(|p| [p.x, p.y]))?;
-    let front = map.front_side(frame);
-    let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
-    corners.iter().all(|&(x, y)| map.w(x, y) * front > 0.0).then(|| corners.map(|(x, y)| Point::from(map.apply(x, y))))
-}
-
 /// The bounds of a changed Free Transform box on this pixel layer or smart object alone, in whole pixels (#17888):
 /// they follow a running drag, and in Warp mode stay those of the box it was entered from. `None` for any other layer,
 /// for a box not changed yet, and for one that moves something else: a mask, a path, the selection's outline or the
@@ -565,11 +673,7 @@ fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     if !whole || t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || t.content_aware.is_some() {
         return None;
     }
-    let mut quad = t.changed_quad()?;
-    // The box frames only what a pixel layer's mask shows; the values are the whole layer's, as before the change.
-    if let LayerContent::Raster(surface) = &layer.content {
-        quad = carried(app.known_painted_bounds(layer, surface), t.rect_array(), quad).unwrap_or(quad);
-    }
+    let quad = t.changed_quad()?;
     let (xs, ys) = (quad.map(|p| p.x), quad.map(|p| p.y));
     let lo = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
     let hi = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
@@ -625,7 +729,7 @@ pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, com
             crate::vector_ui::shape_properties(app, ui, layer.id);
             crate::mask_props_ui::shape_properties(app, ui, layer);
         }
-        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation),
+        LayerContent::Smart(sm) => smart_object_section(app, ui, layer.id, sm.interpolation, sm.sampling()),
         _ => {}
     }
     // Re-read: a section above may have changed the layer (e.g. point to paragraph type).
@@ -665,7 +769,8 @@ pub(crate) fn component_box(app: &PhotocraftApp) -> Option<[f64; 4]> {
 fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: [f64; 4]) {
     let (unit, dpi, ppi) = ruler_unit(app);
     let (dw, dh) = app.session.active().map_or((1.0, 1.0), |s| (f64::from(s.doc.size.width), f64::from(s.doc.size.height)));
-    let (x_text, y_text) = (ruler_text(unit, dpi, ppi, dw), ruler_text(unit, dpi, ppi, dh));
+    let [w_text, h_text, x_text, y_text] = field_texts(app.ui.properties_field_units.shown(unit), dpi, ppi, dw, dh);
+    let entries = field_unit_entries(app.ui.transform.is_some());
     let mut groups = TransformGroups::NONE;
     groups.position = true;
     groups.size = true;
@@ -680,11 +785,16 @@ fn components_transform_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, bb: 
             .groups(groups)
             .document(Size::new(dw, dh))
             .rulers(CanvasRulers::new(x_text, y_text, Point::ZERO))
-            .size_unit(SizeUnit::length(x_text, y_text))
+            .size_unit(SizeUnit::length(w_text, h_text))
+            .length_units(&entries)
+            .pixels_per_inch(dpi)
             .edit_target(target.clone())
             .show(ui)
     });
     let Some(out) = shown.inner else { return };
+    if let Some(picked) = out.length_unit_picked {
+        app.ui.properties_field_units.pick(unit, picked);
+    }
     let linked = app.ui.properties_linked;
     for event in out.events.iter() {
         let (EditEvent::Commit { before: Mixed::Same(before), after, .. } | EditEvent::Set { before: Mixed::Same(before), after, .. }) = event else {
@@ -739,16 +849,17 @@ const SMART_INTERPOLATIONS: [(Interpolation, &str, &str); 3] = [
 /// The Smart Object section: the resampling the placement is rendered with (#12802). The reference application's
 /// Free Transform bar has no Interpolation menu for a smart object, so this is the one place it changes afterwards. A
 /// pick runs `layer.smartObjects.setInterpolation`, which re-renders the object from its source in one undo step;
-/// `current` is the sampler stored on the object. With none stored (a new or imported object) the menu shows Bicubic,
-/// the default, but no entry is picked, so choosing Bicubic is a choice like any other and is stored. The menu is greyed
-/// while Free Transform is open: its Done stores the transform's own sampler on the object, which would undo a pick here.
-fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>) {
+/// `current` is the sampler stored on the object. With none stored the menu shows `drawn`, the one the object was drawn
+/// with (the Image Interpolation preference of then, or Bicubic), but no entry is picked, so choosing it is a choice like
+/// any other and is stored. The menu is greyed while Free Transform is open: its Done draws the object anew.
+fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId, current: Option<Interpolation>, drawn: Interpolation) {
     let entries: Vec<Entry<Option<Interpolation>>> = SMART_INTERPOLATIONS.iter().map(|(i, _, label)| Entry::new(Some(*i), tl!(*label).to_string())).collect();
     let enabled = app.ui.transform.is_none() && app.session.is_enabled(SMART_INTERPOLATION);
+    let unpicked = SMART_INTERPOLATIONS.iter().find(|(i, _, _)| *i == drawn).map_or("Bicubic", |(_, _, label)| label);
     let mut picked = current;
     Section::new(tl!("Smart Object")).show(ui, |ui, _| {
         Field::new(tl!("Interpolation")).enabled(enabled).show(ui, |ui, _| {
-            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!("Bicubic")).enabled(enabled).show(ui);
+            Select::new(tl!("Interpolation"), Bind::bound(&mut picked), &entries).unlisted_label(tl!(unpicked)).enabled(enabled).show(ui);
         });
     });
     if picked != current
@@ -758,11 +869,12 @@ fn smart_object_section(app: &mut PhotocraftApp, ui: &mut egui::Ui, id: LayerId,
     }
 }
 
-/// The Align and Distribute section: the framework's align bar. The align commands are app commands
-/// that `crate::align_bar` states and runs, so the section only shows the bar.
-fn align_and_distribute(app: &PhotocraftApp, ui: &mut egui::Ui) {
+/// The Align and Distribute section: the framework's align bar, then Align To (#10337). The align
+/// commands are app commands that `crate::align_bar` states and runs, with Align To.
+fn align_and_distribute(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     Section::new(tl!("Align and Distribute")).show(ui, |ui, _| {
         crate::align_bar::bar(app, ui);
+        Field::new(tl!("Align To")).show(ui, |ui, _| crate::align_bar::align_to(app, ui));
     });
 }
 
@@ -790,7 +902,7 @@ pub(super) fn combine_shapes(app: &PhotocraftApp, ui: &mut egui::Ui) {
 
 /// Several layers selected with the Background active: Photoshop's Properties keeps Align and
 /// Distribute for the selection there, above the Document properties (#4608).
-pub fn selection_align(app: &PhotocraftApp, ui: &mut egui::Ui) {
+pub fn selection_align(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     align_and_distribute(app, ui);
 }
 
@@ -855,7 +967,16 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
     if actions.is_empty() {
         return;
     }
-    Section::new(tl!("Quick Actions")).show(ui, |ui, _| {
+    // The inspector's widget ids change with the layer. Smart objects share this choice for the session.
+    let key = egui::Id::unique("properties.smart_object.quick_actions.open");
+    let smart = matches!(content, LayerContent::Smart(_));
+    let mut open = true;
+    let mut section = Section::new(tl!("Quick Actions"));
+    if smart {
+        open = ui.ctx().data(|data| data.get_temp(key)).unwrap_or(true);
+        section = section.open(Bind::bound(&mut open));
+    }
+    section.show(ui, |ui, _| {
         let columns = if ui.available_width() >= TWO_COLUMNS_FROM { TWO_COLUMNS } else { ONE_COLUMN };
         Grid::new(columns).label(tl!("Quick Actions")).sizing(Sizing::FillWidth).show(ui, |ui, _| {
             for &(label, id) in &actions {
@@ -863,7 +984,14 @@ fn quick_actions_section(app: &PhotocraftApp, ui: &mut egui::Ui, content: &Layer
             }
         });
     });
+    if smart {
+        ui.ctx().data_mut(|data| data.insert_temp(key, open));
+    }
 }
+
+#[cfg(test)]
+#[path = "quick_actions_collapsed_tests.rs"]
+mod quick_actions_collapsed_tests;
 
 #[cfg(test)]
 mod tests {
@@ -973,6 +1101,28 @@ mod tests {
         assert_eq!(p["quad"][2], json!([110.0, 45.0]));
         assert!(transform_params(7, [10.0, 20.0, 110.0, 70.0], Some(100.0), None, true, 0.5).is_none());
         assert!(transform_params(7, [0.0, 0.0, 0.0, 0.0], Some(5.0), None, true, 0.5).is_none());
+    }
+
+    #[test]
+    fn an_unedited_subpixel_dimension_keeps_its_size() {
+        let b = [100.0, 100.0, 200.0, 100.9];
+        let p = transform_params(7, b, Some(150.0), None, false, 0.05).unwrap();
+        assert_eq!(p["quad"], json!([[100.0, 100.0], [250.0, 100.0], [250.0, 100.9], [100.0, 100.9]]));
+        let b = [100.0, 100.0, 100.9, 200.0];
+        let p = transform_params(7, b, None, Some(150.0), false, 0.05).unwrap();
+        assert_eq!(p["quad"][2], json!([100.9, 250.0]));
+        assert!(transform_params(7, b, None, None, false, 0.05).is_none());
+    }
+
+    #[test]
+    fn a_closed_subpath_with_one_knot_has_no_outline_size() {
+        use photocraft_doc::{Knot, Path, Subpath};
+        use photocraft_geom::Point;
+        let k = Knot::smooth(Point::new(50.0, 50.0), Point::new(10.0, 50.0), Point::new(90.0, 50.0));
+        let mut sub = Subpath::polygon(&[(50.0, 50.0)]);
+        sub.knots = vec![k];
+        let b = crate::vector_ui::outline_bounds(&Path::new(vec![sub])).unwrap();
+        assert_eq!((b.width(), b.height()), (0.0, 0.0), "a lone knot draws no segment");
     }
 
     #[test]
@@ -1157,6 +1307,13 @@ mod path_components_properties_tests;
 #[cfg(test)]
 #[path = "properties_transform_live_tests.rs"]
 mod properties_transform_live_tests;
+#[cfg(test)]
+#[path = "smart_object_position_history_tests.rs"]
+mod smart_object_position_history_tests;
+
+#[cfg(test)]
+#[path = "properties_transform_units_menu_tests.rs"]
+mod properties_transform_units_menu_tests;
 
 #[cfg(test)]
 #[path = "properties_type_transform_greyed_tests.rs"]

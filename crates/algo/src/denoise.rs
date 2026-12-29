@@ -7,9 +7,10 @@
 
 use photocraft_color::ColorMode;
 use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 
 use crate::Ctx;
-use crate::fxutil::{MAXC, box_blur_n, gauss_blur_n, rgba, set_rgba};
+use crate::fxutil::{MAXC, box_blur_n, rgba, set_rgba};
 use crate::image::Image;
 
 pub(crate) struct DenoiseSpec {
@@ -22,10 +23,148 @@ pub(crate) struct DenoiseSpec {
 
 const MAX_LUMA_R: usize = 5;
 const MAX_CHROMA_R: usize = 9;
+/// Passes of Sharpen Details; each reads one pixel further.
+const SHARPEN_PASSES: usize = 3;
+/// Pixels Remove JPEG Artifact reads around each one.
+const BLOCKS_R: usize = 8;
 
-/// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening).
+/// The blocks of a JPEG file are this wide and high.
+const BLOCK: i32 = 8;
+/// Remove JPEG Artifact spreads a step in luma at the border of a block completely up to this size, and not at all from
+/// twice the size on, where it belongs to the picture.
+const BLOCK_STEP: f32 = 12.0 / 255.0;
+/// How much of such a step the pixels on either side take, from the border on.
+const BLOCK_SPREAD: [f32; 4] = [0.5, 0.375, 0.25, 0.125];
+/// A neighbour whose luma differs by this much is on the other side of an edge. Across the border of a block, a step
+/// that [`is_edge_step`] is one already.
+const SAME_AREA: f32 = 45.0 / 255.0;
+
+/// Pixels read beyond an output tile (two box passes per guided filter, plus sharpening and the borders of blocks).
 pub(crate) fn reach() -> f32 {
-    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + 6) as f32
+    (2 * MAX_LUMA_R + 2 * MAX_CHROMA_R + SHARPEN_PASSES + BLOCKS_R) as f32
+}
+
+/// Whether the step between two pixels beside each other is an edge of the picture: twice [`BLOCK_STEP`] or more. The
+/// margin, far below one 16-bit level, keeps a step of just that size from falling short of it by rounding.
+fn is_edge_step(a: f32, b: f32) -> bool {
+    (a - b).abs() >= 2.0 * BLOCK_STEP - 1e-6
+}
+
+/// Spreads the step between the pixels before `behind` and those from there on, `stride` apart, of which `before` and `after`
+/// exist. Only what the step has on top of the slopes beside it counts, so a smooth ramp stays, and never more than the step
+/// itself: an edge one pixel further on is steep too, but there is nothing to spread. The [`BLOCK_STEP`] limits go by the
+/// whole step, so a soft edge with steep sides is not taken for a small one. On each side the spreading stops at the first
+/// pair of neighbours whose step [`is_edge_step`], so the pixels beyond an edge beside the border stay.
+fn spread_step(luma: &mut [f32], behind: usize, stride: usize, before: usize, after: usize) {
+    if before < 2 || after < 2 {
+        return;
+    }
+    let ahead = |i: usize| behind - (i + 1) * stride;
+    let from = |i: usize| behind + i * stride;
+    let [p0, p1, q0, q1] = [ahead(0), ahead(1), behind, behind + stride].map(|at| luma[at]);
+    let whole = q0 - p0;
+    let extra = (whole - ((p0 - p1) + (q1 - q0)) / 2.0).clamp(whole.min(0.0), whole.max(0.0));
+    let step = extra.signum() * extra.abs().min((2.0 * BLOCK_STEP - whole.abs()).max(0.0));
+    let up_to_edge =
+        |count: usize, at: &dyn Fn(usize) -> usize| (1..count.min(BLOCK_SPREAD.len())).find(|&i| is_edge_step(luma[at(i)], luma[at(i - 1)])).unwrap_or(count);
+    let (before, after) = (up_to_edge(before, &ahead), up_to_edge(after, &from));
+    for (i, share) in BLOCK_SPREAD.into_iter().enumerate() {
+        if i < before {
+            luma[ahead(i)] += step * share;
+        }
+        if i < after {
+            luma[from(i)] -= step * share;
+        }
+    }
+}
+
+/// Which of the three rows or columns around the pixel at `at`, counted in the document, lies beyond a border of blocks.
+fn across_border(at: i32) -> Option<usize> {
+    match at.rem_euclid(BLOCK) {
+        0 => Some(0),
+        7 => Some(2),
+        _ => None,
+    }
+}
+
+/// The value halfway between the one at `at` and the mean of its 3 x 3 pixels of about the same luma. `across_row` and
+/// `across_column` are those of the 3 x 3 pixels beyond a border of blocks: one of them does not count where the step at
+/// that border is an edge.
+fn soften_within_area(luma: &[f32], at: usize, width: usize, across_row: Option<usize>, across_column: Option<usize>) -> f32 {
+    let own = luma[at];
+    let (mut sum, mut weights) = (0.0, 0.0);
+    for (i, row) in [at - width, at, at + width].into_iter().enumerate() {
+        for (j, v) in luma[row - 1..=row + 1].iter().enumerate() {
+            // `luma[row]` and `luma[at - 1 + j]` are the pixels on this side of a border from `v`.
+            if across_column == Some(j) && is_edge_step(*v, luma[row]) || across_row == Some(i) && is_edge_step(*v, luma[at - 1 + j]) {
+                continue;
+            }
+            let weight = (1.0 - ((v - own) / SAME_AREA).powi(2)).max(0.0);
+            sum += weight * v;
+            weights += weight;
+        }
+    }
+    (own + sum / weights) / 2.0
+}
+
+/// Remove JPEG Artifact: makes the borders of the 8 x 8 blocks weaker, which are counted from the document's corner, and
+/// keeps edges. `luma` holds the pixels of `win`.
+fn remove_blocks(luma: &mut [f32], win: Rect) {
+    let (w, h) = (win.width() as usize, win.height() as usize);
+    let borders = |from: i32, to: i32| (from..to).filter(|at| at.rem_euclid(BLOCK) == 0).map(move |at| (at - from) as usize);
+    for row in luma.chunks_exact_mut(w) {
+        for x in borders(win.x0, win.x1) {
+            spread_step(row, x, 1, x, w - x);
+        }
+    }
+    for y in borders(win.y0, win.y1) {
+        for x in 0..w {
+            spread_step(luma, y * w + x, w, y, h - y);
+        }
+    }
+    let spread = luma.to_vec();
+    for y in 1..h.saturating_sub(1) {
+        let across_row = across_border(win.y0 + y as i32);
+        for x in 1..w.saturating_sub(1) {
+            let across_column = across_border(win.x0 + x as i32);
+            if across_row.is_some() || across_column.is_some() {
+                luma[y * w + x] = soften_within_area(&spread, y * w + x, w, across_row, across_column);
+            }
+        }
+    }
+}
+
+/// Sharpen Details, `amount` 0 to 1: each pass adds a share of the difference from the mean of the four neighbours.
+/// The passes and the share are fitted to the noise, lines, dots and edges measured for #31741 at 10 to 100 %. The
+/// effect is proportional to the contrast, so a stronger line stays stronger than a fainter one until black or white
+/// cuts it off. Neighbours count by their `alpha`, so this step draws no rim from the hidden colour of transparent pixels.
+fn sharpen_luma(luma: &mut [f32], alpha: Option<&[f32]>, w: usize, h: usize, amount: f32) {
+    let share = 0.95 * amount.powf(2.2);
+    let mut before = vec![0.0f32; luma.len()];
+    for _ in 0..SHARPEN_PASSES {
+        before.copy_from_slice(luma);
+        for (y, row) in luma.chunks_exact_mut(w).enumerate() {
+            let (here, above, below) = (y * w, y.saturating_sub(1) * w, (y + 1).min(h - 1) * w);
+            for (x, v) in row.iter_mut().enumerate() {
+                let middle = before[here + x];
+                let weight = |at: usize| alpha.map_or(1.0, |a| a[at]);
+                if weight(here + x) <= 0.0 {
+                    continue;
+                }
+                let (mut sum, mut weights) = (0.0, 0.0);
+                for at in [above + x, below + x, here + x.saturating_sub(1), here + (x + 1).min(w - 1)] {
+                    let k = weight(at);
+                    if k > 0.0 {
+                        sum += k * (middle - before[at]);
+                        weights += k;
+                    }
+                }
+                if weights > 0.0 {
+                    *v += share * sum / weights;
+                }
+            }
+        }
+    }
 }
 
 /// Shared first and second moments of a guide (two filtered channels).
@@ -131,23 +270,8 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
             }
         }
     }
-    // JPEG deblocking: soften luma across the 8×8 grid lines (document-anchored).
     if spec.jpeg {
-        let orig = yv.clone();
-        for yy in 1..wh.saturating_sub(1) {
-            for xx in 1..ww - 1 {
-                let (dx, dy) = ((win.x0 + xx as i32).rem_euclid(8), (win.y0 + yy as i32).rem_euclid(8));
-                if dx == 0 || dx == 7 || dy == 0 || dy == 7 {
-                    let mut a = 0.0;
-                    for j in 0..3 {
-                        for k in 0..3 {
-                            a += orig[(yy + j - 1) * ww + xx + k - 1];
-                        }
-                    }
-                    yv[yy * ww + xx] = 0.5 * orig[yy * ww + xx] + 0.5 * a / 9.0;
-                }
-            }
-        }
+        remove_blocks(&mut yv, win);
     }
     // Luminance: edge-preserving smoothing; Preserve Details shrinks the regularisation.
     if s > 0.0 {
@@ -166,13 +290,9 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         let eps = (0.01 + 0.05 * col).powi(2);
         guided_chroma(&yv, [&mut c1, &mut c2], ww, wh, r.min(MAX_CHROMA_R), eps, col);
     }
-    // Sharpen Details: unsharp mask on luma.
     if sh > 0.0 {
-        let mut bl = yv.clone();
-        gauss_blur_n(&mut bl, ww, wh, 1, 1.0);
-        for (v, b) in yv.iter_mut().zip(bl) {
-            *v += (*v - b) * sh * 1.2;
-        }
+        let alpha: Option<Vec<f32>> = ctx.alpha.then(|| (0..len).map(|i| src.get(win.x0 + (i % ww) as i32, win.y0 + (i / ww) as i32, n - 1)).collect());
+        sharpen_luma(&mut yv, alpha.as_deref(), ww, wh, sh);
     }
     let mut res = src.crop(out);
     for (i, p) in res.chunks_exact_mut(n).enumerate() {
@@ -201,6 +321,32 @@ pub(crate) fn reduce_noise(src: &Image, out: Rect, ctx: &Ctx, spec: &DenoiseSpec
         }
     }
     res
+}
+
+/// In RGB, weakens the colour part of Reduce Noise's change by the strength of the selection. The mix with the source
+/// that follows weakens all of it by the same strength, so along a soft edge the change of brightness follows the
+/// strength and the change of colour its square, as measured (#31786).
+pub(crate) fn fade_colour_change(data: &mut [f32], t: Rect, sel: &Surface, src: &Image, ctx: &Ctx) {
+    if ctx.mode != ColorMode::Rgb {
+        return;
+    }
+    let (w, mask, step) = (t.width() as usize, sel.read_region(t), sel.channels().max(1));
+    for (i, px) in data.chunks_exact_mut(src.ch.max(1)).enumerate() {
+        let k = mask.get(i * step).copied().unwrap_or(0.0);
+        let [r, g, b, ..] = px else { return };
+        if k <= 0.0 || k >= 1.0 {
+            continue;
+        }
+        let (x, y) = (t.x0 + (i % w) as i32, t.y0 + (i / w) as i32);
+        let change = [*r - src.get(x, y, 0), *g - src.get(x, y, 1), *b - src.get(x, y, 2)];
+        let brightness = 0.299 * change[0] + 0.587 * change[1] + 0.114 * change[2];
+        for (v, change) in [r, g, b].into_iter().zip(change) {
+            let faded = *v - (change - brightness) * (1.0 - k);
+            if faded.is_finite() {
+                *v = faded;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
