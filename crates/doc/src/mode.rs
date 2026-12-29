@@ -67,7 +67,10 @@ impl ColorTable {
 /// the indices are unknown and Color Table falls back to the nearest entry (an opaque one for an
 /// opaque pixel). Recording costs no pixel copy while the layer is unchanged. A save keeps the
 /// indices only while they hold, and an open pairs them with the layer it loads: identical tiles
-/// load as one, so loaded pixels can't prove they are unchanged.
+/// load as one, so loaded pixels can't prove they are unchanged. Indices that no longer hold are
+/// saved as the [marker](Self::unknown) of lost indices, so a reopened document is as unsure of
+/// its pixels' origin as it was (Color Table keeps a clear pixel clear that a black transparent
+/// entry equals).
 #[derive(Clone, Debug, PartialEq, craft_ui_macros::PlainData)]
 pub struct ColorIndices {
     /// The layer the indices are for.
@@ -96,6 +99,14 @@ impl ColorIndices {
             && pixels.format() == self.pixels.format()
             && pixels.tile_count() == self.pixels.tile_count()
             && pixels.tiles().zip(self.pixels.tiles()).all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y))
+    }
+
+    /// The marker that `layer` was indexed once but its indices are unknown now: an empty map of
+    /// another format than the gray 8-bit one the indices have, so it [holds](Self::holds) for no
+    /// pixels, as the indices of a changed layer don't. A save writes it for indices that no
+    /// longer hold, and an open reads it back as it is.
+    pub fn unknown(layer: LayerId) -> Self {
+        ColorIndices { layer, pixels: Surface::new(PixelFormat::GRAYA8), indices: Surface::new(PixelFormat::GRAYA8) }
     }
 
     /// The recorded indices over `r`, one byte per pixel row by row, while they

@@ -309,7 +309,9 @@ fn a_flip_saved_and_reopened_leaves_the_indices_unknown() {
     s.execute("image.imageRotation.flipCanvasHorizontal", json!({})).unwrap();
     let saved = photocraft_io::export(&s.active().unwrap().doc, "pcraft", &Default::default()).unwrap();
     let reopened = photocraft_io::import("wrw.pcraft", &saved.bytes).unwrap();
-    assert!(reopened.document.color_indices.is_none());
+    // What it keeps is the marker of lost indices: it holds for no pixels.
+    let layer = &reopened.document.layers[0];
+    assert!(reopened.document.color_indices.as_ref().is_none_or(|c| !c.holds(layer.id, layer.surface().unwrap())));
     let mut s = crate::session();
     s.add_document(reopened.document, None);
     s.execute("image.mode.colorTable", json!({"entries": {"2": "#00ff00"}})).unwrap();

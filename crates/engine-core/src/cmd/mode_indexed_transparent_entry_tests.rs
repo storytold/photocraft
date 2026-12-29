@@ -166,3 +166,39 @@ fn pixels_color_table_cleared_come_back_when_the_entry_is_removed() {
     assert_eq!(alpha(&s, 1, 1), 1.0, "it comes back");
     assert_eq!(alpha(&s, 3, 3), 0.0, "a pixel that was clear before stays clear");
 }
+
+/// The lost indices are saved too: a document saved after a paint stroke and reopened keeps its clear pixels clear
+/// when Color Table removes a black transparent entry, as the open document does.
+#[test]
+fn a_black_matte_entry_keeps_clear_pixels_clear_after_a_save_and_reopen() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 7, "height": 7, "background": "transparent"})).unwrap();
+    s.edit("setup", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data = photocraft_raster::from_rgba(&fmt, [1.0, 0.0, 0.0, 1.0]);
+        surf.write_region(photocraft_geom::Rect::from_xywh(1, 1, 1, 1), &data);
+        Ok(())
+    })
+    .unwrap();
+    s.execute("image.mode.indexedColor", json!({"palette": "web", "forced": "none", "dither": "none", "transparency": true, "matte": "black"})).unwrap();
+    s.edit("paint", |doc, active| {
+        let surf = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+        let fmt = surf.format();
+        let data = photocraft_raster::from_rgba(&fmt, [0.0, 0.0, 1.0, 1.0]);
+        surf.write_region(photocraft_geom::Rect::from_xywh(5, 5, 1, 1), &data);
+        Ok(())
+    })
+    .unwrap();
+    let saved = photocraft_io::export(&s.active().unwrap().doc, "pcraft", &Default::default()).unwrap();
+    let reopened = photocraft_io::import("black.pcraft", &saved.bytes).unwrap();
+    assert!(reopened.document.color_indices.is_some(), "the loss of the indices is saved");
+    let mut s = crate::session();
+    s.add_document(reopened.document, None);
+    s.execute("image.mode.colorTable", json!({"transparent": null})).unwrap();
+    let alpha = |s: &Session, x, y| s.active().unwrap().doc.layers[0].surface().unwrap().rgba(x, y)[3];
+    assert_eq!(alpha(&s, 3, 3), 0.0, "a clear pixel stays clear");
+    assert_eq!(alpha(&s, 0, 0), 0.0, "the margin stays clear");
+    assert_eq!(alpha(&s, 1, 1), 1.0);
+    assert_eq!(alpha(&s, 5, 5), 1.0);
+}
