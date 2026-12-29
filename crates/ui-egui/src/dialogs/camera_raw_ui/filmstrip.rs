@@ -645,7 +645,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
 /// them back. Never for an automation request (it has no authority over the user's files), and
 /// never deleted for good: a raw without a file, a system without a trash or a move that fails
 /// keeps the file, in a notice. The names moved, and the raws kept.
-fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
+pub(super) fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<RawOpen>) {
     let (mut moved, mut kept) = (Vec::new(), Vec::new());
     for raw in raws {
         if app.automation_input || app.session.authorize.is_some() {

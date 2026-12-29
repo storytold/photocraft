@@ -55,6 +55,7 @@ mod open;
 pub(crate) mod proxy;
 mod save_images;
 mod sidecar;
+mod trash_after_open;
 
 pub use filmstrip::HeldRaw;
 pub use menu::menu;
@@ -67,6 +68,7 @@ use open::{Target, non_defaults};
 use proxy::{ProxyBase, ProxyJob, Retoned, Toned};
 pub(crate) use save_images::RawSave;
 pub use save_images::on_save_event;
+pub(crate) use trash_after_open::Marked;
 
 /// The end of one of RAW Develop's jobs (an open-time re-develop or its final step, a Save Images): handled. `false`
 /// for any other job.
@@ -974,6 +976,7 @@ pub(crate) fn take_with(app: &mut PhotocraftApp, ctx: &egui::Context) -> Option<
         Some(_) => app.raw = None,
         None => {}
     }
+    trash_after_open::settle(app);
     reply
 }
 
@@ -1029,7 +1032,16 @@ fn finish(app: &mut PhotocraftApp, result: &RawDevelopResult) -> Result<Value, S
                 reply
             } else {
                 let tiles = hosted(app).map_or(0, |h| h.workspace().filmstrip().len());
-                filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?
+                let marked = trash_after_open::marked(app, &raw, settings, &original);
+                let selected: Vec<_> = result.selected.iter().filter_map(|at| app.raw_shelf.get(*at)).map(|held| held.raw.document).collect();
+                let mut reply = filmstrip::open_all(app, settings, &raw, &original, (&result.selected, tiles))?;
+                // A raw leaves the filmstrip once it has opened or its background develop has started.
+                let failed = app.raw_shelf.iter().any(|held| selected.contains(&held.raw.document));
+                let not_trashed = trash_after_open::queue(app, marked, failed);
+                if !not_trashed.is_empty() {
+                    reply["notTrashed"] = json!(not_trashed);
+                }
+                reply
             }
         }
         (_, Target::NewFilter(destination)) => {

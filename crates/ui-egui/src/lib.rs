@@ -810,6 +810,8 @@ pub struct PhotocraftApp {
     /// The open-time re-develops (or their Camera Raw steps) running in the background, one per
     /// raw being opened.
     pub(crate) raw_redevelop: Vec<camera_raw_ui::Redevelop>,
+    /// The raws marked for deletion at an Open, until every raw it opens has opened.
+    pub(crate) raw_trash: Vec<camera_raw_ui::Marked>,
     /// RAW Develop's Save Images while its job runs.
     pub(crate) raw_save: Option<camera_raw_ui::RawSave>,
     /// Filter › Adaptive Wide Angle dialog (wide_angle_ui).

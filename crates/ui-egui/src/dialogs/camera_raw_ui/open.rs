@@ -50,7 +50,7 @@ pub struct RawOpen {
     /// The rating and label its sidecar held when the open read it: Open with unchanged settings
     /// writes the sidecar only when the dialog's marks differ from these.
     pub read_marks: photocraft_io::camera_raw_xmp::Marks,
-    /// Marked for deletion in the dialog: Done moves the file to the system's trash.
+    /// Marked for deletion in the dialog: Done and Open move the file to the system's trash.
     pub trash: bool,
     /// Whether the starting settings came from an automatically loaded sidecar.
     pub(super) original_from_sidecar: bool,
@@ -271,7 +271,10 @@ pub(super) fn raw_stage(p: &CameraRaw) -> photocraft_io::raw::Tone {
 /// (tests, the web) it runs inline.
 pub(super) fn commit_open_raw(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpen, loaded: Option<&CameraRaw>) -> Result<Value, String> {
     let index = document_index(app, raw.document).ok_or("the raw document was closed")?;
-    write_sidecar(app, raw, params, loaded);
+    // A raw that goes to the trash gets no sidecar, unless its file stays (`trash_after_open::settle`).
+    if !raw.trash {
+        write_sidecar(app, raw, params, loaded);
+    }
     // `open_all` can commit never-shown filmstrip raws whose crop was captured before Ignore
     // was selected. Recheck at commit so the preference covers those cached entries too.
     let crop = if app.session.prefs().raw_defaults.ignore_xmp_sidecars { None } else { raw.crop };
@@ -622,6 +625,9 @@ pub(crate) fn document_ready(app: &mut PhotocraftApp, document: photocraft_doc::
 pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::JobEvent) -> bool {
     let Some(at) = app.raw_redevelop.iter().position(|r| r.job == e.id) else { return false };
     let pending = app.raw_redevelop.remove(at);
+    if !matches!(e.outcome, photocraft_engine::jobs::JobOutcome::Done(_)) {
+        super::trash_after_open::open_failed(app);
+    }
     let notify = pending.notify_open.then(|| match &e.outcome {
         photocraft_engine::jobs::JobOutcome::Done(v) if !pending.filter_step => {
             v.get("docId").and_then(Value::as_u64).map(photocraft_doc::DocId).unwrap_or(pending.raw.document)
@@ -661,7 +667,10 @@ pub fn on_redevelop_event(app: &mut PhotocraftApp, e: &photocraft_engine::jobs::
                 app.ui.status = crate::i18n::fmt(tl!("Opened {name}"), &[("name", &pending.raw.name)]);
                 app.ui.status_error = false;
             }
-            Err(err) => crate::notices::error(app, format!("{}: {err}", e.label)),
+            Err(err) => {
+                super::trash_after_open::open_failed(app);
+                crate::notices::error(app, format!("{}: {err}", e.label));
+            }
         },
         photocraft_engine::jobs::JobOutcome::Failed(err) => {
             // The document stays open, developed with the defaults; from the dialog, it goes back

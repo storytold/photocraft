@@ -172,3 +172,66 @@ fn a_new_rating_keeps_a_label_the_dialog_has_no_colour_for() {
     assert_eq!((marks.rating, marks.label.as_deref()), (3, Some("custom")));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two raws selected, both marked for deletion and with an exposure that develops them again; `broken` makes the
+/// second one's develop fail.
+fn open_two_marked(tag: &str, broken: bool) -> (Box<PhotocraftApp>, egui::Context, std::path::PathBuf, [String; 2], Written) {
+    let (mut app, dng, dir, first, written) = raw_with_sidecar(tag, None);
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second, &dng).unwrap();
+    app.open_file(&first, &dng).unwrap();
+    app.open_file(&second, &dng).unwrap();
+    if broken {
+        app.raw_shelf[1].raw.bytes = Some(Arc::new(b"not a raw file".to_vec()));
+    }
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"selectAll": true}}})).unwrap().unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"exposure": 1.0, "markedForDeletion": true}}})).unwrap().unwrap();
+    (app, ctx, dir, [first, second], written)
+}
+
+/// Runs the frames and background jobs until every raw has opened.
+fn finish_opens(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    for _ in 0..3000 {
+        crate::jobs_ui::tick(app, ctx);
+        if app.raw_redevelop.is_empty() && !app.session.has_jobs() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.raw_redevelop.is_empty(), "the raws opened");
+    app.background_jobs = false;
+    frame(app);
+}
+
+#[test]
+fn open_moves_the_marked_raws_once_all_of_them_have_opened() {
+    let (mut app, ctx, dir, [first, second], written) = open_two_marked("open-trash", false);
+    let moved = recording_trash(&mut app);
+    app.background_jobs = true;
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+    assert!(!app.raw_redevelop.is_empty() && moved.lock().unwrap().is_empty(), "nothing moves while they develop");
+    finish_opens(&mut app, &ctx);
+    assert_eq!(*moved.lock().unwrap(), [first, second]);
+    assert_eq!(app.session.documents().len(), 2, "both are open");
+    assert!(written.lock().unwrap().is_empty(), "no sidecar for a file that goes to the trash");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_failed_open_moves_nothing_and_keeps_the_mark_or_the_settings() {
+    for background in [false, true] {
+        let (mut app, ctx, dir, [first, _], written) = open_two_marked(&format!("open-trash-fails-{background}"), true);
+        let moved = recording_trash(&mut app);
+        app.background_jobs = background;
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"commit": true}})).unwrap().unwrap();
+        finish_opens(&mut app, &ctx);
+        assert!(moved.lock().unwrap().is_empty(), "{background}");
+        assert_eq!(app.raw_shelf.iter().map(|held| held.raw.trash).collect::<Vec<_>>(), [true], "{background}: the failed raw is back, still marked");
+        let written: Vec<String> = written.lock().unwrap().iter().map(|(path, _)| path.clone()).collect();
+        assert_eq!(written, [sidecar_path(&first)], "{background}: the opened one's settings are kept");
+        assert!(app.ui.notices.iter().any(|n| n.title.contains("Kept IMG_0100.cr2")), "{background}: and the person is told");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

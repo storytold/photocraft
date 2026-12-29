@@ -813,6 +813,9 @@ command line) of a camera raw developed from its sensor data shows this dialog f
 the raw is to be opened with (`ahd`, `mhc` or `bilinear`): at first the one the open developed it
 with, then whatever `ui.demosaic` or the Demosaic menu at the top of Detail chose. `ui.demosaic`
 is accepted only while a raw file opens (an error otherwise) and an unknown method is refused.
+A photo marked for deletion (`markedForDeletion`) goes to the system's trash at Done, or at Open once
+every raw it opens has opened; if one fails, none is moved. A control or MCP request moves none: the
+reply names them in `notTrashed`.
 Commit (Open) re-develops the raw when the demosaic method differs from the one the open used or
 Temperature, Tint, Exposure, Shadows, Highlights, Clarity, Texture or Dehaze changed (as-shot
 white-balance gains, develop exposure, and the other five in linear light before the camera's
