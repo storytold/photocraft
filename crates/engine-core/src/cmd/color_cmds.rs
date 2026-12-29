@@ -724,12 +724,16 @@ impl ColorState {
         differs
     }
 
-    /// [`ColorState::open_policy`] for a document with a usable embedded profile, whose working space is a profile file:
-    /// `file` holds what a caller with limited file access read of it. The file itself is not read here.
-    pub fn open_policy_with_file(&self, doc: &mut Document, file: &[u8]) -> Value {
-        let space = mode_space(doc.mode);
-        let working = Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, space));
-        self.apply_open_policy(doc, space, working.unwrap_or_else(|| working_profile(doc.mode)))
+    /// The working space of `mode` that a profile file holds, from the bytes `file` a caller with limited file access
+    /// read of it; `None` when it can't be one. The file itself is not read here.
+    pub fn working_from_file(&self, mode: ColorMode, file: &[u8]) -> Option<Arc<Profile>> {
+        Profile::parse(file).ok().map(Arc::new).filter(|p| self.works_as_working(p, mode_space(mode)))
+    }
+
+    /// [`ColorState::open_policy`] for a document with a usable embedded profile and the working space `working`, or the
+    /// built-in default when that is `None`.
+    pub fn open_policy_with(&self, doc: &mut Document, working: Option<Arc<Profile>>) -> Value {
+        self.apply_open_policy(doc, mode_space(doc.mode), working.unwrap_or_else(|| working_profile(doc.mode)))
     }
 
     /// Whether a profile can be the working space of `space`; an RGB one must convert both ways.
@@ -750,10 +754,7 @@ impl ColorState {
                 // 32-bit linear images (EXR/HDR are tagged linear sRGB or linear gray on import)
                 // stay linear, as Photoshop keeps 32-bit documents in a linear version of the
                 // working space.
-                let linear_hdr = doc.depth == SampleType::F32
-                    && (emb.same_colors(Builtin::LinearSrgb.profile())
-                        || emb.same_colors(craft_cms::builtin::linear_gray())
-                        || is_linear_variant_of(&emb, &working));
+                let linear_hdr = opens_linear(doc, &emb) || (doc.depth == SampleType::F32 && is_linear_variant_of(&emb, &working));
                 if !mismatch || linear_hdr {
                     return merge(base, json!({"action": "kept"}));
                 }
@@ -801,10 +802,7 @@ impl ColorState {
         let embedded = embedded_profile(doc);
         match embedded {
             Some(emb) => {
-                let linear_hdr = doc.depth == SampleType::F32
-                    && (emb.same_colors(Builtin::LinearSrgb.profile())
-                        || emb.same_colors(craft_cms::builtin::linear_gray())
-                        || is_linear_variant_of(&emb, &working));
+                let linear_hdr = opens_linear(doc, &emb) || (doc.depth == SampleType::F32 && is_linear_variant_of(&emb, &working));
                 if !self.settings.ask_on_mismatch || emb.same_colors(&working) || linear_hdr {
                     return None;
                 }
@@ -1300,6 +1298,11 @@ pub fn resolve_profile(spec: &str, doc: Option<&Document>, mode: Option<ColorMod
     }
     let ids: Vec<&str> = Builtin::ALL.iter().map(|b| b.id()).collect();
     Err(EngineError::Other(format!("unknown profile `{spec}` (built-ins: {}, or a path to an .icc file)", ids.join(", "))))
+}
+
+/// Whether `doc` is a 32-bit document in linear sRGB or linear gray (`embedded`), which every open policy leaves as it is.
+pub fn opens_linear(doc: &Document, embedded: &Profile) -> bool {
+    doc.depth == SampleType::F32 && (embedded.same_colors(Builtin::LinearSrgb.profile()) || embedded.same_colors(craft_cms::builtin::linear_gray()))
 }
 
 fn intent_param(p: &Value) -> Result<Intent> {

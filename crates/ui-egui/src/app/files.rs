@@ -284,9 +284,11 @@ impl PhotocraftApp {
         let policy = self.session.color().settings.policy(doc.mode);
         let file = self.session.color().working_reads_file(None, doc.mode).then(|| self.session.color().working_space_spec(doc.mode).map(str::to_owned));
         let file = file.flatten().map(|path| self.automation_read_profile(&path));
+        // Preserve changes only a profile a document can't be in, which it converts.
+        let policy_counts = (policy != photocraft_engine::color_cmds::Policy::Preserve || !embedded.can_be_destination())
+            && !photocraft_engine::color_cmds::opens_linear(doc, &embedded);
         if matches!(file, Some(None)) {
-            // Preserve changes only a profile a document can't be in, which it converts.
-            if policy != photocraft_engine::color_cmds::Policy::Preserve || !embedded.can_be_destination() {
+            if policy_counts {
                 let refused = tl!("The color policy was not applied: the working space in Color Settings is a profile file outside the automation read folder");
                 warnings.push(refused.to_string());
             }
@@ -294,7 +296,14 @@ impl PhotocraftApp {
         }
         // The bytes just read: opening the path again could reach another file by now.
         let mut report = match file.flatten() {
-            Some(bytes) => self.session.color().open_policy_with_file(doc, &bytes),
+            Some(bytes) => {
+                let working = self.session.color().working_from_file(doc.mode, &bytes);
+                if working.is_none() && policy_counts {
+                    let unusable = tl!("The profile file of the working space in Color Settings can't be used: the default working space was used instead");
+                    warnings.push(unusable.to_string());
+                }
+                self.session.color().open_policy_with(doc, working)
+            }
             None => self.session.color().open_policy(doc, true),
         };
         if let Some(report) = report.as_object_mut() {

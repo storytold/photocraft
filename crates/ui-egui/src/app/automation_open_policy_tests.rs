@@ -7,10 +7,10 @@ use crate::PhotocraftApp;
 use craft::cms::Builtin;
 use photocraft_engine::color_cmds::ColorExt;
 
-/// The importer: a red document in the profile the file name starts with.
+/// The importer: a red document in the profile the file name starts with, in 32 bits when that is a linear one.
 fn import(name: &str, _bytes: &[u8], _options: &photocraft_io::ImportOptions) -> photocraft_engine::Result<(photocraft_doc::Document, Vec<String>)> {
     let mut s = photocraft_engine::Session::new();
-    s.execute("file.new", json!({"width": 4, "height": 4, "background": "#ab2323"}))?;
+    s.execute("file.new", json!({"width": 4, "height": 4, "background": "#ab2323", "depth": if name.starts_with("linear") { 32 } else { 8 }}))?;
     s.execute("edit.assignProfile", json!({"profile": name.trim_end_matches(".psd")}))?;
     Ok((photocraft_doc::Document::clone(&s.active().unwrap().doc), Vec::new()))
 }
@@ -61,12 +61,14 @@ fn near(a: [i32; 3], b: [i32; 3]) -> bool {
 }
 
 const NUMBERS: [i32; 3] = [171, 35, 35];
+/// [`NUMBERS`] in the wider test profile, converted to the default working space.
+const IN_SRGB: [i32; 3] = [199, 29, 29];
 
 #[test]
 fn a_differing_profile_follows_the_policy() {
     let root = std::path::Path::new("/automation-root");
     for (policy, action, numbers, tagged) in
-        [("off", "discarded", NUMBERS, false), ("preserve", "kept", NUMBERS, true), ("convert", "converted", [199, 29, 29], true)]
+        [("off", "discarded", NUMBERS, false), ("preserve", "kept", NUMBERS, true), ("convert", "converted", IN_SRGB, true)]
     {
         let mut app = app(policy, root);
         let reply = open(&mut app, "adobe-rgb-compat.psd");
@@ -100,7 +102,7 @@ fn a_working_space_file_is_used_only_from_the_read_folder() {
     for (dir, readable) in [(&inside, true), (&outside, false)] {
         let file = dir.path().join("working.icc");
         for policy in ["off", "preserve", "convert"] {
-            std::fs::write(&file, Builtin::Srgb.profile().to_bytes().as_slice()).unwrap();
+            std::fs::write(&file, Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
             let mut app = app(policy, inside.path());
             app.session.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
             let reply = open(&mut app, "adobe-rgb-compat.psd");
@@ -108,9 +110,43 @@ fn a_working_space_file_is_used_only_from_the_read_folder() {
             assert_eq!(applied, readable && policy != "preserve", "{policy}: {reply}");
             let warned = reply["warnings"].as_array().unwrap().len() == 1;
             assert_eq!(warned, !readable && policy != "preserve", "{policy}: {reply}");
-            if !readable {
-                assert_eq!(color(&app), (NUMBERS, true), "{policy}: the document is unchanged");
+            let (found, tagged) = color(&app);
+            if applied && policy == "convert" {
+                // Neither the numbers of the file nor those of the default working space.
+                assert!(tagged && !near(found, NUMBERS) && !near(found, IN_SRGB), "{found:?}");
+            } else {
+                assert_eq!((found, tagged), (NUMBERS, !applied), "{policy}: the numbers are unchanged");
             }
         }
+    }
+}
+
+#[test]
+fn a_file_that_is_no_working_space_is_reported() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("working.txt");
+    for (policy, warned) in [("off", true), ("preserve", false), ("convert", true)] {
+        std::fs::write(&file, b"no profile").unwrap();
+        let mut app = app(policy, root.path());
+        app.session.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
+        let reply = open(&mut app, "adobe-rgb-compat.psd");
+        assert_eq!(reply["warnings"].as_array().unwrap().len() == 1, warned, "{policy}: {reply}");
+        if policy == "convert" {
+            assert!(near(color(&app).0, IN_SRGB), "converted to the default working space");
+        }
+    }
+}
+
+/// No policy changes a 32-bit document in linear sRGB, so there is nothing to warn about.
+#[test]
+fn a_linear_32_bit_document_opens_without_a_warning() {
+    let outside = tempfile::tempdir().unwrap();
+    let file = outside.path().join("working.icc");
+    std::fs::write(&file, Builtin::DisplayP3.profile().to_bytes().as_slice()).unwrap();
+    for policy in ["off", "convert"] {
+        let mut app = app(policy, std::path::Path::new("/automation-root"));
+        app.session.color_mut().settings.working_rgb = file.to_string_lossy().into_owned();
+        let reply = open(&mut app, "linear-srgb.psd");
+        assert_eq!((&reply["profile"]["action"], &reply["warnings"]), (&json!("kept"), &json!([])), "{policy}");
     }
 }
