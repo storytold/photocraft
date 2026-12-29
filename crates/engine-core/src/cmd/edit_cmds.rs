@@ -1394,7 +1394,7 @@ fn layer_via(s: &mut Session, cut: bool, pixels: bool) -> Result<Value> {
 
 fn merge_visible(s: &mut Session) -> Result<Value> {
     let selected = crate::layer_multi_cmds::selected(s);
-    s.edit("Merge Visible", |doc, active| {
+    let edit = move |doc: &mut Document, active: &mut Option<LayerId>, _: &crate::jobs::JobCtx| {
         let visible: Vec<usize> = doc.layers.iter().enumerate().filter(|(_, l)| l.visible).map(|(i, _)| i).collect();
         // With hidden siblings and a single visible non-group layer, record the step
         // without flattening the remaining layer or replacing its identity (#30583).
@@ -1451,8 +1451,8 @@ fn merge_visible(s: &mut Session) -> Result<Value> {
         doc.layers = out.into();
         *active = Some(mid);
         Ok(())
-    })?;
-    Ok(Value::Null)
+    };
+    crate::jobs::edit_job(s, "Merge Visible", edit, |()| Value::Null)
 }
 
 /// Histogram of a pixel layer (8-bit bins per channel: R, G, B) inside the selection.
@@ -1659,7 +1659,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value, clip: [f64; 2]) -> 
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip)), p)
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, clip)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
