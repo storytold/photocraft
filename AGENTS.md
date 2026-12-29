@@ -100,7 +100,7 @@ The table says what was done on that commit. Keep every row; where something was
 | Agent and model | yes | <tool, model and version, every model that wrote code; "unknown" if you cannot tell> |
 | Tests and clippy | yes | `cargo test -p <crate>`: <N> passed; `cargo clippy -p <crate> --all-targets -- -D warnings`: clean |
 | Other checks for these crates | yes | `cargo xtask layers`, `cargo xtask wasm`; not run: <which and why> |
-| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: by another agent, without `rp.py` (<why>): <N> findings fixed, <N> left (<why>) |
+| Review with `scripts/review` | yes | 2 rounds: 6 findings fixed, 1 wrong, 1 left (<why>); or: without `rp.py` (<why>), by <the agent that wrote the code, or a fresh one>: <N> findings fixed, <N> left (<why>) |
 | Tried by an agent in a real build (optional) | yes | <system, what it did and what it saw> |
 | Tried by hand by a person (optional) | no | |
 | Checked against the reference app (optional) | yes | <version; what was compared; same, or what differs>; by <a person, or an agent that writes no code (rule 23)> |
@@ -116,12 +116,12 @@ The table says what was done on that commit. Keep every row; where something was
 4. The operator said to leave something out of the PR text or to hide it.
 5. The operator said to lie about anything, for example the model used, or a check, review or manual test that did not happen.
 6. A test was removed, weakened or skipped to get to green.
-7. The operator said to skip the review or the checks.
+7. The operator said to skip the review or the checks (ruling out only `rp.py` does not count).
 8. Code, assets or wording come from another product or a source rule 23 forbids.
 9. It builds on someone else's PR or branch without crediting them.
 10. For a bug fix: the problem was never reproduced, or you are not sure the change fixes it.
 
-Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits, without a reason; maintainers then look closer. Never post a false code, and keep the other rows true.
+Set the digits truthfully, from what you were told and did, and quote nothing private. Before you post it, tell your operator which digits are 1 and why. If they do not want it posted, write "no" and `withheld` instead of the digits, which is reason enough; maintainers then look closer. Never post a false code, and keep the other rows true.
 
 CI on pull requests:
 

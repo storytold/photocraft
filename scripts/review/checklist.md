@@ -9,7 +9,7 @@ the craft-libs pin left out). About 1,425 of them led to a fix. What the numbers
   84 % above. Keep a PR to one issue and split what stands alone.
 - Refusals and gates, gestures, cancel and error paths, and caches come up most.
 
-The author reads this list before writing code, and walks it over the diff when reviewing without `rp.py`. The reviewer walks it for every changed function.
+The author walks this list over the diff when reviewing without `rp.py`; it is also worth reading before writing code. The reviewer walks it for every changed function.
 Each line is a question; the answer is file:line, not "looks fine".
 
 ## 1. One rule, two places
