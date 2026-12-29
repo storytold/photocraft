@@ -74,8 +74,8 @@ pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
     for y in out.y0..out.y1 {
         for x in out.x0..out.x1 {
             for c in 0..n {
-                let mut wins = [(0.0f64, 0.0f32); 9];
-                let mut min_var = f64::MAX;
+                // (standard deviation, rounding error bound of it, mean) per window.
+                let mut wins = [(0.0f64, 0.0f64, 0.0f32); 9];
                 for (wi, &(qx, qy)) in offsets.iter().enumerate() {
                     let mut samples = [0.0f32; 9];
                     let mut k = 0;
@@ -87,13 +87,15 @@ pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
                     }
                     let first = samples[0];
                     let mut sum = 0.0_f64;
+                    let mut peak = 0.0_f64;
                     let mut flat = true;
                     for v in samples {
                         flat &= v == first;
                         sum += f64::from(v);
+                        peak = peak.max(f64::from(v).abs());
                     }
-                    let (var, mean) = if flat {
-                        (0.0, first)
+                    wins[wi] = if flat {
+                        (0.0, 0.0, first)
                     } else {
                         let m = sum / 9.0;
                         let mut ss = 0.0_f64;
@@ -101,15 +103,13 @@ pub(crate) fn facet(src: &Image, out: Rect, ctx: &Ctx) -> Vec<f32> {
                             let d = f64::from(v) - m;
                             ss += d * d;
                         }
-                        (ss / 9.0, m as f32)
+                        ((ss / 9.0).sqrt(), peak / 16_777_216.0, m as f32)
                     };
-                    min_var = min_var.min(var);
-                    wins[wi] = (var, mean);
                 }
-                let limit = min_var * (1.0 + 1e-6);
+                let ceiling = wins.iter().map(|w| w.0 + w.1).fold(f64::MAX, f64::min);
                 let mut best = 0.0f32;
-                for &(var, mean) in &wins {
-                    if var <= limit {
+                for &(sd, err, mean) in &wins {
+                    if sd - err <= ceiling {
                         best = mean;
                     }
                 }

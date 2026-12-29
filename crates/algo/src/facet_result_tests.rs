@@ -230,3 +230,29 @@ fn facet_fast_direct_and_tiled_paths_match() {
     let direct_raw = pixelate::facet(&partial_img, bounds, &ctx);
     assert_eq!(fast_raw, direct_raw);
 }
+
+#[test]
+fn facet_keeps_a_smooth_ramp_whose_samples_round_differently_in_f32() {
+    // Every window across the ramp has the same variance in the source values, but the f32
+    // samples (value / 255) round so that the windows' computed variances differ by a few 1e-6.
+    for base in [124u8, 126, 62, 28, 190] {
+        for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
+            for rising in [true, false] {
+                for horizontal in [true, false] {
+                    let (src, bounds) = fill_5x5_gray_in_r(
+                        std::array::from_fn(|y| {
+                            std::array::from_fn(|x| {
+                                let i = if horizontal { x } else { y };
+                                let i = if rising { i } else { 4 - i };
+                                base + 2 * i as u8
+                            })
+                        }),
+                        depth,
+                    );
+                    let out = run_facet(&src, bounds, 256);
+                    assert_eq!(u8_at(&out, 2, 2)[0], base + 4, "base={base} {depth:?} rising={rising} horiz={horizontal}");
+                }
+            }
+        }
+    }
+}

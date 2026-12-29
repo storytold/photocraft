@@ -1,39 +1,54 @@
 //! Reuse each 3×3 window across all nine output pixels that contain it, per channel.
-//! Keep the two-pass f64 variance and relative tie tolerance identical to `facet_direct`.
+//! Keep the two-pass f64 spread and the sample-rounding tie rule identical to `facet_direct`.
 use crate::fxutil::MAXC;
 use crate::{Ctx, image::Image};
 use photocraft_geom::Rect;
 
-/// Relative tolerance matching variances whose difference is purely from `f32` sample rounding.
-const TIE_REL: f64 = 1.0 + 1e-6;
+/// Largest relative error of one sample stored as `f32` (half an ulp).
+const SAMPLE_REL_ERR: f64 = 1.0 / 16_777_216.0;
 
 /// Reading order for the eight outer 3×3 windows containing `(x, y)`, followed by the centred one
 /// so centred wins any tie and later-in-reading-order wins otherwise.
 pub(super) const WINDOW_OFFSETS: [(i32, i32); 9] = [(-2, -2), (-1, -2), (0, -2), (-2, -1), (0, -1), (-2, 0), (-1, 0), (0, 0), (-1, -1)];
 
-#[derive(Clone, Copy)]
+/// One window's spread and mean. `sd` is the standard deviation and `err` bounds how far `f32`
+/// rounding of the samples can move it: the deviation is 1-Lipschitz in the samples' max-norm,
+/// so it moves by at most the largest sample error.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stats {
+    sd: f64,
+    err: f64,
+    mean: f32,
+}
+
+#[derive(Clone, Copy, Default)]
 struct Window {
-    var: [f64; MAXC],
+    sd: [f64; MAXC],
+    err: [f64; MAXC],
     mean: [f32; MAXC],
 }
 
-impl Default for Window {
-    fn default() -> Self {
-        Self { var: [0.0; MAXC], mean: [0.0; MAXC] }
+impl Window {
+    #[inline]
+    fn stats(&self, c: usize) -> Stats {
+        Stats { sd: self.sd[c], err: self.err[c], mean: self.mean[c] }
     }
 }
 
 #[inline]
-pub(super) fn window_stats(samples: [f32; 9]) -> (f64, f32) {
+pub(super) fn window_stats(samples: [f32; 9]) -> Stats {
     let first = samples[0];
     let mut sum = 0.0_f64;
     let mut flat = true;
+    let mut peak = 0.0_f64;
     for v in samples {
         flat &= v == first;
         sum += f64::from(v);
+        peak = peak.max(f64::from(v).abs());
     }
     if flat {
-        return (0.0, first);
+        // Equal samples come from equal source values, so the true spread is exactly zero.
+        return Stats { sd: 0.0, err: 0.0, mean: first };
     }
     let mean = sum / 9.0;
     let mut ss = 0.0_f64;
@@ -41,17 +56,19 @@ pub(super) fn window_stats(samples: [f32; 9]) -> (f64, f32) {
         let d = f64::from(v) - mean;
         ss += d * d;
     }
-    (ss / 9.0, mean as f32)
+    Stats { sd: (ss / 9.0).sqrt(), err: peak * SAMPLE_REL_ERR, mean: mean as f32 }
 }
 
+/// The mean of the last window, centred one last, whose spread cannot be told apart from the
+/// lowest one once the rounding error of the samples is allowed for. Windows whose spread ranges
+/// overlap the tightest upper bound tie, so exact ties in the source values stay ties.
 #[inline]
-pub(super) fn pick_window(windows: [(f64, f32); 9]) -> f32 {
-    let min_var = windows.iter().map(|w| w.0).fold(f64::MAX, f64::min);
-    let limit = min_var * TIE_REL;
+pub(super) fn pick_window(windows: [Stats; 9]) -> f32 {
+    let ceiling = windows.iter().map(|w| w.sd + w.err).fold(f64::MAX, f64::min);
     let mut best = 0.0_f32;
-    for &(var, mean) in &windows {
-        if var <= limit {
-            best = mean;
+    for w in &windows {
+        if w.sd - w.err <= ceiling {
+            best = w.mean;
         }
     }
     best
@@ -96,7 +113,8 @@ pub(super) fn run(src: &Image, out: Rect, _ctx: &Ctx) -> Option<Vec<f32>> {
             let (s0, s1, s2) = (rows[0].get(start..end)?, rows[1].get(start..end)?, rows[2].get(start..end)?);
             for c in 0..n {
                 let samples = [s0[c], s0[n + c], s0[2 * n + c], s1[c], s1[n + c], s1[2 * n + c], s2[c], s2[n + c], s2[2 * n + c]];
-                (q.var[c], q.mean[c]) = window_stats(samples);
+                let st = window_stats(samples);
+                (q.sd[c], q.err[c], q.mean[c]) = (st.sd, st.err, st.mean);
             }
         }
         Some(())
@@ -113,15 +131,15 @@ pub(super) fn run(src: &Image, out: Rect, _ctx: &Ctx) -> Option<Vec<f32>> {
             let (r0, r1, r2) = (windows[0].get(x..x + 3)?, windows[1].get(x..x + 3)?, windows[2].get(x..x + 3)?);
             for c in 0..n {
                 result.push(pick_window([
-                    (r0[0].var[c], r0[0].mean[c]),
-                    (r0[1].var[c], r0[1].mean[c]),
-                    (r0[2].var[c], r0[2].mean[c]),
-                    (r1[0].var[c], r1[0].mean[c]),
-                    (r1[2].var[c], r1[2].mean[c]),
-                    (r2[0].var[c], r2[0].mean[c]),
-                    (r2[1].var[c], r2[1].mean[c]),
-                    (r2[2].var[c], r2[2].mean[c]),
-                    (r1[1].var[c], r1[1].mean[c]),
+                    r0[0].stats(c),
+                    r0[1].stats(c),
+                    r0[2].stats(c),
+                    r1[0].stats(c),
+                    r1[2].stats(c),
+                    r2[0].stats(c),
+                    r2[1].stats(c),
+                    r2[2].stats(c),
+                    r1[1].stats(c),
                 ]));
             }
         }
