@@ -2106,6 +2106,9 @@ mod wave_wrap_seam_tests;
 mod wave_triangle_square_tests;
 
 #[cfg(test)]
+mod artistic_rough_pastels_tests;
+
+#[cfg(test)]
 mod wind_step_edge_tests;
 
 #[cfg(test)]
