@@ -1644,9 +1644,9 @@ pub(crate) fn auto_target_enabled(s: &Session, id: &str, p: &Value) -> Option<st
     Some(if exists { Ok(()) } else { Err(why.into()) })
 }
 
-/// Levels that stretch `ends` to black and white in every channel.
-fn stretch((in_black, in_white): (f32, f32)) -> Adjustment {
-    let master = LevelsChannel { in_black, in_white, ..Default::default() };
+/// Levels that stretch `ends` to `(out_black, out_white)` in every channel.
+fn stretch((in_black, in_white): (f32, f32), (out_black, out_white): (f32, f32)) -> Adjustment {
+    let master = LevelsChannel { in_black, in_white, out_black, out_white, ..Default::default() };
     Adjustment::Levels { master, per_channel: Default::default(), space: Default::default(), black: LevelsChannel::default() }
 }
 
@@ -1655,7 +1655,7 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value) -> Result<Value> {
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = crate::channel_cmds::read_target_surface(&d.doc, d.active_layer, p)?;
     let [gray, ..] = histograms(surf, auto_area(&d.doc));
-    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP)), p, Vec::new(), None)
+    crate::cmd::destructive_adjust(s, label, stretch(clip_points(&gray, AUTO_CLIP), (0.0, 1.0)), p, Vec::new(), None)
 }
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
@@ -1676,7 +1676,63 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         for (k, own) in &planes {
             let ends = clip_points(if kind == "contrast" { &all } else { own }, AUTO_CLIP);
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
-            crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
+            crate::color_channels::adjust(surf, one, &stretch(ends, (0.0, 1.0)), sel.as_ref(), extent, icc.as_ref())?;
+        }
+        Ok(Value::Null)
+    })
+}
+
+/// Where the Auto items leave the darkest and the lightest tone of a CMYK ink, as measured (#30434): Auto Tone at 99 and 1 %
+/// ink, Auto Contrast at 99.2 and 0 %.
+const INK_TONE_ENDS: (f32, f32) = (0.01, 0.99);
+const INK_CONTRAST_ENDS: (f32, f32) = (0.008, 1.0);
+
+/// Whether Auto Tone and Auto Contrast stretch the stored inks of layer `id` (#30434): an opaque pixel layer in an 8-bit
+/// CMYK document without a selection. The other cases were not measured and keep the stretch of the RGB values.
+fn stretches_inks(doc: &Document, id: LayerId) -> Result<bool> {
+    let Some(LayerContent::Raster(surf)) = doc.layer(id).map(|l| &l.content) else { return Ok(false) };
+    let format = surf.format();
+    if format.mode != ColorMode::Cmyk || format.sample != photocraft_color::SampleType::U8 || doc.selection.is_some() {
+        return Ok(false);
+    }
+    if !format.alpha {
+        return Ok(true);
+    }
+    let canvas = doc.bounds();
+    for y in canvas.y0..canvas.y1 {
+        let row = crate::allocation::read_region(surf, Rect::new(canvas.x0, y, canvas.x1, y + 1), "measuring the inks")?;
+        if row.chunks_exact(format.channels()).any(|px| px.last().is_some_and(|a| *a < 1.0)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Auto Tone and Auto Contrast on the stored inks of layer `id` ([`stretches_inks`]): Auto Tone stretches cyan, magenta and
+/// yellow each from its own ends and leaves black alone, Auto Contrast all four from their common ends. A flat ink
+/// has no ends to stretch, and an ink that goes further than where its ends would be put keeps that: paper stays white.
+fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId) -> Result<Value> {
+    s.edit(label, |doc, _| {
+        let bounds = doc.bounds();
+        let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
+        let extent = bounds.union(&surf.content_bounds());
+        let mut inks = (0..4).map(|k| component_histogram(surf, k, bounds)).collect::<Result<Vec<_>>>()?;
+        let goal = if kind == "contrast" {
+            let mut all = [0u64; 256];
+            inks.iter().for_each(|ink| all.iter_mut().zip(ink).for_each(|(a, v)| *a += v));
+            inks.fill(all);
+            INK_CONTRAST_ENDS
+        } else {
+            inks.truncate(3);
+            INK_TONE_ENDS
+        };
+        for (k, ink) in inks.iter().enumerate().filter(|(_, ink)| several_bins(ink)) {
+            let (dark, light) = clip_points(ink, AUTO_CLIP);
+            let one = crate::color_channels::ColorChannels::from_indices([k], k + 1)?;
+            let mut tones = (0u8..=255).zip(ink).filter(|(_, count)| **count > 0).map(|(tone, _)| f32::from(tone) / 255.0);
+            let (darkest, lightest) = (tones.next().unwrap_or(1.0), tones.next_back().unwrap_or(0.0));
+            let levels = stretch((dark, light), (goal.0.min(darkest), goal.1.max(lightest)));
+            crate::color_channels::adjust(surf, one, &levels, None, extent, None)?;
         }
         Ok(Value::Null)
     })
@@ -1840,6 +1896,9 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
+    if matches!(kind, "tone" | "contrast") && stretches_inks(&d.doc, id)? {
+        return auto_adjust_inks(s, label, kind, id);
+    }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     // Find Dark & Light Colors counts its own (#28043).
     let h = if kind == "darkLight" { [[0u64; 256]; 3] } else { histograms(surf, auto_area(&d.doc)) };
@@ -2631,6 +2690,9 @@ mod merge_visible_name_tests;
 #[path = "image_auto_channel_target_tests.rs"]
 mod image_auto_channel_target_tests;
 
+#[cfg(test)]
+#[path = "image_auto_cmyk_tests.rs"]
+mod image_auto_cmyk_tests;
 #[cfg(test)]
 #[path = "image_auto_multichannel_tests.rs"]
 mod image_auto_multichannel_tests;
