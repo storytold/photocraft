@@ -57,8 +57,7 @@ fn alerts(h: &H) -> Vec<String> {
 
 /// The dialog's two clips, in percent.
 fn clips(h: &H) -> (f64, f64) {
-    let fields =
-        h.state().framework.dialogs.get::<AutoOptionsDialog>().and_then(|d| craft::ui::dialog::StackDialog::json_fields(d)).expect("the options dialog");
+    let fields = h.state().framework.dialogs.get::<AutoOptionsDialog>().and_then(craft::ui::dialog::StackDialog::json_fields).expect("the options dialog");
     (fields["clipShadows"].as_f64().unwrap(), fields["clipHighlights"].as_f64().unwrap())
 }
 
