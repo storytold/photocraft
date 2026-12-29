@@ -65,6 +65,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "properties_frame_header_tests.rs"]
+mod frame_header_tests;
+
+#[cfg(test)]
 #[path = "properties_combine_shapes_visibility_tests.rs"]
 mod combine_shapes_visibility_tests;
 
@@ -171,8 +175,11 @@ fn tabbed_title(content: &LayerContent) -> Option<&'static str> {
 }
 
 /// Icon for a layer kind (the same glyphs as the Layers panel's kind filter).
-fn kind_icon(content: &LayerContent) -> IconId {
-    match content {
+fn kind_icon(layer: &Layer) -> IconId {
+    if layer.frame.is_some() {
+        return IconId::new("frame_placeholder");
+    }
+    match &layer.content {
         LayerContent::Adjustment(_) | LayerContent::Filter(_) => IconId::new("adjustments"),
         LayerContent::Group(_) => IconId::new("folder"),
         LayerContent::Fill(_) => IconId::new("paint_bucket"),
@@ -250,7 +257,7 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
         && let Some(l) = listed.doc.layer(listed.layer)
     {
         let target = (st.doc.id, Some(l.id), app.ui.mask_target, app.ui.vector_mask_target, app.ui.properties_layer, Some(l.id));
-        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
+        inspector.target(target).header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()).show(ui, |_, _| {});
         return false;
     }
     let doc = st.doc.clone();
@@ -292,9 +299,9 @@ fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     // The Document properties are headed by the document, as production's panel is.
     inspector = match layer {
         Some(l) if shown != Body::Document && tabbed_title(&l.content).is_some() => {
-            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!("Adjustment"))
+            inspector.header(tabbed_title(&l.content).unwrap_or_default()).icon(IconSpec::svg(kind_icon(l))).kind(tl!("Adjustment"))
         }
-        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(&l.content))).kind(tl!(&kind_label(l)).to_string()),
+        Some(l) if shown != Body::Document => inspector.header(l.name.clone()).icon(IconSpec::svg(kind_icon(l))).kind(tl!(&kind_label(l)).to_string()),
         _ => inspector.header(tl!("Document")).icon(IconSpec::svg(IconId::new("file"))),
     };
     inspector.show(ui, |ui, _| {
