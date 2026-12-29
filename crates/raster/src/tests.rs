@@ -599,6 +599,24 @@ fn content_bounds_and_prune() {
 }
 
 #[test]
+fn has_content_sees_one_pixel_and_not_an_erased_one() {
+    for fmt in [PixelFormat::GRAY8, PixelFormat::RGBA8, PixelFormat::RGBA32F] {
+        // White default: a stored pixel counts by its difference from that, not by being non-zero.
+        for default in [0.0, 1.0] {
+            let px = |v: f32| vec![v; fmt.channels()];
+            let mut s = Surface::with_default(fmt, &px(default));
+            assert!(!s.has_content(), "{fmt:?}: nothing stored");
+            // The last pixel of a tile, beside a tile that holds only the default.
+            s.write_pixel(-5, -5, &px(default));
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(0.5));
+            assert!(s.has_content(), "{fmt:?}: one pixel");
+            s.write_pixel(TILE_SIZE - 1, TILE_SIZE - 1, &px(default));
+            assert!(s.tile_count() > 0 && !s.has_content(), "{fmt:?}: stored tiles, all default again");
+        }
+    }
+}
+
+#[test]
 fn prune_in_batches_drops_what_prune_drops() {
     let mut whole = Surface::new(PixelFormat::RGBA8);
     whole.fill_rect(Rect::new(300, 10, 310, 20), &[1.0, 1.0, 1.0, 1.0]);
@@ -1211,6 +1229,46 @@ fn covered_bounds_ignores_the_colour_of_clear_pixels() {
         assert_eq!(s.covered_bounds(), square, "{fmt:?}");
         assert_eq!(s.content_bounds(), filled, "{fmt:?}");
     }
+}
+
+#[test]
+fn same_pixels_ignores_stored_clear_tiles_and_the_colour_of_clear_pixels() {
+    for fmt in [PixelFormat::RGBA8, PixelFormat::RGBA16, PixelFormat::RGBA32F] {
+        let mut dot = Surface::new(fmt);
+        dot.fill_rect(Rect::new(3, 4, 5, 6), &[0.0, 0.0, 1.0, 1.0]);
+        let mut with_clear_tile = dot.clone();
+        with_clear_tile.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 4, 4), &[1.0, 0.0, 0.0, 0.0]);
+        assert!(with_clear_tile.tile_count() > dot.tile_count(), "{fmt:?}");
+        assert!(with_clear_tile != dot, "the tiles differ");
+        assert!(with_clear_tile.same_pixels(&dot) && dot.same_pixels(&with_clear_tile), "{fmt:?}");
+        // The colour a cleared pixel keeps shows nothing.
+        let mut erased = dot.clone();
+        erased.fill_rect(Rect::new(3, 4, 5, 6), &[0.0, 1.0, 0.0, 0.0]);
+        assert!(erased.same_pixels(&Surface::new(fmt)), "{fmt:?}");
+        assert!(!erased.same_pixels(&dot) && !dot.same_pixels(&erased), "{fmt:?}");
+        // A visible pixel, in a tile only one side stores.
+        let mut seen = dot.clone();
+        seen.fill_rect(Rect::new(TILE_SIZE, 0, TILE_SIZE + 4, 4), &[1.0, 0.0, 0.0, 0.5]);
+        assert!(!seen.same_pixels(&dot) && !dot.same_pixels(&seen), "{fmt:?}");
+        // Clear default pixels of another colour show nothing either; an opaque one does.
+        let tinted = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 0.0]);
+        assert!(tinted.same_pixels(&Surface::new(fmt)) && Surface::new(fmt).same_pixels(&tinted), "{fmt:?}");
+        assert!(tinted.same_pixels(&erased) && erased.same_pixels(&tinted), "{fmt:?}");
+        assert!(!tinted.same_pixels(&dot) && !dot.same_pixels(&tinted), "{fmt:?}");
+        let opaque = Surface::with_default(fmt, &[0.0, 0.5, 0.5, 1.0]);
+        assert!(!opaque.same_pixels(&tinted) && !tinted.same_pixels(&opaque), "{fmt:?}");
+    }
+}
+
+#[test]
+fn same_pixels_compares_bytes_without_a_clear_default() {
+    let mut a = Surface::new(PixelFormat::new(photocraft_color::ColorMode::Rgb, SampleType::U8, false));
+    let mut b = a.clone();
+    assert!(a.same_pixels(&b));
+    a.fill_rect(Rect::new(0, 0, 4, 4), &[0.5, 0.5, 0.5]);
+    assert!(!a.same_pixels(&b) && !b.same_pixels(&a));
+    b.fill_rect(Rect::new(0, 0, 4, 4), &[0.5, 0.5, 0.5]);
+    assert!(a.same_pixels(&b));
 }
 
 #[test]
