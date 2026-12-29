@@ -55,7 +55,7 @@ fn text(h: &AppHarness, label: &str) -> String {
 }
 
 /// The numbers the bar's fields show.
-fn shown(h: &AppHarness) -> [f64; 5] {
+pub(super) fn shown(h: &AppHarness) -> [f64; 5] {
     FIELDS.map(|label| {
         let text = text(h, label);
         text.replace(',', ".").parse().unwrap_or_else(|_| panic!("{label} shows {text:?}"))
@@ -122,7 +122,7 @@ fn typing_the_shown_values_changes_nothing() {
 }
 
 /// Types `value` into the bar's field `label`; how far the box's corners moved at most, along X or Y.
-fn type_and_measure(h: &mut AppHarness, label: &str, value: &str) -> f64 {
+pub(super) fn type_and_measure(h: &mut AppHarness, label: &str, value: &str) -> f64 {
     let before = h.state().ui.transform.as_ref().unwrap().quad_array();
     h.get_by_label(label).click();
     h.run_steps(3);

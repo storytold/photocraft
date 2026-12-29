@@ -170,11 +170,12 @@ fn a_step_dialog_of_a_playing_action_is_remembered_too() {
     assert_eq!(opens_with(&mut app, CRYSTALLIZE, "cellSize"), Some(40.0));
 }
 
-/// Not measured for the neighbours, so their dialogs keep opening with what was last confirmed in them.
+/// Not measured for the neighbours, so their dialogs keep opening with what was last confirmed in them. Pointillize
+/// follows its runs since #31661, so Mosaic stands for them.
 #[test]
-fn a_scripted_pointillize_leaves_its_dialog_alone() {
+fn a_scripted_mosaic_leaves_its_dialog_alone() {
     let mut app = app();
-    let before = opens_with(&mut app, "filter.pixelate.pointillize", "cellSize");
-    app.run("filter.pixelate.pointillize", json!({"cellSize": 44})).unwrap();
-    assert_eq!(opens_with(&mut app, "filter.pixelate.pointillize", "cellSize"), before);
+    let before = opens_with(&mut app, "filter.pixelate.mosaic", "cellSize");
+    app.run("filter.pixelate.mosaic", json!({"cellSize": 44})).unwrap();
+    assert_eq!(opens_with(&mut app, "filter.pixelate.mosaic", "cellSize"), before);
 }

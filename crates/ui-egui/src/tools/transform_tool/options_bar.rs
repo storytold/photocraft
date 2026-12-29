@@ -1,4 +1,3 @@
-use craft::behavior::geometry::TransformMode;
 use craft::behavior::kurbo::Point;
 use craft::behavior::{IconId, RulerUnits, Ticks};
 use craft::draw::ui::transform::{BarSlot, TransformBar, TransformEdit, TransformGroups, TransformRequest};
@@ -45,7 +44,8 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     let t = t.clone();
     let ctx = ui.ctx().clone();
-    let popup_picked = t.session.warp().is_some() && bar_popup_closed(ui);
+    // A closed Warp list or Content-Aware Scale's Protect list hands the keys back to the canvas (#27757, #30932).
+    let popup_picked = (t.session.warp().is_some() || t.content_aware.is_some()) && bar_popup_closed(ui);
     let popup_open = !overlay::open_popups(&ctx).is_empty();
     let (x_text, y_text) = ruler_texts(app);
     let position_zero = position_zero(app, &t);
@@ -53,6 +53,11 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // A copy too, so the Content-Aware Scale group can borrow the app while the bar holds it.
     let mut settings = app.ui.tool_options.transform.clone();
     settings.show_reference_point = reference_point;
+    // Content-Aware Scale shows its own link, not the one Free Transform remembers (#30922).
+    let session_link = t.content_aware.as_ref().map(|o| o.aspect_linked);
+    if let Some(linked) = session_link {
+        settings.aspect_linked = linked;
+    }
     let styles = style_entries();
     let split = app.transform_preview.as_ref().and_then(|pv| pv.split);
     let mut warp_out = WarpFieldsOutput::default();
@@ -62,12 +67,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     // the bar writes it back after its show (#12501).
     let mut guides = app.ui.tool_options.warp_guides;
     let mut guide_alert: Option<RangeAlert> = None;
-    let smart_object = transforms_smart_object(app, &t);
+    let smart_object_bar = shows_smart_object_bar(app, &t);
     // Several layers or a group keep the warp switch greyed in its place, as the reference does (#18499); a lone mask
     // or channel and Content-Aware Scale keep it hidden.
     let warp_greyed = t.content_aware.is_none() && warp_refusal(app).is_some();
     // A 32-bit document lists Bicubic greyed; the session opened at Bilinear in its place (#17881).
-    let unavailable = depth_unavailable_interpolations(app);
+    let unavailable = depth_unavailable_interpolations(app, t.target.as_ref());
     let out = {
         let mut bar = TransformBar::new(Label::from(tl!("Free Transform").to_string()), &t.session, Bind::bound(&mut settings))
             .units(x_text, y_text)
@@ -84,10 +89,9 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             groups.size = true;
             bar = bar.groups(groups).extra(BarSlot::new(|ui| crate::cas_transform::fields(app, ui, &t)));
         }
-        let mode = t.session.current_mode();
-        if smart_object && matches!(mode, TransformMode::Free | TransformMode::Skew | TransformMode::Distort | TransformMode::Perspective) {
-            // A smart object has no skew fields and no Interpolation menu in Free Transform, Skew, Distort and Perspective;
-            // a greyed Anti-alias box follows the angle instead (#17883, #25394). The handles still skew it.
+        if smart_object_bar {
+            // A smart object has no skew fields and no Interpolation menu in any mode of the box (the preference decides);
+            // a greyed Anti-alias box follows the angle instead (#17883, #25394, #28338). The handles still skew it.
             let mut groups = TransformGroups::ALL;
             groups.skew = false;
             groups.interpolation = false;
@@ -114,6 +118,15 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     let (out, bar_focus) = out;
     // The framework returns the checkbox through a session edit as well as its settings.
     settings.show_reference_point = app.ui.tool_options.transform.show_reference_point;
+    if let Some(shown) = session_link {
+        // The session keeps the click; the remembered link stays as it was.
+        if settings.aspect_linked != shown
+            && let Some(options) = app.ui.transform.as_mut().and_then(|t| t.content_aware.as_mut())
+        {
+            options.aspect_linked = settings.aspect_linked;
+        }
+        settings.aspect_linked = app.ui.tool_options.transform.aspect_linked;
+    }
     if settings != app.ui.tool_options.transform {
         app.ui.tool_options.transform = settings;
     }
@@ -123,7 +136,12 @@ pub fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if let Some(alert) = guide_alert.as_ref() {
         crate::option_cells::range_alert(app, ui, alert);
     }
-    for edit in out.edits {
+    for mut edit in out.edits {
+        if let Some(current) = app.ui.transform.as_ref().filter(|t| t.content_aware.is_some())
+            && !crate::cas_transform::keep_valid_size(current, &mut edit)
+        {
+            continue;
+        }
         if let TransformEdit::ReferencePoint(show) = edit {
             if app.run("prefs.set", json!({"path": "tools.showReferencePoint", "value": show})).is_err() {
                 continue;
@@ -391,6 +409,12 @@ fn transforms_smart_object(app: &PhotocraftApp, t: &crate::state::FreeTransform)
             .active()
             .and_then(|st| st.doc.layer(photocraft_doc::LayerId(t.layer)))
             .is_some_and(|l| matches!(l.content, photocraft_doc::LayerContent::Smart(_)))
+}
+
+/// Whether the bar is a lone smart object's, without the Interpolation menu: every mode of the box, the Warp phase
+/// included.
+pub(super) fn shows_smart_object_bar(app: &PhotocraftApp, t: &crate::state::FreeTransform) -> bool {
+    transforms_smart_object(app, t)
 }
 
 /// Where X and Y count from: the active artboard's corner for a path's box (#28379), else the canvas corner. A layer

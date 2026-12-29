@@ -126,6 +126,7 @@ fn text_shape_smart_raw_blocks_survive() {
             psd_raw: Some(placed.clone()),
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: Default::default(),
@@ -185,6 +186,7 @@ fn smart_object_svgz_vector_block_keeps_unknown_payloads() {
                 psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
                 filters_enabled: true,
                 filter_mask: None,
+                filter_mask_deleted: false,
                 warp: None,
                 stack_mode: None,
                 interpolation: None,
@@ -224,6 +226,7 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
             psd_raw: Some(Arc::new(vec![1u8, 2, 3, 4])),
             filters_enabled: true,
             filter_mask: None,
+            filter_mask_deleted: false,
             warp: None,
             stack_mode: None,
             interpolation: None,
@@ -241,6 +244,34 @@ fn smart_object_svgz_marker_is_found_behind_an_unknown_payload() {
     let twice = roundtrip(&once);
     let LayerContent::Smart(sm) = &twice.layers.last().unwrap().content else { panic!("a smart object") };
     assert!(sm.svgz_as_vector);
+}
+
+/// Photoshop's placed-layer data has no field for the method a smart object is drawn with, so a private block keeps it.
+/// A save writes it from the object, replacing the block the file came with.
+#[test]
+fn smart_object_drawing_method_survives_psd() {
+    use photocraft_doc::*;
+    use photocraft_geom::Interpolation;
+    let mut d = gen_doc(ColorMode::Rgb, SampleType::U8, Features::PIXELS);
+    let cache = pattern(d.pixel_format(), photocraft_geom::Rect::new(1, 1, 6, 4), 42, true);
+    let mut sm = SmartObject::new(SmartSource::Linked { path: String::new() }, photocraft_geom::Affine::IDENTITY, Some(cache));
+    sm.psd_raw = Some(std::sync::Arc::new(vec![1u8, 2, 3, 4]));
+    let mut layer = Layer::new("Smart", LayerContent::Smart(sm));
+    layer.psd_blocks = vec![(*b"PlLd", std::sync::Arc::new(vec![0; 4]))];
+    d.layers.push(layer);
+    for (explicit, drawn) in [
+        (None, Some(Interpolation::BicubicSharper)),
+        // An explicit pick wins over what the preference drew.
+        (Some(Interpolation::Bicubic), Some(Interpolation::BicubicAutomatic)),
+        (Some(Interpolation::Nearest), None),
+        (None, None),
+    ] {
+        let Some(LayerContent::Smart(sm)) = d.layers.last_mut().map(|l| &mut l.content) else { panic!("a smart object") };
+        (sm.interpolation, sm.drawn_interpolation) = (explicit, drawn);
+        d = roundtrip(&d);
+        let Some(LayerContent::Smart(sm)) = d.layers.last().map(|l| &l.content) else { panic!("a smart object") };
+        assert_eq!((sm.interpolation, sm.drawn_interpolation), (None, explicit.or(drawn)));
+    }
 }
 
 #[test]

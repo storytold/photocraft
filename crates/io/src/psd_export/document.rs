@@ -68,7 +68,57 @@ fn document_to_psd_sized_with_patterns(
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     let (file, mut warnings, layered) = document_to_psd_by_mode(doc, opts, depth, ctl, size_limit, patterns)?;
     warnings.extend(crate::text_styles_map::unsaved_style_warnings(doc, layered));
+    // A PSD holds one image of a video layer, the frame it shows, in its layer record or, in the modes written
+    // without a layer section, in the merged image. The timeline is still written.
+    if doc.walk().iter().any(|(_, _, l)| l.video.is_some()) {
+        warnings.push("video layers are saved as their current frame; save as .pcraft to keep every frame".into());
+    } else if !layered && VideoScan::new(ctl).inside(doc, depth) {
+        // The layered writer converts the contents of a smart object, which warns; these modes write only its pixels.
+        warnings.push("video layers inside smart objects are saved as their current frame; save as .pcraft to keep every frame".into());
+    }
     Ok((file, warnings))
+}
+
+/// Looks for video layers in the native contents embedded in smart objects. Copies of a smart object, at any depth,
+/// share their contents, so each is read once.
+pub(super) struct VideoScan<'a> {
+    ctl: &'a Interrupt<'a>,
+    hasher: std::hash::RandomState,
+    /// Whether contents hold a video layer, by hash, length and depth.
+    pub(super) seen: std::collections::HashMap<(u64, usize, u32), bool>,
+}
+
+impl<'a> VideoScan<'a> {
+    pub(super) fn new(ctl: &'a Interrupt<'a>) -> Self {
+        Self { ctl, hasher: Default::default(), seen: Default::default() }
+    }
+
+    /// Whether a smart object of `doc`, itself `depth` smart objects deep, holds a video layer. Once cancelled it
+    /// reads no more: the caller discards the export.
+    pub(super) fn inside(&mut self, doc: &Document, depth: u32) -> bool {
+        depth < super::MAX_NESTING
+            && doc.walk().iter().any(|(_, _, l)| match &l.content {
+                LayerContent::Smart(sm) => match &sm.source {
+                    photocraft_doc::SmartSource::Embedded { bytes, .. } => photocraft_format::is_pcraft(bytes) && self.contents(bytes, depth + 1),
+                    _ => false,
+                },
+                _ => false,
+            })
+    }
+
+    fn contents(&mut self, bytes: &[u8], depth: u32) -> bool {
+        use std::hash::BuildHasher;
+        if self.ctl.cancelled() {
+            return false;
+        }
+        let key = (self.hasher.hash_one(bytes), bytes.len(), depth);
+        if let Some(known) = self.seen.get(&key) {
+            return *known;
+        }
+        let holds = photocraft_format::load_from_bytes(bytes).is_ok_and(|doc| doc.walk().iter().any(|(_, _, l)| l.video.is_some()) || self.inside(&doc, depth));
+        self.seen.insert(key, holds);
+        holds
+    }
 }
 
 /// The PSD model of `doc`, its warnings, and whether it has a layer section (the Indexed, Bitmap
@@ -98,6 +148,21 @@ fn document_to_psd_by_mode(
     Ok((file, warnings, true))
 }
 
+/// The Duotone a PSD of `doc` is written with. Photoshop has only 8-bit Duotone: it refuses to open a 16-bit one.
+fn written_duotone(doc: &Document) -> Option<&photocraft_doc::Duotone> {
+    let fmt = doc.pixel_format();
+    doc.duotone.as_ref().filter(|d| !d.inks.is_empty() && doc.mode == ColorMode::Duotone && fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8)
+}
+
+/// Whether a PSD of `doc` holds the real merged image even when the save asks for a placeholder
+/// ([`PsdExportOptions::maximize_compatibility`] off): a Duotone needs it, and a file without layers holds nothing else.
+pub fn psd_always_has_merged_image(doc: &Document) -> bool {
+    doc.mode == ColorMode::Multichannel
+        || crate::palette_map::is_written(doc)
+        || written_duotone(doc).is_some()
+        || doc.layers.iter().all(|l| matches!(l.content, LayerContent::Filter(_)))
+}
+
 fn export_supported_document(
     doc: &Document,
     opts: &PsdExportOptions,
@@ -108,13 +173,8 @@ fn export_supported_document(
     patterns: Option<&[photocraft_doc::PsdGlobalBlock]>,
 ) -> Result<(PsdFile, Vec<String>), crate::IoError> {
     // A Duotone is written over its grey plate with its inks: the block it was imported with,
-    // verbatim, while the inks are unedited, else one made from them (`duotone_map`). Photoshop
-    // has only 8-bit Duotone: it refuses to open a 16-bit one.
-    let duotone_inks: Option<Vec<u8>> = doc
-        .duotone
-        .as_ref()
-        .filter(|d| !d.inks.is_empty() && doc.mode == ColorMode::Duotone && fmt.mode == ColorMode::Grayscale && fmt.sample == SampleType::U8)
-        .map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
+    // verbatim, while the inks are unedited, else one made from them (`duotone_map`).
+    let duotone_inks: Option<Vec<u8>> = written_duotone(doc).map(|d| d.psd_raw.as_deref().map_or_else(|| crate::duotone_map::write(d), <[u8]>::to_vec));
     let sample = fmt.sample;
     let cc = fmt.mode.color_channels();
     let big = doc.size.width > 30_000 || doc.size.height > 30_000;
@@ -235,12 +295,31 @@ fn export_supported_document(
     // positions/extras), a layer is Optical (#1348), or a layer carries stylistic sets / other
     // Txt2-only features (#10308).
     // A restyle that would lose a style's fill colour is refused: the file's own block stays as it
-    // was, and the export says so.
+    // was, with the hyphenation settings brought up to date, and the export says so.
+    // A layer whose hyphenation settings the block cannot take (its paragraph runs are too large or
+    // too many to split) is written without them; the other layers' objects are written as usual.
+    let hyphenation_warning = |refused: usize| {
+        format!(
+            "the hyphenation settings of {refused} type layer(s) were not written to the file's text block (no object for the layer, or its paragraph runs are too large or too many to split): capitalized words may hyphenate again on reopen"
+        )
+    };
     let txt2 = (previous.is_some() || photocraft_text::psd::needs_txt2(&text_layers)).then(|| {
-        photocraft_text::psd::build_txt2_at(&text_layers, previous.as_deref(), ex.dpi).unwrap_or_else(|e| {
-            ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
-            previous.clone().unwrap_or_default()
-        })
+        match photocraft_text::psd::build_txt2_counting(&text_layers, previous.as_deref(), ex.dpi) {
+            Ok((block, refused)) => {
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+            Err(e) => {
+                ex.warnings.push(format!("type styles were not updated in the file's text block: {e}"));
+                let (block, refused) = photocraft_text::psd::keep_txt2_counting(&text_layers, previous.as_deref());
+                if refused > 0 {
+                    ex.warnings.push(hyphenation_warning(refused));
+                }
+                block
+            }
+        }
     });
     // Only add a names-only block to layered PSD/PSB saves with Maximize Compatibility on.
     // Layered TIFF embeds this model with size-based PSB promotion turned off.

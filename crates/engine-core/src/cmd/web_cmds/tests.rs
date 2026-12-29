@@ -675,6 +675,8 @@ fn images_folder_stays_inside_export_directory_and_is_escaped_in_html() {
         json!({"rect": [0, 0, 20, 20], "name": "logo", "url": "https://example.org", "target": "x\" onclick=\"alert(1)", "alt": "x\" onerror=\"alert(1)"}),
     )
     .unwrap();
+    // With a cell that holds text the page has spacer images.
+    s.execute("slice.new", json!({"rect": [30, 0, 10, 10], "kind": "noImage", "cellText": "Hello"})).unwrap();
     for images in ["../escaped", "..\\escaped", "/absolute", "C:\\absolute", "nested/../../escaped", "/"] {
         assert!(s.execute("file.export.saveForWebLegacy", json!({"format": "gif", "dir": dir, "html": true, "imagesFolder": images})).is_err(), "{images}");
     }
@@ -1114,7 +1116,7 @@ fn image_assets_refuse_empty_artboards() {
 }
 
 /// #6614: two layers, or two default variants, naming one file never overwrite each other: the
-/// layer higher in the Layers panel keeps the file, whatever the case of its name, and the
+/// layer lower in the Layers panel keeps the file (#29971), whatever the case of its name, and the
 /// others are reported.
 #[test]
 fn image_assets_never_write_one_file_twice() {
@@ -1135,8 +1137,8 @@ fn image_assets_never_write_one_file_twice() {
     d.layer_mut(top).unwrap().name = "Logo.PNG".into();
     d.layer_mut(logo).unwrap().name = "logo.png, logo.png".into();
     let (files, errors) = generate_assets(&d, &dir);
-    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("Logo.png")]);
-    assert_eq!(decode(&files[0]).dimensions(), (4, 4), "the top layer keeps the file");
+    assert_eq!(files.iter().map(|p| std::path::PathBuf::from(p.as_str())).collect::<Vec<_>>(), vec![std::path::Path::new(&dir).join("logo.png")]);
+    assert_ne!(decode(&files[0]).dimensions(), (4, 4), "the lower layer keeps the file");
     assert_eq!(errors.len(), 2, "{errors:?}");
     assert!(errors.iter().all(|e| e["error"].as_str().unwrap().contains("another layer already writes this file")), "{errors:?}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "one file, not a second one under another case");
@@ -1756,7 +1758,7 @@ fn two_slices() -> (Session, u64, u64) {
 /// writer is) leaves a floating move in place.
 fn assert_refused(s: &mut Session, dir: &str, p: Value, expect: &str) {
     s.execute("select.rect", json!({"x": 8, "y": 8, "width": 4, "height": 4})).unwrap();
-    s.execute("select.float", json!({"dx": 32})).unwrap();
+    s.execute("select.float", json!({"dx": 32, "copy": true})).unwrap();
     let mut written = Vec::new();
     let err = save_for_web_with_writer(s, &p, &mut |path, _| {
         written.push(path.to_string());
@@ -1932,7 +1934,7 @@ fn save_for_web_embeds_the_working_rgb_only_when_preserving_document_colours() {
     s.execute("edit.colorSettings", json!({"workingRgb": profile_path.to_string_lossy()})).unwrap();
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();
@@ -1995,7 +1997,7 @@ fn quick_webp_without_conversion_embeds_the_untagged_working_rgb() {
     let _authorization = crate::jobs::render_authorization_scope(Some(deny_profile_path));
 
     s.execute("file.export.exportPreferences", json!({"quickExportFormat": "png", "convertToSrgb": false, "webpLossless": true})).unwrap();
-    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 2, "height": 2})).unwrap();
+    s.execute("select.rect", json!({"x": 8, "y": 8, "width": 2, "height": 2})).unwrap();
     s.execute("select.float", json!({"dx": 2})).unwrap();
     assert!(crate::float_cmds::floating(s.active().unwrap()).is_some());
     let document = s.active().unwrap().doc.clone();
