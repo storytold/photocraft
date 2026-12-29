@@ -155,7 +155,14 @@ fn fixed_dir(tool: &str) -> PathBuf {
 
 fn prepare_fixed_dir(tool: &str) -> Result<PathBuf, String> {
     let dir = fixed_dir(tool);
-    fs::create_dir_all(&dir).map_err(|error| format!("Could not prepare the fixed work folder: {error}"))?;
+    // `create_dir` (not `create_dir_all`) fails when the path already exists as a symlink, so a
+    // symlink planted in the shared temp directory by another local user cannot be silently
+    // adopted; an existing folder is validated instead (see `validate_fixed_dir`).
+    match fs::create_dir(&dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => validate_fixed_dir(&dir)?,
+        Err(error) => return Err(format!("Could not prepare the fixed work folder: {error}")),
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -172,6 +179,37 @@ fn prepare_fixed_dir(tool: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(dir)
+}
+
+/// Reject a pre-existing fixed work folder that is a symlink, is not a directory, or is owned by
+/// another user. Any of these could be planted in the shared temp directory by another local user
+/// to make us change permissions on, or delete files in, a folder we do not control (CWE-59).
+#[cfg(unix)]
+fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(dir).map_err(|error| format!("Could not inspect the fixed work folder: {error}"))?;
+    let file_type = meta.file_type();
+    if file_type.is_symlink() {
+        return Err("The fixed work folder is a symlink; refusing to use it".into());
+    }
+    if !file_type.is_dir() {
+        return Err("The fixed work folder is not a directory; refusing to use it".into());
+    }
+    if meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err("The fixed work folder is owned by another user; refusing to use it".into());
+    }
+    Ok(())
+}
+
+/// On non-Unix targets the fixed folder lives in a per-user temp location, so only the
+/// "is it a directory" check applies.
+#[cfg(not(unix))]
+fn validate_fixed_dir(dir: &Path) -> Result<(), String> {
+    let meta = fs::metadata(dir).map_err(|error| format!("Could not inspect the fixed work folder: {error}"))?;
+    if !meta.is_dir() {
+        return Err("The fixed work folder is not a directory; refusing to use it".into());
+    }
+    Ok(())
 }
 
 impl ExternalEditorSession for EditorSession {
@@ -299,9 +337,69 @@ fn wait_for_editor_result(mut child: Child, editor: &'static str, dir: PathBuf, 
 mod tests {
     use super::*;
 
+    /// A launcher that copies `result` over its first argument (the input TIFF), standing in for an
+    /// editor that edits in place. Unix gets a `/bin/sh` script; Windows gets a `.bat` file so the
+    /// round-trip test also runs on the Windows CI gate instead of assuming `/bin/sh` exists.
+    fn copy_launcher(root: &Path, result: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let launcher = root.join("launcher.sh");
+            fs::write(&launcher, format!("#!/bin/sh\ncp '{}' \"$1\"\n", result.display())).expect("launcher");
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
+            launcher
+        }
+        #[cfg(windows)]
+        {
+            let launcher = root.join("launcher.bat");
+            fs::write(&launcher, format!("@echo off\r\ncopy /Y \"{}\" \"%~1\" >nul\r\n", result.display())).expect("launcher");
+            launcher
+        }
+    }
+
+    /// A launcher that waits longer than the post-exit timeout, then saves a new TIFF beside the
+    /// input and exits — used to prove the timeout counts from editor exit, not session start.
+    /// Unix gets a `/bin/sh` script; Windows gets a `.bat` file (`ping -n 4` waits ~3s).
+    fn slow_copy_launcher(root: &Path, result: &Path) -> PathBuf {
+        #[cfg(unix)]
+        {
+            let launcher = root.join("launcher.sh");
+            fs::write(&launcher, format!("#!/bin/sh\nsleep 2.5\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result.display())).expect("launcher");
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
+            launcher
+        }
+        #[cfg(windows)]
+        {
+            let launcher = root.join("launcher.bat");
+            fs::write(&launcher, format!("@echo off\r\nping -n 4 127.0.0.1 >nul\r\ncopy /Y \"{}\" \"%~dp1out.tif\" >nul\r\n", result.display())).expect("launcher");
+            launcher
+        }
+    }
+
     #[test]
     fn fixed_dir_is_per_tool_under_temp() {
         assert_eq!(fixed_dir("skin-smooth"), std::env::temp_dir().join("photocraft-external-editor-skin-smooth"));
+    }
+
+    /// A pre-existing fixed work folder that is a symlink must be rejected, not adopted: another
+    /// local user could plant one in the shared temp directory to make us chmod/delete inside a
+    /// folder we do not control. A real directory we own is accepted.
+    #[cfg(unix)]
+    #[test]
+    fn validate_fixed_dir_rejects_symlink_but_accepts_real_directory() {
+        let root = std::env::temp_dir().join(format!("photocraft-validate-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("test folder");
+        let real = root.join("real");
+        fs::create_dir(&real).expect("real dir");
+        validate_fixed_dir(&real).expect("a real owned directory is accepted");
+        let target = root.join("target");
+        fs::create_dir(&target).expect("target dir");
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        assert!(validate_fixed_dir(&link).is_err(), "a symlink must be rejected");
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -348,17 +446,11 @@ mod tests {
         fs::create_dir_all(&root).expect("test folder");
         let result_file = root.join("result.tif");
         fs::write(&result_file, &result_bytes).expect("result file");
-        let launcher = root.join("launcher.sh");
-        fs::write(&launcher, format!("#!/bin/sh\ncp '{}' \"$1\"\n", result_file.display())).expect("launcher");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
-        }
-
-        let m: &'static ManifestTool = Box::leak(
-            Box::new(serde_json::from_str(&format!(r#"{{"id":"roundtrip","name":"Round Trip","launcher":"{}"}}"#, launcher.display())).expect("manifest")),
-        );
+        let launcher = copy_launcher(&root, &result_file);
+        // Build the manifest with serde_json so platform paths (Windows backslashes, spaces) are
+        // escaped correctly instead of being interpolated into a JSON string by hand.
+        let manifest = serde_json::json!({"id": "roundtrip", "name": "Round Trip", "launcher": launcher.display().to_string()});
+        let m: &'static ManifestTool = Box::leak(Box::new(serde_json::from_value(manifest).expect("manifest")));
         let mut session = start_with_manifest(m, "roundtrip", input_bytes, serde_json::json!({}), None).expect("the session starts");
         let mut result = None;
         for _ in 0..200 {
@@ -386,13 +478,7 @@ mod tests {
         fs::write(&result_file, b"edited result").expect("result file");
         // The launcher "edits" for longer than the wait timeout, then saves a new TIFF beside the
         // input and exits.
-        let launcher = root.join("launcher.sh");
-        fs::write(&launcher, format!("#!/bin/sh\nsleep 2.5\ncp '{}' \"$(dirname \"$1\")/out.tif\"\n", result_file.display())).expect("launcher");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).expect("launcher executable");
-        }
+        let launcher = slow_copy_launcher(&root, &result_file);
         let child = Command::new(&launcher).arg(&input).spawn().expect("launcher starts");
         // Timeout 2s < the 2.5s edit: before the fix the deadline expired during editing and the
         // saved TIFF was rejected; now the wait starts when the editor closes.
