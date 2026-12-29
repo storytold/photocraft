@@ -300,6 +300,7 @@ pub(crate) static PANELS: &[PanelEntry] = &[
     // Window › Agent docks at the foot of the expanded column (`full_layout`); it lays out and scrolls its own
     // conversation.
     panel(crate::agent_panel::PANEL, || tl!("Agent").to_string(), "robot", 160.0, crate::agent_panel::body),
+    // The default workspace docks it below the canvas ([`BELOW_CANVAS`]); the size is the one it floats at.
     floating("measurementLog", || tl!("Measurement Log").to_string(), "ruler", [620.0, 320.0], crate::tools::analysis::log_panel::body),
 ];
 
@@ -489,14 +490,19 @@ fn workspace_group(key: &str) -> Group<String> {
 /// saved before, so they are not among those.
 pub(crate) const STYLE_GROUP: [&str; 2] = ["paragraphStyles", "characterStyles"];
 
+/// The panels below the canvas in the default workspace, one group: the Measurement Log is the tab after the Timeline
+/// (#30814). In the other built-in workspaces it floats at first.
+const BELOW_CANVAS: [&str; 2] = ["timeline", "measurementLog"];
+
 /// The size Glyphs opens at beside the column of icons, tab strip included, until the user resizes it (#30298).
 const GLYPHS_FLYOUT: [f32; 2] = [305.0, 245.0];
 
 /// Every panel laid out: the toolbar's column in a dock at the start edge, the canvas with the Timeline below it, an
 /// end dock of two columns (from the window edge inward: the expanded groups, then the column of icons Photoshop keeps
 /// beside the canvas), and each floating panel in its own window. The built-in workspaces close what they do not show,
-/// so every closed panel keeps the place it comes back to. Glyphs is the last icon with `glyphs_icon`, else it floats.
-fn full_layout(glyphs_icon: bool) -> Layout<String> {
+/// so every closed panel keeps the place it comes back to. In the `default` workspace Glyphs is
+/// the last icon and the Measurement Log joins the Timeline's group, else they float.
+fn full_layout(default: bool) -> Layout<String> {
     let toolbar = Column::new(vec![Group::new(vec![TOOLBAR.to_owned()], 0)]).with_steps(1);
     // Window › Agent's place, at the foot of the expanded column; no built-in workspace shows it.
     let agent = Group::new(vec![crate::agent_panel::PANEL.to_owned()], 0);
@@ -505,9 +511,9 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
     let icon_groups = LEGACY_GROUPS.iter().map(|(key, _)| *key).filter(|key| !EXPANDED_GROUPS.contains(key)).map(workspace_group);
     let mut glyphs = Group::new(vec!["glyphs".to_owned()], 0);
     [glyphs.flyout_width, glyphs.flyout_height] = GLYPHS_FLYOUT.map(Some);
-    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(glyphs_icon.then_some(glyphs)).collect()).with_iconic(true);
-    let canvas =
-        Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(vec!["timeline".to_owned()], 0));
+    let icons = Column::new(icon_groups.chain(std::iter::once(styles)).chain(default.then_some(glyphs)).collect()).with_iconic(true);
+    let below = if default { BELOW_CANVAS.map(str::to_owned).to_vec() } else { vec!["timeline".to_owned()] };
+    let canvas = Node::split(Axis::Y, SplitSize::FixedSecond(TIMELINE_HEIGHT), Node::tabs(vec![CANVAS.to_owned()], 0), Node::tabs(below, 0));
     let beside = Node::split(Axis::X, SplitSize::Ratio(0.8), canvas, Node::dock(DockEdge::End, vec![expanded, icons]));
     let root = Node::split(Axis::X, SplitSize::FixedFirst(TOOLBAR_DOCK_WIDTH), Node::dock(DockEdge::Start, vec![toolbar]), beside);
     // Ids from the table order, so the built-in layout's windows are the same on every build of it.
@@ -515,7 +521,7 @@ fn full_layout(glyphs_icon: bool) -> Layout<String> {
         .iter()
         .filter_map(|panel| panel.float_size.map(|size| (panel.id, size)))
         .zip(1_u64..)
-        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(glyphs_icon && *id == "glyphs"))
+        .filter(|((id, _), _)| !STYLE_GROUP.contains(id) && !(default && (*id == "glyphs" || BELOW_CANVAS.contains(id))))
         .map(|((id, size), window)| Floating::single(window, vec![id.to_owned()], 0, float_rect(id, size)))
         .collect();
     Layout::new(Some(root), floating)
@@ -563,19 +569,20 @@ const DEFAULT_PRESET: &str = "Essentials";
 
 fn build_preset(name: &str) -> Workspace<String> {
     let shown = preset_panels(name);
-    // Glyphs joins the column of icons in the default workspace; in the others it floats at first (#30298).
-    let glyphs_icon = name == DEFAULT_PRESET;
+    // Glyphs and the Measurement Log are docked in the default workspace; in the others they float at first (#30298,
+    // #30814).
+    let default = name == DEFAULT_PRESET;
     let closes = PANELS.iter().map(|panel| panel.id).filter(|id| !STARTS_CLOSED.contains(id) && !shown.contains(id)).map(|id| Action::close(id.to_owned()));
-    let mut workspace = Workspace::new(full_layout(glyphs_icon));
+    let mut workspace = Workspace::new(full_layout(default));
     // Close Plugins and Notes separately so restoring a preset's History group leaves them closed until requested.
     let separate =
         STARTS_CLOSED.iter().try_for_each(|id| workspace.apply(Action::close((*id).to_owned()), false, |panel: &String| permissions(panel)).map(drop));
     // The built-in layout holds every registered panel once and each of them may close, so a refusal does not arise; the
     // full layout with every panel shown is the fallback.
     if separate.and_then(|_| workspace.apply_all(closes, false, |panel: &String| permissions(panel))).is_err() {
-        workspace = Workspace::new(full_layout(glyphs_icon));
+        workspace = Workspace::new(full_layout(default));
     }
-    keep_glyphs_apart(&Workspace::new(full_layout(glyphs_icon)), &[], &mut workspace);
+    keep_glyphs_apart(&Workspace::new(full_layout(default)), &[], &mut workspace);
     workspace
 }
 
@@ -659,3 +666,7 @@ pub(crate) fn default_workspace() -> Workspace<String> {
 #[cfg(test)]
 #[path = "brush_settings_tab_order_tests.rs"]
 mod brush_settings_tab_order_tests;
+
+#[cfg(test)]
+#[path = "measurement_log_dock_tests.rs"]
+mod measurement_log_dock_tests;
