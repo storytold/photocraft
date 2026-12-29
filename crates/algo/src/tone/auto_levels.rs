@@ -269,6 +269,44 @@ fn dark_light(surface: &Surface, area: Rect, histograms: &[[u64; 256]; 3], clip:
     Ok(ends.map(at_least_two_levels))
 }
 
+/// The target colours' default ends, black and white (0..=1): with them [`aim_ends`] changes nothing.
+pub const NO_TARGETS: [f32; 2] = [0., 1.];
+
+/// The input black and white (0..=1) that take the ends an Auto algorithm found in one channel, `black` and `white`,
+/// to the channel's `targets` instead of to black and white (#28046): the shadow target and the highlight target,
+/// 0..=1. The output levels stay 0 and 1, so the targets widen the input levels: the result is the straight line
+/// through "black becomes the shadow target" and "white becomes the highlight target", extended to the output ends.
+/// The inputs are rounded to whole levels, as Levels shows them.
+///
+/// Measured in the reference application on one RGB document with Enhance Per Channel Contrast. Not measured, and
+/// chosen here:
+/// - Where the line leaves 0..=255, the input stops at 0 or 255: the found end comes out darker than a light shadow
+///   target, or lighter than a dark highlight target.
+/// - A highlight target that is not above the shadow target asks for a flat or reversed line, which input levels
+///   can't give. Those are the limit of a line that flattens: 0 and 1, the channel stays as it is.
+/// - Ends that are not a range (`white` not above `black`) are kept as given.
+///
+/// The white stays two levels above the black, as Levels needs. [`NO_TARGETS`] gives back `black` and `white`
+/// unchanged, so a call without target colours keeps today's results.
+pub fn aim_ends((black, white): (f32, f32), targets: [f32; 2]) -> (f32, f32) {
+    if targets == NO_TARGETS {
+        return (black, white);
+    }
+    let [shadow, highlight] = targets.map(|t| if t.is_finite() { t.clamp(0., 1.) } else { 0. });
+    let span = white - black;
+    if !span.is_finite() || span <= 0. {
+        return (black, white);
+    }
+    let gap = highlight - shadow;
+    if gap <= 0. {
+        return (0., 1.);
+    }
+    // Input levels per output level along the line.
+    let run = span / gap;
+    let level = |v: f32| (v * 255.).round().clamp(0., 255.) / 255.;
+    at_least_two_levels((level(black - shadow * run), level(white + (1. - highlight) * run)))
+}
+
 /// Levels keeps the input white two levels above the input black; a narrower range is widened, inside 0..=1.
 fn at_least_two_levels((black, white): (f32, f32)) -> (f32, f32) {
     let white = white.max(black + 2. / 255.).min(1.);
@@ -385,3 +423,7 @@ mod auto_clip_percent_tests;
 #[cfg(test)]
 #[path = "auto_dark_light_tests.rs"]
 mod auto_dark_light_tests;
+
+#[cfg(test)]
+#[path = "auto_target_colors_tests.rs"]
+mod auto_target_colors_tests;

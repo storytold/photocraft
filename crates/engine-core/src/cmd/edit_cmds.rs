@@ -1,6 +1,7 @@
 //! Everyday Photoshop commands: clipboard (Cut/Copy/Copy Merged/Paste/Paste in Place), Layer via
 //! Copy/Cut, Merge Visible, Auto Tone/Contrast/Color, Toggle Last State and Transform Again.
 
+use photocraft_algo::tone::auto_levels;
 use photocraft_color::{ColorMode, PixelFormat};
 use photocraft_doc::adjust::LevelsChannel;
 use photocraft_doc::{Adjustment, DocId, Document, Layer, LayerContent, LayerId};
@@ -1558,6 +1559,54 @@ fn auto_clip(id: &str, p: &Value) -> Result<[f64; 2]> {
     Ok(clip)
 }
 
+/// The target colour parameters of the Auto items (#28046): shadows, midtones, highlights.
+const TARGET_KEYS: [&str; 3] = ["targetShadows", "targetMidtones", "targetHighlights"];
+/// The midtone target's default, middle gray: the only value it takes until its effect is measured.
+const DEFAULT_MIDTONE: [u8; 3] = [128; 3];
+
+/// `value` as an RGB colour in levels: `[r, g, b]` with whole numbers 0..=255, or `"#rrggbb"`.
+fn target_color(value: &Value) -> Option<[u8; 3]> {
+    if let Some(hex) = value.as_str() {
+        let [r, g, b, _] = super::params::parse_hex(hex).filter(|_| hex.trim_start_matches('#').len() == 6)?;
+        return Some([r, g, b].map(|v| (v * 255.0).round() as u8));
+    }
+    let items = value.as_array().filter(|a| a.len() == 3)?;
+    let mut rgb = [0u8; 3];
+    for (slot, item) in rgb.iter_mut().zip(items) {
+        let v = item.as_f64().filter(|v| v.fract() == 0.0 && (0.0..=255.0).contains(v))?;
+        *slot = v as u8;
+    }
+    Some(rgb)
+}
+
+/// The shadow and highlight targets of each colour channel (0..=1) an Auto item `id` aims at (#28046):
+/// `targetShadows` and `targetHighlights` of `p`, black and white when absent. A malformed colour is refused. The
+/// targets are channel values of the document's own RGB space, as Levels' numbers are: they are not converted. They
+/// work on the composite or the colour channels of an RGB document: elsewhere (other modes, a mask or an alpha
+/// channel) any target but black and white is refused, as their effect there was not measured. `targetMidtones` has no
+/// effect yet: any value but middle gray (128,128,128) is refused rather than ignored.
+fn auto_targets(s: &Session, id: &str, p: &Value) -> Result<[[f32; 2]; 3]> {
+    let bad = |msg: String| EngineError::BadParams { cmd: id.into(), msg };
+    let mut colors = [[0u8; 3], DEFAULT_MIDTONE, [255u8; 3]];
+    for (color, key) in colors.iter_mut().zip(TARGET_KEYS) {
+        let Some(value) = p.get(key).filter(|v| !v.is_null()) else { continue };
+        *color = target_color(value).ok_or_else(|| bad(format!("`{key}` is a colour: [r, g, b] with whole numbers 0 to 255, or \"#rrggbb\"; got {value}")))?;
+    }
+    let [shadows, midtones, highlights] = colors;
+    if midtones != DEFAULT_MIDTONE {
+        return Err(bad("`targetMidtones` has no effect yet: only middle gray (128, 128, 128) is taken".into()));
+    }
+    let targets = [0, 1, 2].map(|c| [f32::from(shadows[c]) / 255.0, f32::from(highlights[c]) / 255.0]);
+    if targets.iter().all(|t| *t == auto_levels::NO_TARGETS) {
+        return Ok(targets);
+    }
+    let rgb = s.active().is_some_and(|d| d.doc.mode == ColorMode::Rgb);
+    if !rgb || crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels {
+        return Err(bad("target colours work on the composite or the colour channels of an RGB document".into()));
+    }
+    Ok(targets)
+}
+
 /// Image › Auto Color's id.
 const AUTO_COLOR: &str = "image.autoColor";
 
@@ -1591,7 +1640,7 @@ fn auto_color_enabled(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// The parameters of Image › Auto Contrast and Auto Color (#28045).
-const AUTO_CLIP_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused)"##;
+const AUTO_CLIP_PARAMS: &str = r##"{"clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1,"targetShadows":"#rrggbb"|[r,g,b]=[0,0,0],"targetMidtones":"#rrggbb"|[r,g,b]=[128,128,128],"targetHighlights":"#rrggbb"|[r,g,b]=[255,255,255]} (clipShadows and clipHighlights: the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. targetShadows and targetHighlights: the colours the dark and the light end found in each channel are taken to, in the document's RGB values 0 to 255 (whole numbers); they widen the input levels and the output levels stay 0 and 255. A highlight target not above the shadow target leaves that channel as it is; an input the line puts past 0 or 255 stops there. Other targets than black and white work only on the composite or colour channels of an RGB document. targetMidtones has no effect yet: any other value than 128,128,128 is refused)"##;
 
 /// Whether the Auto item `id` refuses `p` before it looks at the pixels: an algorithm Auto Tone doesn't know or the
 /// document's mode can't use ([`auto_tone_kind`]), or a clip outside its range ([`auto_clip`]). Run before a floating
@@ -1600,7 +1649,8 @@ pub(crate) fn auto_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
     if id == "image.autoTone" {
         auto_tone_kind(s, p)?;
     }
-    auto_clip(id, p).map(|_| ())
+    auto_clip(id, p)?;
+    auto_targets(s, id, p).map(|_| ())
 }
 
 /// Image › Auto Tone, Auto Contrast and Auto Color.
@@ -1664,7 +1714,15 @@ fn auto_adjust_gray(s: &mut Session, label: &str, p: &Value, clip: [f64; 2]) -> 
 
 /// Auto Tone and Auto Contrast on some colour channels of layer `id`: Auto Tone stretches each of them to its own ends,
 /// Auto Contrast all of them to their common ends. The other channels neither count nor change.
-fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, colors: crate::color_channels::ColorChannels, clip: [f64; 2]) -> Result<Value> {
+fn auto_adjust_colors(
+    s: &mut Session,
+    label: &str,
+    kind: &str,
+    id: LayerId,
+    colors: crate::color_channels::ColorChannels,
+    clip: [f64; 2],
+    targets: [[f32; 2]; 3],
+) -> Result<Value> {
     s.edit(label, |doc, _| {
         let (bounds, area, sel) = (doc.bounds(), auto_area(doc), doc.selection.clone());
         let icc = crate::adjust_cmds::tone_profile(doc).cloned();
@@ -1678,7 +1736,9 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
         }
         let extent = bounds.union(&surf.content_bounds());
         for (k, own) in &planes {
-            let ends = clip_points(if kind == "contrast" { &all } else { own }, clip);
+            let found = clip_points(if kind == "contrast" { &all } else { own }, clip);
+            // Targets are refused outside RGB documents (`auto_targets`), so `k` is red, green or blue.
+            let ends = auto_levels::aim_ends(found, targets.get(*k).copied().unwrap_or(auto_levels::NO_TARGETS));
             let one = crate::color_channels::ColorChannels::from_indices([*k], k + 1)?;
             crate::color_channels::adjust(surf, one, &stretch(ends), sel.as_ref(), extent, icc.as_ref())?;
         }
@@ -1765,6 +1825,7 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         _ => ("Auto Tone", "image.autoTone"),
     };
     let clip = auto_clip(command, p)?;
+    let targets = auto_targets(s, command, p)?;
     let d = s.active().ok_or(EngineError::NoDocument)?;
     if kind != "color" && d.doc.is_multichannel_inks_only() {
         use crate::channel_cmds::Target;
@@ -1844,7 +1905,7 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
     }
     let id = active_id(s)?;
     if let Some(colors) = auto_colors(s, p)? {
-        return auto_adjust_colors(s, label, kind, id, colors, clip);
+        return auto_adjust_colors(s, label, kind, id, colors, clip, targets);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
@@ -1860,22 +1921,23 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                     *a += v;
                 }
             }
-            let (lo, hi) = clip_points(&all, clip);
-            for p in &mut per {
-                (p.in_black, p.in_white) = (lo, hi);
+            let found = clip_points(&all, clip);
+            for (p, targets) in per.iter_mut().zip(targets) {
+                (p.in_black, p.in_white) = auto_levels::aim_ends(found, targets);
             }
         }
         "darkLight" => {
             use photocraft_algo::tone::auto_levels::{Kind, analyze_clipped};
             let rows = analyze_clipped(surf, auto_area(&d.doc), Kind::DarkLight, clip, &photocraft_raster::Interrupt::NONE)
                 .map_err(|e| EngineError::Other(e.to_string()))?;
-            for (p, [black, white, gamma]) in per.iter_mut().zip(rows) {
-                (p.in_black, p.in_white, p.gamma) = (black, white, gamma);
+            for ((p, [black, white, gamma]), targets) in per.iter_mut().zip(rows).zip(targets) {
+                (p.in_black, p.in_white) = auto_levels::aim_ends((black, white), targets);
+                p.gamma = gamma;
             }
         }
         _ => {
-            for (c, p) in per.iter_mut().enumerate() {
-                (p.in_black, p.in_white) = clip_points(&h[c], clip);
+            for ((c, p), targets) in per.iter_mut().enumerate().zip(targets) {
+                (p.in_black, p.in_white) = auto_levels::aim_ends(clip_points(&h[c], clip), targets);
             }
             if kind == "color" {
                 // Neutralise midtones: move each channel's median onto the average median.
@@ -2498,7 +2560,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tone",
             &["Image"],
             Some("Cmd+Shift+L"),
-            r##"{"algorithm":"perChannel|darkLight"="perChannel","clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks. clipShadows and clipHighlights are the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused)"##,
+            r##"{"algorithm":"perChannel|darkLight"="perChannel","clipShadows":0..9.99=0.1,"clipHighlights":0..9.99=0.1,"targetShadows":"#rrggbb"|[r,g,b]=[0,0,0],"targetMidtones":"#rrggbb"|[r,g,b]=[128,128,128],"targetHighlights":"#rrggbb"|[r,g,b]=[255,255,255]} (perChannel stretches each channel to its own ends; darkLight is Find Dark & Light Colors, which makes the darkest and the lightest colour neutral: only on the composite, not in CMYK or in a Multichannel document made only of inks. clipShadows and clipHighlights are the percent of the samples left out at the dark and at the light end, rounded to two decimals; a value outside 0 to 9.99 is refused. targetShadows and targetHighlights: the colours the dark and the light end found in each channel are taken to, as for image.autoContrast; targetMidtones has no effect yet and takes only 128,128,128)"##,
             auto_layer_enabled,
             auto_tone
         ),
@@ -2679,3 +2741,7 @@ mod layer_via_cut_multi_tests;
 #[cfg(test)]
 #[path = "auto_clip_percent_tests.rs"]
 mod auto_clip_percent_tests;
+
+#[cfg(test)]
+#[path = "auto_target_colors_tests.rs"]
+mod auto_target_colors_tests;

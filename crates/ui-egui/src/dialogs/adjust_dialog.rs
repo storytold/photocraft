@@ -1269,6 +1269,7 @@ fn answer_asks(app: &mut PhotocraftApp, id: DialogId) {
         }
     }
     super::auto_color_options::take_range_alert(app);
+    super::auto_color_options::take_target_picks(app);
     if let Some(options) = super::auto_color_options::answer_for(app, id) {
         levels_auto_with(app, id, &options);
     }

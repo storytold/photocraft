@@ -7,7 +7,7 @@
 use craft::behavior::NumberCodec;
 use craft::imaging::ui::adjust::{Levels, ToneChannel, ToneSpace};
 use craft::theme::Srgba;
-use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch};
+use craft::ui::choice::{Checkbox, Radio, RadioGroup, Swatch, SwatchFill};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
@@ -15,6 +15,7 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::{Env, UnitKind};
+use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::sections::GroupBox;
 use craft::ui::style::TypeRole;
 use craft::ui::text::{NumberField, RangeAlert};
@@ -85,11 +86,25 @@ pub(crate) struct AutoOptions {
     pub(crate) clip_highlights: f64,
     /// Save as defaults: OK keeps the options for the next opening.
     pub(crate) save_as_defaults: bool,
+    /// The colour the dark end of each channel goes to, in levels (#28046).
+    pub(crate) target_shadows: [u8; 3],
+    /// The midtone target, in levels. It has no effect until that is measured (#28046).
+    pub(crate) target_midtones: [u8; 3],
+    /// The colour the light end of each channel goes to, in levels (#28046).
+    pub(crate) target_highlights: [u8; 3],
 }
 
 impl Default for AutoOptions {
     fn default() -> Self {
-        Self { algorithm: AutoAlgorithm::default(), clip_shadows: DEFAULT_CLIP, clip_highlights: DEFAULT_CLIP, save_as_defaults: false }
+        Self {
+            algorithm: AutoAlgorithm::default(),
+            clip_shadows: DEFAULT_CLIP,
+            clip_highlights: DEFAULT_CLIP,
+            save_as_defaults: false,
+            target_shadows: TARGET_DEFAULTS[0],
+            target_midtones: TARGET_DEFAULTS[1],
+            target_highlights: TARGET_DEFAULTS[2],
+        }
     }
 }
 
@@ -106,6 +121,80 @@ impl AutoOptions {
     fn clip_shares(&self) -> [f64; 2] {
         [self.clip_shadows / 100.0, self.clip_highlights / 100.0]
     }
+
+    /// The shadow and highlight targets (0..=1) of the red, green and blue channel.
+    fn channel_targets(&self) -> [[f32; 2]; 3] {
+        [0, 1, 2].map(|c| [f32::from(self.target_shadows[c]) / 255.0, f32::from(self.target_highlights[c]) / 255.0])
+    }
+
+    /// The target of the swatch `which`.
+    fn target_mut(&mut self, which: Target) -> &mut [u8; 3] {
+        match which {
+            Target::Shadows => &mut self.target_shadows,
+            Target::Midtones => &mut self.target_midtones,
+            Target::Highlights => &mut self.target_highlights,
+        }
+    }
+}
+
+/// The three target swatches (#28046), top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Shadows,
+    Midtones,
+    Highlights,
+}
+
+/// The targets' defaults, as measured: black, middle gray and white.
+const TARGET_DEFAULTS: [[u8; 3]; 3] = [[0; 3], [128; 3], [255; 3]];
+
+impl Target {
+    const ALL: [Self; 3] = [Self::Shadows, Self::Midtones, Self::Highlights];
+
+    /// The key of the swatch's colour request and of its field over the control channel.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Shadows => "targetShadows",
+            Self::Midtones => "targetMidtones",
+            Self::Highlights => "targetHighlights",
+        }
+    }
+
+    /// What the colour picker the swatch opens is about: its title is "Color Picker (<this>)".
+    fn picker_name(self) -> &'static str {
+        match self {
+            Self::Shadows => tl!("Target Shadow Color"),
+            Self::Midtones => tl!("Target Midtone Color"),
+            Self::Highlights => tl!("Target Highlight Color"),
+        }
+    }
+
+    fn of_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.key() == key)
+    }
+}
+
+/// A colour in levels as the swatch shows it.
+fn srgba([r, g, b]: [u8; 3]) -> Srgba {
+    Srgba::from_rgb_array([r, g, b].map(|v| f32::from(v) / 255.0))
+}
+
+/// A picked colour in levels. The numbers are taken as the document's RGB values, as Levels' numbers are.
+fn levels_of(color: Srgba) -> [u8; 3] {
+    color.to_rgb_array().map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8)
+}
+
+/// A target colour over the control channel: `[r, g, b]` with whole numbers 0..=255, or `"#rrggbb"`.
+fn target_value(value: &Value) -> Option<[u8; 3]> {
+    if let Some(hex) = value.as_str() {
+        return crate::color_picker_ui::parse_hex(hex).filter(|_| hex.trim_start_matches('#').len() == 6).map(|rgb| rgb.map(|v| (v * 255.0).round() as u8));
+    }
+    let items = value.as_array().filter(|items| items.len() == 3)?;
+    let mut rgb = [0u8; 3];
+    for (slot, item) in rgb.iter_mut().zip(items) {
+        *slot = item.as_f64().filter(|v| v.fract() == 0.0 && (0.0..=255.0).contains(v))? as u8;
+    }
+    Some(rgb)
 }
 
 /// The red, green and blue histograms of the dialog's target with the rows of its composite, red, green and blue
@@ -175,12 +264,22 @@ pub(crate) fn levels_auto(setup: &EditorSetup, options: &AutoOptions, levels: &[
         }
     };
     const IDENTITY: (f64, f64, f64) = (0.0, 1.0, 255.0);
-    let ends = |histograms: &[[u32; 256]]| {
-        auto_levels::contrast_ends(histograms, options.clip_shares()).map_or(IDENTITY, |(black, white)| (f64::from(black), 1.0, f64::from(white)))
+    let targets = options.channel_targets();
+    // The ends of `histograms`, aimed at the targets of channel `c` (#28046): black and white change nothing.
+    let ends = |histograms: &[[u32; 256]], c: usize| {
+        let aim = |(black, white): (f32, f32)| {
+            let (black, white) = auto_levels::aim_ends((black / 255.0, white / 255.0), targets[c]);
+            (f64::from((black * 255.0).round()), 1.0, f64::from((white * 255.0).round()))
+        };
+        auto_levels::contrast_ends(histograms, options.clip_shares()).map_or(IDENTITY, aim)
     };
+    // Monochromatic contrast keeps one row for all channels while the targets are the same in every channel (black and
+    // white, or grays); coloured targets aim each channel apart, from the same ends.
+    let neutral = targets.iter().all(|t| *t == targets[0]);
     let (composite, channels) = match options.algorithm {
-        AutoAlgorithm::Monochromatic => (ends(&input.histograms), [IDENTITY; 3]),
-        AutoAlgorithm::PerChannel => (IDENTITY, [0, 1, 2].map(|i| ends(&input.histograms[i..=i]))),
+        AutoAlgorithm::Monochromatic if neutral => (ends(&input.histograms, 0), [IDENTITY; 3]),
+        AutoAlgorithm::Monochromatic => (IDENTITY, [0, 1, 2].map(|c| ends(&input.histograms, c))),
+        AutoAlgorithm::PerChannel => (IDENTITY, [0, 1, 2].map(|c| ends(&input.histograms[c..=c], c))),
         AutoAlgorithm::BrightnessContrast => {
             let found = auto_levels::brightness_contrast(&input.histograms);
             ((f64::from(found.in_black), f64::from(found.gamma), f64::from(found.in_white)), [IDENTITY; 3])
@@ -219,6 +318,10 @@ pub(crate) struct AutoOptionsDialog {
     empty: bool,
     /// A Clip value typed past the range, until the host shows its alert ([`take_range_alert`]).
     range_alert: Option<PastRange>,
+    /// The Midtones swatch is shown: not in Grayscale and Lab documents, which have only Shadows and Highlights.
+    midtones: bool,
+    /// A target swatch's colour picker request, until the host opens it ([`take_target_picks`]).
+    pick: Option<ColorRequest>,
 }
 
 /// What the range alert of a Clip field says: the number typed, the one kept and the range.
@@ -243,20 +346,23 @@ impl StackDialog for AutoOptionsDialog {
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<Self::Result>> {
         let runs = self.is_available(self.options.algorithm);
-        let (available, empty) = (self.available, self.empty);
+        let (available, empty, midtones) = (self.available, self.empty, self.midtones);
         let mut form = FormDialog::new(tl!("Auto Color Correction Options").to_string(), Bind::bound(&mut self.options)).alt_resets(false).ok_enabled(runs);
         if !runs {
             form = form.ok_reason(tl!("Choose an algorithm that is available").to_string());
         }
-        let mut past_range = None;
+        let (mut past_range, mut pick) = (None, None);
         let shown = form.show(ui, |ui, _, options| {
-            past_range = body(ui, options, available, empty);
+            (past_range, pick) = body(ui, options, available, empty, midtones);
             // OK and Enter wait in the pass a typed Clip value past the range was held to it: the Enter that left the
             // field shows the range alert over the open dialog rather than also answering OK.
             past_range.is_none()
         });
         if let Some(alert) = past_range {
             self.range_alert = Some(PastRange { typed: alert.typed, kept: alert.kept, range: alert.range });
+        }
+        if pick.is_some() {
+            self.pick = pick;
         }
         match (shown.accepted, shown.closed) {
             (Some(options), _) => Some(DialogResult::Ok((self.parent, options.normalized()))),
@@ -294,6 +400,17 @@ impl StackDialog for AutoOptionsDialog {
                 }
             }
             "saveAsDefaults" => options.save_as_defaults = value.as_bool().ok_or("`saveAsDefaults` is true or false")?,
+            "targetShadows" | "targetMidtones" | "targetHighlights" => {
+                let target = Target::of_key(field).ok_or_else(|| format!("the Auto Color Correction Options dialog has no field `{field}`"))?;
+                if target == Target::Midtones && !self.midtones {
+                    return Err("this document has no Midtones target".into());
+                }
+                if !options.algorithm.clips() {
+                    return Err(format!("`{field}` is greyed with {}", options.algorithm.label()));
+                }
+                *options.target_mut(target) =
+                    target_value(&value).ok_or_else(|| format!("`{field}` is a colour: [r, g, b] with whole numbers 0 to 255, or \"#rrggbb\""))?;
+            }
             _ => return Err(format!("the Auto Color Correction Options dialog has no field `{field}`")),
         }
         self.options = options;
@@ -302,8 +419,9 @@ impl StackDialog for AutoOptionsDialog {
     }
 }
 
-/// The dialog's controls, top to bottom, and the range alert of a Clip value typed past its range in this pass.
-fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empty: bool) -> Option<RangeAlert> {
+/// The dialog's controls, top to bottom; the range alert of a Clip value typed past its range in this pass, and the
+/// colour picker request of a target swatch clicked in it.
+fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empty: bool, midtones: bool) -> (Option<RangeAlert>, Option<ColorRequest>) {
     let unsupported = tl!("Not supported yet.");
     GroupBox::new(tl!("Algorithms"), None).show(ui, |ui, _| {
         let group = RadioGroup::new(tl!("Algorithms"), Bind::given(options.algorithm)).show(ui, |ui, _| {
@@ -323,14 +441,19 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
     });
 
     let clips = options.algorithm.clips();
-    let mut past_range = None;
+    let (mut past_range, mut pick) = (None, None);
     GroupBox::new(tl!("Target Colors & Clipping"), None).show(ui, |ui, _| {
         let codec = NumberCodec::new(Env::of(ui).units().reader(Some(UnitKind::Percent)), 2);
-        // The target colours are shown, not edited: Auto here always aims at black, middle gray and white.
-        let mut target = |ui: &mut egui::Ui, label: &'static str, gray: f32, mut clip: Option<(&'static str, &mut f64)>| {
+        // A target swatch opens the colour picker; with Enhance Brightness and Contrast they are greyed and empty (#28046).
+        let mut target = |ui: &mut egui::Ui, label: &'static str, which: Target, color: [u8; 3], mut clip: Option<(&'static str, &mut f64)>| {
             Row::new().show(ui, |ui, _| {
                 Field::new(label).show(ui, |ui, _| {
-                    Swatch::new(label, Srgba::from_rgb_array([gray; 3])).enabled(false).tooltip(TooltipSpec::new(label).disabled_text(unsupported)).show(ui)
+                    let fill = if clips { SwatchFill::Color(srgba(color).into()) } else { SwatchFill::Empty };
+                    let greyed = tl!("Not used by Enhance Brightness and Contrast.");
+                    let swatch = Swatch::with_fill(label, fill).enabled(clips).tooltip(TooltipSpec::new(label).disabled_text(greyed)).show(ui);
+                    if swatch.clicked && clips {
+                        pick = Some(ColorRequest::new(which.key(), srgba(color)).title(which.picker_name()));
+                    }
                 });
                 if let Some((name, value)) = clip.as_mut() {
                     let name = *name;
@@ -355,10 +478,16 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
                 }
             });
         };
-        target(ui, tl!("Shadows"), 0.0, Some((tl!("Clip shadows"), &mut options.clip_shadows)));
-        target(ui, tl!("Midtones"), 0.5, None);
-        target(ui, tl!("Highlights"), 1.0, Some((tl!("Clip highlights"), &mut options.clip_highlights)));
+        let colors = [options.target_shadows, options.target_midtones, options.target_highlights];
+        target(ui, tl!("Shadows"), Target::Shadows, colors[0], Some((tl!("Clip shadows"), &mut options.clip_shadows)));
+        if midtones {
+            target(ui, tl!("Midtones"), Target::Midtones, colors[1], None);
+        }
+        target(ui, tl!("Highlights"), Target::Highlights, colors[2], Some((tl!("Clip highlights"), &mut options.clip_highlights)));
     });
+    if midtones && clips && options.target_midtones != TARGET_DEFAULTS[1] {
+        Text::new(tl!("The Midtones target has no effect yet.")).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
+    }
 
     Checkbox::new(Bind::bound(&mut options.save_as_defaults)).label(tl!("Save as defaults")).show(ui);
     let note = if available.iter().any(|on| *on) {
@@ -369,7 +498,7 @@ fn body(ui: &mut egui::Ui, options: &mut AutoOptions, available: [bool; 4], empt
         tl!("Auto can't measure this image: its algorithms need all channels of an RGB image.")
     };
     Text::new(note).shade(Shade::Faint).role(TypeRole::Caption).show(ui);
-    past_range
+    (past_range, pick)
 }
 
 /// Opens the dialog over `parent` with the saved defaults, for the algorithms `setup` lets Auto run. The selection
@@ -383,7 +512,10 @@ pub(crate) fn open(app: &mut PhotocraftApp, parent: DialogId, setup: &EditorSetu
     {
         options.algorithm = first;
     }
-    app.framework.dialogs.open_child(AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None }, parent)
+    // Grayscale and Lab documents have only the Shadows and Highlights targets.
+    let midtones = !setup.channels.as_slice().iter().any(|channel| matches!(channel, ToneChannel::Gray | ToneChannel::Lightness));
+    let dialog = AutoOptionsDialog { parent, options, available, empty: rgb_without_samples(setup), range_alert: None, midtones, pick: None };
+    app.framework.dialogs.open_child(dialog, parent)
 }
 
 /// Shows the alert of a Clip value typed past its range, as a child of the options dialog (#28045).
@@ -399,6 +531,22 @@ pub(crate) fn take_range_alert(app: &mut PhotocraftApp) {
     let alert = Alert::range(ALERT_TITLE, &alert, &Env::of_root(&ctx));
     // Over the options dialog, which stays open under it.
     let _ = super::alerts::show_under(app, alert, Some(parent));
+}
+
+/// Opens the colour picker a target swatch asked for, as a child of the options dialog, and writes its OK into the
+/// target (#28046). The picker's Cancel leaves the target as it was.
+pub(crate) fn take_target_picks(app: &mut PhotocraftApp) {
+    let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() else { return };
+    let (id, request) = (dialog.id(), dialog.pick.take());
+    if let Some(request) = request {
+        crate::color_picker_ui::open_for_request(app, id, request);
+    }
+    while let Some((key, color)) = crate::color_picker_ui::answer_for(app, id) {
+        let Some(target) = Target::of_key(&key) else { continue };
+        if let Some(dialog) = app.framework.dialogs.get_mut::<AutoOptionsDialog>() {
+            *dialog.options.target_mut(target) = levels_of(color);
+        }
+    }
 }
 
 /// The options an OK of the dialog `parent` opened answered with, once; Save as defaults is stored on the way.
@@ -417,3 +565,7 @@ pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<Au
 #[cfg(test)]
 #[path = "auto_clip_range_alert_tests.rs"]
 mod auto_clip_range_alert_tests;
+
+#[cfg(test)]
+#[path = "auto_target_colors_tests.rs"]
+mod auto_target_colors_tests;
