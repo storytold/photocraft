@@ -313,7 +313,7 @@ fn painting_a_clip_before_it_starts_is_refused() {
     // Picture Frame needs at least 32 x 32 pixels.
     let mut s = Session::new();
     s.execute("file.new", json!({"width": 40, "height": 40})).unwrap();
-    let path = format!("{}/still.png", tmpdir("before-start"));
+    let path = format!("{}/still1.png", tmpdir("before-start"));
     write_png(&path, 40, 40, "#808080");
     s.execute("timeline.create", json!({"duration": 4, "fps": 30})).unwrap();
     s.execute("timeline.setFrame", json!({"frame": 2})).unwrap();

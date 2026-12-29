@@ -265,6 +265,9 @@ fn unrecognized_footage_reason(reason: &str) -> bool {
 /// for another reason, such as a document that takes no video layer.
 fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
     if let EngineError::BadParams { msg, .. } = error {
+        if msg == photocraft_engine::video_cmds::NOT_A_SERIES {
+            return Some(tl!("This still image is not part of a numbered series.").to_string());
+        }
         return Some(msg.clone());
     }
     let text = error.to_string();

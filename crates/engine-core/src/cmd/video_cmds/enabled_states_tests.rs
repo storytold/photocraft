@@ -229,7 +229,7 @@ fn a_restore_refused_after_the_drop_leaves_the_piece_floating() {
 #[test]
 fn an_erased_frame_of_transparent_footage_follows_the_file_on_reload() {
     let dir = tmpdir("states-reload-erased");
-    let file = format!("{dir}/f.png");
+    let file = format!("{dir}/f1.png");
     write_png(&file, 16, 12, "transparent");
     let mut s = session();
     s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
@@ -259,7 +259,7 @@ fn floating_pixels_that_change_nothing_are_no_paint() {
 #[test]
 fn a_reload_refused_after_the_drop_leaves_the_piece_floating() {
     let dir = tmpdir("states-reload-refused");
-    let file = format!("{dir}/f.png");
+    let file = format!("{dir}/f1.png");
     write_png(&file, 16, 12, "#ff0000");
     let mut s = session();
     s.execute("layer.videoLayers.newVideoLayerFromFile", json!({"path": file})).unwrap();
