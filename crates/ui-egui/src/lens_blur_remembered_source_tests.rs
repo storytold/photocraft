@@ -124,3 +124,30 @@ fn reset_goes_back_to_the_source_the_dialog_opened_with() {
     let dialog = h.state().framework.dialogs.get_by_id::<HostedParamDialog>(id).expect("Reset keeps the dialog open");
     assert_eq!(dialog.fields().text("depthMap"), Some("transparency"));
 }
+
+/// A step that names no source runs without one, whatever the menu dialog used last. One that names it keeps its own.
+#[test]
+fn the_editor_of_a_recorded_step_does_not_take_the_source_over() {
+    let mut app = app();
+    confirm_with(&mut app, "transparency");
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    let id = crate::panels::actions::open_recorded_editor(&mut app, LENS_BLUR, &json!({"radius": 4})).unwrap();
+    passes(&mut app);
+    let source = |app: &PhotocraftApp, id| app.framework.dialogs.get_by_id::<HostedParamDialog>(id).unwrap().fields().text("depthMap").map(str::to_owned);
+    assert_eq!(source(&app, id).as_deref(), Some("none"));
+    cancel(&mut app, id);
+    assert_eq!(next(&mut app), "transparency", "the menu dialog still has it");
+}
+
+/// A native file keeps its id, so the document opened from it later can have the id of one that was closed.
+#[test]
+fn a_closed_document_opened_again_starts_without_a_source() {
+    let mut app = app();
+    confirm_with(&mut app, "transparency");
+    let file = app.session.active().unwrap().doc.clone();
+    app.session.close(0);
+    app.session.add_document(photocraft_doc::Document::clone(&file), None);
+    app.sync_views();
+    assert_eq!(app.session.active().unwrap().doc.id, file.id);
+    assert_eq!(next(&mut app), "none");
+}

@@ -2171,8 +2171,10 @@ fn open_as(
     {
         fields.set("angle", angle);
     }
-    // Lens Blur opens with the Source of the last confirmed one on this document (#30691).
+    // Lens Blur opens with the Source of the last confirmed one on this document (#30691). A recorded step that names none
+    // runs without one, so its editor shows None.
     if command == rows::LENS_BLUR
+        && !crate::bitmap_dialog::is_opening_recorded_step(app.ctx())
         && let Some(source) = rows::remembered_lens_blur_source(app)
     {
         fields.set("depthMap", source);
