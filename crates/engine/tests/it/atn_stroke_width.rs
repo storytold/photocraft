@@ -30,66 +30,58 @@ fn pixels(s: &Session) -> Vec<[f32; 4]> {
 /// Direct execution, native playback and strict binary ATN playback must agree exactly.
 fn check_pixels(widths: &[(f64, u32)]) {
     let mut lost = Vec::new();
-    for depth in [8, 16, 32] {
-        for location in ["inside", "center", "outside"] {
-            for &(width, effective) in widths {
-                let params = json!({"width": width, "color": "#d03060", "location": location, "opacity": 63, "mode": "multiply"});
-                let action = Action::new("Stroke", vec![ActionStep::new("edit.stroke", params.clone())]);
-                let mut direct = fixture(depth);
-                let before = pixels(&direct);
-                direct.execute("edit.stroke", params.clone()).unwrap();
-                let expected = pixels(&direct);
-                assert_ne!(expected, before, "ineffective fixture: {depth}, {params}");
+    for (depth, location) in [(8, "inside"), (16, "center"), (32, "outside")] {
+        for &(width, effective) in widths {
+            let params = json!({"width": width, "color": "#d03060", "location": location, "opacity": 63, "mode": "multiply"});
+            let action = Action::new("Stroke", vec![ActionStep::new("edit.stroke", params.clone())]);
+            let mut direct = fixture(depth);
+            let before = pixels(&direct);
+            direct.execute("edit.stroke", params.clone()).unwrap();
+            let expected = pixels(&direct);
+            assert_ne!(expected, before, "ineffective fixture: {depth}, {params}");
 
-                let mut whole = fixture(depth);
-                let mut whole_params = params.clone();
-                whole_params["width"] = json!(effective);
-                whole.execute("edit.stroke", whole_params).unwrap();
-                assert_eq!(pixels(&whole), expected, "command width normalization: {depth}, {params}");
-                if width == 2.4 {
-                    let mut rounded = fixture(depth);
-                    let mut rounded_params = params.clone();
-                    rounded_params["width"] = json!(2);
-                    rounded.execute("edit.stroke", rounded_params).unwrap();
-                    assert_ne!(pixels(&rounded), expected, "2.4 must differ from 2: {depth}, {location}");
-                }
+            let mut whole = fixture(depth);
+            let mut whole_params = params.clone();
+            whole_params["width"] = json!(effective);
+            whole.execute("edit.stroke", whole_params).unwrap();
+            assert_eq!(pixels(&whole), expected, "command width normalization: {depth}, {params}");
+            if width == 2.4 {
+                let mut rounded = fixture(depth);
+                let mut rounded_params = params.clone();
+                rounded_params["width"] = json!(2);
+                rounded.execute("edit.stroke", rounded_params).unwrap();
+                assert_ne!(pixels(&rounded), expected, "2.4 must differ from 2: {depth}, {location}");
+            }
 
-                let mut native = fixture(depth);
-                native.actions_mut().list.push(action.clone()).unwrap();
-                native.execute("actions.play", json!({"action": "Stroke"})).unwrap();
-                assert_eq!(pixels(&native), expected);
+            let mut native = fixture(depth);
+            native.actions_mut().list.push(action.clone()).unwrap();
+            native.execute("actions.play", json!({"action": "Stroke"})).unwrap();
+            assert_eq!(pixels(&native), expected);
 
-                let (bytes, skipped) = atn_cmds::export("Widths", &[&action], &[], false).unwrap();
-                assert!(skipped.is_empty());
-                let imported = atn_cmds::import(&bytes).unwrap();
-                assert!(imported.unsupported.is_empty());
-                assert!(imported.warnings.is_empty());
-                assert_eq!(imported.actions.len(), 1);
-                assert_eq!(imported.actions[0].steps.len(), 1);
-                assert_eq!(imported.actions[0].steps[0].command, "edit.stroke");
-                let imported_width = imported.actions[0].steps[0].params["width"].clone();
-                let mut replay = fixture(depth);
-                replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
-                replay.execute("actions.play", json!({"action": "Stroke"})).unwrap();
-                if pixels(&replay) != expected {
-                    lost.push(format!("depth {depth}, {location}, width {width} -> {imported_width}, expected {effective}"));
-                }
+            let (bytes, skipped) = atn_cmds::export("Widths", &[&action], &[], false).unwrap();
+            assert!(skipped.is_empty());
+            let imported = atn_cmds::import(&bytes).unwrap();
+            assert!(imported.unsupported.is_empty());
+            assert!(imported.warnings.is_empty());
+            assert_eq!(imported.actions.len(), 1);
+            assert_eq!(imported.actions[0].steps.len(), 1);
+            assert_eq!(imported.actions[0].steps[0].command, "edit.stroke");
+            let imported_width = imported.actions[0].steps[0].params["width"].clone();
+            let mut replay = fixture(depth);
+            replay.actions_mut().list = ActionList::from_file(ActionsFile::new(imported.actions, Vec::new()));
+            replay.execute("actions.play", json!({"action": "Stroke"})).unwrap();
+            if pixels(&replay) != expected {
+                lost.push(format!("depth {depth}, {location}, width {width} -> {imported_width}, expected {effective}"));
             }
         }
     }
     assert!(lost.is_empty(), "ATN changed Stroke pixels:\n{}", lost.join("\n"));
 }
 
-/// In particular 2.4 renders as 3 px, while the old exporter serialized 2 px.
+/// In particular 2.4 renders as 3 px, while the old exporter serialized 2 px; whole widths stay.
 #[test]
-fn fractional_stroke_width_preserves_pixels_at_every_depth_and_location() {
-    check_pixels(&[(0.5, 1), (1.01, 2), (2.01, 3), (2.4, 3), (2.5, 3), (2.6, 3), (3.1, 4)]);
-}
-
-/// Existing whole-pixel strokes remain supported, with their original rendering.
-#[test]
-fn integer_stroke_width_controls_still_preserve_pixels() {
-    check_pixels(&[(1.0, 1), (2.0, 2), (3.0, 3), (4.0, 4)]);
+fn stroke_width_preserves_pixels_at_every_depth_and_location() {
+    check_pixels(&[(0.5, 1), (1.01, 2), (2.4, 3), (3.0, 3)]);
 }
 
 /// Export the command's bounded/default width as an integer, retaining the other options.

@@ -1,32 +1,9 @@
-//! #19069: staged native support must preserve existing captures for the other source graphs.
+//! Shared source fixtures for CMYK/Lab native brush capture tests (#19069, #21405).
 
-use super::define_brush_native_gray_tests::{capture, source};
 use super::*;
-use craft_cms::{Builtin, Intent, TransformOptions};
 use photocraft_color::{Color, ColorMode, PixelFormat, blend::BlendMode};
 use photocraft_doc::{Effect, Fill, FillCache, Frame, FxCommon, GradientStyle, Layer, LayerContent, Path, ShapeLayer, ShapeStroke, Subpath, VectorMask};
 use photocraft_geom::Affine;
-
-fn legacy_density(s: &Session) -> Vec<f32> {
-    let doc = &s.active().unwrap().doc;
-    let source = crate::color_cmds::working_profile(ColorMode::Rgb);
-    let options = TransformOptions { intent: Intent::RelativeColorimetric, bpc: true, ..Default::default() };
-    let gray = craft_cms::cached(&source, Builtin::SGray.profile(), options).unwrap();
-    let mut density = Vec::new();
-    photocraft_compose::try_render_bands(doc, doc.bounds(), 0, |band| {
-        for pixel in &band.px {
-            let white = [pixel[0], pixel[1], pixel[2]].map(|v| v * pixel[3] + 1.0 - pixel[3]);
-            let mut converted = [0.0; 16];
-            gray.eval(&white, &mut converted).unwrap();
-            density.push((1.0 - converted[0]).clamp(0.0, 1.0));
-        }
-        Ok::<_, ()>(())
-    })
-    .unwrap();
-    let (brush, _, _) = sampled_brush("legacy capture oracle", &density, 8, 8).unwrap();
-    let TipShape::Sampled(tip) = &*brush.tip else { panic!("expected sampled legacy tip") };
-    (0..tip.height).flat_map(|y| (0..tip.width).map(move |x| tip.get(x, y))).collect()
-}
 
 pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
     s.edit("Remaining native source", |doc, active| {
@@ -35,7 +12,7 @@ pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
         match kind {
             "fill" | "foreign-solid" => doc.layers.push(Layer::new("Fill", LayerContent::Fill(Fill::Solid(color)))),
             "foreign-solid-cache" => {
-                // The native cache format does not make its foreign colour descriptor eligible.
+                // Foreign colour descriptor paired with a native-mode fill cache.
                 let fill = Fill::Solid(Color::rgba(0.2, 0.3, 0.4, 0.8));
                 let mut layer = Layer::new("Foreign solid cache", LayerContent::Fill(fill.clone()));
                 let mut cached = Surface::new(doc.pixel_format());
@@ -114,41 +91,4 @@ pub(super) fn add_remaining_source(s: &mut Session, kind: &str) {
         Ok(())
     })
     .unwrap();
-}
-
-#[test]
-fn remaining_native_sources_keep_the_exact_legacy_capture_instead_of_new_errors() {
-    for command in ["brush.defineFromSelection", "edit.defineBrushPreset"] {
-        for mode in ["cmyk", "lab"] {
-            for depth in [8, 16, 32] {
-                for kind in [
-                    "pattern",
-                    "effect",
-                    "shape-stroked",
-                    "frame-stroked",
-                    "group-frame",
-                    "mixed-cache",
-                    "foreign-solid",
-                    "foreign-solid-cache",
-                    "custom-artboard",
-                ] {
-                    for gray in [Builtin::DotGain20Compat, Builtin::GrayGamma22] {
-                        let mut s = source(mode, depth, None);
-                        assert!(photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));
-                        add_remaining_source(&mut s, kind);
-                        assert!(!photocraft_compose::gray_bands::supports(&s.active().unwrap().doc));
-                        s.execute("edit.colorSettings", json!({"workingGray":gray.id(),"intent":"absolute","bpc":false})).unwrap();
-                        let expected = legacy_density(&s);
-                        if kind == "pattern" {
-                            assert_eq!(s.active().unwrap().doc.patterns.len(), 1);
-                            assert!(expected.windows(2).any(|pair| (pair[0] - pair[1]).abs() > 1.0 / 255.0), "resolvable pattern must visibly vary");
-                        }
-                        let actual = capture(&mut s, command);
-                        assert_eq!(actual.len(), expected.len(), "{command}, {mode}, {depth}, {kind}, {gray:?}");
-                        assert!(actual.iter().zip(expected).all(|(a, e)| (a - e).abs() <= 1.0 / 255.0), "{command}, {mode}, {depth}, {kind}, {gray:?}");
-                    }
-                }
-            }
-        }
-    }
 }

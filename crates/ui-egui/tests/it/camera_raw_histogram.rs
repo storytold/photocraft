@@ -34,6 +34,7 @@ fn request(h: &mut Harness<'_, Box<PhotocraftApp>>, params: Value) {
 fn histogram_matches_visible_preview_at_all_supported_depths_and_cancel_commit_are_reversible() {
     let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(egui::vec2(1200.0, 800.0)).build_eframe(|cc| {
         PhotocraftApp::setup_context(&cc.egui_ctx, AppTheme::pro());
+        crate::longer_scratch_wait();
         PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), Default::default())
     });
     for mode in ["rgb", "grayscale"] {

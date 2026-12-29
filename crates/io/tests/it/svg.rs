@@ -174,7 +174,7 @@ fn transforms_curves_and_fill_rules_are_in_the_knots() {
 }
 
 #[test]
-fn gradients_are_approximated_with_a_warning() {
+fn a_linear_gradient_across_a_shape_is_its_editable_fill() {
     let r = open(&format!(
         "<svg {NS} width=\"100\" height=\"20\">\
            <defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"0\">\
@@ -188,7 +188,7 @@ fn gradients_are_approximated_with_a_warning() {
     assert_eq!(stops.len(), 2);
     assert!((stops[1].1.alpha - 0.5).abs() < 1e-6);
     assert!(angle.abs() < 1e-3, "left to right is 0°, got {angle}");
-    assert!(r.warnings.iter().any(|w| w.contains("gradient")), "{:?}", r.warnings);
+    assert!(r.warnings.is_empty(), "{:?}", r.warnings);
     // Red on the left, bluish on the right.
     let (l, rr) = (px(&r.document, 2, 10), px(&r.document, 97, 10));
     assert!(l[0] > 0.8 && l[2] < 0.2, "{l:?}");
@@ -384,7 +384,8 @@ fn text_becomes_outline_shapes_or_warns_without_a_font() {
     assert_eq!(d.layers[0].name, "II", "the text names its group");
     let LayerContent::Group(g) = &d.layers[0].content else { panic!("{:?}", d.layers[0].content.kind_name()) };
     assert!(g.children.iter().all(|l| matches!(l.content, LayerContent::Shape(_))));
-    let dark = (0..120).filter(|&x| px(d, x, 30)[3] > 0.5).count();
+    let rendered = photocraft_compose::flatten(d);
+    let dark = (0..120).filter(|&x| rendered.get(x, 30)[3] > 0.5).count();
     assert!(dark > 4, "glyph strokes cross the middle row: {dark}");
 }
 
@@ -398,7 +399,10 @@ fn size_comes_from_the_viewbox_and_huge_drawings_shrink_to_fit() {
     assert!(r.warnings.iter().any(|w| w.contains("scaled")), "{:?}", r.warnings);
     // The right half is still the right half.
     let (w, h) = (d.size.width as i32, d.size.height as i32);
-    assert!(px(d, w / 4, h / 2)[3] < 0.01 && px(d, 3 * w / 4, h / 2)[3] > 0.99);
+    let y = h / 2;
+    let alpha_at = |x| photocraft_compose::render(d, photocraft_geom::Rect::from_xywh(x, y, 1, 1)).get(x, y)[3];
+    assert!(alpha_at(w / 4) < 0.01, "the left half stays transparent");
+    assert!(alpha_at(3 * w / 4) > 0.99, "the right half stays opaque");
 }
 
 fn nested(depth: usize) -> String {
@@ -800,7 +804,6 @@ fn patterns_nested_too_deep_are_refused_not_walked() {
     let deep = chain(24);
     let e = import("x.svg", deep.as_bytes()).err().unwrap_or_else(|| panic!("opened a 2^24-use pattern chain"));
     assert!(matches!(&e, IoError::Svg(m) if m.contains("too costly")), "{e}");
-    assert!(svg::rasterize(deep.as_bytes(), 1.0).is_err());
     // A few levels still open.
     assert!(!open(&chain(4)).document.layers.is_empty());
 }

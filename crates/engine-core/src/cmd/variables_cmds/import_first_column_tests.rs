@@ -78,7 +78,7 @@ fn used_name_falls_back_to_its_position_with_its_values() {
 fn empty_first_column_value_is_refused_as_an_empty_value() {
     let mut s = session_with_variables();
     let err = import_data_sets_text(&mut s, "Title,Badge\n  ,x\n", &json!({"useFirstColumnForNames": true})).unwrap_err().to_string();
-    assert!(err.contains("lacks a value"), "{err}");
+    assert_eq!(err, "Could not parse the file contents as a data set. Data set 1 was incomplete.");
     assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
 }
 
@@ -87,4 +87,84 @@ fn wrong_typed_flag_is_an_error_not_a_panic() {
     let mut s = session_with_variables();
     assert!(import_data_sets_text(&mut s, NAMED, &json!({"useFirstColumnForNames": "yes"})).is_err());
     assert!(s.active().unwrap().doc.variables.data_sets.is_empty());
+}
+
+/// No two sets of one import share a name, whatever the first column holds.
+fn assert_names_distinct(s: &Session) {
+    let names: Vec<_> = sets(s).into_iter().map(|(n, _)| n).collect();
+    for (i, n) in names.iter().enumerate() {
+        assert!(!names[..i].contains(n), "{n:?} repeats in {names:?}");
+    }
+}
+
+#[test]
+fn numbered_fallback_skips_a_position_name_an_earlier_row_took() {
+    let mut s = session_with_variables();
+    import_data_sets_text(
+        &mut s,
+        "DataSet,Title,Badge
+Data Set 2,p,x
+,p,y
+,p,z
+",
+        &json!({"useFirstColumnForNames": true}),
+    )
+    .unwrap();
+    assert_eq!(sets(&s).len(), 3);
+    assert_names_distinct(&s);
+}
+
+#[test]
+fn repeated_first_column_value_gets_a_distinct_name_and_keeps_its_values() {
+    let mut s = session_with_variables();
+    import_data_sets_text(
+        &mut s,
+        "Title,Badge
+Alpha,x
+Alpha,y
+",
+        &json!({"useFirstColumnForNames": true}),
+    )
+    .unwrap();
+    let all = sets(&s);
+    assert_eq!(all.len(), 2, "nothing is refused");
+    assert_names_distinct(&s);
+    assert_eq!(all[1].1.as_deref(), Some("Alpha"));
+}
+
+#[test]
+fn appended_numbered_fallback_avoids_kept_and_file_names() {
+    let mut s = session_with_variables();
+    import_data_sets_text(&mut s, NAMED, &json!({"useFirstColumnForNames": true})).unwrap();
+    import_data_sets_text(
+        &mut s,
+        "DataSet,Title,Badge
+Data Set 5,p,x
+,p,y
+,p,z
+",
+        &json!({"useFirstColumnForNames": true, "replace": false}),
+    )
+    .unwrap();
+    assert_eq!(sets(&s).len(), 6);
+    assert_names_distinct(&s);
+}
+
+#[test]
+fn large_import_with_ahead_numbered_collisions_stays_distinct_and_ordered() {
+    let mut s = session_with_variables();
+    let mut csv = String::from("DataSet,Title,Badge\n");
+    for i in 0..500 {
+        // Explicit ahead-of-position Data Set names interleaved with blank fallback rows.
+        csv.push_str(&format!("Data Set {},p,a\n,p,b\n", i * 2 + 2));
+    }
+    import_data_sets_text(&mut s, &csv, &json!({"useFirstColumnForNames": true})).unwrap();
+    let all = sets(&s);
+    assert_eq!(all.len(), 1000);
+    let unique: std::collections::HashSet<_> = all.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(unique.len(), all.len(), "every generated and explicit name is distinct");
+    assert_eq!(all[0].0, "Data Set 2");
+    assert_eq!(all[1].0, "Data Set 3");
+    assert_eq!(all[2].0, "Data Set 4");
+    assert_eq!(all[3].0, "Data Set 5");
 }

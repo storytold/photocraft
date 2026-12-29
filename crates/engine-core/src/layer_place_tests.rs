@@ -38,6 +38,44 @@ fn select(s: &mut Session, layer: LayerId) {
 }
 
 #[test]
+fn new_group_follows_the_top_selected_sibling_and_undo_restores_the_selection() {
+    let (mut s, a, b) = session();
+    let above = id(s.execute("layer.new.layer", json!({})).unwrap());
+    for [first, active] in [[b, a], [a, b]] {
+        s.execute("layer.select", json!({"layers": [first.0, active.0]})).unwrap();
+        let selection = s.active().unwrap().selection().to_vec();
+        let group = id(s.execute("layer.new.group", json!({})).unwrap());
+        assert_eq!(top(&s)[1..], [a, b, group, above]);
+        assert!(children(&s, group).is_empty());
+        assert_eq!(s.active().unwrap().selected_layers(), &[group]);
+        assert!(s.undo());
+        assert_eq!(s.active().unwrap().selection(), selection);
+        assert_eq!(s.active().unwrap().active_layer, Some(active));
+    }
+}
+
+#[test]
+fn new_group_uses_siblings_inside_a_group_but_keeps_below_and_mixed_placement() {
+    let (mut s, a, b) = session();
+    select(&mut s, a);
+    let parent = id(s.execute("layer.groupLayers", json!({})).unwrap());
+    let child = id(s.execute("layer.new.layer", json!({})).unwrap());
+    s.execute("layer.select", json!({"layers": [child.0, a.0]})).unwrap();
+    let group = id(s.execute("layer.new.group", json!({})).unwrap());
+    assert_eq!(children(&s, parent), [a, child, group]);
+    assert!(s.undo());
+    let below = id(s.execute("layer.new.group", json!({"position": "below"})).unwrap());
+    assert_eq!(children(&s, parent), [below, a, child]);
+
+    for other in [b, parent] {
+        s.execute("layer.select", json!({"layers": [other.0, a.0]})).unwrap();
+        let group = id(s.execute("layer.new.group", json!({})).unwrap());
+        assert_eq!(children(&s, parent), [below, a, group, child]);
+        assert!(s.undo());
+    }
+}
+
+#[test]
 fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
     let (mut s, a, b) = session();
     select(&mut s, a);
@@ -68,6 +106,25 @@ fn a_new_layer_goes_inside_an_open_active_group_and_above_a_closed_one() {
         select(&mut s, empty);
         let l = id(s.execute(cmd, p).unwrap());
         assert_eq!(children(&s, empty).last(), Some(&l), "{cmd} goes inside the open group");
+    }
+}
+
+/// With no layer selected, the group on top of the stack decides as if it were active (#32063).
+#[test]
+fn with_no_layer_selected_a_new_layer_goes_inside_an_open_top_group_and_above_a_closed_one() {
+    let (mut s, a, b) = session();
+    select(&mut s, b);
+    let g = id(s.execute("layer.groupLayers", json!({})).unwrap());
+    for open in [true, false] {
+        set_expanded(&mut s, g, open);
+        s.execute("select.deselectLayers", json!({})).unwrap();
+        let l = id(s.execute("layer.new.layer", json!({})).unwrap());
+        if open {
+            assert_eq!(children(&s, g), [b, l]);
+        } else {
+            assert_eq!(top(&s)[1..], [a, g, l]);
+        }
+        assert!(s.undo());
     }
 }
 

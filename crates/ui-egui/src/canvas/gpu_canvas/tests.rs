@@ -359,10 +359,10 @@ fn view_uniform_packs_rotation() {
 
 #[test]
 fn filter_modes() {
-    assert_eq!(filter_mode(0.25), (0.0, 2.0));
-    assert_eq!(filter_mode(1.0).0, 2.0);
-    assert_eq!(filter_mode(1.5).0, 1.0);
-    assert_eq!(filter_mode(3.3).0, 2.0);
+    assert_eq!(filter_mode(0.25, false), (0.0, 2.0));
+    assert_eq!(filter_mode(1.0, false).0, 2.0);
+    assert_eq!(filter_mode(1.5, false).0, 1.0);
+    assert_eq!(filter_mode(3.3, false).0, 2.0);
 }
 
 #[test]
