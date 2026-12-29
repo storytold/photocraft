@@ -65,6 +65,10 @@ mod combine_shapes_tests;
 mod smart_interpolation_tests;
 
 #[cfg(test)]
+#[path = "embedded_smart_object_header_tests.rs"]
+mod embedded_smart_object_header_tests;
+
+#[cfg(test)]
 #[path = "properties_frame_header_tests.rs"]
 mod frame_header_tests;
 
@@ -191,13 +195,14 @@ fn kind_icon(layer: &Layer) -> IconId {
 }
 
 /// "Type Layer", "Curves", "Artboard"…
-fn kind_label(layer: &Layer) -> String {
+fn kind_label(layer: &Layer, metadata: &photocraft_doc::Metadata) -> String {
     if layer.frame.is_some() {
         return tl!("Frame").into();
     }
     match &layer.content {
         LayerContent::Adjustment(a) => a.layer_label().to_string(),
         LayerContent::Group(g) if g.artboard.is_some() => "Artboard".to_string(),
+        LayerContent::Smart(smart) if photocraft_io::linked::is_embedded(metadata, &smart.source) => "Embedded Smart Object".into(),
         other => format!("{} Layer", other.kind_name()),
     }
 }
@@ -247,7 +252,7 @@ fn is_plain_kind(content: &LayerContent) -> bool {
 /// The panel's inspector; whether it shows an adjustment layer's controls.
 fn body(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> bool {
     let inspector = Inspector::new(tl!("Properties")).empty(tl!("No properties"));
-    let Some(st) = app.session.active() else {
+    let Some((st, kind_label)) = app.session.active().map(|st| (st, move |layer: &Layer| self::kind_label(layer, &st.doc.metadata))) else {
         inspector.show(ui, |_, _| {});
         return false;
     };
