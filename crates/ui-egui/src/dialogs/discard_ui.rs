@@ -258,6 +258,11 @@ fn intercept_from(app: &mut PhotocraftApp, id: &str, params: &Value, origin: Clo
     if closes_the_active_view(id, params) && app.discard.is_none() && crate::canvas::document_windows::close_active_view(app) {
         return true;
     }
+    // Raws being opened in RAW Develop are unchanged documents, whatever was set there: only Done, Open or Cancel in its
+    // window settles that. Without a window to draw in, quitting goes on as for documents below.
+    if id == EXIT && !app.window_lost && crate::camera_raw_ui::holds_quit(app) {
+        return true;
+    }
     let (target, docs) = discarded(app, id, params);
     if docs.is_empty() {
         // Closing a tab cancels its jobs. Even a clean document can have a save in progress.
@@ -446,10 +451,13 @@ fn show_tab(app: &mut PhotocraftApp, doc: Option<DocId>) {
 }
 
 impl PhotocraftApp {
-    /// Whether closing now would lose work: a document has unsaved changes and closing wasn't
-    /// confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
+    /// Whether closing now would lose work: a document, or a raw being opened in RAW Develop, has unsaved changes and
+    /// closing wasn't confirmed. The web build has the browser ask before leaving the page while this holds (#1380).
     pub fn has_unsaved_work(&self) -> bool {
-        !self.allow_close && (self.session.documents().iter().any(|d| d.is_dirty()) || crate::transform_tool::unsaved_transform(self).is_some())
+        !self.allow_close
+            && (self.session.documents().iter().any(|d| d.is_dirty())
+                || crate::transform_tool::unsaved_transform(self).is_some()
+                || crate::camera_raw_ui::has_unsaved_changes(self))
     }
 }
 
