@@ -108,3 +108,17 @@ fn another_active_layer_is_still_named() {
     let content = printed(&mut s, "blue");
     assert!(content.contains(&format!("{} Tj", pdf_string("oracle (Blue, RGB/8)"))), "{content}");
 }
+
+#[test]
+fn the_background_is_not_named_when_several_layers_are_selected() {
+    let mut s = session(true);
+    let bg = {
+        let st = s.active().unwrap();
+        st.doc.layers.iter().find(|l| st.doc.is_background(l.id)).map(|l| l.id).unwrap()
+    };
+    s.execute("layer.select", json!({"layer": bg.0, "mode": "add"})).unwrap();
+    settle_on_background(&mut s);
+    assert_eq!(s.active().unwrap().selected_layers().len(), 2, "Blue and the Background are selected");
+    let content = printed(&mut s, "several");
+    assert!(content.contains(&format!("{} Tj", pdf_string("oracle (RGB/8)"))), "{content}");
+}
