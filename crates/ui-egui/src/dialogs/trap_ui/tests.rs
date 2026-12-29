@@ -91,6 +91,34 @@ fn only_ok_spreads_ink_and_remembers_the_shown_units_until_a_later_script() {
 }
 
 #[test]
+fn multichannel_trap_edits_process_inks_without_a_selected_layer() {
+    let mut app = source();
+    app.run("image.mode.multichannel", json!({})).unwrap();
+    if app.session.active().unwrap().active_layer.is_some() {
+        app.run("select.deselectLayers", json!({})).unwrap();
+    }
+    assert!(app.session.active().unwrap().active_layer.is_none());
+    let magenta = |app: &PhotocraftApp| {
+        let doc = &app.session.active().unwrap().doc;
+        let ink = doc.channels.iter().find(|channel| channel.name == "Magenta" && channel.spot.is_some()).unwrap();
+        ink.surface.read_region(Rect::new(15, 2, 16, 3))[0]
+    };
+    let before = steps(&app);
+    assert_eq!(magenta(&app), 0.0);
+
+    let id = dialog(&mut app);
+    set(&mut app, "width", json!(2));
+    assert_eq!(magenta(&app), 0.0);
+    assert_eq!(steps(&app), before);
+    testing::confirm(&mut app, id).unwrap();
+    assert!(magenta(&app) > 0.0);
+    assert_eq!(steps(&app), before + 1);
+    assert_eq!(app.session.active().unwrap().history.undo_label(), Some("Trap"));
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(magenta(&app), 0.0);
+}
+
+#[test]
 fn switch_keeps_the_number_and_only_ok_converts_points() {
     let mut app = source();
     let id = dialog(&mut app);

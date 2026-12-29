@@ -11,7 +11,7 @@ use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::text::NumberField;
-use photocraft_doc::{DocId, LayerContent, LayerId};
+use photocraft_doc::{ColorMode, DocId, LayerContent, LayerId};
 use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
@@ -111,7 +111,7 @@ impl Width {
 #[derive(Clone, Copy, PartialEq)]
 struct Target {
     document: DocId,
-    layer: LayerId,
+    layer: Option<LayerId>,
     revision: u64,
 }
 
@@ -120,11 +120,17 @@ fn target(app: &PhotocraftApp) -> Result<Target, String> {
         return Err(why);
     }
     let st = app.session.active().ok_or(tl!("No document is open."))?;
-    let layer = st.active_layer.ok_or(tl!("No active layer"))?;
-    photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).map_err(|error| error.to_string())?;
-    if !matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_))) {
-        return Err(tl!("Trap needs a pixel layer").into());
-    }
+    // Multichannel Trap edits the document's process inks. It has no layer target.
+    let layer = if st.doc.mode == ColorMode::Multichannel {
+        None
+    } else {
+        let layer = st.active_layer.ok_or(tl!("No active layer"))?;
+        photocraft_engine::commands::check_pixels_unlocked(&st.doc, layer).map_err(|error| error.to_string())?;
+        if !matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Raster(_))) {
+            return Err(tl!("Trap needs a pixel layer").into());
+        }
+        Some(layer)
+    };
     Ok(Target { document: st.doc.id, layer, revision: st.revision })
 }
 
