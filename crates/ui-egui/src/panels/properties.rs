@@ -403,7 +403,7 @@ fn leaf_frames(doc: &photocraft_doc::Document, layer: &Layer, in_group: bool, ou
 /// and leave out corners of the box that hold no layer (#19064); this maps their frames and resamples nothing. Otherwise
 /// the frames of the layers one box would move joined, the box Free Transform opens on them. `None` with one layer
 /// selected, which shows its own frame as before, and when the layers have nothing to frame.
-fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
+pub(super) fn several_layers_box(app: &mut PhotocraftApp) -> Option<[f64; 4]> {
     use photocraft_engine::transform_cmds as tc;
     let st = app.session.active()?;
     if st.selected_layers().len() < 2 {

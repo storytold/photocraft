@@ -236,8 +236,9 @@ fn apply_move(app: &mut PhotocraftApp, layer: &Layer, before: &TransformRow, aft
     let mut params = json!({"layer": layer.id.0, "dx": dx, "dy": dy, "nest": false});
     // The fields show the box of two selected type layers: moving it moves both, as one step (#31502). Without a
     // layer the command moves every selected one.
+    // With Pattern Preview on it wraps, as the move of one layer does.
     if union && selected_type_pair(app, layer).is_some() {
-        params = json!({"dx": dx, "dy": dy, "nest": false});
+        let params = crate::move_ui::pattern_wrap(app, json!({"dx": dx, "dy": dy, "nest": false}));
         run(app, "layer.translate", params);
         return;
     }
@@ -312,13 +313,6 @@ fn selected_type_pair(app: &PhotocraftApp, layer: &Layer) -> Option<[LayerId; 2]
     ([*a, *b].contains(&layer.id) && ok(a) && ok(b)).then_some([*a, *b])
 }
 
-/// The joined box of the layers `ids`, as their Transform section shows one layer's.
-fn joined_frame(app: &mut PhotocraftApp, ids: [LayerId; 2]) -> Option<[f64; 4]> {
-    let [a, b] = ids.map(|id| current_frame(app, id));
-    let (a, b) = (a?, b?);
-    Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
-}
-
 /// Applies the edits the Transform fields committed in this pass: a W or H change past `tol` is one
 /// `edit.transform`, an X or Y change one `layer.translate`. A commit that left the box where it was
 /// (a click with no change, a value the field rounds back to the shown one) changes nothing.
@@ -346,17 +340,16 @@ fn apply_transform(app: &mut PhotocraftApp, layer: &Layer, linked: bool, tol: (f
                 _ => tol.0.min(tol.1),
             };
             // Two selected type layers show their joined box: the resize is one step on both, about its top left corner
-            // (#31502).
+            // (#31502). It reaches the layers that box is made of, the ones linked to either type layer too, and scales
+            // the box the fields show (empty frames left out).
             let pair = if union { selected_type_pair(app, layer) } else { None };
-            let bb = match pair {
-                Some(ids) => joined_frame(app, ids),
-                None => current_frame(app, layer.id),
-            };
+            let targets = pair.and_then(|ids| app.session.active().map(|st| photocraft_engine::transform_cmds::box_targets(&st.doc, &ids)));
+            let bb = if targets.is_some() { super::properties::several_layers_box(app) } else { current_frame(app, layer.id) };
             if let Some(bb) = bb
                 && let Some(mut params) = transform_params(layer.id.0, bb, w, h, linked, tolerance)
             {
-                if let Some(ids) = pair {
-                    params["layers"] = json!(ids.map(|id| id.0));
+                if let Some(ids) = &targets {
+                    params["layers"] = json!(ids.iter().map(|id| id.0).collect::<Vec<_>>());
                     if let Some(map) = params.as_object_mut() {
                         map.remove("layer");
                     }
