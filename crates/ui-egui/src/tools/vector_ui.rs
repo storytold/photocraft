@@ -215,6 +215,9 @@ mod saved_layer_path_keyboard_tests;
 mod paths_load_alt_click_tests;
 
 #[cfg(test)]
+mod paths_load_selection_tests;
+
+#[cfg(test)]
 mod paths_symmetry_menu_tests;
 
 #[cfg(test)]

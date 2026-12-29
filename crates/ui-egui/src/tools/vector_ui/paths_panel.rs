@@ -310,7 +310,14 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                 _ => "replace",
             };
             let Some(params) = target(&doc, &key, json!({"mode": mode})) else { return };
-            run(app, "path.toSelection", params);
+            let revision = app.session.active().map(|st| st.revision);
+            if run(app, "path.toSelection", params).is_some() && matches!(key, PathRef::Work | PathRef::Saved(_)) {
+                crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
+                // The thumbnail can belong to a different row from the one whose outline is showing.
+                if let Some(name) = super::active_path_name(app) {
+                    super::deselect_loaded_path(app, &name);
+                }
+            }
         }
         PathsEvent::Rename { key, text, .. } => {
             let Some(params) = target(&doc, &key, json!({"to": text})) else { return };
@@ -382,7 +389,11 @@ pub(crate) fn apply(app: &mut PhotocraftApp, event: PathsEvent<PathRef>) {
                     crate::canvas_tool_menu::pen_dialogs::open_make_selection(app, &name, is_saved_layer(&doc, &selected), operation);
                 }
                 PathsFooterButton::Load => {
-                    run(app, "path.toSelection", base);
+                    let revision = app.session.active().map(|st| st.revision);
+                    if run(app, "path.toSelection", base).is_some() && matches!(selected, PathRef::Work | PathRef::Saved(_)) {
+                        crate::canvas_tool_menu::pen_dialogs::name_make_selection_step(app, revision);
+                        super::deselect_loaded_path(app, &name);
+                    }
                 }
                 PathsFooterButton::WorkPath => {
                     run(app, "select.toWorkPath", json!({"tolerance": 2.0}));
