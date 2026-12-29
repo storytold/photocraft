@@ -105,19 +105,71 @@ fn a_boards_guide_runs_only_across_its_board() {
     assert_eq!(click_on(&mut app, b, 100.0, 100.0), None);
 }
 
+/// With no board active, a guide on a board is not drawn (it takes no click, and a guide beside the boards still does),
+/// unless Show Inactive Artboard Guides is on: then it looks like a canvas guide across the view.
 #[test]
-fn with_no_board_active_every_guide_is_a_canvas_guide() {
+fn with_no_board_active_a_boards_guide_is_not_drawn_unless_inactive_ones_are_shown() {
     let (mut app, _, _) = app();
-    guide(&mut app, true, 100.0);
-    guide(&mut app, false, 100.0);
+    guide(&mut app, true, 140.0);
+    guide(&mut app, false, 140.0);
+    guide(&mut app, true, 230.0);
     app.run("select.deselectLayers", json!({})).unwrap();
     assert!(app.session.active().unwrap().active_layer.is_none(), "no layer, so no board, is active");
-    assert_eq!(click(&mut app, 100.0, 150.0), Some((true, 100.0)), "a guide on a board still shows and takes the click");
+    assert_eq!(click(&mut app, 140.0, 150.0), None, "a guide on a board is not drawn");
+    assert!(!pulls(&app, 140.0), "and attracts no snapping drag");
+    assert!(!crate::canvas::rulers::is_drawn(&app, true, 140.0));
+    assert_eq!(click(&mut app, 230.0, 150.0), Some((true, 230.0)), "a canvas guide still shows");
+    assert!(pulls(&app, 230.0));
+
+    show_inactive(&mut app, true);
+    assert_eq!(click(&mut app, 140.0, 150.0), Some((true, 140.0)), "Show Inactive Artboard Guides draws it again");
+    assert_eq!(click(&mut app, 230.0, 140.0), Some((false, 140.0)), "as a canvas guide, beyond its board");
+}
+
+/// With no board active, View › Show › Artboard Guides is greyed while Show Inactive Artboard Guides is off.
+#[test]
+fn with_no_board_active_artboard_guides_is_greyed() {
+    let (mut app, a, _) = app();
+    guide(&mut app, true, 100.0);
+    guide(&mut app, true, 225.0);
+    let enabled = |app: &PhotocraftApp| crate::menus::is_enabled(app, ARTBOARD);
+    app.run("layer.select", json!({"layer": a.0})).unwrap();
+    assert!(enabled(&app), "with a board active");
     app.run("select.deselectLayers", json!({})).unwrap();
-    assert_eq!(click(&mut app, 225.0, 100.0), Some((false, 100.0)), "and it runs beyond its board, as a canvas guide");
-    app.run("select.deselectLayers", json!({})).unwrap();
-    guide(&mut app, true, 350.0);
-    assert_eq!(click(&mut app, 350.0, 150.0), Some((true, 350.0)), "a guide just placed on a board shows too");
+    assert!(!enabled(&app), "with none active");
+    assert!(crate::menus::is_enabled(&app, CANVAS), "Canvas Guides stays enabled");
+    show_inactive(&mut app, true);
+    assert!(enabled(&app), "Show Inactive Artboard Guides keeps it enabled");
+}
+
+/// New Guide turns on both kinds of guide, also when both were off and when the guide it adds is of one kind only.
+#[test]
+fn new_guide_turns_on_canvas_guides_and_artboard_guides() {
+    let (mut app, a, _) = app();
+    guide(&mut app, true, 100.0);
+    guide(&mut app, true, 225.0);
+    app.run("layer.select", json!({"layer": a.0})).unwrap();
+    for (position, (canvas, artboard)) in [(120.0, (false, false)), (121.0, (false, true)), (122.0, (true, false)), (123.0, (true, true))] {
+        set_kinds(&mut app, canvas, artboard);
+        let params = json!({"orientation": "vertical", "position": position});
+        crate::canvas::rulers::run_adding_guides(&mut app, "view.newGuide", params).unwrap();
+        let state = format!("from Canvas Guides {canvas}, Artboard Guides {artboard}");
+        assert_eq!(crate::view_cmds::checked(&app, CANVAS), Some(true), "{state}");
+        assert_eq!(crate::view_cmds::checked(&app, ARTBOARD), Some(true), "{state}");
+        assert_eq!(crate::view_cmds::checked(&app, GUIDES), Some(true), "{state}");
+        assert_eq!(click_on(&mut app, a, position, 150.0), Some((true, position)), "{state}: the new guide shows");
+        assert_eq!(click_on(&mut app, a, 225.0, 150.0), Some((true, 225.0)), "{state}: the canvas guide shows");
+    }
+}
+
+#[test]
+fn a_refused_new_guide_turns_nothing_on() {
+    let (mut app, _, _) = app();
+    set_kinds(&mut app, false, false);
+    let params = json!({"orientation": "vertical", "position": "nonsense"});
+    assert!(crate::canvas::rulers::run_adding_guides(&mut app, "view.newGuide", params).is_err());
+    assert_eq!(crate::view_cmds::checked(&app, CANVAS), Some(false));
+    assert_eq!(crate::view_cmds::checked(&app, ARTBOARD), Some(false));
 }
 
 #[test]
@@ -169,13 +221,16 @@ fn canvas_guides_and_artboard_guides_each_control_their_own_kind() {
     // In the gap between the boards: a canvas guide.
     guide(&mut app, true, 230.0);
     for (canvas, artboard) in KIND_STEPS {
+        // A click on empty canvas leaves no board active, which greys Artboard Guides.
+        app.run("layer.select", json!({"layer": a.0})).unwrap();
         set_kinds(&mut app, canvas, artboard);
         let state = format!("Canvas Guides {canvas}, Artboard Guides {artboard}");
         assert_eq!(crate::view_cmds::checked(&app, GUIDES), Some(canvas || artboard), "{state}");
         for (board, own) in [(a, 140.0), (b, 310.0)] {
             assert_eq!(click_on(&mut app, board, own, 150.0), artboard.then_some((true, own)), "{state}: the board's guide");
-            assert_eq!(click_on(&mut app, board, 230.0, 150.0), canvas.then_some((true, 230.0)), "{state}: the canvas guide");
+            // A click on empty canvas leaves no board active, so what pulls is read before the next click.
             assert_eq!((pulls(&app, 230.0), pulls(&app, own)), (canvas, artboard), "{state}: what pulls");
+            assert_eq!(click_on(&mut app, board, 230.0, 150.0), canvas.then_some((true, 230.0)), "{state}: the canvas guide");
         }
     }
 
@@ -211,10 +266,11 @@ fn the_extras_options_box_hides_artboard_guides_as_the_menu_entry_does() {
     assert_eq!(click_on(&mut app, a, 140.0, 150.0), None);
 }
 
-/// The entries keep their guides while no board is active, though every guide then looks like a canvas guide.
+/// The entries keep their guides while no board is active and inactive boards' guides show.
 #[test]
 fn with_no_board_active_a_boards_guide_still_follows_artboard_guides() {
     let (mut app, _, _) = app();
+    show_inactive(&mut app, true);
     guide(&mut app, true, 140.0);
     guide(&mut app, true, 230.0);
     for (canvas, artboard) in KIND_STEPS {
