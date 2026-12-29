@@ -1307,6 +1307,8 @@ pub(crate) mod image_processor_ui;
 #[cfg(test)]
 mod image_size_resolution_unit_tests;
 #[cfg(test)]
+mod indexed_color_enabled_controls_tests;
+#[cfg(test)]
 mod indexed_color_lists_tests;
 pub mod jpeg_options_ui;
 #[cfg(test)]
