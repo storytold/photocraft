@@ -38,9 +38,6 @@ fn get_gate() -> &'static (Mutex<GateState>, Condvar) {
 thread_local! {
     static NESTED_DEPTH: Cell<usize> = const { Cell::new(0) };
     static ATTEMPT_ALLOWANCE: Cell<Option<u64>> = const { Cell::new(None) };
-    /// Whether the admission this thread holds is one alongside another thread's hold of the
-    /// gate (a pool worker, see [`acquire_decode_admission`]), not the gate itself.
-    static ALONGSIDE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What an admission frame replaced on its thread: the frame of an import that this thread
@@ -57,8 +54,8 @@ pub(crate) struct AdmissionGuard {
     /// Whether this guard took the gate, so that dropping it frees the gate. Nested guards and
     /// a pool worker admitted alongside the holder never take it.
     owns_gate: bool,
-    /// The enclosing import's state when this guard began an independent import on a thread
-    /// admitted alongside the holder, put back when the guard is dropped.
+    /// The state of the import this pool worker was decoding when this guard began an
+    /// independent one on it, put back when the guard is dropped.
     outer: Option<OuterFrame>,
     _marker: PhantomData<*const ()>,
 }
@@ -72,11 +69,9 @@ impl Drop for AdmissionGuard {
         });
         if depth == 0 {
             ATTEMPT_ALLOWANCE.with(|a| a.set(None));
-            ALONGSIDE.with(|a| a.set(false));
             if let Some(outer) = self.outer.take() {
                 NESTED_DEPTH.with(|d| d.set(outer.depth));
                 ATTEMPT_ALLOWANCE.with(|a| a.set(outer.allowance));
-                ALONGSIDE.with(|a| a.set(true));
             }
             if !self.owns_gate {
                 return;
@@ -98,14 +93,14 @@ pub(crate) fn is_holding_admission() -> bool {
 /// Returns whether an import starting on the current thread is nested in an attempt of its own
 /// thread, so that it shares that attempt's allowance and skips its own memory check.
 ///
-/// A thread admitted alongside the holder is not one: it decodes one import, and any other
-/// import it picks up from the pool meanwhile is independent of it. The thread cannot tell such
-/// an import from one that a cancel or progress callback of its own import starts, so that one
-/// is independent too: it runs its own memory checks instead of spending the first import's
-/// allowance. Treating both as nested would refuse independent imports for a budget that is not
-/// theirs.
+/// On a thread of a rayon pool none is, whether the thread holds the gate or was admitted
+/// alongside the holder: it decodes one import, and any other import it picks up from the pool
+/// meanwhile is independent of it. The thread cannot tell such an import from one that a cancel
+/// or progress callback of its own import starts, so that one is independent too: it runs its
+/// own memory checks instead of spending the first import's allowance. Treating both as nested
+/// would refuse independent imports for a budget that is not theirs.
 pub(crate) fn in_enclosing_attempt() -> bool {
-    is_holding_admission() && !ALONGSIDE.with(|a| a.get())
+    is_holding_admission() && rayon::current_thread_index().is_none()
 }
 
 /// Sets the remaining memory allowance for the active import attempt on the current thread.
@@ -144,18 +139,18 @@ pub(crate) fn active_attempt_remaining() -> Option<u64> {
 
 /// Acquires process-wide admission to decode PSD pixels, or awaits completion of an active decode.
 ///
-/// If the current thread already holds admission (a nested/reentrant decode), it is admitted
-/// immediately without reacquiring the mutex or waiting on the condvar. Otherwise, it polls
-/// `ctl.check()` every 50 ms while waiting so cancellation halts the wait immediately.
+/// If the import is nested in one of the current thread (see [`in_enclosing_attempt`]), it is
+/// admitted immediately without waiting on the condvar. Otherwise, it polls `ctl.check()` every
+/// 50 ms while waiting so cancellation halts the wait immediately.
 ///
-/// A thread of a rayon pool is never made to wait: while another thread holds the gate, it is
-/// admitted alongside the holder and leaves the gate to it. Work stealing can start this import
-/// on a worker in the middle of a job of the holder's own parallel decode (a worker waiting for
-/// a job it split off runs other queued jobs meanwhile, such as a caller's next `par_iter`
-/// item), and the holder can neither finish nor release the gate until that job returns. The
-/// caller's memory admission still runs before and after this call. An import such a worker
-/// picks up while it decodes its own is independent: it starts its own attempt, and the guard
-/// puts the first import's state back when dropped.
+/// A thread of a rayon pool is never made to wait: while the gate is held, by another thread or
+/// by an import of its own, it is admitted alongside the holder and leaves the gate to it. Work
+/// stealing can start this import on a worker in the middle of a job of the holder's own
+/// parallel decode (a worker waiting for a job it split off runs other queued jobs meanwhile,
+/// such as a caller's next `par_iter` item), and the holder can neither finish nor release the
+/// gate until that job returns. The caller's memory admission still runs before and after this
+/// call. An import such a worker picks up while it decodes its own is independent: it starts
+/// its own attempt, and the guard puts the first import's state back when dropped.
 pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Result<AdmissionGuard, IoError> {
     let current_thread = std::thread::current().id();
     let (mutex, _cvar) = get_gate();
@@ -168,7 +163,7 @@ pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Re
         return Ok(AdmissionGuard { owns_gate: false, outer: None, _marker: PhantomData });
     }
 
-    // A thread admitted alongside the holder starts an independent import: its own import's
+    // A pool worker in the middle of an import starts an independent one: the first import's
     // allowance and depth wait, untouched, until this one ends.
     let outer = is_holding_admission().then(|| OuterFrame { depth: NESTED_DEPTH.with(Cell::get), allowance: ATTEMPT_ALLOWANCE.with(Cell::get) });
 
@@ -176,7 +171,6 @@ pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Re
         ctl.check().map_err(|_| IoError::Cancelled)?;
         NESTED_DEPTH.with(|d| d.set(1));
         ATTEMPT_ALLOWANCE.with(|a| a.set(None));
-        ALONGSIDE.with(|a| a.set(true));
         return Ok(AdmissionGuard { owns_gate: false, outer, _marker: PhantomData });
     }
 
@@ -198,7 +192,6 @@ pub(crate) fn acquire_decode_admission(ctl: &photocraft_raster::Interrupt) -> Re
     state.owner = Some(current_thread);
     NESTED_DEPTH.with(|d| d.set(1));
     ATTEMPT_ALLOWANCE.with(|a| a.set(None));
-    ALONGSIDE.with(|a| a.set(false));
 
     Ok(AdmissionGuard { owns_gate: true, outer, _marker: PhantomData })
 }
@@ -418,5 +411,39 @@ mod tests {
             seen
         });
         assert_eq!(seen, (false, None, (true, Some(7)), false), "the picked-up import shared or reset the first import's attempt");
+    }
+
+    /// The holder itself can be a pool worker, and it picks up queued imports the same way while it waits for its own
+    /// parallel work (#34697). Such an import opens however little the holder's file has left, and the holder keeps
+    /// the gate, its allowance and its depth.
+    #[test]
+    fn an_import_picked_up_by_the_holding_pool_worker_is_not_charged_to_the_holders_file() {
+        use craft_psd::{Compression, Version, testgen};
+
+        let bytes = testgen::small(Version::Psd, Compression::Raw).to_bytes().unwrap();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let started = std::time::Instant::now();
+        pool.install(|| {
+            // Another test may hold the gate; a worker is then admitted alongside it, which is not the case tested here.
+            let holder = loop {
+                let guard = acquire_decode_admission(&photocraft_raster::Interrupt::NONE).unwrap();
+                if guard.owns_gate {
+                    break guard;
+                }
+                drop(guard);
+                assert!(started.elapsed() < Duration::from_secs(10), "the worker never got the gate");
+                std::thread::yield_now();
+            };
+            set_active_attempt_budget(1);
+
+            let opened = crate::import("picked-up.psd", &bytes).map(|result| result.document.size.area());
+            assert!(matches!(opened, Ok(area) if area > 0), "refused for the holder's allowance: {opened:?}");
+
+            assert_eq!(active_attempt_remaining(), Some(1), "the holder's allowance is as it was");
+            assert!(is_holding_admission(), "the holder's import goes on");
+            assert!(get_gate().0.lock().unwrap().active, "the picked-up import must not free the holder's gate");
+            drop(holder);
+            assert!(!is_holding_admission());
+        });
     }
 }
