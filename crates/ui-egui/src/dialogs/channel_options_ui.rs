@@ -331,18 +331,22 @@ fn new_spot_memory() -> SaveKey {
 }
 
 /// Whether `name` is one New Spot Channel works out itself ("Spot Color N" as the engine numbers it, without a leading
-/// zero, or an empty name, which the command turns into one): it is not kept, so the next one is the next free number,
-/// as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim: `channel.newSpot` keeps them.
+/// zero and no larger than a `u128`, or an empty name, which the command turns into one): it is not kept, so the next
+/// one is the next free number, as for an "Alpha N" in `params`. Spaces around a name are the caller's to trim:
+/// `channel.newSpot` keeps them.
 fn automatic_spot_name(name: &str) -> bool {
-    name.is_empty() || name.strip_prefix("Spot Color ").is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()))
+    name.is_empty()
+        || name
+            .strip_prefix("Spot Color ")
+            .is_some_and(|n| !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit()) && n.parse::<u128>().is_ok())
 }
 
-/// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): a custom
-/// name stays as the channel has it (trimmed when the name was sent, as `channel.options` trims it; as it was when it
-/// was not), an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
-fn remember_for_new_spot(ctx: &egui::Context, confirmed: &DialogFields, solidity: &str, name_sent: bool) {
-    let name = confirmed.text("name").map(|name| if name_sent { name.trim() } else { name }).filter(|name| !automatic_spot_name(name));
-    let kept = name
+/// Keeps the ink of a confirmed spot channel (name, colour, solidity) for the next New Spot Channel (#32126): `name` is
+/// the one the channel has after the OK (the command trims a typed name and ignores an empty one); a custom one stays,
+/// an automatic one is left out. `solidity` is the key the confirmed values hold the percentage under.
+fn remember_for_new_spot(ctx: &egui::Context, name: &str, confirmed: &DialogFields, solidity: &str) {
+    let kept = Some(name)
+        .filter(|name| !automatic_spot_name(name))
         .map(|name| ("name", FieldValue::Text(name.to_owned())))
         .into_iter()
         .chain(confirmed.get("color").map(|value| ("color", value.clone())))
@@ -377,7 +381,6 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
     } else {
         let mut command = params(&result.fields, &channel);
         let mut changed_spot = false;
-        let mut name_sent = false;
         if let Some(opening) = captured.get("opening").and_then(Value::as_object)
             && let Some(values) = command.as_object_mut()
         {
@@ -392,10 +395,9 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
             // What was changed in a spot channel's options is what the next New Spot Channel opens with (#32126).
             // A channel turned into a spot one, or an OK without a change, was not measured: nothing is kept then.
             changed_spot = opening.get("indicates") == Some(&json!("spot")) && values.len() > 1 && !turned;
-            name_sent = values.contains_key("name");
         }
-        // The spot channel's name and ink: an OK the command takes without changing them (a name only trimmed) keeps
-        // nothing either.
+        // The spot channel's name and ink: an OK the command takes without changing them (a name only padded with
+        // spaces, which it trims away) keeps nothing either.
         let spot_channel = |app: &PhotocraftApp| {
             let ch = app.session.active()?.doc.channels.get(usize::try_from(channel.as_u64()?).ok()?)?;
             Some((ch.name.clone(), ch.spot))
@@ -406,8 +408,11 @@ pub fn run(app: &mut PhotocraftApp, ctx: &egui::Context, result: ParamResult) {
         if done.is_ok() && (result.key == NEW_CHANNEL || alpha) {
             remember_for_new_channel(ctx, &result.fields);
         }
-        if done.is_ok() && changed_spot && spot_channel(app) != before {
-            remember_for_new_spot(ctx, &result.fields, "opacity", name_sent);
+        if done.is_ok()
+            && changed_spot
+            && let Some((name, _)) = spot_channel(app).filter(|after| Some(after) != before.as_ref())
+        {
+            remember_for_new_spot(ctx, &name, &result.fields, "opacity");
         }
         done
     };
