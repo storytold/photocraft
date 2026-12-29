@@ -798,6 +798,50 @@ fn remember_run(app: &mut PhotocraftApp, command: &str, passed: &Value) {
     }
 }
 
+const REDUCE_NOISE: &str = "filter.noise.reduceNoise";
+const COLOR_NOISE: &str = "reduceColorNoise";
+
+/// Whether `command`'s dialog shows its colour amount disabled for the open document: Reduce Noise on a Grayscale one.
+fn color_noise_disabled(app: &PhotocraftApp, command: &str) -> bool {
+    command == REDUCE_NOISE && app.session.active().is_some_and(|s| s.doc.mode == photocraft_doc::ColorMode::Grayscale)
+}
+
+/// `value` as the Reduce Color Noise amount the engine's own row takes, `None` when it is not a valid one.
+fn color_noise_amount(value: &Value) -> Option<FieldValue> {
+    let spec = photocraft_engine::commands::find(REDUCE_NOISE)?;
+    field_for(&Param::parse_list(spec.params).into_iter().find(|p| p.key == COLOR_NOISE)?, value)
+}
+
+/// The Reduce Color Noise amount the engine's row opens with.
+fn default_color_noise() -> Option<FieldValue> {
+    let spec = photocraft_engine::commands::find(REDUCE_NOISE)?;
+    Param::parse_list(spec.params).into_iter().find(|p| p.key == COLOR_NOISE)?.kind.default_value()
+}
+
+/// The valid Reduce Color Noise amount the last confirmed dialog saved. The Grayscale row is a custom one, which the
+/// framework neither opens with a saved value nor saves, so the ordinary dialog opens its field with this one: the
+/// run OK sends, Last Filter reuses and Reset keeps is the colour document's amount, not the schema default.
+fn remembered_color_noise(app: &PhotocraftApp) -> Option<FieldValue> {
+    let key = SaveKey::named(super::params::memory_scope(REDUCE_NOISE));
+    let saved = MemoryStage::peek_saved::<Option<DialogFields>>(app.ctx(), &key)?;
+    color_noise_amount(&json!(saved.number(COLOR_NOISE)?))
+}
+
+/// A recorded Reduce Noise step's own Reduce Color Noise amount goes into its editor's disabled Grayscale row, which
+/// refuses values set from outside, so the editor's answer (Record Again, a paused playback), also after Reset, runs as
+/// the step does. A negative amount, which the engine runs as zero, goes in as zero; for a step without an amount the
+/// engine takes, the row holds the default.
+pub(crate) fn seed_recorded_color_noise(app: &mut PhotocraftApp, dialog: DialogId, command: &str, values: &Value) {
+    if !color_noise_disabled(app, command) {
+        return;
+    }
+    let recorded = values.get(COLOR_NOISE).and_then(Value::as_f64).and_then(|amount| color_noise_amount(&json!(amount.max(0.0))));
+    let own = recorded.or_else(default_color_noise);
+    if let (Some(amount), Some(form)) = (own, app.framework.dialogs.get_mut_by_id::<HostedParamDialog>(dialog)) {
+        form.set_field(COLOR_NOISE, amount);
+    }
+}
+
 /// Frame from Layers' rows: a Name that asks for a name while empty (#30566) and plain pixel
 /// fields without sliders (#17323).
 fn frame_from_layers_row(command: &str, p: Param) -> Param {
@@ -814,6 +858,33 @@ fn frame_from_layers_row(command: &str, p: Param) -> Param {
 /// The rows of `command`'s dialog for the parameter notation `spec`: the framework's parse of it,
 /// then the app's rows (documents, angle dials, units, the rows only the open document can fill).
 pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<Param> {
+    fn reduce_color_noise_row(app: &PhotocraftApp, command: &str, p: Param) -> Param {
+        if color_noise_disabled(app, command)
+            && p.key == COLOR_NOISE
+            && let ParamKind::Range { min, max, default, .. } = p.kind
+        {
+            use craft::ui::contract::Props as _;
+            use craft::ui::form::{SliderField, SliderFieldLayout};
+
+            // This disabled custom row is blank. The framework saves no custom row, so the dialog opens with the last
+            // confirmed amount in its field ([`remembered_color_noise`]) and OK keeps it saved ([`finish`]).
+            let label = p.label;
+            return Param::custom(p.key, label.clone(), move |ui, fields, _| {
+                let value = fields.number(COLOR_NOISE).unwrap_or(default);
+                SliderField::new(label.clone(), Bind::given(value), min..=max)
+                    .layout(SliderFieldLayout::Inline)
+                    .enabled(false)
+                    .blank_when_disabled()
+                    .show(ui)
+                    .edit
+                    .response
+            })
+            .opens_with(default)
+            .disabled();
+        }
+        p
+    }
+
     fn reduce_noise_tooltip(command: &str, p: Param) -> Param {
         match (command, p.key.as_str()) {
             ("filter.noise.reduceNoise", "strength") => p.tooltip(tl!("Increase Strength to smooth grain. Higher values can soften fine details.")),
@@ -948,6 +1019,7 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             if command == SCALE_EFFECTS && p.key == "scale" {
                 return scale_effects_row(p);
             }
+            p = reduce_color_noise_row(app, command, p);
             p = range_unit(command, p);
             p = wave_limit_row(command, p);
             round_corners_default(command, &mut p);
@@ -1489,6 +1561,16 @@ fn remember_custom_kernel(ctx: &egui::Context, fields: &DialogFields) {
     set_saved_value::<Option<DialogFields>>(ctx, &key, Some(saved));
 }
 
+/// Remembers a successful dialog's choices. A custom row is omitted when the form replaces the saved fields, so a
+/// Grayscale OK keeps the colour document's Reduce Color Noise value without discarding changes to the other rows.
+fn remember_keeping_color_noise(app: &PhotocraftApp, ctx: &egui::Context, cmd: &str, result: &ParamResult) {
+    let held_color_noise = color_noise_disabled(app, cmd).then(|| saved_field(ctx, cmd, COLOR_NOISE));
+    remember_successful_dialog_options(ctx, cmd, result);
+    if let Some(before) = held_color_noise {
+        restore_field(ctx, cmd, COLOR_NOISE, before);
+    }
+}
+
 /// Remembers successful dialog choices in the same order as the generic form and Fade-specific memories.
 fn remember_successful_dialog_options(ctx: &egui::Context, command: &str, result: &ParamResult) {
     if command == "image.applyImage" {
@@ -1832,11 +1914,17 @@ fn builder(
     let reset = if command == "filter.distort.displace" { DialogFields::new() } else { reset };
     // Bitmap's Custom Pattern row picks from the pattern library, as Edit > Fill's does (#29013).
     let patterns = (command == crate::bitmap_dialog::COMMAND).then(|| crate::panels::preset_browser::pattern_swatches(app));
+    let keeps_color_noise = color_noise_disabled(app, command);
     move |fields: &mut DialogFields| {
-        let reset = match &fade_opened {
+        let mut reset = match &fade_opened {
             Some(opening) => fade_reset(&reset, fields, opening, &fade_state),
             None => reset.clone(),
         };
+        // The blank Grayscale row shows no amount and takes no edit, so Reset keeps the one it holds: a recorded step's
+        // editor puts it there after the dialog took its opening values.
+        if keeps_color_noise && let Some(held) = fields.get(COLOR_NOISE) {
+            reset.set(COLOR_NOISE, held.clone());
+        }
         let params = {
             let mut listed = listed.lock().unwrap_or_else(PoisonError::into_inner);
             let changes = photocraft_engine::installed_profiles::changes();
@@ -2297,6 +2385,13 @@ fn open_as(
         params = params.into_iter().map(|p| crate::menus::frame_convert_row(app, layer, &p.key).unwrap_or(p)).collect();
     }
     let mut fields = fields(app, command, &params);
+    // Reduce Noise on a Grayscale document opens with the colour document's last confirmed amount in its blank row; a
+    // recorded step's editor puts its own amount over it ([`seed_recorded_color_noise`]), and Reset keeps it ([`builder`]).
+    if color_noise_disabled(app, command)
+        && let Some(amount) = remembered_color_noise(app)
+    {
+        fields.set(COLOR_NOISE, amount);
+    }
     overlay(&params, fixed, &mut fields);
     // Crystallize and Mezzotint draw a new pattern on every run: the preview and OK share a seed drawn here, and the
     // Seed field keeps its 0 (#27685, #30872).
@@ -3910,7 +4005,7 @@ pub(super) fn finish(
             // Block ignores the sampled tip. Brush mode uses it and starts a fresh stroke sequence.
             crate::canvas::strokes::set_eraser_mode(app, "brush");
         }
-        remember_successful_dialog_options(ctx, &cmd, result);
+        remember_keeping_color_noise(app, ctx, &cmd, result);
         // A step dialog of a playing action holds no smart-filter target; a smart filter's own edit stays unsaved.
         if token.is_some() && command == rows::SHAPE_BLUR && captured.is_null() {
             remember_recorded_shape_blur(app, ctx, result);
