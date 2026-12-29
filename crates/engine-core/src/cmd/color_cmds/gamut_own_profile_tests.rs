@@ -55,15 +55,72 @@ fn a_count_against_another_profile_is_still_judged() {
     assert!(r["outOfGamut"].as_u64().unwrap() > 0, "{r}");
 }
 
+/// The canvas keeps its table until the display signature moves, so the signature has to follow the document's profile
+/// and mode, though a CMYK composite is sRGB whatever they are.
+#[test]
+fn the_canvas_table_follows_the_document_s_profile_and_mode() {
+    let mut s = proofed("coated-fogra39");
+    s.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    // The signature, and whether the count and the table flag anything.
+    let shown = |s: &mut Session| {
+        let doc = s.active().unwrap().doc.clone();
+        let (_, marked) = flagged(s);
+        let setup = s.color().proof(doc.id).setup;
+        let (_, count) = s.color().gamut_mask(&doc, &setup, s.color().proof(doc.id).gamut_threshold).unwrap();
+        assert_eq!(count > 0, marked > 0, "{count} pixels, {marked} table entries");
+        (s.color().display_signature(&doc), marked > 0)
+    };
+    let own = shown(&mut s);
+    assert!(!own.1);
+    s.execute("edit.assignProfile", json!({"profile": "coated-cmyk"})).unwrap();
+    let other = shown(&mut s);
+    assert!(other.1);
+    assert_ne!(own.0, other.0);
+    s.execute("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
+    let again = shown(&mut s);
+    assert!(!again.1);
+    assert_ne!(other.0, again.0);
+    // RGB in sRGB is shown as the CMYK composite was, and is judged again.
+    s.execute("image.mode.rgb", json!({"profile": "srgb"})).unwrap();
+    let rgb = shown(&mut s);
+    assert!(rgb.1);
+    assert_ne!(again.0, rgb.0);
+}
+
+/// `working-cmyk` for one count is Color Settings' working space, as in Proof Setup, not the built-in default.
+#[test]
+fn a_working_space_override_counts_against_color_settings() {
+    let mut s = proofed("coated-fogra39");
+    s.execute("edit.colorSettings", json!({"workingCmyk": "coated-fogra39"})).unwrap();
+    s.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
+    let count = |s: &mut Session, profile: &str| s.execute("view.gamutWarning", json!({"on": true, "profile": profile})).unwrap();
+    assert_eq!(count(&mut s, "working-cmyk"), count(&mut s, "coated-fogra39"));
+}
+
+/// Automation can't have the override read a working space that is a profile file, and the refused call changes nothing.
+#[test]
+fn automation_can_t_count_against_a_working_space_file() {
+    let mut s = proofed("coated-fogra39");
+    s.color_mut().settings.working_cmyk = "/nonexistent/press.icc".into();
+    s.authorize = Some(|_, _| Ok(()));
+    let id = s.active().unwrap().doc.id;
+    let err = s.execute("view.gamutWarning", json!({"on": true, "profile": "working-cmyk"})).unwrap_err();
+    assert!(err.to_string().contains("automation"), "{err}");
+    assert!(!s.color().proof(id).gamut_warning);
+}
+
 /// Over the render cap there is no composite to judge: the mask is empty, as in another profile, not one byte per pixel.
 #[test]
 fn a_document_too_large_to_render_gets_an_empty_mask() {
     let mut s = crate::session();
-    s.execute("file.new", json!({"width": 40000, "height": 30000, "mode": "cmyk", "background": "transparent"})).unwrap();
+    s.execute("file.new", json!({"width": 65536, "height": 65536, "mode": "cmyk", "background": "transparent"})).unwrap();
     s.execute("edit.assignProfile", json!({"profile": "coated-fogra39"})).unwrap();
     s.execute("view.proofSetup", json!({"profile": "coated-fogra39"})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let setup = s.color().proof(doc.id).setup;
     assert!(proofs_own_inks(&doc, &s.color().document_profile(&doc), &setup));
     assert_eq!(s.color().gamut_mask(&doc, &setup, 4.0).unwrap(), (Vec::new(), 0));
+    // The command's fraction counts the pixels too: more here than 32 bits hold.
+    let r = s.execute("view.gamutWarning", json!({"on": true})).unwrap();
+    assert_eq!((r["outOfGamut"].as_u64(), r["fraction"].as_f64()), (Some(0), Some(0.0)));
 }

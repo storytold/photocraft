@@ -2359,19 +2359,24 @@ fn profile_info(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "profile": info, "builtins": builtins }))
 }
 
-fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
-    let st = s.active().ok_or(EngineError::NoDocument)?;
-    let (id, doc) = (st.doc.id, st.doc.clone());
-    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+/// The proof profile `spec` names for `doc`, the `working…` specs read from Color Settings.
+fn proof_profile(s: &Session, spec: &str, doc: &Document) -> Result<Arc<Profile>> {
     // An automation gate means the caller only holds directory capabilities, which do not cover a
     // working space stored as a profile file (as in `convert_mode`).
-    if s.authorize.is_some() && s.color().working_reads_file(Some(&name), ColorMode::Cmyk) {
+    if s.authorize.is_some() && s.color().working_reads_file(Some(spec), ColorMode::Cmyk) {
         return Err(EngineError::Other(format!(
             "the working space in Color Settings is a profile file, which automation can't read; pass a built-in `profile` (for example `{}`)",
             Builtin::CoatedCmyk.id()
         )));
     }
-    let profile = s.color().resolve(&name, Some(&doc), Some(ColorMode::Cmyk))?;
+    s.color().resolve(spec, Some(doc), Some(ColorMode::Cmyk))
+}
+
+fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
+    let st = s.active().ok_or(EngineError::NoDocument)?;
+    let (id, doc) = (st.doc.id, st.doc.clone());
+    let name = p.get("profile").and_then(Value::as_str).unwrap_or("working-cmyk").to_string();
+    let profile = proof_profile(s, &name, &doc)?;
     let intent = intent_param(p)?;
     let setup = ProofSetup {
         name,
@@ -2400,6 +2405,8 @@ fn proof_colors(s: &mut Session, p: &Value) -> Result<Value> {
 fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let doc = st.doc.clone();
+    // Resolved before anything changes, so a refused or unreadable override leaves the warning as it was.
+    let other = p.get("profile").and_then(Value::as_str).map(|spec| proof_profile(s, spec, &doc)).transpose()?;
     let pv = s.color_mut().proof_mut(doc.id);
     pv.gamut_warning = p.get("on").and_then(Value::as_bool).unwrap_or(!pv.gamut_warning);
     if let Some(t) = p.get("threshold").and_then(Value::as_f64) {
@@ -2407,11 +2414,12 @@ fn gamut_warning(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut setup = pv.setup.clone();
     let (on, threshold) = (pv.gamut_warning, pv.gamut_threshold);
-    if let Some(spec) = p.get("profile").and_then(Value::as_str) {
-        setup.profile = resolve_profile(spec, Some(&doc), Some(ColorMode::Cmyk))?;
+    if let Some(profile) = other {
+        setup.profile = profile;
     }
     let (_, count) = s.color().gamut_mask(&doc, &setup, threshold)?;
-    let total = doc.size.width as usize * doc.size.height as usize;
+    // 64 bits: a document may hold more pixels than a 32-bit `usize` (wasm) counts.
+    let total = u64::from(doc.size.width) * u64::from(doc.size.height);
     Ok(json!({ "on": on, "profile": setup.profile.description, "threshold": threshold, "outOfGamut": count, "fraction": count as f64 / total.max(1) as f64 }))
 }
 
