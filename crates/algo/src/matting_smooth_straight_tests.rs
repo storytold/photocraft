@@ -67,19 +67,18 @@ fn close(a: &[f32], b: &[f32]) -> bool {
     a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3)
 }
 
-/// Stripes and spots smaller than the rounding were not measured: they do not vanish, and stay as they were.
+/// Stripes and spots smaller than the rounding, curves and soft masks were not measured: they stay as they were.
 #[test]
-fn thin_and_soft_shapes_are_smoothed_as_before() {
+fn thin_round_and_soft_shapes_are_smoothed_as_before() {
     let mask = |inside: &dyn Fn(usize, usize) -> f32| -> Vec<f32> { (0..SIZE * SIZE).map(|i| inside(i % SIZE, i / SIZE)).collect() };
     let stripe = mask(&|x, _| f32::from((100..110).contains(&x)));
     let spot = mask(&|x, y| f32::from((100..110).contains(&x) && (100..110).contains(&y)));
     let gap = mask(&|x, _| f32::from(!(100..110).contains(&x)));
     let faint = mask(&|_, _| 0.25);
     let ramp = mask(&|x, _| (x as f32 / SIZE as f32).clamp(0.01, 0.99));
-    // At 25 ten pixels are wide enough for the new rule.
-    let (small, any) = (&[50.0, 100.0][..], &[25.0, 50.0, 100.0][..]);
-    for (name, mask, amounts) in [("stripe", stripe, small), ("spot", spot, small), ("gap", gap, small), ("faint", faint, any), ("ramp", ramp, any)] {
-        for &amount in amounts {
+    let circle = mask(&|x, y| f32::from((x as i32 - 110).pow(2) + (y as i32 - 110).pow(2) < 60 * 60));
+    for (name, mask) in [("stripe", stripe), ("spot", spot), ("gap", gap), ("circle", circle), ("faint", faint), ("ramp", ramp)] {
+        for amount in [25.0, 50.0, 100.0] {
             let (new, old) = new_and_old(&mask, amount);
             assert!(close(&new, &old), "{name}, Smooth {amount}");
         }
@@ -98,11 +97,14 @@ fn a_stripe_stays_attached_to_a_large_shape() {
     assert!((SIZE / 2..SIZE).all(|x| new[110 * SIZE + x] == 1.0));
 }
 
-/// An edge in any direction stays hard, not only a level or upright one.
+/// An edge in any direction stays hard, also where it meets the border of the canvas.
 #[test]
 fn a_tilted_edge_stays_hard() {
-    let mask: Vec<f32> = (0..SIZE * SIZE).map(|i| (i % SIZE, i / SIZE)).map(|(x, y)| f32::from(5 * x + 2 * y < 7 * SIZE / 2)).collect();
-    let (new, _) = new_and_old(&mask, 100.0);
-    let row = SIZE / 2 * SIZE..(SIZE / 2 + 1) * SIZE;
-    assert!(new[row.clone()].iter().zip(&mask[row]).all(|(new, mask)| (new - mask).abs() < 0.1));
+    for (dx, dy) in [(5, 2), (1, 1), (1, 4), (-3, 5), (9, 1)] {
+        let half = (dx + dy) * SIZE as i32 / 2;
+        let mask: Vec<f32> = (0..SIZE * SIZE).map(|i| ((i % SIZE) as i32, (i / SIZE) as i32)).map(|(x, y)| f32::from(dx * x + dy * y < half)).collect();
+        for amount in [25.0, 50.0, 100.0] {
+            assert!(close(&new_and_old(&mask, amount).0, &mask), "{dx} {dy}, Smooth {amount}");
+        }
+    }
 }

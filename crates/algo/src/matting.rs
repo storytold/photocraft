@@ -72,9 +72,13 @@ const CORNER_RAMPS: [(f32, f32, f32); 3] = [(25.0, 0.18, 0.31), (50.0, 0.285, 0.
 /// The share of a line through a pixel that has to be selected for the pixel to lie on a straight edge or in a stripe:
 /// under the first it does not, from the second on it does.
 const STRAIGHT: (f32, f32) = (0.8, 0.95);
-/// The blurred coverage a shape reaches somewhere near a pixel: under the first it is thin or small there, from the
-/// second on it is thick.
-const THICK: (f32, f32) = (0.7, 0.9);
+/// How far the blurred coverage on an outline lies from one half: up to the first the outline is straight there, from the
+/// second on it bends, as a circle of 60 pixels radius does.
+const BENT: (f32, f32) = (0.012, 0.03);
+/// A corner is rounded up to this many pixels away from a straight edge.
+const NEAR_EDGE: usize = 26;
+/// The bend of an outline is taken over this many pixels around, to even out its steps.
+const OUTLINE: usize = 4;
 
 impl RefineParams {
     /// Whether Smooth is the only refinement. With another one it was not measured and blurs the mask as before.
@@ -101,8 +105,8 @@ impl RefineParams {
     }
     /// Pixels Smooth reads around an output pixel.
     fn smooth_halo(&self) -> f32 {
-        // The blur reaches 3 σ, and it is looked at up to 2 σ away.
-        if self.smooth_only() { 5.0 * self.corner_sigma() } else { 3.0 * self.smooth_sigma() }
+        // Whether an edge is straight takes the widest blur at any Smooth, and is looked up near the pixel.
+        if self.smooth_only() { 3.0 * CORNER_SIGMA + (NEAR_EDGE + OUTLINE + 1) as f32 } else { 3.0 * self.smooth_sigma() }
     }
     fn feather_sigma(&self) -> f32 {
         // The same bound the Select and Mask command applies; `clamp` would pass a NaN through.
@@ -382,32 +386,53 @@ fn between((from, to): (f32, f32), v: f32) -> f32 {
 
 /// Smooth on its own (#31856): rounds the corners of the mask `m` in `smoothed`, which holds `m` blurred and steepened, and
 /// makes its straight edges hard again. Corners that point outwards lose coverage and inner ones gain it in the same way.
-/// `smoothed` stays where the mask is soft, and where a shape or a gap is thin or small: those were not measured.
+/// `smoothed` stays where the mask is soft and away from straight edges, so for curves and for thin or small shapes: those
+/// were not measured.
 fn round_corners(m: &[f32], smoothed: &mut [f32], w: usize, h: usize, p: &RefineParams) {
     let sigma = p.corner_sigma();
-    let reach = (2.0 * sigma).ceil() as usize;
     let blurred = gaussian_blur(m, w, h, sigma);
+    let straight = max_square(&straight_outline(m, w, h), w, h, NEAR_EDGE, true);
     let soft: Vec<f32> = m.iter().map(|v| f32::from(*v > 0.0 && *v < 1.0)).collect();
-    let soft = max_square(&soft, w, h, reach, true);
-    let most = max_square(&blurred, w, h, reach, true);
-    let least = max_square(&blurred, w, h, reach, false);
+    let soft = max_square(&soft, w, h, NEAR_EDGE, true);
     let ramp = p.corner_ramp();
     let lines = Lines::new(sigma);
     for (i, out) in smoothed.iter_mut().enumerate() {
-        let selected = m[i] >= 0.5;
-        // The coverage of the pixel's own side. Both sides have to be thick nearby.
-        let own = if selected { blurred[i] } else { 1.0 - blurred[i] };
-        let thick = between(THICK, most[i].min(1.0 - least[i])) * (1.0 - soft[i]);
-        if thick <= 0.0 {
+        let rounded = straight[i] * (1.0 - soft[i]);
+        if rounded <= 0.0 {
             continue;
         }
-        let mut stays = between(ramp, own);
+        let selected = m[i] >= 0.5;
+        // The coverage of the pixel's own side.
+        let mut stays = between(ramp, if selected { blurred[i] } else { 1.0 - blurred[i] });
         if stays < 1.0 {
             stays = stays.max(between(STRAIGHT, lines.longest(m, w, h, i, selected)));
         }
-        let rounded = if selected { stays } else { 1.0 - stays };
-        *out += (rounded - *out) * thick;
+        if stays < 1.0 {
+            stays = stays.max(between(ramp, lines.own_side_at_border(m, w, h, i, selected)));
+        }
+        let value = if selected { stays } else { 1.0 - stays };
+        *out += (value - *out) * rounded;
     }
+}
+
+/// How straight the outline of the hard mask `m` is, at the pixels it runs along; 0 elsewhere. The blurred coverage of the
+/// two pixels beside a straight edge averages one half. A bend, a corner or another edge close by moves it.
+fn straight_outline(m: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let blurred = gaussian_blur(m, w, h, CORNER_SIGMA);
+    let (mut edges, mut offset) = (vec![0.0f32; w * h], vec![0.0f32; w * h]);
+    for i in 0..w * h {
+        let right = (i % w + 1 < w).then_some(i + 1);
+        let below = (i + w < w * h).then_some(i + w);
+        for other in [right, below].into_iter().flatten().filter(|other| (m[*other] >= 0.5) != (m[i] >= 0.5)) {
+            edges[i] += 1.0;
+            offset[i] += (blurred[i] + blurred[other]) / 2.0 - 0.5;
+        }
+    }
+    let (around, mut straight) = (box_mean(&edges, w, h, OUTLINE), box_mean(&offset, w, h, OUTLINE));
+    for ((straight, edge), around) in straight.iter_mut().zip(&edges).zip(&around) {
+        *straight = if *edge > 0.0 { 1.0 - between(BENT, (*straight / around).abs()) } else { 0.0 };
+    }
+    straight
 }
 
 /// Lines through a pixel in eight directions, weighted like a Gaussian from the pixel outwards.
@@ -415,6 +440,8 @@ struct Lines {
     /// The steps of each direction, nearest first: both ends of a step have the same weight.
     steps: Vec<Vec<(isize, isize, f32)>>,
     centre: f32,
+    /// The Gaussian by the distance from the pixel, in one direction; both directions add up to 1.
+    weights: Vec<f32>,
 }
 
 impl Lines {
@@ -428,7 +455,37 @@ impl Lines {
                 (1..=reach).map(|i| ((i as f32 * cos).round() as isize, (i as f32 * sin).round() as isize, weight(i) / total)).collect()
             })
             .collect();
-        Self { steps, centre: 1.0 / total }
+        Self { steps, centre: 1.0 / total, weights: (0..=reach).map(|i| weight(i) / total).collect() }
+    }
+
+    /// The blurred share of pixel `i`'s own side where the blur reaches over the border of the hard mask `m`, else 0. The
+    /// outside is the inside turned around the pixel, as an edge goes on there: repeating the border instead bends it.
+    fn own_side_at_border(&self, m: &[f32], w: usize, h: usize, i: usize, selected: bool) -> f32 {
+        let (x, y) = ((i % w) as isize, (i / w) as isize);
+        let reach = self.weights.len() as isize - 1;
+        if x >= reach && y >= reach && x + reach < w as isize && y + reach < h as isize {
+            return 0.0;
+        }
+        let own = |x: isize, y: isize| (m[y as usize * w + x as usize] >= 0.5) == selected;
+        let inside = |x: isize, y: isize| (0..w as isize).contains(&x) && (0..h as isize).contains(&y);
+        let mut share = 0.0;
+        for dy in -reach..=reach {
+            let mut row = 0.0;
+            for dx in -reach..=reach {
+                let own = if inside(x + dx, y + dy) {
+                    own(x + dx, y + dy)
+                } else if inside(x - dx, y - dy) {
+                    !own(x - dx, y - dy)
+                } else {
+                    own((x + dx).clamp(0, w as isize - 1), (y + dy).clamp(0, h as isize - 1))
+                };
+                if own {
+                    row += self.weights[dx.unsigned_abs()];
+                }
+            }
+            share += row * self.weights[dy.unsigned_abs()];
+        }
+        share
     }
 
     /// The largest share of a line through pixel `i` of the hard mask `m` that lies on the pixel's own side, up to the
