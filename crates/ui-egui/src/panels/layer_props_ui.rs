@@ -659,7 +659,8 @@ fn changed_type_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
 /// The bounds of a changed Free Transform box on this pixel layer or smart object alone, in whole pixels (#17888):
 /// they follow a running drag, and in Warp mode stay those of the box it was entered from. `None` for any other layer,
 /// for a box not changed yet, and for one that moves something else: a mask, a path, the selection's outline or the
-/// selected pixels of the layer, and for Content-Aware Scale. The committed values show then.
+/// selected pixels of the layer. A Content-Aware Scale box counts on a layer without a mask and with nothing selected
+/// (#30957). The committed values show otherwise.
 fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     let st = app.session.active()?;
     let whole = match &layer.content {
@@ -670,7 +671,9 @@ fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     };
     let t = app.ui.transform.as_ref()?;
     let alone = t.layers.iter().all(|&id| id == t.layer);
-    if !whole || t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || t.content_aware.is_some() {
+    let masked = layer.mask.is_some() || layer.vector_mask.is_some();
+    let unmeasured_scale = t.content_aware.is_some() && (masked || st.doc.selection.is_some());
+    if !whole || t.layer != layer.id.0 || !alone || t.selection || t.target.is_some() || t.path.is_some() || unmeasured_scale {
         return None;
     }
     let quad = t.changed_quad()?;
@@ -682,6 +685,15 @@ fn changed_pixel_box(app: &PhotocraftApp, layer: &Layer) -> Option<[f64; 4]> {
     // whole pixel is on it: pointer positions are `f32`, good to about a thousandth of a pixel here.
     let bb = [lo(xs).round(), (lo(ys) + 0.001).floor(), hi(xs).round(), hi(ys).round()];
     bb.iter().all(|v| v.is_finite()).then_some(bb)
+}
+
+/// Whether Content-Aware Scale opened on another box than the layer's `own` one, so the two sizes don't compare: on
+/// erased pixels that kept their colour, or on a selection dropped since.
+fn scales_other_pixels(app: &PhotocraftApp, own: photocraft_geom::Rect) -> bool {
+    app.ui.transform.as_ref().filter(|t| t.content_aware.is_some()).is_some_and(|t| {
+        let opened = t.session.rect();
+        [opened.x0, opened.y0, opened.x1, opened.y1] != [own.x0, own.y0, own.x1, own.y1].map(f64::from)
+    })
 }
 
 /// The box the Transform section shows for the active layer in place of its committed one, for the Properties panel's
@@ -700,11 +712,13 @@ pub(crate) fn changed_box_key(app: &PhotocraftApp) -> Option<[u64; 4]> {
 /// section shows in place of the active layer's own (#17862).
 pub fn properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer: &Layer, components: bool, several: Option<[f64; 4]>) {
     if !components && let Some(s) = layer.surface() {
-        let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| changed_pixel_box(app, layer).map(|bb| (bb, false)));
+        let own = app.layer_frame_bounds(layer, s);
+        let pixel_box = || changed_pixel_box(app, layer).filter(|_| !scales_other_pixels(app, own));
+        let changed = || changed_type_box(app, layer).map(|bb| (bb, true)).or_else(|| pixel_box().map(|bb| (bb, false)));
         match several.map(|bb| (bb, false)).or_else(changed) {
             Some((bb, type_box)) => transform_section(app, ui, layer, bb, type_box),
             None => {
-                let bb = frame(layer, app.layer_frame_bounds(layer, s));
+                let bb = frame(layer, own);
                 transform_section(app, ui, layer, bb, false);
             }
         }
@@ -1311,6 +1325,9 @@ mod tests {
 #[path = "line_properties_transform_tests.rs"]
 mod line_properties_transform_tests;
 
+#[cfg(test)]
+#[path = "layer_props_cas_live_tests.rs"]
+mod layer_props_cas_live_tests;
 #[cfg(test)]
 #[path = "path_components_properties_tests.rs"]
 mod path_components_properties_tests;
