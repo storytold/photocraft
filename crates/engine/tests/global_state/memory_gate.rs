@@ -100,6 +100,38 @@ fn bitmap_checks_resize_headroom_only_when_pixel_dimensions_change() {
 }
 
 #[test]
+fn refused_bitmap_resize_keeps_the_pending_move_for_retry() {
+    let room = Room::new(None);
+    let mut s = Session::new();
+    s.execute("file.new", json!({"width": 24, "height": 12, "mode": "grayscale", "resolution": 72, "background": "white"})).unwrap();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 6})).unwrap();
+    s.execute("select.float", json!({"dx": 3})).unwrap();
+    let before = state(&s);
+    let original = s.active().unwrap().doc.clone();
+    let piece = s.active().unwrap().floating.clone().unwrap();
+    assert_eq!(piece.offset, (3, 0));
+    let params = json!({"method": "threshold", "resolution": 300});
+    room.set(Some(headroom::RESERVE));
+    let err = s.execute("image.mode.bitmap", params.clone()).unwrap_err().to_string();
+    assert!(err.contains("Not enough memory to resize the image to 100 x 50 px"), "{err}");
+    assert_eq!(state(&s), before);
+    let st = s.active().unwrap();
+    assert_eq!(*st.doc, *original);
+    let pending = st.floating.as_ref().unwrap();
+    assert_eq!((pending.layer, pending.offset, pending.revision), (piece.layer, piece.offset, piece.revision));
+    assert_eq!((pending.moved, &pending.step_name), (piece.moved, &piece.step_name));
+    assert!(std::sync::Arc::ptr_eq(&pending.parts, &piece.parts));
+
+    room.set(None);
+    let result = s.execute("image.mode.bitmap", params).unwrap();
+    assert_eq!(result, json!({"width": 100, "height": 50, "resolution": 300.0}));
+    let st = s.active().unwrap();
+    assert!(st.floating.is_none());
+    assert_eq!(st.doc.mode, ColorMode::Bitmap);
+    assert_eq!(st.history.past_len(), before.1 + 2, "Move then Bitmap");
+}
+
+#[test]
 fn image_size_that_does_not_fit_fails_and_leaves_the_document_alone() {
     let room = Room::new(None);
     let mut s = new_doc();

@@ -2110,6 +2110,8 @@ impl Session {
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
+            // Bitmap checks resize headroom after the automatic drop when Output is specified.
+            || (id == "image.mode.bitmap" && params.get("resolution").is_some_and(|v| !v.is_null()))
             || requires_pixels
             || adjustment
             || id == "filter.distort.displace"
