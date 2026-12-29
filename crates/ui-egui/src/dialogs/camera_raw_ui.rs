@@ -1116,15 +1116,20 @@ mod selection_area_tests {
         (app, ctx)
     }
 
-    fn settle_preview(app: &mut PhotocraftApp) {
-        for _ in 0..400 {
+    fn settle_preview(app: &mut PhotocraftApp, previous_revision: u64) -> u64 {
+        crate::canvas::testing::frame(app);
+        for _ in 0..2000 {
             crate::canvas::testing::frame(app);
-            if app.raw.as_ref().is_some_and(|s| !s.source.pending() && s.source.developed().is_some()) {
-                return;
+            craft::ui::runtime::pending::finish_jobs(app.ctx(), Duration::from_secs(30));
+            crate::canvas::testing::frame(app);
+            let state = describe(app);
+            let revision = state["previewRevision"].as_u64().unwrap_or(0);
+            if revision > previous_revision && state["previewPending"] == false && !state["histogram"].is_null() {
+                return revision;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        panic!("RAW Develop preview did not settle");
+        panic!("RAW Develop preview did not settle past revision {previous_revision}: {}", describe(app));
     }
 
     #[test]
@@ -1132,13 +1137,13 @@ mod selection_area_tests {
         let (mut app, ctx) = grey_app();
         app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
         open(&mut app, &ctx).unwrap();
-        settle_preview(&mut app);
+        let initial_rev = settle_preview(&mut app, 0);
 
         let info = describe(&app);
         assert_eq!(info["sourceSize"], json!([SW, SH]), "preview picture size is the selection rectangle");
 
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
-        settle_preview(&mut app);
+        settle_preview(&mut app, initial_rev);
 
         let source = app.raw.as_ref().unwrap().source.clone();
         let developed = source.developed().unwrap();
@@ -1169,11 +1174,11 @@ mod selection_area_tests {
         app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH, "feather": 12})).unwrap();
         let bounds = app.session.active().unwrap().doc.selection.as_ref().unwrap().content_bounds();
         open(&mut app, &ctx).unwrap();
-        settle_preview(&mut app);
+        let initial_rev = settle_preview(&mut app, 0);
 
         assert_eq!(describe(&app)["sourceSize"], json!([bounds.width(), bounds.height()]));
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
-        settle_preview(&mut app);
+        settle_preview(&mut app, initial_rev);
 
         let source = app.raw.as_ref().unwrap().source.clone();
         let developed = source.developed().unwrap();
@@ -1194,11 +1199,11 @@ mod selection_area_tests {
         app.run("layer.smartObjects.convertToSmartObject", json!({})).unwrap();
         app.run("select.rect", json!({"x": SX, "y": SY, "width": SW, "height": SH})).unwrap();
         open(&mut app, &ctx).unwrap();
-        settle_preview(&mut app);
+        let initial_rev = settle_preview(&mut app, 0);
 
         assert_eq!(describe(&app)["sourceSize"], json!([W, H]), "smart object preview keeps the whole picture");
         menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"vignetteAmount": -100}}})).unwrap().unwrap();
-        settle_preview(&mut app);
+        settle_preview(&mut app, initial_rev);
 
         let source = app.raw.as_ref().unwrap().source.clone();
         let developed = source.developed().unwrap();
