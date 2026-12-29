@@ -49,6 +49,15 @@ fn relink_matches_the_decoded_file_name_in_both_directions() {
     let relink = "layer.smartObjects.relinkToFile";
     s.execute(relink, json!({"path":url})).unwrap();
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "New Art");
+    // Package relinks to temporary copies internally. That must not rename the layer.
+    let saved = dir.path().join("art.pcraft").to_string_lossy().into_owned();
+    crate::file_cmds::save_doc(&s.active().unwrap().doc, &saved, None).unwrap();
+    s.active_mut().unwrap().path = Some(saved);
+    let dest = dir.path().join("package");
+    std::fs::create_dir(&dest).unwrap();
+    let packaged = s.execute("file.package", json!({"dir":dest})).unwrap();
+    let copy = photocraft_format::load_path(std::path::Path::new(packaged["document"].as_str().unwrap())).unwrap();
+    assert_eq!(copy.layer(id).unwrap().name, "New Art");
     s.execute(relink, json!({"path":original})).unwrap();
     assert_eq!(s.active().unwrap().doc.layer(id).unwrap().name, "original");
 }
