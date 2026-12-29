@@ -173,12 +173,18 @@ fn new_filters_agree_across_bit_depths() {
         ) || matches!(p, FilterParams::Extrude { level_based: true, .. })
     };
     for p in new_filters() {
+        let mut params_u8 = p.clone();
+        if let FilterParams::LensBlur { noise, distribution, .. } = &mut params_u8 {
+            // 8-bit RGB applies noise at full strength. Match the effective amount used at 16 and 32 bits.
+            *noise = crate::lens_blur_noise_tests::legacy_equivalent(*distribution, *noise);
+        }
         let outs: Vec<Vec<f32>> = [SampleType::U8, SampleType::U16, SampleType::F32]
             .iter()
             .map(|&st| {
                 let s = pattern(st, R);
+                let params = if st == SampleType::U8 { &params_u8 } else { &p };
                 // Clamp float results the way integer storage does, so HDR overshoot does not count.
-                run(&s, &p).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
+                run(&s, params).read_region(R).into_iter().map(|v| v.clamp(0.0, 1.0)).collect()
             })
             .collect();
         // De-Interlace reads four rows at 8 and 16 bits and keeps the average of two rows at 32 bits (#27976).

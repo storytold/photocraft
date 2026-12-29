@@ -92,7 +92,7 @@ fn flat_spread(format: photocraft_color::PixelFormat, distribution: Distribution
 /// The earlier scaling: a quarter of the amount, and Gaussian halved again. At 8-bit RGB the full
 /// scaling gives the same spread for an amount that is already scaled down this way, so the
 /// weaker formats and documents must match it closely, which catches either factor changing.
-fn legacy_equivalent(distribution: Distribution, noise: f32) -> f32 {
+pub(super) fn legacy_equivalent(distribution: Distribution, noise: f32) -> f32 {
     match distribution {
         Distribution::Uniform => noise * 0.25,
         Distribution::Gaussian => noise * 0.25 * 0.5,
