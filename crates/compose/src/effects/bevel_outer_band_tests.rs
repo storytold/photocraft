@@ -1,7 +1,8 @@
 //! #25694 – BUG-BEVEL-EMBOSS-OUTER-BAND-ONE-PIXEL-SHORT.
 //!
 //! Our rule: an outer Smooth bevel shades `size` pixels outside the shape, reaching one pixel past
-//! the last pixel the blur raised, as an outer Chisel bevel does.
+//! the last pixel the blur raised, as an outer Chisel bevel does. Anti-aliased edges are not
+//! measured and keep the band the blur raises.
 
 use super::bevel::bevel_maps_for;
 use super::*;
@@ -81,4 +82,50 @@ fn softened_outer_smooth_bevel_does_not_reach_past() {
 #[test]
 fn stroke_emboss_band_keeps_its_smooth_reach() {
     assert_eq!(highlight_rows(&outer_smooth(), true), SIZE - 1);
+}
+
+/// The test square with `(x, y)` set to `alpha`.
+fn highlight_rows_with_partial(x: usize, y: usize, alpha: f32) -> usize {
+    let tex = TextureCtx { rect: Rect::new(0, 0, 1, 1), patterns: &[], anchor: (0.0, 0.0) };
+    let mut shape = shape();
+    shape.v[y * N + x] = alpha;
+    let (maps, _) = bevel_maps(&shape, &outer_smooth(), &GlobalLight::default(), &tex, &PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES));
+    (0..15).filter(|y| maps[0].v[y * N + 20] > 0.0).count()
+}
+
+#[test]
+fn antialiased_edge_keeps_its_earlier_band() {
+    // The top row at half coverage (an anti-aliased edge): the band is the 6 rows the blur raises.
+    let tex = TextureCtx { rect: Rect::new(0, 0, 1, 1), patterns: &[], anchor: (0.0, 0.0) };
+    let mut aa = shape();
+    for x in 15..25 {
+        aa.v[15 * N + x] = 0.5;
+    }
+    let (maps, _) = bevel_maps(&aa, &outer_smooth(), &GlobalLight::default(), &tex, &PreparedPatterns::new(&[], PREPARED_PATTERN_BYTES));
+    let rows = (0..15).filter(|y| maps[0].v[y * N + 20] > 0.0).count();
+    assert_eq!(rows, SIZE - 1);
+    assert_eq!(maps[0].v[(14 - SIZE) * N + 20], 0.0);
+    assert_eq!(maps[0].v[(15 - SIZE) * N + 20], 0.0, "the row past the blur stays unshaded");
+}
+
+#[test]
+fn a_partial_pixel_withholds_the_reach_only_within_the_window() {
+    // Size 7: the blur has radius 6, so the window is 7 px around the pixel in row 8, column 20.
+    assert_eq!(bevel_geom(&outer_smooth()).reach_hard_radius, 7);
+    // In row 15 (7 rows away, at the window's edge) it withholds the reach...
+    assert_eq!(highlight_rows_with_partial(20, 15, 0.5), SIZE - 1);
+    // ...in row 16 (8 rows away) it does not.
+    assert_eq!(highlight_rows_with_partial(20, 16, 0.5), SIZE);
+    // A pixel at the very edge of coverage (within INSIDE_EPS) is no partial pixel.
+    assert_eq!(highlight_rows_with_partial(20, 16, 1.0 - 1e-4), SIZE);
+}
+
+#[test]
+fn reach_window_only_applies_to_outer_smooth_bevels() {
+    let outer_chisel = Bevel { technique: BevelTechnique::ChiselHard, ..outer_smooth() };
+    let emboss = Bevel { style: BevelStyle::Emboss, ..outer_smooth() };
+    let even = Bevel { size: 6.0, ..outer_smooth() };
+    for b in [outer_chisel, emboss, even] {
+        assert_eq!(bevel_geom(&b).reach_hard_radius, 0, "{:?} {:?} {}", b.style, b.technique, b.size);
+    }
 }

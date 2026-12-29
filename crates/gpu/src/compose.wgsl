@@ -1845,6 +1845,21 @@ fn fs_mbevelh(in: VOut) -> @location(0) vec4<f32> {
     return mout(h);
 }
 
+// Whether a partially covered pixel of the shape (`layer_tex`) lies within `r` pixels of `p` (a
+// square window; off the region reads 0), as `effects::bevel::partial_within`.
+fn partial_near(p: vec2<i32>, r: i32) -> bool {
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            let q = p + vec2(dx, dy);
+            if (inside(q, chunk.size)) {
+                let v = textureLoad(layer_tex, q, 0).r;
+                if (v > INSIDE_EPS && v < 1.0 - INSIDE_EPS) { return true; }
+            }
+        }
+    }
+    return false;
+}
+
 // Bevel shading of the blurred height map A over shape S (`layer_tex`): p0 = light vector,
 // sin(altitude); p1 = (depth, outer, shadow (else highlight), contour (LUT row 0)).
 @fragment
@@ -1853,10 +1868,16 @@ fn fs_mbevelshade(in: VOut) -> @location(0) vec4<f32> {
     let s = textureLoad(layer_tex, p, 0).r;
     // effects::bevel_maps' on_bevel: the height above BEVEL_H_EPS (emboss styles: or a
     // 4-neighbour's).
-    var hmax = ra(p);
+    let own = ra(p);
+    var hmax = own;
     // p3.x: an outer bevel, which also reaches one pixel past its ramp or blur.
     if (op.p1.y > 1.5 || op.p3.x > 0.5) {
         hmax = max(max(hmax, max(ra(p + vec2(1, 0)), ra(p - vec2(1, 0)))), max(ra(p + vec2(0, 1)), ra(p - vec2(0, 1))));
+    }
+    // p3.y: that reach is withheld within this many pixels of a partially covered shape pixel
+    // (`BevelGeom::reach_hard_radius`).
+    if (op.p3.y > 0.5 && own <= 1e-5 && hmax > 1e-5 && s < 1.0 - INSIDE_EPS && partial_near(p, i32(op.p3.y))) {
+        hmax = own;
     }
     let outside = select(0.0, 1.0, s < 1.0 - INSIDE_EPS && hmax > 1e-5);
     // p1.y: 0 inside (× alpha), 1 under the edge and outside (outer bevel), 2 / 3 emboss / pillow

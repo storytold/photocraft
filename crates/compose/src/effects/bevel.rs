@@ -31,8 +31,13 @@ pub struct BevelGeom {
     pub chisel_soft: f32,
     /// A pixel takes the shading one step past the last raised height (a raised 4-neighbour: it
     /// still slopes). Emboss styles and outer Chisel bevels; an outer Smooth bevel only where
-    /// its blur falls short of `size` pixels (odd sizes, and not once softened).
+    /// its blur falls short of `size` pixels (odd sizes, and not once softened), and then only
+    /// away from anti-aliased edges (see `reach_hard_radius`).
     pub reach_past: bool,
+    /// When above 0, `reach_past` holds only for a pixel with no partially covered shape pixel
+    /// within this many pixels (a square window): the outer Smooth band reaches past hard edges
+    /// only, an anti-aliased edge keeps the band the blur raises. 0: no such condition.
+    pub reach_hard_radius: i32,
 }
 
 pub fn bevel_geom(b: &Bevel) -> BevelGeom {
@@ -49,14 +54,19 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
     let width = if emboss { (size / 2.0).ceil() } else { size };
     let smooth = b.technique == BevelTechnique::Smooth;
     let sign = if b.up { 1.0 } else { -1.0 };
+    let tent_radius = super::blur::tent_kernel(width).0;
     let reach_past = match paint {
         BevelPaint::Both => true,
         BevelPaint::Inner => false,
         // The tent blur raises `2 × ceil(width / 2 - ½)` pixels: one short of an odd size, the
         // whole of an even one. Soften widens the band by its own blur, not measured.
-        BevelPaint::Outer if smooth => b.soften < 1.0 && (super::blur::tent_kernel(width).0 as f32) < size.ceil(),
+        BevelPaint::Outer if smooth => b.soften < 1.0 && (tent_radius as f32) < size.ceil(),
         BevelPaint::Outer => true,
     };
+    // Only hard edges are measured for an outer Smooth bevel: a partially covered pixel (an
+    // anti-aliased edge) within the blur's reach of the pixel, plus the neighbour it reads, keeps
+    // the earlier band. The blur radius and that neighbour: `tent_radius + 1`.
+    let reach_hard_radius = if reach_past && paint == BevelPaint::Outer && smooth { tent_radius + 1 } else { 0 };
     BevelGeom {
         paint,
         width,
@@ -66,7 +76,56 @@ pub fn bevel_geom(b: &Bevel) -> BevelGeom {
         pillow: b.style == BevelStyle::PillowEmboss,
         chisel_soft: if b.technique == BevelTechnique::ChiselSoft { (size / 4.0).max(1.0) } else { 0.0 },
         reach_past,
+        reach_hard_radius,
     }
+}
+
+/// Whether a pixel of `shape` is partially covered (an anti-aliased edge, or translucent).
+fn is_partial(v: f32) -> bool {
+    v > INSIDE_EPS && v < 1.0 - INSIDE_EPS
+}
+
+/// For every pixel, whether a partially covered pixel of `shape` lies within `r` pixels of it
+/// (a square window; pixels off the map are not partial, as `Map::get` reads them as 0).
+/// `fs_mbevelshade` computes the same window per pixel.
+fn partial_within(shape: &Map, r: i32) -> Vec<bool> {
+    let (w, h) = (shape.w, shape.h);
+    let r = r.max(0) as usize;
+    // Along each row: a prefix count of partial pixels, then the count in `x - r..=x + r`.
+    let mut rows = vec![0u32; w * h];
+    let mut prefix = vec![0u32; w + 1];
+    for y in 0..h {
+        for x in 0..w {
+            prefix[x + 1] = prefix[x] + u32::from(is_partial(shape.v[y * w + x]));
+        }
+        for x in 0..w {
+            rows[y * w + x] = prefix[(x + r + 1).min(w)] - prefix[x.saturating_sub(r)];
+        }
+    }
+    // Down each column: the same window over the rows' counts, slid one row at a time.
+    let mut out = vec![false; w * h];
+    let mut count = vec![0u32; w];
+    for y in 0..h.min(r + 1) {
+        for x in 0..w {
+            count[x] += rows[y * w + x];
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            out[y * w + x] = count[x] > 0;
+        }
+        if y + r + 1 < h {
+            for x in 0..w {
+                count[x] += rows[(y + r + 1) * w + x];
+            }
+        }
+        if y >= r {
+            for x in 0..w {
+                count[x] -= rows[(y - r) * w + x];
+            }
+        }
+    }
+    out
 }
 
 /// Bevel height map in `0..=1`. Smooth: the shape blurred by two box passes of the bevel
@@ -215,11 +274,17 @@ pub(super) fn bevel_maps_for(
     // emboss shadow runs one row past it).
     // Outer bevels too: the pixel where the ramp reaches zero still slopes, so an outer chisel
     // bevel shades it at half strength, at `size + 1½` px out (Photoshop 27.11); an outer Smooth
-    // bevel whose blur raises fewer than `size` pixels shades `size` pixels outside the shape
-    // (see `BevelGeom::reach_past`).
+    // bevel whose blur raises fewer than `size` pixels shades `size` pixels outside the shape,
+    // away from anti-aliased edges (see `BevelGeom::reach_past`).
+    // An outer Smooth bevel reaches past only away from partially covered pixels (anti-aliased
+    // edges), which are not measured.
     let reach_past = g.reach_past && !(stroke_band && b.technique == BevelTechnique::Smooth);
+    let near_partial = (reach_past && g.reach_hard_radius > 0).then(|| partial_within(shape, g.reach_hard_radius));
     let on_bevel = |x: i64, y: i64| {
-        hmap.get(x, y) > BEVEL_H_EPS || (reach_past && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| hmap.get(x + dx, y + dy) > BEVEL_H_EPS))
+        hmap.get(x, y) > BEVEL_H_EPS
+            || (reach_past
+                && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| hmap.get(x + dx, y + dy) > BEVEL_H_EPS)
+                && near_partial.as_ref().is_none_or(|n| !n[y as usize * shape.w + x as usize]))
     };
     // The gloss contour remaps the shading `n · light` before it splits into highlight (above a
     // flat face's own, unmapped `sin(altitude)`) and shadow (below it). Applied to the highlight

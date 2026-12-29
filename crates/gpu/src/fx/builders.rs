@@ -198,7 +198,11 @@ impl B {
         for (out, which) in [0.0, 1.0].into_iter().enumerate() {
             let mut s = stage(Kernel::MBevelShade, Some(h), None, [ca * ce, -sa * ce, se, se], 1);
             s.p1 = [g.depth, region, which, flag(lut.is_some())];
-            s.p3 = [flag(outer_reach), 0.0, 0.0, 0.0];
+            // p3.y: the window (px) around the pixel in which a partially covered shape pixel
+            // withholds the reach (an outer Smooth bevel past an anti-aliased edge).
+            let hard = if outer_reach { g.reach_hard_radius } else { 0 };
+            s.p3 = [flag(outer_reach), hard as f32, 0.0, 0.0];
+            s.radius = s.radius.max(hard);
             s.lut = lut.clone();
             s.s = Some(In::Shape);
             s.out = Some(out);

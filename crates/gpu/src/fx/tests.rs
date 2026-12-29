@@ -906,3 +906,51 @@ fn anti_aliased_satin_shifts_both_copies() {
         assert_eq!(shifts(s), shifts(flag_off), "the {what} Satin program moved with Anti-aliased");
     }
 }
+
+/// An outer Smooth bevel past a hard edge (#25694): the shading stages carry the CPU's window, in
+/// which a partially covered shape pixel withholds the reach, and read the shape that far.
+#[test]
+fn outer_smooth_bevel_shading_carries_the_hard_edge_window() {
+    use crate::plan::Kernel;
+    use photocraft_doc::{Bevel, BevelStyle, BevelTechnique, Contour};
+    let bevel = |style, technique, size, soften| {
+        Effect::BevelEmboss(Bevel {
+            enabled: true,
+            style,
+            technique,
+            depth: 1.0,
+            up: true,
+            size,
+            soften,
+            angle: 90.0,
+            altitude: 30.0,
+            use_global_light: false,
+            gloss_contour: Contour::Linear,
+            gloss_anti_alias: false,
+            highlight: FxCommon::new(BlendMode::Screen, 1.0),
+            highlight_color: photocraft_color::Color::WHITE,
+            shadow: FxCommon::new(BlendMode::Multiply, 1.0),
+            shadow_color: photocraft_color::Color::BLACK,
+            contour: None,
+            texture: None,
+        })
+    };
+    let shading = |e: &Effect| -> Vec<([f32; 4], i32)> {
+        let p = program(e, &GlobalLight::default(), false);
+        p.stages.iter().filter(|s| s.kernel == Kernel::MBevelShade).map(|s| (s.p3, s.radius)).collect()
+    };
+    // Size 7: the tent blur has radius 6, so the window is 7 px.
+    let smooth = shading(&bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 0.0));
+    assert_eq!(smooth, vec![([1.0, 7.0, 0.0, 0.0], 7); 2]);
+    // Chisel, softened and even-size Smooth bevels have no window (or no reach to restrict).
+    for e in [
+        bevel(BevelStyle::OuterBevel, BevelTechnique::ChiselHard, 7.0, 0.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 7.0, 2.0),
+        bevel(BevelStyle::OuterBevel, BevelTechnique::Smooth, 6.0, 0.0),
+        bevel(BevelStyle::Emboss, BevelTechnique::Smooth, 7.0, 0.0),
+    ] {
+        for (p3, _) in shading(&e) {
+            assert_eq!(p3[1], 0.0, "{e:?}");
+        }
+    }
+}
