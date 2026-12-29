@@ -32,16 +32,17 @@ fn trim_enabled(s: &Session) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// 16 and 32 Bits/Channel: the reference application greys both for an Indexed Color document.
+/// Indexed Color and 8-bit Duotone (#30416) cannot switch to 16 or 32 Bits/Channel.
 fn bit_depth_enabled(s: &Session) -> std::result::Result<(), String> {
-    has_doc(s)?;
-    if s.active().is_some_and(|d| d.doc.mode == ColorMode::Indexed) {
-        return Err("not available in Indexed Color mode".into());
+    let doc = &s.active().ok_or("no document open")?.doc;
+    match doc.mode {
+        ColorMode::Indexed => Err("not available in Indexed Color mode".into()),
+        ColorMode::Duotone if doc.depth == SampleType::U8 => Err("not available in Duotone mode".into()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-/// 32 Bits/Channel: greyed for Indexed Color like 16 Bits/Channel, and also for 8 and 16 bit CMYK and Lab, which exist only in 8 and 16 bit (#25415).
+/// 32 Bits/Channel also excludes 8 and 16 bit CMYK and Lab (#25415).
 /// A CMYK or Lab document already at 32 bit (not measured) keeps the same-depth no-op.
 fn bits32_enabled(s: &Session) -> std::result::Result<(), String> {
     bit_depth_enabled(s)?;

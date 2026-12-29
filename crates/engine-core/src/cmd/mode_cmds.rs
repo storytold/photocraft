@@ -4,8 +4,8 @@
 //! Indexed, Bitmap and Duotone documents keep expanded pixels (RGB 8-bit / Gray 8-bit / Gray, see
 //! `Document::pixel_format`): Indexed and Bitmap quantise the flattened image in place and record
 //! the palette (`Document::color_table`) or the 1-bit look; Duotone keeps the gray pixels and the
-//! inks (`Document::duotone`), which display and flat export render through. Like Photoshop the
-//! conversions flatten (Indexed, Bitmap) and require a grayscale source (Bitmap, Duotone).
+//! inks (`Document::duotone`), which display and flat export render through. Indexed and Bitmap
+//! flatten the image. Bitmap can also use the gray plane of an 8-bit Duotone document.
 
 use crate::before_image_cmds::CanvasStep;
 use crate::color_cmds::ColorExt;
@@ -1205,7 +1205,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bitmap…",
             ["Image", "Mode"],
             r##"{"resolution":1..30000=document,"method":"diffusion|threshold|pattern|halftone|customPattern"="diffusion","seed":u32?,"frequency":1..999=53,"angle":-180..180=45,"shape":"round|ellipse|line|square|diamond|cross"="round","pattern":id|name=Patterns panel selection} (resolution: Output in pixels/inch, resamples first; seed: Diffusion Dither, fresh when omitted; frequency/angle/shape: Halftone Screen, frequency in lines/inch; pattern: Custom Pattern; flattens)"##,
-            |s| mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale image (Image › Mode › Grayscale first)"),
+            |s| {
+                if s.active().is_some_and(|d| d.doc.mode == ColorMode::Duotone && d.doc.depth == SampleType::U8) {
+                    return Ok(());
+                }
+                mode_is_not_gray16(s, &[ColorMode::Grayscale], "Bitmap needs a Grayscale or 8-bit Duotone image (Image › Mode › Grayscale first)")
+            },
             bitmap
         ),
         spec!(
@@ -1279,6 +1284,10 @@ mod indexed_index_layer_tests;
 #[cfg(test)]
 #[path = "duotone_history_name_tests.rs"]
 mod duotone_history_name_tests;
+
+#[cfg(test)]
+#[path = "image_mode_from_duotone_tests.rs"]
+mod image_mode_from_duotone_tests;
 
 #[cfg(test)]
 #[path = "mode_indexed_matte_none_tests.rs"]
