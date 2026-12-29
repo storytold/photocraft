@@ -2268,6 +2268,8 @@ mod shear_curve_interpolation_tests;
 #[cfg(test)]
 mod shear_height_scale_tests;
 #[cfg(test)]
+mod smart_sharpen_alpha_tests;
+#[cfg(test)]
 mod spherize_edge_tests;
 #[cfg(test)]
 mod tiles_grid_tests;

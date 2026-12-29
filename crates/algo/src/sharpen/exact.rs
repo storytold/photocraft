@@ -65,13 +65,18 @@ pub(crate) fn run(src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, t
         return None;
     }
     let (amount, threshold) = (amount / 100.0, threshold / 255.0);
-    run_with(src, out, ctx, radius, ctl, |original, blurred| {
+    convolve(src, out, ctx, radius, ctl, false, |original, blurred| {
         let difference = original - blurred;
         if difference.abs() + 1e-6 >= threshold { original + amount * difference } else { original }
     })
 }
 
+/// Smart Sharpen applies its colour rule to coverage too. Unsharp Mask keeps the source coverage.
 pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
+    convolve(src, out, ctx, radius, ctl, true, combine)
+}
+
+fn convolve(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Interrupt, sharpen_alpha: bool, combine: impl Fn(f32, f32) -> f32) -> Option<Vec<f32>> {
     if ctl.cancelled() || radius.is_nan() || radius > MAX_RADIUS || !valid_area(out) || !valid_area(src.rect) {
         return None;
     }
@@ -91,7 +96,7 @@ pub(super) fn run_with(src: &Image, out: Rect, ctx: &Ctx, radius: f32, ctl: &Int
     let row_len = ow.checked_mul(n)?;
     let th = oh.checked_add(2 * r)?;
     let ww = ow.checked_add(2 * r)?;
-    let pass = Pass { src, out, ctx, kernel: &kernel, ctl, n, row_len };
+    let pass = Pass { src, out, ctx, kernel: &kernel, ctl, n, row_len, sharpen_alpha };
     let mut row = zeros(ww.checked_mul(n)?)?;
     let mut tmp = zeros(row_len.checked_mul(th)?)?;
     let mut result = zeros(row_len.checked_mul(oh)?)?;
@@ -138,6 +143,7 @@ struct Pass<'a> {
     ctl: &'a Interrupt<'a>,
     n: usize,
     row_len: usize,
+    sharpen_alpha: bool,
 }
 
 impl Pass<'_> {
@@ -187,7 +193,7 @@ impl Pass<'_> {
         Some(())
     }
 
-    /// Combine the unpremultiplied blur with the original colour, keeping the original alpha.
+    /// Divide by the blurred coverage before sharpening the coverage itself.
     fn sharpen_row(&self, blurred_row: &mut [f32], originals: &[f32], combine: impl Fn(f32, f32) -> f32) -> Option<()> {
         let (n, alpha) = (self.n, self.ctx.alpha);
         let cc = n - usize::from(alpha);
@@ -203,7 +209,8 @@ impl Pass<'_> {
                 *b = combine(*o, blurred);
             }
             if alpha {
-                *blurred.last_mut()? = *original.last()?;
+                let opacity = *original.last()?;
+                *blurred.last_mut()? = if self.sharpen_alpha { combine(opacity, a).clamp(0.0, 1.0) } else { opacity };
             }
         }
         Some(())

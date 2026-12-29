@@ -1,5 +1,5 @@
 //! Approximate just the low frequencies of a wide Gaussian for interactive sharpening.
-//! The detail signal and the original alpha stay on the full-resolution grid.
+//! Colours and coverage use full-resolution detail against the interpolated blur.
 
 use super::{Image, exact};
 use photocraft_geom::Rect;
@@ -127,6 +127,9 @@ fn render(src: &Image, out: Rect, alpha: bool, scale: i32, ctl: &Interrupt, comb
             for (channel, original) in pixel[..colors].iter_mut().enumerate() {
                 let low = if coverage > 1e-7 { interpolate(channel) / coverage } else { 0.0 };
                 *original = combine(*original, low);
+            }
+            if alpha {
+                pixel[colors] = combine(pixel[colors], coverage).clamp(0.0, 1.0);
             }
         }
     }
