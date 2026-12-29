@@ -163,14 +163,21 @@ fn ok_aims_the_ends_at_the_targets_and_keeps_the_outputs() {
 }
 
 /// Black and white as targets give the rows of today, with both contrast algorithms; coloured targets with
-/// Monochromatic contrast aim each channel from the same ends.
+/// Monochromatic contrast aim each channel from the same ends. Today's rows: every strip holds 1,200 samples, so a
+/// 0.1 % clip (40 samples) leaves none out and the ends are each channel's lowest and highest level, Red 60 / 156,
+/// Green 50 / 150 and Blue 30 / 150, or 30 / 156 for all channels together.
 #[test]
 fn default_targets_keep_todays_rows() {
-    for algorithm in ["Enhance Monochromatic Contrast", "Enhance Per Channel Contrast"] {
+    let today = [
+        ("Enhance Monochromatic Contrast", [(30.0, 1.0, 156.0), (0.0, 1.0, 255.0), (0.0, 1.0, 255.0), (0.0, 1.0, 255.0)]),
+        ("Enhance Per Channel Contrast", [(0.0, 1.0, 255.0), (60.0, 1.0, 156.0), (50.0, 1.0, 150.0), (30.0, 1.0, 150.0)]),
+    ];
+    for (algorithm, wanted) in today {
         let (mut h, id) = options_dialog("rgb", issue_document);
         choose(&mut h, algorithm);
         ok(&mut h);
         let plain = rows(&h, id);
+        assert_eq!(plain, wanted, "{algorithm}: today's rows");
         let (mut h, id) = options_dialog("rgb", issue_document);
         choose(&mut h, algorithm);
         set(&mut h, "targetShadows", json!("#000000")).unwrap();
@@ -185,6 +192,31 @@ fn default_targets_keep_todays_rows() {
     let got = rows(&h, id);
     assert_eq!(got[0], (0.0, 1.0, 255.0), "coloured targets leave the composite: {got:?}");
     assert!(got[1].0 != got[3].0 && got[1].2 == got[3].2, "each channel has its own black, the same white: {got:?}");
+}
+
+/// The picker's OK and the options' OK with no pass between them (an agent's two requests in a row): Auto runs with the
+/// picked target, as it does with the target set in the dialog.
+#[test]
+fn an_ok_right_after_the_pickers_ok_runs_with_the_picked_target() {
+    let (mut h, id) = options_dialog("rgb", issue_document);
+    choose(&mut h, "Enhance Per Channel Contrast");
+    set(&mut h, "targetShadows", json!([20, 40, 60])).unwrap();
+    ok(&mut h);
+    let wanted = rows(&h, id);
+
+    let (mut h, id) = options_dialog("rgb", issue_document);
+    choose(&mut h, "Enhance Per Channel Contrast");
+    h.get_by_role_and_label(Role::ColorWell, "Shadows").click();
+    h.run_steps(4);
+    let picker = crate::color_picker_ui::top(h.state()).expect("Shadows opens the colour picker");
+    crate::color_picker_ui::testing::set_color(h.state_mut(), picker, "#14283c");
+    let options = h.state().framework.dialogs.get::<AutoOptionsDialog>().map(|d| d.id()).expect("the options dialog");
+    dialogs::testing::confirm(h.state_mut(), picker).unwrap();
+    dialogs::testing::confirm(h.state_mut(), options).unwrap();
+    h.run_steps(6);
+    let got = rows(&h, id);
+    assert_eq!(got, wanted, "the picked Shadows target is used");
+    assert!(got[1].0 != 60.0, "the target moved the Red black: {got:?}");
 }
 
 /// The Midtones target is kept but has no effect yet: the dialog says so, and Auto gives the same rows.

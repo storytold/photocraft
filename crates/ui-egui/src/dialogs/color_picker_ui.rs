@@ -837,6 +837,8 @@ fn commit(app: &mut PhotocraftApp, profile: Option<CmykConverter>, target: PickT
                 dialog.set_field(key.clone(), value);
                 dialog.set_field(ink_field(key), ink_value(picked.color, inks_of(picked)));
             }
+            // A target swatch of Auto Color Correction Options likewise (#28046).
+            super::auto_color_options::set_picked_target(app, *parent, key, picked.color);
             app.color_answers.push((*parent, key.clone(), picked.color));
             Ok(json!({ "color": domain.color_value(picked.color) }))
         }

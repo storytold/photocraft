@@ -549,6 +549,16 @@ pub(crate) fn take_target_picks(app: &mut PhotocraftApp) {
     }
 }
 
+/// Writes a target picker's OK into the options dialog `parent` at once, so an OK of the options dialog right after it
+/// (an agent's next request, before a dialog pass has taken the answer) runs with the picked target. Nothing for any
+/// other parent or key.
+pub(crate) fn set_picked_target(app: &mut PhotocraftApp, parent: DialogId, key: &str, color: Srgba) {
+    let Some(target) = Target::of_key(key) else { return };
+    if let Some(dialog) = app.framework.dialogs.get_mut_by_id::<AutoOptionsDialog>(parent) {
+        *dialog.options.target_mut(target) = levels_of(color);
+    }
+}
+
 /// The options an OK of the dialog `parent` opened answered with, once; Save as defaults is stored on the way.
 pub(crate) fn answer_for(app: &mut PhotocraftApp, parent: DialogId) -> Option<AutoOptions> {
     let open_for_other = app.framework.dialogs.get::<AutoOptionsDialog>().is_some_and(|dialog| dialog.parent != parent);

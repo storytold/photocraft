@@ -208,6 +208,7 @@ fn any_targets_on_any_layer_give_valid_pixels() {
 /// The parameter lists name the three targets with their defaults.
 #[test]
 fn the_parameter_lists_name_the_targets() {
+    crate::install().unwrap();
     for id in AUTOS {
         let params = crate::registry::spec(id).unwrap().params;
         for key in [
