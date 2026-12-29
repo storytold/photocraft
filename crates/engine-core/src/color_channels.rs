@@ -1,55 +1,23 @@
 //! Selected native colour components, shared by commands and live painting.
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
+use photocraft_color::{ColorMode, SampleType};
+use photocraft_doc::LayerContent;
 use photocraft_raster::Surface;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{EngineError, Result, Session, channel_cmds::ChannelTarget};
 
+#[cfg(test)]
+#[path = "color_and_alpha_target_tests.rs"]
+mod color_and_alpha_target_tests;
 mod tone;
 #[cfg(test)]
 mod tone_dialog_tests;
 
-/// A bounded, cheap-to-copy set of native colour components (never transparency).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ColorChannels(u64);
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Restriction {
-    pub colors: ColorChannels,
-    pub layer: photocraft_doc::LayerId,
-}
-
-impl ColorChannels {
-    pub fn contains(self, index: usize) -> bool {
-        index < 64 && self.0 & (1u64.checked_shl(index as u32).unwrap_or(0)) != 0
-    }
-    pub fn indices(self) -> impl Iterator<Item = usize> {
-        (0..64).filter(move |i| self.contains(*i))
-    }
-    pub fn len(self) -> usize {
-        self.0.count_ones() as usize
-    }
-    pub fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-    pub fn from_indices(indices: impl IntoIterator<Item = usize>, count: usize) -> Result<Self> {
-        let mut bits = 0;
-        for i in indices {
-            if i >= count || i >= 64 {
-                return Err(EngineError::Other("colour channel index is out of range".into()));
-            }
-            bits |= 1u64.checked_shl(i as u32).unwrap_or(0);
-        }
-        if bits == 0 {
-            return Err(EngineError::Other("select at least one colour channel".into()));
-        }
-        Ok(Self(bits))
-    }
-    pub fn params(self) -> Value {
-        json!({"colors": self.indices().collect::<Vec<_>>()})
-    }
-}
+pub use crate::state::ColorChannels;
+pub use crate::state::Restriction;
 
 /// An explicit colour target, checked before command dispatch and allocation.
 pub fn explicit(p: &Value, count: usize) -> Result<Option<ColorChannels>> {
@@ -82,9 +50,40 @@ pub fn target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
     if p.get("target").is_some() { explicit(p, count) } else { Ok(selected(s)) }
 }
 
+/// The colour channels Cut and Copy work on for this call, or `None` for the composite path. One
+/// targeted colour channel alone is the Channels panel's own state, which Cut and Copy follow
+/// only when the call says so by naming a target or a layer.
+pub(crate) fn clip_colors(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    Ok(target(s, p)?.filter(|c| c.len() > 1 || p.get("target").is_some() || p.get("layer").is_some()))
+}
+
+/// The colour target of a Brush or Pencil stroke. In an 8-bit Multichannel document whose image is only
+/// its inks, the components are the inks (the document's pixel format is an RGB stand-in with three
+/// components, whatever the ink count), so an index is checked against the ink count; elsewhere it is
+/// [`target`].
+pub fn stroke_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    if s.active().is_some_and(|st| st.doc.depth == SampleType::U8) { ink_target(s, p) } else { target(s, p) }
+}
+
+/// The colour target of Auto Tone and Auto Contrast, which edit the ink planes themselves: in a Multichannel
+/// document whose image is only its inks, the components are the inks at every depth; elsewhere it is [`target`].
+pub(crate) fn ink_target(s: &Session, p: &Value) -> Result<Option<ColorChannels>> {
+    let Some(st) = s.active() else { return target(s, p) };
+    if !st.doc.is_multichannel_inks_only() {
+        return target(s, p);
+    }
+    let count = crate::multichannel_cmds::ink_names(&st.doc).len();
+    if p.get("target").is_some() { explicit(p, count) } else { Ok(st.channel_view.color_selection(count)) }
+}
+
 /// Protect unsupported operations before either the UI or automation can edit a whole layer.
 pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
-    let colors = match target(s, p) {
+    let named = match id {
+        "paint.stroke" | "paint.pencil" => stroke_target(s, p),
+        "image.autoTone" | "image.autoContrast" => ink_target(s, p),
+        _ => target(s, p),
+    };
+    let colors = match named {
         Ok(Some(c)) => c,
         Ok(None) => return None,
         Err(e) => return Some(e.to_string()),
@@ -95,13 +94,23 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
             return Some("Select an existing pixel layer before rendering into colour channels".into());
         }
         if let Some(layer) = layer
-            && !matches!(layer.content, photocraft_doc::LayerContent::Raster(_))
+            && !matches!(layer.content, LayerContent::Raster(_))
         {
-            return Some("Rasterize the layer before editing colour channels".into());
+            // These Background Eraser targets have command-specific refusals after the
+            // hidden-layer check, matching the canvas alerts.
+            let eraser_target_refusal = id == "paint.backgroundEraser"
+                && matches!(layer.content, LayerContent::Adjustment(_) | LayerContent::Group(_))
+                && s.active().is_some_and(|st| st.doc.mode == ColorMode::Rgb && st.doc.depth != SampleType::F32);
+            if !eraser_target_refusal {
+                return Some("Rasterize the layer before editing colour channels".into());
+            }
         }
     }
     if id == "image.adjustments.hdrToning" {
-        return Some("HDR Toning requires the composite channel".into());
+        return s
+            .active()
+            .and_then(|state| crate::adjust_cmds::hdr_toning_mode_refusal(state.doc.mode))
+            .or_else(|| Some("HDR Toning requires the composite channel".into()));
     }
     if crate::channel_cmds::routed(id) && p.get("newLayer").and_then(Value::as_bool) == Some(true) {
         return Some("Creating a new layer requires the composite channel".into());
@@ -113,6 +122,7 @@ pub(crate) fn refusal(s: &Session, id: &str, p: &Value) -> Option<String> {
         || matches!(
             id,
             "layer.translate"
+                | "layer.setPosition"
                 | "select.float"
                 | "edit.freeTransform"
                 | "edit.contentAwareScale"
@@ -385,6 +395,7 @@ pub(crate) fn adjust(
     adjustment: &photocraft_doc::Adjustment,
     selection: Option<&Surface>,
     bounds: photocraft_geom::Rect,
+    icc: Option<&Arc<Vec<u8>>>,
 ) -> Result<()> {
     use photocraft_doc::Adjustment;
     if !matches!(
@@ -399,10 +410,10 @@ pub(crate) fn adjust(
     ) {
         // Colour adjustments such as Channel Mixer read the original other components.
         let before = surface.clone();
-        crate::pixels::adjust_surface(surface, adjustment, selection, surface.format().mode).map_err(EngineError::Other)?;
+        crate::pixels::adjust_surface_with_profile(surface, adjustment, selection, surface.format().mode, icc).map_err(EngineError::Other)?;
         return restrict_surface_in(&before, surface, colors, bounds);
     }
-    tone::adjust(surface, colors, adjustment, selection, bounds)
+    tone::adjust(surface, colors, adjustment, selection, bounds, icc)
 }
 
 /// Map a native tone record to the scalar RGB oracle without losing its combined record.

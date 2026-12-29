@@ -13,7 +13,8 @@ use photocraft_algo::{
     self as algo, BlurPath, BlurQuality, BlurShape, DepthSource, DiffuseMode, Distribution, ExtrudeType, FieldPin, FilterParams, HsbModel, IrisPin, LensType,
     Light, LightKind, MezzotintType, SmartBlurMode, SpinPin, TextureChannel, TileFill, UndefinedAreas, WindMethod, ZigZagStyle,
 };
-use photocraft_doc::{Document, Layer};
+use photocraft_color::{BlendMode, ColorMode, PixelFormat, SampleType};
+use photocraft_doc::{Document, Knockout, Layer, LayerContent};
 use photocraft_geom::Rect;
 use serde_json::{Value, json};
 
@@ -34,6 +35,58 @@ fn s<'a>(p: &'a Value, k: &str, d: &'a str) -> &'a str {
 }
 fn seed(p: &Value) -> u32 {
     i(p, "seed", 0) as u32
+}
+/// The filters that draw a new pattern on every run with no `seed`, or seed 0, as in the reference
+/// application: Clouds and Difference Clouds (#11338), Crystallize (#27685). Other seeded filters
+/// keep seed 0 as a seed.
+fn draws_new_pattern(id: &str) -> bool {
+    matches!(id, "filter.render.clouds" | "filter.render.differenceClouds" | "filter.pixelate.crystallize")
+}
+
+/// The seed a dialog drew for its preview, passed beside a `seed` of 0 so that OK applies what the
+/// preview showed (#27685). It is for one run: the journal and a recorded step leave it out.
+pub const DRAWN_SEED: &str = "_drawnSeed";
+
+/// Puts the seed of this run into the params of a filter that draws a new pattern on every run: the
+/// one its dialog drew, else a fresh one. The menu item, Last Filter and a played action step all
+/// run with seed 0 (the journal keeps the step as it was called, so a recorded step stays random and
+/// is saved without a seed), while a smart filter keeps the drawn seed in its params and re-renders
+/// the same pattern. An explicit seed is kept, so it stays reproducible.
+pub(crate) fn resolve_render_seed(id: &str, p: &mut Value) {
+    if !draws_new_pattern(id) {
+        return;
+    }
+    let explicit = seed(p) != 0;
+    if let Value::Object(m) = p {
+        let drawn = m.remove(DRAWN_SEED).and_then(|v| v.as_u64()).and_then(|v| u32::try_from(v).ok()).filter(|v| *v != 0);
+        if !explicit {
+            m.insert("seed".into(), json!(drawn.unwrap_or_else(fresh_seed)));
+        }
+    }
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the step without the seed
+/// its dialog drew, so a repeat draws a new pattern (#27685).
+pub(crate) fn journal_drawn_seed(_: &Session, id: &str, p: &mut Value) {
+    if draws_new_pattern(id)
+        && let Value::Object(m) = p
+    {
+        m.remove(DRAWN_SEED);
+    }
+}
+
+/// A new nonzero seed on each call, on native and on the web: the process's random hash keys,
+/// the wall clock and a call counter (so two calls in the same instant still differ).
+pub fn fresh_seed() -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DRAWS: AtomicU64 = AtomicU64::new(0);
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(DRAWS.fetch_add(1, Ordering::Relaxed));
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    h.write_u64(now);
+    let v = h.finish();
+    ((v >> 32) as u32 ^ v as u32).max(1)
 }
 /// Straight RGBA colour from `[r, g, b(, a)]` (0–1) or `#rrggbb`.
 fn colour(p: &Value, k: &str, d: [f32; 4]) -> [f32; 4] {
@@ -133,7 +186,7 @@ const PARAMS: &[(&str, Build)] = &[
         max_radius: f(p, "maxRadius", 8.0).clamp(4.0, 127.0),
         angles: [f(p, "channel1", 108.0), f(p, "channel2", 162.0), f(p, "channel3", 90.0), f(p, "channel4", 45.0)],
     }),
-    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: f(p, "cellSize", 10.0).clamp(3.0, 300.0), seed: seed(p) }),
+    ("filter.pixelate.crystallize", |p| FilterParams::Crystallize { cell_size: i(p, "cellSize", 10).clamp(3, 300) as f32, seed: seed(p) }),
     ("filter.pixelate.facet", |_| FilterParams::Facet),
     ("filter.pixelate.fragment", |_| FilterParams::Fragment),
     ("filter.pixelate.mezzotint", |p| FilterParams::Mezzotint { kind: choice(p, "type", "fineDots", MEZZOTINT_TYPES, MezzotintType::FineDots), seed: seed(p) }),
@@ -147,7 +200,7 @@ const PARAMS: &[(&str, Build)] = &[
     ("filter.stylize.extrude", extrude),
     ("filter.stylize.oilPaint", oil_paint),
     ("filter.stylize.tiles", tiles),
-    ("filter.stylize.traceContour", |p| FilterParams::TraceContour { level: f(p, "level", 128.0).clamp(0.0, 255.0), upper: s(p, "edge", "lower") == "upper" }),
+    ("filter.stylize.traceContour", |p| FilterParams::TraceContour { level: f(p, "level", 128.0).clamp(0.0, 255.0), upper: s(p, "edge", "upper") == "upper" }),
     ("filter.stylize.wind", |p| FilterParams::Wind {
         method: choice(p, "method", "wind", WIND_METHODS, WindMethod::Wind),
         from_right: s(p, "direction", "fromRight") != "fromLeft",
@@ -291,8 +344,10 @@ fn displace(p: &Value) -> FilterParams {
         vertical: f(p, "vertical", 10.0).clamp(-999.0, 999.0),
         stretch: s(p, "fit", "stretch") != "tile",
         undefined: undefined(p, "repeat"),
-        // PSD imports carry the map, and `mapPath` or `mapDocument` resolve later.
+        // PSD imports carry the map, and `mapPath` or `mapDocument` resolve later. An embedded map
+        // is 8-bit.
         map: photocraft_io::smart_map::displace_embedded_map(p),
+        map_8bit: true,
     }
 }
 
@@ -441,7 +496,11 @@ fn spin_blur(p: &Value) -> FilterParams {
 }
 
 /// Blur Gallery › Path Blur parameters: the listed paths with bounded speeds, or one straight path from the flat params.
+/// An empty list is no path, which blurs nothing (#31526).
 fn path_blur(p: &Value) -> FilterParams {
+    if p.get("paths").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return FilterParams::PathBlur { paths: Vec::new() };
+    }
     FilterParams::PathBlur {
         paths: list::<BlurPath>(p, "paths")
             .map(|mut v| {
@@ -485,13 +544,43 @@ fn uses_colours(id: &str) -> bool {
 pub(crate) fn prepare(s: &Session, id: &str, p: &Value) -> Value {
     let mut out = if p.is_object() { p.clone() } else { json!({}) };
     let _ = resolve_shape_path(s, id, &mut out);
+    supply_last_values(s, id, &mut out);
     if uses_colours(id)
         && let Value::Object(m) = &mut out
     {
         m.entry("foreground").or_insert_with(|| json!(s.tools.foreground));
         m.entry("background").or_insert_with(|| json!(s.tools.background));
     }
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = out.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
     out
+}
+
+/// The whole radius within the dialog's range that a new Color Halftone runs with (#27337). Stored smart filters keep
+/// the radius they hold, so this is not part of [`params_for`]. A fraction of exactly one half was not measured, so it
+/// is left as given.
+pub(crate) fn round_halftone_radius(radius: &mut Value) {
+    if let Some(n) = radius.as_f64().filter(|n| !is_half(*n)) {
+        *radius = json!(n.round().clamp(4.0, 127.0));
+    }
+}
+
+/// Whether `n` has a fraction of exactly one half.
+pub(crate) fn is_half(n: f64) -> bool {
+    n.fract().abs() == 0.5
+}
+
+/// The `run_params` hook: the journal (Last Filter, recorded actions) keeps the Color Halftone radius that ran, so a
+/// step recorded on pixels also replays on a smart object, which refuses one outside the range (#27337).
+pub(crate) fn journal_halftone_radius(_: &Session, id: &str, p: &mut Value) {
+    if id == "filter.pixelate.colorHalftone"
+        && let Some(radius) = p.get_mut("maxRadius")
+    {
+        round_halftone_radius(radius);
+    }
 }
 
 /// The `run_params` hook: Shape Blur by an installed shape's id or name records the geometry it
@@ -510,16 +599,218 @@ pub(crate) fn resolve_shape_path(s: &Session, id: &str, p: &mut Value) -> Result
     Ok(())
 }
 
-/// A flattened document (or one of its layers) as an RGBA map image.
-fn map_from_document(doc: &Document, layer: Option<u64>) -> Option<algo::Image> {
-    let buf = match layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l))) {
-        Some(l) => photocraft_compose::render_layer(l, l.surface().map(|s| s.content_bounds()).filter(|r| !r.is_empty()).unwrap_or_else(|| doc.bounds())),
+/// A value a filter takes from its own last run when a call leaves it out, or the schema's default before any run.
+#[derive(Clone, Copy)]
+enum Remembered {
+    Int(i64),
+    Text(&'static str),
+    Flag(bool),
+}
+
+impl Remembered {
+    fn value(self) -> Value {
+        match self {
+            Remembered::Int(n) => json!(n),
+            Remembered::Text(t) => json!(t),
+            Remembered::Flag(b) => json!(b),
+        }
+    }
+}
+
+/// The values a filter run without them takes from that filter's last run, as in the reference application. A seed or
+/// a colour is never among them.
+const REMEMBERED: &[(&str, &[(&str, Remembered)])] = &[
+    // #27720
+    ("filter.pixelate.crystallize", &[("cellSize", Remembered::Int(10))]),
+    // #32465
+    ("filter.stylize.wind", &[("method", Remembered::Text("wind")), ("direction", Remembered::Text("fromRight"))]),
+    // #29822
+    (
+        "filter.stylize.extrude",
+        &[
+            ("type", Remembered::Text("blocks")),
+            ("size", Remembered::Int(30)),
+            ("depth", Remembered::Int(30)),
+            ("depthMode", Remembered::Text("random")),
+            ("solidFrontFaces", Remembered::Flag(false)),
+            ("maskIncompleteBlocks", Remembered::Flag(false)),
+        ],
+    ),
+    // #31661
+    ("filter.pixelate.pointillize", &[("cellSize", Remembered::Int(5))]),
+    // #32176: not the colours, which come from the current ones.
+    ("filter.stylize.tiles", &[("count", Remembered::Int(10)), ("maxOffset", Remembered::Int(10)), ("fill", Remembered::Text("background"))]),
+    // #30880
+    ("filter.pixelate.mezzotint", &[("type", Remembered::Text("fineDots"))]),
+];
+
+/// Fills in the values of [`REMEMBERED`] a call of filter `id` leaves out: each from the filter's last run, or the
+/// schema's default when there was none. A played step without them keeps running with the defaults. Also a
+/// `run_params` hook, so the journal and a recorded step hold the values that ran.
+pub(crate) fn supply_last_values(s: &Session, id: &str, p: &mut Value) {
+    let Some((_, keys)) = REMEMBERED.iter().find(|(filter, _)| *filter == id) else { return };
+    if p.is_null() {
+        *p = json!({});
+    }
+    let Value::Object(m) = p else { return };
+    for (key, default) in keys.iter() {
+        if m.contains_key(*key) {
+            continue;
+        }
+        let last = if s.recording.playing > 0 { None } else { crate::filters::last_param(s, id, key) };
+        m.insert((*key).into(), last.unwrap_or_else(|| default.value()));
+    }
+}
+
+/// A flattened document (or one of its layers, alone) over the canvas, laid over white, as an opaque
+/// map image, and whether it is 8-bit. Displace shifts by the map's first two channels: a CMYK or Lab
+/// document's own, red and green otherwise. On an 8-bit document, partly transparent pixels are
+/// rounded to whole levels, as a map embedded in a smart filter stores them. The canvas is rendered
+/// whole and then copied into the map, so both full-canvas RGBA `f32` buffers are admitted before
+/// anything is rendered: a canvas too large to hold them is an error, not an allocation failure.
+pub(crate) fn map_from_document(doc: &Document, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
+    let layer = layer.and_then(|l| doc.layer(photocraft_doc::LayerId(l)));
+    // Over the canvas, not the layer's painted area: its unpainted surround counts as white too.
+    let area = doc.bounds();
+    let levels = doc.depth == SampleType::U8;
+    if matches!(doc.mode, ColorMode::Cmyk | ColorMode::Lab) {
+        return Ok(native_map(doc, layer, area)?.map(|img| (img, levels)));
+    }
+    let canvas_px = u64::from(area.width()).saturating_mul(u64::from(area.height()));
+    // Held until the render buffer is dropped, with the map's own copy of it alive beside it.
+    let _working = photocraft_raster::memory::try_reserve_operation(canvas_px.saturating_mul(2 * 16)).map_err(EngineError::Other)?;
+    let buf = match layer {
+        Some(l) => crate::adjust_cmds::layer_alone(doc, l, area),
         None => photocraft_compose::flatten(doc),
     };
     if buf.rect.is_empty() {
-        return None;
+        return Ok(None);
     }
-    Some(algo::Image { rect: buf.rect, ch: 4, data: buf.px.iter().flatten().copied().collect() })
+    let data =
+        buf.px.iter().flat_map(|&[r, g, b, a]| [over_white(r, 1.0, a, levels), over_white(g, 1.0, a, levels), over_white(b, 1.0, a, levels), 1.0]).collect();
+    let img = algo::Image { rect: buf.rect, ch: 4, data };
+    Ok(Some((img, levels)))
+}
+
+/// A map sample `v` with alpha `a` laid over white, whose sample is `white`. Displace reads only the colour, so no paint
+/// counts as white and partial paint as its mix with white. An embedded map keeps whole 8-bit levels, so with `levels`
+/// a mix is rounded to one here too: otherwise the same map would displace differently read from a file and embedded
+/// from an open document.
+fn over_white(v: f32, white: f32, a: f32, levels: bool) -> f32 {
+    let mixed = v * a + white * (1.0 - a);
+    if levels && a < 1.0 { (mixed * 255.0).round() / 255.0 } else { mixed }
+}
+
+/// [`map_from_document`] in a CMYK or Lab document's own channels: cyan and magenta (inverted, so
+/// no ink is the positive end), or lightness and a. It lies over white, as an RGB map does:
+/// no ink, or full lightness and a neutral a.
+fn native_map(doc: &Document, layer: Option<&Layer>, area: Rect) -> Result<Option<algo::Image>> {
+    // Past the render limit the map is empty, as an RGB one is.
+    let pixels = u64::from(area.width()) * u64::from(area.height());
+    if area.is_empty() || pixels > photocraft_compose::MAX_RENDER_PIXELS {
+        return Ok(None);
+    }
+    // One layer is flattened as a document of its own, where its blend mode has nothing to blend
+    // with (Dissolve still thins the alpha).
+    let only = layer.map(|l| {
+        let mut l = l.clone();
+        l.clipped = false;
+        if !matches!(l.blend, BlendMode::Dissolve | BlendMode::PassThrough) {
+            l.blend = BlendMode::Normal;
+        }
+        [l]
+    });
+    let mut flat = doc.clone();
+    flat.layers = painting(only.as_ref().map_or(&doc.layers[..], |l| l.as_slice()), area).into();
+    let fmt = PixelFormat::new(doc.mode, SampleType::F32, true);
+    // A neutral a is stored as level 128, which is an 8-bit map's zero; a deeper map's is half.
+    let levels = doc.depth == SampleType::U8;
+    let a_offset = if levels { 0.0 } else { 0.5 - photocraft_compose::adjust::LAB_NEUTRAL };
+    let n = fmt.channels();
+    // Composited and converted a band at a time, so only the map itself covers the whole area.
+    let mut data = crate::allocation::capacity::<f32>((pixels as usize).saturating_mul(4), "the displacement map")?;
+    let mut samples = Vec::new();
+    for band in bands(area) {
+        photocraft_compose::composite_to_surface(&flat, band, fmt, None).read_region_into(band, &mut samples);
+        data.extend(samples.chunks_exact(n).flat_map(|p| {
+            let alpha = p[n - 1];
+            let (across, down, white_down) = match doc.mode {
+                ColorMode::Cmyk => (1.0 - p[0], 1.0 - p[1], 1.0),
+                _ => (p[0], p[1] + a_offset, photocraft_compose::adjust::LAB_NEUTRAL + a_offset),
+            };
+            [over_white(across, 1.0, alpha, levels), over_white(down, white_down, alpha, levels), 0.0, 1.0]
+        }));
+    }
+    Ok(Some(algo::Image { rect: area, ch: 4, data }))
+}
+
+/// `area` cut into the runs of rows a CMYK or Lab map is read in.
+fn bands(area: Rect) -> impl Iterator<Item = Rect> {
+    let rows = photocraft_compose::band_rows_for(area.width(), 64);
+    (area.y0..area.y1).step_by(rows.unsigned_abs() as usize).map(move |y| Rect::new(area.x0, y, area.x1, y.saturating_add(rows).min(area.y1)))
+}
+
+/// `layers` without those that paint nothing over `area`, and the layers clipped to them. Left in,
+/// one with a blend mode or the like would send a Lab map through the RGB compositor, which clips
+/// its colours.
+fn painting(layers: &[Layer], area: Rect) -> Vec<Layer> {
+    let mut out = Vec::new();
+    let mut base_dropped = false;
+    let mut layers = layers.iter().peekable();
+    while let Some(layer) = layers.next() {
+        if layer.clipped && base_dropped {
+            continue;
+        }
+        let mut layer = layer.clone();
+        if let LayerContent::Group(g) = &mut layer.content {
+            g.children = painting(&g.children, area);
+        }
+        let has_clipped = !layer.clipped && layers.peek().is_some_and(|next| next.clipped);
+        let nothing = paints_nothing(&layer, area, has_clipped);
+        if !layer.clipped {
+            base_dropped = nothing;
+        }
+        if !nothing {
+            out.push(layer);
+        }
+    }
+    out
+}
+
+/// Whether `layer` adds nothing to a composite over `area`, whatever lies beneath it.
+fn paints_nothing(layer: &Layer, area: Rect, has_clipped: bool) -> bool {
+    if !layer.visible {
+        return true;
+    }
+    // An artboard paints its background whatever its own settings, and with Transparency Shapes
+    // Layer off, effects and knockout need no pixels.
+    if matches!(&layer.content, LayerContent::Group(g) if g.artboard.is_some()) || !layer.advanced.transparency_shapes {
+        return false;
+    }
+    // Layers clipped to a base show whatever its Fill, and a shape's stroke stays.
+    let no_fill = layer.fill_opacity <= 0.0
+        && !has_clipped
+        && !photocraft_compose::split_layer_fill(layer)
+        && layer.effects.items.is_empty()
+        && layer.advanced.knockout == Knockout::None;
+    let empty = match &layer.content {
+        LayerContent::Raster(s) => layer.video.is_none() && layer.frame.is_none() && s.default_is_clear() && s.covered_bounds().is_empty(),
+        LayerContent::Group(g) => layer.frame.is_none() && g.frame_stroke.is_none() && g.children.is_empty(),
+        _ => false,
+    };
+    // A frame's stroke lies over its masked content. Effects don't: a mask that hides them rather
+    // than shaping them still hides them where it hides the layer.
+    let masked_out = || {
+        photocraft_compose::shape_split::frame_shape(layer).is_none()
+            && layer.mask.as_ref().filter(|m| m.enabled && m.feather <= 0.0).is_some_and(|m| {
+                let mut values = Vec::new();
+                bands(area).all(|band| {
+                    m.values_into(band, &mut values);
+                    values.iter().all(|&v| v <= 0.0)
+                })
+            })
+    };
+    layer.opacity <= 0.0 || no_fill || empty || masked_out()
 }
 
 /// Resolves inputs that live outside the target layer: Displace's map (`mapPath`, or
@@ -536,7 +827,7 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
         *depth_map = Some(Arc::new(algo::Image::read(surface, doc.bounds())));
         return Ok(());
     }
-    let FilterParams::Displace { map, .. } = fp else { return Ok(()) };
+    let FilterParams::Displace { map, map_8bit, .. } = fp else { return Ok(()) };
     if map.is_some() {
         return Ok(());
     }
@@ -550,12 +841,25 @@ pub(crate) fn resolve(s: &Session, fp: &mut FilterParams, p: &Value) -> Result<(
             other => other.as_u64().and_then(|k| docs.get(k as usize)),
         };
         let ds = found.ok_or_else(|| EngineError::Other("displacement map document not found".into()))?;
-        map_from_document(&ds.doc, layer)
+        map_from_document(&ds.doc, layer)?
     } else {
         return Err(EngineError::Other("Displace needs a displacement map: pass `mapPath` or `mapDocument`".into()));
     };
-    *map = Some(Arc::new(img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?));
+    let (img, levels) = img.ok_or_else(|| EngineError::Other("the displacement map is empty".into()))?;
+    (*map, *map_8bit) = (Some(Arc::new(img)), levels);
     Ok(())
+}
+
+/// Why running Displace with the map [`resolve`] read must stop before it edits anything: a map file
+/// has to be 8 bits per channel (#29512). Only a new run asks this: an open document as the map, and
+/// a smart filter already in a document (its edit and its re-render), take any depth.
+pub(crate) fn displace_map_refusal(fp: &FilterParams, p: &Value) -> Result<()> {
+    match (fp, map_path(p)) {
+        (FilterParams::Displace { map: Some(_), map_8bit: false, .. }, Some(path)) => {
+            Err(EngineError::Other(format!("Displace: the displacement map `{path}` has to be 8 bits per channel")))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Displace's params as a request for its map: a map named in them (`mapPath` or `mapDocument`)
@@ -575,15 +879,25 @@ pub(crate) fn map_document(p: &Value) -> Option<&Value> {
     p.get("mapDocument").filter(|d| !d.is_null() && d.as_i64().is_none_or(|i| i >= 0))
 }
 
+/// Whether Displace's `p` names the active document as its own map.
+pub(crate) fn maps_by_active_document(s: &Session, p: &Value) -> bool {
+    let map = match map_document(p).filter(|_| map_path(p).is_none()) {
+        Some(Value::String(name)) => s.documents().iter().position(|d| d.doc.name == *name || d.path.as_deref() == Some(name.as_str())),
+        Some(index) => index.as_u64().map(|k| k as usize),
+        None => None,
+    };
+    map.is_some() && map == s.active_index()
+}
+
 /// Largest displacement-map file read (the same cap as imported presets).
 const MAX_MAP_FILE_BYTES: u64 = 512 << 20;
 
-/// Displace's map read from a file (flattened, or its `mapLayer`).
-fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<algo::Image>> {
+/// Displace's map read from a file (flattened, or its `mapLayer`), and whether it is 8-bit.
+fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<(algo::Image, bool)>> {
     let bytes =
         crate::allocation::read_file_within(path, MAX_MAP_FILE_BYTES).map_err(|e| EngineError::Other(format!("cannot read displacement map `{path}`: {e}")))?;
     let imported = crate::file_cmds::import(path, &bytes).map_err(|e| EngineError::Other(format!("cannot open displacement map `{path}`: {e}")))?;
-    Ok(map_from_document(&imported, layer))
+    map_from_document(&imported, layer)
 }
 
 /// The session-free part of [`resolve`]: Displace's `mapPath`. Smart filters record params, not
@@ -592,12 +906,14 @@ fn map_from_path(path: &str, layer: Option<u64>) -> Result<Option<algo::Image>> 
 /// [`crate::doc_path::resolve`] allows. `mapDocument` needs the session and is left unresolved.
 pub(crate) fn resolve_map_path(fp: &mut FilterParams, p: &Value, ctl: &photocraft_raster::Interrupt) -> Result<()> {
     resolve_shape_kernel(fp, p, ctl)?;
-    if let FilterParams::Displace { map, .. } = fp
+    if let FilterParams::Displace { map, map_8bit, .. } = fp
         && map.is_none()
         && let Some(path) = map_path(p)
     {
         let file = crate::doc_path::resolve(path).map_err(|why| crate::doc_path::refusal("the displacement map", path, why))?;
-        *map = map_from_path(&file.to_string_lossy(), p.get("mapLayer").and_then(Value::as_u64))?.map(Arc::new);
+        if let Some((img, levels)) = map_from_path(&file.to_string_lossy(), p.get("mapLayer").and_then(Value::as_u64))? {
+            (*map, *map_8bit) = (Some(Arc::new(img)), levels);
+        }
     }
     Ok(())
 }
@@ -704,6 +1020,39 @@ fn run_relight(s: &mut Session, p: &Value) -> Result<Value> {
     crate::filters::run_filter(s, "filter.render.relight", p)
 }
 
+/// Filter > Video > NTSC Colors' id.
+pub(crate) const NTSC_COLORS: &str = "filter.video.ntscColors";
+
+/// Filter > Other > HSB/HSL's id.
+pub(crate) const HSB_HSL: &str = "filter.other.hsbHsl";
+
+/// The target rules of the filters that need every colour channel (#30256, #30244). Both are refused on a single
+/// targeted colour channel; NTSC Colors also on a targeted alpha channel, HSB/HSL also on a targeted layer mask. Every
+/// other target (two colour channels, the Quick Mask, a smart filter's mask, and the channel or mask each filter
+/// doesn't refuse) keeps today's behaviour. Last Filter is judged as the filter it repeats, on the target that filter
+/// gets. `None` when the rule doesn't apply.
+pub(crate) fn colour_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    use crate::channel_cmds::Target;
+    let (filter, p) = match crate::filters::repeat_last_filter(s, id, p) {
+        Some((filter, repeated)) => {
+            let injected = crate::channel_cmds::inject_target(s, &filter, repeated);
+            (filter, injected)
+        }
+        None => (id.to_string(), p.clone()),
+    };
+    if !matches!(filter.as_str(), NTSC_COLORS | HSB_HSL) {
+        return None;
+    }
+    let needs = if filter == HSB_HSL { "needs all three colour channels" } else { "needs every colour channel" };
+    let refuse = || Some(Err(needs.to_string()));
+    match crate::channel_cmds::target_of(&p) {
+        Target::Alpha(_) if filter == NTSC_COLORS => refuse(),
+        Target::Mask if filter == HSB_HSL => refuse(),
+        Target::Pixels if crate::color_channels::target(s, &p).ok().flatten().is_some_and(|colors| colors.len() == 1) => refuse(),
+        _ => None,
+    }
+}
+
 macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $params:literal) => {
         CommandSpec {
@@ -727,7 +1076,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.pixelate.colorHalftone",
             "Color Halftone…",
             ["Filter", "Pixelate"],
-            r##"{"maxRadius":4..127=8,"channel1":-360..360=108,"channel2":-360..360=162,"channel3":-360..360=90,"channel4":-360..360=45}"##
+            r##"{"maxRadius":4..127=8,"channel1":-10000..10000=108,"channel2":-10000..10000=162,"channel3":-10000..10000=90,"channel4":-10000..10000=45}"##
         ),
         cmd!("filter.pixelate.crystallize", "Crystallize…", ["Filter", "Pixelate"], r##"{"cellSize":3..300=10,"seed":u32=0}"##),
         cmd!("filter.pixelate.facet", "Facet", ["Filter", "Pixelate"], "{}"),
@@ -759,7 +1108,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Filter", "Stylize"],
             r##"{"count":1..99=10,"maxOffset":1..99=10,"fill":"background|foreground|inverse|unaltered","seed":u32=0,"foreground":json,"background":json}"##
         ),
-        cmd!("filter.stylize.traceContour", "Trace Contour…", ["Filter", "Stylize"], r##"{"level":0..255=128,"edge":"lower|upper"}"##),
+        cmd!("filter.stylize.traceContour", "Trace Contour…", ["Filter", "Stylize"], r##"{"level":0..255=128,"edge":"lower|upper"="upper"}"##),
         cmd!("filter.stylize.wind", "Wind…", ["Filter", "Stylize"], r##"{"method":"wind|blast|stagger","direction":"fromRight|fromLeft","seed":u32=0}"##),
         // Distort
         cmd!(
@@ -776,13 +1125,23 @@ pub fn specs() -> Vec<CommandSpec> {
             r##"{"amount":-100..100=10,"ridges":0..20=5,"style":"pondRipples|outFromCenter|aroundCenter"}"##
         ),
         // Render
-        cmd!("filter.render.clouds", "Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
-        cmd!("filter.render.differenceClouds", "Difference Clouds", ["Filter", "Render"], r##"{"seed":u32=0,"foreground":json,"background":json}"##),
+        cmd!(
+            "filter.render.clouds",
+            "Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
+        cmd!(
+            "filter.render.differenceClouds",
+            "Difference Clouds",
+            ["Filter", "Render"],
+            r##"{"seed":u32=0 (0 draws new clouds on every run),"foreground":json,"background":json}"##
+        ),
         cmd!(
             "filter.render.fibers",
             "Fibers…",
             ["Filter", "Render"],
-            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32=0,"foreground":json,"background":json}"##
+            r##"{"variance":1..64=16,"strength":1..64=4,"seed":u32|i32=0 (a negative seed is its 32-bit pattern, as actions record it),"foreground":json,"background":json}"##
         ),
         cmd!(
             "filter.render.lensFlare",
@@ -794,7 +1153,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.render.lightingEffects",
             "Lighting Effects…",
             ["Filter", "Render"],
-            r##"{"lightType":"spot|point|infinite","intensity":-100..100=75,"lightX":0..1=0.25,"lightY":0..1=0.2,"lightZ":0..2=0.6,"targetX":0..1=0.5,"targetY":0..1=0.55,"cone":1..89=45,"hotspot":0..100=50,"angle":-180..180=135,"elevation":0..90=45,"gloss":-100..100=0,"metallic":-100..100=0,"exposure":-100..100=0,"ambience":-100..100=8,"texture":"none|red|green|blue|alpha|luminance","height":0..100=50,"whiteIsHigh":bool=true,"lights":json}"##
+            r##"{"lightType":"spot|point|infinite","intensity":-100..100=75,"lightX":0..1=0.25,"lightY":0..1=0.2,"lightZ":0..2=0.6,"targetX":0..1=0.5,"targetY":0..1=0.55,"cone":1..89=45,"hotspot":0..100=50,"angle":-180..180=135,"elevation":0..90=45,"gloss":-100..100=0,"metallic":-100..100=0,"exposure":-100..100=0,"ambience":-100..100=8,"texture":"none|red|green|blue|alpha|luminance","height":0..100=50,"whiteIsHigh":bool=true,"radius":0.01..10=0.8,"color":color,"lights":json}"##
         ),
         CommandSpec {
             id: "filter.render.relight",
@@ -818,7 +1177,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blur.smartBlur",
             "Smart Blur…",
             ["Filter", "Blur"],
-            r##"{"radius":0.1..100=3,"threshold":0.1..100=25,"quality":"high|medium|low","mode":"normal|edgeOnly|overlayEdge"}"##
+            r##"{"radius":0.1..100=3,"threshold":0.1..100=25,"quality":"low|medium|high"="low","mode":"normal|edgeOnly|overlayEdge"}"##
         ),
         cmd!(
             "filter.blur.lensBlur",
@@ -837,31 +1196,31 @@ pub fn specs() -> Vec<CommandSpec> {
             "filter.blurGallery.tiltShift",
             "Tilt-Shift…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"angle":-90..90=0,"focus":0..1=0.1,"transition":0.01..1=0.15,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.irisBlur",
             "Iris Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.35,"radiusY":0.01..1=0.25,"angle":-180..180=0,"roundness":0..100=0,"feather":0..0.99=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.fieldBlur",
             "Field Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json}"##
+            r##"{"blur":0..500=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.spinBlur",
             "Spin Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json}"##
+            r##"{"blurAngle":0..360=15,"centerX":0..1=0.5,"centerY":0..1=0.5,"radiusX":0.01..1=0.3,"radiusY":0.01..1=0.3,"angle":-180..180=0,"pins":json,"pinSpace":"object|canvas"?}"##
         ),
         cmd!(
             "filter.blurGallery.pathBlur",
             "Path Blur…",
             ["Filter", "Blur Gallery"],
-            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json}"##
+            r##"{"speed":0..500=50,"taper":0..100=0,"startX":0..1=0.2,"startY":0..1=0.5,"endX":0..1=0.8,"endY":0..1=0.5,"paths":json,"pinSpace":"object|canvas"?}"##
         ),
         // Other
         cmd!("filter.other.custom", "Custom…", ["Filter", "Other"], r##"{"kernel":int[25],"scale":1..9999=1,"offset":-9999..9999=0}"##),

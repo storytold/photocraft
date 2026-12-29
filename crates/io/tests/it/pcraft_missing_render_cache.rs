@@ -21,11 +21,13 @@ fn opening_a_native_document_warns_about_each_smart_object_without_saved_pixels(
         Layer::group("Placed art", vec![smart("Uncached link", linked, None)]),
     ]);
 
+    document.layers[1].name.push_str(photocraft_io::raw::DEVELOPED_NOTE);
     let bytes = photocraft_format::save_to_bytes(&document, &Default::default()).unwrap();
     let opened = photocraft_io::import("missing-cache.pcraft", &bytes).unwrap();
 
     assert_eq!(opened.document, document, "warning must leave the editable source and the stored pixels intact");
     assert_eq!(opened.warnings.len(), 2, "{:?}", opened.warnings);
+    assert!(!opened.warnings.iter().any(|w| photocraft_io::is_raw_development_note(w)));
     for layer in ["Uncached embedded", "Uncached link"] {
         assert!(opened.warnings.iter().any(|warning| warning.contains(layer) && warning.contains("no saved render cache")), "{:?}", opened.warnings);
     }

@@ -22,19 +22,10 @@ fn assert_recovered(doc: &Document, warnings: &[String]) {
     assert!(warnings[0].contains("Linked art") && warnings[0].contains("no saved render cache"), "{warnings:?}");
 }
 
-struct RemoveOnDrop(std::path::PathBuf);
-
-impl Drop for RemoveOnDrop {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn automation_rebuilds_eligible_caches_on_native_open() {
-    let scratch = std::env::temp_dir().join(format!("photocraft-automation-native-open-{}", std::process::id()));
-    let _cleanup = RemoveOnDrop(scratch.clone());
-    let _ = std::fs::remove_dir_all(&scratch);
+    let directory_guard = tempfile::tempdir().unwrap();
+    let scratch = directory_guard.path();
     let root = scratch.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let outside = scratch.join("outside.png");
@@ -86,4 +77,32 @@ fn an_explicit_pcraft_byte_open_still_requires_a_native_bundle() {
     let bytes = png(PIXELS.to_vec());
     assert!(matches!(files::open_bytes("Named.PCRAFT", &bytes), Err(photocraft_automation::AutomationError::Format(_))));
     assert!(files::open_bytes("Named.png", &bytes).unwrap().warnings.is_empty());
+}
+
+#[test]
+fn native_open_ignores_raw_defaults_when_a_layer_name_contains_the_development_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renamed.png");
+    let mut doc = Document::new("Native", Size::new(2, 2), ColorMode::Rgb, SampleType::U8);
+    doc.resolution_dpi = 72.0;
+    let source = SmartSource::Linked { path: "outside.png".into() };
+    doc.layers.push(Layer::new(photocraft_io::raw::DEVELOPED_NOTE, LayerContent::Smart(SmartObject::new(source, Affine::IDENTITY, None))));
+    std::fs::write(&path, photocraft_format::save_to_bytes(&doc, &Default::default()).unwrap()).unwrap();
+
+    let workspace = AuthorizedWorkspace::new(Some(dir.path()), None).unwrap();
+    for (mut headless, input) in [(Headless::trusted_local(), path.as_path()), (Headless::with_workspace(workspace), Path::new("renamed.png"))] {
+        headless
+            .session
+            .execute(
+                "prefs.set",
+                serde_json::json!({"values": {
+                    "rawDefaults.resolution": 300,
+                    "rawDefaults.openingDefault": "preset:Missing"
+                }}),
+            )
+            .unwrap();
+        let report = headless.open(input).unwrap();
+        assert_eq!(report["warnings"], serde_json::json!(photocraft_io::open_warnings(&doc)));
+        assert_eq!(headless.session.active().unwrap().doc.resolution_dpi, doc.resolution_dpi);
+    }
 }

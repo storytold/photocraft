@@ -25,6 +25,57 @@ pub struct Ramp<const N: usize = 4> {
 }
 
 impl Ramp {
+    /// Peak metadata scratch for fallible preparation, including temporary stable-sort indices.
+    pub fn preparation_bytes(f: &Fill) -> Result<usize, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(0) };
+        let parts = [
+            stops.len().checked_mul(std::mem::size_of::<(f32, [f32; 4])>()),
+            opacity_stops.len().checked_mul(std::mem::size_of::<(f32, f32)>()),
+            midpoints.len().checked_mul(std::mem::size_of::<f32>()),
+            stops.len().max(opacity_stops.len()).checked_mul(std::mem::size_of::<usize>()),
+        ];
+        parts.into_iter().try_fold(0usize, |sum, bytes| sum.checked_add(bytes.ok_or(AllocationError::SizeOverflow)?).ok_or(AllocationError::SizeOverflow))
+    }
+
+    /// Prepare once with an explicit peak-byte ceiling. Equal-position stops retain their input
+    /// order, like [`Self::new`], without the stable sort's infallible temporary allocation.
+    pub fn try_new(f: &Fill, max_bytes: usize) -> Result<Option<Self>, photocraft_raster::AllocationError> {
+        use photocraft_raster::AllocationError;
+        let Fill::Gradient { stops, opacity_stops, midpoints, .. } = f else { return Ok(None) };
+        let bytes = Self::preparation_bytes(f)?;
+        if bytes > max_bytes {
+            return Err(AllocationError::NotEnoughMemory { bytes });
+        }
+        fn reserve<T>(len: usize) -> Result<Vec<T>, AllocationError> {
+            let bytes = len.checked_mul(std::mem::size_of::<T>()).ok_or(AllocationError::SizeOverflow)?;
+            let mut values = Vec::new();
+            values.try_reserve_exact(len).map_err(|_| AllocationError::NotEnoughMemory { bytes })?;
+            Ok(values)
+        }
+        let mut color = reserve(stops.len())?;
+        let mut opacity = reserve(opacity_stops.len())?;
+        let mut mids = reserve(midpoints.len())?;
+        let mut order = reserve(stops.len().max(opacity_stops.len()))?;
+        order.extend(0..stops.len());
+        order.sort_unstable_by(|a, b| stops.get(*a).zip(stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b))));
+        for &index in &order {
+            let &(position, color_value) = stops.get(index).ok_or(AllocationError::SizeOverflow)?;
+            let rgb = color_value.to_rgb();
+            color.push((position, [rgb[0], rgb[1], rgb[2], color_value.alpha]));
+        }
+        order.clear();
+        order.extend(0..opacity_stops.len());
+        order.sort_unstable_by(|a, b| {
+            opacity_stops.get(*a).zip(opacity_stops.get(*b)).map_or_else(|| a.cmp(b), |(left, right)| left.0.total_cmp(&right.0).then(a.cmp(b)))
+        });
+        for index in order {
+            opacity.push(*opacity_stops.get(index).ok_or(AllocationError::SizeOverflow)?);
+        }
+        mids.extend_from_slice(midpoints);
+        Ok(Some(Self { color, mids, opacity }))
+    }
+
     /// The ramp of a gradient fill (`None` for other fills).
     pub fn new(f: &Fill) -> Option<Ramp> {
         Self::with_colors(f, |c| {
@@ -104,6 +155,11 @@ pub fn dither(c: &mut [f32; 4], x: i32, y: i32) {
     dither_channels(&mut c[..3], x, y);
 }
 
+/// [`dither`], then rounded to `quantum` steps when given (the document depth's levels).
+pub(crate) fn dither_to(c: &mut [f32; 4], x: i32, y: i32, quantum: Option<f32>) {
+    dither_channels_to(&mut c[..3], x, y, quantum);
+}
+
 fn dither_channels(c: &mut [f32], x: i32, y: i32) {
     dither_channels_to(c, x, y, None);
 }
@@ -137,7 +193,56 @@ pub fn render_quantized(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>)
 
 /// Render into caller-owned pixels so compositor paths can use fallible pooled storage.
 pub(crate) fn render_quantized_into(f: &Fill, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
-    render_ramp_into(f, rect, frame, Ramp::new(f), quantum, px);
+    let ramp = Ramp::new(f);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, px);
+}
+
+/// Reuse prepared metadata while retaining the ordinary fill geometry, dither and depth rules.
+pub fn render_prepared_into(f: &Fill, ramp: &Ramp, rect: Rect, frame: Rect, quantum: Option<f32>, px: &mut [[f32; 4]]) {
+    render_ramp_into(f, rect, frame, Some(ramp), quantum, px);
+}
+
+/// How far a Classic gradient at 100 % Smoothness is from its first stop to its second at `u`
+/// (`0..=1`): half straight, half smoothstep. The reference application's weights, within 0.0012,
+/// and the same for every ink (#28532).
+pub fn classic_weight(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    0.5 * u + 0.5 * u * u * (3.0 - 2.0 * u)
+}
+
+/// The ink ramp of a Classic gradient in a CMYK document with its own profile (#28532): the two stops
+/// become inks, and each ink runs on its own between them. `None` for every gradient this was not
+/// measured for, which blends as its render stops do: Dither on, another Smoothness, a moved midpoint,
+/// transparency, more than two stops, stops given in inks, or render stops that replaced the kept gradient.
+fn classic_ink_ramp(f: &Fill, native: impl Fn(photocraft_doc::Color) -> [f32; 5]) -> Option<Ramp<5>> {
+    let Fill::Gradient { stops, opacity_stops, midpoints, dither: false, interpolation: Some(src), .. } = f else { return None };
+    let halfway = |mids: &[f32]| mids.iter().all(|m| (m - 0.5).abs() < 1e-3);
+    let opaque = |o: &[(f32, f32)]| o.iter().all(|o| o.1 >= 1.0 - 1e-4);
+    let [(t0, c0), (t1, c1)] = src.stops[..] else { return None };
+    let ((t0, c0), (t1, c1)) = if t0 <= t1 { ((t0, c0), (t1, c1)) } else { ((t1, c1), (t0, c0)) };
+    let measured = src.method.eq_ignore_ascii_case("classic")
+        && src.smoothness >= 100.0
+        && halfway(midpoints)
+        && halfway(&src.midpoints)
+        && opaque(opacity_stops)
+        && opaque(&src.opacity_stops)
+        && [c0, c1].iter().all(|c| c.mode == photocraft_color::ColorMode::Rgb && c.alpha >= 1.0 - 1e-4)
+        && t0 < t1
+        && stops.len() > 2;
+    if !measured {
+        return None;
+    }
+    let (a, b) = (native(c0), native(c1));
+    let mix = |a: f32, b: f32, w: f32| a + (b - a) * w;
+    let color = stops
+        .iter()
+        .map(|(t, c)| {
+            let w = classic_weight((t - t0) / (t1 - t0));
+            let kept = (0..3).all(|i| (c.c[i] - mix(c0.c[i], c1.c[i], w)).abs() <= 1e-3);
+            (kept && c.mode == photocraft_color::ColorMode::Rgb).then(|| (*t, std::array::from_fn(|i| mix(a[i], b[i], w))))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ramp { color, mids: Vec::new(), opacity: Vec::new() })
 }
 
 /// Native CMYK solid/gradient pixels at document depth; patterns return `None`.
@@ -151,7 +256,10 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
     match f {
         Fill::Solid(c) => surface.fill_rect(rect, &native(*c)),
         Fill::Gradient { .. } => {
-            let px = render_ramp(f, rect, frame, Ramp::with_colors(f, native), None);
+            // 32 bit and the built-in conversion were not measured: they keep the ramp of the render stops.
+            let own_profile = depth != photocraft_color::SampleType::F32 && photocraft_color::convert::active_cmyk_space().is_some();
+            let inks = if own_profile { classic_ink_ramp(f, native) } else { None };
+            let px = render_ramp(f, rect, frame, inks.or_else(|| Ramp::with_colors(f, native)), None);
             surface.write_region(rect, px.as_flattened());
         }
         Fill::Pattern { .. } => return None,
@@ -162,12 +270,12 @@ pub fn render_cmyk_fill(f: &Fill, rect: Rect, frame: Rect, depth: photocraft_col
 
 fn render_ramp<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>) -> Vec<[f32; N]> {
     let mut px = vec![[0.0f32; N]; rect.width() as usize * rect.height() as usize];
-    render_ramp_into(f, rect, frame, ramp, quantum, &mut px);
+    render_ramp_into(f, rect, frame, ramp.as_ref(), quantum, &mut px);
     px
 }
 
-fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
-    let (Some(ramp), Fill::Gradient { angle, scale, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
+fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Option<&Ramp<N>>, quantum: Option<f32>, px: &mut [[f32; N]]) {
+    let (Some(ramp), Fill::Gradient { angle, scale, aspect_ratio, style, reverse, offset, dither: dith, .. }) = (ramp, f) else {
         px.fill([0.0; N]);
         return;
     };
@@ -177,25 +285,36 @@ fn render_ramp_into<const N: usize>(f: &Fill, rect: Rect, frame: Rect, ramp: Opt
     }
     // Linear and Reflected end points on whole pixels, as Photoshop (crate::fill_layout).
     let (angle, scale, offset) = &crate::fill_layout::gradient_layout(*style, *angle, *scale, *offset, frame);
+    let ratio = if aspect_ratio.is_finite() { aspect_ratio.clamp(1.0, 20.0) } else { 1.0 };
+    let ellipse = (ratio != 1.0 && matches!(style, GradientStyle::Radial | GradientStyle::Diamond)).then(|| {
+        let (w, h) = frame_dims(frame);
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (_, len) = gradient_units(*angle, w, h);
+        (w / 2.0 + offset.0 * w, h / 2.0 + offset.1 * h, sin, cos, len * scale.max(1e-3) / 2.0)
+    });
     let row = |y: i32, out: &mut [[f32; N]]| {
         for (i, p) in out.iter_mut().enumerate() {
             let x = rect.x0 + i as i32;
-            let t = crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5);
+            let t = if let Some((cx, cy, sin, cos, radius)) = ellipse {
+                // Subtract the frame origin before converting to float: a fractional correction
+                // to a large absolute pixel position would round off before measuring the reach.
+                let dx = (i64::from(x) - i64::from(frame.x0)) as f32 + 0.5 - cx;
+                let dy = (i64::from(y) - i64::from(frame.y0)) as f32 + 0.5 - cy;
+                let along = dx * cos - dy * sin;
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if *style == GradientStyle::Radial { (along * along + across * across).sqrt() } else { along.abs() + across.abs() };
+                let t = (reach / radius).clamp(0.0, 1.0);
+                if *reverse { 1.0 - t } else { t }
+            } else {
+                crate::effects::gradient_t(*style, *angle, *scale, *reverse, *offset, frame, x as f32 + 0.5, y as f32 + 0.5)
+            };
             *p = ramp.sample(t);
             if *dith {
                 dither_channels_to(p.get_mut(..N.saturating_sub(1)).unwrap_or_default(), x, y, quantum);
             }
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        use rayon::prelude::*;
-        px.par_chunks_mut(w).enumerate().for_each(|(j, out)| row(rect.y0 + j as i32, out));
-    }
-    #[cfg(target_arch = "wasm32")]
-    for (j, out) in px.chunks_mut(w).enumerate() {
-        row(rect.y0 + j as i32, out);
-    }
+    crate::par::for_each_chunk(px, w, |j, out| row(rect.y0 + j as i32, out));
 }
 
 fn frame_dims(frame: Rect) -> (f32, f32) {
@@ -214,7 +333,7 @@ fn unit_reach(style: GradientStyle, angle: f32, frame: Rect) -> f32 {
     let (w, h) = frame_dims(frame);
     let (chord, len) = gradient_units(angle, w, h);
     match style {
-        GradientStyle::Linear => chord,
+        GradientStyle::Linear | GradientStyle::ShapeBurst => chord,
         GradientStyle::Reflected => chord / 2.0,
         GradientStyle::Radial | GradientStyle::Angle | GradientStyle::Diamond => len / 2.0,
     }
@@ -227,7 +346,7 @@ pub fn handles(style: GradientStyle, angle: f32, scale: f32, offset: (f32, f32),
     let dir = [co, -s];
     let reach = unit_reach(style, angle, frame) * scale.max(1e-3);
     match style {
-        GradientStyle::Linear => {
+        GradientStyle::Linear | GradientStyle::ShapeBurst => {
             let h = reach / 2.0;
             ([c[0] - dir[0] * h, c[1] - dir[1] * h], [c[0] + dir[0] * h, c[1] + dir[1] * h])
         }
@@ -252,7 +371,7 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
     let angle = if len > 1e-4 { (-dy).atan2(dx).to_degrees() } else { fallback_angle };
     let len = len.max(MIN_LEN);
     let c = match style {
-        GradientStyle::Linear => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+        GradientStyle::Linear | GradientStyle::ShapeBurst => [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
         _ => from,
     };
     let (w, h) = frame_dims(frame);
@@ -264,6 +383,46 @@ pub fn from_handles(style: GradientStyle, from: [f32; 2], to: [f32; 2], frame: R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_mask_aligned_ellipses_keep_their_ramp_far_from_the_canvas_origin() {
+        use photocraft_doc::{Color, Layer, LayerContent, LayerMask};
+
+        let canvas = Rect::new(0, 0, 300_000, 32);
+        let sample = |fill: &Fill, origin| {
+            let expected_frame = Rect::new(origin, 8, origin + 4, 12);
+            let mut layer = Layer::new("Masked gradient", LayerContent::Fill(fill.clone()));
+            let mut mask = LayerMask::hide_all();
+            mask.surface.fill_rect(expected_frame, &[1.0]);
+            layer.mask = Some(mask);
+            let frame = crate::content::fill_frame(&layer, canvas);
+            assert_eq!(frame, expected_frame);
+            render(fill, Rect::new(origin + 3, 9, origin + 4, 10), frame)[0]
+        };
+
+        let angle = 37.0_f64;
+        let scale = 2.0_f64;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let (dx, dy) = (1.5_f64, -0.5_f64);
+        let along = dx * cos - dy * sin;
+        for style in [GradientStyle::Radial, GradientStyle::Diamond] {
+            for ratio in [1.0_f64, 3.0] {
+                let across = (dx * sin + dy * cos) * ratio;
+                let reach = if style == GradientStyle::Radial { along.hypot(across) } else { along.abs() + across.abs() };
+                let t = (reach / (2.0 * scale)) as f32;
+                let mut fill = Fill::gradient(vec![(t - 0.01, Color::BLACK), (t + 0.01, Color::WHITE)], angle as f32, scale as f32, style, false);
+                if let Fill::Gradient { aspect_ratio, align, dither, .. } = &mut fill {
+                    *aspect_ratio = ratio as f32;
+                    *align = true;
+                    *dither = false;
+                }
+                let near = sample(&fill, 0);
+                let far = sample(&fill, 190_000);
+                assert!((near[0] - 0.5).abs() < 1e-4, "{style:?} ratio {ratio}: independent midpoint {near:?}");
+                assert_eq!(near, far, "{style:?} ratio {ratio} changes when only the mask frame's origin moves");
+            }
+        }
+    }
 
     /// A NaN position (from a non-finite angle in a file) returns the last stop and does not panic.
     #[test]
@@ -337,6 +496,15 @@ mod tests {
         }
     }
 
+    /// A Shape Burst fill (a PSD can carry one) has Linear's handles, so the overlay sits on the ramp.
+    #[test]
+    fn shape_burst_fill_handles_are_linear_handles() {
+        let frame = Rect::new(0, 0, 40, 20);
+        assert_eq!(handles(GradientStyle::ShapeBurst, 0.0, 1.0, (0.0, 0.0), frame), handles(GradientStyle::Linear, 0.0, 1.0, (0.0, 0.0), frame));
+        let (from, to) = ([5.0, 4.0], [30.0, 12.0]);
+        assert_eq!(from_handles(GradientStyle::ShapeBurst, from, to, frame, 0.0), from_handles(GradientStyle::Linear, from, to, frame, 0.0));
+    }
+
     #[test]
     fn handles_map_to_the_ends_of_the_ramp() {
         let frame = Rect::new(0, 0, 100, 60);
@@ -353,6 +521,7 @@ mod tests {
     #[test]
     fn ramp_midpoints_and_opacity() {
         let f = Fill::Gradient {
+            aspect_ratio: 1.0,
             stops: vec![(1.0, Color::WHITE), (0.0, Color::BLACK)],
             angle: 0.0,
             scale: 1.0,
@@ -363,6 +532,7 @@ mod tests {
             offset: (0.0, 0.0),
             dither: false,
             align: true,
+            interpolation: None,
         };
         let r = Ramp::new(&f).unwrap();
         // Unsorted stops are sorted; the midpoint puts 50 % gray at t = 0.25.

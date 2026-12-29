@@ -25,6 +25,10 @@ use serde_json::{Value, json};
 use crate::commands::CommandSpec;
 use crate::{DocState, EngineError, Result, Session};
 
+/// Why [`float`] refuses a selection that covers only transparent pixels of the layer (#27188). The canvas shows it
+/// as an alert.
+pub const EMPTY_AREA_ERROR: &str = "Nothing to move: the selected area is empty.";
+
 /// A layer split by its selection: the layer with the selected pixels cut out, and the cut pixels
 /// (cropped to the selection). Splitting touches only the selection's area, and placing the piece
 /// ([`CutParts::moved`]) only the piece's: the cut-out layer's other tiles are shared.
@@ -41,6 +45,8 @@ pub struct CutParts {
     outline: Option<Surface>,
     /// The pieces are the layer's mask (`"target":"mask"`), not its pixels.
     mask: bool,
+    /// The selection covers no pixel of the layer, only transparency.
+    empty: bool,
 }
 
 impl CutParts {
@@ -86,12 +92,7 @@ impl CutParts {
             // holds, which is the selection limited to the layer's own coverage (Photoshop's
             // marching ants hug the piece as the drag starts, #7538). A mask has no outline.
             if !mask {
-                let n = with_alpha.channels();
-                let cover: Vec<f32> = piece.try_read_region(b)?.chunks_exact(n).filter_map(|p| p.last().copied()).collect();
-                let mut o = Surface::new(PixelFormat::new(ColorMode::Grayscale, sel.format().sample, false));
-                o.try_write_region(b, &cover)?;
-                o.prune();
-                outline = Some(o);
+                outline = Some(piece_outline(&piece, sel.format().sample)?);
             }
             if fill {
                 let opaque_bg = [background[0], background[1], background[2], 1.0];
@@ -105,7 +106,15 @@ impl CutParts {
         }
         let piece_bounds = piece.content_bounds();
         let outline = outline.filter(|o| !o.content_bounds().is_empty());
-        Ok(Self { layer, rest, piece, piece_bounds, outline, mask })
+        // Judged by the cut pixels, not the outline, which rounds a faint alpha to the selection's depth. Where the layer
+        // stores no tile an opaque default is a pixel too, and it lies outside the cut `b`. A mask has a value everywhere,
+        // and a Multichannel document's pixels are its inks.
+        let empty = !mask
+            && outline.is_none()
+            && !has_visible_pixel(&piece)
+            && (base.default_is_clear() || b == sel.content_bounds())
+            && !crate::layer_multi_cmds::moves_inks(doc, layer);
+        Ok(Self { layer, rest, piece, piece_bounds, outline, mask, empty })
     }
 
     /// The selection the moved pixels take, where they were cut (`None`: the selection stays).
@@ -128,19 +137,24 @@ impl CutParts {
         } else {
             l.surface_mut().ok_or_else(|| EngineError::Other("the layer has no pixels to move".into()))?
         };
+        *surf = self.placed(dx, dy)?;
+        Ok(())
+    }
+
+    /// The cut-out layer's surface (or mask) with the piece moved by (dx, dy) over it: what [`CutParts::place`] writes,
+    /// without a document to put it in.
+    pub(crate) fn placed(&self, dx: i32, dy: i32) -> Result<Surface> {
         if self.piece_bounds.is_empty() {
-            *surf = self.rest.clone();
-            return Ok(());
+            return Ok(self.rest.clone());
         }
         let mut out = self.rest.clone();
         let piece = self.piece.translated(dx, dy, self.piece_bounds);
         if self.mask {
-            crate::fill_cmds::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
+            crate::pixel_fill::composite_over(&mut out, &piece, self.piece_bounds.translate(dx, dy), None)?;
         } else {
             crate::transform_cmds::composite_over(&mut out, &piece);
         }
-        *surf = out;
-        Ok(())
+        Ok(out)
     }
 }
 
@@ -183,7 +197,7 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
         .into_par_iter()
         .map(|tc| -> Result<Option<(TileCoord, Arc<Tile>)>> {
             let tr = tc.rect().intersect(&b);
-            let mask = crate::fill_cmds::Mask::of(sel, tc);
+            let mask = crate::pixel_fill::Mask::of(sel, tc);
             if mask.empty(tr) {
                 return Ok(None);
             }
@@ -257,6 +271,74 @@ fn cut_piece(base: &Surface, sel: &Surface, b: photocraft_geom::Rect, with_alpha
     Ok(piece)
 }
 
+/// Whether any pixel of `piece` has an alpha above 0, read as a number: a 32-bit -0.0 is transparent. A tile that can't
+/// be read back counts as visible, so its pixels are never taken for an empty area.
+fn has_visible_pixel(piece: &Surface) -> bool {
+    let fmt = piece.format();
+    let (bpp, a) = (fmt.bytes_per_pixel().max(1), fmt.channels().saturating_sub(1));
+    let visible = |px: &[u8]| photocraft_color::read_sample(px, fmt.sample, a) > 0.0;
+    piece.tiles().any(|(_, t)| t.try_bytes().map_or(true, |bytes| bytes.chunks_exact(bpp).any(visible)))
+}
+
+/// The selection a piece's pixels take: its alpha as a grayscale mask in `sample`, built tile by
+/// tile in parallel from the piece's own tiles. A fully opaque piece tile shares one solid tile,
+/// and a tile with no coverage is left out. (Reading the whole piece as one `f32` region and
+/// writing it back took over a second on the UI thread for a large selection.)
+pub(crate) fn piece_outline(piece: &Surface, sample: photocraft_color::SampleType) -> Result<Surface> {
+    use photocraft_color::read_sample;
+    use photocraft_geom::TileCoord;
+    use photocraft_raster::Tile;
+    use rayon::prelude::*;
+
+    let fmt = piece.format();
+    let (bpp, a) = (fmt.bytes_per_pixel(), fmt.channels().saturating_sub(1));
+    let ofmt = PixelFormat::new(ColorMode::Grayscale, sample, false);
+    let obpp = ofmt.bytes_per_pixel();
+    let mut o = Surface::new(ofmt);
+    if bpp == 0 || obpp == 0 || obpp > 8 {
+        return Ok(o);
+    }
+    let oom = |e| EngineError::Other(format!("not enough memory while floating selection ({e}); the document was not changed"));
+    let solid = o.try_solid_tile(&[1.0]).map_err(oom)?;
+    let mut src = crate::allocation::capacity(piece.tiles().count(), "floating selection")?;
+    src.extend(piece.tiles().map(|(&tc, t)| (tc, t.clone())));
+    let blank = &o;
+    let tiles = src
+        .into_par_iter()
+        .map(|(tc, t): (TileCoord, Arc<Tile>)| -> Result<Option<(TileCoord, Arc<Tile>)>> {
+            // A tile that can't be read back fails the float, rather than leave its part of the
+            // outline out: a scratch file problem, not a lack of memory.
+            let tb = t.try_bytes().map_err(|e| {
+                EngineError::Other(format!(
+                    "could not read the selection's pixels back from the scratch file ({e}) while floating it; the document was not changed"
+                ))
+            })?;
+            let mut out = blank.try_default_tile().map_err(oom)?;
+            let (mut any, mut full) = (false, true);
+            {
+                let mut ob = out.bytes_mut();
+                let mut enc = [0u8; 8];
+                let Some(enc) = enc.get_mut(..obpp) else { return Ok(None) };
+                for (px, dst) in tb.chunks_exact(bpp).zip(ob.chunks_exact_mut(obpp)) {
+                    let v = read_sample(px, fmt.sample, a);
+                    full &= v >= 1.0;
+                    if v <= 0.0 {
+                        continue;
+                    }
+                    photocraft_raster::encode_pixel(&ofmt, &[v], enc);
+                    if enc.iter().any(|&b| b != 0) {
+                        dst.copy_from_slice(enc);
+                        any = true;
+                    }
+                }
+            }
+            Ok(if full { Some((tc, solid.clone())) } else { any.then(|| (tc, Arc::new(out))) })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    o.put_tiles(tiles.into_iter().flatten());
+    Ok(o)
+}
+
 /// A piece floating `offset` whole pixels from where it was cut, over document `revision`.
 #[derive(Clone, Debug, craft_ui_macros::PlainData)]
 pub struct Floating {
@@ -276,11 +358,47 @@ pub fn floating(st: &DocState) -> Option<&Floating> {
     st.floating.as_ref().filter(|f| f.revision == st.revision && st.doc.selection.is_some())
 }
 
+/// The selection `st` has once its floating piece drops ([`drop_floating`]), which a command that
+/// drops it works on: the piece's outline (else the selection) at the piece's offset. Without a
+/// floating piece, the selection as it is.
+pub fn selection_after_drop(st: &DocState) -> Option<std::borrow::Cow<'_, Surface>> {
+    match floating(st) {
+        Some(f) => selection_dropped_at(st, f, f.offset),
+        None => st.doc.selection.as_ref().map(std::borrow::Cow::Borrowed),
+    }
+}
+
+/// The selection `st` has once `f` drops at (`dx`, `dy`) from where it was cut.
+fn selection_dropped_at<'a>(st: &'a DocState, f: &'a Floating, (dx, dy): (i32, i32)) -> Option<std::borrow::Cow<'a, Surface>> {
+    use std::borrow::Cow;
+    if (dx, dy) == (0, 0) {
+        // Back where it was cut: a piece that moved away and back keeps its outline.
+        return f.parts.outline().filter(|_| f.moved).or(st.doc.selection.as_ref()).map(Cow::Borrowed);
+    }
+    f.parts.outline().or(st.doc.selection.as_ref()).map(|sel| Cow::Owned(photocraft_algo::resample::translate_surface(sel, dx, dy)))
+}
+
 /// The document as shown while a piece floats `extra` further than its offset (a drag of it in
 /// progress); `None` when nothing floats.
 pub fn displayed(st: &DocState, extra: (i32, i32)) -> Option<Document> {
     let f = floating(st)?;
-    f.parts.moved(&st.doc, f.offset.0 + extra.0, f.offset.1 + extra.1).ok()
+    let (dx, dy) = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    if (dx, dy) == (0, 0) {
+        // A drop at the origin keeps the original pixels. Re-compositing the piece would
+        // change translucent pixels, most visibly when a copy overlaps its source.
+        return Some((*st.doc).clone());
+    }
+    f.parts.moved(&st.doc, dx, dy).ok()
+}
+
+/// The document [`drop_floating`] leaves when the piece drops `extra` further than its offset: the
+/// layer with the piece in place, and the selection moved with it. `None` when nothing floats.
+pub fn dropped(st: &DocState, extra: (i32, i32)) -> Option<Document> {
+    let f = floating(st)?;
+    let mut doc = displayed(st, extra)?;
+    let offset = (f.offset.0.saturating_add(extra.0), f.offset.1.saturating_add(extra.1));
+    doc.selection = selection_dropped_at(st, f, offset).map(std::borrow::Cow::into_owned);
+    Some(doc)
 }
 
 fn int_param(p: &Value, key: &str) -> i32 {
@@ -288,6 +406,12 @@ fn int_param(p: &Value, key: &str) -> i32 {
 }
 
 fn can_float(s: &Session) -> std::result::Result<(), String> {
+    can_float_with(s, false)
+}
+
+/// [`can_float`] for `target`: a mask target floats the active layer's mask even when the layer
+/// has no raster pixels of its own (e.g. an adjustment layer).
+pub(crate) fn can_float_with(s: &Session, mask: bool) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document")?;
     if floating(st).is_some() {
         return Ok(());
@@ -296,7 +420,11 @@ fn can_float(s: &Session) -> std::result::Result<(), String> {
         return Err("there is no selection".into());
     }
     let l = st.active_layer.and_then(|id| st.doc.layer(id)).ok_or("no active layer")?;
-    if !matches!(l.content, LayerContent::Raster(_)) {
+    if mask {
+        if l.mask.is_none() {
+            return Err("the layer has no mask".into());
+        }
+    } else if !matches!(l.content, LayerContent::Raster(_)) {
         return Err("the active layer has no pixels to move".into());
     }
     if locked_for_float(&st.doc, l) {
@@ -312,6 +440,13 @@ pub fn locked_for_float(doc: &Document, l: &photocraft_doc::Layer) -> bool {
     locks.all || (locks.position && !doc.is_background(l.id))
 }
 
+/// Do `l`'s locks stop a Move-tool drag of its selected pixels? Those of [`locked_for_float`], and Lock image pixels
+/// too: dragging selected pixels needs pixel access (#18131). `select.float` itself, and with it the arrow-key nudge
+/// of the selected pixels, keeps [`locked_for_float`]: that case is not measured.
+pub fn locked_for_pixel_drag(doc: &Document, l: &photocraft_doc::Layer) -> bool {
+    locked_for_float(doc, l) || doc.effective_locks(l.id).pixels
+}
+
 fn float(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (int_param(p, "dx"), int_param(p, "dy"));
     let copy = p.get("copy").and_then(Value::as_bool).unwrap_or(false);
@@ -322,6 +457,10 @@ fn float(s: &mut Session, p: &Value) -> Result<Value> {
     if floating(st).is_none() {
         let layer = st.active_layer.ok_or_else(|| EngineError::Other("no active layer".into()))?;
         let parts = CutParts::new(&st.doc, layer, copy, background, crate::channel_cmds::target_of(p) == crate::channel_cmds::Target::Mask)?;
+        // Nothing floats, so the selection stays and no step is recorded, as the reference application does (#27188).
+        if parts.empty {
+            return Err(EngineError::Other(EMPTY_AREA_ERROR.into()));
+        }
         st.floating = Some(Floating { layer, offset: (0, 0), revision: st.revision, parts: Arc::new(parts), moved: false, step_name });
     }
     let f = st.floating.as_mut().ok_or(EngineError::NoDocument)?;
@@ -353,12 +492,19 @@ pub fn drop_floating(s: &mut Session) -> Result<Value> {
         }
         return Ok(json!({"dropped": true, "offset": [0, 0]}));
     }
-    s.edit(&name, |doc, _| {
+    let placed = s.edit(&name, |doc, _| {
         f.parts.place(doc, dx, dy)?;
         let sel = f.parts.outline().or(doc.selection.as_ref());
         doc.selection = sel.map(|sel| photocraft_algo::resample::translate_surface(sel, dx, dy));
         Ok(())
-    })?;
+    });
+    // A drop that fails (a moved mask that cannot be allocated) changed nothing: the piece floats on.
+    if placed.is_err()
+        && let Some(st) = s.active_mut()
+    {
+        st.floating = Some(f);
+    }
+    placed?;
     Ok(json!({"dropped": true, "offset": [dx, dy]}))
 }
 
@@ -368,11 +514,32 @@ fn keeps_floating(id: &str) -> bool {
         id,
         "select.float"
             | "select.drop"
+            | "file.export.saveForWebLegacy"
             | "layer.copyToDocument"
+            // They read the document as opened, never the open one (#28251).
+            | "document.before"
+            | "document.openBefore"
             | "file.scripts.imageProcessor"
             | "brush.mixer.sample"
             | "brush.mixer.load"
             | "brush.mixer.clean"
+            // Reorders the open documents: a tab dragged along the strip, a floating window docked last (#26018).
+            | "document.move"
+            // Content Credentials change a setting of the document, no pixels, and add no History step (#27779).
+            | crate::file_cmds::SET_CONTENT_CREDENTIALS
+            // Shadows/Highlights settings files: Load… and Save… read and write a file, not a document.
+            | "shadowsHighlights.presets.save"
+            | "shadowsHighlights.presets.load"
+            // Hide Symmetry only hides the axis on the canvas (#17380).
+            | "paint.symmetryHide"
+            // The key left of 1 only changes which channels the canvas shows (#29289).
+            | "channel.toggleColors"
+            // AI Blend into Scene has no AI service to run it yet: it refuses and changes nothing (#19634).
+            // Drop the piece for it once a service can take the job.
+            | "layer.blendIntoScene"
+            // They read their file once, refuse what they must and then drop the piece themselves (#31490).
+            | "type.characterStyle.load"
+            | "type.paragraphStyle.load"
     ) || ["view.", "window.", "help.", "prefs."].iter().any(|p| id.starts_with(p))
 }
 
@@ -385,7 +552,7 @@ fn steps_over_piece(id: &str) -> bool {
 /// Will [`before_command`] drop a floating piece for command `id`? `Session::dispatch` checks
 /// whether such a command may run before the drop, so a refused one leaves the piece floating:
 /// no drop, no History step, the selection where it was (#13169).
-pub(crate) fn drops_for(s: &Session, id: &str) -> bool {
+pub fn drops_for(s: &Session, id: &str) -> bool {
     s.active().is_some_and(|st| floating(st).is_some()) && !steps_over_piece(id) && !keeps_floating(id)
 }
 
@@ -429,6 +596,32 @@ pub(crate) fn before_command(s: &mut Session, id: &str) -> Result<Option<Value>>
 /// that may run again once the piece has dropped, on the pixels and selection it will change).
 /// Then [`before_command`]: the piece drops before any other command, and Undo puts it back.
 pub(crate) fn before_dispatch(s: &mut Session, id: &str, spec: &CommandSpec, params: &Value) -> Result<Option<Value>> {
+    // Artboard from Group run on a layer it doesn't convert (or one not there) changes nothing, so the piece stays (#14560).
+    if id == "layer.new.artboardFromGroup" && crate::artboard_cmds::from_group_does_nothing(s, params) {
+        return Ok(None);
+    }
+    // Load Selection of a group's transparency (not an artboard's) loads nothing, so the piece stays (#17050).
+    if id == "select.loadSelection" && drops_for(s, id) && crate::channel_cmds::loads_nothing(s, params) {
+        return Ok(None);
+    }
+    // Load Default Type Styles that loads nothing (Cancel for both kinds, no saved styles) leaves the piece too (#28285).
+    if id == "type.loadDefaultTypeStyles" && drops_for(s, id) && matches!(crate::type_extra_cmds::default_styles_load_changes(s, params), Ok(false)) {
+        return Ok(None);
+    }
+    // A pattern drop the session's authorization refuses leaves the piece floating, whichever layer the drop would edit.
+    crate::presets::patterns::authorize_drop(s, id, params)?;
+    // A pattern dropped outside the canvas changes nothing, nor does a drop point that is refused, so the piece stays (#31572).
+    if crate::presets::patterns::drop_does_nothing(s, id, params) {
+        return Ok(None);
+    }
+    // Arrange Slice with the slice already at that end changes nothing, so the piece stays too.
+    if crate::slice_cmds::arrange_does_nothing(s, id, params) {
+        return Ok(None);
+    }
+    // Clear Smart Filters on a smart object with Lock All changes nothing and adds no History step, so the piece stays.
+    if crate::smart_cmds::clear_does_nothing(s, id, params) {
+        return Ok(None);
+    }
     if drops_for(s, id) {
         s.admit(id, spec, params)?;
     }
@@ -442,7 +635,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Float Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"="pixels" (mask: float the selected part of the layer's mask, the hole takes the background colour)} → {layer, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo)"##,
+            params: r##"{"dx":px=0,"dy":px=0,"copy":bool=false,"stepName":string="Move" (History name of the step that drops the piece; blank or over 64 characters falls back to Move),"target":"pixels"|"mask"="pixels" (mask: float the selected part of the layer's mask, the hole takes the background colour)} → {layer, offset} (cuts the selected pixels of the active layer into a floating piece the first time, or with copy leaves them and floats a duplicate; on the Background the hole takes the background colour; then moves it by whole pixels; dropped by select.drop or any other command, put back by edit.undo; an error when the selection covers only transparent pixels of the layer)"##,
             enabled: can_float,
             journal: true,
             run: float,
@@ -452,7 +645,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Drop Floating Selection",
             menu: &[],
             shortcut: None,
-            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask or an empty piece keeps the selection's shape; one history step)"##,
+            params: r##"{} → {dropped, offset} (drops the floating piece into its layer and moves the selection with it, shrunk to the moved pixels: the selection limited to where the layer has pixels, as in Photoshop; a mask, or a piece with nothing cut from the layer's stored pixels, keeps the selection's shape; one history step)"##,
             enabled: |s| s.active().map(|_| ()).ok_or_else(|| "no document".into()),
             journal: true,
             run: |s, _| drop_floating(s),
@@ -462,3 +655,7 @@ pub fn specs() -> Vec<CommandSpec> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "move_lock_pixels_selection_tests.rs"]
+mod move_lock_pixels_selection_tests;

@@ -1,5 +1,6 @@
 use super::*;
 use crate::actions_cmds::ActionStep;
+use crate::actions_cmds::ActionsExt;
 
 /// The parameterless events use an empty descriptor and accept both event identifiers.
 #[test]
@@ -12,7 +13,7 @@ fn parameterless_stylize_and_pixelate_events_use_both_event_id_forms() {
     ] {
         for event in [AtnEvent::Code(code), AtnEvent::name(name)] {
             let mut s = load_items(vec![AtnItem { event, descriptor: Some(desc("null")), ..Default::default() }]);
-            assert_eq!(s.actions.list.actions()[0].steps, vec![ActionStep::new(id, json!({}))]);
+            assert_eq!(s.actions().list.actions()[0].steps, vec![ActionStep::new(id, json!({}))]);
             assert_eq!(saved_items(&mut s)[0].descriptor, Some(desc("null")));
             assert!(export_item(id, &json!({"layer": 17}), "Group D").is_none());
             assert!(export_item(id, &json!({"target": "mask"}), "Group D").is_none());
@@ -167,14 +168,14 @@ fn measured_defaults_and_every_changed_value_round_trip_in_order() {
                     item.event = AtnEvent::name(fixture.name);
                 }
                 let mut s = load_items(vec![item]);
-                assert_eq!(s.actions.list.actions()[0].steps, vec![ActionStep::new(fixture.id, params.clone())], "{} named={named}", fixture.code);
+                assert_eq!(s.actions().list.actions()[0].steps, vec![ActionStep::new(fixture.id, params.clone())], "{} named={named}", fixture.code);
                 let saved = saved_items(&mut s);
                 assert_eq!(saved[0].event, AtnEvent::Code(fixture.code.as_bytes().try_into().unwrap()));
                 assert_eq!(saved[0].descriptor.as_ref(), Some(descriptor), "{} named={named}", fixture.code);
             }
         }
         let mut s = load_items(vec![code_item(fixture.code, desc("null"))]);
-        assert_eq!(s.actions.list.actions()[0].steps[0], ActionStep::new(fixture.id, fixture.defaults), "{} missing keys", fixture.code);
+        assert_eq!(s.actions().list.actions()[0].steps[0], ActionStep::new(fixture.id, fixture.defaults), "{} missing keys", fixture.code);
         assert_eq!(saved_items(&mut s)[0].descriptor, Some(fixture.default));
     }
 }
@@ -199,8 +200,8 @@ fn numeric_imports_clamp_measured_ranges() {
         for (input, expected) in [(i32::MIN, min), (min - 1, min), (min, min), (max, max), (max + 1, max), (i32::MAX, max)] {
             let value = if code == "Msc " { px(f64::from(input)) } else { D::Integer(input) };
             let mut s = load_items(vec![code_item(code, desc("null").with(key, value))]);
-            assert_ne!(s.actions.list.actions()[0].steps[0].command, PHOTOSHOP_STEP, "{code}/{key}");
-            assert_eq!(s.actions.list.actions()[0].steps[0].params[param], expected, "{code}/{key}/{input}");
+            assert_ne!(s.actions().list.actions()[0].steps[0].command, PHOTOSHOP_STEP, "{code}/{key}");
+            assert_eq!(s.actions().list.actions()[0].steps[0].params[param], expected, "{code}/{key}/{input}");
             assert!(saved_items(&mut s)[0].descriptor.is_some());
         }
     }
@@ -220,8 +221,8 @@ fn trace_levels_clamp_on_import_and_play_at_the_boundary() {
             let mut item = code_item("TrcC", descriptor);
             item.with_dialog = true;
             let mut imported = load_items(vec![item]);
-            assert_eq!(imported.actions.list.actions()[0].steps[0].command, "filter.stylize.traceContour", "{level}/{name}");
-            assert_eq!(imported.actions.list.actions()[0].steps[0].params["level"], clamped);
+            assert_eq!(imported.actions().list.actions()[0].steps[0].command, "filter.stylize.traceContour", "{level}/{name}");
+            assert_eq!(imported.actions().list.actions()[0].steps[0].params["level"], clamped);
             let saved = saved_items(&mut imported);
             let expected = desc("null").with("Lvl ", D::Integer(clamped)).with("Edg ", enm("CntE", edge));
             assert_eq!(saved[0].descriptor.as_ref().unwrap().to_bytes(), expected.to_bytes());
@@ -276,7 +277,7 @@ fn enum_values_map_exactly_and_unknown_descriptors_stay_kept() {
     ] {
         for (value, expected) in &values {
             let mut s = load_items(vec![code_item(code, desc("null").with(key, enm(ty, value)))]);
-            assert_eq!(s.actions.list.actions()[0].steps[0].params[param], *expected, "{code}/{value}");
+            assert_eq!(s.actions().list.actions()[0].steps[0].params[param], *expected, "{code}/{value}");
             assert_eq!(saved_items(&mut s)[0].descriptor.as_ref().unwrap().get(key), Some(&enm(ty, value)));
         }
         for value in [enm(ty, "????"), enm("Bad!", values[0].0), D::Boolean(true)] {
@@ -286,9 +287,9 @@ fn enum_values_map_exactly_and_unknown_descriptors_stay_kept() {
             item.with_dialog = true;
             item.dialog_options = 2;
             let mut s = load_items(vec![item]);
-            assert_eq!(s.actions.list.actions()[0].steps[0].command, PHOTOSHOP_STEP, "{code}/{key}");
-            assert!(s.actions.list.actions()[0].disabled.contains(&0));
-            assert!(s.actions.list.actions()[0].dialogs.contains(&0));
+            assert_eq!(s.actions().list.actions()[0].steps[0].command, PHOTOSHOP_STEP, "{code}/{key}");
+            assert!(s.actions().list.actions()[0].disabled.contains(&0));
+            assert!(s.actions().list.actions()[0].dialogs.contains(&0));
             let saved = saved_items(&mut s);
             assert_eq!(saved[0].descriptor, Some(descriptor));
             assert!(!saved[0].enabled);
@@ -303,7 +304,7 @@ fn enum_values_map_exactly_and_unknown_descriptors_stay_kept() {
         ("FndE", desc("null").with("unknown", D::Boolean(true))),
     ] {
         let mut s = load_items(vec![code_item(code, descriptor.clone())]);
-        assert_eq!(s.actions.list.actions()[0].steps[0].command, PHOTOSHOP_STEP);
+        assert_eq!(s.actions().list.actions()[0].steps[0].command, PHOTOSHOP_STEP);
         assert_eq!(saved_items(&mut s)[0].descriptor, Some(descriptor));
     }
 }
@@ -316,9 +317,6 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
         let mut expected = fixture.default.clone();
         if fixture.code == "Msc " {
             expected = desc("null").with("ClSz", px(10.0));
-        }
-        if fixture.code == "TrcC" {
-            expected = desc("null").with("Lvl ", D::Integer(128)).with("Edg ", enm("CntE", "Lwr "));
         }
         assert_eq!(item.descriptor, Some(expected), "{}", fixture.id);
         for (key, value) in [
@@ -337,7 +335,7 @@ fn exports_materialize_native_defaults_and_reject_unrepresentable_settings() {
             let mut params = fixture.defaults.clone();
             params[key] = value;
             let mut s = crate::session();
-            s.actions.list.push(Action::new("A", vec![ActionStep::new(fixture.id, params)])).unwrap();
+            s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(fixture.id, params)])).unwrap();
             assert!(s.execute("actions.save", json!({"action":"A"})).is_err(), "{}/{key}", fixture.id);
         }
         let mut params = fixture.defaults.clone();
@@ -371,11 +369,41 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
         .collect();
     for single_state in [true, false] {
         for (depth, mode) in [(8, "rgb"), (16, "rgb"), (32, "rgb"), (8, "gray"), (8, "cmyk"), (16, "lab")] {
+            // #32466: Wind is refused in 16-bit and 32-bit RGB documents.
+            let wind_refused = mode == "rgb" && depth != 8;
             let mut imported = load_items(items.clone());
             imported.execute("actions.setHistory", json!({"singleState": single_state})).unwrap();
-            imported.actions.list.set_step(0, 10, false).unwrap();
-            imported.actions.list.set_dialog(0, 0, true).unwrap();
-            let steps = imported.actions.list.actions()[0].steps.clone();
+            imported.actions_mut().list.set_step(0, 10, false).unwrap();
+            if wind_refused {
+                imported.actions_mut().list.set_step(0, 2, false).unwrap();
+            }
+            // Solarize is refused in Lab, as in the reference (#30264): that playback leaves its step out.
+            let solarize = fixtures().len() + 1; // after the fixtures and Find Edges
+            if mode == "lab" {
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
+            // Find Edges and Solarize are refused in RGB 32-bit documents (#30263): that playback leaves both steps out.
+            let find_edges = solarize - 1;
+            let rgb_32 = depth == 32 && mode == "rgb";
+            if rgb_32 {
+                imported.actions_mut().list.set_step(0, find_edges, false).unwrap();
+                imported.actions_mut().list.set_step(0, solarize, false).unwrap();
+            }
+            imported.actions_mut().list.set_dialog(0, 0, true).unwrap();
+            let steps = imported.actions().list.actions()[0].steps.clone();
+            // Extrude is refused in these documents (#29824), Tiles in RGB 16 and 32 bit (#32177).
+            let refused: Vec<usize> = steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    (step.command == "filter.stylize.extrude" && (depth > 8 || mode == "lab"))
+                        || (step.command == "filter.stylize.tiles" && mode == "rgb" && depth > 8)
+                })
+                .map(|(index, _)| index)
+                .collect();
+            for &index in &refused {
+                imported.actions_mut().list.set_step(0, index, false).unwrap();
+            }
             let mut direct = crate::session();
             for s in [&mut imported, &mut direct] {
                 prepare_pattern(s, depth, mode);
@@ -385,9 +413,14 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
             let history = imported.active().unwrap().history.past_len();
             let result = imported.execute("actions.play", json!({"action":"A"})).unwrap();
             assert!(result.get("failed").is_none(), "{depth}/{mode}: {result}");
-            assert_eq!(result["ran"], 11);
+            assert_eq!(result["ran"], 11 - usize::from(mode == "lab") - 2 * usize::from(rgb_32) - refused.len() - usize::from(wind_refused));
             for (index, ActionStep { command: id, params }) in steps.into_iter().enumerate() {
-                if index != 10 {
+                if index != 10
+                    && !(mode == "lab" && index == solarize)
+                    && !(rgb_32 && (index == find_edges || index == solarize))
+                    && !refused.contains(&index)
+                    && !(wind_refused && index == 2)
+                {
                     direct.execute(&id, params).unwrap();
                 }
             }
@@ -419,9 +452,7 @@ fn imported_group_d_playback_matches_direct_commands_across_modes_and_depths() {
 /// A nonuniform image and nondefault tool colors expose differences hidden by flat inputs.
 fn prepare_pattern(s: &mut Session, depth: u32, mode: &str) {
     s.execute("file.new", json!({"width":32,"height":24,"depth":depth,"mode":mode,"background":"#102030"})).unwrap();
-    s.execute("select.rect", json!({"x":3,"y":2,"width":14,"height":11})).unwrap();
-    s.execute("edit.fill", json!({"color":"#ee9922"})).unwrap();
-    s.execute("select.deselect", json!({})).unwrap();
+    crate::tests::fill_active(s, Some(photocraft_geom::Rect::new(3, 2, 17, 13)), "#ee9922");
     s.execute("tools.setColors", json!({"foreground":"#e83a91","background":"#148fca"})).unwrap();
 }
 
@@ -434,12 +465,17 @@ fn pixels(s: &Session) -> Vec<[f32; 4]> {
 fn native_and_measured_defaults_stay_distinct_through_playback() {
     use photocraft_algo::FilterParams;
     let mosaic = load_items(vec![code_item("Msc ", desc("null"))]);
-    let measured = &mosaic.actions.list.actions()[0].steps[0].params;
+    let measured = &mosaic.actions().list.actions()[0].steps[0].params;
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",&json!({})),Some(FilterParams::Mosaic{cell_size}) if cell_size==10.0));
     assert!(matches!(crate::filters::params_for("filter.pixelate.mosaic",measured),Some(FilterParams::Mosaic{cell_size}) if cell_size==2.0));
     let trace = load_items(vec![code_item("TrcC", desc("null"))]);
-    let measured = &trace.actions.list.actions()[0].steps[0].params;
-    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: false, .. })));
+    let measured = &trace.actions().list.actions()[0].steps[0].params;
+    // Trace Contour starts with Upper everywhere, also in the dialog, where Lower stays the first entry (#32263).
+    assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", &json!({})), Some(FilterParams::TraceContour { upper: true, .. })));
+    let schema = crate::param_schema::of(crate::commands::find("filter.stylize.traceContour").unwrap()).unwrap();
+    let edge = schema.param("edge").unwrap();
+    assert_eq!(edge.default(), Some(&crate::param_schema::DefaultValue::Str("upper".into())));
+    assert_eq!(edge.kinds, [crate::param_schema::Kind::Choice(vec!["lower".into(), "upper".into()])]);
     assert!(matches!(crate::filters_ext::params_for("filter.stylize.traceContour", measured), Some(FilterParams::TraceContour { upper: true, .. })));
     for id in ["filter.pixelate.mosaic", "filter.stylize.traceContour"] {
         let item = export_item(id, &json!({}), "Group D").unwrap();
@@ -466,7 +502,7 @@ fn tiles_and_pointillize_exports_drop_dialog_colours() {
         coloured["background"] = json!("#ffffff");
         assert_eq!(export_item(id, &coloured, "Group D").unwrap().descriptor, plain, "{id}");
         let mut s = crate::session();
-        s.actions.list.push(Action::new("A", vec![ActionStep::new(id, coloured)])).unwrap();
+        s.actions_mut().list.push(Action::new("A", vec![ActionStep::new(id, coloured)])).unwrap();
         assert!(s.execute("actions.save", json!({"action":"A"})).is_ok(), "{id}");
     }
 }

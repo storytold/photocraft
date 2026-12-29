@@ -420,14 +420,16 @@ fn shift_row(e: &mut [f32], idx: &mut [u32], cost: &mut [f32], off: &mut usize, 
     }
 }
 
-fn transpose(w: usize, h: usize, ch: usize, img: &[f32]) -> Vec<f32> {
+fn transpose(w: usize, h: usize, ch: usize, img: &[f32], ctl: &Interrupt) -> Result<Vec<f32>, Cancelled> {
+    ctl.check()?;
     let mut out = vec![0.0f32; img.len()];
     if w == 0 || h == 0 || ch == 0 {
-        return out;
+        return Ok(out);
     }
     // Output rows (source columns) in blocks, so each source cache line serves several of them.
     const BLOCK: usize = 16;
-    let block = |(b, out): (usize, &mut [f32])| {
+    let block = |(b, out): (usize, &mut [f32])| -> Result<(), Cancelled> {
+        ctl.check()?;
         let x0 = b * BLOCK;
         let n = out.len() / (h * ch);
         for y in 0..h {
@@ -436,15 +438,17 @@ fn transpose(w: usize, h: usize, ch: usize, img: &[f32]) -> Vec<f32> {
                 out[d..d + ch].copy_from_slice(&img[s..s + ch]);
             }
         }
+        Ok(())
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
-        out.par_chunks_mut(BLOCK * h * ch).enumerate().for_each(block);
+        out.par_chunks_mut(BLOCK * h * ch).enumerate().try_for_each(block)?;
     }
     #[cfg(target_arch = "wasm32")]
-    out.chunks_mut(BLOCK * h * ch).enumerate().for_each(block);
-    out
+    out.chunks_mut(BLOCK * h * ch).enumerate().try_for_each(block)?;
+    ctl.check()?;
+    Ok(out)
 }
 
 /// Each `step` rows of `src` (`h` rows of `row_len` values) averaged into one, the last group
@@ -642,8 +646,8 @@ pub fn carve(w: usize, h: usize, ch: usize, img: &[f32], protect: Option<&[f32]>
     carve_with(w, h, ch, img, protect, new_w, new_h, &Interrupt::NONE).unwrap_or_else(|_| img.to_vec())
 }
 
-/// [`carve`] that checks `ctl` before every seam (a cancel takes effect within one seam) and
-/// reports progress over both passes.
+/// [`carve`] that checks `ctl` before every seam and during axis transposes, and reports
+/// progress over both passes.
 #[allow(clippy::too_many_arguments)]
 pub fn carve_with(
     w: usize,
@@ -670,11 +674,12 @@ pub fn carve_with(
     if new_h == h {
         return Ok(wide);
     }
-    let prot_t = protect.map(|p| transpose(new_w, h, 1, &resample_protection(w, h, p, new_w)));
-    let t = transpose(new_w, h, ch, &wide);
+    ctl.check()?;
+    let prot_t = protect.map(|p| transpose(new_w, h, 1, &resample_protection(w, h, p, new_w), ctl)).transpose()?;
+    let t = transpose(new_w, h, ch, &wide, ctl)?;
     let second = |f: f32| ctl.progress(split + f * (1.0 - split));
     let tall = carve_width_with(h, new_w, ch, &t, prot_t.as_deref(), new_h, &Interrupt::new(&cancel, &second))?;
-    Ok(transpose(new_h, new_w, ch, &tall))
+    transpose(new_h, new_w, ch, &tall, ctl)
 }
 
 /// The protection map `p` (`w × h`) for the height pass, after the width changed to `new_w`:
