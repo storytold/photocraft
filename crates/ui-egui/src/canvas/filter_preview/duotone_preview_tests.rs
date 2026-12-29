@@ -70,6 +70,51 @@ fn duotone_preview_shows_the_inks_ok_shows() {
 }
 
 #[test]
+fn worker_type_change_replaces_the_cached_cpu_duotone_display() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.background_jobs = false;
+    app.run("file.new", json!({"width": 16, "height": 16, "mode": "gray"})).unwrap();
+    app.run("edit.fill", json!({"color": "#404040"})).unwrap();
+    let grey = document_pixels(&mut app);
+    let id = crate::filter_dialog::open(&mut app, DUOTONE).unwrap();
+    crate::dialogs::testing::show(&mut app);
+    let ctx = app.ctx().clone();
+    let picture = |app: &mut PhotocraftApp| canvas_picture(app, &ctx, 0, None, ProxyPreview::Document, None).expect("CPU canvas");
+
+    app.framework.dialogs.set_json_field(&ctx, id, "type", json!("duotone")).unwrap();
+    let mut shown = picture(&mut app);
+    let mut pixels = photocraft_compose::flatten(&shown.doc).into_px();
+    assert_ne!(pixels, grey);
+    app.background_jobs = true;
+    for kind in ["monotone", "tritone", "quadtone"] {
+        let old_key = shown.preview_key;
+        let old_display = std::sync::Arc::downgrade(&shown.doc);
+        drop(shown);
+        app.framework.dialogs.set_json_field(&ctx, id, "type", json!(kind)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        shown = loop {
+            let frame = picture(&mut app);
+            if app.filter_preview.as_ref().is_some_and(|p| p.key.params["type"].as_str() == Some(kind) && p.result.is_some() && !p.fast) {
+                break frame;
+            }
+            assert!(std::time::Instant::now() < deadline, "{kind} reaches the CPU canvas");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        assert_ne!(shown.preview_key, old_key);
+        assert!(old_display.upgrade().is_none(), "replacing the preview releases its cached display");
+        let next_pixels = photocraft_compose::flatten(&shown.doc).into_px();
+        assert_ne!(next_pixels, pixels, "{kind} shows the new inks before OK");
+        pixels = next_pixels;
+        let channels = canvas_picture(&mut app, &ctx, 0, None, ProxyPreview::Preview, None).expect("channel picture");
+        assert_eq!(photocraft_compose::flatten(&channels.doc).into_px(), grey);
+    }
+
+    app.background_jobs = false;
+    crate::dialogs::testing::confirm(&mut app, id).unwrap();
+    assert_eq!(document_pixels(&mut app), pixels);
+}
+
+#[test]
 fn cancel_drops_the_cpu_duotone_display() {
     let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
     app.background_jobs = false;
