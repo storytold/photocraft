@@ -75,25 +75,32 @@ pub fn in_category(c: char, category: &str) -> bool {
 }
 
 impl FontDb {
-    /// Character coverage of the exact named face used by the type tool.
-    pub fn charmap_for_style(&mut self, style: &CharStyle) -> Vec<char> {
+    /// Character coverage of the exact named face used by the type tool, each character with the id of its glyph,
+    /// in code point order.
+    pub fn mapped_glyphs_for_style(&mut self, style: &CharStyle) -> Vec<(char, u32)> {
         let mut style = style.clone();
         self.select_named_face(&mut style);
-        self.charmap(&style.font_family, style.weight, style.italic)
+        self.mapped_glyphs(&style.font_family, style.weight, style.italic)
     }
 
     /// Characters mapped by the face of `family` nearest to `weight`/`italic`, ascending
     /// (controls and whitespace other than the space excluded). Empty for an unknown family.
     pub fn charmap(&mut self, family: &str, weight: u16, italic: bool) -> Vec<char> {
+        self.mapped_glyphs(family, weight, italic).into_iter().map(|(c, _)| c).collect()
+    }
+
+    /// [`charmap`](Self::charmap), each character with the id of the glyph the face maps it to.
+    fn mapped_glyphs(&mut self, family: &str, weight: u16, italic: bool) -> Vec<(char, u32)> {
         let Some(face) = self.nearest_face(family, weight, italic) else {
             return Vec::new();
         };
         let Some(font) = font_ref(&face) else {
             return Vec::new();
         };
-        let mut out: Vec<char> = mapped_chars(&font).map(|(c, _)| c).filter(|c| is_listed(*c)).collect();
-        out.sort_unstable();
-        out.dedup();
+        let mut out: Vec<(char, u32)> = mapped_chars(&font).filter(|(c, _)| is_listed(*c)).collect();
+        // Stable: a character a broken map lists twice keeps its first glyph.
+        out.sort_by_key(|(c, _)| *c);
+        out.dedup_by_key(|(c, _)| *c);
         out
     }
 
@@ -126,7 +133,7 @@ fn is_variation_selector(c: char) -> bool {
     ('\u{FE00}'..='\u{FE0F}').contains(&c)
 }
 
-/// The glyphs of the face `style` selects that no character of [`FontDb::charmap_for_style`] maps to (#30302), in
+/// The glyphs of the face `style` selects that no character of [`FontDb::mapped_glyphs_for_style`] maps to (#30302), in
 /// glyph order and without glyph 0. Each has the first character that can stand in text for it, which is a space other
 /// than U+0020, or `None`: the glyph has no character, or only a control character, a line break or a variation
 /// selector. Empty for an unknown family.
@@ -445,7 +452,7 @@ mod tests {
         // The listed characters' glyphs and the unlisted ones are the whole font.
         let unlisted = unlisted_glyphs(&mut eng, &st);
         assert!(unlisted.iter().any(|(_, c)| *c == Some('\u{2003}')));
-        let mut all: Vec<u32> = eng.fonts.charmap_for_style(&st).into_iter().filter_map(|c| font.charmap().map(c)).map(|g| g.to_u32()).collect();
+        let mut all: Vec<u32> = eng.fonts.mapped_glyphs_for_style(&st).into_iter().filter_map(|(c, _)| font.charmap().map(c)).map(|g| g.to_u32()).collect();
         all.extend(unlisted.iter().map(|(id, _)| *id));
         all.sort_unstable();
         all.dedup();

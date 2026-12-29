@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex};
 
 use super::fields::{
     AUTOSAVE, AUTOSAVE_MINUTES, HAPTIC_REQUIREMENTS, NOTIFICATIONS_INTRO, NOTIFICATIONS_SYSTEM_ALERTS, PrefPages, QUIET_MODE, RECENT_FONTS,
-    RESET_WARNING_DIALOGS_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
+    RESET_WARNING_DIALOGS_ROW, RESTORE_DEFAULT_WORKSPACES_ROW, RICH_TOOLTIPS, SAVE_IN_BACKGROUND, choice_label,
 };
 use super::{PhotocraftApp, prefs};
 use craft::ui::patterns::preferences::{CustomSettings, PreferencesWords, SettingsDraft};
@@ -132,6 +132,7 @@ pub(super) struct PrefsCustom {
     adapters: Vec<String>,
     /// The memory PhotoCraft can reach, which Memory Usage is a percent of.
     reachable_ram: Option<u64>,
+    raw_cameras: super::fields::raw_opening_defaults::Cameras,
     /// Holding Ctrl+Alt at launch opens Scratch Disk Preferences here, so the Scratch Disks page says so.
     scratch_launch_keys: bool,
     /// The path tools' gear colour, which Path Options shows when no entry has it.
@@ -197,6 +198,7 @@ impl PrefsCustom {
             gpu_info,
             adapters: app.perf.gpu_info.adapters.clone(),
             reachable_ram: photocraft_engine::memory::reachable_memory(),
+            raw_cameras: super::fields::raw_opening_defaults::cameras(app),
             scratch_launch_keys: app.services.scratch_disk_keys_held.is_some(),
             path_color: app.ui.tool_options.path_options.color,
             #[cfg(not(target_arch = "wasm32"))]
@@ -221,6 +223,14 @@ impl CustomSettings<PrefPages> for PrefsCustom {
                     }
                     if Button::new(tl!("Reset All Warning Dialogs")).show(ui).clicked() {
                         ui.data_mut(|data| data.insert_temp(reset_warning_dialogs_id(), true));
+                    }
+                });
+            }
+            RESTORE_DEFAULT_WORKSPACES_ROW => {
+                Row::new().fill_width().align(RowAlign::Center).show(ui, |ui, _| {
+                    let tip = tl!("Lists the built-in workspaces you deleted again.");
+                    if Button::new(tl!("Restore Default Workspaces")).tooltip(tip).show(ui).clicked() {
+                        ui.data_mut(|data| data.insert_temp(restore_default_workspaces_id(), true));
                     }
                 });
             }
@@ -292,6 +302,7 @@ impl CustomSettings<PrefPages> for PrefsCustom {
             super::fields::TYPE_ENGINE_NOTE => type_engine_note(ui),
             super::fields::OPTIMIZE_CACHE => optimize_cache_row(ui, draft),
             super::fields::raw_workflow_presets::WORKFLOW_PRESET => super::fields::raw_workflow_presets::row(ui, draft),
+            super::fields::raw_opening_defaults::GLOBAL => super::fields::raw_opening_defaults::rows(ui, draft, &self.raw_cameras),
             GRIDLINE_EVERY => gridline_every_row(ui, draft),
             GRID_UNIT => grid_unit_row(ui, draft, self.lang),
             GRID_SUBDIVISIONS => grid_subdivisions_row(ui, draft),
@@ -491,6 +502,10 @@ fn rich_tooltips_row(ui: &mut egui::Ui, draft: &mut SettingsDraft) {
 
 pub(super) fn reset_warning_dialogs_id() -> egui::Id {
     egui::Id::unique(RESET_WARNING_DIALOGS_ROW)
+}
+
+pub(super) fn restore_default_workspaces_id() -> egui::Id {
+    egui::Id::unique(RESTORE_DEFAULT_WORKSPACES_ROW)
 }
 
 pub(super) fn reset_preferences_on_quit_id() -> egui::Id {

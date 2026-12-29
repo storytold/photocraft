@@ -149,6 +149,8 @@ pub mod layer_multi_cmds;
 pub mod layer_nav_cmds;
 mod layer_params;
 mod layer_references;
+#[cfg(test)]
+mod layer_style_background_enabled_tests;
 pub mod lens_cmds;
 #[cfg(test)]
 mod lock_layers_group_and_layer_tests;
@@ -281,6 +283,7 @@ pub use enabled::needs_selection;
 pub(crate) use enabled::needs_selection_refusal;
 pub use enabled::paint_surface;
 use enabled::{can_redo, can_undo, has_doc, has_layer, has_selection};
+pub(crate) use enabled::{check_layer_style_target, layer_style_allowed_with, layer_style_background_refusal, layer_style_rejects_background};
 pub use layer_params::explicit_layer;
 pub use layer_params::layer_param;
 pub use layer_params::mask_at_depth;
