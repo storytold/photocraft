@@ -360,6 +360,7 @@ pub(crate) fn map_request(app: &PhotocraftApp, id: DialogId, field: &str, value:
         let mapped = value.as_str().and_then(|v| row.values.iter().find(|(from, _)| *from == v)).map_or(value, |(_, to)| json!(to));
         return vec![(row.to.to_string(), mapped)];
     }
+    let value = if key.as_deref() == Some("layer.new.artboard") { crate::view_cmds::dialogs::new_artboard_size_write(field, value) } else { value };
     vec![(field.to_string(), hex_as_color(&current, field, value))]
 }
 
