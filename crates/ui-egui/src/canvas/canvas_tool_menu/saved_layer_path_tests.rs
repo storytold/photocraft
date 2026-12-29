@@ -114,3 +114,41 @@ fn renaming_a_path_and_selecting_its_row_again_keeps_the_target() {
     assert_eq!(app.ui.direct_selection.escape_hidden, Some(0), "the same row keeps the stage");
     assert!(!app.ui.selected_path_saved, "only a saved path called layer carries the flag");
 }
+
+#[test]
+fn create_vector_mask_uses_the_selected_saved_path_called_layer() {
+    for tool in [Tool::Pen, Tool::PathSelection] {
+        let mut app = app();
+        let pixel = app.run("layer.new.layer", json!({})).unwrap()["layer"].as_u64().unwrap();
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+        assert!(super::tests::open_here(&mut app, tool, [10.0, 10.0]));
+        super::tests::pick(&mut app, "layer.vectorMask.fromPath");
+        let st = app.session.active().unwrap();
+        let mask = st.doc.layer(photocraft_doc::LayerId(pixel)).unwrap().vector_mask.as_ref().expect("vector mask should be created from saved path");
+        assert!(mask.path.subpaths[0].knots[0].anchor.x >= 55.0, "{tool:?}: used saved path, not layer");
+
+        // Replacing an existing vector mask on the pixel layer also uses the saved path, not the old mask.
+        let own = json!({"subpaths": [{"closed": true, "knots": [[5, 5], [30, 5], [30, 30]]}]});
+        app.run("layer.vectorMask.edit", json!({"layer": pixel, "path": own})).unwrap();
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+        assert!(super::tests::open_here(&mut app, tool, [10.0, 10.0]));
+        super::tests::pick(&mut app, "layer.vectorMask.fromPath");
+        let st = app.session.active().unwrap();
+        let mask = st.doc.layer(photocraft_doc::LayerId(pixel)).unwrap().vector_mask.as_ref().expect("vector mask remains");
+        assert!(mask.path.subpaths[0].knots[0].anchor.x >= 55.0, "{tool:?}: replaced from saved path, not self");
+    }
+}
+
+#[test]
+fn make_symmetry_path_targets_the_selected_saved_path_called_layer() {
+    for tool in [Tool::Pen, Tool::PathSelection] {
+        let mut app = app();
+        crate::vector_ui::apply_paths_event(&mut app, PathsEvent::Select(Some(PathRef::Saved(0))));
+        assert!(super::tests::open_here(&mut app, tool, [10.0, 10.0]));
+        super::tests::pick(&mut app, "paint.symmetryFromPath");
+        let st = app.session.active().unwrap();
+        assert!(st.symmetry.is_none(), "{tool:?}: must not mirror across the shape layer's own path");
+        assert!(app.ui.status_error, "{tool:?}: engine refusal surfaces as status error");
+        assert!(app.ui.status.contains("saved path called \"layer\""), "{tool:?}: {}", app.ui.status);
+    }
+}

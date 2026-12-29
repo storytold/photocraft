@@ -3442,9 +3442,18 @@ fn choose_pen(app: &mut PhotocraftApp, ctx: &Context, menu: &CanvasToolMenu, com
         _ => {
             // The path name goes only to the commands whose doc takes one (Copy Fill and the
             // other style rows work on the shape layer and take no parameters).
-            let takes_name =
-                photocraft_engine::commands::find(command).and_then(photocraft_engine::param_schema::of).is_none_or(|p| p.open() || p.has_key("name"));
-            app.run(command, if takes_name { json!({"name": name}) } else { json!({}) })?;
+            let schema = photocraft_engine::commands::find(command).and_then(photocraft_engine::param_schema::of);
+            let takes_name = schema.is_none_or(|p| p.open() || p.has_key("name"));
+            let params = if takes_name {
+                let mut params = json!({"name": name});
+                if !pending && menu.path_saved && name == "layer" && schema.is_none_or(|p| p.open() || p.has_key("saved")) {
+                    params["saved"] = json!(true);
+                }
+                params
+            } else {
+                json!({})
+            };
+            app.run(command, params)?;
         }
     }
     Ok(())
