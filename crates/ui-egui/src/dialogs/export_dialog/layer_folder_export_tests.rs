@@ -65,6 +65,33 @@ fn distinct_long_stems_share_numbered_probes_after_truncation() {
 }
 
 #[test]
+fn distinct_stems_share_probes_when_wider_suffixes_drop_their_last_character() {
+    let prefix = "x".repeat(191);
+    let groups = 128;
+    let mut docs = vec![named(&format!("{prefix}-10"))];
+    let mut expected = vec![format!("{prefix}-10.png")];
+    for i in 0..groups {
+        let tail = char::from_u32(0x4e00 + i).unwrap();
+        let stem = format!("{prefix}{tail}");
+        docs.extend((0..11).map(|_| named(&stem)));
+        expected.push(format!("{stem}.png"));
+        expected.extend((1..10).map(|n| format!("{stem}-{n}.png")));
+        expected.push(format!("{prefix}-{}.png", 11 + i));
+    }
+    docs.reverse();
+    expected.reverse();
+
+    let mut probes = 0;
+    let names = layer_file_names_with(&docs, "png", |stem, ext, number| {
+        probes += 1;
+        generated_export_name(stem, ext, number)
+    });
+    assert_eq!(names, expected);
+    // Every layer gets a plain probe, ten per group also need a suffix, and literal -10 is tried once.
+    assert_eq!(probes, docs.len() + 10 * groups as usize + 1);
+}
+
+#[test]
 fn ascii_case_variants_share_probes_and_keep_their_spelling() {
     let docs: Vec<_> = (0..1024)
         .map(|mask| {
