@@ -16,7 +16,7 @@
 //! Built-in patterns are never written. A pattern file or index that fails to load is left on
 //! disk untouched and never overwritten or deleted; a missing index is an empty library.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use photocraft_color::ColorMode;
 use photocraft_doc::{ColorTable, Pattern};
@@ -132,6 +132,9 @@ pub(super) struct PatternFiles {
     pub index: Vec<Entry>,
     /// Content hash of `patterns.json` as last loaded or written (`None` when absent).
     pub index_hash: Option<RecordHash>,
+    /// Content hashes of pattern asset files as last loaded or written, so replacing an existing
+    /// pattern's pixels uses CAS instead of silently overwriting another session's replacement.
+    pub asset_hashes: HashMap<String, RecordHash>,
     /// `patterns.json` exists but failed to load: never written.
     pub index_skipped: bool,
     /// Pattern files that failed to load: never written or deleted.
@@ -199,36 +202,44 @@ fn preview(p: &Pattern) -> Pattern {
     Pattern { id: p.id.clone(), name: p.name.clone(), width: pw, height: ph, source_mode: p.source_mode, source_table: p.source_table.clone(), surface }
 }
 
-fn read_one(backend: &dyn PresetBackend, file: &str) -> Result<Pattern, String> {
-    let mut v = photocraft_io::pattern_map::read_pat(&backend.read(file, MAX_PATTERN_BYTES)?)?;
-    if v.is_empty() { Err("no pattern in the file".to_string()) } else { Ok(v.swap_remove(0)) }
+fn read_one_with_hash(backend: &dyn PresetBackend, file: &str) -> Result<(Pattern, RecordHash), String> {
+    let bytes = backend.read(file, MAX_PATTERN_BYTES)?;
+    let hash = record_hash(&bytes);
+    let mut v = photocraft_io::pattern_map::read_pat(&bytes)?;
+    if v.is_empty() { Err("no pattern in the file".to_string()) } else { Ok((v.swap_remove(0), hash)) }
 }
 
 /// A stored pattern's full pixels (named and identified as in `entry`).
 pub(super) fn load_full(backend: &dyn PresetBackend, entry: &Entry) -> Result<Pattern, String> {
-    let mut p = read_one(backend, &entry.file)?;
+    load_full_with_hash(backend, entry).map(|(p, _)| p)
+}
+
+fn load_full_with_hash(backend: &dyn PresetBackend, entry: &Entry) -> Result<(Pattern, RecordHash), String> {
+    let (mut p, hash) = read_one_with_hash(backend, &entry.file)?;
     p.id = entry.id.clone();
     p.name = entry.name.clone();
     p.source_mode = entry.source_mode;
     p.source_table = entry.source_table.clone();
-    Ok(p)
+    Ok((p, hash))
 }
 
-fn load_entry(backend: &dyn PresetBackend, e: &Entry) -> Result<Loaded, String> {
+fn load_entry_with_hashes(backend: &dyn PresetBackend, e: &Entry) -> Result<(Loaded, Vec<(String, RecordHash)>), String> {
     if is_large(e.width, e.height) {
+        let preview_key = preview_name(&e.id);
         // The preview; without one (a failed write), the full file once to make it.
-        match read_one(backend, &preview_name(&e.id)) {
-            Ok(mut p) => {
+        match read_one_with_hash(backend, &preview_key) {
+            Ok((mut p, hash)) => {
                 p.id = e.id.clone();
                 p.name = e.name.clone();
                 p.source_mode = e.source_mode;
                 p.source_table = e.source_table.clone();
-                Ok(Loaded { pattern: p, full: Some((e.width, e.height)) })
+                Ok((Loaded { pattern: p, full: Some((e.width, e.height)) }, vec![(preview_key, hash)]))
             }
-            Err(_) => load_full(backend, e).map(|p| Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }),
+            Err(_) => load_full_with_hash(backend, e)
+                .map(|(p, hash)| (Loaded { pattern: preview(&p), full: Some((p.width, p.height)) }, vec![(e.file.clone(), hash)])),
         }
     } else {
-        load_full(backend, e).map(|p| Loaded { pattern: p, full: None })
+        load_full_with_hash(backend, e).map(|(p, hash)| (Loaded { pattern: p, full: None }, vec![(e.file.clone(), hash)]))
     }
 }
 
@@ -275,9 +286,10 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
             warnings.push(format!("patterns: entry \"{}\" skipped: bad file name", e.name));
             continue;
         }
-        match load_entry(backend, &e) {
-            Ok(l) => {
+        match load_entry_with_hashes(backend, &e) {
+            Ok((l, hashes)) => {
                 patterns.push(l);
+                files.asset_hashes.extend(hashes);
                 files.index.push(e);
             }
             Err(err) => {
@@ -293,7 +305,8 @@ pub(super) fn load(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (
 
 /// Write what changed: new patterns' files (and previews), the index when the order or a name
 /// changed, and delete the files of patterns that left the library. Failures are warnings.
-pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &mut PatternLibrary, warnings: &mut Vec<String>) {
+/// Returns `true` when a concurrent remote index change was merged and reconciled.
+pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, library: &mut PatternLibrary, warnings: &mut Vec<String>) -> bool {
     files.pending_removals.retain(|f| match backend.remove(f) {
         Ok(()) => false,
         Err(e) => {
@@ -327,18 +340,18 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         }
     }
     if want == files.index && !pixels_changed {
-        return;
+        return false;
     }
     if files.index_skipped {
         warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} could not be read, so it was left unchanged"));
         files.index = want;
-        return;
+        return false;
     }
     // The whole index must fit before any pattern file is written: a file the saved index doesn't
     // name is lost on the next start. Entries that fail below only make it smaller.
     if let Err(e) = encode_index(&want) {
         warnings.push(e);
-        return;
+        return false;
     }
     let have: HashSet<&str> = files.index.iter().map(|e| e.id.as_str()).collect();
     let mut written = Vec::with_capacity(want.len());
@@ -349,12 +362,12 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             continue;
         }
         let Some(p) = library.items.iter().find(|p| p.id == e.id) else { continue };
-        match write_pattern(backend, p, &e, have.contains(e.id.as_str())) {
+        match write_pattern(backend, p, &e, have.contains(e.id.as_str()), &mut files.asset_hashes) {
             Ok(()) => written.push(e),
             Err(err) => {
                 warnings.push(err);
                 files.failed.insert(e.id);
-                return;
+                return false;
             }
         }
     }
@@ -368,7 +381,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             Ok(b) => b,
             Err(e) => {
                 warnings.push(e);
-                return;
+                return false;
             }
         };
         match backend.compare_and_swap(PATTERNS_FILE, expected_hash, MAX_PATTERN_INDEX_BYTES, &bytes) {
@@ -378,7 +391,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
             }
             Err(CasError::Failed(e)) => {
                 warnings.push(format!("Couldn't save patterns: {e}"));
-                return;
+                return false;
             }
             Err(CasError::Stale(remote_bytes)) => {
                 let remote_entries = match &remote_bytes {
@@ -386,7 +399,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
                         Ok(entries) => entries,
                         Err(e) => {
                             warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} changed and could not be read: {e}"));
-                            return;
+                            return false;
                         }
                     },
                     None => Vec::new(),
@@ -399,7 +412,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     }
     let Some(new_hash) = committed_hash else {
         warnings.push(format!("Couldn't save patterns: {PATTERNS_FILE} changed concurrently in another session"));
-        return;
+        return false;
     };
     // Files of patterns that left the library (written by an earlier index) are deleted only
     // once the new index no longer names them.
@@ -407,6 +420,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
     for e in &files.index {
         if !keep.contains(e.file.as_str()) && !files.skipped.contains(&e.file) {
             for f in [e.file.clone(), preview_name(&e.id)] {
+                files.asset_hashes.remove(&f);
                 if let Err(err) = backend.remove(&f) {
                     warnings.push(format!("Couldn't delete pattern file {f}: {err}"));
                     files.pending_removals.insert(f);
@@ -415,11 +429,12 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         }
     }
     if merged_from_remote {
-        reconcile_library_with_index(backend, library, &files.index, &candidate, &mut files.skipped, warnings);
+        reconcile_library_with_index(backend, library, &files.index, &candidate, &mut files.skipped, &mut files.asset_hashes, warnings);
     }
     files.index = candidate;
     files.index_hash = Some(new_hash);
     files.pixels_rev = library.pixels_rev;
+    merged_from_remote
 }
 
 fn reconcile_library_with_index(
@@ -428,10 +443,11 @@ fn reconcile_library_with_index(
     previous: &[Entry],
     merged: &[Entry],
     skipped: &mut HashSet<String>,
+    asset_hashes: &mut HashMap<String, RecordHash>,
     warnings: &mut Vec<String>,
 ) {
     let prev_ids: HashSet<&str> = previous.iter().map(|e| e.id.as_str()).collect();
-    let merged_by_id: std::collections::HashMap<&str, &Entry> = merged.iter().map(|e| (e.id.as_str(), e)).collect();
+    let merged_by_id: HashMap<&str, &Entry> = merged.iter().map(|e| (e.id.as_str(), e)).collect();
     let builtins = crate::pattern_cmds::builtin();
     // Drop patterns that were previously persisted and removed by the other session.
     library.items.retain(|p| {
@@ -441,19 +457,40 @@ fn reconcile_library_with_index(
         !prev_ids.contains(p.id.as_str()) || merged_by_id.contains_key(p.id.as_str())
     });
     library.stored.retain(|id, _| merged_by_id.contains_key(id.as_str()));
-    // Update names of surviving patterns that were renamed remotely.
+    // Reload surviving patterns whose metadata (name, dimensions, source) changed remotely.
     for p in &mut library.items {
-        if let Some(entry) = merged_by_id.get(p.id.as_str()) {
-            p.name = entry.name.clone();
+        let Some(&entry) = merged_by_id.get(p.id.as_str()) else { continue };
+        let (cur_w, cur_h) = library.stored.get(&p.id).copied().unwrap_or((p.width, p.height));
+        let metadata_changed =
+            entry.name != p.name || entry.width != cur_w || entry.height != cur_h || entry.source_mode != p.source_mode || entry.source_table != p.source_table;
+        if !metadata_changed {
+            continue;
+        }
+        match load_entry_with_hashes(backend, entry) {
+            Ok((loaded, hashes)) => {
+                skipped.remove(&entry.file);
+                asset_hashes.extend(hashes);
+                if let Some(size) = loaded.full {
+                    library.stored.insert(p.id.clone(), size);
+                } else {
+                    library.stored.remove(&p.id);
+                }
+                *p = loaded.pattern;
+            }
+            Err(err) => {
+                warnings.push(format!("patterns: {} (\"{}\") skipped: {err}", entry.file, entry.name));
+                skipped.insert(entry.file.clone());
+            }
         }
     }
     // Load patterns newly added by the other session.
     let present: HashSet<String> = library.items.iter().map(|p| p.id.clone()).collect();
     for entry in merged {
         if !present.contains(&entry.id) {
-            match load_entry(backend, entry) {
-                Ok(loaded) => {
+            match load_entry_with_hashes(backend, entry) {
+                Ok((loaded, hashes)) => {
                     skipped.remove(&entry.file);
+                    asset_hashes.extend(hashes);
                     if let Some(size) = loaded.full {
                         library.stored.insert(loaded.pattern.id.clone(), size);
                     }
@@ -468,17 +505,41 @@ fn reconcile_library_with_index(
     }
 }
 
-fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool) -> Result<(), String> {
+fn write_pattern(backend: &dyn PresetBackend, p: &Pattern, e: &Entry, owned: bool, asset_hashes: &mut HashMap<String, RecordHash>) -> Result<(), String> {
     let bytes = photocraft_io::pattern_map::write_pat(std::slice::from_ref(p)).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
     if bytes.len() as u64 > MAX_PATTERN_BYTES {
         return Err(format!("pattern \"{}\" is too large to save ({} MB limit)", p.name, MAX_PATTERN_BYTES >> 20));
     }
+    let full_hash = record_hash(&bytes);
     if is_large(p.width, p.height) {
-        // The preview first: a full file without one still loads (by making it).
         let small = photocraft_io::pattern_map::write_pat(&[preview(p)]).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
-        write_asset(backend, &preview_name(&e.id), &small, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+        let preview_key = preview_name(&e.id);
+        let preview_hash = record_hash(&small);
+        if owned && asset_hashes.get(&e.file) == Some(&full_hash) && asset_hashes.get(&preview_key) == Some(&preview_hash) {
+            return Ok(());
+        }
+        // The preview first: a full file without one still loads (by making it).
+        write_asset(backend, &preview_key, &small, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))?;
+    } else if owned {
+        if asset_hashes.get(&e.file) == Some(&full_hash) {
+            return Ok(());
+        }
+        // For a previously large pattern whose full file was never loaded, verify its preview
+        // hash did not change concurrently before replacing the full file.
+        let preview_key = preview_name(&e.id);
+        if !asset_hashes.contains_key(&e.file)
+            && let Some(&expected_preview) = asset_hashes.get(&preview_key)
+        {
+            let stale = match backend.read(&preview_key, MAX_PATTERN_BYTES) {
+                Ok(existing) => record_hash(&existing) != expected_preview,
+                Err(_) => true,
+            };
+            if stale {
+                return Err(format!("Couldn't save pattern \"{}\": changed concurrently in another session", p.name));
+            }
+        }
     }
-    write_asset(backend, &e.file, &bytes, owned).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
+    write_asset(backend, &e.file, &bytes, owned, asset_hashes).map_err(|err| format!("Couldn't save pattern \"{}\": {err}", p.name))
 }
 
 /// The index itself is the atomic migration commit. Never consult stale PAT when it exists,
@@ -556,14 +617,49 @@ fn migrate_legacy(backend: &dyn PresetBackend, warnings: &mut Vec<String>) -> (V
     }
 }
 fn write_migration_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8]) -> Result<(), String> {
-    match backend.read(name, MAX_PATTERN_BYTES) {
-        Ok(existing) if existing == bytes => Ok(()),
-        Ok(_) => Err(format!("unrecognized existing asset {name} preserved")),
-        Err(e) if missing_file(&e) => backend.write(name, bytes),
-        Err(e) => Err(format!("existing asset {name} preserved: {e}")),
+    match backend.compare_and_swap(name, None, MAX_PATTERN_BYTES, bytes) {
+        Ok(()) => Ok(()),
+        Err(CasError::Stale(Some(existing))) if existing == bytes => Ok(()),
+        Err(CasError::Stale(_)) => Err(format!("unrecognized existing asset {name} preserved")),
+        Err(CasError::Failed(e)) => Err(format!("existing asset {name} preserved: {e}")),
     }
 }
 
-fn write_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8], owned: bool) -> Result<(), String> {
-    if owned { backend.write(name, bytes) } else { write_migration_asset(backend, name, bytes) }
+fn write_asset(backend: &dyn PresetBackend, name: &str, bytes: &[u8], owned: bool, asset_hashes: &mut HashMap<String, RecordHash>) -> Result<(), String> {
+    let new_hash = record_hash(bytes);
+    if !owned {
+        write_migration_asset(backend, name, bytes)?;
+        asset_hashes.insert(name.to_string(), new_hash);
+        return Ok(());
+    }
+    let expected = if let Some(&hash) = asset_hashes.get(name) {
+        if hash == new_hash {
+            return Ok(());
+        }
+        Some(Some(hash))
+    } else if name.ends_with(".preview.pat") {
+        // No preview existed when this owned pattern was loaded.
+        Some(None)
+    } else {
+        None
+    };
+    if let Some(expected_hash) = expected {
+        match backend.compare_and_swap(name, expected_hash, MAX_PATTERN_BYTES, bytes) {
+            Ok(()) => {
+                asset_hashes.insert(name.to_string(), new_hash);
+                Ok(())
+            }
+            Err(CasError::Stale(Some(existing))) if existing == bytes => {
+                asset_hashes.insert(name.to_string(), new_hash);
+                Ok(())
+            }
+            Err(CasError::Stale(_)) => Err("changed concurrently in another session".into()),
+            Err(CasError::Failed(e)) => Err(e),
+        }
+    } else {
+        // Full file of a previously large pattern whose preview was just verified above.
+        backend.write(name, bytes)?;
+        asset_hashes.insert(name.to_string(), new_hash);
+        Ok(())
+    }
 }

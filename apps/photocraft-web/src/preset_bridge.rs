@@ -150,6 +150,7 @@ struct State {
     current_keys: ActionKeys,
     error: Option<String>,
     rejected: BTreeMap<String, String>,
+    merge_rejected: BTreeMap<String, String>,
     preserve_tips: bool,
 }
 
@@ -317,6 +318,7 @@ impl Bridge {
                     } else {
                         s.file_revisions.insert(name.clone(), entry.revision);
                     }
+                    s.merge_rejected.remove(&name);
                     if !s.dirty.contains(&name) {
                         s.committed_base.remove(&name);
                     } else {
@@ -380,6 +382,7 @@ impl Bridge {
                     if name == ACTIONS_FILE { SaveWarning::Actions(error.clone(), Some(ActionRecovery::Preserve)) } else { SaveWarning::Presets(error.clone()) }
                 },
             )
+            .or_else(|| s.merge_rejected.values().next().cloned().map(SaveWarning::Presets))
             .or_else(|| s.error.clone().map(SaveWarning::Presets))
             .or_else(|| {
                 s.action_error.as_ref().map(|error| {
@@ -399,7 +402,13 @@ impl Bridge {
 
     pub fn unsaved(&self) -> bool {
         let s = self.state();
-        s.writing || s.pending_remote.is_some() || s.actions_unsynced || !s.dirty.is_empty() || !s.rejected.is_empty() || s.current_keys != s.committed_keys
+        s.writing
+            || s.pending_remote.is_some()
+            || s.actions_unsynced
+            || !s.dirty.is_empty()
+            || !s.rejected.is_empty()
+            || !s.merge_rejected.is_empty()
+            || s.current_keys != s.committed_keys
     }
 }
 
@@ -433,7 +442,7 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
         }
         let mut new_committed_base: BTreeMap<String, Option<Arc<[u8]>>> = BTreeMap::new();
         let mut new_revisions = snapshot.revisions.clone();
-        let mut new_rejected: BTreeMap<String, String> = BTreeMap::new();
+        let mut new_merge_rejected: BTreeMap<String, String> = BTreeMap::new();
         let mut merge_error: Option<String> = None;
         let mut unreadable_group = false;
 
@@ -478,7 +487,8 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
                     // Never overwrite a corrupt or oversized remote record, and never discard the
                     // user's local edit: keep the local copy in memory, leave its revision at
                     // `old_rev` so IndexedDB will not overwrite the newer remote record, and mark
-                    // the record rejected so `unsaved()` stays true until the user recovers.
+                    // the record merge-rejected so `unsaved()` stays true until a revision-checked
+                    // write or later reconciliation succeeds.
                     if !name.contains('/') && name.ends_with(".pcbrushes") {
                         unreadable_group = true;
                     }
@@ -491,7 +501,7 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
                         new_revisions.remove(&name);
                     }
                     new_committed_base.insert(name.clone(), base_bytes);
-                    new_rejected.insert(name, err.clone());
+                    new_merge_rejected.insert(name, err.clone());
                     merge_error.get_or_insert(err);
                 }
             }
@@ -539,7 +549,9 @@ pub fn reconcile_remote(backend: &Bridge, session: &mut Session) -> bool {
             s.dirty = new_dirty;
             s.committed_base = new_committed_base;
             s.file_revisions = new_revisions;
-            s.rejected.extend(new_rejected);
+            // Replace merge rejections with only the keys that still failed to merge, while
+            // preserving staging rejections in `s.rejected` for edits never accepted into `s.files`.
+            s.merge_rejected = new_merge_rejected;
         }
         if let Some(err) = merge_error {
             s.error = Some(err);
@@ -581,6 +593,9 @@ impl PresetBackend for Bridge {
                 s.actions_unsynced = false;
             }
             s.rejected.remove(name);
+            // Equality with a retained in-memory copy after a merge rejection is not proof of
+            // persistence: keep `s.merge_rejected` intact until a revision-checked write or
+            // reconciliation succeeds.
             return Ok(());
         }
         if !s.dirty.contains(name) && s.dirty.len() >= MAX_RECORDS {
@@ -1270,5 +1285,58 @@ mod tests {
         assert!(names.contains(&"Base"), "{names:?}");
         assert!(names.contains(&"From A"), "Tab A's type style must survive: {names:?}");
         assert!(names.contains(&"From B"), "Tab B's type style must be saved: {names:?}");
+    }
+
+    #[test]
+    fn identical_write_keeps_merge_rejection_and_reconcile_clears_it_preserving_staging_rejections() {
+        let mut idb = MockIdb::default();
+        let (bridge, mut tab) = idb.hydrate();
+        let corrupt: Arc<[u8]> = Arc::from(&b"{corrupt"[..]);
+        idb.records.insert(PATTERNS_FILE.into(), (2, Some(corrupt)));
+
+        define_test_pattern(&mut tab, "Local", "#505050");
+        let batch = bridge.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+        assert!(reconcile_remote(&bridge, &mut tab));
+        assert!(bridge.unsaved());
+        assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
+
+        // Finding 1: rewriting identical bytes to the retained unpersisted copy must NOT clear
+        // the merge rejection or mark the store saved.
+        let retained = bridge.read(PATTERNS_FILE, MAX_PATTERNS_BYTES).unwrap();
+        bridge.write(PATTERNS_FILE, &retained).unwrap();
+        bridge.retry();
+        assert!(bridge.unsaved(), "identical write to merge-rejected record must stay unsaved");
+        assert!(matches!(bridge.error(), Some(SaveWarning::Presets(_))));
+
+        // Stage an unrelated oversized write so `s.rejected` holds a staging rejection.
+        let oversized = vec![b'x'; MAX_TYPE_STYLES_BYTES as usize + 1];
+        assert!(bridge.write(TYPE_STYLES_FILE, &oversized).is_err());
+
+        // Finding 2: repair the remote `patterns.json` and trigger reconciliation; the resolved
+        // merge rejection must clear while the unrelated staging rejection stays preserved.
+        let valid_remote: Arc<[u8]> = Arc::from(&b"{\"version\":1,\"patterns\":[]}"[..]);
+        idb.records.insert(PATTERNS_FILE.into(), (3, Some(valid_remote)));
+        idb.records.insert(INDEX_FILE.into(), (2, Some(Arc::from(&b"{\"version\":1}"[..]))));
+        bridge.write(INDEX_FILE, b"{\"version\":1,\"groups\":[]}").unwrap();
+        let batch = bridge.begin().unwrap();
+        let err = idb.commit(&batch).unwrap_err();
+        assert!(matches!(err, WriteError::Stale(_)));
+        bridge.finish_stale_files(batch, Ok(idb.snapshot()), err.message().into());
+        assert!(reconcile_remote(&bridge, &mut tab));
+
+        assert!(bridge.state().merge_rejected.is_empty(), "resolved merge rejection must be cleared after clean reconciliation");
+        assert!(bridge.state().rejected.contains_key(TYPE_STYLES_FILE), "unrelated staging rejection must be preserved across reconciliation");
+        assert!(bridge.unsaved(), "staging rejection and merged dirty edits must still keep unsaved() true");
+
+        // Flush the cleanly merged edits and resolve the staging rejection -> fully saved.
+        bridge.retry();
+        assert_eq!(idb.flush(&bridge, &mut tab), 0);
+        bridge.remove(TYPE_STYLES_FILE).unwrap();
+        assert_eq!(idb.flush(&bridge, &mut tab), 0);
+        assert!(!bridge.unsaved(), "store should be clean once merge and staging rejections are resolved");
+        assert!(bridge.error().is_none());
     }
 }

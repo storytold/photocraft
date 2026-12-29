@@ -145,7 +145,7 @@ fn match_to_base<T: PartialEq, K: Eq + std::hash::Hash>(base: &[T], side: &[T], 
 
 /// Three-way merge of items without unique IDs, matching `local` and `remote` against `base`
 /// within each name bucket before applying local edits/deletions and both sides' additions.
-fn merge_named_items<T: Clone + PartialEq, K: Eq + std::hash::Hash>(base: &[T], local: &[T], remote: &[T], key_of: impl Fn(&T) -> K) -> Vec<T> {
+pub(super) fn merge_named_items<T: Clone + PartialEq, K: Eq + std::hash::Hash>(base: &[T], local: &[T], remote: &[T], key_of: impl Fn(&T) -> K) -> Vec<T> {
     let (local_to_base, base_to_local) = match_to_base(base, local, &key_of);
     let (remote_to_base, _) = match_to_base(base, remote, &key_of);
 

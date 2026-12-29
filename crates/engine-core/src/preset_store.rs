@@ -1363,8 +1363,9 @@ impl PresetStore {
         let mut full = false;
         let mut pending = false;
         // Groups whose file could not be written this time: a file they were loaded from stays.
-        let mut unsaved: HashSet<&str> = HashSet::new();
+        let mut unsaved: HashSet<String> = HashSet::new();
         let mut merged_groups: Vec<(String, Vec<BrushPreset>)> = Vec::new();
+        let mut any_merged = false;
         // The second pass drops the presets the first one had to keep, where their new group has
         // been written since (two groups that swapped presets, for one).
         for last_pass in [false, true] {
@@ -1387,7 +1388,7 @@ impl PresetStore {
                     if self.sync_warned.insert(message.clone()) {
                         self.warnings.push(message);
                     }
-                    unsaved.insert(group);
+                    unsaved.insert(group.clone());
                     continue;
                 }
                 let retained = self.retained_presets(file, idx, presets, &unwritten);
@@ -1409,7 +1410,7 @@ impl PresetStore {
                         full |= is_full;
                         self.retry_wanted |= e.retry && !is_full;
                         pending = true;
-                        unsaved.insert(group);
+                        unsaved.insert(group.clone());
                         let message = format!("Couldn't save brush presets `{}`: {}", if group.is_empty() { "(ungrouped)" } else { group }, e.message);
                         if self.sync_warned.insert(message.clone()) {
                             self.warnings.push(message);
@@ -1417,6 +1418,7 @@ impl PresetStore {
                     }
                 }
             }
+            flush_merged_groups(presets, &mut order, &mut merged_groups, &mut any_merged);
             writes = again;
         }
         // Groups that are gone, unless one of their presets moved to a group that isn't written. A
@@ -1430,6 +1432,7 @@ impl PresetStore {
         } else {
             (HashSet::new(), self.unwritten_tips(presets, &order, &files))
         };
+        flush_merged_groups(presets, &mut order, &mut merged_groups, &mut any_merged);
         let mut gone: Vec<String> = Vec::new();
         for (f, g) in self.groups.iter().filter(|(f, _)| !files.contains(f)) {
             if g.presets.iter().any(|p| unwritten.holds_name(&p.name)) {
@@ -1480,8 +1483,7 @@ impl PresetStore {
                 }
             }
         }
-        if !merged_groups.is_empty() {
-            apply_merged_groups(presets, merged_groups);
+        if any_merged {
             want = IndexFile::for_library(presets, files);
         }
         want.groups.retain(|file| self.groups.contains_key(file));
@@ -1580,14 +1582,98 @@ impl PresetStore {
             return false;
         };
         if merged_from_remote {
-            let hidden: HashSet<String> = saved_ix.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
-            if presets.iter().any(|p| p.builtin && hidden.contains(&p.name.to_ascii_lowercase())) {
-                std::sync::Arc::make_mut(presets).retain(|p| !(p.builtin && hidden.contains(&p.name.to_ascii_lowercase())));
-            }
+            self.reconcile_index_merge(&saved_ix, presets);
         }
         self.index = Some(saved_ix);
         self.index_hash = Some(new_hash);
         true
+    }
+
+    /// Reconcile the live brush library with a remotely merged [`IndexFile`]: hide newly hidden
+    /// built-ins, restore unhidden built-ins, load any newly listed remote groups, and apply the
+    /// merged group/entry order so subsequent local edits do not overwrite remote index changes.
+    fn reconcile_index_merge(&mut self, saved_ix: &IndexFile, presets: &mut Arc<Vec<BrushPreset>>) {
+        let hidden: HashSet<String> = saved_ix.hidden_builtins.iter().map(|h| h.to_ascii_lowercase()).collect();
+        if presets.iter().any(|p| p.builtin && hidden.contains(&p.name.to_ascii_lowercase())) {
+            Arc::make_mut(presets).retain(|p| !(p.builtin && hidden.contains(&p.name.to_ascii_lowercase())));
+        }
+        let missing_builtins: Vec<BrushPreset> = photocraft_paint::presets::builtin_shared()
+            .iter()
+            .filter(|b| !hidden.contains(&b.name.to_ascii_lowercase()) && !presets.iter().any(|p| p.name.eq_ignore_ascii_case(&b.name)))
+            .cloned()
+            .collect();
+        if !missing_builtins.is_empty() {
+            Arc::make_mut(presets).extend(missing_builtins);
+        }
+        for file in &saved_ix.groups {
+            if self.groups.contains_key(file) || self.skipped.contains(file) {
+                continue;
+            }
+            let bytes = match self.backend.read(file, MAX_GROUP_BYTES) {
+                Ok(b) => b,
+                Err(e) => {
+                    self.warnings.push(format!("brush presets: {file} skipped: {e}"));
+                    self.skipped.insert(file.clone());
+                    continue;
+                }
+            };
+            let gf = match merge::parse_group_file(&bytes) {
+                Ok(gf) => gf,
+                Err(e) => {
+                    self.warnings.push(format!("brush presets: {file} skipped: {e}"));
+                    self.skipped.insert(file.clone());
+                    continue;
+                }
+            };
+            let group = if gf.current_names { gf.group.clone() } else { photocraft_paint::presets::current_group(&gf.group).to_string() };
+            match self.try_decode_merged_group(&gf, &group) {
+                Ok(decoded) => {
+                    for (h, sz) in decoded.discovered_tips {
+                        self.tips.insert(h, sz);
+                    }
+                    let loaded_presets = decoded.presets.clone();
+                    self.groups.insert(
+                        file.clone(),
+                        Synced {
+                            presets: decoded.presets,
+                            tips: decoded.hashes,
+                            bytes: bytes.len() as u64,
+                            stale: false,
+                            hash: Some(record_hash(&bytes)),
+                            base_file: gf,
+                        },
+                    );
+                    if !presets.iter().any(|p| !p.builtin && group_file_name(&p.group) == *file) {
+                        Arc::make_mut(presets).extend(loaded_presets);
+                    }
+                }
+                Err(e) => {
+                    self.warnings.push(format!("brush presets: {file} skipped: {}", e.message));
+                    self.skipped.insert(file.clone());
+                }
+            }
+        }
+        let builtin_pos: HashMap<&str, usize> = builtin_names().iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        let group_pos: HashMap<&str, usize> = saved_ix.groups.iter().enumerate().map(|(i, f)| (f.as_str(), i)).collect();
+        let group_key = |p: &BrushPreset| -> (usize, usize) {
+            if p.builtin {
+                (0, builtin_pos.get(p.name.as_str()).copied().unwrap_or(usize::MAX))
+            } else {
+                (1, group_pos.get(group_file_name(&p.group).as_str()).copied().unwrap_or(usize::MAX))
+            }
+        };
+        if !presets.iter().map(group_key).is_sorted() {
+            Arc::make_mut(presets).sort_by_key(group_key);
+        }
+        if !saved_ix.entry_order.is_empty() {
+            restore_entry_order(presets, &saved_ix.order, &saved_ix.entry_order);
+        } else if !saved_ix.order.is_empty() {
+            let pos: HashMap<String, usize> = saved_ix.order.iter().enumerate().map(|(i, n)| (n.to_lowercase(), i)).collect();
+            let key = |p: &BrushPreset| pos.get(&p.name.to_lowercase()).copied().unwrap_or(usize::MAX);
+            if !presets.iter().map(key).is_sorted() {
+                Arc::make_mut(presets).sort_by_key(key);
+            }
+        }
     }
 
     /// Write one tip file (`others` bytes are already used by the rest of the store).
@@ -1640,9 +1726,15 @@ impl PresetStore {
                 return Ok((true, None));
             }
         }
+        let retained_names: HashSet<String> = retained.iter().map(|(_, p)| p.name.to_ascii_lowercase()).collect();
         let current: Vec<&mut BrushPreset> = Arc::make_mut(presets).iter_mut().filter(|p| !p.builtin && p.group == *group).collect();
         let mut items = with_retained(current, retained.iter_mut().map(|(at, p)| (*at, p)));
-        let merged = self.write_group(file, group, &mut items)?;
+        let merged = self.write_group(file, group, &mut items)?.map(|mut rebuilt| {
+            if kept_any {
+                rebuilt.retain(|p| !retained_names.contains(&p.name.to_ascii_lowercase()));
+            }
+            rebuilt
+        });
         Ok((kept_any, merged))
     }
 
@@ -1921,9 +2013,9 @@ impl PresetStore {
     /// Write the pattern library's changes (see [`patterns`]).
     pub fn sync_patterns(&mut self, library: &mut crate::pattern_cmds::PatternLibrary) {
         let changed = self.patterns.pixels_rev != library.pixels_rev;
-        patterns::sync(self.backend.as_ref(), &mut self.patterns, library, &mut self.warnings);
+        let merged = patterns::sync(self.backend.as_ref(), &mut self.patterns, library, &mut self.warnings);
         let cache = self.pattern_cache.get_mut().unwrap_or_else(PoisonError::into_inner);
-        if changed || cache.as_ref().is_some_and(|p| !self.patterns.index.iter().any(|e| e.id == p.id)) {
+        if changed || merged || cache.as_ref().is_some_and(|p| !self.patterns.index.iter().any(|e| e.id == p.id)) {
             *cache = None;
         }
     }
@@ -2317,7 +2409,7 @@ impl PresetStoreExt for Session {
         }
         let Opened { mut store, presets, hidden_builtins, order, warnings, patterns, .. } = opened;
         let builtins = crate::pattern_cmds::builtin();
-        let mut unaccepted_groups: Vec<(String, Vec<BrushPreset>)> = Vec::new();
+        let mut unaccepted_groups: Vec<(String, Vec<BrushPreset>, Vec<BrushPreset>)> = Vec::new();
         let mut unaccepted_patterns: Vec<(photocraft_doc::Pattern, Option<(u32, u32)>)> = Vec::new();
         let mut prev_brushes_unsynced = false;
         let mut prev_brushes_stuck = false;
@@ -2345,7 +2437,8 @@ impl PresetStoreExt for Session {
                 let file = group_file_name(&group);
                 let accepted = prev.groups.get(&file).is_some_and(|s| !s.stale && s.presets == live_items);
                 if !accepted {
-                    unaccepted_groups.push((group, live_items));
+                    let base_items = prev.groups.get(&file).map(|s| s.presets.clone()).unwrap_or_default();
+                    unaccepted_groups.push((group, base_items, live_items));
                 }
             }
 
@@ -2382,14 +2475,24 @@ impl PresetStoreExt for Session {
         }
         let mut preserved_patterns = false;
         for (p, stored_size) in unaccepted_patterns {
-            if !by_id.contains_key(&p.id) {
-                by_id.insert(p.id.clone(), new_patterns.items.len());
-                if let Some(size) = stored_size {
-                    new_patterns.stored.insert(p.id.clone(), size);
+            match by_id.get(&p.id).copied() {
+                Some(i) => {
+                    if let Some(size) = stored_size {
+                        new_patterns.stored.insert(p.id.clone(), size);
+                    } else {
+                        new_patterns.stored.remove(&p.id);
+                    }
+                    new_patterns.items[i] = p;
                 }
-                new_patterns.items.push(p);
-                preserved_patterns = true;
+                None => {
+                    by_id.insert(p.id.clone(), new_patterns.items.len());
+                    if let Some(size) = stored_size {
+                        new_patterns.stored.insert(p.id.clone(), size);
+                    }
+                    new_patterns.items.push(p);
+                }
             }
+            preserved_patterns = true;
         }
         new_patterns.pixels_rev = self.patterns.pixels_rev.wrapping_add(1);
         store.patterns.pixels_rev =
@@ -2429,7 +2532,15 @@ impl PresetStoreExt for Session {
         }
         let has_unaccepted_brushes = !unaccepted_groups.is_empty();
         if has_unaccepted_brushes {
-            apply_merged_groups(&mut rebuilt_arc, unaccepted_groups);
+            let merged_unaccepted: Vec<(String, Vec<BrushPreset>)> = unaccepted_groups
+                .into_iter()
+                .map(|(group, base_items, live_items)| {
+                    let remote_items: Vec<BrushPreset> = rebuilt_arc.iter().filter(|p| !p.builtin && p.group == group).cloned().collect();
+                    let merged = merge::merge_named_items(&base_items, &live_items, &remote_items, |p| p.name.to_ascii_lowercase());
+                    (group, merged)
+                })
+                .collect();
+            apply_merged_groups(&mut rebuilt_arc, merged_unaccepted);
         }
         *self.tools.presets = rebuilt_arc;
         self.tools.presets_rev = self.tools.presets_rev.wrapping_add(1);
@@ -2464,6 +2575,32 @@ fn apply_merged_groups(presets: &mut Arc<Vec<BrushPreset>>, merged_groups: Vec<(
         lib.retain(|p| p.builtin || p.group != group);
         let at = first_pos.unwrap_or(lib.len()).min(lib.len());
         lib.splice(at..at, rebuilt);
+    }
+}
+
+/// Apply any accumulated merged groups to `presets` and refresh `order`'s indices.
+fn flush_merged_groups(
+    presets: &mut Arc<Vec<BrushPreset>>,
+    order: &mut [(String, Vec<usize>)],
+    merged_groups: &mut Vec<(String, Vec<BrushPreset>)>,
+    any_merged: &mut bool,
+) {
+    if !merged_groups.is_empty() {
+        *any_merged = true;
+        apply_merged_groups(presets, std::mem::take(merged_groups));
+        refresh_group_indices(presets, order);
+    }
+}
+
+/// Rebuild `order`'s preset indices after [`apply_merged_groups`] splices `presets`.
+fn refresh_group_indices(presets: &[BrushPreset], order: &mut [(String, Vec<usize>)]) {
+    for (_, idx) in order.iter_mut() {
+        idx.clear();
+    }
+    for (i, p) in presets.iter().enumerate().filter(|(_, p)| !p.builtin) {
+        if let Some((_, idx)) = order.iter_mut().find(|(g, _)| *g == p.group) {
+            idx.push(i);
+        }
     }
 }
 
