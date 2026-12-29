@@ -272,6 +272,33 @@ fn destination_on_empty_pixels_ignores_what_it_does_not_touch() {
     }
 }
 
+/// Faint pixels beside the patch, as a soft brush stroke's fringe, don't take the donor's coverage away where the target
+/// is empty.
+#[test]
+fn destination_on_empty_pixels_beside_faint_ones_keeps_the_donor_coverage() {
+    let mut s = blank(|s| {
+        s.edit("donor and a faint line", |doc, active| {
+            let surface = doc.layer_mut(active.unwrap()).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(10, 16, 42, 48), &[0.8, 0.2, 0.1, 1.0]);
+            surface.fill_rect(Rect::new(86, 16, 87, 48), &[0.1, 0.6, 0.2, 0.02]);
+            Ok(())
+        })
+        .unwrap();
+    });
+    s.execute("select.rect", json!({"x": 16, "y": 22, "width": 20, "height": 20})).unwrap();
+    let layer = s.active().unwrap().active_layer.unwrap();
+    let at = |s: &Session, x: i32, y: i32| s.active().unwrap().doc.layer(layer).unwrap().surface().unwrap().rgba(x, y);
+    let (donor, faint) = (at(&s, 26, 32), at(&s, 86, 32));
+    assert!(faint[3] > 0.0 && faint[3] < 0.1, "a faint pixel touches the patch: {faint:?}");
+
+    s.execute("paint.patch", json!({"offset": [50, 0], "mode": "destination"})).unwrap();
+
+    for x in [66, 76, 85] {
+        assert_eq!(at(&s, x, 32)[3], donor[3], "x {x}");
+    }
+    assert_eq!(at(&s, 86, 32), faint, "outside the patch nothing changes");
+}
+
 /// An opaque Destination remains accepted when the selected donor is transparent, as on Main.
 #[test]
 fn destination_with_transparent_source_keeps_the_opaque_target_control() {

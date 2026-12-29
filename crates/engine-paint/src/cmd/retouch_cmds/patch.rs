@@ -313,7 +313,8 @@ fn plan_with(s: &Session, p: &Value, rendered: Option<&Surface>) -> Result<Plan>
 
 /// [`heal_region_coarse`] for a Destination that may lie on or beside empty pixels. Those have no colour to match, and
 /// matching them would cancel the donor's colour and alpha, so only the pixels around the patch that hold something
-/// decide its colour. A part of the patch with none around it is the donor as it stands (#24835, #34699).
+/// decide its colour, and an empty target takes the donor's alpha. A part of the patch with none around it is the donor
+/// as it stands (#24835, #34699).
 fn heal_beside_empty(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool], alpha: usize, step: usize) -> Region {
     let n = dst.ch;
     let empty = |i: usize| dst.data[i * n + alpha] <= 0.0;
@@ -348,7 +349,12 @@ fn heal_beside_empty(fmt: &PixelFormat, src: &Region, dst: &Region, mask: &[bool
                 }
             }
         }
-        if !beside_pixels {
+        if beside_pixels {
+            // An empty target has no coverage to match: the donor's own stays there, also beside faint pixels.
+            for i in part.iter().filter(|i| empty(**i)).map(|i| i * n + alpha) {
+                healed.data[i] = src.data[i];
+            }
+        } else {
             for i in part.iter().map(|i| i * n) {
                 healed.data[i..i + n].copy_from_slice(&src.data[i..i + n]);
             }
