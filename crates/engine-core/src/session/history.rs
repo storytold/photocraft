@@ -144,6 +144,9 @@ impl Session {
                 snapshots.insert(at, crate::history_cmds::Snapshot { id, name, doc, layers });
                 // The document is unchanged: a view-only change that keeps a clean document clean.
                 st.bump_view_revision(st.at_saved_revision());
+                // The snapshot's pixels count against the History & Cache memory budget again, which may have been
+                // lowered while it was deleted.
+                st.trim_history();
                 true
             }
             DeletedRows::States { history, state } => {

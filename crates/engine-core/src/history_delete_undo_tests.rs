@@ -392,3 +392,53 @@ fn undo_after_deleting_a_state_brings_back_the_channel_view_of_its_step() {
         assert_eq!(channel_view(&s), channel_view(&kept), "{undone} undone: the state after it");
     }
 }
+
+/// Review of #34317: the History & Cache memory budget was lowered while a snapshot deletion was held. The snapshot's
+/// pixels count against it again once Undo brings it back, and Undo trims the list to it: a trim right after drops
+/// nothing more.
+#[test]
+fn undo_of_a_snapshot_deletion_keeps_the_memory_budget() {
+    let mut s = crate::session();
+    s.execute("file.new", json!({"width": 64, "height": 64, "background": "white"})).unwrap();
+    s.execute("filter.noise.addNoise", json!({"amount": 25, "distribution": "uniform", "monochromatic": true, "seed": 3})).unwrap();
+    let snap = s.execute("history.newSnapshot", json!({})).unwrap()["snapshot"].as_u64().unwrap();
+    // The noise state goes, so only the snapshot holds its pixels.
+    s.execute("edit.undo", json!({})).unwrap();
+    for _ in 0..4 {
+        s.execute("image.adjustments.invert", json!({})).unwrap();
+    }
+    s.execute("history.deleteSnapshot", json!({"snapshot": snap})).unwrap();
+    let st = s.active_mut().unwrap();
+    // As a lower History & Cache budget applies: `prefs` sets it and trims each document. Without the snapshot the list
+    // fits it.
+    let without = st.memory_bytes();
+    st.history.max_bytes = without;
+    assert_eq!(st.trim_history(), 0, "the list fits without the snapshot");
+    s.execute("edit.undo", json!({})).unwrap();
+    let st = s.active_mut().unwrap();
+    assert!(st.snapshots().iter().any(|sn| sn.id == snap), "the snapshot is back");
+    assert_eq!(st.trim_history(), 0, "Undo already trimmed the list to the budget");
+    assert!(st.memory_bytes() <= without || st.history.entries().len() == 1, "within the budget, or nothing left to drop");
+}
+
+/// Review of #34317: an action whose only step deletes the current state (non-linear history, so the document stays
+/// as it was) makes no state, and Undo right after it still takes the deletion back.
+#[test]
+fn undo_after_an_action_that_only_deletes_the_current_state_brings_it_back() {
+    let mut s = session(4, true);
+    let before = row_ids(&s);
+    play(&mut s, vec![("history.deleteState", json!({}))]);
+    assert_ne!(row_ids(&s), before, "the state is gone");
+    assert!(s.active().unwrap().history.is_deleted(), "the deletion is held after the action");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(row_ids(&s), before, "the deleted row is back with its id and label");
+}
+
+/// Review of #34317: an action that deletes a state and then makes steps that leave the document as it was makes no
+/// state; those steps forgot the deletion, so it is not held after the action either.
+#[test]
+fn a_deletion_later_steps_of_the_action_forgot_stays_forgotten() {
+    let mut s = session(4, true);
+    play(&mut s, vec![("history.deleteState", json!({"state": 2})), ("image.adjustments.invert", json!({})), ("image.adjustments.invert", json!({}))]);
+    assert!(!s.active().unwrap().history.is_deleted(), "no deletion is held after the action");
+}

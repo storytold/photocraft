@@ -277,6 +277,11 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
                 Arc::make_mut(&mut doc).canvas_state = canvas_state;
             }
             *st.doc_mut() = doc;
+            // The list goes back to the boundary's. A History panel deletion it held that a later step of the action
+            // forgot stays forgotten: Undo must not take it back after the action.
+            if !st.history.is_deleted() {
+                let _ = history.take_deleted();
+            }
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
             st.coalesce = before.coalesce.clone();
