@@ -112,6 +112,25 @@ export APPIMAGE="$TMP/another version.AppImage"
 "$APPDIR/AppRun" >/dev/null
 grep -Fxq "$expected_wrapper" "$DESKTOP" || fail "wrapper argument mistaken for managed executable"
 
+# An invalid boolean in a shipped key is repaired, not kept as a customization.
+sed -i 's|^StartupNotify=.*|StartupNotify=ture|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+grep -Fxq 'StartupNotify=false' "$DESKTOP" || fail "invalid StartupNotify value preserved"
+grep -q '^StartupNotify=ture' "$DESKTOP" && fail "invalid StartupNotify value kept"
+
+# Whitespace after "=" is valid in a desktop entry: a customization, kept.
+sed -i 's|^StartupNotify=.*|StartupNotify= true|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+grep -Fxq 'StartupNotify= true' "$DESKTOP" || fail "spaced StartupNotify customization lost"
+sed -i 's|^Terminal=.*|Terminal= true|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+grep -Fxq 'Terminal= true' "$DESKTOP" || fail "spaced Terminal customization lost"
+sed -i 's|^StartupNotify=.*|StartupNotify= ture|; s|^StartupNotify= true|StartupNotify= ture|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+grep -Fxq 'StartupNotify=false' "$DESKTOP" || fail "spaced invalid StartupNotify preserved"
+sed -i 's|^Terminal=.*|Terminal=false|' "$DESKTOP"
+"$APPDIR/AppRun" >/dev/null
+
 # Existing launchers from before snapshots: bootstrap without losing edits.
 rm -f "$XDG_DATA_HOME/applications/.$APP_ID.generated"
 cp "$DESKTOP" "$TMP/legacy.desktop"

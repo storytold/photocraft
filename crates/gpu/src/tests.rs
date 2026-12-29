@@ -260,6 +260,24 @@ fn sixteen_bit_masks_upload_at_two_bytes_per_pixel() {
     assert_eq!(convert_tile(&s, None, k16, c).get(..2), Some(f32_to_f16(1.0).to_le_bytes().as_slice()));
 }
 
+#[test]
+fn convert_tiles_matches_each_shared_coordinate_on_the_row_path() {
+    // RGB without alpha forces convert_tile to read the surface at the supplied coordinate.
+    let mut s = Surface::new(PixelFormat { alpha: false, ..PixelFormat::RGBA8 });
+    let area = Rect::new(2 * TILE_SIZE, 2 * TILE_SIZE, 5 * TILE_SIZE, 3 * TILE_SIZE);
+    s.fill_rect(area, &[0.2, 0.4, 0.6]);
+    let tiles = area.tiles().map(|c| (c, s.tile(c).unwrap().clone())).collect();
+    let kind = TexKind::Rgba8;
+    let converted = convert_tiles(&s, tiles, kind, |groups, bytes| {
+        let (_, coords) = &groups[0];
+        assert_eq!(coords.len(), 3);
+        for &c in coords {
+            assert!(bytes[0] == convert_tile(&s, s.tile(c), kind, c), "wrong tile bytes at {c:?}");
+        }
+    });
+    assert_eq!(converted, 1);
+}
+
 /// #1774: a solid fill shares one tile across every coordinate; it is converted once, and
 /// every coordinate (shared or not) still gets exactly the bytes `convert_tile` gives it, at
 /// every depth and texture kind.
@@ -287,9 +305,12 @@ fn convert_tiles_converts_each_distinct_tile_once() {
         let mut seen = Vec::new();
         let converted = convert_tiles(&s, tiles, kind, |groups, bytes| {
             for ((t, cs), bytes) in groups.iter().zip(bytes) {
+                // All coordinates share the same tile. Use the last as the reference because conversion uses the first.
+                let &reference = cs.last().expect("a tile group has at least one coordinate");
+                let expected = convert_tile(&s, Some(t), kind, reference);
                 for &c in cs {
                     assert!(s.tile(c).is_some_and(|own| Arc::ptr_eq(own, t)), "{fmt:?} {c:?}");
-                    assert_eq!(bytes, convert_tile(&s, Some(t), kind, c).as_slice(), "{fmt:?} {c:?}");
+                    assert_eq!(bytes, expected.as_slice(), "{fmt:?} {c:?}");
                     seen.push(c);
                 }
             }

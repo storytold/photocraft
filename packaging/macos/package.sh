@@ -16,6 +16,8 @@ set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
 HERE="$ROOT/packaging/macos"
+# shellcheck source=dmg.sh
+. "$HERE/dmg.sh"
 
 ARCH=universal
 SKIP_BUILD=0
@@ -63,11 +65,25 @@ fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
+case "$ARCH" in
+  universal) want_archs="arm64 x86_64" ;;
+  aarch64)   want_archs="arm64" ;;
+  x86_64)    want_archs="x86_64" ;;
+esac
 for bin in photocraft photocraft-cli; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  if [[ "${#inputs[@]}" -eq 1 ]]; then
+    cp "${inputs[0]}" "$WORK/bin/$bin"
+  else
+    lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  fi
   lipo -info "$WORK/bin/$bin"
+  have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+  if [[ "$have_archs" != "$want_archs" ]]; then
+    echo "error: $bin architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+    exit 1
+  fi
 done
 
 # ---- signing helpers ---------------------------------------------------------------------------
@@ -137,6 +153,10 @@ sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
+# `codesign --verify --strict` rejects Finder info and resource forks in a bundle (#3034), and `cp`
+# copies extended attributes, so a local checkout can bring them in on the icon or a licence.
+# Apple's xattr: a Homebrew `xattr` earlier on PATH has no -r.
+/usr/bin/xattr -cr "$APP"
 
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
 # The bundled CLI is nested executable code; sign it before sealing the app bundle.
@@ -162,15 +182,18 @@ ln -s /Applications "$STAGE/Applications"
 mkdir -p "$STAGE/.background"
 cp "$HERE/dmg/background.tiff" "$STAGE/.background/background.tiff"
 cp "$HERE/dmg/dmg-layout.DS_Store" "$STAGE/.DS_Store"
-rm -f "$DMG" "$WORK/raw.dmg"
-# makehybrid + convert builds the image without attaching a device, unlike `create -srcfolder`,
-# which is flaky on CI runners ("Resource busy") and hangs in sandboxed sessions.
+rm -f "$DMG"
+# `hdiutil create -srcfolder` writes the files as they are. `makehybrid -hfs` gave every file a
+# com.apple.FinderInfo (a Finder location of -1,-1), which `codesign --verify --strict` rejects on
+# the app in the image and on a copy installed from it (#3034; the sibling apps made the same
+# change in storytold/pdfcraft#823 and storytold/vectorcraft#1121). `create` attaches a device
+# while it copies: see hdiutil_retry in dmg.sh for CI and sandboxes.
 # The volume name has no version: .DS_Store finds the background through an alias that includes it.
-hdiutil makehybrid -hfs -hfs-volume-name "PhotoCraft" -hfs-openfolder "$STAGE" -o "$WORK/raw.dmg" "$STAGE"
-hdiutil convert "$WORK/raw.dmg" -format UDZO -imagekey zlib-level=9 -o "$DMG"
-rm -f "$WORK/raw.dmg"
+hdiutil_retry create create -srcfolder "$STAGE" -volname "PhotoCraft" -fs HFS+ -format UDZO -imagekey zlib-level=9 -ov "$DMG"
 sign "$DMG"
 codesign --verify --strict --verbose=2 "$DMG"
+# Before notarizing: the app in the image must still pass --strict, so this can't regress unseen.
+check_dmg_app "$DMG" PhotoCraft.app
 if [[ "$NOTARIZE" = 1 ]]; then
   notarize "$DMG"
   staple "$DMG"
@@ -193,6 +216,13 @@ ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # Gatekeeper looks the notarization up online when a quarantined copy first runs.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
 
-"$WORK/bin/photocraft-cli" --version
+HOST_ARCH="$(uname -m)"
+if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$HOST_ARCH" = arm64 ) || ( "$ARCH" = x86_64 && "$HOST_ARCH" = x86_64 ) ]]; then
+  "$WORK/bin/photocraft-cli" --version
+elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+  arch -x86_64 "$WORK/bin/photocraft-cli" --version
+else
+  warn "macOS: skipped photocraft-cli --version (cannot execute $ARCH binary on $HOST_ARCH host without Rosetta)"
+fi
 echo "==> done (check the artifacts as shipped with packaging/macos/verify.sh --arch $ARCH)"
 ls -lh "$DMG" "$CLI_ZIP"

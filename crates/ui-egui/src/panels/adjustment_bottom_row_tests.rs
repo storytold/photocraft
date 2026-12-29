@@ -156,16 +156,35 @@ fn holding_view_previous_state_shows_the_settings_found() {
     assert_eq!(steps(&h), before, "nothing recorded");
 }
 
-/// Delete removes the adjustment layer in one undo step.
+/// Delete asks first, as the Layers panel's trash button does (#20725): the layer stays until the question is
+/// confirmed, then goes in one undo step.
 #[test]
-fn delete_removes_the_layer_in_one_step() {
+fn delete_asks_first_and_removes_the_layer_in_one_step() {
     let mut h = harness("Curves");
     let id = active(&h);
     let before = steps(&h);
     h.get_by_role_and_label(Role::Button, "Delete layer").click();
     h.run_steps(4);
+    let question = crate::dialogs::alerts::prompt_tagged::<crate::dialogs::delete_layer_prompt::PendingDelete>(h.state()).expect("Delete asks first");
+    assert!(h.state().session.active().unwrap().doc.layer(id).is_some(), "the layer stays until confirmed");
+    let ctx = h.ctx.clone();
+    crate::dialogs::confirm(h.state_mut(), &ctx, question).unwrap();
     assert!(h.state().session.active().unwrap().doc.layer(id).is_none(), "the layer is gone");
     assert_eq!(steps(&h), before + 1, "one history step");
     h.state_mut().run("edit.undo", json!({})).unwrap();
     assert!(h.state().session.active().unwrap().doc.layer(id).is_some(), "one Undo brings it back");
+}
+
+/// With the delete confirmation turned off, Delete removes the layer at once.
+#[test]
+fn delete_without_confirmation_removes_the_layer_at_once() {
+    let mut h = harness("Curves");
+    let id = active(&h);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.dialogs.insert(crate::dialogs::delete_layer_prompt::PREF.into(), json!({"skip": true}));
+    });
+    h.get_by_role_and_label(Role::Button, "Delete layer").click();
+    h.run_steps(4);
+    assert!(h.state().framework.dialogs.is_empty(), "nothing asked");
+    assert!(h.state().session.active().unwrap().doc.layer(id).is_none(), "the layer is gone");
 }

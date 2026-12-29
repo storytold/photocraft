@@ -1,7 +1,7 @@
 //! #12935: the Quick Selection tool's canvas menu lists the reference application's rows, the
 //! same two menus as the Object Selection tool (#12866): with a selection, no Distort or
 //! Perspective and Delete and Fill Selection after the fills; with none, the layer menu. The
-//! marquees' and lassos' menus are unchanged.
+//! marquee, lasso and Patch tools open the same layer menu (#10835).
 
 use egui::Modifiers;
 use egui_kittest::Harness;
@@ -9,7 +9,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 
 use super::tests::{app, harness, labels, open_here, right_click};
-use super::{NO_SELECTION_MENU, SELECTION_MENU, rows};
+use super::{COUNT_MENU, MEASURED_SELECTION_MENU, NO_SELECTION_MENU, rows};
 use crate::PhotocraftApp;
 use crate::state::Tool;
 
@@ -55,7 +55,7 @@ fn with_a_selection_the_menu_lists_the_reference_rows() {
         shown(&entries),
         menu(
             "Deselect · Select Inverse · Feather… · Select and Mask… ― Save Selection… · Make Work Path… ― Layer Via Copy · Layer Via Cut · \
-             New Layer… ― Free Transform · Transform Selection ― Fill… · Stroke… · Content-Aware Fill… · Delete and Fill Selection ― \
+             New Layer… ― Free Transform · Transform Selection ― Fill… · Stroke… · Content-Aware Fill… · AI Fill… · Delete and Fill Selection ― \
              Last Filter ― Fade…"
         )
     );
@@ -106,7 +106,7 @@ fn every_quick_selection_row_runs_a_known_command() {
 }
 
 #[test]
-fn the_other_selection_tools_keep_their_menus() {
+fn the_marquee_lasso_and_patch_tools_open_the_layer_menu_over_a_pixel_layer_with_nothing_selected() {
     let tools = [
         Tool::RectMarquee,
         Tool::EllipseMarquee,
@@ -115,20 +115,46 @@ fn the_other_selection_tools_keep_their_menus() {
         Tool::Lasso,
         Tool::PolygonLasso,
         Tool::MagneticLasso,
+        Tool::Patch,
         // The Magic Wand has its own menus (#11783, wand_menu_tests).
     ];
     for tool in tools {
-        for (selection, menu) in [(true, SELECTION_MENU), (false, NO_SELECTION_MENU)] {
-            let mut app = app();
+        // #19566 (later) gives these tools the measured selection table (canvas_selection_menu_order_tests).
+        // #10835: with nothing selected, a pixel layer gets the layer menu, the Background keeps its rows.
+        for (selection, pixel, menu) in [(true, false, MEASURED_SELECTION_MENU), (false, true, COUNT_MENU), (false, false, NO_SELECTION_MENU)] {
+            let mut app = if pixel { pixel_layer(&[]) } else { app() };
             if selection {
-                app.run("select.all", json!({})).unwrap();
+                app.run("select.rect", json!({"x": 20, "y": 20, "width": 8, "height": 8})).unwrap();
             }
             app.ui.tool = tool;
+            // Outside the selection: inside it the Patch tool has a menu of its own.
             assert!(open_here(&mut app, tool, [10.0, 10.0]), "{tool:?}");
             let open_rows = rows(app.ui.canvas_tool_menu.as_ref().unwrap());
-            assert_eq!(labels(open_rows), labels(menu), "{tool:?}, selection {selection}");
+            assert_eq!(labels(open_rows), labels(menu), "{tool:?}, selection {selection}, pixel layer {pixel}");
         }
     }
+}
+
+/// The layer menu's rows act on the active layer: once another layer is active, a row still on
+/// screen must not run on it, and the menu closes.
+#[test]
+fn the_layer_menu_does_not_act_on_a_layer_made_active_after_it_opened() {
+    let mut app = pixel_layer(&[]);
+    let clicked = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let other = app.session.active().unwrap().active_layer.unwrap();
+    app.run("layer.select", json!({"layer": clicked.0})).unwrap();
+    app.ui.tool = Tool::RectMarquee;
+    assert!(open_here(&mut app, Tool::RectMarquee, [10.0, 10.0]));
+    let menu = app.ui.canvas_tool_menu.clone().unwrap();
+    assert!(super::available(&app, &menu, "layer.delete"));
+    super::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_some(), "the menu stays open over its own layer");
+
+    app.run("layer.select", json!({"layer": other.0})).unwrap();
+    assert!(!super::available(&app, &menu, "layer.delete"));
+    super::close_stale(&mut app);
+    assert!(app.ui.canvas_tool_menu.is_none());
 }
 
 /// CodeRabbit on #14668: the issue did not measure the no-selection menu over a Background, type

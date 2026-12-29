@@ -6,7 +6,9 @@ use super::{Document, EngineError, Layer, LayerContent, LayerId, LayerMask, Resu
 /// (a Photoshop action plays it without complaint).
 const ALREADY_THERE: &str = "the layer is already at the front or back";
 
-/// Is layer `id` already as far as Arrange can take it in direction `dir` (up when positive)? True
+const CANNOT_MOVE: &str = "layer can't move further";
+
+/// Is layer `id` already as far as it can go among its siblings in direction `dir` (up when positive)? True
 /// at the top or bottom of its stack, or just above the Background, which stays at the bottom. The
 /// Background itself is not: arranging it is refused outright.
 pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
@@ -28,43 +30,313 @@ pub(crate) fn arrange_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
     if dir > 0 { idx.saturating_add(1) >= len } else { idx <= floor }
 }
 
+/// Is layer `id` already as far as Bring Forward (`dir` positive) or Send Backward can take it? Not
+/// asked of the Background, which is refused outright.
+pub(crate) fn one_row_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
+    doc.path_of(id).is_some() && !doc.is_background(id) && !matches!(one_row_slot(doc, &[id], dir), OneRow::To(..))
+}
+
+/// What Bring Forward or Send Backward does with the layer that leads: see [`one_row_slot`].
+enum OneRow {
+    /// It lands in the group at this path (empty for the document), at this index, both once it is taken out.
+    To(photocraft_doc::LayerPath, usize),
+    /// It is at an end already: of the document, right above the Background or of a frame.
+    AtEnd,
+    /// Send Backward can't take it further: a filter layer would land in a clip group whose base is the Background,
+    /// and there is no place below that.
+    Refused,
+}
+
+/// The layer that leads when `block` (bottom to top) moves up (`dir` positive) or down: the topmost or the lowest.
+fn lead(block: &[LayerId], dir: i32) -> Option<LayerId> {
+    if dir > 0 { block.last() } else { block.first() }.copied()
+}
+
+/// Where Bring Forward or Send Backward puts the leading layer of `block` (bottom to top; one layer alone, or the
+/// selected ones that move together), one visible row of the Layers panel on. It enters an open group or artboard at
+/// the near end and leaves its own from the last row. A closed group is one row, and so is one that can't take the
+/// layers: a frame, which holds only its image, any group for an artboard, or one the deepest subtree of the block
+/// would nest too deep in. [`OneRow::AtEnd`] at the ends of the document, above the Background and at the ends of a
+/// frame.
+///
+/// Send Backward with a filter layer: when the layer right above the landing place is clipped, the filter would land
+/// in that clip group, and [`crate::clip_group::settle`] would lift it above the group again (#11408). It lands below
+/// the clip group's base instead, so it passes the whole clip group as Bring Forward does, and is [`OneRow::Refused`]
+/// when that base is the Background. This is so on leaving a clipped group with a filter layer in the block, and on
+/// passing a clipped layer with a filter layer in the block: one that leads it when the block is already together
+/// (with layers still to gather, the others come to it where it is), or one above the leading layer, which the
+/// block's gathering puts above it.
+fn one_row_slot(doc: &Document, block: &[LayerId], dir: i32) -> OneRow {
+    lead(block, dir).and_then(|id| lead_slot(doc, block, id, dir > 0)).unwrap_or(OneRow::AtEnd)
+}
+
+/// [`one_row_slot`] for its leading layer `id`, moving up when `up`; `None` at an end.
+fn lead_slot(doc: &Document, block: &[LayerId], id: LayerId, up: bool) -> Option<OneRow> {
+    let path = doc.path_of(id)?;
+    let layer = doc.layer_at(&path)?;
+    let (&idx, parent) = path.split_last()?;
+    let next = if up { idx.checked_add(1)? } else { idx.wrapping_sub(1) };
+    let mut beside = parent.to_vec();
+    beside.push(next);
+    let is_filter = |id: &LayerId| doc.layer(*id).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
+    let Some(row) = doc.layer_at(&beside) else {
+        let (&group, out) = parent.split_last()?;
+        let in_frame = (1..path.len()).filter_map(|n| doc.layer_at(path.get(..n)?)).any(|g| g.frame.is_some());
+        if in_frame {
+            return None;
+        }
+        if !up
+            && block.iter().any(is_filter)
+            && let Some(below) = below_clip_group(doc, out, group)
+        {
+            return Some(below);
+        }
+        return Some(OneRow::To(out.to_vec(), group.saturating_add(usize::from(up))));
+    };
+    if doc.is_background(row.id) {
+        return None;
+    }
+    let deepest = block.iter().filter_map(|&id| doc.layer(id)).map(crate::layer_place::subtree_depth).max().unwrap_or(0);
+    let fits = beside.len().saturating_add(deepest) <= photocraft_doc::MAX_GROUP_DEPTH;
+    Some(match &row.content {
+        LayerContent::Group(g) if g.expanded && row.frame.is_none() && layer.artboard().is_none() && fits => {
+            // Taking the layer out moves the group above it down by one.
+            beside.pop();
+            beside.push(if up { idx } else { next });
+            OneRow::To(beside, if up { 0 } else { g.children.len() })
+        }
+        // The filter layers of the block come above its leading layer, so one that doesn't lead passes the clip group
+        // whether or not the block is together; one that leads does only when it is, or it stays above it as before.
+        _ => (!up && block.iter().any(is_filter) && (!is_filter(&id) || is_together(doc, block)))
+            .then(|| below_clip_group(doc, parent, next))
+            .flatten()
+            .unwrap_or_else(|| OneRow::To(parent.to_vec(), next)),
+    })
+}
+
+/// Whether the layers of `block` (bottom to top) sit directly on each other, so there is nothing to gather. A filter
+/// layer also sits on the layer below it when only clipped layers are between them: it can't get any closer.
+fn is_together(doc: &Document, block: &[LayerId]) -> bool {
+    let above = |id: LayerId| crate::clip_group::place(doc, id, 1).and_then(|(_, above)| above);
+    block.windows(2).all(|pair| {
+        let is_filter = doc.layer(pair[1]).is_some_and(|l| matches!(l.content, LayerContent::Filter(_)));
+        let mut next = above(pair[0]);
+        while let Some(id) = next.filter(|&id| is_filter && id != pair[1] && doc.layer(id).is_some_and(|l| l.clipped)) {
+            next = above(id);
+        }
+        next == Some(pair[1])
+    })
+}
+
+/// Send Backward of a filter layer to right below the layer at index `above` of the list at path `list`: below the base
+/// of the clip group that layer is clipped in, or refused when that base is the Background or there is none. `None` when
+/// that layer isn't clipped, so the filter lands right below it.
+fn below_clip_group(doc: &Document, list: &[usize], above: usize) -> Option<OneRow> {
+    let mut path = list.to_vec();
+    path.push(above);
+    let row = doc.layer_at(&path).filter(|l| l.clipped)?;
+    let base = crate::clip_group::base_of(doc, row.id).filter(|&base| !doc.is_background(base));
+    // The layer is taken from above the base (in this list or a group above it): the base keeps its index.
+    let at = base.and_then(|base| doc.path_of(base)).and_then(|path| path.last().copied());
+    Some(at.map_or(OneRow::Refused, |at| OneRow::To(list.to_vec(), at)))
+}
+
+/// Bring Forward (`dir` positive) or Send Backward of the leading layer of `block`: see [`one_row_slot`].
+fn move_one_row(doc: &mut Document, block: &[LayerId], dir: i32) -> Result<()> {
+    let (OneRow::To(group, idx), Some(id)) = (one_row_slot(doc, block, dir), lead(block, dir)) else {
+        return Err(EngineError::Other(CANNOT_MOVE.into()));
+    };
+    let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let list = if group.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&group).and_then(Layer::children_mut) };
+    let list = list.ok_or(EngineError::NoLayer(id))?;
+    list.insert(idx.min(list.len()), layer);
+    Ok(())
+}
+
+/// Is layer `id` already as far as Bring to Front (`dir` positive) or Send to Back can take it?
+pub(crate) fn front_or_back_at_end(doc: &Document, id: LayerId, dir: i32) -> bool {
+    doc.path_of(id).is_some() && front_or_back_parent(doc, id, dir).is_none()
+}
+
+/// The path of the group Bring to Front or Send to Back puts layer `id` at the end of, empty for
+/// the document itself; `None` when it is at the end already. A layer goes to the end of its own
+/// group and from there one group further out with each use, an artboard counting as a group. A
+/// group goes to the end of the document at once (#27025). A frame keeps its image.
+fn front_or_back_parent(doc: &Document, id: LayerId, dir: i32) -> Option<photocraft_doc::LayerPath> {
+    let path = doc.path_of(id)?;
+    let (_, parent) = path.split_last()?;
+    let at_end = arrange_at_end(doc, id, dir);
+    let in_frame = doc.layer_at(parent).is_some_and(|g| crate::frame_cmds::frame_of(doc, g.id).is_some());
+    if parent.is_empty() || in_frame {
+        return (!at_end).then(|| parent.to_vec());
+    }
+    if doc.layer_at(&path).is_some_and(|l| l.frame.is_none() && matches!(l.content, LayerContent::Group(_))) {
+        return Some(Vec::new());
+    }
+    let out = parent.split_last().map_or(parent, |(_, out)| out);
+    Some(if at_end { out } else { parent }.to_vec())
+}
+
+/// Bring to Front (`dir` positive) or Send to Back of layer `id`, never below the Background.
+fn move_to_front_or_back(doc: &mut Document, id: LayerId, dir: i32) -> Result<()> {
+    let parent = front_or_back_parent(doc, id, dir).ok_or_else(|| EngineError::Other(ALREADY_THERE.into()))?;
+    let floor = usize::from(parent.is_empty() && crate::background_cmds::background_id(doc).is_some());
+    // `parent` holds the layer now, directly or deeper, so taking it out leaves the path valid.
+    let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+    let list = if parent.is_empty() { Some(&mut *doc.layers) } else { doc.layer_at_mut(&parent).and_then(Layer::children_mut) };
+    let list = list.ok_or(EngineError::NoLayer(id))?;
+    list.insert(if dir > 0 { list.len() } else { floor }, layer);
+    Ok(())
+}
+
+/// Whether an Arrange command would leave the layers it acts on where they are. `delta` as in [`arrange`].
+pub(crate) fn arrange_moves_nothing(s: &Session, p: &Value, delta: i32) -> bool {
+    let (Some(d), Ok(block)) = (s.active(), arranged_layers(s, p)) else { return false };
+    match (block.as_slice(), delta) {
+        (&[id], i32::MAX | i32::MIN) => front_or_back_at_end(&d.doc, id, delta.signum()),
+        (&[id], _) => one_row_at_end(&d.doc, id, delta),
+        (_, i32::MIN) => holds_lowest_layer(&d.doc, &block),
+        (_, 1) => !matches!(one_row_slot(&d.doc, &block, 1), OneRow::To(..)),
+        // Where the leading layer can't move down it stays, and the others still come to it.
+        (_, -1) => matches!(one_row_slot(&d.doc, &block, -1), OneRow::Refused) && is_together(&d.doc, &block),
+        _ => false,
+    }
+}
+
+/// Moves the layers one step up or down (`delta` 1 or -1), or to the front or back (`i32::MAX` or `i32::MIN`).
 pub(super) fn arrange(s: &mut Session, p: &Value, label: &str, delta: i32) -> Result<Value> {
-    let id = layer_param(s, p)?;
+    let block = arranged_layers(s, p)?;
     let edited = s.edit(label, |doc, _| {
-        // The Background stays at the bottom: it doesn't move and nothing goes below it.
-        let bg = crate::background_cmds::background_id(doc);
-        if bg == Some(id) {
-            return Err(EngineError::Other("the Background layer can't be moved".into()));
+        let old = doc.clone();
+        match block.as_slice() {
+            &[id] => arrange_one(doc, id, delta)?,
+            _ => arrange_block(doc, &block, delta)?,
         }
-        let steps = match delta {
-            i32::MAX => 10_000,
-            i32::MIN => -10_000,
-            d => d,
-        };
-        let dir = steps.signum();
-        let before = crate::clip_group::Before::read(doc, &[id]);
-        let mut moved = false;
-        for _ in 0..steps.abs() {
-            if !doc.shift(id, dir) {
-                break;
-            }
-            if crate::background_cmds::keep_background_at_bottom(bg, doc).is_err() {
-                doc.shift(id, -dir);
-                break;
-            }
-            moved = true;
-        }
-        if !moved {
-            let end = matches!(delta, i32::MAX | i32::MIN);
-            return Err(EngineError::Other(if end { ALREADY_THERE } else { "layer can't move further" }.into()));
-        }
-        crate::clip_group::settle(doc, &[id], &before, false);
+        let moved = moved_layers(&old, doc, &block, delta);
+        let mut before = crate::clip_group::Before::gathered(&old, &block, &moved);
+        crate::clip_group::release_above_filters(&old, doc, &block, &mut before);
+        crate::clip_group::settle(doc, &moved, &before, false);
         Ok(())
     });
     match edited {
         Err(EngineError::Other(m)) if m == ALREADY_THERE => Ok(json!({"moved": false})),
         r => r.map(|_| Value::Null),
     }
+}
+
+/// The layers of `block` that left their place: all but the leading ones that were at the end already.
+fn moved_layers(old: &Document, new: &Document, block: &[LayerId], delta: i32) -> Vec<LayerId> {
+    let ahead = if delta > 0 { 1 } else { -1 };
+    let stayed = |id: &LayerId| crate::clip_group::place(old, *id, ahead) == crate::clip_group::place(new, *id, ahead);
+    let mut from_the_lead = block.to_vec();
+    if delta > 0 {
+        from_the_lead.reverse();
+    }
+    from_the_lead.into_iter().skip_while(stayed).collect()
+}
+
+/// The layers an Arrange command acts on, bottom to top: the selected ones, or the one given by `layer`.
+fn arranged_layers(s: &Session, p: &Value) -> Result<Vec<LayerId>> {
+    let one = layer_param(s, p)?;
+    let doc = &s.active().ok_or(EngineError::NoDocument)?.doc;
+    if !crate::layer_multi_cmds::multi(s, p) {
+        return Ok(vec![one]);
+    }
+    let selected = crate::layer_multi_cmds::selected(s);
+    Ok(if moves_as_block(doc, &selected) { crate::layer_multi_cmds::top_level(doc, &selected) } else { vec![one] })
+}
+
+/// The Background stays at the bottom, and artboards and frames keep their layers: with one of them involved only the
+/// active layer moves.
+fn moves_as_block(doc: &Document, selected: &[LayerId]) -> bool {
+    let bg = crate::background_cmds::background_id(doc);
+    let is_board = |id: LayerId| doc.layer(id).is_some_and(|l| l.artboard().is_some());
+    let one_board = selected.windows(2).all(|pair| doc.artboard_of(pair[0]) == doc.artboard_of(pair[1]));
+    // Asked of the parent: `frame_of` answers a frame with itself, also one inside another frame.
+    let in_frame = |id: LayerId| {
+        let parent = doc.path_of(id).and_then(|path| path.split_last().and_then(|(_, parent)| doc.layer_at(parent)));
+        parent.is_some_and(|parent| crate::frame_cmds::frame_of(doc, parent.id).is_some())
+    };
+    one_board && !selected.iter().any(|&id| bg == Some(id) || is_board(id) || in_frame(id))
+}
+
+fn arrange_one(doc: &mut Document, id: LayerId, delta: i32) -> Result<()> {
+    if crate::background_cmds::background_id(doc) == Some(id) {
+        return Err(EngineError::Other("the Background layer can't be moved".into()));
+    }
+    if matches!(delta, i32::MAX | i32::MIN) {
+        return move_to_front_or_back(doc, id, delta.signum());
+    }
+    move_one_row(doc, &[id], delta)
+}
+
+/// Moves several layers (bottom to top) and leaves them directly above each other: forward the topmost one leads, backward
+/// the lowest. The leading one steps as it does alone, into an open group and out of its own (see [`one_row_slot`]).
+fn arrange_block(doc: &mut Document, block: &[LayerId], delta: i32) -> Result<()> {
+    let &[bottom, .., top] = block else { return Ok(()) };
+    match delta {
+        i32::MAX => put_at_end(doc, block, true)?,
+        i32::MIN if holds_lowest_layer(doc, block) => return Err(EngineError::Other(ALREADY_THERE.into())),
+        i32::MIN => put_at_end(doc, block, false)?,
+        1.. => {
+            // At the top of the document it can't move, and neither does the block.
+            move_one_row(doc, block, 1)?;
+            for &id in block.iter().filter(|&&id| id != top) {
+                let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+                doc.insert_below(Some(top), layer);
+            }
+        }
+        _ => {
+            match one_row_slot(doc, block, -1) {
+                OneRow::To(..) => move_one_row(doc, block, -1)?,
+                OneRow::Refused if is_together(doc, block) => return Err(EngineError::Other(CANNOT_MOVE.into())),
+                // It can't move down, so it stays, and the others still come to it.
+                OneRow::AtEnd | OneRow::Refused => {}
+            }
+            for &id in block.iter().rev().filter(|&&id| id != bottom) {
+                let layer = doc.remove(id).ok_or(EngineError::NoLayer(id))?;
+                doc.insert_above(Some(bottom), layer);
+            }
+        }
+    }
+    crate::layer_multi_cmds::check_group_depth(doc, "Arrange")
+}
+
+/// Moves `block` to the top or bottom of the innermost group that holds all of it, or of the document.
+fn put_at_end(doc: &mut Document, block: &[LayerId], top: bool) -> Result<()> {
+    let group = common_group(doc, block);
+    let floor = lowest_place(doc, group);
+    let layers = block.iter().map(|&id| doc.remove(id).ok_or(EngineError::NoLayer(id))).collect::<Result<Vec<_>>>()?;
+    let siblings = match group {
+        Some(id) => doc.layer_mut(id).and_then(Layer::children_mut).ok_or(EngineError::NoLayer(id))?,
+        None => &mut doc.layers,
+    };
+    let at = if top { siblings.len() } else { floor };
+    siblings.splice(at..at, layers);
+    Ok(())
+}
+
+/// Whether `block` holds the lowest layer that can move in the group or document it is arranged in.
+fn holds_lowest_layer(doc: &Document, block: &[LayerId]) -> bool {
+    let group = common_group(doc, block);
+    let siblings = match group {
+        Some(id) => doc.layer(id).and_then(Layer::children),
+        None => Some(&doc.layers[..]),
+    };
+    siblings.and_then(|list| list.get(lowest_place(doc, group))).is_some_and(|lowest| block.contains(&lowest.id))
+}
+
+/// The lowest index a layer can have in `group` or in the document, where the Background stays below it.
+fn lowest_place(doc: &Document, group: Option<LayerId>) -> usize {
+    usize::from(group.is_none() && crate::background_cmds::background_id(doc).is_some())
+}
+
+/// The innermost group that holds every layer of `block`; `None` for the document itself.
+fn common_group(doc: &Document, block: &[LayerId]) -> Option<LayerId> {
+    let mut parents = block.iter().filter_map(|&id| doc.path_of(id)).map(|path| path[..path.len().saturating_sub(1)].to_vec());
+    let first = parents.next()?;
+    let shared = parents.fold(first, |shared, path| shared.iter().zip(&path).take_while(|(a, b)| a == b).map(|(a, _)| *a).collect());
+    doc.layer_at(&shared).map(|group| group.id)
 }
 
 /// Add (`Some`) or remove (`None`) a layer mask. Adding acts on every selected layer that can take
@@ -87,7 +359,10 @@ fn set_mask_with(s: &mut Session, p: &Value, label: &str, mask: Option<LayerMask
             if mask.is_some() {
                 crate::extra_cmds::background_to_layer_for_mask(doc, *id);
             }
+            // A Pattern Fill's tiles stay where they are when its mask goes or changes (#19912).
+            let anchor = crate::pattern_cmds::fill_anchor(doc, *id);
             doc.layer_mut(*id).ok_or(EngineError::NoLayer(*id))?.mask = mask.clone();
+            crate::pattern_cmds::keep_tiles_in_place(doc, *id, anchor);
         }
         if deselect {
             doc.selection = None;
@@ -180,6 +455,18 @@ pub(crate) fn translate_layer_wrapped(doc: &Document, l: &mut Layer, dx: i32, dy
     {
         m.surface = move_px(&m.surface, mask_wrap);
     }
+    // A video layer moves as a whole: every frame and its original footage, not only the frame the content shows.
+    if let Some(v) = l.video.as_mut() {
+        for f in v.frames.iter_mut().chain(v.original_frames.iter_mut().flatten()) {
+            *f = move_px(f, wrap);
+        }
+    }
+    // A generative layer moves whole: every variation, so picking another one shows it here (#17243).
+    if let Some(g) = l.generative.as_mut() {
+        for v in &mut std::sync::Arc::make_mut(g).variations {
+            *v = move_px(v, wrap);
+        }
+    }
     match &mut l.content {
         LayerContent::Raster(s) => *s = move_px(s, wrap),
         LayerContent::Text(t) => {
@@ -228,35 +515,105 @@ pub(crate) fn layer_copy(doc: &Document, id: LayerId, add_copy: bool) -> Result<
     Ok(dup)
 }
 
+/// Layer › Merge Down: `upper` composited onto the layer right below it, into one raster layer
+/// in that layer's place. From the desktop app ([`Session::start`]) the pair is composited on a
+/// worker with the document locked (#210): on a 1.1-gigapixel storyboard that took 0.2–1.7 s on
+/// the UI thread, long enough on Wayland for the compositor to drop the window.
+pub(super) fn merge_down(s: &mut Session, upper: LayerId) -> Result<Value> {
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    let lower = layer_below(&doc, upper)?;
+    let label = "Merge Down";
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            let below = doc.layer(lower).ok_or(EngineError::NoLayer(lower))?;
+            let above = doc.layer(upper).ok_or(EngineError::NoLayer(upper))?;
+            pixels::merge_down(&doc, below, above)
+        },
+        move |s, merged| {
+            s.edit(label, |doc, active| {
+                // The document was locked while the job ran, so the pair is where it was.
+                if layer_below(doc, upper)? != lower {
+                    return Err(EngineError::Other("the layers changed while they were merged".into()));
+                }
+                let at = doc.path_of(lower).ok_or(EngineError::NoLayer(lower))?;
+                doc.remove(upper);
+                *doc.layer_at_mut(&at).ok_or(EngineError::NoLayer(lower))? = merged;
+                *active = Some(lower);
+                Ok(())
+            })?;
+            Ok(Value::Null)
+        },
+    )
+}
+
+/// The layer right below `id` in its group: the one Merge Down merges it into.
+pub(super) fn layer_below(doc: &Document, id: LayerId) -> Result<LayerId> {
+    let path = doc.path_of(id).ok_or(EngineError::NoLayer(id))?;
+    let Some((&idx, parent)) = path.split_last() else { return Err(EngineError::NoLayer(id)) };
+    if idx == 0 {
+        return Err(EngineError::Other("no layer below to merge into".into()));
+    }
+    let mut below = parent.to_vec();
+    below.push(idx - 1);
+    Ok(doc.layer_at(&below).ok_or(EngineError::NoLayer(id))?.id)
+}
+
 /// Layer › Merge Group (⌘E with a group selected, #3832): the group's visible contents, as they
 /// show, become one pixel layer in its place, named after it. Like Photoshop, the layer keeps the
 /// group's opacity, blend mode (Pass Through becomes Normal), clipping and locks; the group's mask
 /// and style are applied to the pixels.
+///
+/// From the desktop app ([`Session::start`]) the group is composited on a worker with the document
+/// locked, as Merge Down is.
 pub(super) fn merge_group(s: &mut Session, id: LayerId) -> Result<Value> {
-    s.edit("Merge Group", |doc, active| {
-        let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
-        if !group.visible {
-            return Err(EngineError::Other("the group is hidden".into()));
-        }
-        let fmt = doc.pixel_format();
-        let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
-        let mut solo = group.clone();
-        solo.opacity = 1.0;
-        solo.blend = photocraft_doc::BlendMode::Normal;
-        solo.clipped = false;
-        let mut tmp = doc.clone();
-        tmp.layers = vec![solo].into();
-        let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)));
-        merged.id = group.id;
-        merged.opacity = group.opacity;
-        merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };
-        merged.clipped = group.clipped;
-        merged.locks = group.locks;
-        *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = merged;
-        *active = Some(id);
-        Ok(())
-    })?;
-    Ok(json!({ "layer": id.0 }))
+    let doc = s.active().ok_or(EngineError::NoDocument)?.doc.clone();
+    if !doc.layer(id).ok_or(EngineError::NoLayer(id))?.visible {
+        return Err(EngineError::Other("the group is hidden".into()));
+    }
+    let label = "Merge Group";
+    crate::jobs::run(
+        s,
+        label,
+        true,
+        move |ctx| {
+            ctx.progress(0.0, label);
+            merged_group(&doc, id)
+        },
+        move |s, merged| {
+            s.edit(label, |doc, active| {
+                *doc.layer_mut(id).ok_or(EngineError::NoLayer(id))? = merged;
+                *active = Some(id);
+                Ok(())
+            })?;
+            Ok(json!({ "layer": id.0 }))
+        },
+    )
+}
+
+/// Group `id` of `doc` composited into one raster layer, with the group's id, opacity, blend mode,
+/// clipping and locks.
+fn merged_group(doc: &Document, id: LayerId) -> Result<Layer> {
+    let group = doc.layer(id).ok_or(EngineError::NoLayer(id))?.clone();
+    let fmt = doc.pixel_format();
+    let fmt = photocraft_color::PixelFormat::new(fmt.mode, fmt.sample, true);
+    let mut solo = group.clone();
+    solo.opacity = 1.0;
+    solo.blend = photocraft_doc::BlendMode::Normal;
+    solo.clipped = false;
+    let mut tmp = doc.clone();
+    tmp.layers = vec![solo].into();
+    tmp.mark_from_artboard(doc, [id]);
+    let mut merged = Layer::new(group.name.clone(), LayerContent::Raster(pixels::composite_layers_uncropped(&tmp, fmt)?));
+    merged.id = group.id;
+    merged.opacity = group.opacity;
+    merged.blend = if group.blend == photocraft_doc::BlendMode::PassThrough { photocraft_doc::BlendMode::Normal } else { group.blend };
+    merged.clipped = group.clipped;
+    merged.locks = group.locks;
+    Ok(merged)
 }
 
 #[cfg(test)]
@@ -268,6 +625,63 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    use photocraft_doc::{Artboard, BlendMode, Effect, FxCommon, FxPaint, Gradient, Layer, LayerContent, LayerId, StrokeFx, StrokePosition};
+    use photocraft_geom::Rect;
+
+    /// A 40 × 200 canvas whose artboard holds a group (a gradient stroke) over a white rectangle at
+    /// y 170..190. Returns the session and the group's id.
+    fn session_with_group_in_artboard() -> (Session, LayerId) {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 40, "height": 200})).unwrap();
+        let mut group_id = LayerId(0);
+        s.edit("setup", |doc, _| {
+            let mut rect = Layer::raster("rect", doc.pixel_format());
+            rect.surface_mut().unwrap().fill_rect(Rect::new(5, 170, 35, 190), &[1.0, 1.0, 1.0, 1.0]);
+            let gradient = Gradient {
+                stops: vec![(0.0, photocraft_color::Color::BLACK), (1.0, photocraft_color::Color::rgb(151.0 / 255.0, 36.0 / 255.0, 34.0 / 255.0))],
+                angle: 90.0,
+                align: true,
+                ..Gradient::default()
+            };
+            let mut group = Layer::group("group", vec![rect]);
+            group.effects.items = vec![Effect::Stroke(StrokeFx {
+                common: FxCommon::new(BlendMode::Normal, 1.0),
+                size: 5.0,
+                position: StrokePosition::Inside,
+                paint: FxPaint::Gradient(gradient),
+                overprint: false,
+                fill: Default::default(),
+            })];
+            group_id = group.id;
+            let mut board = Layer::group("board", vec![group]);
+            if let LayerContent::Group(g) = &mut board.content {
+                g.artboard = Some(Artboard::new(Rect::new(0, 0, 40, 200)));
+            }
+            doc.layers.clear();
+            doc.layers.push(board);
+            Ok(())
+        })
+        .unwrap();
+        (s, group_id)
+    }
+
+    fn pixel(s: &Session) -> [f32; 4] {
+        photocraft_compose::render(&s.active().unwrap().doc, Rect::from_xywh(20, 170, 1, 1)).px[0]
+    }
+
+    #[test]
+    fn merging_a_group_in_an_artboard_keeps_the_stroke_colours_the_canvas_shows() {
+        let (mut s, group) = session_with_group_in_artboard();
+        let shown = pixel(&s);
+        // Its own frame, not the canvas: the stroke's top edge is dark only over the canvas.
+        assert!(shown[0] > 0.4, "the artboard keeps the stroke's own frame: {shown:?}");
+        s.execute("layer.mergeGroup", json!({ "layer": group.0 })).unwrap();
+        let merged = pixel(&s);
+        for c in 0..3 {
+            assert!((merged[c] - shown[c]).abs() <= 2.0 / 255.0, "channel {c}: merged {merged:?} vs shown {shown:?}");
+        }
+    }
 
     /// #10485: dragging a layer's mask onto a group moves it there, ⌥ copies it (Photoshop). A
     /// layer that has a mask already keeps it unless asked to replace it; one undo puts it back.
@@ -369,3 +783,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "arrange_several_layers_tests.rs"]
+mod arrange_several_layers_tests;

@@ -22,7 +22,8 @@ fn opaque_fill_matches_an_unproven_mask_and_preserves_a_hole() {
         let mut layer = Surface::new(format(ColorMode::Rgb, depth, true));
         layer.fill_rect(bounds, &initial);
         let fill = |surface: &mut Surface, selection: &Surface| {
-            let blend = Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false };
+            let blend =
+                Blend { mode: BlendMode::Normal, opacity: 1.0, keep_alpha: false, restore: false, threshold: false, mask_target: false, opacity_steps: false };
             blend_into(surface, bounds, &Source::Color(color), Some(selection), blend).unwrap();
         };
 
@@ -72,8 +73,8 @@ fn format(mode: photocraft_color::ColorMode, depth: u32, alpha: bool) -> photocr
 #[test]
 fn paste_into_mask_per_tile_matches_the_area_buffer_at_every_depth() {
     use photocraft_color::ColorMode;
-    let bounds = Rect::new(0, 0, 700, 520);
-    let area = Rect::new(37, 21, 637, 497);
+    let bounds = Rect::new(-10, -12, 300, 290);
+    let area = Rect::new(-5, -7, 283, 277);
     for depth in [8, 16, 32] {
         let src = noise(format(ColorMode::Rgb, depth, true), bounds, 1);
         let limit = noise(photocraft_color::PixelFormat::GRAY8, bounds, 2);
@@ -97,7 +98,7 @@ fn paste_into_mask_per_tile_matches_the_area_buffer_at_every_depth() {
 /// the area would not trip it.
 #[test]
 fn paste_into_mask_needs_no_area_sized_buffer() {
-    let area = Rect::new(0, 0, 1024, 768);
+    let area = Rect::new(0, 0, 300, 290);
     let src = noise(photocraft_color::PixelFormat::RGBA8, area, 5);
     let mut mask = noise(photocraft_color::PixelFormat::GRAY8, area, 6);
     crate::allocation::fail_after_for_test(1);

@@ -15,6 +15,13 @@ pub fn full_sweep() -> bool {
 
 /// The workspace's `corpus/` directory.
 pub fn root() -> PathBuf {
+    // Archived test binaries can carry the checkout path of a different CI runner.
+    if let Some(workspace) = std::env::var_os("GITHUB_WORKSPACE").map(PathBuf::from)
+        && workspace.is_absolute()
+        && workspace.join("crates/testkit/Cargo.toml").is_file()
+    {
+        return workspace.join("corpus");
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus")
 }
 

@@ -31,6 +31,8 @@ pub struct Stats {
     pub fx_programs: usize,
     /// Effect-map pixels written (all stages).
     pub fx_pixels: u64,
+    /// Effect-shape pixels read to check that a moved layer's shape moved unchanged with it.
+    pub fx_checked: u64,
     /// Page cells the region spans (each binds only the layer pages it overlaps).
     pub cells: usize,
     /// Layer pages and paged effect maps evicted to stay within the memory budgets.
@@ -123,8 +125,9 @@ pub(crate) type Cell = (i32, i32);
 pub(crate) type ResKey = (LayerId, Role, Cell);
 
 /// Effect maps of a layer: over its whole effect region (`None`), or one page cell of a region
-/// larger than the texture limit.
-pub(crate) type FxKey = (LayerId, Option<Cell>);
+/// larger than the texture limit. A displaced shadow keeps its enabled effect index and
+/// translation in the key so neither another shadow nor a change of light can reuse its shape.
+pub(crate) type FxKey = (LayerId, Option<Cell>, Option<(usize, photocraft_compose::effects::DropShadowOffset)>);
 
 pub(crate) struct CachedPattern {
     pub(crate) fingerprint: u64,
@@ -244,6 +247,8 @@ pub(crate) struct FxEntry {
     pub(crate) shape_key: u64,
     /// Tiles the shape was rendered from (content, mask): damage is their difference.
     pub(crate) tiles: [Option<fx::Tiles>; 2],
+    /// Where those sources were moved from, when the shape is theirs alone (`fx::lineage`).
+    pub(crate) lineage: Option<fx::Lineage>,
     /// Groups: the tiles `shape_key` hashes, by address only (see [`fx::Tiles`]).
     pub(crate) _pin: Vec<std::sync::Weak<Tile>>,
     /// The shape on the CPU (distance fields are computed from it) and on the GPU.

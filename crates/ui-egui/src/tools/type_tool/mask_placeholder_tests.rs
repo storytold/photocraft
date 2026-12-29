@@ -34,6 +34,9 @@ fn app_with(tool: Tool) -> Box<PhotocraftApp> {
     let mut app = new_app();
     app.run("prefs.set", json!({"path": "type.fillNewTypeLayersWithPlaceholder", "value": true})).unwrap();
     app.ui.tool = tool;
+    // The outline comparison uses the same explicit size for the Type and Type Mask tools.
+    let size = app.ui.tool_options.type_size;
+    super::super::defaults::apply_defaults(&mut app, &json!({"size": size}));
     app
 }
 
@@ -82,8 +85,9 @@ fn committing_the_untouched_placeholder_selects_its_outline() {
     assert!(app.ui.text_edit.is_none());
     let got = selection(&app);
     assert!(bounds(&got).is_some_and(|r| r.x1 > r.x0 && r.y1 > r.y0 && r.x1 < 600), "the placeholder alone: {:?}", bounds(&got));
-    // The outline of a type layer made with the same click.
+    // The outline of a type layer made with the same click and the method a Type Mask starts with (#28616).
     let mut text = app_with(Tool::Type);
+    text.ui.tool_options.type_aa = "smooth".into();
     click(&mut text, AT.0, AT.1, Modifiers::NONE);
     let id = text.ui.text_edit.as_ref().unwrap().layer;
     commit(&mut text);

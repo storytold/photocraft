@@ -11,6 +11,8 @@ fn app() -> Box<PhotocraftApp> {
     app.session.execute("file.new", json!({"width": 200, "height": 200})).unwrap();
     app.sync_views();
     app.run("layer.new.layer", json!({})).unwrap();
+    // The shape's contextual task bar (#29033) would take presses meant for the canvas.
+    app.ui.panels.context_task_bar = false;
     app.ui.tool = Tool::Pen;
     app.ui.tool_options.vector_mode = VectorMode::Shape;
     app
@@ -78,7 +80,75 @@ fn refuse_edits(app: &mut PhotocraftApp) {
 }
 
 #[test]
-fn the_first_click_makes_the_shape_layer_right_away() {
+fn pen_owner_keeps_cmyk_inks_when_tool_colors_change() {
+    use photocraft_color::{Color, ColorMode};
+
+    let mut app = app();
+    app.run("image.mode.cmyk", json!({})).unwrap();
+    let cyan = [1.0, 0.0, 0.0, 0.0];
+    let magenta = [0.0, 1.0, 0.0, 0.0];
+    let yellow = [0.0, 0.0, 1.0, 0.0];
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let rgb = [0.2, 0.3, 0.4, 1.0];
+    app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": cyan, "backgroundCmyk": magenta})).unwrap();
+    app.ui.tool_options.shape_fill = true;
+    app.ui.tool_options.stroke_width = 4.0;
+    // The shape tools paint with their own Fill and Stroke colours (#6695), picked as these inks.
+    let own = |app: &mut PhotocraftApp, fill: [f32; 4], stroke: [f32; 4]| {
+        let o = &mut app.ui.tool_options;
+        (o.shape_fill_color, o.shape_fill_cmyk) = (rgb, Some(fill));
+        (o.shape_stroke_color, o.shape_stroke_cmyk) = (rgb, Some(stroke));
+    };
+    own(&mut app, cyan, magenta);
+    let owner = capture_pen_owner(&app).unwrap();
+
+    // A swatch can acquire different native inks while retaining the same displayed RGB.
+    app.run("tools.setColors", json!({"foreground": rgb, "background": rgb, "foregroundCmyk": yellow, "backgroundCmyk": black})).unwrap();
+    own(&mut app, yellow, black);
+    let mut different_inks = owner.clone();
+    different_inks.inks = [Some(yellow), Some(black)];
+    assert_ne!(owner, different_inks, "equal paint targets can carry different native inks");
+    let (fill, stroke) = as_owner(&mut app, &owner, |app| (fill_param(app), stroke_param(app)));
+    let color = |c| json!(Color { mode: ColorMode::Cmyk, c, alpha: 1.0 });
+    assert_eq!(fill, color(cyan));
+    assert_eq!(stroke["color"], color(magenta));
+    assert_eq!(fill_param(&app), color(yellow));
+    assert_eq!(stroke_param(&app)["color"], color(black));
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
+    assert_eq!(app.session.tools.picked_role_cmyk(1), Some(black));
+
+    // A temporary RGB change hides the stored association until its RGB returns.
+    app.session.tools.foreground = [0.8, 0.6, 0.4, 1.0];
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    as_owner(&mut app, &owner, |_| {});
+    assert_eq!(app.session.tools.picked_role_cmyk(0), None);
+    app.session.tools.foreground = rgb;
+    assert_eq!(app.session.tools.picked_role_cmyk(0), Some(yellow));
+}
+
+/// A commit for a path begun on the layer borrows from the pixel pair and gives every pair back as it was, also
+/// when a targeted channel shows its own pair by then (#28469).
+#[test]
+fn a_commit_with_a_channel_targeted_leaves_the_colour_pairs_alone() {
+    let mut app = app();
+    let pair = |app: &PhotocraftApp| [app.session.tools.foreground, app.session.tools.background];
+    let (pixels, single) = ([[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0]], [[0.25, 0.25, 0.25, 1.0], [0.75, 0.75, 0.75, 1.0]]);
+    app.run("tools.setColors", json!({"foreground": pixels[0], "background": pixels[1]})).unwrap();
+    let owner = capture_pen_owner(&app).unwrap();
+    app.run("channel.newSpot", json!({"name": "Ink", "color": "#000000", "solidity": 0})).unwrap();
+    app.run("channel.target", json!({"channel": "Ink"})).unwrap();
+    app.run("tools.setColors", json!({"foreground": single[0], "background": single[1]})).unwrap();
+    as_owner(&mut app, &owner, |app| {
+        app.run("layer.new.layer", json!({})).unwrap();
+        assert_eq!(pair(app), pixels);
+    });
+    assert_eq!(pair(&app), single);
+    app.run("channel.target", json!({"channel": "composite"})).unwrap();
+    assert_eq!(pair(&app), pixels);
+}
+
+#[test]
+fn the_first_click_makes_the_shape_layer_right_away_and_enter_leaves_it() {
     let mut app = app();
     let (before, below) = (steps(&app), app.session.active().unwrap().active_layer.unwrap());
     click(&mut app, 125.0, 25.0);
@@ -92,10 +162,17 @@ fn the_first_click_makes_the_shape_layer_right_away() {
     let st = app.session.active().unwrap();
     let at = |id| st.doc.layers.iter().position(|l| l.id == id);
     assert_eq!(st.active_layer.and_then(at), at(below).map(|i| i + 1), "above the layer that was active");
+
+    key(&mut app, egui::Key::Enter);
+    assert!(app.ui.pen.is_none());
+    let list = shapes(&app);
+    assert_eq!(list.len(), 1);
+    assert_eq!(subpaths(&list[0].1), [(false, vec![[125.0, 25.0]])], "a one-anchor shape layer stays");
+    assert_eq!(steps(&app), before + 1, "finishing adds no step");
 }
 
 #[test]
-fn the_layer_fills_the_open_path_anchor_by_anchor() {
+fn the_layer_fills_the_open_path_anchor_by_anchor_and_closes_with_its_fill() {
     let mut app = app();
     let before = steps(&app);
     triangle(&mut app);
@@ -107,21 +184,22 @@ fn the_layer_fills_the_open_path_anchor_by_anchor() {
     assert_eq!(covered(&sh.path, 165, 35), 1.0, "the triangle is filled before it is closed");
     assert_eq!(covered(&sh.path, 135, 65), 0.0, "and only the triangle");
     assert_eq!(steps(&app), before + 3, "the layer, then one step per further anchor");
-    assert_eq!(undo_label(&app).as_deref(), Some("Edit Shape"));
+    let labels = app.session.active().unwrap().history.entries();
+    assert_eq!(labels[labels.len() - 3..], ["New Shape Layer", "Edit Shape", "Edit Shape"]);
     assert_eq!(draft_len(&app), Some(3));
-}
+    assert!(app.session.active().unwrap().doc.work_path.is_none(), "Shape mode leaves no Work Path");
 
-#[test]
-fn one_click_then_enter_leaves_a_one_anchor_shape_layer() {
-    let mut app = app();
+    // A click on the first anchor closes it.
     click(&mut app, 125.0, 25.0);
-    let before = steps(&app);
-    key(&mut app, egui::Key::Enter);
-    assert!(app.ui.pen.is_none());
+    assert!(app.ui.pen.is_none(), "closing commits");
     let list = shapes(&app);
-    assert_eq!(list.len(), 1);
-    assert_eq!(subpaths(&list[0].1), [(false, vec![[125.0, 25.0]])]);
-    assert_eq!(steps(&app), before, "finishing adds no step");
+    assert_eq!(list.len(), 1, "no second layer");
+    let sh = &list[0].1;
+    assert_eq!(subpaths(sh), [(true, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
+    assert!(sh.fill.is_some());
+    assert_eq!(covered(&sh.path, 165, 35), 1.0);
+    let st = app.session.active().unwrap();
+    assert_eq!(st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| l.name.as_str()), Some("Shape 1"), "the layer is the active one");
 }
 
 #[test]
@@ -142,57 +220,38 @@ fn finishing_with_enter_or_escape_then_clicking_elsewhere_starts_a_new_layer() {
 }
 
 #[test]
-fn clicking_the_first_anchor_closes_the_same_layer_and_keeps_its_fill() {
+fn undo_and_redo_while_drawing_step_the_anchors_then_the_layer() {
     let mut app = app();
-    triangle(&mut app);
-    click(&mut app, 125.0, 25.0);
-    assert!(app.ui.pen.is_none(), "closing commits");
-    let list = shapes(&app);
-    assert_eq!(list.len(), 1, "no second layer");
-    let sh = &list[0].1;
-    assert_eq!(subpaths(sh), [(true, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
-    assert!(sh.fill.is_some());
-    assert_eq!(covered(&sh.path, 165, 35), 1.0);
-    let st = app.session.active().unwrap();
-    assert_eq!(st.active_layer.and_then(|id| st.doc.layer(id)).map(|l| l.name.as_str()), Some("Shape 1"), "the layer is the active one");
-}
-
-#[test]
-fn undo_while_drawing_takes_back_anchors_then_the_layer() {
-    let mut app = app();
-    let layers = app.session.active().unwrap().doc.layers.len();
+    let (before, layers) = (steps(&app), app.session.active().unwrap().doc.layers.len());
     triangle(&mut app);
     menu(&mut app, "edit.undo");
     assert_eq!(draft_len(&app), Some(2), "the draft lost its last anchor");
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0]])], "and so did the layer");
-    // Drawing carries on from the draft.
-    click(&mut app, 175.0, 100.0);
-    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 100.0]])]);
-    menu(&mut app, "edit.undo");
-    menu(&mut app, "edit.undo");
-    assert_eq!(draft_len(&app), Some(1));
-    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0]])]);
-    menu(&mut app, "edit.undo");
-    assert!(app.ui.pen.is_none(), "the draft goes with its layer");
-    assert!(shapes(&app).is_empty());
-    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
-    assert!(!app.ui.status_error, "{}", app.ui.status);
-}
-
-#[test]
-fn redo_while_drawing_brings_the_anchor_back_and_the_draft_follows() {
-    let mut app = app();
-    triangle(&mut app);
-    menu(&mut app, "edit.undo");
-    assert_eq!(draft_len(&app), Some(2));
     menu(&mut app, "edit.redo");
     testing::frame(&mut app);
-    assert_eq!(draft_len(&app), Some(3));
+    assert_eq!(draft_len(&app), Some(3), "Redo brings the anchor back to the draft");
     assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 75.0]])]);
     // It is a live draft still: the next anchor goes into the same layer.
     click(&mut app, 125.0, 75.0);
     assert_eq!(shapes(&app).len(), 1);
     assert_eq!(subpaths(&shapes(&app)[0].1)[0].1.len(), 4);
+    menu(&mut app, "edit.undo");
+    menu(&mut app, "edit.undo");
+    // Drawing carries on from the draft.
+    click(&mut app, 175.0, 100.0);
+    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0], [175.0, 25.0], [175.0, 100.0]])]);
+    // From the keyboard, down to the empty document.
+    let cmd_z = |app: &mut PhotocraftApp| testing::key(app, egui::Key::Z, egui::Modifiers::COMMAND);
+    cmd_z(&mut app);
+    cmd_z(&mut app);
+    assert_eq!(draft_len(&app), Some(1));
+    assert_eq!(subpaths(&shapes(&app)[0].1), [(false, vec![[125.0, 25.0]])]);
+    cmd_z(&mut app);
+    assert!(app.ui.pen.is_none(), "the draft goes with its layer");
+    assert_eq!(steps(&app), before, "and every step with it");
+    assert!(shapes(&app).is_empty());
+    assert_eq!(app.session.active().unwrap().doc.layers.len(), layers);
+    assert!(!app.ui.status_error, "{}", app.ui.status);
 }
 
 #[test]

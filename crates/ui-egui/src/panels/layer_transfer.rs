@@ -20,7 +20,8 @@ use serde_json::json;
 
 use crate::PhotocraftApp;
 use crate::canvas::document_display::CanvasHost;
-use crate::canvas::tools::move_tool::MoveLayerDrag;
+use crate::canvas::tools::move_tool::{LockedRelease, MoveLayerDrag};
+use crate::state::ViewKey;
 
 /// The layers being dragged and where from.
 #[derive(Clone, Debug)]
@@ -35,6 +36,10 @@ struct Transfer {
     /// Destination resolved on release by [`prepare`], carried to [`finish`] so layout/stacking
     /// changes during `extra_windows` cannot redirect an already-cancelled Move.
     prepared_target: Option<(DocId, DropTarget)>,
+    /// A lone Background's drag: what a release back in its own document opens, as if it had never left (#27054).
+    locked: Option<LockedRelease>,
+    /// The layer is the lone Background of its document: [`drop`] copies it only while it still is (#27054).
+    background: bool,
 }
 
 pub(super) fn key() -> egui::Id {
@@ -82,16 +87,19 @@ fn panel_transfer(app: &PhotocraftApp, ctx: &egui::Context) -> Option<Transfer> 
         label: label_of(&source.doc, &layers),
         selection_only: false,
         prepared_target: None,
+        locked: None,
+        background: false,
     })
 }
 
 /// Starts a Move-tool transfer of `layers` from the active document; `grab` is the document point
-/// the drag grabbed.
-fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2]) -> bool {
+/// the drag grabbed. `background`: they are the lone Background. `whole`: the drag moves whole layers although there
+/// is a selection.
+fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [f64; 2], locked: Option<LockedRelease>, background: bool, whole: bool) -> bool {
     let Some(st) = app.session.active() else { return false };
     // Several selected layers move whole; the engine's selected-pixel copy intentionally accepts
     // exactly one raster layer.
-    let selection_only = layers.len() == 1 && st.doc.selection.is_some();
+    let selection_only = !whole && layers.len() == 1 && st.doc.selection.is_some();
     let t = Transfer {
         source: st.doc.id,
         layers: layers.iter().map(|l| l.0).collect(),
@@ -99,6 +107,8 @@ fn begin(app: &PhotocraftApp, ctx: &egui::Context, layers: Vec<LayerId>, grab: [
         label: label_of(&st.doc, &layers),
         selection_only,
         prepared_target: None,
+        locked,
+        background,
     };
     ctx.data_mut(|d| d.insert_temp(key(), t));
     true
@@ -109,20 +119,22 @@ pub fn source(app: &PhotocraftApp, ctx: &egui::Context) -> Option<DocId> {
     transfer(app, ctx).map(|t| t.source)
 }
 
-/// The Move tool's drag, if it moves whole layers.
+/// The Move tool's drag, if another document can take it.
 fn layer_drag(app: &PhotocraftApp) -> Option<MoveLayerDrag> {
     app.canvas_tools.mover.layer_drag()
 }
 
-/// A Move-tool drag of whole layers (not a selection or a floating piece) under way: the document
-/// point it grabbed.
+/// A Move-tool drag that can become a transfer under way, of whole layers (also one pressed outside the
+/// selection, #27053), of the selected pixels, or of a lone Background: the document point it grabbed.
 fn move_drag(app: &PhotocraftApp, ctx: &egui::Context) -> Option<[f64; 2]> {
     let d = layer_drag(app)?;
     let st = app.session.active()?;
     let canvas = CanvasHost::primary(app, app.session.active_index()?).canvas_id();
-    let plain = app.ui.transform.is_none()
+    // The Background is copied only from the document it was grabbed in, also when another one became active meanwhile.
+    let plain = d.background.is_none_or(|(doc, _)| doc == st.doc.id)
+        && app.ui.transform.is_none()
         && craft::ui::canvas_controls::reading::running(ctx, canvas).is_none()
-        && ((st.doc.selection.is_none() && st.floating.is_none()) || d.moves_selection);
+        && ((st.doc.selection.is_none() && st.floating.is_none()) || d.moves_selection || app.move_mods.takes_selection());
     plain.then_some(d.start)
 }
 
@@ -260,11 +272,25 @@ pub fn pointer_if_armed(app: &PhotocraftApp, ctx: &egui::Context) -> Option<egui
 fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) -> bool {
     if transfer(app, ctx).is_none() {
         let Some(grab) = move_drag(app, ctx) else { return false };
-        let Some(active) = app.session.active().and_then(|st| st.active_layer) else { return false };
+        let Some(drag) = layer_drag(app) else { return false };
+        // Auto-Select's marquee may have cleared the selection of a lone Background: the drag still holds it (#27054).
+        let Some(active) = drag.background.map(|(_, layer)| layer).or_else(|| app.session.active()?.active_layer) else { return false };
         if app.session.active_index() == Some(index) {
             return false;
         }
-        let Some(previous) = layer_drag(app).map(|d| d.floating_before) else { return false };
+        // An edit since the press (a control request, say) may have added layers or changed the Background: the grabbed
+        // layer is copied only while it is still the document's only layer. Checked first, so the drag stays a move.
+        if drag.background.is_some() && !app.session.active().is_some_and(|st| is_lone_background(&st.doc, active)) {
+            return false;
+        }
+        // Asked before the Move drag ends below, which forgets it.
+        let whole = app.move_mods.takes_selection();
+        let previous = drag.floating_before;
+        // An ⌥-drag's copy of layers that can't be taken back (another edit came after it, or a background job holds
+        // the history): the drag stays a move in its own document.
+        if crate::move_mods::copy_is_stuck(app) {
+            return false;
+        }
         // An Option-drag of an existing float first drops it and floats a copy. Take that
         // compound start back before restoring the captured float, so document, history and
         // floating revision remain one consistent source state.
@@ -293,24 +319,41 @@ fn arm_move_transfer(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize)
         if let Some(st) = app.session.active_mut() {
             st.floating = previous.map(|f| photocraft_engine::float_cmds::Floating { revision: st.revision, ..f });
         }
-        let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
-        let layers = match app.session.active() {
-            Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
-            _ => vec![active],
+        // The grabbed Background is selected in the source, as a layer Auto-Select picks is: the marquee deselected it,
+        // or it already was deselected at the press.
+        if drag.background.is_some() && app.session.active().is_some_and(|st| !st.is_layer_selected(active)) {
+            let _ = app.run("layer.select", json!({"layer": active.0}));
+        }
+        // The grabbed Background itself, whatever the selection or active layer are after the restore.
+        let layers = if drag.background.is_some() {
+            vec![active]
+        } else {
+            let active = app.session.active().and_then(|st| st.active_layer).unwrap_or(active);
+            match app.session.active() {
+                Some(st) if st.is_layer_selected(active) => st.selected_layers().to_vec(),
+                _ => vec![active],
+            }
         };
-        if !begin(app, ctx, layers, grab) {
+        if !begin(app, ctx, layers, grab, drag.locked, drag.background.is_some(), whole) {
             return false;
         }
     }
     true
 }
 
-pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, index: usize) {
+/// `layer` is the document's only layer and its Background.
+fn is_lone_background(doc: &photocraft_doc::Document, layer: LayerId) -> bool {
+    matches!(doc.layers.as_slice(), [only] if only.id == layer) && doc.is_background(layer)
+}
+
+pub fn over_tab(app: &mut PhotocraftApp, ctx: &egui::Context, view: ViewKey) {
+    let Some(index) = crate::canvas::tabs::document_index(app, view.doc) else { return };
     if !arm_move_transfer(app, ctx, index) {
         return;
     }
-    if app.session.active_index() != Some(index) {
-        app.session.set_active(index);
+    // The tab's own view: a document with two tabs (New Window for Document) shows the hovered one (#16893).
+    if crate::canvas::document_windows::active_key(app) != Some(view) {
+        crate::canvas::document_windows::activate_view(app, view);
     }
     app.jobs.focus = None;
     let status = pointer_status(app, ctx);
@@ -339,7 +382,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
             clear(ctx);
             retire_released_viewports(app, ctx);
         } else if let Some(p) = status.pos
-            && let Some((dest, _)) = target
+            && let Some((_, dest, _)) = target
             && app.session.documents().get(dest).is_some_and(|st| st.doc.id != t.source)
         {
             if t.grab.is_some() {
@@ -353,7 +396,7 @@ pub fn finish(app: &mut PhotocraftApp, ctx: &egui::Context) {
         if let Some(dest) = crate::canvas::tabs::document_index(app, dest_doc) {
             drop(app, ctx, dest, drop_target, status.shift);
         }
-    } else if let Some((dest, at)) = target {
+    } else if let Some((_, dest, at)) = target {
         drop(app, ctx, dest, at.map_or(DropTarget::Frame, DropTarget::Canvas), status.shift);
     }
     clear(ctx);
@@ -378,7 +421,7 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
         return;
     }
     let Some(pos) = status.pos else { return };
-    let Some((dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
+    let Some((view, dest, at)) = target_at_with_viewport(app, pos, status.release_vp) else { return };
     let Some(dest_doc) = app.session.documents().get(dest).map(|st| st.doc.id) else { return };
     if arm_move_transfer(app, ctx, dest) {
         let drop_target = at.map_or(DropTarget::Frame, DropTarget::Canvas);
@@ -388,69 +431,79 @@ pub(crate) fn prepare(app: &mut PhotocraftApp, ctx: &egui::Context) {
                 d.insert_temp(key(), t);
             }
         });
-        if app.session.active_index() != Some(dest) {
-            app.session.set_active(dest);
+        // The pane's or window's own view: one of a document's two views shows the one released over (#16893).
+        if crate::canvas::document_windows::active_key(app) != Some(view) {
+            crate::canvas::document_windows::activate_view(app, view);
         }
         app.jobs.focus = None;
     }
 }
 
-/// Hit-test the main canvas (arranged tiles or single docked document) at root screen point `p`.
-fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+/// A drop target: the view under the pointer, its document's index and the document point there.
+type Target = (ViewKey, usize, Option<[f64; 2]>);
+
+/// Hit-test the main canvas (arranged tiles or the single canvas) at root screen point `p`: the view
+/// there, which need not be its document's front view (#16893).
+fn main_canvas_target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<Target> {
     if crate::jobs_ui::batch_preview_key(app).is_some() || !app.last_canvas_rect.contains(p) {
         return None;
     }
-    // The document point under `p` in the view document `d`'s main canvas showed last, rulers' inset included.
-    let doc_point = |d: usize| -> Option<[f64; 2]> {
-        let view = ToolHost::shown_space(app.ctx(), CanvasHost::main(d).canvas_id())?.view;
+    // The document point under `p` in the view `host` showed last, rulers' inset included.
+    let doc_point = |host: CanvasHost| -> Option<[f64; 2]> {
+        let view = ToolHost::shown_space(app.ctx(), host.canvas_id())?.view;
         let at = view.to_doc(p);
         Some([at.x, at.y])
     };
-    match crate::canvas::arranged_cells(app, app.last_canvas_rect) {
-        Some(cells) => cells.into_iter().find(|(_, r)| r.contains(p)).map(|(d, _)| (d, doc_point(d))),
+    match crate::canvas::document_area::arranged_view_cells(app, app.last_canvas_rect) {
+        Some(cells) => cells.into_iter().find(|(_, _, r)| r.contains(p)).and_then(|(host, d, _)| {
+            let doc = app.session.documents().get(d)?.doc.id;
+            Some((ViewKey { doc, view: host.view }, d, doc_point(host)))
+        }),
+        // The single canvas: the view it shows, which need not be its document's front view (that one may float).
         None => {
-            let d = crate::canvas::document_area::single_canvas_document(app)?;
-            Some((d, doc_point(d)))
+            let key = crate::canvas::document_area::single_canvas_key(app)?;
+            let d = crate::canvas::tabs::document_index(app, key.doc)?;
+            Some((key, d, doc_point(CanvasHost { view: key.view, ..CanvasHost::main(d) })))
         }
     }
 }
 
-/// Hit-test a native OS floating window `idx` at desktop point `desktop_p`.
-fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+/// Hit-test a native OS floating window `idx` at desktop point `desktop_p`: the view it shows.
+fn native_floating_target_at(app: &PhotocraftApp, idx: usize, desktop_p: egui::Pos2) -> Option<Target> {
     let (group, _) = app.ui.document_windows.floating.get(idx)?;
     if crate::canvas::document_windows::is_minimized(app.ctx(), group.id) {
         return None;
     }
     let facts = crate::canvas::document_windows::viewport_facts(app.ctx(), group.id)?;
     let shown = group.shown.or_else(|| group.documents.first().copied())?;
-    let d = crate::canvas::tabs::document_index(app, shown)?;
+    let d = crate::canvas::tabs::document_index(app, shown.doc)?;
     let bounds = facts.outer.unwrap_or(facts.inner);
     if !bounds.contains(desktop_p) {
         return None;
     }
-    let host = CanvasHost { idx: d, window: Some(group.id) };
+    let host = CanvasHost { idx: d, window: Some(group.id), view: shown.view };
     let local_p = desktop_p - facts.inner.min.to_vec2();
     if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
         && space.view.rect.contains(local_p)
     {
         let at = space.view.to_doc(local_p);
-        return Some((d, Some([at.x, at.y])));
+        return Some((shown, d, Some([at.x, at.y])));
     }
-    Some((d, None))
+    Some((shown, d, None))
 }
 
-/// The document under screen point `p` and the document point there. Arranged tiles and floating
-/// windows use their own view transform, so selected pixels and plain layers both land at the
-/// visible drop point.
+/// The view and document under screen point `p` and the document point there. Arranged tiles and
+/// floating windows use their own view transform, so selected pixels and plain layers both land at
+/// the visible drop point.
 #[cfg(test)]
-fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<(usize, Option<[f64; 2]>)> {
+fn target_at(app: &PhotocraftApp, p: egui::Pos2) -> Option<Target> {
     target_at_with_viewport(app, p, None)
 }
 
 /// Like [`target_at`], preferring the native floating window that directly received a pointer
 /// release (`release_vp`), since the OS already determined it is frontmost under the pointer even
 /// when the main window still holds keyboard focus during a drag.
-fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Option<egui::ViewportId>) -> Option<(usize, Option<[f64; 2]>)> {
+fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Option<egui::ViewportId>) -> Option<Target> {
     let desktop_p = WindowHost::of(app.ctx()).facts(egui::ViewportId::ROOT).map_or(p, |main| p + main.inner.min.to_vec2());
     // Full-screen modes put floating document windows away and show the active document in the main canvas.
     if crate::canvas::document_windows::full_screen_shows_active(app) {
@@ -479,16 +532,16 @@ fn target_at_with_viewport(app: &PhotocraftApp, p: egui::Pos2, release_vp: Optio
             continue;
         }
         let Some(shown) = group.shown.or_else(|| group.documents.first().copied()) else { continue };
-        let Some(d) = crate::canvas::tabs::document_index(app, shown) else { continue };
+        let Some(d) = crate::canvas::tabs::document_index(app, shown.doc) else { continue };
         if window_rect.contains(p) {
-            let host = CanvasHost { idx: d, window: Some(group.id) };
+            let host = CanvasHost { idx: d, window: Some(group.id), view: shown.view };
             if let Some(space) = ToolHost::shown_space(app.ctx(), host.canvas_id())
                 && space.view.rect.contains(p)
             {
                 let at = space.view.to_doc(p);
-                return Some((d, Some([at.x, at.y])));
+                return Some((shown, d, Some([at.x, at.y])));
             }
-            return Some((d, None));
+            return Some((shown, d, None));
         }
     }
     // Walk native OS floating windows and the main window (`None`) front-to-back by focus stacking,
@@ -527,6 +580,30 @@ pub(crate) fn drop(app: &mut PhotocraftApp, ctx: &egui::Context, dest: usize, ta
     clear(ctx);
     let docs = app.session.documents();
     let Some(src) = docs.iter().position(|d| d.doc.id == t.source) else { return };
+    if dest == src
+        && let Some(locked) = t.locked
+    {
+        if app.session.active_index() != Some(dest) {
+            app.session.set_active(dest);
+        }
+        app.jobs.focus = None;
+        match locked {
+            // Converted to an ordinary layer since the press: it is no longer locked.
+            LockedRelease::Alert if !app.session.active().is_some_and(|st| t.layers.iter().all(|id| st.doc.is_background(LayerId(*id)))) => {}
+            LockedRelease::Offer(target) if crate::move_lock::background_target(app) == Some(target) => {
+                crate::dialogs::move_background_prompt::open(app, target);
+            }
+            LockedRelease::Offer(_) => {}
+            LockedRelease::Alert => {
+                crate::move_lock::prompt(app);
+            }
+        }
+        return;
+    }
+    // An edit since the transfer began may have added layers or changed the Background, as before it (`arm_move_transfer`).
+    if t.background && !t.layers.iter().all(|id| is_lone_background(&docs[src].doc, LayerId(*id))) {
+        return;
+    }
     if dest == src
         && let DropTarget::Canvas(at) = target
     {

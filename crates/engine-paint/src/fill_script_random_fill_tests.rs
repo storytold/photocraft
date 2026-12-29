@@ -4,6 +4,8 @@
 //! from path of it. Like every script it fills the active layer inside the selection with Fill's Mode and Opacity, as
 //! one history state.
 
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
 use crate::Session;
@@ -42,19 +44,38 @@ fn random(extra: Value) -> Value {
     p
 }
 
-fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
+fn target_surface(s: &Session) -> &Surface {
     let st = s.active().unwrap();
-    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap().rgba(x, y)
+    st.doc.layer(st.active_layer.unwrap()).unwrap().surface().unwrap()
 }
 
-/// Every painted pixel of the 600 x 400 canvas.
+fn pixel(s: &Session, x: i32, y: i32) -> [f32; 4] {
+    target_surface(s).rgba(x, y)
+}
+
+/// Every painted pixel in row order. Read the native alpha samples in one pass, with the same
+/// opaque default as an RGBA read for surfaces without alpha.
+fn painted_positions(s: &Session) -> impl Iterator<Item = (i32, i32)> + use<> {
+    let surface = target_surface(s);
+    let format = surface.format();
+    let channels = format.channels();
+    let alpha = if format.alpha { format.mode.color_channels() } else { 0 };
+    surface
+        .read_region(Rect::new(0, 0, 600, 400))
+        .into_iter()
+        .skip(alpha)
+        .step_by(channels)
+        .enumerate()
+        .filter_map(move |(index, sample)| (!format.alpha || sample > 0.0).then_some(((index % 600) as i32, (index / 600) as i32)))
+}
+
 fn painted(s: &Session) -> Vec<(i32, i32)> {
-    (0..400).flat_map(|y| (0..600).map(move |x| (x, y))).filter(|&(x, y)| pixel(s, x, y)[3] > 0.0).collect()
+    painted_positions(s).collect()
 }
 
 /// The share of the canvas that is painted.
 fn coverage(s: &Session) -> f64 {
-    painted(s).len() as f64 / (600.0 * 400.0)
+    painted_positions(s).count() as f64 / (600.0 * 400.0)
 }
 
 /// How far the centre of pixel (x, y) lies from the "Line" segment.

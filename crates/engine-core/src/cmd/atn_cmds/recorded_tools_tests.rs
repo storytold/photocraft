@@ -209,8 +209,12 @@ fn create_droplet_steps_follow_a_renamed_loaded_action() {
     s.actions_mut().list.push(crate::actions_cmds::Action::new("Sharpen", vec![])).unwrap();
     s.actions_mut().list.assign_set(0, Some("Tools".into())).unwrap();
     let r = s.execute("actions.load", json!({"data": photocraft_paint::tile::b64_encode(&file), "set": "Loaded"})).unwrap();
-    assert_eq!(r["actions"], json!(["Sharpen 2", "A"]), "{r}");
-    let a = s.actions().list.actions().iter().find(|a| a.name == "A").unwrap();
-    assert_eq!(a.steps[0].params["action"], "Sharpen 2", "{:?}", a.steps[0]);
-    assert_eq!((&a.steps[1].params["action"], &a.steps[1].params["set"]), (&json!("Sharpen 2"), &json!("Loaded")), "{:?}", a.steps[1]);
+    assert_eq!(r["actions"], json!(["Sharpen", "A"]), "{r}");
+    let list = s.actions().list.actions();
+    let a = list.iter().find(|a| a.name == "A").unwrap();
+    // Both name the loaded Sharpen (row 1), not the Tools set's one (#26172).
+    for step in &a.steps {
+        assert_eq!((&step.params["action"], &step.params["set"]), (&json!("Sharpen"), &json!("Loaded")), "{step:?}");
+        assert_eq!(crate::file_cmds::batch_action(list, &step.params).unwrap(), 1, "{step:?}");
+    }
 }
