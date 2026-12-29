@@ -18,13 +18,27 @@ pub(crate) fn halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32, angle
     // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, c: usize| -> f32 {
         let d = cell * 0.25;
-        let mut acc = 0.0;
+        let mut visible = Vec::with_capacity(5);
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
-            // Clamp to the bounds so cells straddling the edge read real pixels.
-            let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            acc += src.get(ix, iy, c);
+            let ix = ((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1);
+            let iy = ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1);
+            if !ctx.alpha || src.get(ix, iy, cc) > 0.0 {
+                visible.push(src.get(ix, iy, c));
+            }
         }
-        acc / 5.0
+        if visible.is_empty() {
+            let dots = Rect::new((x - rmax).floor() as i32, (y - rmax).floor() as i32, (x + rmax).ceil() as i32, (y + rmax).ceil() as i32).intersect(&clip);
+            let closest =
+                (dots.y0..dots.y1).flat_map(|iy| (dots.x0..dots.x1).map(move |ix| (ix, iy))).filter(|&(ix, iy)| src.get(ix, iy, cc) > 0.0).min_by(|&a, &b| {
+                    let dist = |(ix, iy): (i32, i32)| (ix as f32 + 0.5 - x).powi(2) + (iy as f32 + 0.5 - y).powi(2);
+                    dist(a).total_cmp(&dist(b))
+                });
+            visible.resize(5, closest.map_or(0.0, |(ix, iy)| src.get(ix, iy, c)));
+        } else if visible.len() < 5 {
+            let mean = visible.iter().copied().map(f64::from).sum::<f64>() / visible.len() as f64;
+            visible.resize(5, mean as f32);
+        }
+        visible.iter().sum::<f32>() / 5.0
     };
     let w = out.width() as usize;
     let mut vals = [0.0f32; MAXC];

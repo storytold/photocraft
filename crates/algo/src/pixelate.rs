@@ -43,13 +43,42 @@ pub(crate) fn color_halftone(src: &Image, out: Rect, ctx: &Ctx, max_radius: f32,
     // Channel value at a point averaged over five taps.
     let value = |x: f32, y: f32, c: usize| -> f32 {
         let d = cell * 0.25;
-        let mut acc = 0.0;
+        let mut taps = [0.0; 5];
+        let mut count = 0;
         for (dx, dy) in [(0.0, 0.0), (-d, -d), (d, -d), (-d, d), (d, d)] {
             // Clamp to the bounds so cells straddling the edge read real pixels.
             let (ix, iy) = (((x + dx).floor() as i32).clamp(clip.x0, clip.x1 - 1), ((y + dy).floor() as i32).clamp(clip.y0, clip.y1 - 1));
-            acc += src.get(ix, iy, c);
+            if !ctx.alpha || src.get(ix, iy, cc) > 0.0 {
+                taps[count] = src.get(ix, iy, c);
+                count += 1;
+            }
         }
-        acc / 5.0
+        if count == 0 {
+            // Even a dot with no visible taps can reach a thin shape. Find the nearest
+            // visible pixel in its footprint, independently of which tile asked first.
+            let mut best = f32::INFINITY;
+            let mut nearest = 0.0;
+            let footprint =
+                Rect::new((x - rmax).floor() as i32, (y - rmax).floor() as i32, (x + rmax).ceil() as i32, (y + rmax).ceil() as i32).intersect(&clip);
+            for iy in footprint.y0..footprint.y1 {
+                for ix in footprint.x0..footprint.x1 {
+                    if src.get(ix, iy, cc) > 0.0 {
+                        let distance = (ix as f32 + 0.5 - x).powi(2) + (iy as f32 + 0.5 - y).powi(2);
+                        if distance < best {
+                            best = distance;
+                            nearest = src.get(ix, iy, c);
+                        }
+                    }
+                }
+            }
+            taps.fill(nearest);
+        } else if count < taps.len() {
+            // Fill the missing taps with the visible mean. Keep the five-term sum below
+            // so a flat colour rounds exactly as it would on a fully opaque layer.
+            let mean = taps[..count].iter().map(|&v| f64::from(v)).sum::<f64>() / count as f64;
+            taps[count..].fill(mean as f32);
+        }
+        taps.iter().sum::<f32>() / 5.0
     };
     let w = out.width() as usize;
     // Keep cache metadata on the stack; only the optional, bounded tables allocate.

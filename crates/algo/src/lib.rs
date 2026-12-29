@@ -32,6 +32,8 @@ pub mod channel_noise;
 mod clouds_tiling_tests;
 #[cfg(test)]
 mod color_halftone_lab_tests;
+#[cfg(test)]
+mod color_halftone_transparent_edge_tests;
 pub mod color_to_alpha;
 pub mod content_aware;
 pub mod convolution;
