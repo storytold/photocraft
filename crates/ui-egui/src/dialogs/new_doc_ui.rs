@@ -269,7 +269,7 @@ fn unit_key(unit: UnitKind) -> &'static str {
 }
 
 /// The settings as `document.presets.save` and `document.recent.add` take them: what `file.new` takes (but the name and
-/// the artboard, which the engine's settings do not hold) plus the display units.
+/// the artboard, which the engine's settings do not hold) plus the display units and the exact page.
 pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
     let mut settings = create_params(options);
     if let Some(fields) = settings.as_object_mut() {
@@ -278,6 +278,9 @@ pub(crate) fn to_settings(options: &DocumentOptions) -> Value {
     }
     settings["unit"] = json!(unit_key(options.unit));
     settings["resolutionUnit"] = json!(if options.resolution_unit == UnitKind::PixelsPerCentimetre { "cm" } else { "in" });
+    if let Some(paper) = options.paper {
+        settings["paper"] = json!(paper);
+    }
     settings
 }
 
@@ -288,6 +291,7 @@ pub(crate) fn to_options(settings: &DocumentSettings) -> DocumentOptions {
     let mut options = DocumentOptions::default();
     options.size = PixelSize::new(settings.width, settings.height);
     options.pixels_per_inch = f64::from(settings.resolution);
+    options.paper = settings.paper;
     options.unit = match settings.unit.as_str() {
         "in" => UnitKind::Inches,
         "cm" => UnitKind::Centimetres,
@@ -326,3 +330,6 @@ mod tests;
 
 #[cfg(test)]
 mod saved_tab_tests;
+
+#[cfg(test)]
+mod saved_physical_size_tests;
