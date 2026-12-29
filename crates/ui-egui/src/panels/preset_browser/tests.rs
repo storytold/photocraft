@@ -182,8 +182,7 @@ fn each_panel_uses_a_preset_its_own_way() {
     let at = pos2(10.0, 20.0);
     let cases: Vec<(PresetPanel, PresetEvent<PresetKey>, Option<Act>)> = vec![
         (PATTERNS, PresetEvent::select(item("p"), none), run("pattern.presets.select", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::activate(item("p"), none), run("pattern.presets.apply", json!({"pattern": "p"}))),
-        (PATTERNS, PresetEvent::drop_at(item("p"), at, none), run("pattern.presets.apply", json!({"pattern": "p"}))),
+        (PATTERNS, PresetEvent::activate(item("p"), none), Some(Act::Rename("p".into()))),
         (STYLES, PresetEvent::select(item("s"), none), run("style.presets.apply", json!({"preset": "s", "add": false}))),
         (STYLES, PresetEvent::select(item("s"), shift), run("style.presets.apply", json!({"preset": "s", "add": true}))),
         (STYLES, PresetEvent::drop_at(item("s"), at, shift), run("style.presets.apply", json!({"preset": "s"}))),
@@ -209,6 +208,10 @@ fn each_panel_uses_a_preset_its_own_way() {
         panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), gradient_drop, none)),
         run("gradient.presets.apply", json!({"preset": "g", "presetPath": ["g"], "at": [point.x.floor() as i32, point.y.floor() as i32]}))
     );
+    assert_eq!(
+        panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), gradient_drop, none)),
+        run("pattern.presets.apply", json!({"pattern": "p", "at": [point.x.floor() as i32, point.y.floor() as i32]}))
+    );
     let canvas = canvas_drop_rect(&app).shrink(2.0);
     let bounds = app.session.active().unwrap().doc.bounds();
     let pasteboard = [canvas.left_top(), canvas.right_top(), canvas.left_bottom(), canvas.right_bottom()]
@@ -216,6 +219,7 @@ fn each_panel_uses_a_preset_its_own_way() {
         .find(|p| crate::canvas::document_display::doc_point_at(&app, *p).is_some_and(|doc| !bounds.contains(doc.x.floor() as i32, doc.y.floor() as i32)))
         .expect("the canvas shows pasteboard around the small document");
     assert_eq!(panel_act(&app, GRADIENTS, &PresetEvent::drop_at(item("g"), pasteboard, none)), None);
+    assert_eq!(panel_act(&app, PATTERNS, &PresetEvent::drop_at(item("p"), pasteboard, none)), None);
     // A shape dropped on the canvas lands in a square centred on the drop, of 30 % of the shorter side, as one
     // "Make Shape from Path" step (#31961).
     let drop = canvas_drop_rect(&app).center();
@@ -225,26 +229,26 @@ fn each_panel_uses_a_preset_its_own_way() {
     assert_eq!(panel_act(&app, SHAPES, &PresetEvent::drop_at(item("Star"), drop, none)), run("shape.presets.place", expected));
 }
 
-/// #12868: the Patterns panel changes the stamp's own choice only for Pattern Stamp; other tools
-/// keep that choice while their shared selection still follows the panel.
+/// #31574 (measured): a pick in the Patterns panel sets the Pattern Stamp's own choice (#12868) whatever tool is active,
+/// also with no document open, and the shared selection follows it. A pick in another tool's options bar leaves it alone.
 #[test]
-fn a_pattern_panel_pick_updates_only_the_active_tools_choice() {
-    let mut app = app();
+fn a_pattern_panel_pick_sets_the_pattern_stamps_choice_with_any_tool() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Default::default());
     let other = app.session.patterns.items.iter().find(|p| p.name == "Bricks").unwrap().id.clone();
     let held = app.session.patterns.items.iter().find(|p| p.name == "Checkerboard").unwrap().id.clone();
-    app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
     let event = PresetEvent::select(item(&other), Mods::default());
-
-    app.ui.tool = Tool::PaintBucket;
     let ctx = app.ctx().clone();
-    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
-    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(held.as_str()));
-    assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(held.as_str()));
-    assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()));
-
-    app.ui.tool = Tool::PatternStamp;
-    apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event]);
-    assert_eq!(app.ui.tool_options.pattern_stamp_pattern.as_deref(), Some(other.as_str()));
+    for tool in [Tool::Move, Tool::PaintBucket, Tool::PatternStamp] {
+        app.ui.tool = tool;
+        app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
+        app.ui.tool_options.pattern_stamp_pattern = Some(held.clone());
+        apply(&mut app, &ctx, PATTERNS, &[], &[], vec![event.clone()]);
+        assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()), "{tool:?}");
+        assert_eq!(photocraft_engine::presets::patterns::current(&app.session).map(|p| p.id.as_str()), Some(other.as_str()), "{tool:?}");
+    }
+    // What the options bars of the other tools run.
+    app.ui.tool = Tool::PaintBucket;
+    app.run("pattern.presets.select", json!({"pattern": held, "applyToLayer": false})).unwrap();
     assert_eq!(crate::retouch_ui::pattern_stamp_pattern_id(&app).as_deref(), Some(other.as_str()));
 }
 
@@ -440,4 +444,37 @@ fn inline_tool_rename_updates_both_selection_stores() {
     after(&mut app, &ctx, TOOL_PRESETS, &PresetEvent::rename(PresetKey::Item(name.into()), "Inline Renamed"), &renamed, &[]);
     assert_eq!(app.ui.presets_ui.selected.get(TOOL_PRESETS.id).map(String::as_str), Some("Inline Renamed"));
     assert!(tool_presets::selection_is_current(&app));
+}
+
+/// #32118: New in the Styles panel adds the style after all groups, at the left edge, and selects it. It can be dragged
+/// into a group; a drop below it is in no group, so nothing moves.
+#[test]
+fn a_new_style_stands_after_the_groups_and_can_be_dragged_into_one() {
+    let mut app = app();
+    app.run("file.new", json!({"width": 16, "height": 16})).unwrap();
+    app.run("layer.new.layer", json!({})).unwrap();
+    let ctx = app.ctx().clone();
+    let rows = |app: &PhotocraftApp| {
+        let inputs = PanelInputs::new(&app.ui.presets_ui, STYLES, style_folders(app), ()).top(styles_outside(app));
+        panel_rows(&inputs, &Env::of_root(app.ctx()))
+    };
+    let folders = rows(&app).len();
+    let names = names_of(&style_folders(&app));
+    for _ in 0..2 {
+        apply(&mut app, &ctx, STYLES, &names, &[], vec![PresetEvent::Footer(PresetFooterEvent::New)]);
+    }
+    let shown = rows(&app);
+    let outside = styles_outside(&app);
+    assert_eq!(names_of(&style_folders(&app)), names, "no folder is added");
+    assert_eq!(shown.len(), folders + 2);
+    assert_eq!(shown[folders..].iter().map(|row| (row.key.clone(), row.depth)).collect::<Vec<_>>(), [(item(&outside[0].0), 0), (item(&outside[1].0), 0)]);
+    assert_eq!(app.ui.presets_ui.selected.get(STYLES.id), Some(&outside[1].0));
+
+    let keys: Vec<PresetKey> = shown.iter().map(|row| row.key.clone()).collect();
+    assert!(drops_outside(&reorder(keys[1].clone(), folders), &keys, &outside), "below the first of them");
+    let into = reorder(keys[folders].clone(), 1);
+    assert!(!drops_outside(&into, &keys, &outside));
+    apply(&mut app, &ctx, STYLES, &names, &keys, vec![into]);
+    assert_eq!(app.session.presets().styles[0].items[0].name, outside[0].0);
+    assert_eq!(styles_outside(&app), outside[1..]);
 }

@@ -459,7 +459,7 @@ pub struct UiSetParams {
     /// presetBrowsers (an object keyed by preset panel, each patching view ("grid" or "list") and
     /// zoom of its browser), toolbarColumns (1 up to the toolbar's cells, its width in tool columns), recentView
     /// ("grid" or "list", the Home screen's recent files), pathSelectLayers ("active" or "all", the Path
-    /// Selection tool's Select: choice) and toolPresetPicker (true opens the tool preset picker under
+    /// Selection and Direct Selection tools' Select: choice) and toolPresetPicker (true opens the tool preset picker under
     /// the options bar's tool icon, false closes it; `ui.inspect` reports it). true is refused while
     /// the options bar is off, the Home screen is up, a drawn or changed crop is pending, text is being
     /// typed or a transform box is open: commit or cancel that edit first. The edit is checked as it
@@ -1237,7 +1237,9 @@ impl PhotocraftMcp {
         }
     }
 
-    #[tool(description = "Bridge mode: activate a menu item by id.")]
+    #[tool(
+        description = "Bridge mode: activate a menu item by id. Layer > Delete > Layer and Delete Hidden Layers (layer.delete, layer.delete.hiddenLayers) may reply confirmationPending with a dialog id and delete nothing yet: answer it with control_call ui.dialog.confirm {dialog} (Yes) or ui.dialog.cancel {dialog} (No), then check the layers are gone before going on. A single group with layers in it asks a different question: read its text and choices from ui_inspect first, and confirm with choice groupAndContents (deletes the group and its layers, the default) or groupOnly (keeps the layers)."
+    )]
     async fn ui_menu_invoke(&self, Parameters(p): Parameters<MenuParams>) -> Result<CallToolResult, McpError> {
         match self.bridge_client() {
             Some(b) => to_result(b.call("ui.menu.invoke", json!({"id": p.id})).await),

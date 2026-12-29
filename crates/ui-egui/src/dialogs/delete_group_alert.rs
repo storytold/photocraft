@@ -1,6 +1,7 @@
 //! Deleting a group with layers in it asks what to delete (#17361): the group and its contents (the
 //! default), only the group, keeping its layers in its place, or nothing. An empty group, another
-//! kind of layer and a multi-selection are deleted as before, without asking.
+//! kind of layer and a multi-selection don't open this question; a menu pick of the last two has its own
+//! (`delete_layer_prompt`).
 //!
 //! The prompt is a `StandardPrompt` on the dialog host and the held delete travels in its tag:
 //! `ui.dialog.confirm` deletes the group and its contents, `ui.dialog.set` with
@@ -51,6 +52,8 @@ pub fn intercept(app: &mut PhotocraftApp, command: &str, params: &Value) -> Opti
     if app.automation_input || app.programmatic_playback || command != COMMAND || params.get("groupOnly").is_some() {
         return None;
     }
+    // A delete that Lock All refuses asks nothing, so the engine reports it (#30489).
+    photocraft_engine::commands::delete_refusal(&app.session, params).ok()?;
     if params.get("deleteKey").and_then(Value::as_bool) == Some(true) {
         return None;
     }

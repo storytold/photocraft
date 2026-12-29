@@ -255,6 +255,7 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         duotone,
         layer_comps: _,
         last_applied_comp: _,
+        layout_comp: _,
         last_document_state: _,
         measurement: _,
         notes: _,
@@ -265,6 +266,9 @@ fn doc_pixels_equal(a: &Document, b: &Document) -> bool {
         file_encoding: _,
         content_credentials: _,
         from_artboard,
+        first_ids: _,
+        // Only the menu's label: nothing composited.
+        effects_hidden: _,
         // Session bookkeeping; the canvas size is compared above.
         canvas_state: _,
     } = a;
@@ -419,6 +423,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         duotone: _,
         layer_comps,
         last_applied_comp,
+        layout_comp,
         last_document_state,
         measurement,
         notes,
@@ -430,6 +435,8 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         content_credentials,
         // Compared with the pixels it changes.
         from_artboard: _,
+        first_ids,
+        effects_hidden,
         // Session bookkeeping, not content.
         canvas_state: _,
     } = a;
@@ -438,6 +445,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *id == b.id
         && *name == b.name
         && *gray_before_linear == b.gray_before_linear
+        && *effects_hidden == b.effects_hidden
         && *layers == b.layers
         && *guides == b.guides
         && *ruler_origin == b.ruler_origin
@@ -448,6 +456,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *quick_mask_unselected == b.quick_mask_unselected
         && *layer_comps == b.layer_comps
         && *last_applied_comp == b.last_applied_comp
+        && *layout_comp == b.layout_comp
         && *last_document_state == b.last_document_state
         && *measurement == b.measurement
         && *notes == b.notes
@@ -456,6 +465,7 @@ pub fn selection_only_change(a: &Document, b: &Document) -> bool {
         && *variables == b.variables
         && *timeline == b.timeline
         && *file_encoding == b.file_encoding
+        && *first_ids == b.first_ids
         && *content_credentials == b.content_credentials
 }
 

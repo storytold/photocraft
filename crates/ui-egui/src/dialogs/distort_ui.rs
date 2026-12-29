@@ -355,7 +355,7 @@ pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Val
         #[cfg(not(target_arch = "wasm32"))]
         "select.selectAndMask" if ui.is_some() && workspace_open(app, id) => Some(hosted(app, id, ui.unwrap_or(&Value::Null))),
         "select.selectAndMask" if ui.is_some() => Some(Err("Select and Mask is not open".into())),
-        "select.selectAndMask" => Some(crate::select_mask_ui::open(app).map(|_| json!({"selectAndMask": crate::select_mask_ui::describe(app)}))),
+        "select.selectAndMask" => Some(crate::select_mask_ui::open_routed(app, params).map(|_| json!({"selectAndMask": crate::select_mask_ui::describe(app)}))),
         "edit.puppetWarp" | "layer.smartObjects.puppetWarp" if empty => {
             Some(crate::puppet_ui::begin(app, ctx, id).map(|_| json!({"puppet": app.distort.describe()["puppet"]})))
         }
@@ -375,6 +375,50 @@ pub fn menu(app: &mut PhotocraftApp, ctx: &egui::Context, id: &str, params: &Val
         "filter.filterGallery" | "filter.liquify" | "filter.vanishingPoint" if ui.is_some() => Some(Err(format!("{id} is not open"))),
         _ => None,
     }
+}
+
+/// Whether the open Puppet or Perspective Warp on the active document can undo, and redo, a step of its own.
+pub(crate) fn session_history(app: &PhotocraftApp) -> Option<(bool, bool)> {
+    if let Some(p) = app.distort.puppet.as_ref().filter(|p| on_doc(app, p.document)) {
+        return Some((p.warp.can_undo(), p.warp.can_redo()));
+    }
+    app.distort.perspective.as_ref().filter(|p| on_doc(app, p.document)).map(|p| (p.warp.can_undo(), p.warp.can_redo()))
+}
+
+/// Edit > Undo and Redo while a warp is open follow the session's own steps.
+pub(crate) fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
+    let (undo, redo) = session_history(app)?;
+    match id {
+        "edit.undo" => Some(undo),
+        "edit.redo" => Some(redo),
+        _ => None,
+    }
+}
+
+/// Takes Undo and Redo for the open warp, for every caller (menus, shortcuts, the control channel): the document
+/// history never moves behind the session, also when the session has nothing left to step (#31125, #31070).
+pub(crate) fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
+    let forward = match id {
+        "edit.undo" => false,
+        "edit.redo" => true,
+        _ => return None,
+    };
+    cancel_stale(app);
+    if app.distort.puppet.is_some() {
+        if forward {
+            crate::puppet_ui::redo(app);
+        } else {
+            crate::puppet_ui::undo(app);
+        }
+    } else {
+        let session = &mut app.distort.perspective.as_mut()?.warp;
+        if forward {
+            session.redo();
+        } else {
+            session.undo();
+        }
+    }
+    Some(Ok(Value::Null))
 }
 
 /// Keyboard while a warp is open. Puppet Warp takes ⌘Z and ⇧⌘Z for its own pin history; Enter, Esc and Delete are

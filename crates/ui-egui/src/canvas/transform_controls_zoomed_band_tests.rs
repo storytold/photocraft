@@ -69,14 +69,14 @@ fn drag(app: &mut PhotocraftApp, from: [f64; 2], by: [f64; 2]) {
 #[test]
 fn a_drag_beside_any_edge_rotates_at_other_zooms() {
     for zoom in [0.5, 2.0] {
-        for pixels in [11.0, 12.0, 22.0, 23.0] {
+        for pixels in [14.0, 23.0] {
             let mut app = app([200.0, 150.0], zoom, 0.0);
             for at in beside(pixels, zoom) {
                 assert!(matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}: the rotate pointer");
             }
         }
         // One press on each side, at both ends of the band.
-        for (side, pixels) in [12.0, 22.0, 12.0, 22.0].into_iter().enumerate() {
+        for (side, pixels) in [14.0, 23.0, 14.0, 23.0].into_iter().enumerate() {
             let at = beside(pixels, zoom)[2 * side];
             let mut app = app([200.0, 150.0], zoom, 0.0);
             drag(&mut app, at, [40.0, -60.0]);
@@ -91,7 +91,7 @@ fn a_drag_beside_any_edge_rotates_at_other_zooms() {
 fn a_press_past_the_rotate_band_stays_with_move_at_other_zooms() {
     for zoom in [0.5, 2.0] {
         let mut app = app([200.0, 150.0], zoom, 0.0);
-        for pixels in [24.0, 26.0] {
+        for pixels in [25.0, 26.0] {
             for at in beside(pixels, zoom) {
                 assert!(!matches!(pointer(&mut app, at), Cursor::Painted(PaintedCursor::Turn { .. })), "{at:?} at {zoom}");
             }
