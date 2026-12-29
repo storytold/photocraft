@@ -288,6 +288,7 @@ pub use targeting::target_layer_mask;
 pub use targeting::target_of;
 pub use targeting::target_surface;
 pub use targeting::uses_multichannel_shortcuts;
+pub use targeting::whole_layers_pass_mask;
 pub use targeting::{
     FILL_KEY_IDS, INK_FILTERS, follows_filter_mask, follows_target, follows_vector_mask_target, gray_target, ink_filter_refusal, read_target_surface,
 };
