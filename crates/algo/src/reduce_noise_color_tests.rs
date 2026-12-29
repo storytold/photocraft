@@ -20,6 +20,25 @@ fn colour_noise(image: &Surface) -> f64 {
     255.0 * (squares / n - (sum / n).powi(2)).sqrt()
 }
 
+/// Reduce Color Noise 50 on the same noisy grey, with the other settings at 0.
+fn half_colour_noise(sample: SampleType) -> f64 {
+    let area = Rect::new(0, 0, 224, 120);
+    let mut image = Surface::new(PixelFormat::new(ColorMode::Rgb, sample, false));
+    image.fill_rect(area, &[0.5; 3]);
+    let noise = FilterParams::AddNoise { amount: 10.0, distribution: Distribution::Gaussian, monochromatic: false, seed: 33 };
+    let before = apply(&image, &noise, area, area, None);
+    let settings =
+        FilterParams::ReduceNoise { strength: 0.0, preserve_details: 0.0, reduce_color_noise: 50.0, sharpen_details: 0.0, remove_jpeg_artifact: false };
+    colour_noise(&apply(&before, &settings, area, area, None))
+}
+
+#[test]
+fn only_eight_bit_rgb_blends_in_the_squared_share() {
+    // Measured only in 8-bit RGB (#30179): 16-bit RGB keeps the slider fraction, so it leaves more.
+    let (eight, sixteen) = (half_colour_noise(SampleType::U8), half_colour_noise(SampleType::U16));
+    assert!(sixteen > eight + 2.0, "8-bit {eight}, 16-bit {sixteen}");
+}
+
 #[test]
 fn middle_settings_clean_the_grey_patch_and_full_strength_keeps_the_coloured_patches() {
     let area = Rect::new(0, 0, 224, 120);

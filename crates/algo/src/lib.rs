@@ -922,6 +922,28 @@ pub fn filter_worker_count() -> usize {
 /// A group also holds at least one tile per worker; callers must account for that minimum.
 pub const FILTER_RESULT_BUDGET: usize = RESULT_BUDGET;
 
+/// Reduce Noise for `out`. `squared_chroma` squares the unfiltered share of the colour planes,
+/// which was measured in 8-bit RGB only (#30179); every other mode and depth keeps the slider
+/// fraction.
+fn reduce_noise_in(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx, squared_chroma: bool) -> Vec<f32> {
+    let FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } = params else {
+        return src.crop(out);
+    };
+    denoise::reduce_noise(
+        src,
+        out,
+        ctx,
+        &denoise::DenoiseSpec {
+            strength: *strength,
+            preserve: *preserve_details,
+            color: *reduce_color_noise,
+            sharpen: *sharpen_details,
+            jpeg: *remove_jpeg_artifact,
+            squared_chroma,
+        },
+    )
+}
+
 /// Context a filter runs in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ctx {
@@ -1060,18 +1082,8 @@ pub fn kernel(params: &FilterParams, src: &Image, out: Rect, ctx: &Ctx) -> Vec<f
             ctx,
             relight::Params { angle: *angle, elevation: *elevation, intensity: *intensity, ambient: *ambient, warmth: *warmth, softness: *softness },
         ),
-        FilterParams::ReduceNoise { strength, preserve_details, reduce_color_noise, sharpen_details, remove_jpeg_artifact } => denoise::reduce_noise(
-            src,
-            out,
-            ctx,
-            &denoise::DenoiseSpec {
-                strength: *strength,
-                preserve: *preserve_details,
-                color: *reduce_color_noise,
-                sharpen: *sharpen_details,
-                jpeg: *remove_jpeg_artifact,
-            },
-        ),
+        // A kernel is told no sample depth: only `apply` knows the 8-bit RGB case ([`reduce_noise_in`]).
+        FilterParams::ReduceNoise { .. } => reduce_noise_in(params, src, out, ctx, false),
         FilterParams::SmartBlur { radius, threshold, quality, mode } => blur2::smart_blur(src, out, ctx, *radius, *threshold, *quality, *mode),
         FilterParams::LensBlur {
             radius,
@@ -1838,6 +1850,10 @@ fn apply_tiled_with_impl(
                     let fast = preview_scale
                         .and_then(|scale| sharpen::preview::run(src, *t, fmt.alpha, radius, scale, ctl, sharpen::smart_combine(amount, reduce_noise)));
                     fast.or_else(|| sharpen::smart_with(src, *t, &ctx, amount, radius, reduce_noise, ctl))
+                }
+                FilterParams::ReduceNoise { .. } => {
+                    let measured = fmt.mode == photocraft_color::ColorMode::Rgb && fmt.sample == photocraft_color::SampleType::U8 && rgb_document;
+                    Some(reduce_noise_in(params, src, *t, &ctx, measured))
                 }
                 FilterParams::DeInterlace { eliminate_even, interpolate: true } => Some(video::interpolate_field(src, *t, &ctx, eliminate_even, fmt.sample)),
                 FilterParams::TraceContour { level, upper } => Some(stylize2::trace_contour(src, *t, &ctx, level, upper, fmt.sample)),
