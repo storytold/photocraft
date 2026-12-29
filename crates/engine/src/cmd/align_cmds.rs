@@ -63,23 +63,22 @@ fn push_unique_raster(id: LayerId, out: &mut Vec<LayerId>) {
     }
 }
 
-fn collect_group_rasters(layers: &[Layer], out: &mut Vec<LayerId>) {
-    for l in layers {
-        match &l.content {
-            LayerContent::Raster(_) => push_unique_raster(l.id, out),
-            LayerContent::Group(g) => collect_group_rasters(&g.children, out),
-            _ => {}
-        }
-    }
-}
-
+/// The raster layers Auto-Align takes from the selection, bottom to top. A selected group takes
+/// part only when it holds a single raster layer (measured in Photoshop); a group with several
+/// layers, nested groups or non-raster children keeps the earlier behaviour and is left alone.
 fn alignable_pixel_layers(doc: &Document, selected: &[LayerId]) -> Vec<LayerId> {
     let mut out = Vec::new();
     for id in selected {
         let Some(l) = doc.layer(*id) else { continue };
         match &l.content {
             LayerContent::Raster(_) => push_unique_raster(l.id, &mut out),
-            LayerContent::Group(g) => collect_group_rasters(&g.children, &mut out),
+            LayerContent::Group(g) => {
+                if let [only] = g.children.as_slice()
+                    && matches!(only.content, LayerContent::Raster(_))
+                {
+                    push_unique_raster(only.id, &mut out);
+                }
+            }
             _ => {}
         }
     }
