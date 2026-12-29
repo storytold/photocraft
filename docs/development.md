@@ -56,6 +56,27 @@ Image code is slow at `opt-level 0`, so the workspace profile builds dependencie
 
 The dev profile builds PhotoCraft's crates with `debug = "line-tables-only"` and dependencies with no debug info: panic backtraces keep file and line in PhotoCraft code, and test binaries link about twice as fast. To inspect local variables in a debugger, build with `CARGO_PROFILE_DEV_DEBUG=true`.
 
+### RAW Develop presets
+
+Set `PHOTOCRAFT_PRESETS_DIR` to a folder containing your own XMP settings files
+before launching the desktop app. Each time RAW Develop opens, **Presets** lists
+the files at the top level by name. Use a dedicated folder with at most 4096
+top-level entries, including non-presets. Larger folders show a warning and
+leave the regular settings available. Leave the variable unset to keep the regular
+settings panel. The browser version does not read this folder.
+
+On Windows, RAW Develop keeps the preset folder open so a replacement folder
+cannot silently change which files the list reads. Before renaming or replacing
+the whole folder, close every RAW Develop window that uses it. Reopen RAW
+Develop after the change to refresh the list.
+
+Select a name to preview it. Switching presets starts from the same edit until
+you change a setting by hand. **Amount** at 100 uses the imported settings.
+At zero it restores the starting edit. Intermediate amounts blend supported
+numeric adjustments. Discrete settings switch on at any positive amount.
+Hover over **Skipped settings** to see what the importer left out. **Remove
+preset** restores the starting edit and leaves the file on disk.
+
 ### Faster local builds
 
 Install [sccache](https://github.com/mozilla/sccache) first, with any wrapper you already have turned off: Cargo runs the wrapper for every compile, so a missing or old one also breaks the install. The `--config` override below turns off a wrapper set in a config file; if your environment sets `RUSTC_WRAPPER`, unset it for the command too, because Cargo prefers it.
