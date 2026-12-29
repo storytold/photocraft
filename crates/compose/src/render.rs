@@ -892,6 +892,13 @@ pub fn flatten(doc: &Document) -> Buffer {
 /// Render an arbitrary subset: a single layer (e.g. for thumbnails), isolated.
 /// Rects past [`MAX_RENDER_PIXELS`] give an empty buffer.
 pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
+    render_layer_within(layer, rect, rect)
+}
+
+/// [`render_layer`] over `rect`, one part of `canvas`: fill layers and gradients are laid out on
+/// `canvas`, so bands rendered one by one give the pixels of one render over the whole of it.
+/// Rects past [`MAX_RENDER_PIXELS`] give an empty buffer.
+pub fn render_layer_within(layer: &Layer, canvas: Rect, rect: Rect) -> Buffer {
     if u64::from(rect.width()) * u64::from(rect.height()) > MAX_RENDER_PIXELS {
         return Buffer::transparent(Rect::EMPTY);
     }
@@ -901,7 +908,7 @@ pub fn render_layer(layer: &Layer, rect: Rect) -> Buffer {
         std::slice::from_ref(layer),
         &mut buf,
         &Ctx {
-            canvas: rect,
+            canvas,
             transfer: adjust::Transfer::Srgb,
             light: photocraft_doc::GlobalLight::default(),
             patterns: &patterns,

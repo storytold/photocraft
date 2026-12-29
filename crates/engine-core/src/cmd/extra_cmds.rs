@@ -1394,43 +1394,84 @@ fn show_only(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "shownAlone": solo }))
 }
 
-/// Refuses a canvas `render_layer` cannot fill. Past the compositor's pixel cap it returns an
-/// empty buffer, which used to reach the region length assert (#25729); below the cap it returns
-/// a full buffer, so every size the compositor still renders keeps rasterizing.
-fn check_content_area(canvas: photocraft_geom::Rect) -> Result<()> {
-    crate::allocation::check_dense_within(canvas, 16, 16 * photocraft_compose::MAX_RENDER_PIXELS, "Rasterize Layer")
+/// What a refused or failed Rasterize Layer names.
+const RASTERIZE: &str = "Rasterize Layer";
+
+/// Refuses, before anything is rendered, content the new pixel layer could not hold: whole tiles
+/// over `canvas` in `fmt` past [`crate::allocation::MAX_LAYER_BYTES`], as a flatten's result.
+/// The working buffers are one band's ([`content_pixels_in`]) at any canvas size.
+fn check_content_area(canvas: Rect, fmt: &photocraft_color::PixelFormat) -> Result<()> {
+    crate::allocation::check_layer_tiles(canvas, fmt, RASTERIZE)
+}
+
+/// Rows of whole tiles in one band of [`content_pixels`]: about [`photocraft_compose::BAND_PIXELS`]
+/// pixels each (a 40000 px wide canvas takes one tile row at a time).
+fn band_tiles(width: u32) -> i32 {
+    let rows = photocraft_compose::BAND_PIXELS / u64::from(width.max(1));
+    (rows / photocraft_geom::TILE_SIZE as u64).clamp(1, 1 << 16) as i32
+}
+
+/// The pixels of `canvas` in `fmt`, made `tiles` rows of whole tiles at a time by `band` (a
+/// surface holding that band's pixels). Each band's tiles move into the result as they are made,
+/// tiles of the default pixel dropped and tiles of one other pixel shared, so a solid colour over
+/// the largest canvas takes one tile and the working memory follows the band, not the canvas.
+fn in_bands(
+    canvas: Rect,
+    fmt: photocraft_color::PixelFormat,
+    tiles: i32,
+    mut band: impl FnMut(Rect) -> Result<photocraft_raster::Surface>,
+) -> Result<photocraft_raster::Surface> {
+    let tile = photocraft_geom::TILE_SIZE;
+    let mut out = photocraft_raster::Surface::new(fmt);
+    let mut shared = photocraft_raster::TileInterner::default();
+    let mut y = canvas.y0;
+    while y < canvas.y1 {
+        let next = y.div_euclid(tile).saturating_add(tiles.max(1)).saturating_mul(tile);
+        let rect = Rect::new(canvas.x0, y, canvas.x1, next.min(canvas.y1).max(y.saturating_add(1)));
+        let mut part = band(rect)?;
+        if part.format() != fmt {
+            part = part.try_convert(fmt)?;
+        }
+        part.prune();
+        part.share_uniform_tiles(&mut shared);
+        out.put_tiles(part.tiles().map(|(c, t)| (*c, t.clone())));
+        y = rect.y1;
+    }
+    Ok(out)
 }
 
 /// A solid or gradient fill layer's content in a CMYK document, in the inks the compositor draws:
 /// the layer's cached rendering while it is current, else the fill through the document's own
 /// profile, laid out in the layer's frame. A trip through RGB would give the built-in conversion's
-/// inks. `None` for anything else, and past the compositor's per-render limit.
-fn cmyk_fill_content(doc: &Document, l: &Layer) -> Option<photocraft_raster::Surface> {
-    let LayerContent::Fill(f) = &l.content else { return None };
-    let canvas = doc.bounds();
-    if doc.mode != photocraft_color::ColorMode::Cmyk
-        || matches!(f, photocraft_doc::Fill::Pattern { .. })
-        || u64::from(canvas.width()) * u64::from(canvas.height()) > photocraft_compose::MAX_RENDER_PIXELS
-    {
-        return None;
+/// inks. `None` for anything else. Made in bands of `tiles` tile rows, as [`in_bands`].
+fn cmyk_fill_content(doc: &Document, l: &Layer, tiles: i32) -> Result<Option<photocraft_raster::Surface>> {
+    let LayerContent::Fill(f) = &l.content else { return Ok(None) };
+    if doc.mode != photocraft_color::ColorMode::Cmyk || matches!(f, photocraft_doc::Fill::Pattern { .. }) {
+        return Ok(None);
     }
-    let surface = match &l.fill_cache {
-        Some(c) if c.fill == *f => {
+    let canvas = doc.bounds();
+    let cache = l.fill_cache.as_ref().filter(|c| c.fill == *f);
+    let space = photocraft_compose::cmyk_space(doc);
+    let frame = photocraft_compose::fill_frame(l, canvas);
+    let surface = in_bands(canvas, doc.pixel_format(), tiles, |band| match cache {
+        Some(c) => {
             let mut s = photocraft_raster::Surface::new(c.surface.format());
-            s.write_region(canvas, &c.surface.read_region(canvas));
-            s.prune();
-            s
+            s.try_write_region(band, &c.surface.try_read_region(band)?)?;
+            Ok(s)
         }
-        _ => photocraft_color::convert::with_cmyk_space(photocraft_compose::cmyk_space(doc).as_ref(), || {
-            photocraft_compose::gradient_fill::render_cmyk_fill(f, canvas, photocraft_compose::fill_frame(l, canvas), doc.depth)
-        })?,
-    };
-    let fmt = doc.pixel_format();
-    Some(if surface.format() == fmt { surface } else { surface.convert(fmt) })
+        None => photocraft_color::convert::with_cmyk_space(space.as_ref(), || photocraft_compose::gradient_fill::render_cmyk_fill(f, band, frame, doc.depth))
+            .ok_or_else(|| EngineError::Other(format!("{RASTERIZE}: the fill has no CMYK inks; the document was not changed"))),
+    })?;
+    Ok(Some(surface))
 }
 
 /// Pixels of a fill or smart-object layer's content alone (no mask, effects or opacity).
 fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surface> {
+    content_pixels_in(doc, l, band_tiles(doc.bounds().width()))
+}
+
+/// [`content_pixels`] rendered and written `tiles` rows of whole tiles at a time.
+fn content_pixels_in(doc: &Document, l: &Layer, tiles: i32) -> Result<photocraft_raster::Surface> {
     let mut tmp = l.clone();
     tmp.mask = None;
     tmp.vector_mask = None;
@@ -1440,24 +1481,37 @@ fn content_pixels(doc: &Document, l: &Layer) -> Result<photocraft_raster::Surfac
     tmp.blend = photocraft_color::BlendMode::Normal;
     tmp.clipped = false;
     tmp.visible = true;
-    if let Some(s) = cmyk_fill_content(doc, l) {
-        return Ok(s);
-    }
     let canvas = doc.bounds();
     let fmt = doc.pixel_format();
     let n = fmt.channels();
-    check_content_area(canvas)?;
-    let buf = photocraft_compose::render_layer(&tmp, canvas);
-    let mut data = vec![0.0f32; buf.px.len() * n];
-    for (p, out) in buf.px.iter().zip(data.chunks_exact_mut(n)) {
-        from_rgba_into(&fmt, *p, out);
+    check_content_area(canvas, &fmt)?;
+    if let Some(s) = cmyk_fill_content(doc, l, tiles)? {
+        return Ok(s);
     }
-    let mut s = photocraft_raster::Surface::new(fmt);
-    if !buf.rect.is_empty() {
-        s.write_region(buf.rect, &data);
-    }
-    s.prune();
-    Ok(s)
+    // One band's RGBA render and its samples in the document's format, the buffer reused.
+    let rows = tiles.max(1).saturating_mul(photocraft_geom::TILE_SIZE).min(canvas.height().max(1) as i32);
+    let widest = Rect::new(canvas.x0, canvas.y0, canvas.x1, canvas.y0.saturating_add(rows));
+    crate::allocation::check_dense(widest, 16 + 4 * n as u64, RASTERIZE)?;
+    let len = |r: Rect| (r.width() as usize).checked_mul(r.height() as usize).and_then(|px| px.checked_mul(n));
+    let overflow = || crate::allocation::error(RASTERIZE, "requested size overflowed");
+    let mut data = crate::allocation::filled(len(widest).ok_or_else(overflow)?, 0.0f32, RASTERIZE)?;
+    in_bands(canvas, fmt, tiles, |band| {
+        let samples = len(band).and_then(|l| data.get_mut(..l)).ok_or_else(overflow)?;
+        let buf = photocraft_compose::render_layer_within(&tmp, canvas, band);
+        if buf.rect != band {
+            return Err(EngineError::Other(format!(
+                "{RASTERIZE}: a {} x {} px band could not be rendered; the document was not changed",
+                band.width(),
+                band.height()
+            )));
+        }
+        for (p, out) in buf.px.iter().zip(samples.chunks_exact_mut(n)) {
+            from_rgba_into(&fmt, *p, out);
+        }
+        let mut s = photocraft_raster::Surface::new(fmt);
+        s.write_region_par(band, samples);
+        Ok(s)
+    })
 }
 
 pub fn kind_of(s: &Session, id: LayerId) -> Option<&'static str> {
@@ -2107,3 +2161,7 @@ mod reveal_all_fill_tests;
 #[cfg(test)]
 #[path = "equalize_formula_tests.rs"]
 mod equalize_formula_tests;
+
+#[cfg(test)]
+#[path = "rasterize_fill_banded_tests.rs"]
+mod rasterize_fill_banded_tests;
