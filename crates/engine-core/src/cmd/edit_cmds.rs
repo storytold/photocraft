@@ -1936,8 +1936,8 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
             }
         }
         _ => {
-            for ((c, p), targets) in per.iter_mut().enumerate().zip(targets) {
-                (p.in_black, p.in_white) = auto_levels::aim_ends(clip_points(&h[c], clip), targets);
+            for (c, p) in per.iter_mut().enumerate() {
+                (p.in_black, p.in_white) = clip_points(&h[c], clip);
             }
             if kind == "color" {
                 // Neutralise midtones: move each channel's median onto the average median.
@@ -1949,6 +1949,17 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
                     // out = t^(1/g) = want  →  g = ln t / ln want
                     p.gamma = (t.ln() / want.ln()).clamp(0.1, 9.99);
                 }
+            }
+            // The targets (#28046) after Auto Color's gamma, so the found ends still land on them: a sample at input
+            // share `s` comes out `s^(1/gamma)`, so the line aims at each target raised to the gamma. Black and white
+            // stay black and white. A highlight target not above the shadow target leaves the channel as it is, its
+            // gamma included.
+            for (p, [shadow, highlight]) in per.iter_mut().zip(targets) {
+                if [shadow, highlight] != auto_levels::NO_TARGETS && highlight <= shadow {
+                    p.gamma = 1.0;
+                }
+                let aimed = [shadow.powf(p.gamma), highlight.powf(p.gamma)];
+                (p.in_black, p.in_white) = auto_levels::aim_ends((p.in_black, p.in_white), aimed);
             }
         }
     }

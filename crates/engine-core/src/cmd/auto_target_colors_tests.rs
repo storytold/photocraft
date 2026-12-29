@@ -219,3 +219,21 @@ fn the_parameter_lists_name_the_targets() {
         }
     }
 }
+
+/// Auto Color balances the midtones with a gamma per channel; the found ends still land on the targets, and a reversed
+/// pair leaves the channels as they are, the gamma included.
+#[test]
+fn auto_color_lands_the_ends_on_the_targets_through_its_gamma() {
+    for depth in [8, 16] {
+        let mut s = document(depth);
+        s.execute(AUTO_COLOR, issue_targets()).unwrap();
+        let strip0 = top_strip(&s, 0);
+        for (got, want) in strip0.iter().zip([20.0, 30.0, 40.0]) {
+            assert!((got - want).abs() <= 2.0, "{depth} bit: strip 0 {strip0:?}");
+        }
+        let mut s = document(depth);
+        s.execute(AUTO_COLOR, json!({"targetShadows": [255, 255, 255], "targetHighlights": [0, 0, 0]})).unwrap();
+        let strip0 = top_strip(&s, 0);
+        assert!(strip0.iter().zip([60.0, 50.0, 30.0]).all(|(got, was)| (got - was).abs() <= 1.0), "{depth} bit: {strip0:?}");
+    }
+}
