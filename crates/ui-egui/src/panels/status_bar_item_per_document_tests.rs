@@ -118,7 +118,8 @@ fn picking_adds_no_history_step_and_keeps_the_document_unchanged() {
         (st.history.past_len(), st.is_dirty())
     };
     pick(&mut app, StatusItem::ScratchSizes);
-    control(&mut app, "ui.set", json!({"statusInfo": "profile"}));
+    assert_eq!(control(&mut app, "ui.set", json!({"statusInfo": "profile"}))["ok"], true);
+    assert_eq!(shown(&app), StatusItem::DocumentProfile);
     let st = app.session.active().unwrap();
     assert_eq!((st.history.past_len(), st.is_dirty()), (steps, dirty));
 }

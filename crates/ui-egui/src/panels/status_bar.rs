@@ -117,6 +117,8 @@ fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
 
 /// The document a status bar reads: its values, size, file size and zoom.
 struct Readout {
+    /// The document whose values these are, and whose status bar item the bar shows and sets (#27867).
+    doc: Option<photocraft_doc::DocId>,
     values: StatusValues,
     document: Option<Size>,
     file_size: Option<u64>,
@@ -140,7 +142,8 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .and_then(|idx| crate::canvas::tools::birds_eye_view(app, idx))
         .map(|overview| overview.original().zoom)
         .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
-    if let Some(zoom) = readout_bar(app, ui, &Readout { values, document, file_size, zoom })
+    let doc = active.map(|st| st.doc.id);
+    if let Some(zoom) = readout_bar(app, ui, &Readout { doc, values, document, file_size, zoom })
         && let Some(i) = app.session.active_index()
     {
         let ppp = app.canvas_ppp();
@@ -151,7 +154,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 /// The bar of [`status_bar`] over `readout`. Returns the zoom its field set.
 fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) -> Option<f64> {
     let job = crate::jobs_ui::status_job(app);
-    let active = app.session.active().map(|st| st.doc.id);
+    let active = readout.doc;
     let item = chrome_ui::status_item(&app.ui.chrome, active);
     let message =
         (!app.ui.status.is_empty()).then(|| StatusMessage::new(app.ui.status.clone()).tone(if app.ui.status_error { Tone::Warn } else { Tone::Neutral }));
@@ -225,6 +228,7 @@ pub(crate) fn pane_status(
         }
         let document = app.session.documents().get(host.idx);
         let readout = Readout {
+            doc: document.map(|st| st.doc.id),
             values: chrome_ui::status_values_of(app, host.idx),
             document: document.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64)),
             file_size: document.and_then(|st| app.document_file_size(st)),
