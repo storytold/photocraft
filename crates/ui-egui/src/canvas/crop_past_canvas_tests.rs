@@ -259,6 +259,93 @@ fn the_shown_extent_ends_with_what_the_layers_show() {
     assert_eq!(extent(vec![group]).x1, 154, "the stroke of a group around it");
 }
 
+/// The area `layers` make the preview on the canvas of `CANVAS`'s size.
+fn extent_of(layers: Vec<Layer>) -> DRect {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut doc = Document::new("extent", Size::new(canvas.width(), canvas.height()), ColorMode::Rgb, SampleType::U8);
+    doc.layers = layers.into();
+    shown_extent(&doc, layers_reach(&doc, canvas), canvas, look(1))
+}
+
+fn polygon(points: &[(f64, f64)], inverted: bool) -> photocraft_doc::vector::Path {
+    let mut path = photocraft_doc::vector::Path::new(vec![photocraft_doc::vector::Subpath::polygon(points)]);
+    path.inverted = inverted;
+    path
+}
+
+/// A raster patch (14 px square at `RED`'s place, moved to end at `end` on the right) that its mask hides entirely.
+fn masked_patch(end: i32) -> Layer {
+    let mut layer = patch(&document(), "Hidden by its mask", [end - 7, 11], [1.0, 0.0, 0.0, 1.0]);
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(DRect::new(100, 0, 300, 100), &[0.0]);
+    layer.mask = Some(mask);
+    layer
+}
+
+/// A fill below 100 % density, or inside out, goes on past its path, and the crop draws it all over the new canvas: it
+/// ends the area at its path, so masked-out pixels beyond the canvas do not widen it.
+#[test]
+fn a_soft_or_inverted_shape_ends_the_area_at_its_path() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    for (density, inverted) in [(0.5, false), (1.0, true)] {
+        let mut shape = photocraft_doc::ShapeLayer {
+            path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], inverted),
+            fill: Some(Fill::Solid(Color::WHITE)),
+            ..Default::default()
+        };
+        shape.density = density;
+        let shape = Layer::new("Shape", LayerContent::Shape(shape));
+        assert_eq!(extent_of(vec![shape, masked_patch(180)]), canvas, "density {density}, inverted {inverted}");
+    }
+}
+
+/// Layers clipped to a fill layer without an end show where the fill layer's masks let them.
+#[test]
+fn what_is_clipped_to_an_endless_fill_keeps_the_fills_mask() {
+    let endless = || Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+    let mut base = endless();
+    let mut mask = LayerMask::reveal_all();
+    mask.surface.fill_rect(DRect::new(130, 0, 200, 100), &[0.0]);
+    base.mask = Some(mask);
+    let clipped = |end: i32| {
+        let mut layer = patch(&document(), "Clipped", [end - 7, 11], [1.0, 0.0, 0.0, 1.0]);
+        layer.clipped = true;
+        layer
+    };
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    assert_eq!(extent_of(vec![base.clone(), clipped(180)]), canvas, "all of it masked out");
+    // Pixels 124 to 138 of the patch: those left of the mask's black show.
+    assert_eq!(extent_of(vec![base, clipped(138)]).x1, 130, "the part the fill's mask shows");
+}
+
+/// A sharp corner's stroke reaches far past the path it follows.
+#[test]
+fn a_sharp_strokes_tip_widens_the_area() {
+    let stroke = photocraft_doc::vector::ShapeStroke { width: 4.0, ..Default::default() };
+    let shape = photocraft_doc::ShapeLayer { path: polygon(&[(10.0, 38.0), (112.0, 40.0), (10.0, 42.0)], false), stroke: Some(stroke), ..Default::default() };
+    let extent = extent_of(vec![Layer::new("Spike", LayerContent::Shape(shape))]);
+    assert!(extent.x1 > CANVAS[0], "the tip past the canvas: {extent:?}");
+}
+
+/// Each axis is held to the largest side a crop makes on its own, and the room goes to the sides that overhang.
+#[test]
+fn the_area_is_held_to_the_crop_limit_by_axis() {
+    let side = MAX_DIMENSION as i32;
+    assert_eq!(fit_axis((0, 100), (0, 4000)), (0, 4000), "within the limit nothing changes");
+    let (before, after) = fit_axis((0, 100), (-50, 2 * side));
+    assert_eq!((before, after - before), (-50, side), "a small overhang is kept, the rest goes to the side that overhangs");
+    let (before, after) = fit_axis((0, 100), (-10 * side, 10 * side));
+    assert!(after - before <= side && before < 0 && after > 100, "both sides share the room: {before}..{after}");
+    assert_eq!(fit_axis((0, side), (-5, side + 5)), (0, side), "a canvas at the limit has no room");
+    // A canvas as long as the limit allows still shows what lies below it.
+    let mut doc = Document::new("long", Size::new(MAX_DIMENSION, 100), ColorMode::Rgb, SampleType::U8);
+    let mut layer = Layer::raster("Below", doc.pixel_format());
+    layer.surface_mut().unwrap().fill_rect(DRect::new(10, 100, 60, 200), &[1.0, 0.0, 0.0, 1.0]);
+    doc.layers.push(layer);
+    let canvas = doc.bounds();
+    assert_eq!(layers_reach(&doc, canvas), DRect::new(0, 0, side, 200));
+}
+
 #[test]
 fn classic_mode_and_other_tools_show_nothing_past_the_canvas() {
     let _gpu = photocraft_testkit::gpu_lock();

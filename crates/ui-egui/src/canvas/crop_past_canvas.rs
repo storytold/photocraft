@@ -207,16 +207,48 @@ fn layers_reach(doc: &Document, canvas: DRect) -> DRect {
                 group.children.iter().filter(|child| child.visible).fold(DRect::EMPTY, |all, child| all.union(&reach(child, canvas, doc)))
             }
             LayerContent::Fill(_) => fill_area(layer).unwrap_or(DRect::EMPTY),
-            // A fill that shows through below full density has no end: its path does.
-            LayerContent::Shape(shape) if shape.density < 1.0 => photocraft_compose::hard_shape_bounds(shape).unwrap_or(DRect::EMPTY),
-            LayerContent::Shape(shape) => photocraft_compose::shape_bounds(shape).unwrap_or(DRect::EMPTY),
+            LayerContent::Shape(shape) => shape_reach(shape),
             _ => DRect::EMPTY,
         };
         own.union(&photocraft_compose::effects::output_bounds(layer, more))
     }
-    let room = i32::try_from(MAX_DIMENSION.saturating_sub(canvas.width().max(canvas.height())) / 2).unwrap_or(0);
     let layers = doc.layers.iter().filter(|layer| layer.visible);
-    layers.fold(canvas, |all, layer| all.union(&reach(layer, canvas, doc))).intersect(&canvas.inflate(room))
+    let all = layers.fold(canvas, |all, layer| all.union(&reach(layer, canvas, doc)));
+    let (x0, x1) = fit_axis((canvas.x0, canvas.x1), (all.x0, all.x1));
+    let (y0, y1) = fit_axis((canvas.y0, canvas.y1), (all.y0, all.y1));
+    DRect::new(x0, y0, x1, y1)
+}
+
+/// How far a shape layer may show: the compositor's conservative reach, which counts the joins of a stroke. A fill that
+/// shows through below full density, or inside out, has no end of its own: its path and stroke do.
+fn shape_reach(shape: &photocraft_doc::ShapeLayer) -> DRect {
+    photocraft_compose::shape_render_reach(shape).unwrap_or_else(|| {
+        let mut hard = shape.clone();
+        limit_to_path(&mut hard);
+        photocraft_compose::shape_render_reach(&hard).unwrap_or(DRect::EMPTY)
+    })
+}
+
+/// `shape` without the fill that goes on past its path: a density below 100 % or an inverted path.
+fn limit_to_path(shape: &mut photocraft_doc::ShapeLayer) {
+    shape.density = 1.0;
+    shape.path.inverted = false;
+}
+
+/// The span `outer` of one axis, held to the longest side a crop makes. The room the canvas's span `inner` leaves goes to
+/// the two sides by how far each overhangs, none of it to a side that has no overhang.
+fn fit_axis(inner: (i32, i32), outer: (i32, i32)) -> (i32, i32) {
+    let side = i64::from(MAX_DIMENSION);
+    if i64::from(outer.1) - i64::from(outer.0) <= side {
+        return outer;
+    }
+    let room = (side - (i64::from(inner.1) - i64::from(inner.0))).max(0);
+    let (before, after) = (i64::from(inner.0) - i64::from(outer.0), i64::from(outer.1) - i64::from(inner.1));
+    // A side that needs less than half leaves the rest to the other.
+    let first = before.min(room - after.min(room / 2));
+    let last = after.min(room - first);
+    let at = |edge: i32, by: i64| i32::try_from(i64::from(edge) + by).unwrap_or(edge);
+    (at(inner.0, -first), at(inner.1, last))
 }
 
 /// Where a mask ends the fill layer `layer`; `None` for one that goes on past the canvas without an end.
@@ -229,21 +261,50 @@ fn fill_area(layer: &Layer) -> Option<DRect> {
     masked.or_else(|| photocraft_compose::bounded_fill_mask_area(layer))
 }
 
-/// Takes the fill layers without an end out of `layers`; what is clipped to one shows as it does over it.
-fn hide_endless_fills(layers: &mut [Layer]) {
-    let mut endless_base = false;
-    for layer in layers {
-        let endless = matches!(layer.content, LayerContent::Fill(_)) && fill_area(layer).is_none();
-        if !layer.clipped {
-            endless_base = endless && layer.visible;
-        } else if endless_base {
-            layer.clipped = false;
+/// Takes what goes on past its own end out of `layers`: the fill layers without an end, and the fill of a shape that shows
+/// through below full density or inside out, which keep only their path and stroke. What is clipped to an endless fill
+/// layer shows as it does over it, in a group that keeps the fill layer's masks in its place.
+fn hide_endless_fills(layers: &mut Vec<Layer>) {
+    let mut out = Vec::with_capacity(layers.len());
+    // The group for the visible endless fill layer that clipped layers follow, while there is none under them.
+    let mut base: Option<Layer> = None;
+    fn keep(base: &mut Option<Layer>, out: &mut Vec<Layer>) {
+        out.extend(base.take().filter(|group| group.children().is_some_and(|children| !children.is_empty())));
+    }
+    for mut layer in layers.drain(..) {
+        let endless = matches!(layer.content, LayerContent::Fill(_)) && fill_area(&layer).is_none();
+        if let LayerContent::Shape(shape) = &mut layer.content
+            && shape.fill.is_some()
+        {
+            limit_to_path(shape);
         }
-        layer.visible &= !endless;
         if let Some(children) = layer.children_mut() {
             hide_endless_fills(children);
         }
+        if layer.clipped
+            && let Some(clipped) = base.as_mut().and_then(Layer::children_mut)
+        {
+            layer.clipped = false;
+            layer.visible &= !endless;
+            clipped.push(layer);
+            continue;
+        }
+        if !layer.clipped {
+            keep(&mut base, &mut out);
+            if endless && layer.visible {
+                let mut group = Layer::group(layer.name.clone(), Vec::new());
+                group.blend = photocraft_doc::BlendMode::Normal;
+                group.mask = layer.mask.take();
+                group.vector_mask = layer.vector_mask.take();
+                base = Some(group);
+                continue;
+            }
+        }
+        layer.visible &= !endless;
+        out.push(layer);
     }
+    keep(&mut base, &mut out);
+    *layers = out;
 }
 
 /// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
