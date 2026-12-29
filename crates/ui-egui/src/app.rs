@@ -178,6 +178,7 @@ impl PhotocraftApp {
             vanishing_settings: Default::default(),
             layer_style_target: None,
             layer_style_loaded: Vec::new(),
+            layer_style_pattern_edits: Default::default(),
             layer_style_opened_name: String::new(),
             select_mask_target: None,
             guide_layout_doc: None,
