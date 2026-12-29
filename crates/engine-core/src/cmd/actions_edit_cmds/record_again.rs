@@ -1,7 +1,7 @@
 //! Record Again executes the selected command before replacing its stored settings.
 use super::{Result, Session, Value, bad, index, json, not_playing};
 use crate::actions_cmds::ActionsExt;
-use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error};
+use crate::actions_cmds::{ActionStep, forget_attached_indices, list_error, round_legacy_oil_paint_angle};
 
 const COMMAND: &str = "actions.recordAgain";
 
@@ -35,6 +35,8 @@ pub fn target(s: &Session, p: &Value) -> Result<RecordAgainTarget> {
         return Err(bad(COMMAND, "the selected step has no editable engine command"));
     }
     forget_attached_indices(&command, &mut params);
+    // The stored values seed the editor, which takes what playing the step would run.
+    round_legacy_oil_paint_angle(&command, &mut params);
     Ok(RecordAgainTarget { action, step, command, params })
 }
 

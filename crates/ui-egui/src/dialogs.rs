@@ -1060,7 +1060,7 @@ pub(crate) fn take_results(app: &mut PhotocraftApp, ctx: &egui::Context) {
     crate::filter_dialog::reconcile_artboard_preset(app);
     // Edit › Fade's Opacity typed past its range (#13811).
     fade_opacity::show_alert(app, ctx);
-    // Emboss's Angle typed past its range (#29756).
+    // Emboss's or Oil Paint's Angle typed past its range (#29756, #31306).
     crate::filter_dialog::emboss_angle::show_alert(app, ctx);
     // Match Color's Luminance, Color Intensity and Fade typed past their range (#25778).
     match_color_amounts::show_alert(app, ctx);

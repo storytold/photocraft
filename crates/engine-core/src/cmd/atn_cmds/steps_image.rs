@@ -841,7 +841,7 @@ const OIL_PAINT: &[(&str, &str, f64, f64)] = &[
     ("microBrush", "bristleDetail", 10.0, 5.0),
 ];
 
-/// `filter.stylize.oilPaint`'s ranges (the light direction's is the command's -180..180). Photoshop
+/// `filter.stylize.oilPaint`'s ranges (the light direction's is the command's -360..360, #31306). Photoshop
 /// clamps a recorded value outside them when the step plays, so the import clamps it too; export
 /// refuses one, as the dialog cannot hold it.
 const OIL_PAINT_LIMITS: &[(&str, f64, f64)] = &[
@@ -849,7 +849,7 @@ const OIL_PAINT_LIMITS: &[(&str, f64, f64)] = &[
     ("cleanliness", 0.0, 10.0),
     ("scale", 0.1, 10.0),
     ("bristleDetail", 0.0, 10.0),
-    ("angle", -180.0, 180.0),
+    ("angle", -360.0, 360.0),
     ("shine", 0.0, 10.0),
 ];
 

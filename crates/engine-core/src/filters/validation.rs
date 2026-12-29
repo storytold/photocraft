@@ -116,6 +116,9 @@ pub(crate) fn validate_params(id: &str, params: &Value) -> Result<()> {
             (Some(_), "shapePath") if id == "filter.blur.shapeBlur" => {
                 (crate::vector_cmds::parse_path(value).is_ok_and(|path| !path.is_empty() && path.control_bounds().is_some()), "a nonempty vector path".into())
             }
+            (Some(p), "angle") if id == crate::filters_ext::OIL_PAINT => {
+                (p.accepts(value) && value.as_f64().is_some_and(|n| n.fract() == 0.0), "a whole number in -360..360".into())
+            }
             // Recorded Flame steps before #30294 named the fifth type `multipleFlamesVariousLength`.
             (Some(p), "flameType") if id == "filter.render.flame" => (p.accepts(value) || value.as_str() == Some("multipleFlamesVariousLength"), p.expected()),
             (Some(p), _) => (p.accepts(value), p.expected()),
