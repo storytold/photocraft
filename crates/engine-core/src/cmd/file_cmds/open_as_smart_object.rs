@@ -81,9 +81,10 @@ pub(super) fn start_approved(s: &mut Session, preflight: PendingPsdPreflight, ba
 }
 
 /// File › Open's import options, upright even with Ignore Rotation Metadata on (#25913): the smart object re-decodes
-/// its embedded source upright, so its first contents must be upright too.
+/// its embedded source upright, so its first contents must be upright too. It measures an SVG itself, so the document may
+/// not open at another size.
 fn import_options(prefs: &crate::prefs::Preferences) -> photocraft_io::ImportOptions {
-    photocraft_io::ImportOptions { ignore_rotation: false, ..crate::jobs::import_options(prefs) }
+    photocraft_io::ImportOptions { ignore_rotation: false, svg_smart_object: true, ..crate::jobs::import_options(prefs) }
 }
 
 /// What the job's worker hands to its apply step.

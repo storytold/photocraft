@@ -51,6 +51,16 @@ const MAX_RASTER_PIXELS: u64 = 24_000_000;
 const MAX_PIXEL_BYTES: u64 = 1 << 30;
 /// Estimated peak during raster conversion (retained surfaces + RGBA8 pixmap + f32 staging + tiles).
 const MAX_PEAK_PIXEL_BYTES: u64 = 3 << 29;
+/// Working memory for drawing one shape a strip at a time: its paint, coverage and samples ([`SHAPE_WORK_BYTES`] a
+/// pixel). A strip is at least one row of tiles.
+const SHAPE_STRIP_BYTES: u64 = 1 << 28;
+const SHAPE_WORK_BYTES: u64 = 64;
+/// The pixels the shapes of one conversion may look at, whatever they keep: about 2,000 shapes of 64 megapixels.
+const MAX_SHAPE_SCAN_PIXELS: u64 = 1 << 37;
+/// The warning keys of elements left out because the pixels kept so far leave no room for theirs.
+const SHAPE_LEFT_OUT: &str = "shape-pixels";
+const OVER_PIXEL_BUDGET: &str = "pixel-budget";
+const OVER_PIXEL_PEAK: &str = "pixel-peak";
 /// Past this many drawable elements the whole drawing opens as one pixel layer.
 const MAX_NODES: usize = 2_000;
 /// Nesting past which a subtree is rasterised instead of walked (bounded recursion).
@@ -907,6 +917,17 @@ struct Canvas {
     scale: f32,
 }
 
+impl Canvas {
+    /// Half as many pixels a side, in the same proportions.
+    fn halved(&self) -> Self {
+        Self { size: Size::new(self.size.width.div_ceil(2), self.size.height.div_ceil(2)), scale: self.scale / 2.0 }
+    }
+
+    fn fits_one_layer(&self) -> bool {
+        self.size.area() <= MAX_RASTER_PIXELS
+    }
+}
+
 fn canvas(tree: &usvg::Tree, warnings: &mut Vec<String>) -> Canvas {
     page(tree, 1.0, warnings)
 }
@@ -941,7 +962,9 @@ pub(crate) fn import_svg_with_options(name: &str, bytes: &[u8], opts: &ImportOpt
         if opts.svg_unit_pixels {
             parsed.page_scale = 1.0;
         }
-        import_parsed(name, parsed, opts.max_group_depth, None, false)
+        // A smart object keeps the size it renders its source at.
+        let policy = Policy { resizable: !opts.svg_unit_pixels && !opts.svg_smart_object, ..Policy::WARN };
+        import_parsed_with_limits(name, parsed, opts.max_group_depth, None, false, MAX_PIXEL_BYTES, policy)
     })
 }
 
@@ -1041,7 +1064,7 @@ pub fn import_svg_bounded_shapes(name: &str, bytes: &[u8], max_cached_pixels: u6
             Some(max_cached_pixels),
             false,
             MAX_PIXEL_BYTES,
-            Policy { omission: OmissionPolicy::Warn, editable_gradients: true },
+            Policy { editable_gradients: true, ..Policy::WARN },
         )
     })
 }
@@ -1058,12 +1081,15 @@ pub fn import_svg_bounded_layers(name: &str, bytes: &[u8], max_cached_pixels: u6
 /// `max_decoded_pixels` (capped at 24 MP) in all, nested SVG images get the same budget, and
 /// compressed data inflates to at most 16 MiB.
 pub fn import_svg_bounded_images(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
-    on_svg_stack(|| import_parsed(name, parse_bounded(bytes, max_decoded_pixels)?, MAX_GROUP_DEPTH, None, false))
+    on_svg_stack(|| {
+        let parsed = parse_bounded(bytes, max_decoded_pixels)?;
+        import_parsed_with_limits(name, parsed, MAX_GROUP_DEPTH, None, false, MAX_PIXEL_BYTES, Policy { resizable: false, ..Policy::WARN })
+    })
 }
 
 /// The bounded layered import for callers without an omission-warning channel. Reject missing
 /// embedded images and artwork lost during conversion, with the same decode and retained-pixel
-/// budgets as [`import_svg_bounded_images`]. Skipping an optional shape cache preserves the artwork.
+/// budgets as [`import_svg_bounded_images`]. Shapes over the budget open as one pixel layer where that fits.
 pub fn import_svg_bounded_images_strict(name: &str, bytes: &[u8], max_decoded_pixels: u64) -> Result<ImportResult, IoError> {
     import_svg_bounded_images_strict_with_source_limit(name, bytes, max_decoded_pixels, MAX_BOUNDED_SVG_BYTES)
 }
@@ -1143,11 +1169,13 @@ struct Policy {
     /// Keep a linear gradient the shape model can't lay out as an approximated fill, instead of
     /// rasterising the shape, for callers that need its geometry and not its paint.
     editable_gradients: bool,
+    /// Open a drawing smaller when it needs more memory than allowed.
+    resizable: bool,
 }
 
 impl Policy {
-    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false };
-    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false };
+    const WARN: Self = Self { omission: OmissionPolicy::Warn, editable_gradients: false, resizable: true };
+    const REJECT: Self = Self { omission: OmissionPolicy::Reject, editable_gradients: false, resizable: false };
 }
 
 /// Convert a parsed tree into a document. With `max_cached_pixels`, a canvas over the budget is
@@ -1171,7 +1199,7 @@ fn import_parsed_with_limits(
     if fontless_text {
         warnings.push("SVG: the text needs a font and none is installed, so it was dropped".to_string());
     }
-    let cv = page(&tree, page_scale, &mut warnings);
+    let mut cv = page(&tree, page_scale, &mut warnings);
     check_filter_cost(&tree, cv.scale)?;
     let nodes = count_nodes(tree.root(), max_cached_pixels.is_some());
     let over_cache_budget = if let Some(budget) = max_cached_pixels {
@@ -1192,31 +1220,59 @@ fn import_parsed_with_limits(
     if over_cache_budget && reject_cache_overflow {
         return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
     }
-    let mut doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
-    let fmt = doc.pixel_format();
-    let global = tiny_skia::Transform::from_scale(cv.scale, cv.scale);
     let max_group_depth = (max_group_depth != 0).then_some(max_group_depth.clamp(1, MAX_GROUP_DEPTH));
-    let mut conv = Conv {
-        fmt,
-        canvas: doc.bounds(),
-        global,
-        max_group_depth,
-        warnings,
-        noted: Vec::new(),
-        content_omitted: fontless_text,
-        counts: [0; 4],
-        pixel_budget,
-        retained_pixel_bytes: 0,
-        editable_gradients: policy.editable_gradients,
+    let conversion = |cv: &Canvas, warnings: Vec<String>| {
+        let doc = Document::new(name, cv.size, ColorMode::Rgb, SampleType::U8);
+        let conv = Conv {
+            fmt: doc.pixel_format(),
+            canvas: doc.bounds(),
+            global: tiny_skia::Transform::from_scale(cv.scale, cv.scale),
+            max_group_depth,
+            warnings,
+            noted: Vec::new(),
+            content_omitted: fontless_text,
+            counts: [0; 4],
+            pixel_budget,
+            retained_pixel_bytes: 0,
+            editable_gradients: policy.editable_gradients,
+            shapes_required: !policy.editable_gradients && (policy.resizable || cv.fits_one_layer()),
+            scanned_shape_pixels: 0,
+        };
+        (doc, conv)
     };
-    if nodes > MAX_NODES || over_cache_budget {
-        if over_cache_budget {
-            conv.warnings.push("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".into());
-        } else {
-            conv.warnings.push(format!("SVG: more than {MAX_NODES} elements; opened as one pixel layer instead of shapes"));
+    let (mut doc, mut conv) = conversion(&cv, warnings.clone());
+    let mut one_layer = if over_cache_budget {
+        Some("SVG: combined layer caches exceed the clipboard cache budget; opened as one pixel layer instead of editable shapes".to_string())
+    } else {
+        (nodes > MAX_NODES).then(|| format!("SVG: more than {MAX_NODES} elements; opened as one pixel layer instead of shapes"))
+    };
+    let asked = cv.size;
+    while one_layer.is_none() {
+        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
+        if !conv.needs_smaller_page(&cv) || policy.editable_gradients {
+            break;
         }
+        if reject_cache_overflow {
+            return Err(IoError::Svg("the source's editable layer caches exceed the SVG cache budget".into()));
+        }
+        if cv.fits_one_layer() {
+            one_layer = Some("SVG: the shapes need more memory than allowed; opened as one pixel layer instead of shapes".to_string());
+        } else if policy.resizable {
+            cv = cv.halved();
+        } else {
+            conv.content_omitted = true;
+            break;
+        }
+        (doc, conv) = conversion(&cv, warnings.clone());
+    }
+    if cv.size != asked {
+        conv.warnings.push(format!("SVG: opened at {} × {} px, because it needs more memory than allowed at a larger size", cv.size.width, cv.size.height));
+    }
+    let (fmt, global) = (conv.fmt, conv.global);
+    if let Some(warning) = one_layer {
+        conv.warnings.push(warning);
         let (w, h) = (cv.size.width, cv.size.height);
-        if u64::from(w) * u64::from(h) <= MAX_RASTER_PIXELS {
+        if cv.fits_one_layer() {
             let rendered = guarded(|| draw::render(&tree, global, w, h, 0, MAX_PEAK_PIXEL_BYTES));
             if let Some(Ok(rendered)) = rendered {
                 doc.layers.push(Layer::new("Background", LayerContent::Raster(surface(&rendered, doc.bounds(), fmt))));
@@ -1226,8 +1282,6 @@ fn import_parsed_with_limits(
         } else {
             conv.content_omitted = true;
         }
-    } else {
-        doc.layers = conv.convert_children(tree.root().children(), 0, 0, tree.root().abs_transform()).into();
     }
     if conv.content_omitted && matches!(policy.omission, OmissionPolicy::Reject) {
         return Err(IoError::Svg("SVG conversion omitted drawing content; cannot import incomplete smart object contents".into()));
@@ -1381,6 +1435,33 @@ fn surface(pixmap: &tiny_skia::Pixmap, rect: Rect, fmt: PixelFormat) -> Surface 
     s
 }
 
+/// The working memory of [`shape_pixels`] for a shape up to `width` pixels wide.
+fn strip_bytes(width: u32) -> u64 {
+    SHAPE_STRIP_BYTES.max(tile_row_bytes(width))
+}
+
+/// The working memory for one row of tiles, `width` pixels wide.
+fn tile_row_bytes(width: u32) -> u64 {
+    u64::from(width) * photocraft_geom::TILE_SIZE as u64 * SHAPE_WORK_BYTES
+}
+
+/// What `shape` draws on `canvas`, rendered in strips of whole tiles so that the working memory stays within `strip_bytes`.
+fn shape_pixels(shape: &ShapeLayer, fmt: PixelFormat, canvas: Rect, strip_bytes: u64) -> Surface {
+    let compiled = photocraft_vector::CompiledShape::new(shape, photocraft_vector::DEFAULT_TOLERANCE, canvas);
+    let mut out = Surface::new(fmt);
+    let Some(area) = compiled.bounds().map(|b| b.intersect(&canvas)).filter(|a| !a.is_empty()) else { return out };
+    let tile = photocraft_geom::TILE_SIZE;
+    let rows = i32::try_from(strip_bytes / tile_row_bytes(area.width())).unwrap_or(i32::MAX).clamp(1, area.y1 / tile + 1);
+    let mut top = area.y0.div_euclid(tile) * tile;
+    while top < area.y1 {
+        let bottom = top + rows * tile;
+        let strip = compiled.render(fmt, Rect::new(area.x0, top.max(area.y0), area.x1, bottom.min(area.y1)));
+        out.put_tiles(strip.tiles().map(|(at, tile)| (*at, tile.clone())));
+        top = bottom;
+    }
+    out
+}
+
 /// Drawable elements in the tree (iterative: the nesting can be anything).
 fn count_nodes(root: &usvg::Group, include_text: bool) -> usize {
     count_nodes_with_limit(root, include_text, MAX_NODES, true)
@@ -1513,6 +1594,10 @@ struct Conv {
     /// A shape whose linear gradient the shape model can't lay out keeps an approximated fill,
     /// where otherwise it would be rasterised.
     editable_gradients: bool,
+    /// The layers are used only when every shape has its pixels, so the first one left out ends the drawing of shapes.
+    shapes_required: bool,
+    /// Pixels the shapes looked at so far, kept or not.
+    scanned_shape_pixels: u64,
 }
 
 impl Conv {
@@ -1528,20 +1613,45 @@ impl Conv {
         self.note(what, msg);
     }
 
+    /// Whether a shape's `pixels` fit: they are drawn a strip at a time ([`shape_pixels`]), so nothing the size of the
+    /// shape is held beside them.
+    fn can_retain_shape(&mut self, pixels: u64) -> bool {
+        if self.shapes_required && self.noted.contains(&SHAPE_LEFT_OUT) {
+            return false;
+        }
+        let bytes = pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
+        let peak = self.retained_pixel_bytes.saturating_add(bytes).saturating_add(strip_bytes(self.canvas.width()));
+        let scanned = self.scanned_shape_pixels.saturating_add(pixels);
+        let fits = bytes <= self.pixel_budget && peak <= MAX_PEAK_PIXEL_BYTES && scanned <= MAX_SHAPE_SCAN_PIXELS;
+        if fits {
+            self.scanned_shape_pixels = scanned;
+        } else {
+            self.note(SHAPE_LEFT_OUT, "SVG: some shapes have no pixels because they need more memory than allowed".into());
+        }
+        fits
+    }
+
+    /// Whether elements were left out that a smaller page, or one pixel layer, has room for. A shape draws only the
+    /// pixels it keeps, so one without them is missing from the picture (#31735).
+    fn needs_smaller_page(&self, page: &Canvas) -> bool {
+        let left_out = |key| self.noted.contains(&key);
+        left_out(SHAPE_LEFT_OUT) || (!page.fits_one_layer() && (left_out(OVER_PIXEL_BUDGET) || left_out(OVER_PIXEL_PEAK)))
+    }
+
     /// Check both retained and transient memory before rendering; charge only retained output.
     /// `pixels` are the output's whole-tile pixels; `scratch_pixels` are those of the temporary
     /// pixmap and f32 buffers, which cover only the logical box.
     fn can_retain_pixels(&mut self, pixels: u64, scratch_pixels: u64) -> bool {
         let bytes = pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if bytes > self.pixel_budget {
-            self.note("pixel-budget", "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget".into());
+            self.note(OVER_PIXEL_BUDGET, "SVG: some rasterised elements were omitted because they exceeded the remaining pixel memory budget".into());
             return false;
         }
         // surface() converts the RGBA8 pixmap into f32 scratch space before writing
         // sample-format tiles. All three buffers briefly coexist with retained layers.
         let temporary = scratch_pixels.saturating_mul(4 + self.fmt.channels() as u64 * 4) + pixels.saturating_mul(self.fmt.bytes_per_pixel() as u64);
         if self.retained_pixel_bytes.saturating_add(temporary) > MAX_PEAK_PIXEL_BYTES {
-            self.note("pixel-peak", "SVG: some rasterised elements were omitted to bound temporary conversion memory".into());
+            self.note(OVER_PIXEL_PEAK, "SVG: some rasterised elements were omitted to bound temporary conversion memory".into());
             return false;
         }
         true
@@ -1754,12 +1864,12 @@ impl Conv {
             }
         });
         let mut sh = ShapeLayer { path, fill, stroke, ..Default::default() };
-        // The pixel cache is optional, so it is charged like any other retained raster and left
-        // out (the shape renders from its path) once the budget is spent: compact geometry can
-        // cover the whole canvas in every one of thousands of shapes.
+        // The pixels are charged like any other retained raster and left out once the budget is spent: compact
+        // geometry can cover the whole canvas in every one of thousands of shapes. The import then opens the drawing
+        // smaller or as one pixel layer.
         let pixels = self.cache_pixels(data.bounds(), sh.stroke.as_ref().map_or(0.0, |s| s.width));
-        if self.can_retain_pixels(pixels, pixels) {
-            let cache = photocraft_vector::render_shape(&sh, self.fmt, self.canvas);
+        if self.can_retain_shape(pixels) {
+            let cache = shape_pixels(&sh, self.fmt, self.canvas, strip_bytes(self.canvas.width()));
             // The preflight above assumed every tile of the box; the cache keeps the ones it drew.
             let bytes = photocraft_raster::stored_tiles_bytes(cache.tile_count() as u64, &self.fmt);
             sh.cache = Some(cache);
@@ -2173,3 +2283,5 @@ mod physical_units_tests;
 
 #[cfg(test)]
 mod gradient_spread_tests;
+#[cfg(test)]
+mod large_drawing_tests;

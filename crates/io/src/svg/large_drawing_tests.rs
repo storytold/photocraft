@@ -1,0 +1,165 @@
+//! #31735: every shape of a large drawing is drawn, at a smaller size or as one pixel layer when memory asks for it.
+
+use super::*;
+
+const RED: [u8; 4] = [200, 30, 30, 255];
+const BLUE: [u8; 4] = [30, 30, 200, 255];
+
+/// A red left half and a blue circle on the right, `width` x `height` with the viewBox 0 0 100 60.
+fn drawing(width: u32, height: u32) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 100 60">
+          <rect width="50" height="60" fill="rgb(200,30,30)"/><circle cx="75" cy="30" r="20" fill="rgb(30,30,200)"/></svg>"##
+    )
+}
+
+fn open(svg: &str, pixel_budget: u64) -> ImportResult {
+    import_parsed_with_budget("large.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, pixel_budget).unwrap()
+}
+
+/// The composite at a point of the drawing's 100 x 60 box, in bytes.
+fn colour_at(opened: &ImportResult, x: f64, y: f64) -> [u8; 4] {
+    let size = opened.document.size;
+    let (x, y) = ((x / 100.0 * f64::from(size.width)) as i32, (y / 60.0 * f64::from(size.height)) as i32);
+    let at = Rect::new(x, y, x + 1, y + 1);
+    let pixel = photocraft_compose::composite_to_surface(&opened.document, at, opened.document.pixel_format(), None).read_region(at);
+    [0, 1, 2, 3].map(|c| (pixel[c] * 255.0).round() as u8)
+}
+
+fn shows_both_shapes(opened: &ImportResult) {
+    for (x, y, wanted) in [(0.5, 0.5, RED), (25.0, 30.0, RED), (49.0, 59.0, RED), (75.0, 30.0, BLUE), (60.0, 30.0, BLUE), (55.0, 5.0, [0; 4])] {
+        assert_eq!(colour_at(opened, x, y), wanted, "at {x},{y} of {:?}: {:?}", opened.document.size, opened.warnings);
+    }
+}
+
+fn shapes(opened: &ImportResult) -> usize {
+    opened.document.layers.iter().filter(|l| matches!(&l.content, LayerContent::Shape(shape) if shape.cache.is_some())).count()
+}
+
+#[test]
+fn a_20000_px_drawing_shows_both_shapes() {
+    let opened = open(&drawing(20_000, 12_000), MAX_PIXEL_BYTES);
+    assert_eq!(opened.document.size, Size::new(16_384, 9_830));
+    assert_eq!(shapes(&opened), 2);
+    shows_both_shapes(&opened);
+    assert!(!opened.warnings.iter().any(|w| w.contains("memory")), "{:?}", opened.warnings);
+}
+
+#[test]
+fn shapes_over_the_budget_open_smaller_with_a_warning() {
+    // 8000 x 4800 px is more than one pixel layer may have, and its two shapes need about 100 MB.
+    let opened = open(&drawing(8_000, 4_800), 40 << 20);
+    assert_eq!(opened.document.size, Size::new(4_000, 2_400));
+    assert_eq!(shapes(&opened), 2);
+    shows_both_shapes(&opened);
+    assert!(opened.warnings.iter().any(|w| w.contains("opened at 4000 × 2400 px")), "{:?}", opened.warnings);
+}
+
+#[test]
+fn shapes_over_the_budget_of_a_smaller_drawing_open_as_one_pixel_layer() {
+    let opened = open(&drawing(1_000, 600), 1 << 20);
+    assert_eq!(opened.document.size, Size::new(1_000, 600));
+    assert!(matches!(opened.document.layers.iter().map(|l| &l.content).collect::<Vec<_>>().as_slice(), [LayerContent::Raster(_)]));
+    shows_both_shapes(&opened);
+    assert!(opened.warnings.iter().any(|w| w.contains("opened as one pixel layer")), "{:?}", opened.warnings);
+}
+
+#[test]
+fn a_drawing_that_ends_as_one_smaller_pixel_layer_says_both() {
+    let opened = open(&drawing(8_000, 4_800), 1 << 20);
+    assert_eq!(opened.document.size, Size::new(4_000, 2_400));
+    shows_both_shapes(&opened);
+    for wanted in ["opened at 4000 × 2400 px", "opened as one pixel layer"] {
+        assert!(opened.warnings.iter().any(|w| w.contains(wanted)), "{wanted}: {:?}", opened.warnings);
+    }
+}
+
+/// The shapes take most of the budget, and the masked square above them needs more than what is left.
+#[test]
+fn a_masked_element_over_large_shapes_is_drawn_too() {
+    let masked = r##"<mask id="m"><rect width="100" height="60" fill="#fff"/></mask><g mask="url(#m)"><rect x="2" y="2" width="40" height="40" fill="#00ff00"/></g></svg>"##;
+    let opened = open(&drawing(8_000, 4_800).replace("</svg>", masked), 128 << 20);
+    assert_eq!(opened.document.size, Size::new(4_000, 2_400), "{:?}", opened.warnings);
+    assert_eq!(colour_at(&opened, 12.0, 12.0), [0, 255, 0, 255]);
+    assert_eq!(colour_at(&opened, 46.0, 30.0), RED);
+}
+
+/// Callers that need the layers, such as Edit Contents, get an error and not one pixel layer.
+#[test]
+fn a_caller_that_needs_the_layers_is_refused() {
+    let parsed = parse(drawing(1_000, 600).as_bytes()).unwrap();
+    let result = import_parsed_with_limits("large.svg", parsed, MAX_GROUP_DEPTH, Some(MAX_RASTER_PIXELS), true, 1 << 20, Policy::WARN);
+    assert!(result.is_err_and(|e| e.to_string().contains("cache budget")));
+}
+
+/// Two specks in opposite corners make a shape that keeps two tiles and looks at the whole page: a short file with many
+/// of them has a limit too.
+#[test]
+fn shapes_that_look_at_many_pixels_count_for_them() {
+    let conversion = |scanned: u64| {
+        let parsed = parse(drawing(1_000, 600).as_bytes()).unwrap();
+        let document = Document::new("large.svg", Size::new(1_000, 600), ColorMode::Rgb, SampleType::U8);
+        let mut conv = Conv {
+            fmt: document.pixel_format(),
+            canvas: document.bounds(),
+            global: tiny_skia::Transform::from_scale(10.0, 10.0),
+            max_group_depth: None,
+            warnings: Vec::new(),
+            noted: Vec::new(),
+            content_omitted: false,
+            counts: [0; 4],
+            pixel_budget: MAX_PIXEL_BYTES,
+            retained_pixel_bytes: 0,
+            editable_gradients: false,
+            shapes_required: true,
+            scanned_shape_pixels: scanned,
+        };
+        conv.convert_children(parsed.tree.root().children(), 0, 0, parsed.tree.root().abs_transform());
+        conv.noted.contains(&SHAPE_LEFT_OUT)
+    };
+    assert!(!conversion(0));
+    assert!(conversion(MAX_SHAPE_SCAN_PIXELS));
+}
+
+/// A placed drawing and the contents of a smart object never change their size. Contents too large for the budget are
+/// refused.
+#[test]
+fn placed_drawings_and_smart_object_contents_keep_their_size() {
+    let placed = Policy { resizable: false, ..Policy::WARN };
+    let placed = import_parsed_with_limits("large.svg", parse(drawing(8_000, 4_800).as_bytes()).unwrap(), MAX_GROUP_DEPTH, None, false, 1 << 20, placed);
+    assert_eq!(placed.unwrap().document.size, Size::new(8_000, 4_800));
+    let import = |svg: &str| import_parsed_with_limits("large.svg", parse(svg.as_bytes()).unwrap(), MAX_GROUP_DEPTH, None, false, 1 << 20, Policy::REJECT);
+    assert!(import(&drawing(8_000, 4_800)).is_err_and(|e| e.to_string().contains("incomplete")));
+    let opened = import(&drawing(1_000, 600)).unwrap();
+    assert_eq!(opened.document.size, Size::new(1_000, 600));
+    shows_both_shapes(&opened);
+}
+
+/// Many shapes that each cover the canvas: the budget holds for all of them together, whatever size the file asks for.
+#[test]
+fn many_large_shapes_stay_within_the_budget() {
+    let rects = r##"<rect width="100" height="60" fill="rgb(30,30,200)"/>"##.repeat(300);
+    let svg = format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="16000" height="9600" viewBox="0 0 100 60">{rects}</svg>"##);
+    let opened = open(&svg, 64 << 20);
+    let kept: u64 =
+        opened.document.layers.iter().filter_map(Layer::surface).map(|s| photocraft_raster::stored_tiles_bytes(s.tile_count() as u64, &s.format())).sum();
+    assert!(kept <= 64 << 20, "{kept} bytes at {:?}", opened.document.size);
+    assert_eq!(colour_at(&opened, 50.0, 30.0), BLUE, "{:?}", opened.warnings);
+}
+
+/// A shape drawn a strip at a time is the shape drawn at once, across tile rows, with a stroke and a gradient that
+/// spans the canvas.
+#[test]
+fn strips_draw_the_same_pixels() {
+    let document = Document::new("large.svg", Size::new(900, 1_300), ColorMode::Rgb, SampleType::U8);
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1300"><defs><linearGradient id="g" x2="1" y2="1">
+      <stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+      <path d="M100 90 L800 400 L500 1250 Z" fill="url(#g)" stroke="#00ff00" stroke-width="30"/></svg>"##;
+    let opened = open(svg, MAX_PIXEL_BYTES);
+    let [Layer { content: LayerContent::Shape(shape), .. }] = opened.document.layers.as_slice() else { panic!("one shape") };
+    let whole = photocraft_vector::render_shape(shape, document.pixel_format(), document.bounds());
+    // One row of tiles at a time.
+    let drawn = shape_pixels(shape, document.pixel_format(), document.bounds(), 1);
+    assert_eq!(drawn.tile_count(), whole.tile_count());
+    assert_eq!(drawn.read_region(document.bounds()), whole.read_region(document.bounds()));
+}

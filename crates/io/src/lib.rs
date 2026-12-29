@@ -768,6 +768,9 @@ pub struct ImportOptions {
     /// physical unit, which otherwise opens at 72 pixels to the inch. A smart object measures its SVG source so,
     /// and placing one keeps that size.
     pub svg_unit_pixels: bool,
+    /// The SVG becomes the source of a smart object, so its document keeps the size the smart object measures it at,
+    /// also when its shapes need more memory than allowed there.
+    pub svg_smart_object: bool,
 }
 
 impl Default for ImportOptions {
@@ -786,6 +789,7 @@ impl Default for ImportOptions {
             psd_approved_estimate: None,
             ignore_rotation: false,
             svg_unit_pixels: false,
+            svg_smart_object: false,
         }
     }
 }
