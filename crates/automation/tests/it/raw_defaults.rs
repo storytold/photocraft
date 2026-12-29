@@ -93,3 +93,57 @@ fn headless_open_reports_a_missing_preset_even_with_an_empty_library() {
     let opened = headless.handle("doc.open", json!({"path":path.to_str().unwrap()})).unwrap();
     assert!(opened["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|s| s.contains("missing or invalid"))));
 }
+
+#[test]
+fn doc_open_applies_dng_stored_settings_with_factory_prefs() {
+    use photocraft_io::camera_raw_xmp::CRS_NS;
+    use photocraft_raw::testgen::Val;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let (w, h) = (48, 32);
+    let plain = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535)).build();
+    let xmp = format!(
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:crs="{CRS_NS}" crs:HasSettings="True" crs:Exposure2012="+1.00" crs:HasCrop="True" crs:CropTop="0.25" crs:CropLeft="0.25" crs:CropBottom="0.75" crs:CropRight="0.75" crs:VignetteAmount="-20"/></rdf:RDF></x:xmpmeta>"#
+    );
+    let mut stored_spec = DngSpec::cfa(w, h, mosaic(&scene(w, h), w, [0, 1, 1, 2], 0, 65535));
+    stored_spec.ifd0_extra.push((700, Val::Byte(xmp.into_bytes())));
+    let stored = stored_spec.build();
+
+    std::fs::write(dir.join("plain.dng"), &plain).unwrap();
+    std::fs::write(dir.join("stored.dng"), &stored).unwrap();
+
+    let mean_red = |headless: &Headless| {
+        let state = headless.session.active().unwrap();
+        let surface = state.doc.layer(state.active_layer.unwrap()).unwrap().surface().unwrap();
+        let (dw, dh) = (state.doc.size.width as i32, state.doc.size.height as i32);
+        let mut sum = 0.0f32;
+        let mut count = 0u32;
+        for y in (dh / 4)..(3 * dh / 4) {
+            for x in (dw / 4)..(3 * dw / 4) {
+                sum += surface.rgba(x, y)[0];
+                count += 1;
+            }
+        }
+        sum / count.max(1) as f32
+    };
+
+    // Trusted local headless open with factory preferences (no opening preset configured).
+    let mut local = Headless::trusted_local();
+    local.handle("doc.open", json!({"path": dir.join("plain.dng").to_str().unwrap()})).unwrap();
+    let plain_red = mean_red(&local);
+    local.handle("doc.close", json!({})).unwrap();
+
+    let opened = local.handle("doc.open", json!({"path": dir.join("stored.dng").to_str().unwrap()})).unwrap();
+    assert_eq!((opened["width"].as_u64(), opened["height"].as_u64()), (Some((w / 2) as u64), Some((h / 2) as u64)));
+    assert!(mean_red(&local) > plain_red, "trusted local headless open applies stored DNG exposure");
+    assert!(opened["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|s| s.contains("VignetteAmount"))));
+
+    // Scoped workspace headless open with factory preferences.
+    let workspace = photocraft_automation::AuthorizedWorkspace::new(Some(dir), None).unwrap();
+    let mut scoped = Headless::with_workspace(workspace);
+    let opened = scoped.handle("doc.open", json!({"path": "stored.dng"})).unwrap();
+    assert_eq!((opened["width"].as_u64(), opened["height"].as_u64()), (Some((w / 2) as u64), Some((h / 2) as u64)));
+    assert!(mean_red(&scoped) > plain_red, "workspace headless open applies stored DNG exposure");
+    assert!(opened["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|s| s.contains("VignetteAmount"))));
+}

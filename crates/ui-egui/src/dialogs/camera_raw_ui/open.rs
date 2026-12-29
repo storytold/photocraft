@@ -91,7 +91,7 @@ pub fn queue_open_dialog(
     }
     // Read now: a filmstrip raw that is never shown still opens with its sidecar's crop, and its tile shows the
     // sidecar's rating and label.
-    let report = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(_, report, _)| report).unwrap_or_default();
+    let report = read_configured_sidecar(app, document, path, name).map(|(_, report, _)| report).unwrap_or_default();
     let raw = RawOpen {
         document,
         name: name.to_string(),
@@ -143,7 +143,7 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
     }
     // The file's sidecar (`IMG_0001.xmp` beside it) fills the dialog, as Camera Raw's does; the
     // status bar names what it could not apply.
-    let (params, auto_tone) = if let Some((loaded, report, file)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
+    let (params, auto_tone) = if let Some((loaded, report, file)) = read_configured_sidecar(app, raw.document, raw.path.as_deref(), &raw.name) {
         raw.crop = report.crop;
         // A filmstrip raw keeps the marks its queueing read (`queue_open_dialog`): its tile shows
         // them, and Open compares the tile's with those, so a sidecar saved elsewhere since is kept.
@@ -152,14 +152,8 @@ pub(super) fn open_raw_with(app: &mut PhotocraftApp, ctx: &egui::Context, mut ra
             raw.read_marks = report.marks.clone();
         }
         raw.original_from_sidecar = true;
-        app.ui.status = if report.ignored.is_empty() {
-            crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)])
-        } else {
-            crate::i18n::fmt(
-                tl!("Settings from {name}; {count} not supported: {names}"),
-                &[("name", &file), ("count", &report.ignored.len().to_string()), ("names", &report.ignored.join(", "))],
-            )
-        };
+        app.ui.status = super::sidecar::unsupported_settings_notice(&file, &report.ignored)
+            .unwrap_or_else(|| crate::i18n::fmt(tl!("Settings from {name}"), &[("name", &file)]));
         app.ui.status_error = false;
         (loaded, false)
     } else {
@@ -538,11 +532,13 @@ pub fn opened_without_dialog(
         trash: false,
         original_from_sidecar: false,
     };
-    let sidecar = path.and_then(|path| read_configured_sidecar(app, document, path)).map(|(loaded, report, _)| {
+    let mut unsupported_notice = None;
+    let sidecar = read_configured_sidecar(app, document, path, name).map(|(loaded, report, file)| {
         raw.crop = report.crop;
         raw.read_marks = report.marks.clone();
         raw.marks = report.marks;
         raw.original_from_sidecar = true;
+        unsupported_notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
         loaded
     });
     let (mut params, auto_tone) = sidecar.as_ref().map_or_else(|| default_adjustments(app, document, name), |settings| (settings.clone(), false));
@@ -557,9 +553,16 @@ pub fn opened_without_dialog(
     } else {
         commit_open_raw(app, &params, &raw, (!auto_tone).then_some(&params))
     };
-    if let Err(e) = r {
-        app.ui.status = e;
-        app.ui.status_error = true;
+    match r {
+        Ok(_) => {
+            if let Some(notice) = unsupported_notice {
+                crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
+            }
+        }
+        Err(e) => {
+            app.ui.status = e;
+            app.ui.status_error = true;
+        }
     }
 }
 

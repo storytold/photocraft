@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::batch_run::{
-    BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies, process_tree,
+    BatchInput, TreeNaming, batch_action, batch_inputs_tree, batch_keeps_step, batch_save_point, charge_script_step, process_document_copies,
 };
 use super::open::import_opened;
 use super::paths::{file_name, list_images, read_file, untitled_name};
@@ -236,6 +236,15 @@ impl Session {
         }
         owned
     }
+
+    /// Run `f` while deferring stored DNG and opening-preset adjustments so a temporary RAW
+    /// preview opens on the default-developed image for RAW Develop to resolve once.
+    pub fn with_deferred_raw_opening<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let previous = std::mem::replace(&mut self.defer_raw_opening_adjustments, true);
+        let result = f(self);
+        self.defer_raw_opening_adjustments = previous;
+        result
+    }
 }
 
 const IMAGE_PROCESSOR: &str = "file.scripts.imageProcessor";
@@ -279,7 +288,19 @@ fn process_image_processor_folder(
         let prepare = |scratch: &mut Session, path: &str| first_raw::prepare(scratch, source.session, selected, path);
         super::batch_run::process_tree_prepared(source.session, inputs, output, (format, save, TreeNaming::Unique), Some(&prepare), &process)
     } else {
-        process_tree(source.session, inputs, output, format, save, TreeNaming::Unique, &process)
+        let raw_ppi = f64::from(source.session.prefs().raw_defaults.resolution);
+        let defaults = source.session.prefs().raw_defaults.clone();
+        let prepare = |scratch: &mut Session, path: &str| {
+            let bytes = read_file(path)?;
+            let name = super::paths::file_name(path);
+            let (doc, _, notice) = super::open::import_source_at_raw_ppi_with_dng(raw_ppi, &name, &bytes, &defaults)?;
+            if let Some(notice) = notice {
+                scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
+            }
+            scratch.add_document(doc, Some(path.to_string()));
+            Ok(())
+        };
+        super::batch_run::process_tree_prepared(source.session, inputs, output, (format, save, TreeNaming::Unique), Some(&prepare), &process)
     }
 }
 

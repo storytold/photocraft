@@ -382,20 +382,27 @@ pub(super) fn with_settings(app: &PhotocraftApp, held: &HeldRaw, item: RawFilmIt
 /// The settings Open develops a never-shown filmstrip raw with, and what they started from:
 /// its sidecar's or the selected opening default.
 pub(super) fn first_settings(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>) {
-    if let Some((loaded, report, _)) = raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)) {
+    let (settings, original, _) = first_settings_with_notice(app, raw);
+    (settings, original)
+}
+
+/// [`first_settings`], also returning a notice naming any unsupported stored/sidecar settings.
+pub(super) fn first_settings_with_notice(app: &PhotocraftApp, raw: &mut RawOpen) -> (CameraRaw, Option<CameraRaw>, Option<String>) {
+    if let Some((loaded, report, file)) = read_configured_sidecar(app, raw.document, raw.path.as_deref(), &raw.name) {
         raw.crop = report.crop;
         raw.original_from_sidecar = true;
-        return (loaded.clone(), Some(loaded));
+        let notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
+        return (loaded.clone(), Some(loaded), notice);
     }
     let (settings, auto_tone) = super::open::opening_adjustments(app, raw.document);
     if auto_tone {
         let auto = auto_settings(app, raw);
         raw.initial_auto = auto.clone().map(std::sync::Arc::new);
-        (auto.unwrap_or(settings), None)
+        (auto.unwrap_or(settings), None, None)
     } else {
         raw.initial_auto = None;
         let initial = (!settings.is_identity()).then(|| settings.clone());
-        (settings, initial)
+        (settings, initial, None)
     }
 }
 
@@ -483,14 +490,17 @@ pub(super) fn open_all(app: &mut PhotocraftApp, params: &CameraRaw, raw: &RawOpe
 /// Opens one filmstrip raw with the settings it was left with, else its first ones. Returns the reply and the
 /// settings it opened with.
 fn open_entry(app: &mut PhotocraftApp, mut raw: RawOpen, kept: Option<(CameraRaw, CameraRaw)>) -> Result<(Value, CameraRaw), String> {
-    let (params, original) = match kept {
+    let (params, original, notice) = match kept {
         Some(kept) => {
             let (params, original) = resume_settings(app, &mut raw, kept)?;
-            (params, Some(original))
+            (params, Some(original), None)
         }
-        None => first_settings(app, &mut raw),
+        None => first_settings_with_notice(app, &mut raw),
     };
     let reply = commit_open_raw(app, &params, &raw, original.as_ref())?;
+    if let Some(notice) = notice {
+        crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
+    }
     return_on_failure(app, &reply, original.as_ref().unwrap_or(&CameraRaw::default()));
     Ok((reply, params))
 }

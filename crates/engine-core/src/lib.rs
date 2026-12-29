@@ -246,6 +246,9 @@ pub struct Session {
     /// The Image Processor's unconfirmed first-RAW preview belongs to its captured run,
     /// never to another processor call (including a nested script/action).
     image_processor_raw_preview: Option<photocraft_doc::DocId>,
+    /// Defer stored DNG and preset opening adjustments while opening a temporary RAW preview
+    /// whose settings RAW Develop will resolve once.
+    pub(crate) defer_raw_opening_adjustments: bool,
     /// Admitted document identities in opening order, independent of visual-tab reordering.
     open_document_order: Vec<photocraft_doc::DocId>,
     /// Documents in the order they were last active, most recent last: closing the active one goes

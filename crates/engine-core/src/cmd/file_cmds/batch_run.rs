@@ -1452,8 +1452,12 @@ pub(super) fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                         super::open::open_bytes_as(scratch, &file_name(path), &bytes, None, Some(path.to_string()))?;
                         read_only_source.set(scratch.active().is_some_and(|state| state.source_read_only));
                     } else {
-                        let (doc, read_only) = super::open::import_source_at_raw_ppi(raw_ppi, &file_name(path), &bytes)?;
+                        let name = file_name(path);
+                        let (doc, read_only, notice) = super::open::import_source_at_raw_ppi_with_dng(raw_ppi, &name, &bytes, &raw_settings)?;
                         read_only_source.set(read_only);
+                        if let Some(notice) = notice {
+                            scratch.batch_open_notices.get_or_insert_with(Vec::new).push(json!({"file": path, "warnings": [notice]}));
+                        }
                         scratch.add_document(doc, Some(path.to_string()));
                     }
                 }

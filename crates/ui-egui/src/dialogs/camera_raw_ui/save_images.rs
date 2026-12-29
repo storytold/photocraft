@@ -11,7 +11,7 @@ use craft::ui::runtime::env::Label;
 use photocraft_engine::file_cmds::{RAW_SAVE_IMAGES, RawSaveInput, raw_save_formats, raw_save_problem, save_raw_images};
 use photocraft_engine::jobs::{JobCtx, JobEvent, JobId, JobOutcome, Started};
 
-use super::filmstrip::{first_settings, resume_settings, tile_sidecar_start};
+use super::filmstrip::{resume_settings, tile_sidecar_start};
 use super::open::document_index;
 use super::sidecar::read_configured_sidecar;
 use super::{PhotocraftApp, RawOpen, Value, from_framework, hosted, hosted_mut, json, workspace_demosaic};
@@ -80,11 +80,20 @@ fn authorize(app: &PhotocraftApp) -> Result<(), String> {
 
 /// The raws `raws` (filmstrip places) to save: each with its file, the settings the workspace holds for it and its
 /// demosaic.
+#[cfg(test)]
 pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
-    let (Some(session_raw), Some(hosted)) = (app.raw.as_ref().and_then(|s| s.raw_open.clone()), hosted(app)) else { return Vec::new() };
+    inputs_with_notices(app, raws).0
+}
+
+fn inputs_with_notices(app: &PhotocraftApp, raws: &[usize]) -> (Vec<RawSaveInput>, Vec<String>) {
+    let (Some(session_raw), Some(hosted)) = (app.raw.as_ref().and_then(|s| s.raw_open.clone()), hosted(app)) else {
+        return (Vec::new(), Vec::new());
+    };
     let workspace = hosted.workspace();
     let order = raws_in_order(app, &session_raw);
-    raws.iter()
+    let mut notices = Vec::new();
+    let out = raws
+        .iter()
         .filter_map(|index| {
             let held = order.get(*index)?;
             let shown = held.document == session_raw.document;
@@ -94,6 +103,7 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             // The shown raw and a raw shown before (its settings kept) have their crop resolved already.
             let retained = shown || app.raw_shelf.iter().any(|held| held.raw.document == raw.document && held.kept.is_some());
             let kept = app.raw_shelf.iter().find(|held| held.raw.document == raw.document).and_then(|held| held.kept.clone());
+            let mut unsupported_notice = None;
             let (settings, original) = match (workspace.item_settings(*index).cloned(), kept) {
                 (Some(settings), Some((_, original))) => (settings, original),
                 (Some(settings), None) => {
@@ -105,14 +115,17 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
                         raw.original_from_sidecar = true;
                         Some(came)
                     } else {
-                        first_settings(app, &mut raw).1
+                        let (_, orig, notice) = super::filmstrip::first_settings_with_notice(app, &mut raw);
+                        unsupported_notice = notice;
+                        orig
                     };
                     let original = original.unwrap_or_else(|| settings.clone());
                     (settings, original)
                 }
                 (None, Some(kept)) => kept,
                 (None, None) => {
-                    let (settings, original) = first_settings(app, &mut raw);
+                    let (settings, original, notice) = super::filmstrip::first_settings_with_notice(app, &mut raw);
+                    unsupported_notice = notice;
                     let original = original.unwrap_or_else(|| settings.clone());
                     (settings, original)
                 }
@@ -132,9 +145,26 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             } else if retained {
                 raw.crop
             } else {
-                raw.crop
-                    .or_else(|| raw.path.as_deref().and_then(|path| read_configured_sidecar(app, raw.document, path)).and_then(|(_, report, _)| report.crop))
+                let fallback = if raw.crop.is_none() || unsupported_notice.is_none() {
+                    read_configured_sidecar(app, raw.document, raw.path.as_deref(), &raw.name)
+                } else {
+                    None
+                };
+                if let Some((_, report, file)) = fallback {
+                    if unsupported_notice.is_none() {
+                        unsupported_notice = super::sidecar::unsupported_settings_notice(&file, &report.ignored);
+                    }
+                    raw.crop.or(report.crop)
+                } else {
+                    raw.crop
+                }
             };
+            if !retained
+                && !app.session.prefs().raw_defaults.ignore_xmp_sidecars
+                && let Some(notice) = unsupported_notice
+            {
+                notices.push(notice);
+            }
             let mut input = RawSaveInput::new(raw.name.clone(), raw.path.clone(), settings, demosaic).crop(crop);
             input.camera_matching = raw.camera_matching;
             if let Some(bytes) = raw.bytes.clone() {
@@ -142,7 +172,8 @@ pub(super) fn inputs(app: &PhotocraftApp, raws: &[usize]) -> Vec<RawSaveInput> {
             }
             Some(input)
         })
-        .collect()
+        .collect();
+    (out, notices)
 }
 
 /// Starts saving raws `raws` with `options`: in the background where the app has workers, else at once. A refusal
@@ -156,7 +187,10 @@ pub(super) fn start(app: &mut PhotocraftApp, raws: &[usize], options: SaveImages
     if app.raw_save.is_some() {
         return Err(tl!("A Save Images is still running").to_string());
     }
-    let inputs = inputs(app, raws);
+    let (inputs, unsupported_notices) = inputs_with_notices(app, raws);
+    for notice in unsupported_notices {
+        crate::notices::post(app, notice, Vec::new(), craft::theme::variant::Tone::Warn, None);
+    }
     let count = inputs.len();
     let prefs = app.session.prefs().clone();
     if !app.background_jobs {

@@ -205,6 +205,31 @@ fn develop_settings(
     Ok(())
 }
 
+struct PendingRawSettings {
+    settings: CameraRaw,
+    crop: Option<photocraft_io::camera_raw_xmp::Crop>,
+    unsupported: Vec<String>,
+}
+
+/// Apply stored Camera Raw settings embedded inside a DNG's own XMP metadata, if any and not
+/// disabled by `ignore_xmp_sidecars`. Does not read ambient sidecars or apply opening presets.
+/// Returns the unsupported-setting notice when any embedded keys were ignored.
+pub(super) fn apply_dng_stored_settings(
+    name: &str,
+    bytes: &[u8],
+    defaults: &RawDefaults,
+    document: &mut Document,
+    warnings: &mut Vec<String>,
+) -> Result<Option<String>> {
+    if defaults.ignore_xmp_sidecars || !warnings.iter().any(|warning| warning.contains(photocraft_io::raw::DEVELOPED_NOTE)) {
+        return Ok(None);
+    }
+    let Some((settings, report)) = photocraft_io::raw::dng_stored_settings(bytes) else {
+        return Ok(None);
+    };
+    apply_raw_settings_to_document(name, bytes, defaults, document, warnings, PendingRawSettings { settings, crop: report.crop, unsupported: report.ignored })
+}
+
 /// Apply stored DNG develop settings (unless `ignore_xmp_sidecars` is on) or the session's
 /// selected opening preset to a developed RAW before adding it to the caller's session.
 ///
@@ -218,8 +243,8 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
     }
     let defaults = &s.prefs().raw_defaults;
     let stored = if defaults.ignore_xmp_sidecars { None } else { photocraft_io::raw::dng_stored_settings(bytes) };
-    let (mut settings, crop, unsupported) = match stored {
-        Some((settings, report)) => (settings, report.crop, report.ignored),
+    let pending = match stored {
+        Some((settings, report)) => PendingRawSettings { settings, crop: report.crop, unsupported: report.ignored },
         None => {
             let exif = document.metadata.exif.as_deref().map(Vec::as_slice);
             let Some(settings) = defaults.opening_preset(exif).cloned() else {
@@ -228,18 +253,35 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
                 }
                 return Ok(());
             };
-            (settings, None, Vec::new())
+            PendingRawSettings { settings, crop: None, unsupported: Vec::new() }
         }
     };
+    let _ = apply_raw_settings_to_document(name, bytes, defaults, document, warnings, pending)?;
+    Ok(())
+}
+
+fn apply_raw_settings_to_document(
+    name: &str,
+    bytes: &[u8],
+    defaults: &RawDefaults,
+    document: &mut Document,
+    warnings: &mut Vec<String>,
+    pending: PendingRawSettings,
+) -> Result<Option<String>> {
     if !photocraft_io::raw::is_raw(bytes) {
-        return Ok(());
+        return Ok(None);
     }
+    let PendingRawSettings { mut settings, crop, unsupported } = pending;
     let demosaic = photocraft_io::raw::developed_demosaic(warnings).unwrap_or_else(|| defaults.demosaic.method());
     let tuning = sensor_tuning(&settings, demosaic, crop, warnings);
     develop_settings(name, bytes, document, warnings, &mut settings, &tuning).map_err(|error| crate::error::io_open_error(name, error))?;
-    if !unsupported.is_empty() {
-        warnings.push(format!("Settings from {name}; {} not supported: {}", unsupported.len(), unsupported.join(", ")));
-    }
+    let unsupported_notice = if !unsupported.is_empty() {
+        let notice = format!("Settings from {name}; {} not supported: {}", unsupported.len(), unsupported.join(", "));
+        warnings.push(notice.clone());
+        Some(notice)
+    } else {
+        None
+    };
     if !settings.is_identity() {
         // Finish the RGB controls on the working-space import, before the caller's document
         // admission and profile policies. The scratch command only works on in-memory pixels.
@@ -250,7 +292,7 @@ pub fn apply_raw_opening_preset(s: &Session, name: &str, bytes: &[u8], document:
         let developed = state.into_document();
         *document = std::sync::Arc::try_unwrap(developed).unwrap_or_else(|doc| (*doc).clone());
     }
-    Ok(())
+    Ok(unsupported_notice)
 }
 
 /// A saved installed RAW profile could not be used. Both open paths use the factory space.

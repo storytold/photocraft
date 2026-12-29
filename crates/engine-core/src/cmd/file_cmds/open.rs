@@ -84,6 +84,22 @@ pub(super) fn import_source_at_raw_ppi(raw_ppi: f64, name: &str, bytes: &[u8]) -
     Ok((doc, r.source_read_only))
 }
 
+/// [`import_source_at_raw_ppi`], also applying embedded DNG Camera Raw settings when present and
+/// not ignored, returning any unsupported-setting notice.
+pub(super) fn import_source_at_raw_ppi_with_dng(
+    raw_ppi: f64,
+    name: &str,
+    bytes: &[u8],
+    defaults: &crate::prefs::RawDefaults,
+) -> Result<(Document, bool, Option<String>)> {
+    let r = import_result(name, bytes)?;
+    let mut doc = r.document;
+    let mut warnings = r.warnings;
+    raw_resolution(raw_ppi, &warnings, &mut doc);
+    let notice = super::raw_open::apply_dng_stored_settings(name, bytes, defaults, &mut doc, &mut warnings)?;
+    Ok((doc, r.source_read_only, notice))
+}
+
 fn import_result(name: &str, bytes: &[u8]) -> Result<photocraft_io::ImportResult> {
     import_result_with(name, bytes, &photocraft_io::ImportOptions::default())
 }
@@ -300,8 +316,12 @@ pub fn open_bytes_as_with_options(
     let mut warnings = r.warnings;
     tag_exr_colorspace(s, &decode_name, &mut doc);
     raw_defaults(s, &warnings, &mut doc);
-    if raw_settings.is_none() && !batch_factory_raw {
-        super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+    if raw_settings.is_none() && !s.defer_raw_opening_adjustments {
+        if batch_factory_raw {
+            super::raw_open::apply_dng_stored_settings(&decode_name, bytes, &s.prefs().raw_defaults, &mut doc, &mut warnings)?;
+        } else {
+            super::raw_open::apply_raw_opening_preset(s, &decode_name, bytes, &mut doc, &mut warnings)?;
+        }
     }
     let notice_path = if s.batch_open_notices.is_some() { path.clone() } else { None };
     let path = match template_name(s, name) {

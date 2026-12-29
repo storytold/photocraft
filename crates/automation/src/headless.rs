@@ -239,7 +239,7 @@ impl Headless {
         }
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(requested);
         let raw_defaults = &self.session.prefs().raw_defaults;
-        let keep_raw_source = raw_defaults.may_apply_opening_preset();
+        let keep_raw_source = !raw_defaults.ignore_xmp_sidecars || raw_defaults.may_apply_opening_preset();
         let mut opts = opts.clone();
         if opts.camera_matching.is_none() {
             opts.camera_matching = raw_defaults.camera_matching();

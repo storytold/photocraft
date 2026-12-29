@@ -121,8 +121,8 @@ fn adjacent_xmp_sidecar_wins_over_dng_stored_settings() {
     sidecar_settings.exposure = -1.0;
     let sidecar_xmp = photocraft_io::camera_raw_xmp::save(&sidecar_settings);
 
-    let dir = std::env::temp_dir().join(format!("photocraft-dng-precedence-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
     let dng_path = dir.join("both.dng");
     let xmp_path = dir.join("both.xmp");
     std::fs::write(&dng_path, &dng).unwrap();
@@ -134,10 +134,6 @@ fn adjacent_xmp_sidecar_wins_over_dng_stored_settings() {
     let mut b_both = batch_session(false);
     let dng_path_str = dng_path.to_string_lossy().into_owned();
     file_cmds::open_bytes_as(&mut b_both, "both.dng", &dng, None, Some(dng_path_str)).unwrap();
-
-    let _ = std::fs::remove_file(&xmp_path);
-    let _ = std::fs::remove_file(&dng_path);
-    let _ = std::fs::remove_dir(&dir);
 
     // Sidecar has no crop and -1.00 EV; DNG has crop and +1.00 EV. Sidecar must win.
     assert_eq!((b_both.active().unwrap().doc.size.width, b_both.active().unwrap().doc.size.height), (W as u32, H as u32));
@@ -209,4 +205,132 @@ fn dng_without_develop_settings_opens_as_today() {
         file_cmds::open_bytes_as(&mut s, name, bytes, None, None).unwrap();
         assert!(mean_red(&s) > base_red, "{name} still applies the opening preset");
     }
+}
+
+/// Image Processor's temporary first-RAW preview opens on the default-developed image with
+/// `DEVELOPED_NOTE` preserved and without pre-applying either sensor-stage or RGB-only DNG
+/// stored settings, so RAW Develop can resolve them once.
+#[test]
+fn deferred_raw_opening_keeps_default_develop_for_sensor_and_rgb_dng_settings() {
+    let plain = dng_with_xmp(None);
+    let mut sensor_stored = CameraRaw::default();
+    sensor_stored.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let sensor_dng = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save_with_crop(&sensor_stored, Some(crop))));
+
+    let mut rgb_stored = CameraRaw::default();
+    rgb_stored.contrast = 50.0;
+    rgb_stored.saturation = 40.0;
+    let rgb_dng = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save(&rgb_stored)));
+
+    let mut s_plain = crate::session();
+    file_cmds::open_bytes_as(&mut s_plain, "plain.dng", &plain, None, None).unwrap();
+    let plain_red = mean_red(&s_plain);
+
+    for (name, bytes) in [("sensor.dng", &sensor_dng), ("rgb.dng", &rgb_dng)] {
+        let mut s = crate::session();
+        let reply = s.with_deferred_raw_opening(|s| file_cmds::open_bytes_as(s, name, bytes, None, None)).unwrap();
+        let warnings: Vec<&str> = reply["warnings"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(warnings.iter().any(|w| w.contains(photocraft_io::raw::DEVELOPED_NOTE)), "{name} must keep DEVELOPED_NOTE when deferred: {warnings:?}");
+        let doc = &s.active().unwrap().doc;
+        assert_eq!((doc.size.width, doc.size.height), (W as u32, H as u32), "{name} must not pre-crop");
+        assert!((mean_red(&s) - plain_red).abs() < 1e-5, "{name} must stay on default-developed pixels when deferred");
+    }
+}
+
+/// Real `file.automate.batch` (default options and profile-only suppression) and
+/// `file.scripts.imageProcessor` (default folder path) apply embedded DNG settings, while
+/// explicit Image Processor first-image `rawSettings` remain authoritative.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn batch_and_image_processor_folder_paths_apply_dng_stored_settings() {
+    let temp = tempfile::tempdir().unwrap();
+    let src_plain = temp.path().join("src-plain");
+    let src_stored = temp.path().join("src-stored");
+    std::fs::create_dir_all(&src_plain).unwrap();
+    std::fs::create_dir_all(&src_stored).unwrap();
+
+    let plain = dng_with_xmp(None);
+    let mut stored = CameraRaw::default();
+    stored.exposure = 1.0;
+    let crop = Crop { top: 0.25, left: 0.25, bottom: 0.75, right: 0.75 };
+    let with_settings = dng_with_xmp(Some(&photocraft_io::camera_raw_xmp::save_with_crop(&stored, Some(crop))));
+
+    let plain_path = src_plain.join("photo.dng");
+    let stored_path = src_stored.join("photo.dng");
+    std::fs::write(&plain_path, &plain).unwrap();
+    std::fs::write(&stored_path, &with_settings).unwrap();
+
+    let open_output = |path: &std::path::Path| {
+        let bytes = std::fs::read(path).unwrap();
+        let mut s = crate::session();
+        file_cmds::open_bytes_as(&mut s, path.file_name().unwrap().to_str().unwrap(), &bytes, None, None).unwrap();
+        let doc = &s.active().unwrap().doc;
+        ((doc.size.width, doc.size.height), mean_red(&s))
+    };
+
+    // 1. Batch with default options (both suppressOpenOptions and suppressWarnings false).
+    let out_batch_plain = temp.path().join("batch-default-plain");
+    let out_batch_stored = temp.path().join("batch-default-stored");
+    let mut s = crate::session();
+    s.execute("file.automate.batch", json!({"input": src_plain.to_string_lossy(), "output": out_batch_plain.to_string_lossy(), "format": "png", "steps": []}))
+        .unwrap();
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_stored.to_string_lossy(), "output": out_batch_stored.to_string_lossy(), "format": "png", "steps": []}),
+    )
+    .unwrap();
+    let (plain_size, plain_red) = open_output(&out_batch_plain.join("photo.png"));
+    let (stored_size, stored_red) = open_output(&out_batch_stored.join("photo.png"));
+    assert_eq!(plain_size, (W as u32, H as u32));
+    assert_eq!(stored_size, ((W / 2) as u32, (H / 2) as u32), "Batch default path applies stored DNG crop");
+    assert!(stored_red > plain_red, "Batch default path applies stored DNG exposure");
+
+    // 2. Batch with profile-only suppression (suppressWarnings: true, suppressOpenOptions: false).
+    let out_batch_quiet = temp.path().join("batch-quiet-stored");
+    s.execute(
+        "file.automate.batch",
+        json!({"input": src_stored.to_string_lossy(), "output": out_batch_quiet.to_string_lossy(), "format": "png", "suppressWarnings": true, "steps": []}),
+    )
+    .unwrap();
+    let (quiet_size, quiet_red) = open_output(&out_batch_quiet.join("photo.png"));
+    assert_eq!(quiet_size, ((W / 2) as u32, (H / 2) as u32), "Batch profile-only suppression applies stored DNG crop");
+    assert!(quiet_red > plain_red, "Batch profile-only suppression applies stored DNG exposure");
+
+    // 3. Image Processor default folder path (no explicit first-image settings).
+    let out_ip_stored = temp.path().join("ip-default-stored");
+    let ip_res = s
+        .execute("file.scripts.imageProcessor", json!({"input": src_stored.to_string_lossy(), "output": out_ip_stored.to_string_lossy(), "format": "png"}))
+        .unwrap();
+    let ip_file = ip_res["files"][0].as_str().expect("Image Processor output file");
+    let (ip_size, ip_red) = open_output(std::path::Path::new(ip_file));
+    assert_eq!(ip_size, ((W / 2) as u32, (H / 2) as u32), "Image Processor default folder path applies stored DNG crop");
+    assert!(ip_red > plain_red, "Image Processor default folder path applies stored DNG exposure");
+
+    // 4. Image Processor with explicit first-image settings keeps explicit settings authoritative.
+    let out_ip_explicit = temp.path().join("ip-explicit-stored");
+    let mut explicit_cr = CameraRaw::default();
+    explicit_cr.exposure = -1.0;
+    let defaults = s.prefs().raw_defaults.clone();
+    let ip_exp = s
+        .execute(
+            "file.scripts.imageProcessor",
+            json!({
+                "input": src_stored.to_string_lossy(),
+                "output": out_ip_explicit.to_string_lossy(),
+                "format": "png",
+                "openFirstImage": true,
+                "rawSettings": {
+                    "firstPath": stored_path.to_string_lossy(),
+                    "settings": explicit_cr,
+                    "defaults": defaults,
+                    "crop": null
+                }
+            }),
+        )
+        .unwrap();
+    let ip_exp_file = ip_exp["files"][0].as_str().expect("Image Processor explicit output file");
+    let (exp_size, exp_red) = open_output(std::path::Path::new(ip_exp_file));
+    assert_eq!(exp_size, (W as u32, H as u32), "explicit rawSettings with no crop overrides embedded DNG crop");
+    assert!(exp_red < plain_red, "explicit rawSettings (-1 EV) overrides embedded DNG exposure (+1 EV)");
 }
