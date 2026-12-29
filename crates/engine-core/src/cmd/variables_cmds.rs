@@ -193,8 +193,11 @@ fn define(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::NoLayer(layer));
         }
         let kind = parse_kind(d).ok_or_else(|| bad("image.variables.define", "a def needs a valid `type`"))?;
-        if defs.iter().any(|e: &VariableDef| e.name == name) {
-            return Err(bad("image.variables.define", format!("duplicate variable `{name}`")));
+        // One variable can drive several layers: a name comes again for another layer with the same type (#26719).
+        // The same layer twice, or another type under the name, stays refused.
+        if let Some(e) = defs.iter().find(|e: &&VariableDef| e.name == name && (e.layer == layer || !e.kind.same_type(&kind))) {
+            let why = if e.layer == layer { "duplicate variable" } else { "another type already uses the variable name" };
+            return Err(bad("image.variables.define", format!("{why} `{name}`")));
         }
         defs.push(VariableDef { name: name.to_string(), layer, kind });
     }
@@ -248,8 +251,8 @@ fn data_sets(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Apply one data set's values to the document (visibility, text, pixels). A history step.
 fn apply_to_doc(doc: &mut Document, vars: &Variables, set: &DataSet, ctx: &crate::jobs::JobCtx) -> Result<()> {
-    for dv in &set.values {
-        let Some(def) = vars.def(&dv.variable) else { continue };
+    // Every layer of the variable takes the value (#26719).
+    for (dv, def) in set.values.iter().flat_map(|dv| vars.defs_named(&dv.variable).map(move |def| (dv, def))) {
         match (&def.kind, &dv.value) {
             (VarKind::Visibility, VarValue::Visibility(show)) => {
                 if let Some(l) = doc.layer_mut(def.layer) {
@@ -464,7 +467,7 @@ pub const DATA_SET_FILE_MISSING: &str = "Could not apply data set because the re
 fn replaces_locked_text(doc: &Document, vars: &Variables, set: &DataSet) -> bool {
     set.values.iter().any(|dv| {
         matches!(dv.value, VarValue::Text(_))
-            && vars.def(&dv.variable).is_some_and(|def| {
+            && vars.defs_named(&dv.variable).any(|def| {
                 matches!(def.kind, VarKind::TextReplacement) && doc.layer(def.layer).is_some_and(|l| l.locks.all && matches!(l.content, LayerContent::Text(_)))
             })
     })
@@ -650,10 +653,12 @@ fn read_data_sets(vars: &Variables, text: &str, p: &Value) -> std::result::Resul
     let name_only = !first_is_variable && header.first().is_some_and(|h| labels_name_column(h));
     let start = usize::from(name_only);
     let named = header.get(start..).unwrap_or(&[]);
-    if named.len() > vars.defs.len() {
+    // A variable shared by several layers is one name, so one column (#26719).
+    let variables = vars.names().len();
+    if named.len() > variables {
         return Err(ImportProblem::TooManyNames.into());
     }
-    if named.len() < vars.defs.len() {
+    if named.len() < variables {
         return Err(ImportProblem::TooFewNames.into());
     }
     for name in named {
@@ -1236,8 +1241,11 @@ fn expand_tokens(template: &str, tokens: &[(&str, &str)]) -> String {
 fn list(s: &mut Session) -> Result<Value> {
     let v = &s.active().ok_or(EngineError::NoDocument)?.doc.variables;
     Ok(json!({
+        // One entry per layer, as `image.variables.define` takes them; `layers` names every layer the entry's
+        // variable drives, in the order they were linked (#26719).
         "defs": v.defs.iter().map(|d| {
-            merged(json!({"name": d.name, "layer": d.layer.0}), kind_json(&d.kind))
+            let layers: Vec<u64> = v.defs_named(&d.name).map(|linked| linked.layer.0).collect();
+            merged(json!({"name": d.name, "layer": d.layer.0, "layers": layers}), kind_json(&d.kind))
         }).collect::<Vec<_>>(),
         "dataSets": v.data_sets.iter().map(|ds| json!({
             "name": ds.name,
@@ -1264,7 +1272,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "image.variables.define",
             "Define…",
             &["Image", "Variables"],
-            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step",
+            "{defs:[{name, layer:id, type:visibility|textReplacement|pixelReplacement, method?:fit|fill|asIs|conform, align?, clip?}], dataSets?:[{name, values:[{variable, kind:visibility|text|pixels, value}]}]} → {defs,dataSets,active}: replaces the variables, and the data sets when given, as one history step. One variable drives several layers when defs with its name and type name different layers; each listed def has `layers`, every layer of its variable",
             |s, p| define(s, p)
         ),
         spec!(
@@ -1358,3 +1366,6 @@ mod smart_object_pixels_tests;
 
 #[cfg(test)]
 mod delete_layer_tests;
+
+#[cfg(test)]
+mod shared_variable_tests;
