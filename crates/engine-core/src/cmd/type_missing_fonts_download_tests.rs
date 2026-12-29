@@ -305,6 +305,20 @@ fn layer_bounds(s: &Session) -> [i32; 4] {
 
 #[test]
 fn an_installed_family_is_registered_and_its_type_layers_are_redrawn() {
+    // A neighbouring download can consume the shared catalogue update between add_file
+    // and register, leaving this session's layer drawn with the fallback (#33527).
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        const CHILD: &str = "PHOTOCRAFT_TEST_FONT_REDRAW_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let name = format!("{module}::an_installed_family_is_registered_and_its_type_layers_are_redrawn");
+            let out = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &name]).env(CHILD, "1").output().unwrap();
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && stdout.contains("1 passed;"), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+    }
     let dir = std::env::temp_dir().join(format!("photocraft-7532-{}-registered", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let files: HashMap<String, Vec<u8>> = [(file_path(FRESH), renamed_font(FRESH))].into();
