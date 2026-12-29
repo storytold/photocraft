@@ -86,6 +86,78 @@ fn without_a_trash_the_marked_raw_stays_and_the_user_is_told() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Another application's sidecar can't take a rating, so Done must not close the dialog and lose it: neither on its own
+/// nor after the trash refused the marked photo.
+#[test]
+fn done_keeps_the_dialog_open_for_a_rating_it_cannot_save() {
+    for marked in [false, true] {
+        let (mut app, dng, dir, raw_path, written) = raw_with_sidecar(&format!("unsaved-rating-{marked}"), Some(LIGHTROOM_SIDECAR));
+        let ctx = app.ctx().clone();
+        app.services.trash = Some(Box::new(|_: &str| Err("refused".to_string())));
+        app.open_file(&raw_path, &dng).unwrap();
+        filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+        menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 2, "markedForDeletion": marked}}})).unwrap().unwrap();
+        let tile = describe(&app)["photos"][0].clone();
+        let result = done(&mut app, &ctx);
+        assert!(result.is_err() && app.ui.status_error, "{marked}: {result:?}: {}", app.ui.status);
+        assert!(app.raw.is_some(), "{marked}: the dialog stays");
+        assert_eq!(describe(&app)["photos"][0], tile, "{marked}: with the marks");
+        assert!(written.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// One photo went to the trash and another can't be moved or saved: the dialog comes back with the second one, its
+/// settings and its marks, and the first is not offered to the trash again.
+#[test]
+fn done_brings_back_only_the_photos_that_are_still_there() {
+    let (mut app, dng, dir, first, _) = raw_with_sidecar("part-trash", None);
+    let ctx = app.ctx().clone();
+    let second = dir.join("IMG_0101.cr2").to_string_lossy().into_owned();
+    std::fs::write(&second, &dng).unwrap();
+    app.services.write = Some(Box::new(|_: &str, _: &[u8]| Err("full disk".to_string())));
+    let calls: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let (sink, refused) = (calls.clone(), second.clone());
+    app.services.trash = Some(Box::new(move |path: &str| {
+        sink.lock().unwrap().push(path.to_string());
+        if path == refused { Err("refused".to_string()) } else { Ok(()) }
+    }));
+    app.open_file(&first, &dng).unwrap();
+    app.open_file(&second, &dng).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"markedForDeletion": true}}})).unwrap().unwrap();
+    filmstrip::show_raw(&mut app, &ctx, 1).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"contrast": 25, "rating": 2, "markedForDeletion": true}}})).unwrap().unwrap();
+    for _ in 0..2 {
+        assert!(done(&mut app, &ctx).is_err());
+        frame(&mut app);
+        let photos = describe(&app)["photos"].clone();
+        assert_eq!(photos.as_array().map(Vec::len), Some(1), "{photos}");
+        assert_eq!((photos[0]["rating"].clone(), photos[0]["markedForDeletion"].clone()), (json!(2), json!(true)), "{photos}");
+        assert_eq!(shown(&app).contrast, 25.0);
+    }
+    let offered: Vec<_> = calls.lock().unwrap().iter().filter(|path| **path == first).cloned().collect();
+    assert_eq!(offered, [first], "moved once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With sidecars ignored nothing can keep a new rating: Done says so. The rating a sidecar gave before Ignore was chosen
+/// is not a new one.
+#[test]
+fn done_refuses_a_new_rating_while_sidecars_are_ignored() {
+    let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("ignored-rating", Some(&own_sidecar(0.0, 3, None)));
+    let ctx = app.ctx().clone();
+    app.open_file(&raw_path, &dng).unwrap();
+    app.run("prefs.set", json!({"path": "rawDefaults.ignoreXmpSidecars", "value": true})).unwrap();
+    filmstrip::open_held(&mut app, &ctx, 0).unwrap();
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 4}}})).unwrap().unwrap();
+    assert!(done(&mut app, &ctx).is_err() && app.raw.is_some() && app.ui.status_error, "{}", app.ui.status);
+    menu(&mut app, &ctx, "filter.cameraRaw", &json!({"ui": {"set": {"rating": 3}}})).unwrap().unwrap();
+    done(&mut app, &ctx).unwrap();
+    assert!(written.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn an_unmarked_raw_is_never_moved_and_open_keeps_the_marks_in_its_sidecar() {
     let (mut app, dng, dir, raw_path, written) = raw_with_sidecar("open-marks", None);

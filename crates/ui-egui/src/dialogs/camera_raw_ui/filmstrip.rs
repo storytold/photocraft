@@ -562,7 +562,8 @@ fn close_raws(app: &mut PhotocraftApp, ids: &[photocraft_doc::DocId]) {
     app.sync_views();
 }
 
-/// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash.
+/// Done: saves settings and marks to sidecars and moves explicitly marked raws to the trash. A raw
+/// whose edits, rating or label can't be saved stays in the dialog.
 pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen, original: &CameraRaw) -> Value {
     use super::sidecar::{Stored, store_sidecar};
     let others = app.raw_shelf.iter().filter(|held| held.raw.document != raw.document);
@@ -571,6 +572,13 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     let ignore = app.session.prefs().raw_defaults.ignore_xmp_sidecars;
     if ignore && (shown_edited || others.clone().any(held_edited)) {
         app.ui.status = tl!("RAW Defaults is set to ignore sidecars. Choose Open to apply your edits.").to_string();
+        app.ui.status_error = true;
+        return json!({"done": false, "saved": []});
+    }
+    // Neither can a rating or label be saved then. One on a raw marked for deletion is lost only if the trash refuses it.
+    let marks_to_keep = |raw: &RawOpen| !raw.trash && marks_changed(app, raw);
+    if ignore && (marks_to_keep(raw) || others.clone().any(|held| marks_to_keep(&held.raw))) {
+        app.ui.status = tl!("RAW Defaults is set to ignore sidecars, so ratings and labels can't be saved. Undo them or choose Cancel.").to_string();
         app.ui.status_error = true;
         return json!({"done": false, "saved": []});
     }
@@ -592,7 +600,7 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
             .filter(|(raw, _, _)| !raw.trash)
             .map(|(raw, p, edited)| {
                 let result = store_sidecar(app, raw, p);
-                skipped_edits |= *edited && result == Stored::Skipped;
+                skipped_edits |= (*edited || marks_changed(app, raw)) && result == Stored::Skipped;
                 result
             })
             .collect()
@@ -613,32 +621,55 @@ pub(super) fn done(app: &mut PhotocraftApp, settings: &CameraRaw, raw: &RawOpen,
     };
     app.ui.status_error = saved.is_empty() && stored.contains(&Stored::Skipped);
     let mut saved: Vec<String> = saved.into_iter().cloned().collect();
-    app.raw_shelf.clear();
     let marked: Vec<RawOpen> = raws.iter().filter(|(raw, _, _)| raw.trash).map(|(raw, _, _)| raw.clone()).collect();
     let (trashed, kept) = trash_marked(app, &marked);
-    // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog. When
-    // even that write fails (in a notice), its document stays open.
-    let mut stay_open = Vec::new();
-    for (raw, p, _) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
+    let moved = (!trashed.is_empty()).then(|| crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]));
+    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
+    // A raw that stays where it is keeps its settings and marks in its sidecar, so its edits outlive the dialog.
+    let mut unsaved = false;
+    for (raw, p, edited) in raws.iter().filter(|(raw, _, _)| kept.iter().any(|k| k.document == raw.document)) {
         let raw = RawOpen { trash: false, ..raw.clone() };
         match super::sidecar::store_sidecar(app, &raw, p) {
             Stored::Written(name) => saved.push(name),
-            Stored::Failed => stay_open.push(raw.document),
-            Stored::Defaults | Stored::Skipped => {}
+            Stored::Failed => unsaved = true,
+            Stored::Skipped => unsaved |= *edited || marks_changed(app, &raw),
+            Stored::Defaults => {}
         }
     }
-    for (raw, _, _) in raws.iter().filter(|(raw, _, _)| !stay_open.contains(&raw.document)) {
+    if unsaved {
+        let stay = tl!("Some settings could not be saved; the raws stay open");
+        app.ui.status = moved.map_or_else(|| stay.to_string(), |moved| format!("{stay}; {moved}"));
+        app.ui.status_error = true;
+        let gone: Vec<_> = marked.iter().map(|raw| raw.document).filter(|id| !kept.iter().any(|raw| raw.document == *id)).collect();
+        if !gone.is_empty() {
+            reopen_without(app, &gone, raw, settings, original);
+        }
+        return json!({"done": false, "saved": saved, "trashed": trashed, "notTrashed": not_trashed});
+    }
+    app.raw_shelf.clear();
+    for (raw, _, _) in &raws {
         if let Some(index) = super::open::document_index(app, raw.document) {
             app.session.close(index);
         }
     }
     app.sync_views();
-    if !trashed.is_empty() {
-        let moved = crate::i18n::fmt(tl!("Moved {files} to the trash"), &[("files", &trashed.join(", "))]);
+    if let Some(moved) = moved {
         app.ui.status = if stored.is_empty() { moved } else { format!("{}; {moved}", app.ui.status) };
     }
-    let not_trashed: Vec<&String> = kept.iter().map(|raw| &raw.name).collect();
     json!({"done": true, "saved": saved, "trashed": trashed, "notTrashed": not_trashed})
+}
+
+/// Takes the raws `gone`, moved to the trash, out of the dialog: it closes, and the next pass shows it again with the
+/// raws left in the filmstrip. The shown `raw` keeps its `settings`.
+fn reopen_without(app: &mut PhotocraftApp, gone: &[photocraft_doc::DocId], raw: &RawOpen, settings: &CameraRaw, original: &CameraRaw) {
+    if !app.raw_shelf.iter().any(|held| held.raw.document == raw.document) {
+        let mut held = HeldRaw::new(app, raw.clone());
+        held.kept = Some((settings.clone(), original.clone()));
+        app.raw_shelf.push(held);
+    }
+    close_raws(app, gone);
+    let ctx = app.ctx().clone();
+    super::dismiss(app, &ctx);
 }
 
 /// Moves the files of `raws`, marked for deletion, to the system's trash, where the user can put
@@ -668,6 +699,14 @@ fn trash_marked(app: &mut PhotocraftApp, raws: &[RawOpen]) -> (Vec<String>, Vec<
         }
     }
     (moved, kept)
+}
+
+/// Whether the dialog changed `raw`'s rating or label. A held raw keeps the marks its tile came with; the shown one's
+/// were cleared if sidecars are ignored now.
+fn marks_changed(app: &PhotocraftApp, raw: &RawOpen) -> bool {
+    use super::sidecar::shown_marks;
+    let read = app.raw_shelf.iter().find(|held| held.raw.document == raw.document).map_or(&raw.read_marks, |held| &held.raw.read_marks);
+    shown_marks(&raw.marks) != shown_marks(read)
 }
 
 fn has_done_edits(raw: &RawOpen, settings: Option<(&CameraRaw, &CameraRaw)>) -> bool {
