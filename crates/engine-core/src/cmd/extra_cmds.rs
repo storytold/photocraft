@@ -1594,6 +1594,30 @@ fn nothing_to_rasterize(only: Option<&str>, many: bool) -> EngineError {
     })
 }
 
+/// Whether Rasterize › Layer and Type leave the layer as it is: a type layer under its own Lock All (#30591). Other layers,
+/// the other locks and a locked group were not measured.
+fn keeps_locked_type(s: &Session, id: LayerId) -> bool {
+    s.active().and_then(|d| d.doc.layer(id)).is_some_and(|l| l.locks.all && matches!(l.content, LayerContent::Text(_)))
+}
+
+/// Rasterize › Type on the one selected layer, checked before a floating selection drops.
+fn type_unlocked(s: &Session) -> std::result::Result<(), String> {
+    match s.active().filter(|d| d.selected_layers().len() < 2).and_then(|d| d.active_layer) {
+        Some(id) if keeps_locked_type(s, id) => Err(type_locked(s, id).to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn type_locked(s: &Session, id: LayerId) -> EngineError {
+    s.active().and_then(|d| crate::commands::check_all_unlocked(&d.doc, id).err()).unwrap_or(EngineError::NoLayer(id))
+}
+
+/// Rasterize › Layer on a locked type layer alone: the step is recorded and changes nothing, as in the reference application.
+fn record_unchanged(s: &mut Session, id: LayerId) -> Result<Value> {
+    s.edit(rasterize_label(None), |_, _| Ok(()))?;
+    Ok(json!({"layer": id.0, "layers": []}))
+}
+
 /// Convert `ids` with `convert` as one history step; a layer that fails takes back the ones
 /// converted before it (#4974).
 fn rasterize_layers(
@@ -1603,10 +1627,15 @@ fn rasterize_layers(
     convert: impl Fn(&mut Session, LayerId, Option<&str>, &str) -> Result<bool>,
 ) -> Result<Value> {
     let many = ids.len() > 1;
+    let (kept, ids): (Vec<LayerId>, Vec<LayerId>) = ids.into_iter().partition(|&id| keeps_locked_type(s, id));
     // Refused before a step starts: a failed `compound` still moves the revision, and a command
     // that changes nothing must leave it alone.
     if !ids.iter().any(|&id| has_rasterize_work(s, id, only)) {
-        return Err(nothing_to_rasterize(only, many));
+        return match kept.first() {
+            Some(&id) if only.is_none() => record_unchanged(s, id),
+            Some(&id) if only == Some("type") => Err(type_locked(s, id)),
+            _ => Err(nothing_to_rasterize(only, many)),
+        };
     }
     let key = step_key(s, "rasterize");
     let (first, done) = crate::analysis_cmds::compound(s, rasterize_label(only), |s| {
@@ -1942,7 +1971,7 @@ pub fn specs() -> Vec<CommandSpec> {
             &["Layer", "Rasterize"],
             None,
             r##"{"layer":id?} (no layer: every selected layer it applies to)"##,
-            has_layer,
+            |s| has_layer(s).and_then(|()| type_unlocked(s)),
             |s, p| rasterize(s, p, Some("type"))
         ),
         spec!(
