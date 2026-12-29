@@ -1268,6 +1268,7 @@ fn reset_values(params: &[Param], opening: &DialogFields) -> DialogFields {
 /// last confirmed ones, or those of the smart filter.
 const RESETS_TO_OPENING: &[&str] = &[
     "filter.blur.gaussianBlur",
+    rows::LENS_BLUR,
     rows::SHAPE_BLUR,
     "filter.distort.polarCoordinates",
     "filter.distort.ripple",
@@ -2169,6 +2170,12 @@ fn open_as(
         && let Some(angle) = emboss_angle::remembered(app.ctx(), command)
     {
         fields.set("angle", angle);
+    }
+    // Lens Blur opens with the Source of the last confirmed one on this document (#30691).
+    if command == rows::LENS_BLUR
+        && let Some(source) = rows::remembered_lens_blur_source(app)
+    {
+        fields.set("depthMap", source);
     }
     // Match Color opens with the amounts of the last confirmed one. Not in `reset`: Alt + Reset gives the defaults.
     if command == MATCH_COLOR {
@@ -3267,6 +3274,13 @@ pub(super) fn finish(
         && let Some(doc) = opened_on
     {
         crate::view_cmds::dialogs::apply_image_confirmed(app, doc, &result.fields);
+    }
+    if outcome.is_ok()
+        && cmd == rows::LENS_BLUR
+        && token.is_none()
+        && let Some(doc) = opened_on
+    {
+        rows::remember_lens_blur_source(app, doc, &result.fields);
     }
     // Folder batches return Ok with per-file errors too; only a fully successful run replaces menu settings.
     if cmd == super::lens_batch_ui::COMMAND && outcome.as_ref().is_ok_and(|r| r.get("errors").and_then(Value::as_array).is_some_and(Vec::is_empty)) {

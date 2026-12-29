@@ -647,7 +647,7 @@ fn lens_blur_source_lists_the_alpha_channels() {
     assert!(try_set(&mut app, id, "depthMap", json!("channel:2")).is_err(), "only the document's channels are offered");
     ok(&mut app, id);
     let again = open(&mut app, LENS_BLUR).unwrap();
-    assert_eq!(fields_of(&app, again).text("depthMap"), Some("none"), "no channel was remembered with it");
+    assert_eq!(fields_of(&app, again).text("depthMap"), Some("channel:1"), "the second of the two is remembered");
 }
 
 #[test]
