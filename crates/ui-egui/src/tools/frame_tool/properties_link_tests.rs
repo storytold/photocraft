@@ -10,13 +10,103 @@ fn frame_layer(app: &PhotocraftApp, id: LayerId) -> Layer {
     st.doc.walk().into_iter().find_map(|(_, _, l)| (l.id == id).then(|| l.clone())).expect("the frame")
 }
 
+fn lens(m: [f64; 6], scales: [f64; 2]) -> [f64; 2] {
+    [(m[0] * scales[0]).hypot(m[1] * scales[0]), (m[2] * scales[1]).hypot(m[3] * scales[1])]
+}
+
 #[test]
 fn linked_dimensions_stay_inside_the_field_limits_after_rounding() {
-    use super::properties::linked_size;
-    assert_eq!(linked_size(49.0, 49.0, 1.0 / 49.0), [1.0, 1.0]);
-    let [w, h] = linked_size(2.0, 145.0, 300_000.0 / 2.0);
-    assert_eq!(h, 300_000.0);
-    assert!((w * 145.0 - 2.0 * h).abs() < 1e-8);
+    use super::properties::resize_scales;
+    for (m, edited, target) in [
+        ([49.0, 0., 0., 49.0, 0., 0.], 0, 1.0),
+        ([2.0, 0., 0., 145.0, 0., 0.], 1, 300_000.0),
+        ([2.0, 0., 0., 145.0, 0., 0.], 0, 300_000.0),
+        ([1.0, 0., 0., 1.9230769230769231, 0., 0.], 0, 300_000.0),
+        ([3.0, 4.0, -8.0, 6.0, 0., 0.], 1, 299_999.9),
+    ] {
+        let scales = resize_scales(m, edited, target, true).expect("a proportional result");
+        let [w, h] = lens(m, scales);
+        assert!((1.0..=300_000.0).contains(&w) && (1.0..=300_000.0).contains(&h), "{m:?}: {w} x {h}");
+        assert_eq!(scales[0], scales[1], "one shared scale");
+    }
+}
+
+#[test]
+fn linked_subpixel_frames_keep_their_proportions_when_a_result_exists() {
+    use super::properties::resize_scales;
+    let m = [0.5, 0., 0., 50.0, 0., 0.];
+    let [w, h] = lens(m, resize_scales(m, 1, 100.0, true).expect("a proportional result"));
+    assert!((w - 1.0).abs() < 1e-9 && (h - 100.0).abs() < 1e-9, "{w} x {h}");
+    // No scale takes 0.5 and 300000 inside the limits together: the edit is refused, not made independently.
+    let tall = [0.5, 0., 0., 300_000.0, 0., 0.];
+    assert_eq!(resize_scales(tall, 1, 100_000.0, true), None);
+    assert!(resize_scales(tall, 1, 100_000.0, false).is_some());
+}
+
+#[test]
+fn a_linked_edit_that_clamps_back_to_the_current_size_is_no_edit() {
+    use super::properties::resize_scales;
+    assert_eq!(resize_scales([2.0, 0., 0., 1.0, 0., 0.], 0, 1.0, true), None);
+}
+
+fn linked_harness(m: [f64; 6]) -> (Harness<'static, Box<PhotocraftApp>>, LayerId) {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::Services::default());
+    app.run("file.new", json!({"width": 600, "height": 400, "resolution": 72})).unwrap();
+    let r = app.run("layer.new.frame", json!({"x": 50, "y": 50, "width": 100, "height": 50})).unwrap();
+    let id = LayerId(r["layer"].as_u64().unwrap());
+    app.run("layer.frame.set", json!({"layer": id.0, "transform": m})).unwrap();
+    app.sync_views();
+    let mut h =
+        Harness::builder().with_size(egui::vec2(400.0, 600.0)).with_context_setup(|ctx| PhotocraftApp::setup_context(ctx, Default::default())).build_ui_state(
+            move |ui, app: &mut Box<PhotocraftApp>| {
+                let _language = crate::i18n::language_scope(Lang::EN);
+                let l = frame_layer(app, id);
+                super::properties(app, ui, &l);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Constrain proportions").click();
+    h.run_steps(4);
+    (h, id)
+}
+
+fn enter(h: &mut Harness<'static, Box<PhotocraftApp>>, index: usize, text: &str) {
+    h.query_all_by_role(Role::SpinButton).nth(index).expect("frame field").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+}
+
+#[test]
+fn a_linked_edit_whose_rounded_size_is_at_the_limit_is_stored() {
+    let (mut h, id) = linked_harness([1.0, 0., 0., 1.9230769230769231, 0., 0.]);
+    enter(&mut h, 0, "300000");
+    let [a, b, c, d, ..] = frame_layer(h.state(), id).frame.unwrap().transform.m;
+    let (w, ht) = (a.hypot(b), c.hypot(d));
+    assert!(w > 100_000.0, "the edit was refused: {w} x {ht}");
+    assert!((1.0..=300_000.0).contains(&w) && (1.0..=300_000.0).contains(&ht), "{w} x {ht}");
+}
+
+#[test]
+fn a_linked_edit_that_changes_nothing_keeps_history_and_redo() {
+    let (mut h, id) = linked_harness([2.0, 0., 0., 1.0, 50., 50.]);
+    enter(&mut h, 1, "3");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(4);
+    let before = frame_layer(h.state(), id).frame.unwrap().transform.m;
+    let (count, redo) = {
+        let history = &h.state().session.active().unwrap().history;
+        (history.entries().len(), history.can_redo())
+    };
+    assert!(redo, "an undone step can be redone");
+    enter(&mut h, 0, "1");
+    let history = &h.state().session.active().unwrap().history;
+    assert_eq!((history.entries().len(), history.can_redo()), (count, redo));
+    assert_eq!(frame_layer(h.state(), id).frame.unwrap().transform.m, before);
 }
 
 #[test]

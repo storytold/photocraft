@@ -42,10 +42,52 @@ fn field(
     Some((v?, change))
 }
 
-/// Limit the shared scale first. A product can still round just past either endpoint.
-pub(super) fn linked_size(w: f64, h: f64, scale: f64) -> [f64; 2] {
-    let scale = scale.clamp(SIZE.start() / w.min(h), SIZE.end() / w.max(h));
-    [w, h].map(|side| (side * scale).clamp(*SIZE.start(), *SIZE.end()))
+/// The factors that scale the two columns of the linear part `m` (the width and the height) for an edit of the
+/// column `edited` to `target` pixels. With `linked`, both columns take one shared scale, limited to the interval
+/// that keeps both lengths inside `SIZE`, so a subpixel column still has a proportional result when one exists;
+/// otherwise only the edited column changes. The scale is then moved inward until the lengths of the transform that
+/// results, as the frame check measures them, are inside `SIZE` despite rounding. `None` means there is no edit: the
+/// frame has no size, no proportional result exists, or a linked edit would leave the dimensions as they are.
+pub(super) fn resize_scales(m: [f64; 6], edited: usize, target: f64, linked: bool) -> Option<[f64; 2]> {
+    let [a, b, c, d, ..] = m;
+    let current = [a.hypot(b), c.hypot(d)];
+    if !(current[0] > 0. && current[1] > 0. && target.is_finite()) {
+        return None;
+    }
+    let checked: &[usize] = if linked { &[0, 1] } else { &[edited] };
+    let apply = |s: f64| {
+        let mut scales = [1.0; 2];
+        for &i in checked {
+            scales[i] = s;
+        }
+        scales
+    };
+    let measure = |s: [f64; 2]| [(a * s[0]).hypot(b * s[0]), (c * s[1]).hypot(d * s[1])];
+    let mut scale = target / current[edited];
+    if linked {
+        let (low, high) = (SIZE.start() / current[0].min(current[1]), SIZE.end() / current[0].max(current[1]));
+        if low > high {
+            return None;
+        }
+        scale = scale.clamp(low, high);
+    }
+    for _ in 0..8 {
+        let lens = measure(apply(scale));
+        let (least, most) = checked.iter().fold((f64::INFINITY, 0.0_f64), |(least, most), &i| (least.min(lens[i]), most.max(lens[i])));
+        if most > *SIZE.end() {
+            scale *= SIZE.end() / most * (1.0 - 4.0 * f64::EPSILON);
+        } else if least < *SIZE.start() {
+            scale *= SIZE.start() / least * (1.0 + 4.0 * f64::EPSILON);
+        } else {
+            break;
+        }
+    }
+    let scales = apply(scale);
+    let lens = measure(scales);
+    if !checked.iter().all(|&i| SIZE.contains(&lens[i])) || (linked && lens == current) {
+        return None;
+    }
+    Some(scales)
 }
 
 /// Frame-aware Properties: W/H/X/Y edit the container; the content can be selected, fitted or replaced.
@@ -78,6 +120,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         FieldGroup::new(tl!("Frame")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
             let mut values = [w, h, x, y];
             let mut edited = None;
+            let mut scales = [1.0; 2];
             Row::new().fill_width().show(ui, |ui, _| {
                 let link = egui::Id::unique("frame.properties.link_dimensions");
                 let mut linked = ui.ctx().data(|data| data.get_temp(link)).unwrap_or(false);
@@ -94,13 +137,13 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                             .show(ui);
                         ui.ctx().data_mut(|data| data.insert_temp(link, linked));
                     }
-                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0)) {
-                        if linked && SIZE.contains(&w) && SIZE.contains(&h) {
-                            let [width, height] = linked_size(w, h, v / values[i]);
-                            values[0] = width;
-                            values[1] = height;
+                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0))
+                        && let Some(next) = resize_scales([a, b, c, d, x, y], i, v, linked)
+                    {
+                        if linked {
+                            scales = next;
                         } else {
-                            values[i] = v;
+                            scales[i] = next[i];
                         }
                         edited = Some(ch);
                     }
@@ -117,7 +160,7 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                 }
             });
             if let Some(ch) = edited {
-                geometry = Some((values, ch));
+                geometry = Some(([scales[0], scales[1], values[2], values[3]], ch));
             }
             let (ch, pick) = stroke::cells(app, ui, &mut stroke_value, &format!("frame:{}:stroke", id.0));
             stroke_change = ch;
@@ -138,11 +181,8 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         });
     });
 
-    if let Some(([nw, nh, nx, ny], ch)) = geometry
-        && w > 0.
-        && h > 0.
-    {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*nw/w,b*nw/w,c*nh/h,d*nh/h,nx,ny],"coalesce":ch.coalesce}));
+    if let Some(([sx, sy, nx, ny], ch)) = geometry {
+        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*sx,b*sx,c*sy,d*sy,nx,ny],"coalesce":ch.coalesce}));
         report(app, r);
     }
     if let Some(ch) = stroke_change {
