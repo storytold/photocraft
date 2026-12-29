@@ -2069,6 +2069,9 @@ mod tests;
 mod wave_generator_sum_tests;
 
 #[cfg(test)]
+mod wave_generator_count_tests;
+
+#[cfg(test)]
 mod wave_wrap_seam_tests;
 
 #[cfg(test)]

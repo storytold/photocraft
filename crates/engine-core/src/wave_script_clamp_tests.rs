@@ -106,8 +106,12 @@ fn an_action_file_holds_the_value_the_step_runs_with() {
         let step = saved_step(json!({ key: given })).unwrap_or_else(|| panic!("{key} {given} is saved"));
         assert_eq!((&*step.command, &step.params[key]), (ID, &json!(used)), "{key} {given}");
     }
-    // A fraction can't be written, and more than 64 generators aren't drawn yet.
-    for refused in [json!({"wavelengthMin": 0.5}), json!({"amplitudeMax": 1000.5}), json!({"generators": 65}), json!({"generators": 1000})] {
+    // Every generator is drawn (#32441), so each count is written, one past the range as the most there are.
+    for (given, used) in [(65, 65), (999, 999), (1000, 999)] {
+        assert_eq!(saved_step(json!({ "generators": given })).unwrap().params["generators"], used);
+    }
+    // A fraction can't be written.
+    for refused in [json!({"wavelengthMin": 0.5}), json!({"amplitudeMax": 1000.5})] {
         assert!(saved_step(refused.clone()).is_none(), "{refused}");
     }
 }

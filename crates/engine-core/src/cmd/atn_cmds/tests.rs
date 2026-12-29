@@ -6419,20 +6419,18 @@ fn distort_filter_steps_load_clamp_play_and_save_back() {
     assert_eq!(one_step(distort("Wave", desc("null").with("NmbG", D::Integer(0)))).1["generators"], 1);
 }
 
-/// PhotoCraft's renderer draws at most `MAX_WAVE_GENERATORS` (64) generators, so a Wave step
-/// recorded with more keeps the Photoshop step on import and is refused on export, as the PSD
-/// smart-filter mapper does, rather than mapping a step that plays differently (#10605).
+/// Every generator the setting allows is drawn, so a Wave step loads and saves back with any count up to the limit
+/// (#32441). A larger count is clamped to it, as the other settings are.
 #[test]
-fn wave_generators_past_what_photocraft_draws_keep_the_step() {
-    assert_eq!(photocraft_algo::MAX_WAVE_GENERATORS, 64);
-    let p = one_step(distort("Wave", desc("null").with("NmbG", D::Integer(64)))).1;
-    assert_eq!(p["generators"], 64, "{p}");
-    for n in [65, 999, 1_000_000] {
-        let m = distort("Wave", desc("null").with("NmbG", D::Integer(n)));
-        assert!(matches!(m, Mapped::Unsupported { harmless: false }), "NmbG {n}");
+fn wave_steps_load_and_save_back_with_every_generator_count() {
+    let max = photocraft_algo::MAX_WAVE_GENERATORS;
+    for n in [64, 65, max] {
+        let (id, p) = one_step(distort("Wave", desc("null").with("NmbG", D::Integer(n as i32))));
+        assert_eq!(p["generators"], n, "{p}");
+        let saved = export_item(&id, &p, "S").unwrap().descriptor.unwrap();
+        assert_eq!(saved.get("NmbG"), Some(&D::Integer(n as i32)));
     }
-    assert!(export_item("filter.distort.wave", &json!({"generators": 65}), "S").is_none());
-    assert!(export_item("filter.distort.wave", &json!({"generators": 64}), "S").is_some());
+    assert_eq!(one_step(distort("Wave", desc("null").with("NmbG", D::Integer(1_000_000)))).1["generators"], max);
 }
 
 /// What the commands cannot play keeps the Photoshop step: an unknown enumeration value, a Wave

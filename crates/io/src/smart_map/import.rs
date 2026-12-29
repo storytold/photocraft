@@ -531,8 +531,7 @@ fn distort_filter_params(class: &str, f: &Descriptor) -> Option<J> {
         }
         ("Wave", Some(f)) if exact_keys(f, &WAVE_KEYS) => {
             // PhotoCraft's Wave has no Scale: a scaled wave stays verbatim rather than lose it. The
-            // same for more generators than the renderer models, which would draw fewer than
-            // Photoshop did (and than the file asks for, once its cached pixels are re-rendered).
+            // same for a generator count out of range, which would draw another number than the file asks for.
             let generators = int(f, "NmbG")?;
             let modelled = u32::try_from(generators).is_ok_and(|g| (1..=photocraft_algo::MAX_WAVE_GENERATORS).contains(&g));
             if int(f, "SclH")? != 100 || int(f, "SclV")? != 100 || !modelled {
