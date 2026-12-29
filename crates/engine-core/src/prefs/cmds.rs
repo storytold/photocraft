@@ -46,6 +46,7 @@ pub const WARNING_DIALOG_KEYS: &[&str] = &[
     "edit.purge.confirmation",
     "view.screenMode.fullScreen.notice",
     "view.pixelAspectRatioCorrection.note",
+    "patternPreviewWarning",
     "spotHealing.altClick",
     "layer.vectorMask.trash",
     "layer.vectorMask.replace",

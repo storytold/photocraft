@@ -11,6 +11,9 @@ use super::screen_mode_names;
 use super::{GuideKinds, LANGUAGE, PhotocraftApp, SCREEN_MODES, Show, SnapTo, TILE_BOUNDS, Value, json};
 use crate::canvas::compare_split::COMMAND as COMPARE;
 
+/// The dialog preference of the Pattern Preview warning's "Don't show again" box.
+pub(crate) const PATTERN_PREVIEW_PREF: &str = "patternPreviewWarning";
+
 /// The ids `panel_docking::command` runs for Window › panels and Type › Panels.
 const PANEL_IDS: [&str; 30] = [
     "window.panel.layerComps",
@@ -1007,7 +1010,7 @@ fn run(app: &mut PhotocraftApp, id: &str, p: &Value) -> Result<Value, String> {
                     let _ = crate::dialogs::alerts::warning_once(
                         app,
                         tl!("Transforming pixel layers in Pattern Preview can give unexpected results. For best results, use Smart Objects."),
-                        "patternPreviewWarning",
+                        PATTERN_PREVIEW_PREF,
                     );
                 }
             }

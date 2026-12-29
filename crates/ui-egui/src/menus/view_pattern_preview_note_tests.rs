@@ -1,7 +1,10 @@
 //! Only a person turning Pattern Preview on gets its dismissible note (#32400).
 
+use super::PATTERN_PREVIEW_PREF;
 use crate::PhotocraftApp;
 use crate::control::{ControlRequest, Reply};
+use crate::dialogs::alerts::{self, AlertOnce};
+use photocraft_engine::prefs::{RESET_WARNING_DIALOGS, WARNING_DIALOG_KEYS};
 use serde_json::json;
 
 #[test]
@@ -32,13 +35,22 @@ fn the_pattern_preview_note_is_interactive_and_respects_dismissal() {
 
     assert_eq!(toggle(&mut app), false);
     assert!(app.framework.dialogs.open_dialogs().is_empty());
-    app.session.edit_prefs(|prefs| {
-        prefs.dialogs.insert("patternPreviewWarning".into(), json!({"skip":true}));
-    });
+    assert_eq!(toggle(&mut app), true);
+    assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
+    // Tick "Don't show again" and choose OK, as a person would.
+    let dialog = alerts::prompt_tagged::<AlertOnce>(&app).expect("the note is open");
+    app.framework.dialogs.set_json_field(&ctx, dialog, "choice", json!("proceed")).unwrap();
+    app.framework.dialogs.set_json_field(&ctx, dialog, "skip", json!(true)).unwrap();
+    crate::dialogs::confirm(&mut app, &ctx, dialog).unwrap();
+    assert!(app.framework.dialogs.open_dialogs().is_empty());
+    assert!(alerts::dismissed(&app, PATTERN_PREVIEW_PREF));
+    assert!(WARNING_DIALOG_KEYS.contains(&PATTERN_PREVIEW_PREF), "Reset All Warning Dialogs and the startup move know the preference");
+    assert_eq!(toggle(&mut app), false);
     assert_eq!(toggle(&mut app), true);
     assert!(app.framework.dialogs.open_dialogs().is_empty());
     assert_eq!(toggle(&mut app), false);
-    app.session.edit_prefs(|prefs| prefs.dialogs.remove("patternPreviewWarning"));
+    app.run(RESET_WARNING_DIALOGS, json!({})).unwrap();
+    assert!(!alerts::dismissed(&app, PATTERN_PREVIEW_PREF));
     assert_eq!(toggle(&mut app), true);
     assert_eq!(app.framework.dialogs.open_dialogs().len(), 1);
 }
