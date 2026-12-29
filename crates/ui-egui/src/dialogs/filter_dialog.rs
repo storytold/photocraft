@@ -944,6 +944,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = defringe_width_tooltip(command, p);
             p = distort_access_key(command, p);
             name_feather_row(command, &mut p);
+            if command == "filter.distort.spherize" && p.key == "amount" {
+                p = p.access_key('A');
+            }
             if p.key == "seed" && matches!(p.kind, ParamKind::Int { .. }) {
                 p = p.randomize();
             }
