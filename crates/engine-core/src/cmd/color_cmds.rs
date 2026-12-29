@@ -498,7 +498,7 @@ impl ColorState {
         };
         let usable = profile.and_then(|profile| CmykConverter::new(profile).ok());
         // A file that can't be read right now may be the next time, with the same stamp: only what it holds is final.
-        if usable.is_none() && spec.is_some_and(|spec| spec_is_path(spec) && std::fs::read(spec).is_err()) {
+        if usable.is_none() && spec.is_some_and(|spec| spec_is_path(spec) && crate::file_cmds::read_file(spec).is_err()) {
             return CmykConverter::coated().clone();
         }
         let converter = usable.unwrap_or_else(|| CmykConverter::coated().clone());
