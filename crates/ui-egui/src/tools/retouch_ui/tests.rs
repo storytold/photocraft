@@ -111,11 +111,21 @@ fn alt_stroke_runs_the_opposite_tool() {
     for (tool, cmd) in [(Tool::Dodge, "paint.burn"), (Tool::Burn, "paint.dodge"), (Tool::Blur, "paint.sharpen"), (Tool::Sharpen, "paint.blur")] {
         let mut app = app();
         app.ui.tool = tool;
+        app.ui.tool_options.dodge = crate::state::ToneOptions { range: "shadows".into(), exposure: 20.0, protect_tones: true };
+        app.ui.tool_options.burn = crate::state::ToneOptions { range: "highlights".into(), exposure: 30.0, protect_tones: false };
         let m = egui::Modifiers::ALT;
         tool_event(&mut app, ToolEvent::Down { x: 10.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Move { x: 50.0, y: 30.0, pressure: 1.0 }, m);
         tool_event(&mut app, ToolEvent::Up { x: 50.0, y: 30.0 }, m);
         assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some(cmd), "{tool:?} with ⌥");
+        // The stroke uses the options of the tool in hand (#33244).
+        let own = match tool {
+            Tool::Dodge => json!(["shadows", 20.0, true]),
+            Tool::Burn => json!(["highlights", 30.0, false]),
+            _ => json!([null, null, null]),
+        };
+        let sent = app.session.journal.last().map(|(_, p)| json!([p["range"], p["exposure"], p["protectTones"]]));
+        assert_eq!(sent, Some(own), "{tool:?} with ⌥");
         assert_eq!(app.ui.tool, tool, "the selected tool stays {tool:?}");
     }
 }
@@ -662,6 +672,52 @@ fn remove_tool_stroke_removes_what_it_covers() {
     assert_eq!(app.session.journal.last().map(|(id, _)| id.as_str()), Some("paint.remove"));
     let px = active(&app).surface().unwrap().rgba(30, 30);
     assert!(px.iter().zip(bg).all(|(a, b)| (a - b).abs() < 0.02), "{px:?} vs {bg:?}");
+}
+
+/// With the layer's mask thumbnail selected, a stroke that runs at once and one that waits for Enter both fill the
+/// layer's pixels and leave the mask alone (#32972).
+#[test]
+fn remove_tool_fills_the_layer_with_its_mask_selected() {
+    for at_once in [true, false] {
+        let mut app = app();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        app.run("paint.pencil", json!({"points": [[30, 20], [30, 40]], "size": 4, "color": "#000000"})).unwrap();
+        app.run("select.rect", json!({"x": 28, "y": 18, "width": 4, "height": 24})).unwrap();
+        app.run("layer.layerMask.hideSelection", json!({})).unwrap();
+        app.ui.mask_target = true;
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = at_once;
+        let bounds = app.session.active().unwrap().doc.bounds();
+        let mask = |app: &PhotocraftApp| active(app).mask.as_ref().unwrap().surface.read_region(bounds);
+        let before = mask(&app);
+        gesture(&mut app, &[[30.0, 18.0], [30.0, 42.0]]);
+        assert!(at_once || remove_pending_commit(&mut app));
+        assert!(!app.ui.status_error, "{}", app.ui.status);
+        assert_eq!(mask(&app), before, "at once {at_once}: the mask is unchanged");
+        let px = active(&app).surface().unwrap().rgba(30, 30);
+        assert!(px[0] > 0.9, "at once {at_once}: the line is filled with the white around it: {px:?}");
+    }
+}
+
+/// With the mask's row targeted, showing the mask alone (or hiding it again) moves what a waiting Remove stroke would
+/// fill between the layer and the mask: the stroke is dropped, not applied to the other one (#32972).
+#[test]
+fn waiting_remove_strokes_are_dropped_when_the_mask_view_changes_what_they_fill() {
+    for (drawn, then) in [("off", "gray"), ("gray", "off")] {
+        let mut app = app();
+        app.run("layer.new.layerFromBackground", json!({})).unwrap();
+        app.run("select.rect", json!({"x": 28, "y": 18, "width": 4, "height": 24})).unwrap();
+        app.run("layer.layerMask.hideSelection", json!({})).unwrap();
+        app.run("channel.target", json!({"channel": "mask"})).unwrap();
+        app.run("view.layerMask", json!({"mode": drawn})).unwrap();
+        app.ui.tool = Tool::Remove;
+        app.ui.tool_options.remove_after_each_stroke = false;
+        gesture(&mut app, &[[30.0, 18.0], [30.0, 42.0]]);
+        assert!(remove_pending_live(&mut app), "drawn with the view {drawn}");
+        app.run("view.layerMask", json!({"mode": then})).unwrap();
+        assert!(!remove_pending_commit(&mut app), "view {drawn}, then {then}");
+        assert!(app.remove_pending.is_empty(), "view {drawn}, then {then}");
+    }
 }
 
 /// A waiting Remove stroke keeps the brush it was drawn with (#8923 review): changing the brush

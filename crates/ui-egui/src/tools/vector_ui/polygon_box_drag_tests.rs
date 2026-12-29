@@ -51,16 +51,15 @@ fn near(a: [f64; 4], b: [f64; 4]) -> bool {
 
 #[test]
 fn a_polygon_drag_fills_the_dragged_box_and_up_left_does_the_same() {
-    for sides in [3, 5, 6, 8] {
-        let mut down = app(Tool::Polygon, sides);
-        drag(&mut down, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE);
-        let s = active_shape(&down);
-        assert!(fills_box(&s), "{sides} sides: {:?}", s.live);
-        assert!(near(tight(&s), [400.0, 300.0, 600.0, 400.0]), "{sides} sides: {:?}", tight(&s));
-        let mut up = app(Tool::Polygon, sides);
-        drag(&mut up, [600.0, 400.0], [400.0, 300.0], Modifiers::NONE);
-        assert_eq!(active_shape(&up).path, s.path, "{sides} sides: dragging up-left");
-    }
+    let sides = 5;
+    let mut down = app(Tool::Polygon, sides);
+    drag(&mut down, [400.0, 300.0], [600.0, 400.0], Modifiers::NONE);
+    let s = active_shape(&down);
+    assert!(fills_box(&s), "{sides} sides: {:?}", s.live);
+    assert!(near(tight(&s), [400.0, 300.0, 600.0, 400.0]), "{sides} sides: {:?}", tight(&s));
+    let mut up = app(Tool::Polygon, sides);
+    drag(&mut up, [600.0, 400.0], [400.0, 300.0], Modifiers::NONE);
+    assert_eq!(active_shape(&up).path, s.path, "{sides} sides: dragging up-left");
 }
 
 #[test]

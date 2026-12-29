@@ -232,6 +232,7 @@ fn native_cut_without_type_edit_keeps_pixel_clipboard_behavior() {
     let (mut h, synced, events) = harness(false);
     h.state_mut().run("file.new", json!({"width": 4, "height": 4, "background": "transparent"})).unwrap();
     h.state_mut().run("edit.fill", json!({"color": "#ff0000"})).unwrap();
+    h.state_mut().run("select.all", json!({})).unwrap();
     h.run_steps(2);
     assert_eq!(synced.borrow().last().unwrap().find(&CommandRef::new("edit.cut")).map(|it| it.enabled), Some(true));
     click(&mut h, &events, "edit.cut");
@@ -338,6 +339,34 @@ fn help_search_lists_each_open_document_once() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 2);
+}
+
+/// #27926: the Mac row greyed at square pixels has no key equivalent while its command may still run, so AppKit has no
+/// item to swallow a ⌘ shortcut assigned to it; at another ratio the row is enabled and shows the shortcut.
+#[test]
+fn the_greyed_correction_row_gives_up_its_key_equivalent_at_square_pixels() {
+    const CORRECTION: &str = "view.pixelAspectRatioCorrection";
+    let (mut h, synced, _) = harness(true);
+    h.state_mut().session.edit_prefs(|prefs| {
+        prefs.shortcuts.insert(CORRECTION.into(), "Cmd+Alt+Shift+J".into());
+    });
+    h.run_steps(3);
+    let row = |synced: &Synced| {
+        let bar = synced.borrow().last().cloned().expect("menus synced");
+        let it = bar.find(&CommandRef::new(CORRECTION)).expect("the item is in the menu");
+        (it.enabled, it.shortcut)
+    };
+    assert_eq!(row(&synced), (false, None), "Square: greyed, no shortcut");
+
+    let ctx = h.ctx.clone();
+    crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.anamorphic2To1", json!({})).unwrap();
+    h.run_steps(3);
+    let (enabled, shortcut) = row(&synced);
+    assert!(enabled && shortcut.is_some(), "another ratio: enabled with its shortcut");
+
+    crate::menus::invoke(h.state_mut(), &ctx, "view.pixelAspectRatio.square", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(row(&synced), (false, None), "back at Square the shortcut goes again");
 }
 
 /// #9950: View › Pixel Aspect Ratio lists the saved ratios, so adding or deleting one, even one
