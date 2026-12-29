@@ -864,10 +864,18 @@ fn paste(s: &mut Session, p: &Value, in_place: bool) -> Result<Value> {
     let (dx, dy) = match shift {
         Some((dx, dy, _)) => (dx, dy),
         None if in_place => in_place_offset(&clip, &d.doc),
-        None => canvas_centre_offset(&clip, &d.doc, p).unwrap_or_else(|| {
-            let painted = clip.source == Some(d.doc.id);
-            paste_offset(&clip, d.doc.id, canvas, p, false, selection, painted)
-        }),
+        None => {
+            let shown = masked_pixel_bounds(&clip, &d.doc, p);
+            let home = clip.source == Some(d.doc.id);
+            if let Some(offset) = canvas_centre_offset(&clip, &d.doc, p, shown) {
+                offset
+            } else if let Some(b) = shown {
+                // A completely hidden copy has no centre. Keep its source position (#27459).
+                if b.is_empty() || keep_origin(home, b, canvas, p, selection) { (0, 0) } else { centre_bounds(b, canvas, p, selection) }
+            } else {
+                paste_offset(&clip, d.doc.id, canvas, p, false, selection, home)
+            }
+        }
     };
     if mode.is_none()
         && let Some(layers) = clip.layers.as_deref().filter(|_| crate::layer_copy_cmds::layered(d.doc.mode))
@@ -1011,11 +1019,22 @@ pub(crate) fn channel_paste_offset(clip: &Clip, doc: &Document, p: &Value, in_pl
     paste_offset(clip, doc.id, doc.bounds(), p, in_place, selection, true)
 }
 
+/// Ordinary Paste recreates a single masked pixel layer intact. Its placement follows
+/// the visible part, even when the clipboard bitmap also carries hidden pixels (#27459).
+fn masked_pixel_bounds(clip: &Clip, doc: &Document, p: &Value) -> Option<Rect> {
+    if given(p, "as") || !crate::layer_copy_cmds::layered(doc.mode) {
+        return None;
+    }
+    let [layer] = clip.layers.as_deref()?.layers.as_slice() else { return None };
+    let masked = layer.mask.as_ref().is_some_and(|m| m.enabled) || layer.vector_mask.as_ref().is_some_and(|m| m.enabled);
+    (masked && matches!(layer.content, LayerContent::Raster(_))).then(|| crate::layer_copy_cmds::shown_bounds(layer).unwrap_or(Rect::EMPTY))
+}
+
 /// The move that puts a new layer copied in this document on the middle of the canvas (#29661): its
 /// painted pixels, not the larger area they were copied with, an odd remainder going to the left and
 /// top. `None` leaves the placement to [`paste_offset`]: with an active selection, a given centre,
 /// `keepPosition`, artboards, or content larger than the canvas.
-fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, i32)> {
+fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value, shown: Option<Rect>) -> Option<(i32, i32)> {
     let keep = p.get("keepPosition").and_then(Value::as_bool) == Some(true);
     if keep || given(p, "center") || given(p, "viewportCenter") || clip.source != Some(doc.id) || doc.has_artboards() {
         return None;
@@ -1025,15 +1044,17 @@ fn canvas_centre_offset(clip: &Clip, doc: &Document, p: &Value) -> Option<(i32, 
     }
     // One layer copied whole counts with what hangs over the canvas edge, which `surface` leaves out.
     // A group, or one of several, counts as it shows.
-    let one = clip.layers.as_deref().filter(|_| p.get("as").is_none() && crate::layer_copy_cmds::layered(doc.mode));
-    let whole = one.and_then(|copied| match copied.layers.as_slice() {
-        [layer] if !layer.is_group() && layer.surface().is_none_or(Surface::default_is_clear) => Some(whole_layer_bounds(layer, copied)),
-        _ => None,
+    let b = shown.unwrap_or_else(|| {
+        let one = clip.layers.as_deref().filter(|_| p.get("as").is_none() && crate::layer_copy_cmds::layered(doc.mode));
+        let whole = one.and_then(|copied| match copied.layers.as_slice() {
+            [layer] if !layer.is_group() && layer.surface().is_none_or(Surface::default_is_clear) => Some(whole_layer_bounds(layer, copied)),
+            _ => None,
+        });
+        let painted = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
+        if painted.is_empty() { clip.bounds } else { painted }
     });
-    let painted = whole.filter(|b| !b.is_empty()).unwrap_or_else(|| clip.surface.covered_bounds());
-    let b = if painted.is_empty() { clip.bounds } else { painted };
     let canvas = doc.bounds();
-    if b.width() > canvas.width() || b.height() > canvas.height() {
+    if b.is_empty() || b.width() > canvas.width() || b.height() > canvas.height() {
         return None;
     }
     let shift = |b0: i32, b1: i32, c0: i32, c1: i32| {
@@ -1061,7 +1082,7 @@ pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
     if crate::channel_clip::paste_color_target(s, p).is_some() || board_shift(clip, &d.doc, d.active_layer, p, true).is_some() {
         return false;
     }
-    canvas_centre_offset(clip, &d.doc, p).is_some()
+    clip.source == Some(d.doc.id) && canvas_centre_offset(clip, &d.doc, p, masked_pixel_bounds(clip, &d.doc, p)).is_some()
 }
 
 /// How far a paste that [`canvas_centre_offset`] does not place moves the clipboard pixels: not at
@@ -1075,14 +1096,9 @@ pub fn paste_centres_on_canvas(s: &Session, p: &Value) -> bool {
 /// With a `selection` the paste is centred on it; `painted` then measures the clip by its painted
 /// pixels instead of the whole copied area.
 fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool, selection: Option<Rect>, painted: bool) -> (i32, i32) {
-    let home = clip.source == Some(doc);
-    let unplaced = !given(p, "center") && !given(p, "viewportCenter") && selection.is_none();
-    if in_place || (home && clip.bounds.intersect(&canvas) == clip.bounds && unplaced) {
+    if in_place || keep_origin(clip.source == Some(doc), clip.bounds, canvas, p, selection) {
         return (0, 0);
     }
-    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
-    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
-    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
     // A selection in the source document centres the painted pixels (#21540),
     // even when the clipboard image includes a transparent border.
     let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
@@ -1102,6 +1118,18 @@ fn paste_offset(clip: &Clip, doc: DocId, canvas: Rect, p: &Value, in_place: bool
             }
         }
     }
+    centre_bounds(b, canvas, p, selection)
+}
+
+fn keep_origin(home: bool, b: Rect, canvas: Rect, p: &Value, selection: Option<Rect>) -> bool {
+    home && b.intersect(&canvas) == b && !given(p, "center") && !given(p, "viewportCenter") && selection.is_none()
+}
+
+fn centre_bounds(b: Rect, canvas: Rect, p: &Value, selection: Option<Rect>) -> (i32, i32) {
+    let clamp = p.get("clampToCanvas").and_then(Value::as_bool) != Some(false);
+    let point = |key| p.get(key).and_then(Value::as_array).filter(|a| a.len() >= 2).map(|a| (a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0)));
+    let center = |bounds: Rect| (mid(bounds.x0, bounds.x1), mid(bounds.y0, bounds.y1));
+    let (cx, cy) = point("center").or_else(|| selection.map(center)).or_else(|| point("viewportCenter")).unwrap_or_else(|| center(canvas));
     let (dx, dy) = ((cx - mid(b.x0, b.x1)).round(), (cy - mid(b.y0, b.y1)).round());
     if !clamp || b.is_empty() {
         return (dx as i32, dy as i32);
