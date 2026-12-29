@@ -901,6 +901,9 @@ pub(crate) fn params(app: &mut PhotocraftApp, command: &str, spec: &str) -> Vec<
             p = radial_blur_amount_row(command, p);
             p = wave_slider_row(command, p);
             p = crystallize_size_row(command, p);
+            if command == "filter.stylize.tiles" && TILES_SLIDERS.contains(&p.key.as_str()) {
+                p = p.decimals(0);
+            }
             // Gaussian Blur takes tenths of a pixel (its command runs 0.1 to 1000), not whole pixels (#21811).
             if command == "filter.blur.gaussianBlur" && p.key == "radius" {
                 // A typed value rounds to them. Snapped to the step instead, 2.55 went down to 2.5 (#30276).
@@ -2435,6 +2438,7 @@ fn warp_text_row(command: &str, p: Param) -> Param {
 }
 
 const WAVE_SLIDERS: [&str; 5] = ["generators", "wavelengthMin", "wavelengthMax", "amplitudeMin", "amplitudeMax"];
+const TILES_SLIDERS: [&str; 2] = ["count", "maxOffset"];
 
 fn wave_slider_row(command: &str, p: Param) -> Param {
     if command == "filter.distort.wave" && WAVE_SLIDERS.contains(&p.key.as_str()) { p.decimals(0) } else { p }
@@ -2467,6 +2471,17 @@ fn apply_whole_crystallize_size(command: &str, fields: &DialogFields, params: &m
         && let Some(size) = fields.number("cellSize")
     {
         params.insert("cellSize".into(), json!(size.round_ties_even()));
+    }
+}
+
+/// A fraction saved by an older Tiles dialog runs as the whole number the field shows (#32174).
+fn apply_whole_tiles_values(command: &str, fields: &DialogFields, params: &mut Map<String, Value>) {
+    if command == "filter.stylize.tiles" {
+        for key in TILES_SLIDERS {
+            if let Some(value) = fields.number(key) {
+                params.insert(key.into(), json!(value.round_ties_even()));
+            }
+        }
     }
 }
 
@@ -2577,6 +2592,7 @@ pub(crate) fn command_params(command: &str, fields: &DialogFields) -> Value {
         }
     }
     apply_whole_crystallize_size(command, fields, &mut map);
+    apply_whole_tiles_values(command, fields, &mut map);
     if command == rows::RADIAL_BLUR
         && let Some([x, y]) = fields.point("center")
     {
