@@ -892,7 +892,7 @@ pub(crate) fn begin_content_aware(
     // a selection only the selected pixels go, and only they are scaled (#30947).
     let mut pd = (*doc).clone();
     photocraft_engine::edit_menu_cmds::content_aware_scale_vacate(&mut pd, id, region, app.session.tools.background).map_err(|e| e.to_string())?;
-    let lifted = photocraft_engine::edit_menu_cmds::content_aware_scale_source(&doc, id, region);
+    let lifted = photocraft_engine::edit_menu_cmds::content_aware_scale_source(&doc, id, region).map_err(|e| e.to_string())?;
     let max_side = ctx.input(|i| i.max_texture_side).max(app.gpu.as_ref().map_or(1, |g| g.max_texture_side()));
     let above = Above::new(&app.session.active().map_or_else(|| doc.clone(), |st| covers_of(st, &doc)), id, max_side);
     above.hide_in(&mut pd.layers);

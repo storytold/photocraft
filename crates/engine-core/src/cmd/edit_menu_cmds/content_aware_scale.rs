@@ -137,25 +137,31 @@ pub(super) fn content_aware_scale(s: &mut Session, p: &Value) -> Result<Value> {
         move |ctx| {
             ctx.progress(0.0, label);
             let surf = doc.layer(id).and_then(|l| l.surface()).ok_or(EngineError::NoLayer(id))?;
-            let (img, fmt) = match &picked {
-                Some(sel) => lift(&surf.read_region(region), surf.format(), &sel.read_region(region)),
-                None => (surf.read_region(region), surf.format()),
-            };
             let protect: Option<Vec<f32>> =
                 protect_mask.map(|m| (0..w * h).map(|i| m.sample_channel(region.x0 + (i % w) as i32, region.y0 + (i / w) as i32, 0)).collect());
-            cas_pixels(ctx, label, &img, (w, h), fmt, protect, skin_tones, (nw, nh), amount)
+            match &picked {
+                Some(sel) => {
+                    let (img, fmt) = lift(&surf.read_region(region), surf.format(), &sel.read_region(region));
+                    scale_lifted(ctx, label, img, (w, h), fmt, protect, skin_tones, (nw, nh), amount)
+                }
+                None => cas_pixels(ctx, label, &surf.read_region(region), (w, h), surf.format(), protect, skin_tones, (nw, nh), amount),
+            }
         },
         move |s, out| {
             s.edit(label, |doc, _| {
                 scaled_surface(doc, id)?;
-                vacate(doc, id, region, selection.as_ref(), background)?;
-                let surf = scaled_surface(doc, id)?;
-                match &selection {
-                    // The scaled piece goes over what is left: its transparent parts erase nothing (#30947).
-                    Some(_) => place_over(surf, dst, &out)?,
-                    None => surf.write_region(dst, &out),
+                // The area unchanged in size and place is the pixels as they are: split at a soft selection edge and
+                // put back over what is left, a pixel would lose alpha (#30947).
+                if dst != region {
+                    vacate(doc, id, region, selection.as_ref(), background)?;
+                    let surf = scaled_surface(doc, id)?;
+                    match &selection {
+                        // The scaled piece goes over what is left: its transparent parts erase nothing (#30947).
+                        Some(_) => place_over(surf, dst, &out)?,
+                        None => surf.write_region(dst, &out),
+                    }
+                    surf.prune();
                 }
-                surf.prune();
                 // A rectangular selection outlines the scaled box afterwards (#30949). Only a proven
                 // solid rectangle does; any other selection stays as it was. An unreadable scratch
                 // tile in another document neither hides this proof nor stops the new one.
@@ -208,13 +214,54 @@ pub fn content_aware_scale_vacate(doc: &mut Document, id: LayerId, region: Rect,
 /// The pixels the transform box of Content-Aware Scale starts from when the document has a selection: the layer's
 /// selected pixels in `region`, lifted as the command lifts them ([`lift`]), at their place. `None` without a
 /// selection, where the layer's own pixels are the source.
-pub fn content_aware_scale_source(doc: &Document, id: LayerId, region: Rect) -> Option<Surface> {
-    let sel = doc.selection.as_ref()?;
-    let surf = doc.layer(id)?.surface()?;
-    let (px, fmt) = lift(&surf.read_region(region), surf.format(), &sel.read_region(region));
+///
+/// Lifted a band of rows at a time, so opening the box holds no buffer the size of the area. `Ok(None)` without a
+/// selection or a pixel layer; `Err` when the lifted pixels can't be stored.
+pub fn content_aware_scale_source(doc: &Document, id: LayerId, region: Rect) -> Result<Option<Surface>> {
+    let (Some(sel), Some(surf)) = (doc.selection.as_ref(), doc.layer(id).and_then(|l| l.surface())) else { return Ok(None) };
+    let fmt = PixelFormat { alpha: true, ..surf.format() };
     let mut out = Surface::new(fmt);
-    out.try_write_region(region, &px).ok()?;
-    Some(out)
+    let mut y = region.y0;
+    while y < region.y1 {
+        let band = Rect::new(region.x0, y, region.x1, region.y1.min(y.saturating_add(SOURCE_BAND_ROWS)));
+        let (px, _) = lift(&surf.read_region(band), surf.format(), &sel.read_region(band));
+        out.try_write_region(band, &px).map_err(|e| EngineError::Other(e.to_string()))?;
+        y = band.y1;
+    }
+    Ok(Some(out))
+}
+
+/// Rows of the area [`content_aware_scale_source`] lifts at a time.
+const SOURCE_BAND_ROWS: i32 = 64;
+
+/// [`cas_pixels`] on lifted pixels (`fmt` has alpha): scaled premultiplied, so the colours of unselected,
+/// transparent pixels don't bleed into the selected ones where resampling or an inserted seam averages them (#30947).
+#[allow(clippy::too_many_arguments)]
+fn scale_lifted(
+    ctx: &crate::jobs::JobCtx,
+    label: &str,
+    mut img: Vec<f32>,
+    size: (usize, usize),
+    fmt: PixelFormat,
+    protect: Option<Vec<f32>>,
+    skin_tones: bool,
+    new_size: (usize, usize),
+    amount: f32,
+) -> Result<Vec<f32>> {
+    let n = fmt.channels().max(1);
+    for px in img.chunks_exact_mut(n) {
+        if let Some((a, colour)) = px.split_last_mut() {
+            colour.iter_mut().for_each(|c| *c *= *a);
+        }
+    }
+    let mut out = cas_pixels(ctx, label, &img, size, fmt, protect, skin_tones, new_size, amount)?;
+    for px in out.chunks_exact_mut(n) {
+        if let Some((a, colour)) = px.split_last_mut() {
+            let alpha = *a;
+            colour.iter_mut().for_each(|c| *c = if alpha > 0.0 && alpha.is_finite() { (*c / alpha).clamp(0.0, 1.0) } else { 0.0 });
+        }
+    }
+    Ok(out)
 }
 
 /// The selected pixels of `img` (`fmt`, one pixel per value of `cov`): each pixel's alpha times its selection
@@ -337,14 +384,14 @@ impl ContentAwareScalePreview {
         }
         let protect = protect.as_ref().map(|m| (0..pw * ph).map(|i| m.sample_channel(src_x[i % pw], src_y(i / pw), 0)).collect());
         // With a selection only the selected pixels, as the command scales them (#30947).
-        let (img, fmt) = match &doc.selection {
+        let (out, fmt) = match &doc.selection {
             Some(sel) => {
                 let cov: Vec<f32> = (0..pw * ph).map(|i| sel.sample_channel(src_x[i % pw], src_y(i / pw), 0)).collect();
-                lift(&img, fmt, &cov)
+                let (img, fmt) = lift(&img, fmt, &cov);
+                (scale_lifted(ctx, "Content-Aware Scale", img, (pw, ph), fmt, protect, *skin_tones, (pnw, pnh), *amount)?, fmt)
             }
-            None => (img, fmt),
+            None => (cas_pixels(ctx, "Content-Aware Scale", &img, (pw, ph), fmt, protect, *skin_tones, (pnw, pnh), *amount)?, fmt),
         };
-        let out = cas_pixels(ctx, "Content-Aware Scale", &img, (pw, ph), fmt, protect, *skin_tones, (pnw, pnh), *amount)?;
         let mut s = Surface::new(fmt);
         s.write_region(Rect::from_xywh(0, 0, pnw as u32, pnh as u32), &out);
         Ok(s)

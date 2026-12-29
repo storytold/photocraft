@@ -139,7 +139,7 @@ fn the_box_starts_from_the_selected_pixels_and_vacates_only_them() {
     ellipse(&mut s);
     let region = Rect::new(20, 20, 80, 80);
     let doc = s.active().unwrap().doc.clone();
-    let source = super::content_aware_scale_source(&doc, id, region).unwrap();
+    let source = super::content_aware_scale_source(&doc, id, region).unwrap().unwrap();
     assert!(source.rgba(21, 21)[3] < 0.1, "a corner outside the ellipse isn't lifted: {:?}", source.rgba(21, 21));
     assert_near(source.rgba(50, 50), RED, "the selected pixels are lifted");
     let mut vacated = (*doc).clone();
@@ -149,5 +149,80 @@ fn the_box_starts_from_the_selected_pixels_and_vacates_only_them() {
     assert_near(surface.rgba(50, 50), CLEAR, "the selected pixels are vacated");
     // No selection: no lifted source, and the layer's content box is vacated as before.
     s.execute("select.deselect", json!({})).unwrap();
-    assert!(super::content_aware_scale_source(&s.active().unwrap().doc, id, region).is_none());
+    assert!(super::content_aware_scale_source(&s.active().unwrap().doc, id, region).unwrap().is_none());
+}
+
+/// A selection of half coverage over the red square: a scale that leaves the area's size and place as they are
+/// leaves its pixels as they are, where splitting them by coverage and putting the piece back over the rest would
+/// leave alpha 0.75.
+#[test]
+fn an_unchanged_box_leaves_soft_selected_pixels_as_they_are() {
+    let (mut s, id) = session();
+    let region = Rect::new(20, 20, 80, 80);
+    let before = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().read_region(region);
+    s.edit("soft selection", |doc, _| {
+        let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+        sel.fill_rect(region, &[0.5]);
+        doc.selection = Some(sel);
+        Ok(())
+    })
+    .unwrap();
+    s.execute(SCALE, json!({"scaleX": 100})).unwrap();
+    let after = s.active().unwrap().doc.layer(id).unwrap().surface().unwrap().read_region(region);
+    let worst = after.iter().zip(&before).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(worst <= 1.0 / 255.0 + 1e-6, "largest difference {worst}: {:?}", rgba(&s, id, 50, 50));
+}
+
+/// Red, blue, red in a row with only the reds selected: the colour of the unselected blue pixel doesn't bleed into the
+/// scaled piece, neither by resampling (Amount 0, 3 to 2 px) nor by inserted seams (Amount 100, 3 to 5 px).
+#[test]
+fn unselected_colours_do_not_bleed_into_the_scaled_piece() {
+    let session = || {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 8, "height": 1, "background": "white"})).unwrap();
+        s.execute("layer.new.layer", json!({"name": "L"})).unwrap();
+        let id = s.active().unwrap().active_layer.unwrap();
+        s.edit("paint", |doc, _| {
+            let surface = doc.layer_mut(id).unwrap().surface_mut().unwrap();
+            surface.fill_rect(Rect::new(0, 0, 3, 1), &RED);
+            surface.fill_rect(Rect::new(1, 0, 2, 1), &BLUE);
+            let mut sel = photocraft_raster::Surface::new(photocraft_color::PixelFormat::GRAY8);
+            sel.fill_rect(Rect::new(0, 0, 1, 1), &[1.0]);
+            sel.fill_rect(Rect::new(2, 0, 3, 1), &[1.0]);
+            doc.selection = Some(sel);
+            Ok(())
+        })
+        .unwrap();
+        (s, id)
+    };
+    let red_only = |px: [f32; 4], what: &str| {
+        assert!(px[3] <= 0.01 || (px[0] >= 0.98 && px[2] <= 0.02), "{what}: {px:?} shows the unselected blue");
+    };
+    for (width, amount) in [(2, 0), (5, 100)] {
+        let (s, _) = session();
+        let preview = super::ContentAwareScalePreview::new(&s, &json!({"width": width, "amount": amount}), 4096).unwrap();
+        let piece = preview.run(&crate::jobs::JobCtx::new()).unwrap();
+        for x in 0..width {
+            red_only(piece.rgba(x, 0), &format!("preview, {width} px at Amount {amount}, x {x}"));
+        }
+    }
+    // The command: the first pixel lies over a vacated one, so it shows the piece alone.
+    let (mut s, id) = session();
+    s.execute(SCALE, json!({"width": 2, "amount": 0})).unwrap();
+    red_only(rgba(&s, id, 0, 0), "the command at x 0");
+}
+
+/// The box's source is lifted in bands of rows; across their seams it is the selected pixels as one lift gives them.
+#[test]
+fn the_box_source_is_the_same_across_its_bands() {
+    let (mut s, id) = session();
+    s.execute("select.rect", json!({"x": 0, "y": 0, "width": 200, "height": 100, "ellipse": true})).unwrap();
+    let region = Rect::new(0, 0, 200, 100);
+    let doc = s.active().unwrap().doc.clone();
+    let source = super::content_aware_scale_source(&doc, id, region).unwrap().unwrap();
+    let surface = doc.layer(id).unwrap().surface().unwrap();
+    let (whole, _) = super::lift(&surface.read_region(region), surface.format(), &doc.selection.as_ref().unwrap().read_region(region));
+    let got = source.read_region(region);
+    let worst = got.iter().zip(&whole).map(|(g, w)| (g - w).abs()).fold(0.0f32, f32::max);
+    assert!(worst <= 1.0 / 255.0 + 1e-6, "largest difference {worst}");
 }
