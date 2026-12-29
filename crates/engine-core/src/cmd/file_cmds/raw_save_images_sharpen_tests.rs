@@ -173,11 +173,22 @@ fn paper_settings_follow_resolution_and_screen_does_not() {
     assert_eq!(run(SharpenFor::Screen, 72), run(SharpenFor::Screen, 300));
     assert_eq!(run(SharpenFor::Screen, 150), run(SharpenFor::Screen, 300));
 
-    // Glossy and Matte follow resolution: 300 ppi produces a stronger/wider change than 150 ppi.
+    // Glossy and Matte follow resolution across low and high ppi (including below 45 ppi and above 1200 ppi).
     for medium in [SharpenFor::GlossyPaper, SharpenFor::MattePaper] {
+        let r30 = rms_change_255(&run(medium, 30), &base);
         let r150 = rms_change_255(&run(medium, 150), &base);
         let r300 = rms_change_255(&run(medium, 300), &base);
+        assert!(r150 > r30 * 1.05, "{medium:?}: 150 ppi ({r150:.3}) should be stronger than 30 ppi ({r30:.3})");
         assert!(r300 > r150 * 1.05, "{medium:?}: 300 ppi ({r300:.3}) should be stronger than 150 ppi ({r150:.3})");
+    }
+    for medium in [crate::prefs::RawSharpen::Glossy, crate::prefs::RawSharpen::Matte] {
+        let radii: Vec<f32> = [15.0, 30.0, 45.0, 150.0, 300.0, 1200.0, 2400.0]
+            .into_iter()
+            .map(|ppi| medium.output_sharpening(crate::prefs::RawSharpenAmount::Standard, ppi).unwrap().1)
+            .collect();
+        for pair in radii.windows(2) {
+            assert!(pair[1] > pair[0], "{medium:?}: paper radius should grow with ppi ({radii:?})");
+        }
     }
 }
 
@@ -216,6 +227,7 @@ fn flat_areas_stay_unchanged() {
 
 #[test]
 fn output_sharpening_runs_after_resize_and_in_addition_to_detail_sharpening() {
+    crate::install().unwrap();
     let (w, h) = (64_usize, 64_usize);
     let scene: Vec<[f32; 3]> = (0..w * h).map(|i| if i % w < w / 2 { [0.20; 3] } else { [0.35; 3] }).collect();
     let raw_bytes = DngSpec::cfa(w, h, mosaic(&scene, w, [0, 1, 1, 2], 0, 65535)).build();

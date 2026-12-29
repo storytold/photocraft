@@ -2141,7 +2141,7 @@ impl RawSharpen {
     /// that scales with resolution.
     pub fn output_sharpening(self, level: RawSharpenAmount, resolution_ppi: f32) -> Option<(f32, f32)> {
         let ppi = if resolution_ppi.is_finite() && resolution_ppi > 0.0 { resolution_ppi } else { 300.0 };
-        let paper_radius = (1.9 * (ppi / 300.0).clamp(0.15, 4.0).powf(0.75)).clamp(0.1, 1000.0);
+        let paper_radius = (1.9 * (ppi / 300.0).powf(0.75)).clamp(0.1, 1000.0);
         let (amount, radius) = match (self, level) {
             (RawSharpen::None, _) => return None,
             (RawSharpen::Screen, RawSharpenAmount::Low) => (25.0, 0.85),
