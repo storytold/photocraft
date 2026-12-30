@@ -195,16 +195,17 @@ pub enum RadialMethod {
     Zoom,
 }
 
-/// Sampling quality for radial blur. Higher quality improves large-radius detail at greater cost.
+/// Sampling quality for radial blur. Draft and Good use stratified per-pixel jitter (coarse and
+/// fine grain, respectively); Best uses dense uniform sampling for a smooth result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum RadialQuality {
-    /// Up to 64 intervals per pixel for a faster, coarser result.
+    /// Coarse stratified per-pixel sampling (4 samples per pixel), fast and visibly grainy.
     Draft,
-    /// Up to 256 intervals per pixel; the default.
+    /// Finer stratified per-pixel sampling (16 samples per pixel) with a fine grain; the default.
     #[default]
     Good,
-    /// Up to 4096 intervals per pixel.
+    /// Dense uniform sampling, up to 4096 intervals per pixel, for a smooth result.
     Best,
 }
 
@@ -2214,7 +2215,7 @@ mod filter_gallery_crosshatch_lines_tests;
 #[cfg(test)]
 mod fragment_result_tests;
 
-/// The current upstream sampler through the identical source/selection/tile pipeline.
+/// The direct Radial Blur sampler through the identical source/selection/tile pipeline.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn apply_radial_reference(
@@ -2382,6 +2383,8 @@ mod paint_bucket_transparent_seed_tests;
 mod pinch_profile_tests;
 #[cfg(test)]
 mod polar_non_square_tests;
+#[cfg(test)]
+mod radial_blur_good_grain_tests;
 #[cfg(test)]
 mod radial_blur_zoom_extent_tests;
 #[cfg(test)]
