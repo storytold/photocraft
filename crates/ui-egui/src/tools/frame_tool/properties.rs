@@ -3,6 +3,7 @@
 
 use super::{Target, report, select, stroke, target};
 use crate::PhotocraftApp;
+use craft::behavior::EditEvent;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, GlyphLabel, LabelKind, LabelScheme, Props as _, Show as _, ShowContainer as _, SideLabel};
@@ -22,7 +23,19 @@ const SIZE: RangeInclusive<f64> = 1.0..=300_000.0;
 /// The range of X and Y, in pixels.
 const OFFSET: RangeInclusive<f64> = -300_000.0..=300_000.0;
 
-/// A glyph-labelled pixel field whose scrubbing label edits the value. Returns the landed value and its change.
+/// A W or H gesture that has changed the frame: what a cancel puts back.
+#[derive(Clone)]
+struct Resize {
+    /// The gesture's history coalesce key, which names the frame, the field and the gesture.
+    key: String,
+    /// The linear part of the transform before the gesture.
+    before: [f64; 4],
+    /// The linear part the gesture last wrote. A frame that no longer has it was changed by something else, so
+    /// `before` no longer undoes only this gesture.
+    written: [f64; 4],
+}
+
+/// A glyph-labelled pixel field. Returns the landed value, its change and whether the pass cancelled the gesture.
 fn field(
     ui: &mut Ui,
     glyph: &'static str,
@@ -31,7 +44,7 @@ fn field(
     value: f64,
     range: &RangeInclusive<f64>,
     key: &str,
-) -> Option<(f64, stroke::Change)> {
+) -> Option<(f64, stroke::Change, bool)> {
     let side = SideLabel::new().kind(LabelKind::Glyph(GlyphLabel::text(glyph))).scrub(true);
     let events = Field::new(name)
         .side(side)
@@ -39,7 +52,14 @@ fn field(
         .inner
         .unwrap_or_default();
     let (v, change) = stroke::land(key, &events)?;
-    Some((v?, change))
+    Some((v?, change, matches!(events.last(), Some(EditEvent::Cancel { .. }))))
+}
+
+/// The lowest and highest factor that, shared by both columns, keeps the lengths `current` inside `SIZE`; `None`
+/// when no factor does.
+fn shared_scales(current: [f64; 2]) -> Option<(f64, f64)> {
+    let (low, high) = (SIZE.start() / current[0].min(current[1]), SIZE.end() / current[0].max(current[1]));
+    (low.is_finite() && low <= high).then_some((low, high))
 }
 
 /// The factors that scale the two columns of the linear part `m` (the width and the height) for an edit of the
@@ -65,10 +85,7 @@ pub(super) fn resize_scales(m: [f64; 6], edited: usize, target: f64, linked: boo
     let measure = |s: [f64; 2]| [(a * s[0]).hypot(b * s[0]), (c * s[1]).hypot(d * s[1])];
     let mut scale = target / current[edited];
     if linked {
-        let (low, high) = (SIZE.start() / current[0].min(current[1]), SIZE.end() / current[0].max(current[1]));
-        if low > high {
-            return None;
-        }
+        let (low, high) = shared_scales(current)?;
         scale = scale.clamp(low, high);
     }
     for _ in 0..8 {
@@ -109,12 +126,16 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         vec![Entry::new(Target::Frame, tl!("Frame"))]
     };
 
-    let mut geometry: Option<([f64; 4], stroke::Change)> = None;
+    let mut geometry: Option<([f64; 6], stroke::Change)> = None;
     let mut stroke_change = None;
     let mut pick_stroke = false;
     let mut picked_target = None;
     let mut import = false;
     let mut fit: Vec<&'static str> = Vec::new();
+    let resize_id = egui::Id::unique("frame.properties.resize_gesture");
+    let resize: Option<Resize> = ui.ctx().data(|data| data.get_temp(resize_id));
+    // What a cancelled W or H gesture puts back.
+    let mut restored = None;
 
     Section::fixed(tl!("Frame")).enabled(!locked).show(ui, |ui, _| {
         FieldGroup::new(tl!("Frame")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
@@ -124,10 +145,9 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
             Row::new().fill_width().show(ui, |ui, _| {
                 let link = egui::Id::unique("frame.properties.link_dimensions");
                 let mut linked = ui.ctx().data(|data| data.get_temp(link)).unwrap_or(false);
-                for (i, glyph, name, tip, range, key) in [
-                    (0, "W", tl!("Width"), tl!("Set the width of the frame"), &SIZE, "w"),
-                    (1, "H", tl!("Height"), tl!("Set the height of the frame"), &SIZE, "h"),
-                ] {
+                for (i, glyph, name, tip, key) in
+                    [(0, "W", tl!("Width"), tl!("Set the width of the frame"), "w"), (1, "H", tl!("Height"), tl!("Set the height of the frame"), "h")]
+                {
                     if i == 1 {
                         let label = tl!("Constrain proportions");
                         craft::ui::buttons::ToggleButton::new(label.to_owned(), Bind::bound(&mut linked))
@@ -137,9 +157,19 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                             .show(ui);
                         ui.ctx().data_mut(|data| data.insert_temp(link, linked));
                     }
-                    if let Some((v, ch)) = field(ui, glyph, name, tip, values[i], range, &format!("frame:{}:{key}", id.0))
-                        && let Some(next) = resize_scales([a, b, c, d, x, y], i, v, linked)
-                    {
+                    // A linked field holds its value where the other side stays inside the limits too. A scrub the frame
+                    // could not follow would end the field's gesture, and Escape would have nothing to cancel.
+                    let range = linked.then(|| shared_scales([w, h])).flatten().map_or(SIZE, |(low, high)| low * values[i]..=high * values[i]);
+                    let Some((v, ch, cancelled)) = field(ui, glyph, name, tip, values[i], &range, &format!("frame:{}:{key}", id.0)) else {
+                        continue;
+                    };
+                    if cancelled {
+                        // The limits and the link bind an edit, not the restore.
+                        if let Some(r) = resize.as_ref().filter(|r| ch.coalesce.as_ref() == Some(&r.key) && r.written == [a, b, c, d]) {
+                            restored = Some(r.before);
+                            edited = Some(ch);
+                        }
+                    } else if let Some(next) = resize_scales([a, b, c, d, x, y], i, v, linked) {
                         if linked {
                             scales = next;
                         } else {
@@ -153,14 +183,16 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
                 for (i, glyph, tip, key) in
                     [(2, "X", tl!("Set the horizontal position of the frame"), "x"), (3, "Y", tl!("Set the vertical position of the frame"), "y")]
                 {
-                    if let Some((v, ch)) = field(ui, glyph, glyph, tip, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
+                    if let Some((v, ch, _)) = field(ui, glyph, glyph, tip, values[i], &OFFSET, &format!("frame:{}:{key}", id.0)) {
                         values[i] = v;
                         edited = Some(ch);
                     }
                 }
             });
             if let Some(ch) = edited {
-                geometry = Some(([scales[0], scales[1], values[2], values[3]], ch));
+                let [sx, sy] = scales;
+                let [na, nb, nc, nd] = restored.unwrap_or([a * sx, b * sx, c * sy, d * sy]);
+                geometry = Some(([na, nb, nc, nd, values[2], values[3]], ch));
             }
             let (ch, pick) = stroke::cells(app, ui, &mut stroke_value, &format!("frame:{}:stroke", id.0));
             stroke_change = ch;
@@ -181,8 +213,17 @@ pub(crate) fn properties(app: &mut PhotocraftApp, ui: &mut Ui, l: &Layer) {
         });
     });
 
-    if let Some(([sx, sy, nx, ny], ch)) = geometry {
-        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":[a*sx,b*sx,c*sy,d*sy,nx,ny],"coalesce":ch.coalesce}));
+    if let Some((m, ch)) = geometry {
+        let r = app.run("layer.frame.set", json!({"layer":id.0,"transform":m,"coalesce":ch.coalesce}));
+        let written = [m[0], m[1], m[2], m[3]];
+        if r.is_ok()
+            && written != [a, b, c, d]
+            && let Some(key) = ch.coalesce
+        {
+            // The gesture's first write reads the frame as it was; so does the first one after another writer's change.
+            let before = resize.filter(|r| r.key == key && r.written == [a, b, c, d]).map_or([a, b, c, d], |r| r.before);
+            ui.ctx().data_mut(|data| data.insert_temp(resize_id, Resize { key, before, written }));
+        }
         report(app, r);
     }
     if let Some(ch) = stroke_change {

@@ -1,5 +1,6 @@
 use super::*;
 use crate::i18n::Lang;
+use craft::ui::testing::pointer::{moved, press};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -107,6 +108,34 @@ fn a_linked_edit_that_changes_nothing_keeps_history_and_redo() {
     let history = &h.state().session.active().unwrap().history;
     assert_eq!((history.entries().len(), history.can_redo()), (count, redo));
     assert_eq!(frame_layer(h.state(), id).frame.unwrap().transform.m, before);
+}
+
+#[test]
+fn escape_during_a_scrub_restores_the_size_from_before_it() {
+    // Under the field's lower limit a resize back to H = 50 (linked) or W = 0.5 (unlinked) would clamp. The last
+    // case scrubs W far enough that the linked H reaches its limit first.
+    let subpixel = [0.5, 0., 0., 50.0, 50., 50.];
+    for (start, index, linked, travel) in [(subpixel, 1, true, 60.0), (subpixel, 0, false, 60.0), ([100., 0., 0., 50., 50., 50.], 0, true, -100.0)] {
+        let (mut h, id) = linked_harness(start);
+        if !linked {
+            h.get_by_label("Constrain proportions").click();
+            h.run_steps(4);
+        }
+        // A drag on a field that is not being typed into scrubs it.
+        let from = h.query_all_by_role(Role::SpinButton).nth(index).expect("frame field").rect().center();
+        h.event(moved(from));
+        h.run_steps(1);
+        h.event(press(from));
+        h.run_steps(1);
+        for part in [0.25, 0.5, 0.75, 1.0] {
+            h.event(moved(from + egui::vec2(travel * part, 0.0)));
+            h.run_steps(1);
+        }
+        assert_ne!(frame_layer(h.state(), id).frame.unwrap().transform.m, start, "linked {linked}: the scrub resizes");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert_eq!(frame_layer(h.state(), id).frame.unwrap().transform.m, start, "linked {linked}: Escape restores");
+    }
 }
 
 #[test]
