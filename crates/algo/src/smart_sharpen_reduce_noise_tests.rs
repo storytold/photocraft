@@ -102,3 +102,38 @@ fn the_tiles_do_not_show() {
         assert_eq!(alone.read_region(part), whole.read_region(part), "from x {x}");
     }
 }
+
+/// The colour of a transparent pixel can be anything, also infinite. Reduce Noise leaves it alone, and it spreads no farther than
+/// the sharpening alone lets it.
+#[test]
+fn an_infinite_colour_under_a_transparent_pixel_changes_nothing() {
+    let area = Rect::new(0, 0, SIZE, SIZE);
+    let hidden = Rect::new(EDGE, 30, EDGE + 1, 31);
+    let mut s = edge(SampleType::F32, 20.0, 60.0);
+    s.write_region(hidden, &[f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0]);
+    let sharpened = |noise: f32| crate::apply_in(&s, &params(noise), area, area, None, area);
+    let (held, whole) = (sharpened(100.0), sharpened(0.0));
+    assert_eq!(held.read_region(hidden), [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0]);
+    let finite = |s: &Surface| s.read_region(area).iter().map(|v| v.is_finite()).collect::<Vec<_>>();
+    assert_eq!(finite(&held), finite(&whole));
+}
+
+#[test]
+fn a_radius_too_large_to_run_gives_no_result() {
+    let area = Rect::new(0, 0, 4, 4);
+    let src = crate::image::Image::read(&edge(SampleType::F32, 20.0, 60.0), area);
+    let ctx = crate::Ctx { bounds: area, mode: ColorMode::Rgb, alpha: true };
+    assert!(crate::sharpen::smart(&src, area, &ctx, 200.0, 1e9, 100.0).is_empty());
+}
+
+/// The estimate counts the second window and the planes, which are as large as the tile with its surroundings.
+#[test]
+fn the_memory_estimate_grows_with_the_radius_too() {
+    let area = Rect::new(0, 0, 1024, 1024);
+    let extra = |radius| {
+        let bytes = |reduce_noise| crate::working_bytes(&FilterParams::SmartSharpen { amount: 200.0, radius, reduce_noise }, area, area, 1);
+        bytes(100.0) - bytes(0.0)
+    };
+    let window = |radius: u64| (256 + 2 * 3 * radius).pow(2) * 4;
+    assert!(extra(1.0) > window(1) && extra(64.0) > window(64) && extra(64.0) > extra(1.0));
+}

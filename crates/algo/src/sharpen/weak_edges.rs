@@ -18,6 +18,10 @@ const STRONG: (f32, f32) = (56.0 / 255.0, 100.0 / 255.0);
 /// noise, is no strong edge.
 const SIDE: i32 = 2;
 
+/// The planes of one value per pixel that [`hold_back`] holds at once: in [`strength`] the result, the colours, the coverage and
+/// two sums of each.
+pub(crate) const PLANES: u64 = 7;
+
 /// Whether Reduce Noise at `noise` changes anything.
 pub(crate) fn acts(noise: f32) -> bool {
     noise > IDLE
@@ -36,7 +40,8 @@ pub(crate) fn reach(radius: f32) -> i32 {
 /// Takes back a part of the sharpening in `sharp`, the result for `out`, at weak edges of `src`, which has to reach [`reach`]
 /// pixels farther than `out`; beyond it, its nearest pixel counts.
 pub(crate) fn hold_back(sharp: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, amount: f32, radius: f32, noise: f32) {
-    if !acts(noise) || amount == 0.0 || out.is_empty() || src.rect.is_empty() {
+    // Without a result there is nothing to take back: a radius that is too large to run gives none.
+    if !acts(noise) || amount == 0.0 || sharp.is_empty() || out.is_empty() || src.rect.is_empty() {
         return;
     }
     let most = ((noise - IDLE) / (100.0 - IDLE)).min(1.0);
@@ -53,6 +58,10 @@ pub(crate) fn hold_back(sharp: &mut [f32], src: &Image, out: Rect, ctx: &Ctx, am
             continue;
         }
         let original = nearest(src, out.x0 + x as i32, out.y0 + y as i32);
+        // A transparent pixel was not sharpened, and its colour can be anything.
+        if ctx.alpha && original[colour] <= 0.0 {
+            continue;
+        }
         for (v, o) in px.iter_mut().zip(original).take(colour) {
             let added = *v - o;
             // The smaller the difference to the blur, the more of it counts as noise.
@@ -88,7 +97,8 @@ fn strength(src: &Image, area: Rect, alpha: bool) -> Vec<f32> {
     let covers = across(&cover);
     for channel in 0..colour {
         for (i, v) in value.iter_mut().enumerate() {
-            *v = nearest(src, wide.x0 + (i % ww) as i32, wide.y0 + (i / ww) as i32)[channel] * cover[i];
+            // The colour of a transparent pixel can be anything, also infinite.
+            *v = if cover[i] > 0.0 { nearest(src, wide.x0 + (i % ww) as i32, wide.y0 + (i / ww) as i32)[channel] * cover[i] } else { 0.0 };
         }
         let sums = across(&value);
         for (i, strongest) in strongest.iter_mut().enumerate() {

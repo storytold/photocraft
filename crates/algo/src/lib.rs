@@ -1447,6 +1447,7 @@ pub fn working_bytes(params: &FilterParams, area: Rect, bounds: Rect, channels: 
     };
     windows
         .saturating_add(shape_blur_bytes(params, bounds, tile, channels as u64, threads))
+        .saturating_add(reduce_noise_bytes(params, tile, channels as u64, threads))
         .saturating_add(gallery_glass_bytes(params, area, bounds, tile, threads))
         .saturating_add(stagger_bytes(params, bounds, threads))
         .saturating_add(lens_flare_bytes(params, area, tile, threads))
@@ -1509,12 +1510,19 @@ fn gallery_cutout_bytes(params: &FilterParams, area: Rect, bounds: Rect, tile: u
 /// holds one, its output tile (its other scratch is f64, counted by [`shape_blur_bytes`]); the
 /// other kernels are allowed three (output plus intermediate passes).
 fn tile_buffers(params: &FilterParams) -> u64 {
-    match params {
-        FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. } => 1,
-        // Reduce Noise reads the tile once more and keeps sums of it.
-        FilterParams::SmartSharpen { reduce_noise, .. } if sharpen::weak_edges::acts(*reduce_noise) => 6,
-        _ => 3,
+    if matches!(params, FilterParams::ShapeBlur { .. } | FilterParams::CustomShapeBlur { .. }) { 1 } else { 3 }
+}
+
+/// What Smart Sharpen's Reduce Noise holds beside the sharpened tile: each worker reads the window around its tile once more and
+/// keeps planes of that size ([`sharpen::weak_edges::PLANES`]).
+fn reduce_noise_bytes(params: &FilterParams, tile: u64, channels: u64, threads: u64) -> u64 {
+    let FilterParams::SmartSharpen { radius, reduce_noise, .. } = params else { return 0 };
+    if !sharpen::weak_edges::acts(*reduce_noise) {
+        return 0;
     }
+    let reach = u64::from(sharpen::weak_edges::reach(*radius).unsigned_abs());
+    let side = tile.min(2048).saturating_add(reach.saturating_mul(2));
+    side.saturating_mul(side).saturating_mul(channels.saturating_add(sharpen::weak_edges::PLANES)).saturating_mul(4).saturating_mul(threads)
 }
 
 /// What Shape Blur holds beyond the float windows: each worker's f64 prefix sums over its
