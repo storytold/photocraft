@@ -523,6 +523,23 @@ fn target_composite(st: &photocraft_engine::DocState, change: &SelectionChange<L
 /// reaches the whole layer (#29031). The same selection again leaves an alpha channel, but keeps a colour channel.
 /// Quick Mask and Multichannel documents, and clearing the selection, keep the channel (not measured).
 fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionChange<LayerId>) -> bool {
+    click_targets_composite_from(st, st.selected_layers(), change)
+}
+
+/// The actions a click on `id` alone takes after its `layer.select`, as a plain click on the layer's name takes them
+/// ([`target_on_click`]): a layer that was not active has its mask untargeted, so the next edit reaches its pixels. The
+/// Timeline's track click asks before it selects, with `was_active` read then, and runs them with [`run_actions`].
+pub(crate) fn track_click_actions(app: &mut PhotocraftApp, id: LayerId, was_active: bool, plain_click: bool) -> Vec<Action> {
+    let mut actions = Vec::new();
+    if let Some(l) = app.session.active().and_then(|st| st.doc.layer(id)).cloned() {
+        target_on_click(app, &l, was_active, None, plain_click, &mut actions);
+    }
+    actions
+}
+
+/// [`click_targets_composite`] for a selection (`selected`) read before the click, when the state has already moved on:
+/// the Timeline asks after its `layer.select`, as a range's members are only known then.
+pub(crate) fn click_targets_composite_from(st: &photocraft_engine::DocState, selected: &[LayerId], change: &SelectionChange<LayerId>) -> bool {
     use photocraft_engine::channel_cmds::ChannelTarget;
     if st.doc.quick_mask.is_some() || st.doc.mode == photocraft_color::ColorMode::Multichannel {
         return false;
@@ -532,7 +549,6 @@ fn click_targets_composite(st: &photocraft_engine::DocState, change: &SelectionC
         ChannelTarget::Color(_) => false,
         _ => return false,
     };
-    let selected = st.selected_layers();
     match change {
         // The panel lists a range from its anchor to its lead, not in document order: compare the members.
         SelectionChange::Set(ids) if !ids.is_empty() => alpha || ids.len() != selected.len() || !ids.iter().all(|id| selected.contains(id)),
