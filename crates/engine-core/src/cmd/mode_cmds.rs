@@ -941,14 +941,24 @@ fn bitmap_given_seed(p: &Value) -> Result<Option<u32>> {
 }
 
 /// Refuses a Bitmap call the conversion would refuse (seed, Output resolution and the pixels it asks for, the working
-/// budget, method, Halftone Screen and Custom Pattern) before dispatch drops a floating selection, so a refused call
-/// leaves it floating. It runs the conversion's own validation, without changing the document.
+/// budget, method, Halftone Screen, Custom Pattern and the budget for resampling pixels outside the canvas) before
+/// dispatch drops a floating selection, so a refused call leaves it floating. It runs the conversion's own checks,
+/// without changing the document.
 pub(crate) fn bitmap_refusal(s: &Session, p: &Value) -> Result<()> {
     let seed = bitmap_given_seed(p)?.unwrap_or(0);
-    if s.active().is_none() {
+    let Some(st) = s.active() else { return Ok(()) };
+    let Size { width: nw, height: nh } = bitmap_plan(s, p, seed)?.size;
+    let (ow, oh) = (st.doc.size.width, st.doc.size.height);
+    if (nw, nh) == (ow, oh) {
         return Ok(());
     }
-    bitmap_plan(s, p, seed).map(|_| ())
+    // The drop can move pixels far outside the canvas, so budget the document as it leaves it. A drop that can't be
+    // made fails by itself and leaves the piece floating.
+    let Some(mut doc) = crate::float_cmds::displayed(st, (0, 0)) else { return Ok(()) };
+    // As in the conversion, only Quick Mask keeps the selection to be resampled.
+    doc.selection = crate::float_cmds::selection_after_drop(st).filter(|_| doc.quick_mask.is_some()).map(std::borrow::Cow::into_owned);
+    let (sx, sy) = (f64::from(nw) / f64::from(ow.max(1)), f64::from(nh) / f64::from(oh.max(1)));
+    crate::image_cmds::check_hidden_resample_budget("image.mode.bitmap", &mut doc, sx, sy, Resample::Nearest)
 }
 
 fn bitmap(s: &mut Session, p: &Value) -> Result<Value> {

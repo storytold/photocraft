@@ -254,7 +254,7 @@ impl Session {
         if id == "image.trim" && crate::float_cmds::drops_for(self, id) {
             crate::image_cmds::trim_refusal(self, &run_params)?;
         }
-        // Bitmap that the conversion refuses (a seed that is no unsigned 32-bit integer, an output too large, a bad method) likewise.
+        // Bitmap that the conversion refuses (a bad seed or method, an output or off-canvas pixels too large to resample) likewise.
         if id == "image.mode.bitmap" && crate::float_cmds::drops_for(self, id) {
             crate::mode_cmds::bitmap_refusal(self, params)?;
         }

@@ -789,7 +789,7 @@ fn image_size_noise_peak(doc: &Document, nw: u32, nh: u32) -> Result<NoisePeak> 
 /// two passes, one axis still at its old size ([`largest_resize_rect`]). The refusal suggests
 /// Delete Cropped Pixels only when the surfaces over the budget are all ones it clips
 /// ([`delete_cropped_pixels`]).
-fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
+pub(crate) fn check_hidden_resample_budget(cmd: &str, doc: &mut Document, sx: f64, sy: f64, filter: Resample) -> Result<()> {
     let new_canvas = scaled_rect(doc.bounds(), sx, sy);
     // The surfaces Delete Cropped Pixels clips; masks, channels, the selection, type, shapes and
     // smart objects keep their pixels outside the crop.

@@ -51,6 +51,24 @@ fn higher_depths_are_refused_without_touching_the_document_or_history() {
 }
 
 #[test]
+fn a_piece_moved_too_far_to_resample_stays_floating_when_bitmap_is_refused() {
+    let mut s = duotone();
+    s.execute("select.rect", json!({"x": 2, "y": 2, "width": 6, "height": 4})).unwrap();
+    s.execute("select.float", json!({"dx": 100_000, "dy": 100_000})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let history = s.active().unwrap().history.entries();
+    // The canvas only doubles, but the layer would reach about 200,000 px each way once the piece drops.
+    let doubled = json!({"resolution": 2.0 * f64::from(before.resolution_dpi), "method": "threshold"});
+    assert!(s.execute("image.mode.bitmap", doubled).is_err());
+    assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "the piece still floats");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.active().unwrap().doc));
+    assert_eq!(s.active().unwrap().history.entries(), history);
+    // Without resampling, the same piece drops and the image converts.
+    s.execute("image.mode.bitmap", json!({"method": "threshold"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.mode, ColorMode::Bitmap);
+}
+
+#[test]
 fn an_oversized_bitmap_output_leaves_a_moved_floating_piece_floating() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 1000, "height": 8, "mode": "gray", "background": "white", "resolution": 72})).unwrap();
