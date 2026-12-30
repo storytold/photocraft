@@ -389,8 +389,8 @@ const ART_HISTORY_BRUSH_TIP: (f32, f32, f32) = (21.0, 0.0, 0.25);
 /// The Remove tool's size after Reset Tool (#12548): 19 px. Its hardness and spacing are not
 /// measured, so they stay the default brush's.
 const REMOVE_TOOL_SIZE: f32 = 19.0;
-/// The Smudge tool's tip after Reset Tool (#12964): a 13 px soft round at 25 % spacing.
-const SMUDGE_TOOL_TIP: (f32, f32, f32) = (13.0, 0.0, 0.25);
+/// The Smudge tool's default tip: a 13 px soft round at 2 % spacing.
+const SMUDGE_TOOL_TIP: (f32, f32, f32) = (13.0, 0.0, 0.02);
 /// The Color Replacement tool's measured tip after Reset Tool (#11932).
 const COLOR_REPLACEMENT_TIP: (f32, f32, f32) = (13.0, 1.0, 0.25);
 /// The Adjustment Brush's starting tip (#12519): a 100 px soft round (hardness 0 %). Its spacing
