@@ -1023,14 +1023,35 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
             }
         }
         F::Sponge => {
-            kuwahara(win, 1 + g("brushSize") as usize);
+            let brush = g("brushSize");
+            let smooth = g("smoothness");
             let def = g("definition") / 25.0;
-            let sc = 1.5 + g("smoothness") * 0.5;
+            let scale = (1.0 + smooth * 0.8) * (0.7 + 0.15 * brush);
+            let strength = 0.06 + 0.08 * def + 0.18 * def * def;
+            let inset = 0.1 - 0.19 * def.powi(4);
+            let extra = 0.3 * def.powi(6);
+            let stroke_inset = 0.07 * (1.0 - g("definition") / 12.0).max(0.0);
+            // Average the colour and the squared luminance in the same footprint.
+            // Cap the radius at the brush size plus two, within the input margin.
+            let r = ((1.0 + brush) * (smooth / 5.0).sqrt()).round().clamp(1.0, brush + 2.0) as usize;
+            let mut power: Vec<_> = win.c.iter().map(|p| lum(p).powi(2)).collect();
+            box_blur_n(&mut power, w, h, 1, r);
+            box_blur_n(win.c.as_flattened_mut(), w, h, 3, r);
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
-                let s = fbm(x as f32 / sc, y as f32 / sc, 61);
-                let hole = smoothstep(0.58, 0.75, s);
-                win.c[i] = map(win.c[i], |v| clamp01((v - 0.5) * (1.0 + def * 0.6) + 0.5) * (1.0 - hole * def * 0.4));
+                let grain = vnoise(x as f32 / scale, y as f32 / scale, 61) - 0.5;
+                let paint = win.c[i];
+                let level = brightness(&paint);
+                // Vary brightness alone on solid patches, including pure black and white.
+                // At high Definition, compensate for clipping near black and white.
+                let amplitude = strength + extra * (2.0 * level - 1.0).abs();
+                let flat = inset + level * (1.0 - 2.0 * inset) + grain * amplitude;
+                // At high-contrast boundaries, let the blotches shape the two sides
+                // of a stroke. This keeps small alternating cells from turning grey.
+                let contrast = smoothstep(0.02, 0.15, power[i] - lum(&paint).powi(2));
+                let edge = smoothstep(0.26, 0.74, level + grain * 0.36);
+                let tone = flat + contrast * (stroke_inset + edge * (1.0 - 2.0 * stroke_inset) - flat);
+                win.c[i] = with_brightness(paint, clamp01(tone));
             }
         }
         F::Underpainting => {

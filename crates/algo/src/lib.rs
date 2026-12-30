@@ -2321,3 +2321,6 @@ mod twirl_mapping_tests;
 
 #[cfg(test)]
 mod find_edges_transparency_tests;
+
+#[cfg(test)]
+mod artistic_sponge_tests;
