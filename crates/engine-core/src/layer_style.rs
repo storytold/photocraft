@@ -1578,6 +1578,20 @@ pub(crate) fn style_target_unlocked(s: &Session) -> std::result::Result<(), Stri
     check_style_target_unlocked(s, &Value::Null).map_err(|e| e.to_string())
 }
 
+/// Whether Paste, Clear or Create Layer can run on the layer that `p` names, whichever layer is active. `None` for the other
+/// commands, and for a call that names no layer of the document.
+pub(crate) fn named_target_enabled(s: &Session, id: &str, p: &Value) -> Option<std::result::Result<(), String>> {
+    let needs: fn(&Session, &photocraft_doc::Layer) -> std::result::Result<(), String> = match id {
+        "layer.layerStyle.pasteLayerStyle" => |s, _| crate::extra_cmds::style_copied(s),
+        "layer.layerStyle.createLayer" => |_, l| crate::layer_menu_cmds::layer_has_effects(l),
+        "layer.layerStyle.clear" => |_, _| Ok(()),
+        _ => return None,
+    };
+    let named = crate::commands::explicit_layer(s, p).ok().flatten()?;
+    let l = s.active()?.doc.layer(named)?;
+    Some(if l.locks.all { Err(locked_message(l)) } else { needs(s, l) })
+}
+
 fn locked_message(l: &photocraft_doc::Layer) -> String {
     format!("Could not complete your request because the layer \"{}\" is locked", l.name)
 }

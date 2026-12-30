@@ -84,6 +84,48 @@ fn a_locked_layer_named_by_the_command_is_refused_and_an_open_one_is_not() {
     assert_refused(&mut s, CLEAR, json!({"layer": styled.0, "effect": 0}));
 }
 
+/// The availability question follows the named layer, whichever layer is active, and the active one without a name.
+#[test]
+fn availability_follows_the_named_layer() {
+    let (mut s, open, styled) = session();
+    s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+    for active in [styled, open] {
+        s.execute("layer.select", json!({"layer": active.0})).unwrap();
+        for cmd in [PASTE, CLEAR, CREATE] {
+            assert!(s.is_enabled_with(cmd, &json!({"layer": open.0})), "{cmd} on the open layer, {active:?} active");
+            for locked in [json!(styled.0), json!("Styled")] {
+                let reason = s.disabled_reason_with(cmd, &json!({"layer": locked})).unwrap_or_default();
+                assert!(reason.contains("\"Styled\" is locked"), "{cmd} on the locked layer, {active:?} active: {reason}");
+            }
+            assert_eq!(s.is_enabled_with(cmd, &json!({})), active == open, "{cmd} without a name");
+        }
+    }
+    s.execute(CLEAR, json!({"layer": open.0})).unwrap();
+    assert!(!s.is_enabled_with(CREATE, &json!({"layer": open.0})), "no effects to turn into layers");
+    *s.style_clipboard = None;
+    assert!(!s.is_enabled_with(PASTE, &json!({"layer": open.0})), "nothing copied");
+}
+
+/// A refused call leaves a floating selection of another layer as it is, with the locked layer selected beside it too.
+#[test]
+fn a_refused_call_leaves_a_floating_selection() {
+    for (several, cmd) in [false, true].into_iter().flat_map(|several| [PASTE, CLEAR, CREATE].map(|cmd| (several, cmd))) {
+        let (mut s, open, styled) = session();
+        s.execute("layer.lockLayers", json!({"all": true})).unwrap();
+        if !several {
+            s.execute("layer.select", json!({"layer": open.0})).unwrap();
+        } else {
+            s.execute("layer.select", json!({"layer": open.0, "mode": "add"})).unwrap();
+            assert_eq!(s.active().unwrap().selected_layers().len(), 2);
+        }
+        assert_eq!(active(&s), open);
+        s.execute("select.rect", json!({"x": 10, "y": 10, "width": 8, "height": 8})).unwrap();
+        s.execute("select.float", json!({"dx": 4})).unwrap();
+        assert_refused(&mut s, cmd, json!({"layer": styled.0}));
+        assert!(crate::float_cmds::floating(s.active().unwrap()).is_some(), "{cmd}, several selected: {several}");
+    }
+}
+
 #[test]
 fn a_locked_group_is_refused_as_a_layer_is() {
     let (mut s, ..) = session();

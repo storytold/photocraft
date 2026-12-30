@@ -139,7 +139,10 @@ fn has_linked_smart(s: &Session) -> Enabled {
 /// The active layer has an enabled effect. Also Scale Effects' check for a call that names its
 /// `layer`, which keeps the check it had before the single-selection rule (#14993).
 pub(crate) fn has_effects(s: &Session) -> Enabled {
-    let l = active_layer(s)?;
+    layer_has_effects(active_layer(s)?)
+}
+
+pub(crate) fn layer_has_effects(l: &Layer) -> Enabled {
     if l.effects.items.iter().any(Effect::enabled) { Ok(()) } else { Err("the layer has no layer effects".into()) }
 }
 
