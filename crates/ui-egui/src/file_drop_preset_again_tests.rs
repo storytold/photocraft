@@ -65,6 +65,7 @@ fn a_preset_file_dropped_again_adds_a_group_without_a_question() {
     let on_disk = || {
         let dropped = |path: &std::path::PathBuf| {
             let mut file = OsFile::default();
+            file.name = path.file_name().unwrap().to_string_lossy().into_owned();
             file.path = Some(path.clone());
             file
         };
