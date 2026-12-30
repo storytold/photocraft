@@ -92,6 +92,38 @@ fn check(d: &Document, cache: &PrefixCache, what: &str) {
 }
 
 #[test]
+fn opaque_foreground_skips_covered_photo_stack_only_without_a_cached_prefix() {
+    let mut doc = Document::with_background("print", Size::new(273, 29), ColorMode::Rgb, SampleType::U8, Color::WHITE);
+    let rect = doc.bounds();
+    for i in 0..8 {
+        doc.layers.push(solid(&doc, "photo", rect, [i as f32 / 8.0, 0.2, 0.6, 0.7]));
+    }
+    doc.layers.push(Layer::new("tone", LayerContent::Adjustment(levels(1.4))));
+    let top = doc.layers.len();
+    doc.layers.push(solid(&doc, "foreground", rect, [0.3, 0.9, 0.1, 1.0]));
+    let cache = PrefixCache::default();
+    let draw = |d: &Document, lower_needed: bool| {
+        let patterns = pattern::PreparedPatterns::new(&[], pattern::PREPARED_PATTERN_BYTES);
+        let cx = Ctx::for_doc(d, &patterns);
+        let plain = render_tiled_with(d, rect, RENDER_TILE, &cx);
+        same_bits(&plain, &render_cached(d, rect, &cache), "uncached vs cached lower stack");
+        assert!(cache.bytes() > 0, "a cached render still builds the lower stack");
+        assert_eq!(cx.tone_luts[0].1.get().is_some(), lower_needed, "only uncovered tiles need the adjustment");
+    };
+    draw(&doc, false);
+    // A hole away from the first pixel must reveal the lower stack, including at a tile edge.
+    let hole = (258, 19);
+    doc.layers[top].surface_mut().unwrap().write_pixel(hole.0, hole.1, &[0.3, 0.9, 0.1, 0.4]);
+    draw(&doc, true);
+    doc.layers[top].surface_mut().unwrap().write_pixel(hole.0, hole.1, &[0.3, 0.9, 0.1, 1.0]);
+    doc.layers[top].mask = Some(LayerMask::hide_all());
+    draw(&doc, true);
+    doc.layers[top].mask = None;
+    doc.layers[top].excluded_channels = 1;
+    draw(&doc, true);
+}
+
+#[test]
 fn renders_through_the_cache_match_the_plain_render_across_edits() {
     for depth in [SampleType::U8, SampleType::U16, SampleType::F32] {
         let mut d = stack(depth);

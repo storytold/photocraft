@@ -464,6 +464,25 @@ fn render_tile_in_pass<A: BufferAlloc>(
     }
     let Some((cache, p)) = prefix else {
         let mut b = multichannel::backdrop_with(doc, t, alloc)?;
+        // Never skip layers while measuring a whole-image adjustment's input or projecting
+        // source colours. Cached draws below still build the lower stack for later edits.
+        if !cx.haze.record
+            && alloc.render_mode().is_none()
+            && cx.mode == doc.mode
+            && eight_bit_rgb(doc)
+            && let [_, .., top] = &doc.layers[..]
+            && let Some(photo) = plain_photo(top)
+            && photo.has_tiles_in(t)
+            && photo.rgba(t.x0, t.y0)[3] == 1.0
+        {
+            // Read directly into the fresh backdrop. The first pixel rules out many partial
+            // tiles cheaply, but every pixel has to cover its backdrop for Normal to replace it.
+            photo.read_rgba_into(t, &mut b.px);
+            if b.px.iter().all(|p| p[3] == 1.0) {
+                return Ok(b);
+            }
+            b.px.fill([0.0; 4]);
+        }
         composite_stack_at_with(&doc.layers, &mut b, cx, advanced::Scope::ROOT, alloc)?;
         return Ok(b);
     };
@@ -481,6 +500,27 @@ fn render_tile_in_pass<A: BufferAlloc>(
     }
     composite_stack_at_with(&doc.layers[from.max(at)..], &mut b, cx, advanced::Scope::ROOT, alloc)?;
     Ok(b)
+}
+
+/// A plain opaque photo on top of a print layout hides all the work beneath it (#9791).
+/// The caller still checks the actual pixels for transparency.
+fn plain_photo(layer: &Layer) -> Option<&Surface> {
+    let LayerContent::Raster(s) = &layer.content else { return None };
+    (layer.visible
+        && !layer.clipped
+        && layer.blend == photocraft_color::BlendMode::Normal
+        && layer.opacity == 1.0
+        && layer.fill_opacity == 1.0
+        && layer.mask.is_none()
+        && layer.vector_mask.is_none()
+        && layer.frame.is_none()
+        && layer.video.is_none()
+        && !super::effects::has_effects(layer)
+        && layer.excluded_channels == 0
+        && layer.blend_if.is_default()
+        && layer.advanced.is_default()
+        && s.format() == photocraft_color::PixelFormat::RGBA8)
+        .then_some(s)
 }
 
 /// Whether `t` is a whole tile of the [`RENDER_TILE`] grid, cut at the document's edge: the
