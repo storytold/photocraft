@@ -111,7 +111,7 @@ fn buttons(app: &mut PhotocraftApp, ui: &mut egui::Ui, ids: &[u64]) {
     let selected: Vec<u64> = app.ui.analysis.log_selected.items.iter().copied().filter(|id| shown.contains(id)).collect();
     let (some, all) = (!selected.is_empty(), selected.iter().copied().collect::<HashSet<u64>>().len() == shown.len());
     let mut asked = None;
-    LayoutRow::new().fill_width().wrap(true).align(RowAlign::SpaceBetween).show(ui, |ui, _| {
+    LayoutRow::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
         let record = Button::new(Label::from(tl!("Record Measurements"))).tooltip(tl!("Record measurements to the Measurement Log")).enabled(can_record);
         if record.show(ui).clicked() {
             asked = Some(Action::Record);
