@@ -32,18 +32,18 @@ fn an_alpha_channel_joins_the_colour_channels_on_the_background_only() {
     assert!(extend(&mut s, rgb, alpha).is_err());
 }
 
-/// Moving the targeted alpha channel past a spot channel moves its joint target with it.
+/// Moving the targeted alpha channel past a spot channel moves its joint target with it. The spot channel is above it.
 #[test]
 fn the_joint_alpha_channel_follows_a_channel_order_move() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 4, "height": 4})).unwrap();
     s.execute("channel.new", json!({"name": "Alpha 1"})).unwrap();
     s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
-    extend(&mut s, json!("composite"), json!({"alpha": 0})).unwrap();
-    s.execute("channel.move", json!({"channel": 0, "to": 1})).unwrap();
-    assert_eq!(s.execute("channel.list", json!({})).unwrap()["jointAlpha"], json!(1));
-    s.execute("edit.undo", json!({})).unwrap();
+    extend(&mut s, json!("composite"), json!({"alpha": 1})).unwrap();
+    s.execute("channel.move", json!({"channel": 1, "to": 0})).unwrap();
     assert_eq!(s.execute("channel.list", json!({})).unwrap()["jointAlpha"], json!(0));
-    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.execute("channel.list", json!({})).unwrap()["jointAlpha"], json!(1));
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.execute("channel.list", json!({})).unwrap()["jointAlpha"], json!(0));
 }

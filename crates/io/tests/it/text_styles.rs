@@ -109,9 +109,9 @@ fn the_styles_read_from_a_file_are_those_opening_it_gives() {
             file.layers_mut().iter_mut().filter(|layer| layer.block(b"TySh").is_some()).for_each(damage);
         }
         let bytes = file.to_bytes().unwrap();
-        let opened = photocraft_io::import("t.psd", &bytes).unwrap().document.text_styles.character;
-        let read = photocraft_io::text_styles_map::character_styles_of_bytes(bytes).unwrap();
+        let opened = photocraft_io::import("t.psd", &bytes).unwrap().document.text_styles;
+        let read = photocraft_io::text_styles_map::styles_of_bytes(bytes).unwrap();
         assert_eq!(read, opened);
-        assert_eq!(!read.is_empty(), kept);
+        assert_eq!((!read.character.is_empty(), !read.paragraph.is_empty()), (kept, kept));
     }
 }

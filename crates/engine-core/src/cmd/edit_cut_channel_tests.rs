@@ -106,12 +106,22 @@ fn cut_on_a_missing_channel_is_refused() {
     }
 }
 
+/// Adds a spot channel and converts the 16-bit document to 32 bits if asked: New Spot Channel is not available there
+/// (#32128), but the document can hold the channel.
+fn spot_channel(s: &mut Session, params: serde_json::Value, depth: u32) {
+    s.execute("channel.newSpot", params).unwrap();
+    if depth == 32 {
+        s.execute("image.mode.bits32", json!({})).unwrap();
+    }
+    assert_eq!(doc(s).channels[0].surface.format().sample.bits(), depth);
+}
+
 #[test]
 fn cut_with_a_white_background_leaves_no_ink_in_a_spot_channel() {
     for depth in [8, 16, 32] {
-        let mut s = session("rgb", depth);
+        let mut s = session("rgb", depth.min(16));
         select(&mut s, 0, 16);
-        s.execute("channel.newSpot", json!({})).unwrap();
+        spot_channel(&mut s, json!({}), depth);
         s.execute("channel.target", json!({"channel": {"alpha": 0}})).unwrap();
         select(&mut s, 4, 8);
         s.tools.background = [1.0, 1.0, 1.0, 1.0];
@@ -125,8 +135,8 @@ fn cut_with_a_white_background_leaves_no_ink_in_a_spot_channel() {
 
 #[test]
 fn cut_in_a_spot_channel_keeps_the_ink_between_two_selected_areas_exactly() {
-    let mut s = session("rgb", 32);
-    s.execute("channel.newSpot", json!({"fromSelection": false})).unwrap();
+    let mut s = session("rgb", 16);
+    spot_channel(&mut s, json!({"fromSelection": false}), 32);
     s.edit("Ink", |doc, _| {
         let bounds = doc.bounds();
         doc.channels[0].surface.fill_rect(bounds, &[0.1]);
@@ -140,6 +150,23 @@ fn cut_in_a_spot_channel_keeps_the_ink_between_two_selected_areas_exactly() {
     s.execute("edit.cut", json!({})).unwrap();
     let ink = |at: i32| doc(&s).channels[0].surface.sample_channel(at, at, 0);
     assert_eq!((ink(3), ink(21), ink(12)), (0.0, 0.0, 0.1));
+}
+
+#[test]
+fn cut_and_clear_leave_the_same_level_in_a_multichannel_ink_with_a_coloured_background() {
+    let level = |command: &str| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 32, "height": 32})).unwrap();
+        s.execute("image.mode.multichannel", json!({})).unwrap();
+        s.execute("channel.target", json!({"channel": "Cyan"})).unwrap();
+        select(&mut s, 4, 8);
+        s.tools.background = [200.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0, 1.0];
+        s.execute(command, json!({})).unwrap();
+        doc(&s).channels[0].surface.sample_channel(5, 5, 0)
+    };
+    let (cut, clear) = (level("edit.cut"), level("edit.clear"));
+    assert!(cut > 0.0 && cut < 1.0, "a coloured background leaves a middle level: {cut}");
+    assert_eq!(cut, clear, "Cut and Clear take the same working grey");
 }
 
 #[test]

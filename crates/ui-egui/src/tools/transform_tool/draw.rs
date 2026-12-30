@@ -9,7 +9,7 @@ use craft::behavior::kurbo::{CubicBez, ParamCurve, Point, Rect};
 use craft::behavior::overlay::Side;
 use craft::draw::ui::pen::{AnchorsShown, BezierOverlay, BezierTool, EditPath, EditSubpath, Knot, PathSelection};
 use craft::draw::ui::transform::{
-    ApplyBy, BoundsReach, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
+    ApplyBy, BoundsReach, ControlZones, Interpolation, TransformChoice, TransformEdit, TransformMenuWords, TransformOverlay, TransformPhase, TransformRequest,
 };
 use craft::imaging::ui::selection::PointMap;
 use craft::imaging::ui::transform_preview::{PreviewDisplay, PreviewMap, PreviewTextures, StyledFrame, StyledPreview, StyledSource, TransformPreview};
@@ -24,9 +24,11 @@ use photocraft_doc::{DocId, LayerContent, LayerId};
 use photocraft_geom::warp::{Warp, WarpStyle};
 
 use super::in_place::InPlaceSource;
+use super::options_bar::shows_smart_object_bar;
 use super::preview::StackSource;
 use super::{ClipSource, OpenPreview, begin, cancel, commit, warp};
 use crate::PhotocraftApp;
+use crate::canvas::MeasuredBands;
 use crate::state::{FreeTransform, SessionWarp, WarpGuideOptions, WarpGuideShow};
 use crate::transform_fx::LayerStyleSource;
 
@@ -43,6 +45,8 @@ pub(super) struct Shown {
     snapped: Vec<SnapLine>,
     /// The part of the box the open press holds.
     held: Option<BoxPart>,
+    /// The part of the Content-Aware Scale box under the pointer or its press ([`FreeTransform::pointed`]).
+    pointed: Option<BoxPart>,
     apply: Option<ApplyBy>,
     far_press: Option<Point>,
     /// The click outside the box that `apply` reports landed within the box's zone ([`near_click`]).
@@ -88,7 +92,7 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         }
         show_session(app, t, pv, ui, rect)
     };
-    let Shown { edits, snapped, held, apply, far_press, near_click, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
+    let Shown { edits, snapped, held, pointed, apply, far_press, near_click, discard, mesh, picked, cylinder, bend, busy, picture, menu_command } = shown;
     if let Some(pv) = app.transform_preview.as_mut() {
         pv.warp_grid.picked = picked;
         // The pass that lands or cancels a drag ends it; the button is down for the passes between its steps.
@@ -101,11 +105,15 @@ pub fn show_in_canvas(app: &mut PhotocraftApp, ui: &mut egui::Ui, rect: egui::Re
         let had_warp = t.session.warp().is_some();
         let hint = t.hint_state();
         let angle = crate::haptics::box_angle(t.session.quad());
+        let was_dragging = t.session.dragging();
         need_warp = apply_edits(t, &edits, now);
         turned = (held == Some(BoxPart::Outside)).then(|| (angle, crate::haptics::box_angle(t.session.quad())));
+        // Before `note_press`: it reads the press the last pass held.
+        let hover_unread = t.note_pointed(pointed, was_dragging);
         t.note_press(held, craft::ui::runtime::pointer::mods(ui.ctx()), &settings);
-        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382).
-        if t.hint_state() != hint {
+        // The Info panel may have run before the canvas in this frame: its hint names the drag (#25382) or, for
+        // Content-Aware Scale, what is under the pointer (#30956).
+        if hover_unread || t.hint_state() != hint {
             ui.ctx().request_repaint();
         }
         // The box's menu can switch Warp off: its texels come back as on [`begin::leave_warp`].
@@ -202,6 +210,8 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                 out.snapped = shown.snapped;
                 out.apply = shown.apply;
                 out.discard = shown.discard;
+                out.held = shown.held;
+                out.pointed = shown.pointed;
             } else {
                 // Resolved against the canvas `ui` before `with_env` opens its child, so the id matches the Move tool's controls.
                 let id = super::box_id(ui);
@@ -219,6 +229,12 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
                         overlay
                     } else {
                         overlay.context_menu_reach(200.0).rotate_pointer_reach(Some(BoundsReach::new(OUTSIDE_ROTATION_REACH))).inside_arrow_pointer(true)
+                    };
+                    let overlay = match box_bands(ui, t) {
+                        Some(MeasuredBands { line, edge, corner, rotate, handle }) => {
+                            overlay.control_bands(ControlZones::new().inside(-line).outside(edge).corner(corner).rotate(rotate).handles(handle))
+                        }
+                        None => overlay,
                     };
                     overlay.reference_point_pointer(!crate::frame_tool::frame_transform(t)).id(id).menu_rows(rows).show_at(ui, rect)
                 };
@@ -242,6 +258,16 @@ fn show_session(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
 /// Free Transform's zone around the box's upright screen bounds, in screen points: the rotate pointer shows within it
 /// (#19616), a click within it leaves the box open (#28323) and a plain press past it is an outside click.
 const OUTSIDE_ROTATION_REACH: f32 = 200.0;
+
+/// The measured zones of the box's handles and edges (#28327), in the mode they were measured in; frame geometry and
+/// the other modes keep the box's own.
+fn box_bands(ui: &egui::Ui, t: &FreeTransform) -> Option<MeasuredBands> {
+    if t.session.current_mode() != TransformMode::Free || crate::frame_tool::frame_transform(t) {
+        return None;
+    }
+    let view = canvas_space(&Env::of(ui).view())?.view;
+    crate::canvas::session_bands(&view, t.session.applied_state().quad, ui.ctx().pixels_per_point())
+}
 
 /// Use the initial press and the box's own hit result so a covered press or a drag that starts
 /// nearby and crosses the boundary cannot apply the transform.
@@ -353,7 +379,7 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     let mut preview = TransformPreview::new("Free Transform preview", textures)
         .map(map)
         .opacity(opacity)
-        .nearest(t.session.interpolation() == Interpolation::NearestNeighbor)
+        .nearest(preview_nearest(app, t))
         .clip(canvas)
         .dragging(dragging(ui.ctx(), t));
     if let Some(display) = display.as_ref() {
@@ -365,6 +391,13 @@ fn show_preview(app: &PhotocraftApp, t: &FreeTransform, pv: &OpenPreview, ui: &m
     preview.show_at(ui, rect);
     show_above(pv, ui, rect);
     mark.take_after(ui.ctx())
+}
+
+/// Whether the preview shows the moving pixels with hard edges: Nearest Neighbor, except for a lone smart object,
+/// whose bar has no Interpolation menu in any mode of the box, so its preview is the same for every method (#28340,
+/// #28339).
+pub(super) fn preview_nearest(app: &PhotocraftApp, t: &FreeTransform) -> bool {
+    t.session.interpolation() == Interpolation::NearestNeighbor && !shows_smart_object_bar(app, t)
 }
 
 /// The mesh and frame of the warp held under a box mode, which moves with the box (#12493).
@@ -450,7 +483,7 @@ pub(crate) fn navigator_shapes(app: &PhotocraftApp, ctx: &egui::Context, rect: e
             (PreviewMap::quad(texture_quad(t, pv)), live.unwrap_or(&pv.textures))
         }
     };
-    let nearest = t.session.interpolation() == Interpolation::NearestNeighbor;
+    let nearest = preview_nearest(app, t);
     let choice = PreviewTextures::choose(scale, map.source_scale(textures.size()), nearest);
     let styled_source: Option<&dyn StyledSource> = match (&stack, &clip) {
         (Some(stack), _) => Some(stack),
@@ -807,7 +840,9 @@ fn gesture_open<T>(events: &EditEvents<T>) -> bool {
 /// The document columns the open session's layer keeps once committed, when the commit drops edge
 /// columns: a turned, skewed or distorted box with smooth interpolation keeps those from its rounded
 /// leftmost to its rounded rightmost corner (#17885). `None` when it keeps every column it covers:
-/// an axis-aligned box, Nearest Neighbor, a smart object (rendered from its source).
+/// an axis-aligned box, Nearest Neighbor, a smart object over its source (a placed box, rendered from its source).
+/// A smart object with no placed box (its source can't be read, or its stored warp gives it none) is warped from its
+/// cached pixels with the method the commit sends, so it follows the session's interpolation like a pixel layer.
 pub(crate) fn committed_columns(app: &PhotocraftApp) -> Option<(f64, f64)> {
     let (t, pv) = (app.ui.transform.as_ref()?, app.transform_preview.as_ref()?);
     if t.placed.is_some() || t.session.interpolation() == Interpolation::NearestNeighbor {
@@ -981,16 +1016,16 @@ fn mapped_runs(points: &[Point], closed: bool, map: &dyn Fn(Point) -> Option<Poi
 }
 
 /// Applying the open box moves the selection outline with it: `edit.transform` and
-/// `edit.transform.warp` map it like the pixels. Not Transform Selection (its ants are hidden), a
+/// `edit.transform.warp` map it like the pixels, and Transform Selection's box maps it alone. Not a
 /// path, Content-Aware Scale, a type layer's Warp Text or layers that all move whole (a shape,
 /// #21860), which leave the selection alone.
 fn carries_selection(app: &PhotocraftApp, t: &FreeTransform) -> bool {
-    !t.selection
-        && !crate::frame_tool::frame_transform(t)
-        && t.path.is_none()
-        && t.content_aware.is_none()
-        && !(t.session.warp().is_some() && super::warps_type(app))
-        && (t.target.is_some() || carries_layers_selection(app, t))
+    t.selection
+        || (!crate::frame_tool::frame_transform(t)
+            && t.path.is_none()
+            && t.content_aware.is_none()
+            && !(t.session.warp().is_some() && super::warps_type(app))
+            && (t.target.is_some() || carries_layers_selection(app, t)))
 }
 
 /// Do the layers the box moves take the selection along (`transform_cmds::carries_selection`)? The

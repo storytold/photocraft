@@ -1,6 +1,6 @@
 use craft::behavior::CanvasView;
 
-use super::display::{GPU_OUTPUT, LiveProposal, canvas_display, display_doc_live, texture_key};
+use super::display::{GPU_OUTPUT, LiveProposal, active_only, active_only_key, canvas_display, display_doc_live, texture_key};
 use super::filter_preview::filter_channel_preview;
 use super::navigator::navigator_waits_for_drag;
 use super::strokes::live_stroke;
@@ -87,6 +87,8 @@ pub(crate) fn canvas_picture(
     let mut reduced = false;
     if let Some((preview, key)) = filter_channel_preview(app, idx, ctx) {
         let k = app.filter_preview.as_ref().map_or(1, |p| p.key.k.max(1));
+        // View › Show Active Layer Only applies to the preview too (#9705).
+        let preview = active_only(app, idx, preview);
         bounds = preview_bounds(committed.size(), preview.size, k);
         (doc, preview_key, reduced) = (preview, key, k > 1);
     }
@@ -97,6 +99,8 @@ pub(crate) fn canvas_picture(
         && crate::adjust_preview::shown_key(app) == Some(preview_key)
         && let Some(st) = app.session.documents().get(idx)
         && crate::proxy::app_factor(app, &st.doc) > 1
+        // Under View › Show Active Layer Only (#9705) the GPU draws the filtered full-size preview instead of its proxy.
+        && active_only_key(app, &st.doc) == 0
     {
         (doc, preview_key) = (st.doc.clone(), 0);
     }
@@ -270,7 +274,7 @@ pub(crate) fn shown_as_document(app: &mut PhotocraftApp, doc: photocraft_doc::Do
     let outputs: Vec<u32> = app.canvases.keys().filter(|k| k.0 == doc).map(|k| k.1).collect();
     for out in outputs {
         let (display, _) = canvas_display(app, &d, (out != 0 && out != GPU_OUTPUT).then_some(out));
-        let gpu_key = texture_key(display.as_deref(), &d);
+        let gpu_key = texture_key(display.as_deref(), &d) ^ active_only_key(app, &d);
         let Some(c) = app.canvases.get_mut(&(doc, out)) else { continue };
         if was_preview(c.preview_key ^ gpu_key) {
             c.preview_key = gpu_key;
@@ -320,6 +324,32 @@ fn effects_only_reach(layers: &[photocraft_doc::Layer]) -> i32 {
         .unwrap_or(0)
 }
 
+/// The view that [`ensure_gpu`] cuts a change from `seen` to `now` (revision and preview key, as
+/// in [`damage_since`]) to before drawing it: only a hovered blend mode's, an adjustment dialog's
+/// and a Properties-panel drag's previews are. `None` for a change drawn whole. Records nothing.
+fn preview_clip(
+    app: &PhotocraftApp,
+    id: photocraft_doc::DocId,
+    seen: (u64, u64),
+    (revision, key): (u64, u64),
+    display_key: u64,
+    visible: DRect,
+    blend_visible: DRect,
+) -> Option<DRect> {
+    // Back to the document (key 0): the whole area.
+    if key == 0 {
+        return None;
+    }
+    let from = seen.1 ^ display_key;
+    if seen.0 == revision
+        && (crate::adjust_preview::switch_region(app, id, revision, from, key).is_some()
+            || crate::adjust_preview::live_switch_region(app, id, revision, from, key).is_some())
+    {
+        return Some(visible);
+    }
+    crate::blend_preview::clips(app, id, revision, key).then_some(blend_visible)
+}
+
 /// GPU path: make sure document `idx` is current in the GPU canvas. Edits draw their damage;
 /// unchanged lower-stack composites can be reused by the compositor inside that region.
 /// Returns false if there is no GPU canvas. `live` is the gradient a tool proposes this pass.
@@ -333,12 +363,30 @@ pub(super) fn ensure_gpu(app: &mut PhotocraftApp, ctx: &egui::Context, idx: usiz
     let (display, _) = canvas_display(app, &doc, None);
     // Repeated pattern tiles sample the same texture, including pixels outside the unwrapped
     // viewport. Refresh the affected document region while Pattern Preview is enabled.
-    let blend_visible = if app.ui.view.pattern_preview { doc.bounds() } else { visible };
-    // The texture is shared by every display: only what it stores counts, not the monitor.
-    let display_key = texture_key(display.as_deref(), &doc);
+    let blend_visible = if app.ui.view.pattern_preview_of(Some(id)) { doc.bounds() } else { visible };
+    // The texture is shared by every display: only what it stores counts, not the monitor. View › Show Active Layer
+    // Only changes what it stores (#9705).
+    let display_key = texture_key(display.as_deref(), &doc) ^ active_only_key(app, &doc);
     let seen = app.canvases.get(&(id, GPU_OUTPUT)).map(|c| (c.revision, c.preview_key));
     let damage_start = crate::gpu_canvas::now_ms();
     let mut damage = seen.and_then(|seen| damage_since(app, idx, seen, (revision, raw_key), display_key, last_damage));
+    // Decided before the previews below note what they drew. The cache keeps its old revision and
+    // key, so the frame the picture lands in comes back here.
+    if seen.is_some_and(|seen| seen != (revision, raw_key ^ display_key))
+        && app.canvases.get(&(id, GPU_OUTPUT)).is_some_and(|c| c.on_gpu)
+        && gpu.has(id.0, [doc.size.width, doc.size.height])
+    {
+        // What would be redrawn: all of it, except for the previews cut to the view below.
+        let mut region = damage.unwrap_or(doc.bounds());
+        if damage.is_some()
+            && let Some(view) = seen.and_then(|seen| preview_clip(app, id, seen, (revision, raw_key), display_key, visible, blend_visible))
+        {
+            region = region.intersect(&view);
+        }
+        if crate::background_redraw::waits_for_first_picture(app, &gpu, &doc, display_key, region, scale) && gpu.fits_canvas(&doc) {
+            return true;
+        }
+    }
     if let Some(region) = damage {
         damage = Some(crate::blend_preview::clip_damage(app, id, revision, raw_key, region, blend_visible));
     }
@@ -544,6 +592,8 @@ pub(super) fn texture_buffer<'a>(
 pub(crate) fn retain_gpu_documents(app: &mut PhotocraftApp) {
     // Remove a closed adjustment owner's proxy before collecting its live GPU keys.
     crate::adjust_preview::retain_documents(app);
+    // View › Show Active Layer Only's copies of closed documents, or of documents whose view is off (#9705).
+    super::display::prune_active_only(app);
     if let Some(gpu) = &app.gpu {
         // Keep each document's texture plus its preview textures (filter preview, adjustment proxy);
         // retaining only document ids freed the previews every frame (blank canvas while previewing).

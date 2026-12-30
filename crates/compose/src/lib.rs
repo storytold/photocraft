@@ -73,17 +73,18 @@ use content::render_content;
 #[cfg(test)]
 use content::render_fill;
 pub use content::{
-    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_in,
-    stroke_frame, surface_to_buffer,
+    RENDER_TILE, channel_weights, fill_frame, gradient_stroke_layout, layer_shape, pixel_mask_frame_shift, render_fill_content, render_fill_content_bands,
+    render_fill_content_in, stroke_frame, surface_to_buffer, try_render_fill_content_over,
 };
 use ctx::{Ctx, prepare_effects};
 #[cfg(test)]
 use ctx::{PREPARE_DEPTH, effect_layers, prepare_tones};
 use extents::mask_vals;
 pub use extents::{
-    Ancestors, Placement, adjustment_reach, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped, effect_outline,
-    effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds, layer_bounds,
-    layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_path_frame, siblings_of, soft_shape_frame, transparent_outside,
+    Ancestors, Placement, adjustment_reach, bounded_fill_mask_area, change_bounds, change_bounds_in, composite_bounds, composite_bounds_uncropped,
+    effect_outline, effect_source_bounds, effects_frame, effects_frames, effects_reach, gradient_overlay_box, gradient_overlay_frame_in, hard_shape_bounds,
+    layer_bounds, layer_change_bounds, paint_bounds, relayout_damage, shape_bounds, shape_path_frame, shape_render_reach, shape_transform_frame, siblings_of,
+    soft_shape_frame, transparent_outside,
 };
 #[cfg(test)]
 use extents::{mask_k, shapeless_stroke_bounds, trim_to_painted};
@@ -108,7 +109,7 @@ pub(crate) use render::visible_layers;
 pub use render::{
     BAND_PIXELS, MAX_RENDER_PIXELS, MAX_SPATIAL_MARGIN, RenderBandsError, band_rows_for, cmyk_space, composite_to_surface, composite_to_surface_with_interrupt,
     flatten, flatten_to_surface, forget_haze, render, render_bands, render_bands_cached, render_cached, render_layer, render_layer_in, render_tiled,
-    render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in, try_render_bands,
+    render_until, render_with_proxy_group_strokes, retain_haze, spatial_margin_in, spatial_reach_above, spatial_reach_in, try_render_bands,
 };
 
 /// Straight-alpha RGBA float buffer covering a rectangle.
@@ -244,6 +245,7 @@ pub(crate) trait BufferAlloc {
     }
     /// Fill layers' pixels end at this rectangle (the canvas) instead of running on past it: the
     /// shape a group holding fill layers gives its effects (`extents::fill_layer_ends_at_canvas`).
+    /// A fill with a valid cache keeps the pixels the cache gives it.
     fn fills_end_at(&self) -> Option<Rect> {
         None
     }
@@ -254,6 +256,11 @@ pub(crate) trait BufferAlloc {
     }
     /// Give back a reservation once its build is finished.
     fn release_effect_bytes(&self, _bytes: u64) {}
+    /// Asked before each piece of a long pass that takes no buffers: a render that may be told to
+    /// stop gives up here.
+    fn check(&self) -> Result<(), Self::Error> {
+        Ok(())
+    }
     fn filled(&self, rect: Rect, color: [f32; 4]) -> Result<Buffer, Self::Error>;
     fn clone(&self, buffer: &Buffer) -> Result<Buffer, Self::Error>;
     fn scalar_filled(&self, rect: Rect, value: f32) -> Result<Vec<f32>, Self::Error>;

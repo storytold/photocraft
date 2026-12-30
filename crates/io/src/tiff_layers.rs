@@ -27,9 +27,14 @@ use crate::{ExportOptions, ExportResult, ImportResult, IoError};
 /// `true` when saving `doc` as TIFF writes layer data: anything beyond a single Background
 /// layer (one plain, transparency-locked raster layer), which a flat TIFF already represents
 /// exactly. A lone unlocked layer keeps its layer data, as in Photoshop, so it reopens as that
-/// layer rather than as a Background.
+/// layer rather than as a Background. In an Indexed Color document with a transparent colour table
+/// entry, a lone layer whose transparency is locked still counts as a Background only while its
+/// pixels are opaque over the canvas: the Index layer holds clear pixels under that lock, and a flat
+/// TIFF would lose them. Any other document is not scanned.
 pub fn would_write_layers(doc: &Document) -> bool {
-    !(single_layer(doc).is_some() && doc.layers.first().is_some_and(|l| l.locks.transparency))
+    let background = single_layer(doc)
+        .is_some_and(|s| doc.layers.first().is_some_and(|l| l.locks.transparency) && !crate::palette_map::index_layer_has_transparency(doc, s));
+    !background
 }
 
 /// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
@@ -243,7 +248,10 @@ pub(crate) fn import_layered(name: &str, img: &Image, plan: LayeredPlan, ctl: &p
     let LayeredPlan { model, flatten_warning, mut warnings, required: _, tiles: _ } = plan;
     let Some(model) = model else {
         let mut r = image_to_document(name, img)?;
-        crate::annotations_map::import_scale_resource(&mut r.document, crate::annotations_map::tiff_scale_resource(img.meta.photoshop_resources.as_deref()));
+        crate::annotations_map::import_analysis_resources(
+            &mut r.document,
+            crate::annotations_map::tiff_analysis_resources(img.meta.photoshop_resources.as_deref()),
+        );
         if let Some(warning) = flatten_warning {
             r.warnings.push(warning);
         }
@@ -416,7 +424,14 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     // otherwise writes in the document's own mode.
     let plain;
     let doc = if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Duotone) {
-        plain = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        let mut converted = Document { mode: doc.pixel_format().mode, ..doc.clone() };
+        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque.
+        if crate::palette_map::has_transparent_entry(doc)
+            && let Some(layer) = converted.layers.first_mut()
+        {
+            layer.locks = crate::palette_map::index_layer_locks_for_rgb(layer.locks);
+        }
+        plain = converted;
         warnings.push(format!("{:?} document written as {:?}", doc.mode, plain.mode));
         &plain
     } else {
@@ -771,7 +786,7 @@ fn ne_f32(b: &[u8]) -> Option<f32> {
 /// A flat TIFF's composite under Save Transparency (`ExportOptions::tiff_transparency`), then
 /// its alpha and spot channels ([`stamp_flat_channels`]). Off, the image is matted over white
 /// and keeps no transparency; on, it keeps it next to the channels; unset, it keeps it only
-/// when there are no channels.
+/// when there are no channels. The measurement scale and the count groups go in beside them.
 pub(crate) fn flat_transparency_and_channels(
     doc: &Document,
     img: &mut Image,
@@ -787,6 +802,7 @@ pub(crate) fn flat_transparency_and_channels(
     }
     warnings.extend(stamp_flat_channels(doc, img, save_transparency == Some(true), preserve_alpha)?);
     crate::annotations_map::write_tiff_scale(doc, &mut img.meta.photoshop_resources)?;
+    crate::annotations_map::write_tiff_counts(doc, &mut img.meta.photoshop_resources, &mut warnings)?;
     Ok(warnings)
 }
 
