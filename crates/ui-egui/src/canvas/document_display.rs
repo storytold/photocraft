@@ -557,6 +557,36 @@ fn ruler_canvas_rect(ui: &egui::Ui, rect: Rect) -> Rect {
     if inset.is_positive() && inset != bounds { to_viewport.inverse() * inset } else { rect }
 }
 
+/// The Navigator's source for `doc`: the picture's parameters when it draws the document's own textures, else none. Only
+/// the document's own canvas (`primary`) sets it, so another view's picture leaves it alone.
+fn set_navigator_source(app: &mut PhotocraftApp, primary: bool, doc: photocraft_doc::DocId, picture: Option<&GpuPicture>, given: &CanvasView) {
+    if !primary {
+        return;
+    }
+    match picture {
+        Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc) => {
+            app.navigator_gpu.insert(doc, picture.params(given));
+        }
+        _ => {
+            app.navigator_gpu.remove(&doc);
+        }
+    }
+}
+
+/// Reports whether `host`'s canvas draws on the GPU. The render path and the Navigator's picture are kept per document:
+/// its own canvas reports them. Another view of it may be mirrored when this one is not, and would turn them over and
+/// back on every repaint.
+fn report_render_path(app: &mut PhotocraftApp, host: CanvasHost, doc: u64, gpu_ok: bool) {
+    if app.gpu.is_none() || !host.is_primary(app) {
+        return;
+    }
+    if gpu_ok {
+        crate::render_path::view_ok(app, doc);
+    } else {
+        crate::render_path::view_cpu(app, doc);
+    }
+}
+
 /// Shows document `pass.host.idx` in a framework `Canvas` over `pass.rect` through `view`: the canvas folds the wheel,
 /// pinch, page keys, view commands and the Overscroll clamp into the view, eases PhotoCraft's own eased zooms, and its
 /// body shows the pasteboard and the canvas controls, runs the tool host on the canvas's tool input, and last shows
@@ -591,17 +621,11 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         photocraft_engine::prefs::CanvasBorder::Line => PageBorder::Line,
         _ => PageBorder::None,
     };
-    let pattern = app.ui.view.pattern_preview;
+    let pattern = app.ui.view.pattern_preview_of(Some(doc.id));
     // A flipped or pixel-aspect-corrected view draws through the CPU path (the GPU canvas shader has no mirroring or
     // non-square pixels). Rotation stays on the GPU: it is a view uniform.
     let gpu_ok = crate::gpu_canvas::gpu_view_ok(pass.flip, view.rotation, pass.aspect);
-    if app.gpu.is_some() {
-        if gpu_ok {
-            crate::render_path::view_ok(app, doc.id.0);
-        } else {
-            crate::render_path::view_cpu(app, doc.id.0);
-        }
-    }
+    report_render_path(app, host, doc.id.0, gpu_ok);
     let label = super::tabs::tab_title_at(app, idx, view.zoom * 100.0);
     let mut navigation = navigation(app);
     // A view told to jump jumps for its queued commands too.
@@ -726,7 +750,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             scroll_bar,
         };
         let frame = Frame { checker: checker.as_ref(), edge: border == PageBorder::Line, mapping: None, pattern, region: None, region_fill: None };
-        super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
+        let opened_grid = super::compare_split::show(app, ui, &canvas, |display| frame.apply(display));
         let ruler = ruler_guide(&body.env);
         super::rulers::guide_pointer(ui.ctx(), &space.view, ruler);
         guides = super::rulers::show(app, ui, host, ruler);
@@ -745,9 +769,6 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         // The Levels clipping display, over the picture and under the controls: it joins the canvas's picture slot
         // after the picture.
         let mut clipping = if primary { crate::levels_clipping::shapes(app, ctx, &space.view, idx) } else { Vec::new() };
-        // A costly Move drag's picture of the layers, at the pointer, in every view of the dragged document (its
-        // canvas hides them meanwhile).
-        clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // Color Range's Selection Preview: the dialog's proxy mask, drawn by the selection overlay without ants.
         if let Some(preview) = crate::color_range_ui::selection_preview(app, ctx) {
             SelectionOverlay::new(format!("{label} Selection Preview"), &*preview.mask)
@@ -807,14 +828,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
                 gpu_picture(app, &GpuRequest { ctx, host, doc, output, view: xf, target, zoom: view.zoom, render_zoom: view.zoom, live: live.as_ref() })
             })
             .flatten();
-        match &picture {
-            Some(picture) if picture.shows_document() && app.navigator_plain.contains(&doc.id) => {
-                app.navigator_gpu.insert(doc.id, picture.params(&given));
-            }
-            _ => {
-                app.navigator_gpu.remove(&doc.id);
-            }
-        }
+        set_navigator_source(app, primary, doc.id, picture.as_ref(), &given);
         // 32-bit documents show other values in the reference application, not measured in full: they keep the blended mix.
         let cells = checker_cells(app).filter(|_| doc.depth != photocraft_doc::SampleType::F32);
         // Copies of the picture continue one checkerboard, whose cells the document's own pixels do not repeat.
@@ -836,6 +850,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             picture_cost(ctx, &mut picture_ms, "picture", picture_started);
             ctx.data_mut(|data| data.insert_temp(cpu_key, matches!(prepared, Prepared::Cpu(_))));
         }
+        // A Move drag's picture of the layers, at the pointer, in every view of the dragged document (its render was
+        // taken for all of them at the start of the frame, `move_ui::collect_snapshot`). Drawn after the document is
+        // prepared, which hides the layers: the pass that hides them draws it.
+        clipping.extend(crate::move_ui::snapshot_shapes(app, ctx, &space.view, idx));
         // The grid reads the committed composite: with the GPU picture on there is no CPU one yet, and one with the
         // checkerboard mixed in has the cells' colours, which matters only at the zooms the grid draws at.
         let baked_grid = baked.is_some() && craft::ui::canvas_controls::PixelGrid::shows_at(space.zoom_device());
@@ -916,10 +934,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         if app.ui.view.shows(app.ui.view.show.pixel_grid) {
             let own = grid_prep.map(|prep| prep.source(app));
             let source: Option<&dyn RasterSource> = own.as_ref().or(composite.as_ref()).map(|c| c as &dyn RasterSource);
-            if let Some(source) = source {
-                // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
-                let started = crate::gpu_canvas::now_ms();
-                craft::ui::canvas_controls::PixelGrid::new(label.clone(), source).show_at(ui, body.rect);
+            // The grid reads the drawn value's pixels again, so its time is part of what a drag step costs.
+            let started = crate::gpu_canvas::now_ms();
+            if super::compare_split::pixel_grid(ui, body.rect, &label, source, opened_grid.as_ref()) {
                 picture_cost(ctx, &mut picture_ms, "pixel grid", started);
             }
         }
@@ -1286,8 +1303,9 @@ fn contextual_task_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, bar_area: Rec
         crate::transform_task_bar::show(app, ui, bar_area);
         return;
     }
-    // Its buttons edit, which waits for the comparison's end.
+    // The other forms' buttons edit, which waits for the comparison's end.
     if super::compare_split::on(app) {
+        crate::tools::compare_task_bar::show(app, ui, bar_area);
         return;
     }
     let mut drawn = crate::crop_task_bar::show(app, ui, bar_area);

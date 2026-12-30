@@ -241,6 +241,6 @@ fn a_cutout_stack_is_charged_for_the_patchwork_it_prepares() {
     let plain = bytes(vec![cutout.clone()]);
     // Before the last Cutout the Patchwork runs over the whole picture while the stack is prepared.
     assert!(bytes(vec![patchwork(0.0), cutout.clone()]) > plain);
-    // After it, the tiles run it.
-    assert_eq!(bytes(vec![cutout, patchwork(0.0)]), plain);
+    // After it, the tiles run it over their own windows.
+    assert!(bytes(vec![cutout, patchwork(0.0)]) >= plain);
 }

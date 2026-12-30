@@ -22,6 +22,17 @@ pub(crate) use validation::{validate_params, validate_stored_params};
 fn f(p: &Value, k: &str, d: f32) -> f32 {
     p.get(k).and_then(Value::as_f64).map_or(d, |v| v as f32)
 }
+/// Emboss's angle within half a turn: past it, the same direction one turn away. Exactly 360 and -360 are 180, not 0,
+/// as the reference application draws them (#29756).
+/// Worked in f64: near 360 an f32 rounds a value such as 359.99999 to exactly 360.
+fn emboss_angle(angle: f64) -> f32 {
+    (match angle.clamp(-360.0, 360.0) {
+        a if a.abs() == 360.0 => 180.0,
+        a if a > 180.0 => a - 360.0,
+        a if a < -180.0 => a + 360.0,
+        a => a,
+    }) as f32
+}
 fn i(p: &Value, k: &str, d: i32) -> i32 {
     // Clamped like the neighbouring filter params: an out-of-range value saturates instead of
     // wrapping through `as i32` (`3e9` used to come back as a negative offset).
@@ -121,6 +132,10 @@ fn preset(id: &str) -> Option<(&'static str, FilterParams)> {
 /// does (#27243).
 pub const BOX_BLUR_EMPTY: &str = "Could not complete the Box Blur command because the selected area is empty.";
 
+/// What Minimum says on a pixel layer that shows nothing, with or without a selection (#30898). Pixels the Eraser
+/// cleared keep their colour bytes and count as nothing; paint beside the canvas counts.
+pub const MINIMUM_EMPTY: &str = "Could not complete the Minimum command because the selected area is empty.";
+
 /// Why Lens Blur refuses an alpha channel as its depth on a Smart Object: a smart filter re-renders from its params
 /// alone, without the document's channels, so the depth would be lost (#7400). Applying it and editing a recorded
 /// filter's params both refuse it.
@@ -192,7 +207,7 @@ fn plain_params(id: &str, p: &Value) -> Option<FilterParams> {
         "filter.other.offset" => FilterParams::Offset { horizontal: i(p, "horizontal", 0), vertical: i(p, "vertical", 0), undefined: undefined(p) },
         "filter.pixelate.mosaic" => FilterParams::Mosaic { cell_size: f(p, "cellSize", 10.0).clamp(2.0, 200.0) },
         "filter.stylize.emboss" => FilterParams::Emboss {
-            angle: f(p, "angle", 135.0).clamp(-180.0, 180.0),
+            angle: emboss_angle(p.get("angle").and_then(Value::as_f64).unwrap_or(135.0)),
             height: f(p, "height", 3.0).clamp(1.0, 100.0),
             amount: f(p, "amount", 100.0).clamp(1.0, 500.0),
         },
@@ -282,7 +297,7 @@ pub(crate) fn apply_filter_to_surface_in(
     }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
-        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, None);
+        return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None, false, None);
     }
     // Levels saved with Auto (from a PSD): measured again on what the filter gets, with the clip of the Image menu's
     // commands. A channel whose clipped range is empty stays as it is; those commands stretch at least one level.
@@ -596,6 +611,13 @@ pub const DIFFUSE_EMPTY: &str = "Could not complete the Diffuse command because 
 /// empty, while a layer whose default pixel is opaque, or that has no alpha, shows and runs. A mask, an alpha channel, the Quick Mask or colour channels as the target (named
 /// in the call or selected in the Channels panel), and a smart object, run as before.
 pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+    no_visible_pixels_refusal(s, p, DIFFUSE_EMPTY, false)
+}
+
+/// Refuses with `message` when the pixel layer `p` targets shows nothing (see [`diffuse_empty_refusal`] for what that
+/// counts). With `count_beside_canvas`, paint beside the canvas also counts in a layer that is opaque by default (see
+/// [`paint_beside_canvas`]). A tile that cannot be read from scratch storage is that error, not an empty layer.
+fn no_visible_pixels_refusal(s: &Session, p: &Value, message: &str, count_beside_canvas: bool) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -606,8 +628,9 @@ pub(crate) fn diffuse_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         // Without alpha every pixel is covered, also where nothing is stored.
         && surface.format().alpha
         && !crate::adjust_cmds::has_visible_pixels(surface, d.doc.bounds())?
+        && !(count_beside_canvas && paint_beside_canvas(surface, d.doc.bounds())?)
     {
-        return Err(EngineError::Other(DIFFUSE_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -638,9 +661,16 @@ pub(crate) fn requires_pixels(id: &str) -> bool {
             | "filter.pixelate.pointillize"
             | "filter.render.differenceClouds"
             | "filter.render.lensFlare"
+            | "filter.sharpen.sharpen"
+            | "filter.sharpen.sharpenEdges"
+            | "filter.sharpen.sharpenMore"
             | "filter.sharpen.unsharpMask"
+            | "filter.stylize.findEdges"
+            | "filter.stylize.solarize"
             | "filter.stylize.tiles"
             | "filter.stylize.wind"
+            | "filter.stylize.extrude"
+            | "filter.video.deInterlace"
             | "filter.video.ntscColors"
     )
 }
@@ -667,8 +697,8 @@ pub(crate) fn empty_layer_refusal(s: &Session, p: &Value) -> Result<()> {
 
 /// Whether `s` has a visible pixel beside the canvas that differs from the default pixel (#27719). In a layer that is
 /// opaque by default, as some imported backgrounds are, `has_visible_pixels` looks at the canvas alone, because the fill
-/// beside it can't be told from paint. Only the filters in [`requires_pixels`] ask this: the other commands that share
-/// that function stay as they are.
+/// beside it can't be told from paint. Only Minimum and the filters in [`requires_pixels`] ask this: the other commands
+/// that share that function stay as they are.
 fn paint_beside_canvas(s: &Surface, canvas: Rect) -> Result<bool> {
     let (fmt, default) = (s.format(), s.default_bytes());
     let (alpha, bpp, side) = (fmt.channels() - 1, fmt.bytes_per_pixel(), photocraft_geom::TILE_SIZE as usize);
@@ -729,10 +759,26 @@ fn step_on_pixels(id: &str) -> Option<&'static str> {
 }
 
 pub(crate) const BOX_BLUR_ID: &str = "filter.blur.boxBlur";
+pub(crate) const MINIMUM_ID: &str = "filter.other.minimum";
 
-/// Refuses Box Blur with `p` (its target filled in) on a pixel layer with nothing on it (#27243). Also run before a
-/// floating selection is dropped (`Session::admit`), so a refusal leaves the float in place.
-pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
+/// Refuses empty-layer targets before dispatch drops a floating selection (#27243, #30898).
+pub(crate) fn pre_drop_empty_refusal(s: &Session, id: &str, p: &Value) -> Result<()> {
+    if matches!(id, BOX_BLUR_ID | MINIMUM_ID) && crate::float_cmds::drops_for(s, id) {
+        empty_filter_refusal_for(s, id, p)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn empty_filter_refusal_for(s: &Session, id: &str, p: &Value) -> Result<()> {
+    match id {
+        BOX_BLUR_ID => empty_raster_refusal(s, p, BOX_BLUR_EMPTY),
+        // Paint beside the canvas runs as before, also when the layer is opaque by default (#30898).
+        MINIMUM_ID => no_visible_pixels_refusal(s, p, MINIMUM_EMPTY, true),
+        _ => Ok(()),
+    }
+}
+
+fn empty_raster_refusal(s: &Session, p: &Value, message: &str) -> Result<()> {
     if crate::channel_cmds::target_of(p) != crate::channel_cmds::Target::Pixels || crate::color_channels::target(s, p)?.is_some() {
         return Ok(());
     }
@@ -742,7 +788,7 @@ pub(crate) fn box_blur_empty_refusal(s: &Session, p: &Value) -> Result<()> {
         && surface.default_is_clear()
         && surface.content_bounds().is_empty()
     {
-        return Err(EngineError::Other(BOX_BLUR_EMPTY.into()));
+        return Err(EngineError::Other(message.into()));
     }
     Ok(())
 }
@@ -795,9 +841,7 @@ pub(crate) fn run_filter(s: &mut Session, id: &str, p: &Value) -> Result<Value> 
     if id == DIFFUSE_ID {
         diffuse_empty_refusal(s, p)?;
     }
-    if id == BOX_BLUR_ID {
-        box_blur_empty_refusal(s, p)?;
-    }
+    empty_filter_refusal_for(s, id, p)?;
     let mut label = preset(id).map_or(fp.label(), |(name, _)| name).to_string();
     let msg = label.clone();
     let mut params = p.clone();
@@ -1246,7 +1290,7 @@ pub fn specs() -> Vec<CommandSpec> {
         filter_cmd!("filter.noise.median", "Median…", ["Filter", "Noise"], r##"{"radius":1..500=1}"##),
         filter_cmd!("filter.noise.dustAndScratches", "Dust & Scratches…", ["Filter", "Noise"], r##"{"radius":1..500=1,"threshold":0..255=0}"##),
         filter_cmd!("filter.pixelate.mosaic", "Mosaic…", ["Filter", "Pixelate"], r##"{"cellSize":2..200=10}"##),
-        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-180..180=135,"height":1..100=3,"amount":1..500=100}"##),
+        filter_cmd!("filter.stylize.emboss", "Emboss…", ["Filter", "Stylize"], r##"{"angle":-360..360=135,"height":1..100=3,"amount":1..500=100}"##),
         filter_cmd!("filter.stylize.findEdges", "Find Edges", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.stylize.solarize", "Solarize", ["Filter", "Stylize"], "{}"),
         filter_cmd!("filter.distort.twirl", "Twirl…", ["Filter", "Distort"], r##"{"angle":-999..999=50}"##),
@@ -1452,6 +1496,8 @@ pub(crate) fn repeat_last_filter(s: &Session, id: &str, params: &Value) -> Optio
 #[cfg(test)]
 #[path = "crystallize_empty_layer_tests.rs"]
 mod crystallize_empty_layer_tests;
+#[cfg(test)]
+mod emboss_angle_range_tests;
 #[cfg(test)]
 #[path = "shear_empty_layer_tests.rs"]
 mod shear_empty_layer_tests;
