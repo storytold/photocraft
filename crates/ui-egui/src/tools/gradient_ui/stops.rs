@@ -354,14 +354,12 @@ mod tests {
         assert_eq!(clear_opacity["transparency"], json!([]), "an explicit clear stays empty");
     }
 
-    /// A color-well edit through the mounted Gradient Editor keeps imported opaque opacity stops
+    /// A colour edit through the Gradient Editor dialog, stored with OK, keeps imported opaque opacity stops
     /// through GRD export. Explicit deletion and ordinary opaque presets stay empty in app state.
     /// The GRD writer encodes opaque ramps with two default 100% endpoint stops.
     #[test]
     fn mounted_editor_color_edit_preserves_imported_opaque_opacity_through_export() {
-        use craft::color_ui::ui::ColorPickerDialog;
-        use egui::accesskit::Role;
-        use egui_kittest::{Harness, kittest::Queryable};
+        use egui_kittest::Harness;
         use photocraft_engine::presets::PresetsExt;
 
         fn mount(preset: GradientPreset) -> Harness<'static, Box<crate::PhotocraftApp>> {
@@ -372,24 +370,27 @@ mod tests {
             let mut harness = Harness::builder()
                 .with_size(egui::vec2(1000.0, 900.0))
                 .with_context(ctx)
-                .build_ui_state(|ui, app: &mut Box<crate::PhotocraftApp>| crate::gradient_ui::editor::show(app, ui), app);
+                .build_ui_state(|ui, app: &mut Box<crate::PhotocraftApp>| crate::dialogs::run(app, ui), app);
             harness.run_steps(4);
             harness
         }
 
+        /// Opens the editor, recolours its first colour stop to `hex` and answers OK.
         fn color_edit(h: &mut Harness<'static, Box<crate::PhotocraftApp>>, hex: &str) {
-            h.get_by_role_and_label(Role::ColorWell, "Color").click();
+            crate::gradient_ui::editor::open(h.state_mut());
             h.run_steps(4);
-            let id = h
-                .state()
-                .framework
-                .dialogs
-                .stack()
-                .ids()
-                .find(|id| h.state().framework.dialogs.get_by_id::<ColorPickerDialog>(*id).is_some())
-                .expect("the mounted editor opened its color picker");
-            crate::dialogs::color_picker_ui::testing::set_color(h.state_mut(), id, hex);
-            crate::dialogs::testing::confirm(h.state_mut(), id).unwrap();
+            let id = crate::gradient_ui::editor::dialog();
+            let ctx = h.ctx.clone();
+            let shown = crate::gradient_ui::editor::open_dialog(h.state()).expect("the editor opened").current().stops.clone();
+            let stops: Vec<Value> = shown
+                .color
+                .iter()
+                .enumerate()
+                .map(|(i, s)| json!([s.location, if i == 0 { hex.to_owned() } else { crate::color_picker_ui::hex([s.color.r, s.color.g, s.color.b]) }]))
+                .collect();
+            let stops = Value::Array(stops);
+            h.state_mut().framework.dialogs.set_json_field(&ctx, id, "stops", stops).unwrap();
+            crate::dialogs::confirm(h.state_mut(), &ctx, id).unwrap();
             h.run_steps(4);
         }
 

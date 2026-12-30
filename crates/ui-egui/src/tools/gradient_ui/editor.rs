@@ -1,86 +1,93 @@
-//! The Gradient Editor panel (`gradientEditor`). With a gradient fill layer selected it shows that layer's gradient
-//! (the Properties rows); without one it edits the gradient the Gradient tool paints with.
+//! The Gradient tool's Gradient Editor (#28934): a click on the options bar's gradient preview opens the Layer Style
+//! dialog's Gradient Editor ([`GradientEditorDialog::for_tool`]) over the gradient the tool paints with. The dialog is
+//! modal and resizable and keeps its size for the next opening. OK stores the edited gradient in the tool with one
+//! `gradient.presets.stop {action: "set"}`, Cancel and Escape leave the tool's gradient as it was; neither adds a
+//! history state. Save As Preset adds the gradient as edited to the Gradients panel and leaves the dialog open.
+//!
+//! With a gradient fill layer selected the preview shows the Properties panel instead, which holds that layer's rows.
+//!
+//! While the dialog is open, `open_dialog` finds it and [`GradientEditorDialog::current`] holds the gradient as edited.
 
-use craft::behavior::EditEvent;
+use craft::color_ui::ui::gradient::GradientStops;
+use craft::ui::dialog::{DialogId, DialogResult, dialog_id};
 use photocraft_engine::presets::PresetsExt;
-// The stop bar is craft-color's.
-use craft::color_ui::ui::gradient::{GradientEditor, StopRef, StopRows, StopRules};
-use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Shade, Text};
-use craft::ui::layout_components::Row;
-use craft::ui::runtime::env::Label;
-use serde_json::json;
+use serde_json::Value;
 
-use super::{properties_panel, selected_gradient, stop_color_picker_title, stops};
-use crate::{PhotocraftApp, color_picker_ui, panel_docking};
+use super::{selected_gradient, stops};
+use crate::dialogs::layer_style::gradient_field::{GradientEditorDialog, TOOL_EDITOR_KEY};
+use crate::{PhotocraftApp, panel_docking};
 
-/// The panel body: the selected gradient fill layer's rows, else the tool gradient's stop bar with Save As Preset and
-/// the Gradients panel.
-pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
-    if let Some(layer) = selected_gradient(app) {
-        properties_panel::show(app, ui, &layer);
+/// The id of the Gradient tool's Gradient Editor dialog.
+pub(crate) fn dialog() -> DialogId {
+    dialog_id(TOOL_EDITOR_KEY)
+}
+
+/// The Gradient tool's Gradient Editor dialog while it is open.
+pub(crate) fn open_dialog(app: &PhotocraftApp) -> Option<&GradientEditorDialog> {
+    app.framework.dialogs.get_by_id::<GradientEditorDialog>(dialog())
+}
+
+/// The options bar's preview click: with a gradient fill layer selected, the Properties panel with that layer's rows;
+/// otherwise the Gradient Editor dialog over the tool's current gradient. An open editor stays as it is.
+pub(crate) fn open(app: &mut PhotocraftApp) {
+    if selected_gradient(app).is_some() {
+        if let Err(error) = panel_docking::show_panel(app, "properties", Some(true)) {
+            report(app, error);
+        }
         return;
     }
-    Text::new(tl!("The gradient the Gradient tool paints with").to_string()).shade(Shade::Muted).show(ui);
-    tool_gradient(app, ui);
-    Row::new().show(ui, |ui, _| {
-        let save = Button::new(tl!("Save As Preset")).tooltip(Label::from(tl!("Adds the current gradient to the Gradients panel").to_string())).show(ui);
-        if save.clicked() {
-            let _ = app.run("gradient.presets.new", json!({}));
-        }
-        if Button::new(tl!("Gradients")).show(ui).clicked() {
-            let _ = panel_docking::show_panel(app, "gradients", None);
-        }
-    });
-}
-
-/// The stop bar of the Gradient tool's current gradient. An edit is one `gradient.presets.stop {action: "set"}` on
-/// commit (no document step); a drag in progress shows through `LiveGradient::preset` and is dropped on cancel. A second
-/// pass in one frame gets no pointer input, so its editor reports no event and applies nothing again.
-fn tool_gradient(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if open_dialog(app).is_some() {
+        return;
+    }
     let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
-    let mut shown = app.gradient.preset.clone().unwrap_or_else(|| stops::of_preset(&app.session.presets().gradient, fg, bg));
-    let sampler = stops::sampler(fg, bg);
+    let shown = stops::of_preset(&app.session.presets().gradient, fg, bg);
+    app.framework.dialogs.open(GradientEditorDialog::for_tool(shown));
+}
 
-    let sampled = (0..shown.color.len()).find_map(|i| crate::screen_picker::take(app, ("gradient-editor", i)));
-    let mut editor = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut shown))
-        .rules(StopRules::new(StopRows::Split))
-        .midpoints(false)
-        .opacity_midpoints(false)
-        .sampler(&sampler);
-    if let Some(color) = sampled {
-        editor = editor.sampled(color);
-    }
-    let output = editor.show(ui);
-    for event in output.edit.events.iter() {
-        match event {
-            EditEvent::Set { after, .. } | EditEvent::Commit { after, .. } => {
-                app.gradient.preset = None;
-                let preset = app.session.presets().gradient.clone();
-                let _ = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(after, &preset));
-            }
-            EditEvent::Update { value, .. } => app.gradient.preset = Some(value.clone()),
-            EditEvent::Cancel { .. } => app.gradient.preset = None,
-            _ => {}
+/// Once per pass, among the dialog results: Save As Preset picked in the open editor adds its gradient as a preset; an
+/// editor closed with OK stores its gradient in the tool. A cancelled editor changes nothing.
+pub(crate) fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
+    if let Some(open) = app.framework.dialogs.get_mut_by_id::<GradientEditorDialog>(dialog()) {
+        if open.take_save() {
+            let edited = open.current().stops.clone();
+            save(app, &edited);
         }
+        return;
     }
-    if let Some(requested) = output.color_requested {
-        app.gradient.preset = None;
-        let rgb = shown.color.get(requested.index).map_or([0.0; 3], |s| [s.color.r, s.color.g, s.color.b]);
-        color_picker_ui::open_for_command(
-            app,
-            &stop_color_picker_title(),
-            rgb,
-            photocraft_engine::presets::gradients::STOP,
-            json!({"action": "color", "index": requested.index}),
-        );
-    }
-    if let Some(gesture) = output.screen_pick {
-        let stop = match output.selected {
-            Some(StopRef::Color(i)) => i,
-            _ => 0,
-        };
-        crate::screen_picker::hold(app, ui.ctx(), ("gradient-editor", stop), gesture);
+    if let Some(DialogResult::Ok(edited)) = app.framework.dialogs.take_by_id::<GradientEditorDialog>(dialog()) {
+        store(app, &edited.stops);
     }
 }
+
+/// Stores `edited` as the Gradient tool's gradient. A gradient that did not change runs nothing.
+fn store(app: &mut PhotocraftApp, edited: &GradientStops) {
+    let (fg, bg) = (app.session.tools.foreground, app.session.tools.background);
+    let preset = app.session.presets().gradient.clone();
+    if stops::of_preset(&preset, fg, bg) == *edited {
+        return;
+    }
+    if let Err(error) = app.run(photocraft_engine::presets::gradients::STOP, stops::preset_params(edited, &preset)) {
+        report(app, error);
+    }
+}
+
+/// Adds `edited` to the Gradients panel as a new preset.
+fn save(app: &mut PhotocraftApp, edited: &GradientStops) {
+    let preset = app.session.presets().gradient.clone();
+    let mut params = stops::preset_params(edited, &preset);
+    if let Value::Object(fields) = &mut params {
+        fields.remove("action");
+    }
+    if let Err(error) = app.run("gradient.presets.new", params) {
+        report(app, error);
+    }
+}
+
+fn report(app: &mut PhotocraftApp, error: String) {
+    app.ui.status_error = true;
+    app.ui.status = error;
+}
+
+#[cfg(test)]
+#[path = "editor_dialog_tests.rs"]
+mod editor_dialog_tests;

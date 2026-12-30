@@ -6,18 +6,21 @@
 //! The page's gradient field (#14911) is the framework's thumbnail with the arrow to the Gradients
 //! panel's presets in their folders: a click on the thumbnail asks for the Gradient Editor dialog
 //! here ([`GradientEditorDialog`], a child of the Layer Style dialog), and the popup's gear menu and
-//! New button ask for the preset library's commands ([`preset_action`]).
+//! New button ask for the preset library's commands ([`preset_action`]). The Gradient tool opens the same dialog over
+//! its own gradient ([`GradientEditorDialog::for_tool`], #28934).
 
 use craft::color_ui::gradient::{ColorStop, GradientStops, OpacityStop};
 use craft::color_ui::ui::gradient::{GradientEditor, StopRows, StopRules};
 use craft::imaging::layer_style::{EffectId, EffectKind, StyleValue};
 use craft::imaging::ui::layer_style::{GradientAction, GradientKey, GradientPresetGroup, GradientRequest, HostedLayerStyle};
 use craft::theme::Srgba;
-use craft::ui::contract::{Bind, Show as _, ShowContainer as _};
-use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::dialog::{ButtonPlace, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::memory::SaveKey;
+use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::NumberField;
 use photocraft_color::Color;
 use photocraft_engine::presets::PresetsExt as _;
@@ -168,6 +171,17 @@ pub(super) fn stops_of_doc(stops: &[(f32, Color)], opacity: &[(f32, f32)]) -> Gr
 
 /// The Gradient Editor dialog's key.
 const EDITOR_KEY: &str = "photocraft.layerStyle.gradientEditor";
+/// The key of the Gradient Editor the Gradient tool opens (#28934).
+pub(crate) const TOOL_EDITOR_KEY: &str = "photocraft.gradientTool.gradientEditor";
+/// Where the Gradient tool's editor keeps the size the user leaves it at.
+const TOOL_EDITOR_SIZE: SaveKey = SaveKey::new("photocraft.gradientTool.gradientEditor");
+/// The size the Gradient tool's editor opens at until the user resizes it, and the least it can be resized to: the
+/// reference application's 477 x 540.
+const TOOL_EDITOR_OPENING: [f32; 2] = [477.0, 540.0];
+/// The most colour stops `gradient.presets.stop {action: "set"}` takes.
+const TOOL_MAX_STOPS: usize = 1024;
+/// The Save As Preset button's index in the form's picks: the extra buttons count from 2.
+const SAVE_PICK: usize = 2;
 
 /// What the Gradient Editor dialog edits: the stops (colour and transparency, with the colour midpoints) and
 /// Smoothness in percent.
@@ -179,23 +193,50 @@ pub(crate) struct EditedGradient {
     pub(crate) smoothness: f64,
 }
 
+/// Who opened the Gradient Editor dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opener {
+    /// The Layer Style dialog, over a Gradient Overlay's or a stroke's gradient.
+    LayerStyle,
+    /// The Gradient tool, over its current gradient: Smoothness stays at 100 % and greyed, the colour midpoints stay
+    /// centred (the tool's gradient keeps none), the buttons stand at the right with Save As Preset under them, and
+    /// the dialog keeps the size the user leaves it at.
+    Tool,
+}
+
 /// The Gradient Editor dialog over a Gradient Overlay's gradient (#14911): the stop bar with the selected stop's or
 /// midpoint's fields, and Smoothness. It has no Method control, as in the reference application. OK answers the
 /// gradient, Cancel nothing; [`current`](GradientEditorDialog::current) holds the gradient as edited, which the
-/// Layer Style dialog previews while the editor is open.
+/// Layer Style dialog previews while the editor is open. The Gradient tool opens it too ([`for_tool`](Self::for_tool)).
 pub(crate) struct GradientEditorDialog {
     draft: EditedGradient,
+    opener: Opener,
+    /// Save As Preset was picked and the host has not taken it yet (the Gradient tool's editor only).
+    save: bool,
+    /// The Gradient tool's editor is open: its window keeps its size under a save key, where the framework would also
+    /// keep a closed state that the next opening reads, so the dialog holds its open state itself.
+    open: bool,
 }
 
 impl GradientEditorDialog {
     /// The editor on `opening`.
     pub(crate) fn new(opening: EditedGradient) -> Self {
-        GradientEditorDialog { draft: opening }
+        GradientEditorDialog { draft: opening, opener: Opener::LayerStyle, save: false, open: true }
+    }
+
+    /// The Gradient tool's editor on its gradient `stops`, with Smoothness at 100 % (#28934).
+    pub(crate) fn for_tool(stops: GradientStops) -> Self {
+        GradientEditorDialog { draft: EditedGradient { stops, smoothness: 100.0 }, opener: Opener::Tool, save: false, open: true }
     }
 
     /// The gradient as edited.
     pub(crate) fn current(&self) -> &EditedGradient {
         &self.draft
+    }
+
+    /// Whether Save As Preset was picked since the last call: the host saves [`current`](Self::current).
+    pub(crate) fn take_save(&mut self) -> bool {
+        std::mem::take(&mut self.save)
     }
 
     /// The dialog's values in the command grammar, as automation lists them.
@@ -209,29 +250,49 @@ impl StackDialog for GradientEditorDialog {
     type Result = EditedGradient;
 
     fn id(&self) -> DialogId {
-        dialog_id(EDITOR_KEY)
+        dialog_id(match self.opener {
+            Opener::LayerStyle => EDITOR_KEY,
+            Opener::Tool => TOOL_EDITOR_KEY,
+        })
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _stack: &DialogStack) -> Option<DialogResult<EditedGradient>> {
+        let tool = self.opener == Opener::Tool;
         let title = Label::from(tl!("Gradient Editor").to_string());
-        let shown = FormDialog::new(title, Bind::bound(&mut self.draft)).history(true).show(ui, |ui, _form, draft| {
+        let mut form = FormDialog::new(title, Bind::bound(&mut self.draft)).history(true);
+        if tool {
+            form = form.opened(Bind::bound(&mut self.open));
+            let save = FooterButton::new(tl!("Save As Preset").to_string(), DialogRole::Other)
+                .tooltip(Label::from(tl!("Adds the current gradient to the Gradients panel").to_string()));
+            let [width, height] = TOOL_EDITOR_OPENING;
+            form = form.button_place(ButtonPlace::Side).extra_buttons([save]).shaped(move |dialog| {
+                dialog.resizable(true).remember(TOOL_EDITOR_SIZE).overlay(|overlay| overlay.size(egui::vec2(width, height)).min_size(egui::vec2(width, height)))
+            });
+        }
+        let max = if tool { TOOL_MAX_STOPS } else { photocraft_engine::layer_style::MAX_STOPS };
+        let shown = form.show(ui, |ui, _form, draft| {
             let _ = GradientEditor::new(tl!("Gradient stops").to_string(), Bind::bound(&mut draft.stops))
                 // No more stops a row than the command takes, so the Layer Style OK cannot refuse the edit.
-                .rules(StopRules::new(StopRows::Split).stops(2, photocraft_engine::layer_style::MAX_STOPS))
-                // The document keeps the colour midpoints only; the transparency ones stay halfway.
+                .rules(StopRules::new(StopRows::Split).stops(2, max))
+                // The document keeps the colour midpoints only; the transparency ones stay halfway. The tool's
+                // gradient keeps neither.
+                .midpoints(!tool)
                 .opacity_midpoints(false)
                 .color_popover(true)
                 .show(ui);
             let label = tl!("Smoothness").to_string();
             Field::new(label.clone()).show(ui, |ui, _| {
                 let mut smoothness = Some(draft.smoothness);
-                let _ = NumberField::new(label.clone(), Bind::bound(&mut smoothness)).range(0.0..=100.0).commit_decimals(0).unit("%").show(ui);
-                if let Some(value) = smoothness.filter(|v| v.is_finite()) {
+                let _ = NumberField::new(label.clone(), Bind::bound(&mut smoothness)).range(0.0..=100.0).commit_decimals(0).unit("%").enabled(!tool).show(ui);
+                if let Some(value) = smoothness.filter(|v| v.is_finite() && !tool) {
                     draft.smoothness = value.clamp(0.0, 100.0);
                 }
             });
             true
         });
+        if tool && shown.picked == Some(SAVE_PICK) {
+            self.save = true;
+        }
         match (shown.accepted, shown.closed) {
             (Some(edited), _) => Some(DialogResult::Ok(edited)),
             (None, Some(_)) => Some(DialogResult::Cancel),
@@ -249,8 +310,12 @@ impl StackDialog for GradientEditorDialog {
 
     /// `stops`, `opacityStops` and `midpoints` take the command grammar and are refused as the command refuses them
     /// (`midpoints` one per segment between the colour stops); `smoothness` takes a number in `0..=100`. New `stops`
-    /// of another count start every segment halfway, as the command does.
+    /// of another count start every segment halfway, as the command does. The Gradient tool's editor refuses
+    /// `smoothness` and `midpoints`, which it shows greyed or not at all.
     fn set_json_field(&mut self, ctx: &egui::Context, field: &str, value: Value) -> Result<(), String> {
+        if self.opener == Opener::Tool && matches!(field, SMOOTHNESS_KEY | MIDPOINTS_KEY) {
+            return Err(format!("the Gradient tool's Gradient Editor does not edit `{field}`"));
+        }
         match field {
             SMOOTHNESS_KEY => {
                 let smoothness = value

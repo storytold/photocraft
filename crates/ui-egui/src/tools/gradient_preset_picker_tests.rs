@@ -132,10 +132,10 @@ fn a_second_click_on_the_arrow_closes_the_picker() {
 #[test]
 fn the_preview_still_opens_the_gradient_editor_in_classic_gradient() {
     let mut h = bar(true);
-    assert!(!crate::panel_docking::is_shown(h.state(), "gradientEditor"));
+    assert!(crate::gradient_ui::editor::open_dialog(h.state()).is_none());
     h.get_by_label("Gradient picker").click();
     h.run_steps(3);
-    assert!(crate::panel_docking::is_shown(h.state(), "gradientEditor"), "the editor opened");
+    assert!(crate::gradient_ui::editor::open_dialog(h.state()).is_some(), "the editor dialog opened (#28934)");
     assert!(!shown(&h, "Black, White"), "the presets did not open");
 }
 

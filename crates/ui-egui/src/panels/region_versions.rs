@@ -377,8 +377,6 @@ pub(crate) fn panel(app: &PhotocraftApp, id: &str) -> u64 {
         // The panel menu lists the saved sets, which follow the files on disk without a command (#28404). Asked for in
         // every pass that shows the panel, they also keep the frame scheduled in which they are read again.
         "toolPresets" => settings(app, (super::preset_browser::panel_key(app, id), super::preset_panels::tool_preset_sets::listed(app))),
-        // With a gradient fill layer selected, the editor shows that layer's Properties.
-        "gradientEditor" => version(app, colours(app)),
         // Clicking a note on the canvas selects it without a command, and so does switching documents (#31271).
         "notes" => version(app, (app.session.active_generation(), crate::analysis::selected_note(app))),
         _ => version(app, ()),
@@ -868,7 +866,6 @@ mod tests {
                 "color",
                 "swatches",
                 "gradients",
-                "gradientEditor",
             ]
             .into_iter()
             .map(|id| (id, panel(app, id)))
@@ -889,7 +886,7 @@ mod tests {
         assert_eq!(brush, ["brushSettings", "brushes", "optionsBar"], "the brush");
         assert_eq!(moved(&mut app, &|app| app.session.tools.presets_rev += 1), ["brushSettings", "brushes", "optionsBar"], "the brush presets");
         let colours = moved(&mut app, &|app| app.session.tools.background[2] = 0.5);
-        assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "gradientEditor", "optionsBar"], "the colours");
+        assert_eq!(colours, ["properties", "character", "color", "swatches", "gradients", "optionsBar"], "the colours");
         assert_eq!(moved(&mut app, &|app| app.ui.tool_options.type_size += 1.0), ["character", "paragraph", "optionsBar"], "the type defaults");
         let align_to = moved(&mut app, &|app| app.ui.tool_options.move_align_to_canvas = true);
         assert_eq!(align_to, ["properties", "optionsBar"], "Align To, which Properties shows too");
