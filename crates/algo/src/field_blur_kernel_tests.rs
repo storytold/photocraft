@@ -26,7 +26,9 @@ fn blurred(value: impl Fn(i32, i32) -> f32, blur: f32) -> impl Fn(i32, i32) -> f
     let samples = bands.read_region(IMAGE);
     for tile in [Rect::new(0, 0, 130, 90), Rect::new(130, 60, 260, 190), Rect::new(250, 200, 400, 300)] {
         let source = crate::Image::read(&surface, tile.inflate(reach).intersect(&IMAGE));
-        for (i, v) in crate::gallery::field(&source, tile, &ctx, &pins).iter().enumerate() {
+        let alone = crate::gallery::field(&source, tile, &ctx, &pins);
+        assert_eq!(alone.len(), tile.width() as usize * tile.height() as usize, "{blur} px");
+        for (i, v) in alone.iter().enumerate() {
             let (x, y) = crate::fxutil::xy(tile, i);
             assert!((v - samples[(y * IMAGE.x1 + x) as usize]).abs() < 1e-5, "{blur} px: tile and band differ at {x}, {y}");
         }
@@ -78,5 +80,32 @@ fn the_image_edge_brings_no_band() {
     for blur in [3.0, 40.0, 500.0] {
         let at = blurred(|_, _| 77.0, blur);
         assert!([(0, 0), (399, 0), (1, 298), (399, 299), (200, 150)].iter().all(|&(x, y)| (at(x, y) - 77.0).abs() < 0.01), "an even picture at {blur} px");
+    }
+}
+
+/// The blur of `params` over `area` of an image at `image`, whose grey is `value`, in tiles of this size.
+fn in_tiles(image: Rect, area: Rect, value: impl Fn(i32) -> f32, blur: f32, tile: i32) -> Surface {
+    let mut surface = Surface::new(PixelFormat::new(ColorMode::Grayscale, SampleType::F32, false));
+    let samples: Vec<f32> = (image.y0..image.y1).flat_map(|_| image.x0..image.x1).map(value).collect();
+    surface.write_region(image, &samples);
+    let params = FilterParams::FieldBlur { pins: vec![FieldPin { blur, ..FieldPin::default() }] };
+    crate::apply_tiled(&surface, &params, area, image, None, tile, Some(image))
+}
+
+/// Also where the area to write goes past the image, so that a tile lies across its edge.
+#[test]
+fn a_pixel_does_not_depend_on_its_tile() {
+    let image = Rect::new(0, 0, 40, 40);
+    let [small, large] = [10, 64].map(|tile| in_tiles(image, Rect::new(-10, 0, 40, 40), |x| if x < 8 { 0.0 } else { 1.0 }, 15.0, tile).read_region(image));
+    assert!(small.iter().zip(&large).all(|(a, b)| (a - b).abs() < 1e-5), "{} and {}", small[800], large[800]);
+}
+
+#[test]
+fn far_away_and_huge_samples_give_an_even_picture_too() {
+    let far = Rect::new(1 << 24, 0, (1 << 24) + 100, 10);
+    assert!(in_tiles(far, far, |_| 0.5, 40.0, 64).read_region(far).iter().all(|v| (v - 0.5).abs() < 1e-5));
+    let image = Rect::new(0, 0, 40, 40);
+    for (blur, tile) in [(15.0, 64), (40.0, 64)] {
+        assert!(in_tiles(image, image, |_| 3e38, blur, tile).read_region(image).iter().all(|v| (v / 3e38 - 1.0).abs() < 1e-5), "{blur} px");
     }
 }
