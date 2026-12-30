@@ -1293,10 +1293,16 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
                 FirePhase::Press if f.source == FireSource::Key => match crate::tool_shortcuts::fired_letter(app, tool) {
                     Some(letter) => {
                         let step = tool_step(app, f);
-                        pick_tool(app, letter, step, true, f.time);
+                        pick_tool(app, letter, step, true, f.time, f.source);
                         crate::spring_tools::held_by(app, id, letter);
                     }
-                    None => crate::tool_memory::select(app, tool),
+                    // L, W and H stay with an open Perspective Warp, also when the user gave one to a tool alone. The
+                    // command holds only that main key here: the tool's non-letter further keys are bound on
+                    // `selectOnly` ([`is_own_further_key`]), so they still ask.
+                    None if tool_key
+                        && crate::tool_shortcuts::main_letter(app, tool).is_some_and(|letter| crate::perspective_ui::keeps_letter(app, letter)) => {}
+                    None if !tool_key || !crate::perspective_ui::ask(app, Some(tool)) => crate::tool_memory::select(app, tool),
+                    None => {}
                 },
                 FirePhase::Press => crate::tool_memory::select(app, tool),
                 FirePhase::Release => {
@@ -1307,7 +1313,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
             continue;
         }
         if let Some(tool) = only {
-            if f.phase == FirePhase::Press {
+            if f.phase == FirePhase::Press && (!tool_key || !crate::perspective_ui::ask(app, Some(tool))) {
                 crate::tool_memory::select(app, tool);
             }
             continue;
@@ -1315,13 +1321,16 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         if let Some(letter) = further_letter {
             match f.phase {
                 FirePhase::Press if crate::tool_shortcuts::tools_for_letter(app, letter).is_empty() => {
-                    if let Some(tool) = crate::tool_shortcuts::holder(app, letter) {
+                    if let Some(tool) = crate::tool_shortcuts::holder(app, letter)
+                        && !(tool_key && crate::perspective_ui::keeps_letter(app, letter))
+                        && (!tool_key || !crate::perspective_ui::ask(app, Some(tool)))
+                    {
                         crate::tool_memory::select(app, tool);
                     }
                 }
                 FirePhase::Press => {
                     let step = tool_step(app, f);
-                    pick_tool(app, letter, step, true, f.time);
+                    pick_tool(app, letter, step, true, f.time, f.source);
                     crate::spring_tools::held_by(app, id, letter);
                 }
                 FirePhase::Release => crate::spring_tools::command_released(app, id, letter, f.time),
@@ -1331,7 +1340,7 @@ pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, fired: &[F
         }
         if let Some(letter) = next_in_group_letter(id) {
             if f.phase == FirePhase::Press {
-                pick_tool(app, letter, PickStep::Next, false, f.time);
+                pick_tool(app, letter, PickStep::Next, false, f.time, f.source);
             }
             continue;
         }
@@ -1517,7 +1526,7 @@ fn held_by_lasso(app: &PhotocraftApp, f: &Fired) -> bool {
 /// application, a plain letter pressed from outside the group does nothing when the group's last-used tool is hidden, and
 /// from a hidden tool of the group the letter returns to the last visible one. A press that cycles (Shift+letter, or the
 /// plain letter with Use Shift Key for Tool Switch off) goes to the first visible one instead (#12594).
-fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64) {
+fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool, at: f64, source: FireSource) {
     let mut group = crate::tool_shortcuts::tools_for_letter(app, letter);
     let before = app.ui.tool;
     let leaving = crate::tool_memory::given_up(app);
@@ -1538,6 +1547,12 @@ fn pick_tool(app: &mut PhotocraftApp, letter: char, step: PickStep, plain: bool,
         last.set(slot, remembered);
     }
     let Some(picked) = tool_pick(&refs, slot, &before, &last, step, |_| true).map(|t| t.id) else { return };
+    if source == FireSource::Key
+        && app.distort.perspective.is_some()
+        && (crate::perspective_ui::keeps_letter(app, letter) || crate::perspective_ui::ask(app, Some(picked)))
+    {
+        return;
+    }
     // A tool switch forgets the Shift-click stroke anchor, as `tool_memory::select` does (#17669).
     if picked != before {
         app.last_stroke_end = None;
