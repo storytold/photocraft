@@ -307,14 +307,20 @@ fn libraries_that_could_not_move_into_the_store_try_again() {
     let got = run(&mut s, "library.get", json!({"library": kept}));
     assert_eq!((got["items"].as_array().unwrap().len(), got["problems"].as_array().unwrap().len()), (1, 1));
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
+    run(&mut s, "library.renameItem", json!({"library": kept, "item": item, "name": "New name"}));
     run(&mut s, "library.delete", json!({"library": deleted}));
     let (mut other, _) = start(&disk.files);
     run(&mut other, "library.delete", json!({"library": elsewhere}));
+    // Whether the library is still there cannot be told: nothing is written for it.
+    disk.set(Trouble::Unreadable);
+    s.execute("library.list", json!({})).unwrap();
+    assert!(disk.list().unwrap().iter().all(|(name, _)| !name.contains(&elsewhere)));
 
     disk.set(Trouble::None);
     assert!(run(&mut s, "library.get", json!({"library": kept}))["problems"].as_array().unwrap().is_empty());
     let (mut s, warnings) = start(&disk.files);
     assert_eq!((libraries(&mut s), warnings.len()), (vec!["Kept".to_string()], 0));
+    assert_eq!(each(&items(&mut s, &kept), "name"), ["New name"]);
     assert_eq!(graphic_document(&s, &kept, &item).unwrap().layers.len(), 1);
     assert!(disk.list().unwrap().iter().all(|(name, _)| name.contains(&kept)), "nothing of the deleted ones is left");
 }
@@ -348,7 +354,22 @@ fn a_damaged_or_missing_file_is_reported_and_costs_nothing_else() {
     let got = run(&mut s, "library.get", json!({"library": good}));
     assert_eq!(each(got["items"].as_array().unwrap(), "name"), ["#445566"]);
     assert_eq!(got["problems"].as_array().unwrap().len(), 3, "{got}");
+    assert!(s.execute("library.duplicateItem", json!({"library": good, "item": bare})).is_err(), "a copy would be as empty");
     assert_eq!(files.list().unwrap(), before, "the files are left for a program that can read them");
+}
+
+/// The disk failed between the two files of an item.
+#[test]
+fn an_item_that_was_removed_in_part_can_be_removed_again() {
+    let files = MemBackend::default();
+    let (mut s, _) = start(&files);
+    picture(&mut s);
+    let text = layer(&s, "Hello");
+    let library = create(&mut s, "Mine");
+    let item = add(&mut s, &library, json!({"type": "graphic", "layer": text}));
+    files.remove(&format!("{LIBRARIES_DIR}/{library}.{item}.json")).unwrap();
+    run(&mut s, "library.removeItem", json!({"library": library, "item": item}));
+    assert_eq!(files.list().unwrap().iter().filter(|(name, _)| name.contains(&item)).count(), 0);
 }
 
 /// The program ended between marking the library and removing its files.
@@ -423,15 +444,14 @@ fn a_layer_style_brings_the_pattern_it_paints_with() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_folder_on_disk_keeps_them() {
-    let dir = std::env::temp_dir().join(format!("photocraft-libraries-{}", std::process::id()));
+    let dir = tempfile::tempdir().unwrap();
     let mut s = crate::session();
-    s.attach_preset_store(crate::preset_store::open_dir(&dir));
+    s.attach_preset_store(crate::preset_store::open_dir(dir.path()));
     let library = create(&mut s, "Mine");
     add(&mut s, &library, json!({"type": "color"}));
     let mut again = crate::session();
-    let warnings = again.attach_preset_store(crate::preset_store::open_dir(&dir));
+    let warnings = again.attach_preset_store(crate::preset_store::open_dir(dir.path()));
     let found = (libraries(&mut again), items(&mut again, "Mine").len());
-    std::fs::remove_dir_all(&dir).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(found, (vec!["Mine".to_string()], 1));
 }
