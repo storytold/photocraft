@@ -58,6 +58,8 @@ fn a_step_with_an_option_the_file_cannot_hold_is_reported() {
         ("width", json!(320)),
         ("dir", json!("/tmp/site")),
         ("slices", json!("all")),
+        // The command looks only for the key: with `null` it writes a file per slice too.
+        ("slices", Value::Null),
     ] {
         let mut params = json!({"path": "/tmp/a.gif", "format": "gif"});
         params[key] = value;
