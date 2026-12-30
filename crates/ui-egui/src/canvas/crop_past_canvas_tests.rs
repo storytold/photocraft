@@ -230,8 +230,8 @@ fn the_layers_past_the_canvas_show_shaded_around_the_frame() {
     }
 }
 
-/// How far the preview goes: effects widen it, also on a group; a fill layer without an end does not, and hides nothing
-/// clipped to it; one that a mask ends does.
+/// Effects widen the preview, including on a group. An opaque, unmasked fill contributes the paint clipped to it.
+/// A fill bounded by its mask contributes its own paint as well.
 #[test]
 fn the_shown_extent_ends_with_what_the_layers_show() {
     let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
@@ -297,6 +297,60 @@ fn a_soft_or_inverted_shape_ends_the_area_at_its_path() {
         let shape = Layer::new("Shape", LayerContent::Shape(shape));
         assert_eq!(extent_of(vec![shape, masked_patch(180)]), canvas, "density {density}, inverted {inverted}");
     }
+}
+
+#[test]
+fn a_soft_or_inverted_clipping_base_keeps_its_coverage() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    for (density, inverted) in [(0.5, false), (1.0, true)] {
+        let shape = photocraft_doc::ShapeLayer {
+            path: polygon(&[(10.0, 10.0), (60.0, 10.0), (60.0, 50.0), (10.0, 50.0)], inverted),
+            fill: Some(Fill::Solid(Color::WHITE)),
+            density,
+            ..Default::default()
+        };
+        for grouped in [true, false] {
+            let mut base = Layer::new("Shape", LayerContent::Shape(shape.clone()));
+            base.advanced.blend_clipped = grouped;
+            let mut hidden = clipped.clone();
+            hidden.visible = false;
+            assert_eq!(extent_of(vec![base.clone(), hidden, clipped.clone(), masked_patch(180)]), patch_extent);
+
+            let mut masked = base.clone();
+            let mut mask = LayerMask::reveal_all();
+            mask.surface.fill_rect(DRect::new(120, 0, 200, 80), &[0.0]);
+            masked.mask = Some(mask);
+            let group = Layer::group("Group", vec![masked, clipped.clone()]);
+            assert_eq!(extent_of(vec![group]), canvas);
+
+            let transparent = photocraft_doc::ShapeLayer { fill: Some(Fill::Solid(Color::TRANSPARENT)), ..shape.clone() };
+            base.content = LayerContent::Shape(transparent);
+            assert_eq!(extent_of(vec![base, clipped.clone()]), canvas);
+        }
+    }
+}
+
+#[test]
+fn endless_fill_clipping_uses_the_bases_opacity() {
+    let canvas = DRect::from_xywh(0, 0, CANVAS[0] as u32, CANVAS[1] as u32);
+    let mut clipped = patch(&document(), "Clipped", RED, [1.0, 0.0, 0.0, 1.0]);
+    let patch_extent = extent_of(vec![clipped.clone()]);
+    clipped.clipped = true;
+    for grouped in [true, false] {
+        let at_zero_fill = if grouped { canvas } else { patch_extent };
+        for (opacity, fill_opacity, expected) in [(0.0, 1.0, canvas), (1.0, 0.0, at_zero_fill), (0.5, 0.5, patch_extent)] {
+            let mut base = Layer::new("Fill", LayerContent::Fill(Fill::Solid(Color::WHITE)));
+            base.advanced.blend_clipped = grouped;
+            base.opacity = opacity;
+            base.fill_opacity = fill_opacity;
+            assert_eq!(extent_of(vec![base, clipped.clone()]), expected, "grouped {grouped}, opacity {opacity}, fill {fill_opacity}");
+        }
+    }
+    let transparent = Layer::new("Transparent fill", LayerContent::Fill(Fill::Solid(Color::TRANSPARENT)));
+    assert_eq!(extent_of(vec![transparent, clipped]), canvas);
 }
 
 /// Layers clipped to a fill layer without an end show where the fill layer's masks let them.

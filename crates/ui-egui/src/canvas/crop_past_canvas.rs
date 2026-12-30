@@ -233,6 +233,7 @@ fn shape_reach(shape: &photocraft_doc::ShapeLayer) -> DRect {
 fn limit_to_path(shape: &mut photocraft_doc::ShapeLayer) {
     shape.density = 1.0;
     shape.path.inverted = false;
+    shape.cache = None;
 }
 
 /// The span `outer` of one axis, held to the longest side a crop makes. The room the canvas's span `inner` leaves goes to
@@ -261,50 +262,95 @@ fn fill_area(layer: &Layer) -> Option<DRect> {
     masked.or_else(|| photocraft_compose::bounded_fill_mask_area(layer))
 }
 
-/// Takes what goes on past its own end out of `layers`: the fill layers without an end, and the fill of a shape that shows
-/// through below full density or inside out, which keep only their path and stroke. What is clipped to an endless fill
-/// layer shows as it does over it, in a group that keeps the fill layer's masks in its place.
-fn hide_endless_fills(layers: &mut Vec<Layer>) {
-    let mut out = Vec::with_capacity(layers.len());
-    // The group for the visible endless fill layer that clipped layers follow, while there is none under them.
-    let mut base: Option<Layer> = None;
-    fn keep(base: &mut Option<Layer>, out: &mut Vec<Layer>) {
-        out.extend(base.take().filter(|group| group.children().is_some_and(|children| !children.is_empty())));
+fn endless_fill(layer: &Layer) -> bool {
+    matches!(layer.content, LayerContent::Fill(_)) && fill_area(layer).is_none()
+}
+
+fn endless_shape(shape: &photocraft_doc::ShapeLayer) -> bool {
+    shape.fill.is_some() && (shape.path.inverted || (shape.density.is_finite() && shape.density < 1.0))
+}
+
+/// Keep a layer's bounded paint and recurse through its children for measurement.
+fn bound_layer(layer: &mut Layer, parent_visible: bool) {
+    layer.visible &= !endless_fill(layer);
+    if let LayerContent::Shape(shape) = &mut layer.content
+        && endless_shape(shape)
+    {
+        limit_to_path(shape);
     }
-    for mut layer in layers.drain(..) {
-        let endless = matches!(layer.content, LayerContent::Fill(_)) && fill_area(&layer).is_none();
-        if let LayerContent::Shape(shape) = &mut layer.content
-            && shape.fill.is_some()
-        {
-            limit_to_path(shape);
-        }
-        if let Some(children) = layer.children_mut() {
-            hide_endless_fills(children);
-        }
-        if layer.clipped
-            && let Some(clipped) = base.as_mut().and_then(Layer::children_mut)
-        {
-            layer.clipped = false;
-            layer.visible &= !endless;
-            clipped.push(layer);
-            continue;
-        }
+    let visible = parent_visible && layer.visible;
+    if let Some(children) = layer.children_mut() {
+        hide_endless_fills(children, visible);
+    }
+}
+
+/// Keeps the bounded paint of shapes and the coverage that endless bases give their clipped layers.
+fn hide_endless_fills(layers: &mut Vec<Layer>, parent_visible: bool) {
+    let mut remaining = std::mem::take(layers).into_iter().peekable();
+    while let Some(mut layer) = remaining.next() {
+        let visible = parent_visible && layer.visible;
+        let mut clipped = Vec::new();
         if !layer.clipped {
-            keep(&mut base, &mut out);
-            if endless && layer.visible {
-                let mut group = Layer::group(layer.name.clone(), Vec::new());
-                group.blend = photocraft_doc::BlendMode::Normal;
-                group.mask = layer.mask.take();
-                group.vector_mask = layer.vector_mask.take();
-                base = Some(group);
-                continue;
+            while let Some(mut child) = remaining.next_if(|next| next.clipped) {
+                bound_layer(&mut child, visible);
+                clipped.push(child);
             }
         }
-        layer.visible &= !endless;
-        out.push(layer);
+        let shape = matches!(&layer.content, LayerContent::Shape(shape) if endless_shape(shape));
+        if visible && clipped.iter().any(|child| child.visible) && (shape || endless_fill(&layer)) {
+            if shape {
+                let mut bounded = layer.clone();
+                bound_layer(&mut bounded, parent_visible);
+                layers.push(bounded);
+            }
+            keep_clipped_paint(layer, clipped, layers);
+        } else {
+            bound_layer(&mut layer, parent_visible);
+            layers.push(layer);
+            layers.extend(clipped);
+        }
     }
-    keep(&mut base, &mut out);
-    *layers = out;
+}
+
+/// Measure only what the clipped layers paint, through the original clipping base's coverage.
+fn keep_clipped_paint(mut layer: Layer, mut clipped: Vec<Layer>, out: &mut Vec<Layer>) {
+    let grouped = layer.advanced.blend_clipped;
+    if layer.opacity <= 0.0 || (grouped && layer.fill_opacity <= 0.0) {
+        return;
+    }
+    if grouped {
+        for child in &mut clipped {
+            child.clipped = false;
+        }
+        let mut group = Layer::group(layer.name.clone(), clipped);
+        group.blend = photocraft_doc::BlendMode::Normal;
+        group.opacity = layer.opacity;
+        group.fill_opacity = layer.fill_opacity;
+        group.clipped = true;
+        clipped = vec![group];
+    }
+    // Individual clipping uses the base's content alpha and opacity even at zero Fill. Put the
+    // original geometry in a group with zero Fill so it supplies that alpha without painting.
+    if grouped
+        && let LayerContent::Shape(shape) = &mut layer.content
+        && let Some(stroke) = &mut shape.stroke
+    {
+        // Only the interior clips. The stroke's geometry still determines how Align Edges fits the path.
+        stroke.paint = Fill::Solid(photocraft_doc::Color::TRANSPARENT);
+        shape.cache = None;
+    }
+    let mut coverage = Layer::new(layer.name.clone(), layer.content);
+    coverage.frame = layer.frame;
+    coverage.fill_cache = layer.fill_cache;
+    coverage.mask = layer.mask;
+    coverage.vector_mask = layer.vector_mask;
+    let mut base = Layer::group(layer.name, vec![coverage]);
+    base.blend = photocraft_doc::BlendMode::Normal;
+    base.opacity = if grouped { 1.0 } else { layer.opacity };
+    base.fill_opacity = 0.0;
+    base.advanced.blend_clipped = false;
+    out.push(base);
+    out.extend(clipped);
 }
 
 /// The canvas grown to the pixels the layers of `doc` show within `reach`, read from the layers alone: the colour the
@@ -315,7 +361,7 @@ fn shown_extent(doc: &Document, reach: DRect, canvas: DRect, look: Look) -> DRec
     }
     let look = Look { fill: None, delete: false, sampled: false, ..look };
     let mut doc = doc.clone();
-    hide_endless_fills(&mut doc.layers);
+    hide_endless_fills(&mut doc.layers, true);
     let Some(scratch) = Scratch::new(&doc, reach, canvas, look) else { return canvas };
     let pictures = scratch.images(&ring(reach, canvas), look, |buf| display_image(None, buf), None);
     pictures.iter().fold(canvas, |all, picture| all.union(&shown(picture, look.factor)))
