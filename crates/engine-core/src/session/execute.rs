@@ -172,8 +172,9 @@ impl Session {
         if id == crate::adjust_cmds::BLACK_WHITE_ID && crate::float_cmds::drops_for(self, id) {
             crate::adjust_cmds::black_white_refusal(self, &run_params)?;
         }
-        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760).
-        if crate::filters::requires_pixels(id) && crate::float_cmds::drops_for(self, id) {
+        // The filters that need pixels, on an empty layer likewise (#27719, #30223, #31760). A catalogue query
+        // reads no pixels and edits nothing, so it answers whatever layer it names (#30212).
+        if crate::filters::requires_pixels(id) && !crate::gallery_cmds::is_catalogue_query(id, &run_params) && crate::float_cmds::drops_for(self, id) {
             crate::filters::empty_layer_refusal(self, &run_params)?;
         }
         // A Color Halftone radius a smart object refuses likewise (#27337).
