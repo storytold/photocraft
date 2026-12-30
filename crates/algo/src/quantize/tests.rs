@@ -602,3 +602,17 @@ fn custom_pattern_workspace_is_preflighted() {
     assert!(custom_pattern_working_bytes(usize::MAX).is_err());
     assert!(custom_pattern_working_bytes(4097 * 4096).is_ok());
 }
+
+/// Counts too large for the weight keep their proportions: the weight is lower then, for all alike.
+#[test]
+fn favoured_counts_keep_their_proportions_when_they_are_huge() {
+    let px = [[0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]];
+    let counts = |first: u32| {
+        let mut hist = vec![([0, 0, 0], first), ([255, 255, 255], 1)];
+        favour(&mut hist, &px, &[true, true]);
+        [hist[0].1, hist[1].1]
+    };
+    assert_eq!(counts(1), [SELECTED_WEIGHT; 2]);
+    let [black, white] = counts(u32::MAX - 100);
+    assert_eq!((black, white), (u32::MAX, 101));
+}

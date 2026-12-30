@@ -192,6 +192,11 @@ pub fn order_forced(pal: &mut [Rgb8], indices: &mut [u8], kind: PaletteKind, for
 
 /// Unique 8-bit colours with counts (opaque pixels only), sorted by colour.
 fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
+    histogram_of(px, |_| true)
+}
+
+/// [`histogram`] of the pixels whose index `counts` takes.
+fn histogram_of(px: &[[f32; 4]], counts: impl Fn(usize) -> bool + Sync) -> Vec<(Rgb8, u32)> {
     // Pack each opaque pixel into one u32 (r, g, b from the top, so the numeric order is the
     // `[u8; 3]` order), sort the plain integers and count the runs. This replaces a SipHash
     // `HashMap` insert per pixel: counts are integers, so any order of work gives the same
@@ -204,13 +209,13 @@ fn histogram(px: &[[f32; 4]]) -> Vec<(Rgb8, u32)> {
     #[cfg(not(target_arch = "wasm32"))]
     let keys = {
         use rayon::prelude::*;
-        let mut keys: Vec<u32> = px.par_iter().filter(|p| p[3] >= 0.5).map(pack).collect();
+        let mut keys: Vec<u32> = px.par_iter().enumerate().filter(|(i, p)| p[3] >= 0.5 && counts(*i)).map(|(_, p)| pack(p)).collect();
         keys.par_sort_unstable();
         keys
     };
     #[cfg(target_arch = "wasm32")]
     let keys = {
-        let mut keys: Vec<u32> = px.iter().filter(|p| p[3] >= 0.5).map(pack).collect();
+        let mut keys: Vec<u32> = px.iter().enumerate().filter(|(i, p)| p[3] >= 0.5 && counts(*i)).map(|(_, p)| pack(p)).collect();
         keys.sort_unstable();
         keys
     };
@@ -407,13 +412,22 @@ fn lab_points(hist: &[(Rgb8, u32)]) -> Vec<([f32; 3], u32)> {
 /// from a selection of a sixteenth of it; this gives as many there.
 const SELECTED_WEIGHT: u32 = 256;
 
-/// Counts the pixels of `selected`, which are in `hist` already, as often as [`SELECTED_WEIGHT`] says.
-fn favour(hist: &mut [(Rgb8, u32)], selected: &[[f32; 4]]) {
-    for (color, count) in histogram(selected) {
-        if let Ok(at) = hist.binary_search_by_key(&color, |(color, _)| *color)
-            && let Some((_, total)) = hist.get_mut(at)
-        {
-            *total = total.saturating_add(count.saturating_mul(SELECTED_WEIGHT - 1));
+/// Counts the pixels of `px` that `selected` marks, which are in `hist` already, as often as [`SELECTED_WEIGHT`] says, or in
+/// a picture so large that a count would overflow as often as fits, all alike.
+fn favour(hist: &mut [(Rgb8, u32)], px: &[[f32; 4]], selected: &[bool]) {
+    let marked = histogram_of(px, |i| selected.get(i).copied().unwrap_or(false));
+    let mut extra = SELECTED_WEIGHT - 1;
+    for more in [false, true] {
+        for (color, count) in &marked {
+            if let Ok(at) = hist.binary_search_by_key(color, |(color, _)| *color)
+                && let Some((_, total)) = hist.get_mut(at)
+            {
+                if more {
+                    *total = total.saturating_add(count.saturating_mul(extra));
+                } else {
+                    extra = extra.min((u32::MAX - *total) / (*count).max(1));
+                }
+            }
         }
     }
 }
@@ -425,9 +439,9 @@ pub fn build_palette(px: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: 
     build_palette_favouring(px, &[], kind, colors, forced)
 }
 
-/// [`build_palette`] with more entries from inside a selection: `selected` are the pixels of `px` in it. Only Perceptual,
+/// [`build_palette`] with more entries from inside a selection: `selected` marks the pixels of `px` in it, or is empty. Only Perceptual,
 /// Selective and Adaptive heed them, and only when the picture has more colours than the palette.
-pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[[f32; 4]], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
+pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[bool], kind: PaletteKind, colors: usize, forced: Forced) -> Result<Vec<Rgb8>, String> {
     let colors = colors.clamp(2, 256);
     let mut pal = forced_colors(forced);
     let room = colors.saturating_sub(pal.len());
@@ -439,7 +453,7 @@ pub fn build_palette_favouring(px: &[[f32; 4]], selected: &[[f32; 4]], kind: Pal
         Vec::new()
     };
     if kind != PaletteKind::Exact && !selected.is_empty() {
-        favour(&mut hist, selected);
+        favour(&mut hist, px, selected);
     }
     let computed: Vec<Rgb8> = match kind {
         PaletteKind::Exact => {

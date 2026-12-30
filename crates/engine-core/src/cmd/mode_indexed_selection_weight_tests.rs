@@ -81,3 +81,35 @@ fn other_cases_ignore_the_selection() {
         .unwrap();
     assert_eq!(table(&mut partly, "selective", 16), plain);
 }
+
+/// Clear pixels in the selection do not pull the table to the white they become without Transparency.
+#[test]
+fn clear_pixels_in_the_selection_are_not_favoured() {
+    let clear = Rect::new(0, 0, 64, 32);
+    let table = |selected: bool| {
+        let mut s = session();
+        s.edit("clear corner", |doc, active| {
+            let layer = doc.layer_mut(active.unwrap()).unwrap();
+            let mut px = Vec::new();
+            for y in AREA.y0..AREA.y1 {
+                for x in AREA.x0..AREA.x1 {
+                    let [r, g, b, _] = layer.surface().unwrap().rgba(x, y);
+                    px.extend([r, g, b, if clear.contains(x, y) { 0.0 } else { 1.0 }]);
+                }
+            }
+            let mut surface = photocraft_raster::Surface::new(photocraft_color::PixelFormat::RGBA8);
+            surface.write_region(AREA, &px);
+            layer.locks = Default::default();
+            *layer.surface_mut().unwrap() = surface;
+            Ok(())
+        })
+        .unwrap();
+        if selected {
+            select_corner(&mut s);
+        }
+        let params = json!({"palette": "selective", "colors": 16, "forced": "none", "dither": "none", "transparency": false});
+        s.execute("image.mode.indexedColor", params).unwrap();
+        s.active().unwrap().doc.color_table.as_ref().unwrap().colors.clone()
+    };
+    assert_eq!(table(true), table(false));
+}
