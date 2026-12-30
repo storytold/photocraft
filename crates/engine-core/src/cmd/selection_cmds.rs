@@ -528,10 +528,33 @@ impl ColorRangeSamples {
         let bad = |msg: String| EngineError::BadParams { cmd: "select.colorRange".into(), msg };
         // The dialog's range (#26966).
         let fuzz = |d: f32| f(p, "fuzziness", d).clamp(0.0, 200.0);
+        // Host-owned remembered samples (the dialog's session memory): Lab D50 colours without
+        // positions, signed by which list they come in. They precede the points picked in this
+        // opening, so a Shift-click extends them and a plain click (no recorded colours) replaces
+        // them. Lab, not RGB: a remembered colour keeps its identity across document profiles.
+        let signed_lab = |key: &str| -> Result<Vec<[f32; 3]>> {
+            let Some(cs) = p.get(key) else { return Ok(Vec::new()) };
+            let cs = cs.as_array().ok_or_else(|| bad(format!("`{key}` must be a list of [L, a, b] colours")))?;
+            cs.iter()
+                .map(|c| {
+                    c.as_array()
+                        .and_then(|a| match a.as_slice() {
+                            [l, a, b] => Some([l.as_f64()?, a.as_f64()?, b.as_f64()?]),
+                            _ => None,
+                        })
+                        .map(|lab| lab.map(|v| v as f32))
+                        // A finite f64 can overflow to infinity as f32; refuse it like any bad entry.
+                        .filter(|lab| lab.iter().all(|v| v.is_finite()))
+                        .ok_or_else(|| bad(format!("bad Lab colour {c} in `{key}` (want [L, a, b])")))
+                })
+                .collect()
+        };
+        let added_lab = signed_lab("addedLab")?;
+        let subtracted_lab = signed_lab("subtractedLab")?;
         // The order the eyedropper clicks came in ("+" a point, "-" a subtracted point):
         // Photoshop applies them one after another. Without it, all additions come first.
         let order: Vec<bool> = match p.get("order") {
-            None => std::iter::repeat_n(true, plus.len()).chain(std::iter::repeat_n(false, minus.len())).collect(),
+            None => std::iter::repeat_n(true, added_lab.len() + plus.len()).chain(std::iter::repeat_n(false, subtracted_lab.len() + minus.len())).collect(),
             Some(o) => {
                 let o = o.as_array().ok_or_else(|| bad("`order` must be a list of \"+\" and \"-\"".into()))?;
                 let order = o
@@ -542,7 +565,7 @@ impl ColorRangeSamples {
                         _ => Err(bad(format!("bad entry {v} in `order` (want \"+\" or \"-\")"))),
                     })
                     .collect::<Result<Vec<bool>>>()?;
-                if order.iter().filter(|x| **x).count() != plus.len() || order.iter().filter(|x| !**x).count() != minus.len() {
+                if order.iter().filter(|x| **x).count() != added_lab.len() + plus.len() || order.iter().filter(|x| !**x).count() != subtracted_lab.len() + minus.len() {
                     return Err(bad("`order` must list each of `points` (\"+\") and `subtractPoints` (\"-\") once".into()));
                 }
                 order
@@ -585,15 +608,18 @@ impl ColorRangeSamples {
         };
         let fixed_lab: Vec<[f32; 3]> = fixed.iter().map(|c| colour_to_lab(&to_lab, *c)).collect();
         let mut range = sel::LabRange::spanning(&fixed_lab);
-        let (mut pi, mut mi) = (plus.iter(), minus.iter());
+        let mut plus_lab: Vec<[f32; 3]> = added_lab.iter().map(|lab| q(*lab)).collect();
+        plus_lab.extend(plus.iter().map(|x| colour_to_lab(&to_lab, x.color)));
+        let mut minus_lab: Vec<[f32; 3]> = subtracted_lab.iter().map(|lab| q(*lab)).collect();
+        minus_lab.extend(minus.iter().map(|x| colour_to_lab(&to_lab, x.color)));
+        let (mut pi, mut mi) = (plus_lab.into_iter(), minus_lab.into_iter());
         for add in order {
             if add {
-                if let Some(x) = pi.next() {
-                    let c = colour_to_lab(&to_lab, x.color);
+                if let Some(c) = pi.next() {
                     range = Some(range.map_or(sel::LabRange::point(c), |r| r.grow(&c)));
                 }
-            } else if let Some(x) = mi.next() {
-                range = Some(range.unwrap_or_else(foreground).subtract(&colour_to_lab(&to_lab, x.color), fuzz(40.0)));
+            } else if let Some(c) = mi.next() {
+                range = Some(range.unwrap_or_else(foreground).subtract(&c, fuzz(40.0)));
             }
         }
         let range = range.unwrap_or_else(foreground);

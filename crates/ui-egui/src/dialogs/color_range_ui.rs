@@ -112,6 +112,122 @@ pub struct SelectionPreview {
     pub reduction: u32,
 }
 
+/// The last confirmed Color Range state for one application session: the scalar settings plus the
+/// sampled colours, resolved to Lab D50 (never positions or source RGB), in click order. Session
+/// only: a restart starts at the defaults again, and nothing here is saved.
+#[derive(Clone)]
+struct Remembered {
+    value: ColorRangeValue,
+    /// Added and subtracted Lab D50 colours, in the order they were picked.
+    added: Vec<[f32; 3]>,
+    subtracted: Vec<[f32; 3]>,
+    order: Vec<bool>,
+}
+
+/// Where the last confirmed state lives for the rest of this app run: the app's own egui
+/// context temp data (never saved), so a new app starts fresh and a dropped app's memory
+/// dies with its context. The ids are fixed; the storage is per context.
+fn remembered_id() -> egui::Id {
+    egui::Id::unique("photocraft.color_range.remembered")
+}
+
+fn opening_id() -> egui::Id {
+    egui::Id::unique("photocraft.color_range.opening")
+}
+
+fn remembered_of(app: &PhotocraftApp) -> Option<Remembered> {
+    app.ctx().data(|d| d.get_temp::<Option<Remembered>>(remembered_id())).flatten()
+}
+
+fn opening_of(app: &PhotocraftApp) -> Option<Remembered> {
+    app.ctx().data(|d| d.get_temp::<Option<Remembered>>(opening_id())).flatten()
+}
+
+fn store_remembered(app: &PhotocraftApp, remembered: Option<Remembered>) {
+    app.ctx().data_mut(|d| {
+        d.insert_temp(remembered_id(), remembered);
+    });
+}
+
+fn store_opening(app: &PhotocraftApp, opening: Option<Remembered>) {
+    app.ctx().data_mut(|d| {
+        d.insert_temp(opening_id(), opening);
+    });
+}
+
+/// Whether `select` is offered in a document of `mode`: the hue and skin-tone entries need colour.
+fn select_offered(select: &ColorRangeSelect, mode: photocraft_doc::ColorMode) -> bool {
+    !matches!(mode, photocraft_doc::ColorMode::Grayscale | photocraft_doc::ColorMode::Bitmap)
+        || matches!(select, ColorRangeSelect::Sampled | ColorRangeSelect::Highlights | ColorRangeSelect::Midtones | ColorRangeSelect::Shadows | ColorRangeSelect::OutOfGamut)
+}
+
+/// The click order of a value's samples as booleans (`true` = added).
+fn sample_order(value: &ColorRangeValue) -> Vec<bool> {
+    value
+        .samples
+        .order()
+        .map(|order| order.iter().map(|sign| matches!(sign, craft::imaging::ui::color_range::SampleSign::Add)).collect())
+        .unwrap_or_else(|| std::iter::repeat_n(true, value.samples.add.len()).chain(std::iter::repeat_n(false, value.samples.subtract.len())).collect())
+}
+
+/// The Lab D50 colour at a sample point, through the composite profile the owning session
+/// shows the document in, so an untagged document uses its working space exactly as
+/// instant selection does (the free `composite_profile` would fall back to the mode default).
+fn pixel_lab(profile: &Arc<craft::cms::Profile>, doc: &Document, point: [f64; 2]) -> Option<[f32; 3]> {
+    let area = doc.bounds();
+    let (x, y) = (point[0].floor() as i32, point[1].floor() as i32);
+    if !area.contains(x, y) {
+        return None;
+    }
+    let px = photocraft_compose::render(doc, photocraft_geom::Rect::from_xywh(x, y, 1, 1)).px.first().copied()?;
+    let transform = craft::cms::cached(profile, craft::cms::Builtin::LabD50.profile(), craft::cms::TransformOptions::default()).ok()?;
+    let mut out = [0.0f32; 3];
+    let _ = transform.eval(&[px[0].clamp(0.0, 1.0), px[1].clamp(0.0, 1.0), px[2].clamp(0.0, 1.0)], &mut out);
+    Some([out[0] * 100.0, out[1] * 255.0 - 128.0, out[2] * 255.0 - 128.0])
+}
+
+/// The remembered state an OK confirms: scalar settings plus, for sampled colours, the Lab
+/// colours at the picked points in click order, on top of any remembered colours this opening
+/// still carried. No sample at all keeps the foreground fallback: nothing is remembered.
+fn capture(app: &PhotocraftApp, value: &ColorRangeValue, opening: Option<&Remembered>) -> Remembered {
+    let mut stored = value.clone();
+    stored.samples.add.clear();
+    stored.samples.subtract.clear();
+    stored.samples.set_recorded_color_count(0);
+    stored.localized = false;
+    stored.range = 100.0;
+    let mut added = Vec::new();
+    let mut subtracted = Vec::new();
+    let mut order = Vec::new();
+    if matches!(value.select, ColorRangeSelect::Sampled) {
+        let mut iter_add = value.samples.add.iter();
+        let mut iter_sub = value.samples.subtract.iter();
+        if value.samples.recorded_color_count() > 0 && let Some(opening) = opening {
+            added = opening.added.clone();
+            subtracted = opening.subtracted.clone();
+            order = opening.order.clone();
+        }
+        if let Some(doc) = app.session.active().map(|st| st.doc.clone()) {
+            let profile = app.session.color().composite_profile(&doc);
+            for add in sample_order(value) {
+                let colour = if add {
+                    iter_add.next().and_then(|pt| pixel_lab(&profile, &doc, *pt)).map(|c| (true, c))
+                } else {
+                    iter_sub.next().and_then(|pt| pixel_lab(&profile, &doc, *pt)).map(|c| (false, c))
+                };
+                if let Some((add, c)) = colour {
+                    if add { added.push(c) } else { subtracted.push(c) }
+                    order.push(add);
+                }
+            }
+        }
+        if added.is_empty() && subtracted.is_empty() {
+            order.clear();
+        }
+    }
+    Remembered { value: stored, added, subtracted, order }
+}
+
 /// Open the dialog with Photoshop's defaults (the value's `Default`). `Err` without a document: the
 /// dialog's sample points are clamped to the document's size.
 pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
@@ -119,7 +235,19 @@ pub fn open(app: &mut PhotocraftApp) -> Result<DialogId, String> {
     let idx = app.session.active_index().ok_or("no document")?;
     let size = app.session.active().map(|st| [st.doc.size.width, st.doc.size.height]).ok_or("no document")?;
     app.color_range = None;
-    let dialog = HostedColorRange::new(label, ColorRangeValue::default(), size).canvas(CanvasHost::primary(app, idx).canvas_id());
+    let mode = app.session.active().map_or(photocraft_doc::ColorMode::Rgb, |st| st.doc.mode);
+    let initial = remembered_of(app);
+    let mut value = initial.as_ref().map_or_else(ColorRangeValue::default, |r| r.value.clone());
+    if !select_offered(&value.select, mode) {
+        value.select = ColorRangeSelect::Sampled;
+    }
+    value.samples.add.clear();
+    value.samples.subtract.clear();
+    value.localized = false;
+    value.range = 100.0;
+    value.samples.set_recorded_color_count(initial.as_ref().map_or(0, |r| r.added.len() + r.subtracted.len()));
+    store_opening(app, initial.clone());
+    let dialog = HostedColorRange::new(label, value, size).canvas(CanvasHost::primary(app, idx).canvas_id());
     Ok(app.framework.dialogs.open(dialog))
 }
 
@@ -129,7 +257,13 @@ fn select_id(select: &ColorRangeSelect) -> String {
 }
 
 /// The `select.colorRange` params for the dialog's value: only what the Select mode uses.
+/// Pure: it sends no remembered colours. App paths use `params_with_opening` with the opening
+/// state of the owning app.
 pub fn params(value: &ColorRangeValue) -> Value {
+    params_with_opening(value, None)
+}
+
+fn params_with_opening(value: &ColorRangeValue, opening: Option<&Remembered>) -> Value {
     let select = select_id(&value.select);
     let c = value.controls();
     let mut p = Map::new();
@@ -139,12 +273,26 @@ pub fn params(value: &ColorRangeValue) -> Value {
         p.insert("fuzziness".into(), json!(value.fuzziness));
         let (add, sub) = (&value.samples.add, &value.samples.subtract);
         let picked = !add.is_empty() || !sub.is_empty();
+        // Colours remembered from the last OK, still carried by this opening: the host owns them,
+        // and the command applies them (signed, in order) before this opening's points.
+        let opening = (value.samples.recorded_color_count() > 0).then_some(opening).flatten();
+        if let Some(opening) = opening {
+            if !opening.added.is_empty() {
+                p.insert("addedLab".into(), json!(opening.added));
+            }
+            if !opening.subtracted.is_empty() {
+                p.insert("subtractedLab".into(), json!(opening.subtracted));
+            }
+            let mut order: Vec<&str> = opening.order.iter().map(|add| if *add { "+" } else { "-" }).collect();
+            order.extend(sample_order(value).iter().map(|add| if *add { "+" } else { "-" }));
+            p.insert("order".into(), json!(order));
+        }
         if !add.is_empty() {
             p.insert("points".into(), json!(add));
         }
         if !sub.is_empty() {
             p.insert("subtractPoints".into(), json!(sub));
-            if let Some(order) = value.samples.order() {
+            if opening.is_none() && let Some(order) = value.samples.order() {
                 p.insert("order".into(), json!(order));
             }
         }
@@ -174,7 +322,7 @@ pub fn params(value: &ColorRangeValue) -> Value {
 /// (`region_versions::canvas`): the preview mode and the fields, which change with no command.
 pub(crate) fn canvas_key(app: &PhotocraftApp) -> Option<(PreviewMode, String)> {
     let dialog = app.framework.dialogs.get::<HostedColorRange>()?;
-    Some((dialog.preview_mode(), params(dialog.value()).to_string()))
+    Some((dialog.preview_mode(), params_with_opening(dialog.value(), opening_of(app).as_ref()).to_string()))
 }
 
 /// Cached preview: the document proxy (per revision) and the pictures drawn from it.
@@ -404,13 +552,20 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
     match app.framework.dialogs.take::<HostedColorRange>() {
         Some(DialogResult::Ok(value)) => {
             app.color_range = None;
-            if let Err(e) = app.run(COMMAND, params(&value)) {
+            let opening = opening_of(app);
+            let remembered = capture(app, &value, opening.as_ref());
+            let params = params_with_opening(&value, opening.as_ref());
+            store_opening(app, None);
+            if let Err(e) = app.run(COMMAND, params) {
                 log::warn!("Color Range: {e}");
+                return;
             }
+            store_remembered(app, Some(remembered));
             return;
         }
         Some(DialogResult::Cancel) => {
             app.color_range = None;
+            store_opening(app, None);
             return;
         }
         Some(_) | None => {}
@@ -419,7 +574,7 @@ pub fn take(app: &mut PhotocraftApp, _ctx: &egui::Context) {
         app.color_range = None;
         return;
     };
-    let params = params(dialog.value());
+    let params = params_with_opening(dialog.value(), opening_of(app).as_ref());
     refresh(app, &params);
 }
 
@@ -432,7 +587,7 @@ pub fn selection_preview(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Optio
     if matches!(mode, PreviewMode::None) {
         return None;
     }
-    let params = params(dialog.value());
+    let params = params_with_opening(dialog.value(), opening_of(app).as_ref());
     ensure_proxy(app)?;
     if app.color_range.as_ref()?.canvas_proxy.is_none() {
         let original = app.session.active()?.doc.clone();
@@ -462,3 +617,6 @@ pub fn selection_preview(app: &mut PhotocraftApp, _ctx: &egui::Context) -> Optio
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+#[path = "color_range_remember_tests.rs"]
+mod color_range_remember_tests;
