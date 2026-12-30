@@ -2108,6 +2108,8 @@ impl Session {
         // judges the layer before the drop, and a drop that could not allocate a tile can leave it empty.
         // Trim too: `admit` judges the Background before the drop, and the dropped piece can make it cover
         // the canvas, which Trim then refuses (#26687).
+        // Delete Channel too: a process channel goes with a conversion to Multichannel, which refuses a canvas too large
+        // for it only when it runs.
         // Merge Channels too: it refuses its sources in the command, and closes nothing when it does (#32099).
         let requires_pixels = crate::filters::requires_pixels(id);
         // Minimum too: a piece cut away can leave its layer empty only once placed, which it then refuses (#30898).
@@ -2129,6 +2131,7 @@ impl Session {
             || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
+            || id == "channel.delete"
             || id == "channel.merge"
             || requires_pixels
             || minimum
