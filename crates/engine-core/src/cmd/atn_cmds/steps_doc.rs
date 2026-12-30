@@ -228,8 +228,10 @@ fn export_loses(p: &Value, st: &WebSettings) -> bool {
         Some(percent) => percent != 100.0,
         None => positive("width").is_some() || positive("height").is_some(),
     };
+    // The command reads only text as a destination.
+    let text = |key: &str| jstr(p, key).is_some_and(|v| !v.is_empty());
     // Without `dir`, the command writes slices only with `path` and a `slices` key, whatever it holds; `html` adds a page only to written slices.
-    let sliced = jstr(p, "dir").is_some_and(|v| !v.is_empty()) || given("numbers") || (given("path") && p.get("slices").is_some());
+    let sliced = text("dir") || given("numbers") || (text("path") && p.get("slices").is_some());
     let table = st.palette != default.palette || st.color_table.is_some() || st.web_snap != default.web_snap;
     let dither = st.dither != default.dither || st.dither_amount != default.dither_amount;
     resized

@@ -39,6 +39,8 @@ fn a_step_the_file_can_hold_plays_with_the_same_settings_after_a_reload() {
         json!({"path": "/tmp/a.png", "html": true}),
         // The command reads only text as a folder.
         json!({"path": "/tmp/a.png", "dir": false}),
+        // Without a `path` the whole image goes to the folder, whatever `slices` holds.
+        json!({"path": false, "folder": "/tmp", "slices": null}),
     ] {
         export("Set", &[&action(params.clone())], &[], false).unwrap_or_else(|e| panic!("{params}: {e}"));
     }
