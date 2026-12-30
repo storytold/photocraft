@@ -925,6 +925,8 @@ fn transform_hint(state: crate::state::TransformHint) -> [Option<&'static str>; 
     let line = match state {
         TransformHint::Idle if mac => tl!("Return applies the transform; Escape cancels it."),
         TransformHint::Idle => tl!("Enter applies the transform; Escape cancels it."),
+        TransformHint::Move if mac => tl!("Drag to move the box. Return applies the transform; Escape cancels it."),
+        TransformHint::Move => tl!("Drag to move the box. Enter applies the transform; Escape cancels it."),
         TransformHint::Skew if mac => tl!("Drag to skew the box. Return applies the transform; Escape cancels it."),
         TransformHint::Skew => tl!("Drag to skew the box. Enter applies the transform; Escape cancels it."),
         TransformHint::ScaleCorner if mac => tl!("Drag to scale the box from its corner. Return applies the transform; Escape cancels it."),
@@ -1109,6 +1111,10 @@ mod info_perspective_crop_tests;
 #[cfg(test)]
 #[path = "info_free_transform_hint_tests.rs"]
 mod info_free_transform_hint_tests;
+
+#[cfg(test)]
+#[path = "info_cas_hint_tests.rs"]
+mod info_cas_hint_tests;
 
 #[cfg(test)]
 #[path = "../info_brush_tool_hint_tests.rs"]
