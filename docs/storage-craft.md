@@ -18,7 +18,7 @@ File › Storage Craft… opens documents stored in Storage Craft and sends the 
   save as a file of its own.
 
 The client is `crates/storage`. All network and file work runs on its own thread (`Worker`); the window only sends
-requests and reads events. LightCraft and PhotoCraft carry the same client: craft-libs is where shared protocols belong,
+requests, which first note a save in `links.json`, and reads events. LightCraft and PhotoCraft carry the same client: craft-libs is where shared protocols belong,
 but an app's craft-libs pin moves on its own schedule. Change both copies together until it moves there.
 
 ## Connecting
@@ -40,6 +40,10 @@ The server must list the app in `STORAGE_APPS`:
 "photocraft": {"name": "PhotoCraft", "clientType": "native", "callbackPath": "/storage/callback"}
 ```
 
+Keeping both versions of a conflict and choosing files from other apps also need a server that has file versioning and
+runs with `STORAGE_VERSIONING_ENABLED=true`. Without it, a save that meets a newer version is refused and stays on this
+computer.
+
 For development, `STORAGE_CRAFT_ORIGIN` names another server. Plain HTTP is accepted only for `127.0.0.1`.
 
 ## Tests
@@ -47,8 +51,8 @@ For development, `STORAGE_CRAFT_ORIGIN` names another server. Plain HTTP is acce
 The tests that need a server start one from a storytold/storagecraft checkout where `npm ci` has run, and skip without it:
 
 ```sh
-STORAGE_CRAFT_REPO=../storagecraft cargo test -p photocraft-storage
-STORAGE_CRAFT_REPO=../storagecraft cargo test -p photocraft-ui-egui --lib storage_craft
+STORAGE_CRAFT_REPO="$PWD/../storagecraft" cargo test -p photocraft-storage
+STORAGE_CRAFT_REPO="$PWD/../storagecraft" cargo test -p photocraft-ui-egui --lib storage_craft
 ```
 
 ## Limits

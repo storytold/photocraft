@@ -3253,6 +3253,9 @@ pub(crate) fn write_copy_with(app: &mut PhotocraftApp, doc: &photocraft_doc::Doc
     app.ui.status_error = false;
     let what = crate::i18n::fmt(tl!(template), &[("path", &crate::file_open::display_name(path))]);
     crate::notices::io_warnings(app, &what, &warnings);
+    // The copy may have gone over a file that Storage Craft links.
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::dialogs::storage_craft::saved(app, None, path, app.agent_input());
     Ok(json!({"path": path, "warnings": warnings}))
 }
 

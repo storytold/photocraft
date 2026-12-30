@@ -362,12 +362,14 @@ pub(crate) fn saved(app: &mut PhotocraftApp, from: Option<&str>, path: &str, age
         // The links may be unreadable, so this could be a save that Storage Craft never gets.
         Err(error) => return notice(app, &ctx, path, &error),
     };
-    let linked = |path: &Path| links.iter().any(|link| same_file(&link.path, path));
-    if linked(path) {
-        if agent {
+    let linked = |path: &Path| links.iter().find(|link| same_file(&link.path, path));
+    if let Some(link) = linked(path) {
+        if agent && link.waiting {
+            notice(app, &ctx, path, tl!("An agent saved this copy while your own save was waiting to be sent. Storage Craft gets both together."));
+        } else if agent {
             notice(app, &ctx, path, tl!("An agent saved this copy. Storage Craft gets the changes when you save it yourself."));
         }
-    } else if from.is_some_and(|from| linked(Path::new(from))) {
+    } else if from.is_some_and(|from| linked(Path::new(from)).is_some()) {
         say(app, &ctx, named(tl!("Saved {name} on this computer only. The file in Storage Craft is unchanged."), path), false);
     }
 }
@@ -542,6 +544,15 @@ fn document_at(app: &PhotocraftApp, path: &Path) -> Option<(photocraft_doc::DocI
 /// edits, and File › Save asks before it writes over the new contents.
 fn reload(app: &mut PhotocraftApp, ctx: &egui::Context, path: &Path) {
     let Some((doc, dirty)) = document_at(app, path) else { return };
+    // The file watcher may have shown this version already, and a second reload would be a second step to undo.
+    let text = path.to_string_lossy();
+    let now = app.services.file_stamp.as_ref().and_then(|stamp| stamp(&text));
+    if now.is_some() && now.as_ref() == app.disk_stamps.get(&doc).map(|(_, shown)| shown) {
+        if let Some(storage) = app.storage_craft.as_mut() {
+            storage.unshown.retain(|at| at != path);
+        }
+        return say(app, ctx, named(tl!("{name} now shows the latest version from Storage Craft"), path), false);
+    }
     if let Some(storage) = app.storage_craft.as_mut() {
         storage.unshown.retain(|at| at != path);
         storage.unshown.push(path.into());
@@ -550,7 +561,6 @@ fn reload(app: &mut PhotocraftApp, ctx: &egui::Context, path: &Path) {
         notice(app, ctx, path, tl!("A newer version was downloaded, but this document has unsaved changes. Use File › Revert to see it."));
         return;
     }
-    let text = path.to_string_lossy();
     match app.with_document(doc, |app| app.session.execute("file.revert", json!({})).map_err(|error| error.to_string())) {
         Ok(_) => {
             if let Some(st) = app.session.document_mut(doc) {

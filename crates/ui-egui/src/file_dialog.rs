@@ -408,7 +408,7 @@ impl PhotocraftApp {
         });
         let doc = doc.map(|st| st.doc.id);
         let mut request = PickRequest::folder("export");
-        if let Some(dir) = export_start_dir(Some(&self.session.prefs().export.last_folder), document_dir, folder_exists) {
+        if let Some(dir) = export_start_dir(self.last_export_folder().as_deref(), document_dir, folder_exists) {
             request = request.directory(dir);
         }
         self.ask_file(request, move |app, picked| {
@@ -422,6 +422,11 @@ impl PhotocraftApp {
             app.session.prefs.edit(|prefs| prefs.export.last_folder = path);
             Ok(exported)
         })
+    }
+
+    /// The folder of the last export, unless linked copies live there.
+    fn last_export_folder(&self) -> Option<String> {
+        Some(self.session.prefs().export.last_folder.clone()).filter(|dir| self.is_own_folder(Path::new(dir)))
     }
 
     /// Not the settings folder that holds Storage Craft's linked copies.
@@ -466,7 +471,7 @@ impl PhotocraftApp {
             // Successful opens and saves share the recent list across sessions. An untitled
             // document's export folder is independent of where Save As starts.
             let (remembered, fallback) = match kind {
-                SaveKind::Export | SaveKind::DeferredLegacyExport => (Some(self.session.prefs().export.last_folder.clone()), document_dir),
+                SaveKind::Export | SaveKind::DeferredLegacyExport => (self.last_export_folder(), document_dir),
                 SaveKind::SaveAs if self.session.active().is_some_and(|d| d.path.is_none()) => {
                     (last_used_dir(&self.ui.recent_files).filter(|dir| self.is_own_folder(Path::new(dir))), None)
                 }

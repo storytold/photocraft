@@ -31,6 +31,10 @@ fn app(options: Option<Options>) -> (H, Receiver<String>) {
                 photocraft_io::export(doc, path, &Default::default()).map(|r| (r.bytes, r.warnings)).map_err(|e| e.to_string())
             })),
             write: Some(Box::new(|path, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))),
+            file_stamp: Some(Box::new(|path: &str| {
+                let data = std::fs::metadata(path).ok()?;
+                Some(crate::FileStamp { len: data.len(), modified: data.modified().ok() })
+            })),
             ..Default::default()
         };
         PhotocraftApp::with_context(cc.egui_ctx.clone(), photocraft_engine::Session::new(), services)
@@ -209,6 +213,22 @@ fn a_download_that_ends_during_a_drag_waits_for_it() {
     mine.input_mut().events.push(button(false));
     until(&mut mine, "shown", |app| app.ui.status.contains("latest version"));
     assert!(red(&mine) < 0.01);
+
+    // The file watcher saw the new file too, but showing it is one step to undo.
+    for _ in 0..50 {
+        std::thread::sleep(Duration::from_millis(10));
+        mine.step();
+    }
+    mine.state_mut().run("edit.undo", json!({})).unwrap();
+    assert!(red(&mine) > 0.9);
+
+    // Save a Copy over the linked file is a save of it.
+    let link = mine.state().storage_craft.as_ref().unwrap().worker.snapshot().links[0].clone();
+    let app = mine.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    crate::view_cmds::write_copy(app, &doc, &link.path.to_string_lossy(), Default::default()).unwrap();
+    until(&mut mine, "copy sent", |app| idle(app) && app.storage_craft.as_ref().unwrap().worker.snapshot().links[0].version != link.version);
+    assert_eq!(server.versions(&link.file).len(), 3);
 }
 
 #[test]

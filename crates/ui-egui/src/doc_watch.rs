@@ -333,6 +333,7 @@ impl PhotocraftApp {
             || self.live_stroke.is_some()
             || self.ui.transform.is_some()
             || crate::cam_transform::active(self)
+            || crate::vector_ui::draft_unsaved(self)
             || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
     }
 
