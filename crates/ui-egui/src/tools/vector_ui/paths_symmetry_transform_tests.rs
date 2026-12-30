@@ -121,3 +121,14 @@ fn another_path_takes_over_the_open_box() {
     assert_eq!(source(&app), Some("Path 2"));
     assert!(in_box(&app) && app.ui.transform.as_ref().unwrap().id != first);
 }
+
+/// A path that cannot become the symmetry leaves the open box as it is.
+#[test]
+fn a_refused_path_keeps_the_open_box() {
+    let mut app = app(Tool::Brush);
+    make(&mut app, 0);
+    let first = app.ui.transform.as_ref().unwrap().id;
+    crate::symmetry_ui::make_from_panel(&mut app, "No such path");
+    assert_eq!(app.ui.transform.as_ref().map(|open| open.id), Some(first));
+    assert_eq!(source(&app), Some("Path 1"));
+}

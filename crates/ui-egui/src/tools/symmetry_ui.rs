@@ -149,13 +149,13 @@ pub(crate) fn unsupported_tool_alert(app: &mut PhotocraftApp, tool: Tool, mods: 
 /// With the Move tool, [`UNSUPPORTED_TOOL_ALERT`] comes first and its OK opens the box. Other tools that paint without
 /// symmetry were not measured and only make the symmetry.
 pub(crate) fn make_from_panel(app: &mut PhotocraftApp, name: &str) {
-    // A box still over the symmetry being replaced frames what is no longer there.
-    if in_box(app) {
-        crate::transform_tool::cancel(app);
-    }
     if let Err(e) = app.run("paint.symmetryFromPath", json!({"name": name})) {
         app.ui.status = e;
         return;
+    }
+    // A box still over the symmetry that was replaced frames what is no longer there.
+    if in_box(app) {
+        crate::transform_tool::cancel(app);
     }
     let asked = app.ui.tool == Tool::Move && crate::dialogs::alerts::alert_once(app, tl!(UNSUPPORTED_TOOL_ALERT), UNSUPPORTED_PATH_PREF).is_some();
     if !asked {
