@@ -123,6 +123,10 @@ fn the_menu_item_asks_for_one_file_starting_on_all_formats() {
     for name in ["a.gif", "a.webp", "a.tif", "a.mov", "a.MP4", "a.unknown", "plain"] {
         assert!(first_type_lists(request, name), "{name} is hidden when the dialog opens: {:?}", request.filters.first());
     }
+    // The macOS panel has no type menu and reads no `*`: it allows only the extensions named.
+    for ext in ["gif", "webp", "tif", "tiff"] {
+        assert!(request.filters.iter().any(|f| f.extensions.iter().any(|e| e == ext)), ".{ext} cannot be picked on macOS: {:?}", request.filters);
+    }
     // A second type narrows the list to footage.
     let footage: Vec<_> =
         request.filters.iter().skip(1).filter(|f| f.extensions.iter().any(|e| e == "mp4") && f.extensions.iter().any(|e| e == "mov")).collect();
@@ -215,15 +219,25 @@ fn the_frames_go_to_the_document_the_item_was_chosen_in() {
     // Another document becomes active while the dialog is open, as a script can make one.
     app.run("file.new", json!({"width": 8, "height": 8, "background": "white"})).unwrap();
     let other = app.active_doc_id().unwrap();
-    let other_before = state(&app);
-    // What the user selected there is theirs: they never left that document.
+    // What the user targets and selects there is theirs: they never left that document.
+    app.run("layer.layerMask.revealAll", json!({})).unwrap();
+    assert!(app.ui.mask_target, "a new mask is targeted");
+    app.run("path.set", json!({"name": "work", "path": {"subpaths": [{"closed": true, "knots": [[1, 1], [6, 1], [6, 6]]}]}})).unwrap();
+    app.ui.tool = crate::state::Tool::DirectSelection;
     app.ui.selected_path = Some("work".into());
+    app.sync_views();
+    let owner = crate::direct_select::Owner::current(&app);
+    app.ui.direct_selection =
+        crate::direct_select::DirectSelection { target: Some(crate::direct_select::PathRef::Work), anchors: vec![[0, 1]], owner, ..Default::default() };
+    let other_before = state(&app);
     app.poll_file_dialog();
     assert!(!app.ui.status_error, "{}", app.ui.status);
     assert_eq!(app.active_doc_id(), Ok(other), "the answer changed which document is active");
     assert_eq!(state(&app), other_before, "the frames went to the document that was active when the dialog was answered");
     app.sync_views();
     assert_eq!(app.ui.selected_path.as_deref(), Some("work"), "the import cleared the Paths panel selection of the document the user is in");
+    assert!(app.ui.mask_target && app.session.tools.mask_targeted, "the import dropped the mask target of the document the user is in");
+    assert_eq!(app.ui.direct_selection.anchors, vec![[0, 1]], "the import dropped the anchors selected in the document the user is in");
     app.refocus(asked_in).unwrap();
     assert_eq!(state(&app), (before.0 + 3, before.1 + 1), "one layer per frame in the document the item was chosen in");
 }

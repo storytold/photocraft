@@ -320,16 +320,19 @@ impl PhotocraftApp {
     }
 
     /// File › Import › Video Frames to Layers (#26744): ask for one file. All Formats comes first,
-    /// so the picker starts on it, then the footage types. The request names no folder of its own
-    /// after the first time: the file service starts it where the last file of this purpose was
-    /// picked, and before that in the folder of the most recent file. `then` gets the chosen path
-    /// (on the web, where there are no paths, the file's name).
+    /// so the picker starts on it, then the footage types. All Formats is every file, and also names
+    /// what File › Open reads: the macOS panel has no type menu and allows only the extensions the
+    /// request names. The request names no folder of its own after the first time: the file service
+    /// starts it where the last file of this purpose was picked, and before that in the folder of
+    /// the most recent file. `then` gets the chosen path (on the web, where there are no paths, the
+    /// file's name).
     pub(crate) fn ask_footage_file(&mut self, then: impl FnOnce(&mut Self, String) -> Result<Value, String> + 'static) -> Result<Value, String> {
         // The command reads a path, and a browser's picker answers with contents.
         if cfg!(target_arch = "wasm32") {
             return Err(tl!("Video Frames to Layers is unavailable on the web").to_string());
         }
-        let mut request = PickRequest::open(FOOTAGE_PURPOSE).filter(tl!("All Formats"), &["*"]).filter(tl!("Video"), FOOTAGE_EXTS);
+        let all_formats: Vec<&str> = std::iter::once("*").chain(filters::OPEN_EXTS.iter().copied()).collect();
+        let mut request = PickRequest::open(FOOTAGE_PURPOSE).filter(tl!("All Formats"), &all_formats).filter(tl!("Video"), FOOTAGE_EXTS);
         if let Some(dir) = last_used_dir(&self.ui.recent_files) {
             request = request.default_directory(dir);
         }
@@ -864,6 +867,35 @@ impl PhotocraftApp {
                 self.last_stroke_end = stroke_end;
             }
         }
+        result
+    }
+
+    /// [`Self::with_document`] for a `run` whose view sync must not reach the document the user is
+    /// in. The sync sees `id` become active and resets what a switch resets: the Paths panel
+    /// selection, mask targets, anchor selection, a Pen path or box not yet applied, and tool
+    /// options. The user did not switch, so when another document is active, the interface state
+    /// and the warp sessions are as they were once `run` returns.
+    pub(crate) fn with_unvisited_document<T>(&mut self, id: DocId, run: impl FnOnce(&mut Self) -> Result<T, String>) -> Result<T, String> {
+        if self.session.active().is_some_and(|d| d.doc.id == id) {
+            return run(self);
+        }
+        let ui = self.ui.clone();
+        let path_document = self.path_document.clone();
+        // What `run` itself would commit, end or drop on finding another document active.
+        self.ui.pen = None;
+        self.ui.text_edit = None;
+        self.ui.direct_selection = Default::default();
+        self.ui.type_transform = None;
+        self.ui.cam_transform = None;
+        let puppet = self.distort.puppet.take();
+        let perspective = self.distort.perspective.take();
+        let result = self.with_document(id, run);
+        self.ui = ui;
+        self.path_document = path_document;
+        self.distort.puppet = puppet;
+        self.distort.perspective = perspective;
+        // The engine's tool state follows the mask target of the user's document again.
+        self.sync_mask_targets();
         result
     }
 
