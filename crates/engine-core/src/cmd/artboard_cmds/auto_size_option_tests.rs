@@ -180,3 +180,31 @@ fn shrinkwrap_coupling_and_command_validation() {
     assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
     assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
 }
+
+/// Because switching Auto-size Canvas / Shrinkwrap adds no history step, Undo and Redo must
+/// preserve both flags rather than reverting them to the snapshot's values.
+#[test]
+fn undo_and_redo_preserve_non_history_options() {
+    let mut s = session(800, 600);
+    s.execute("layer.new.artboard", json!({"rect": [0, 0, 200, 200]})).unwrap();
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": false})).unwrap();
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas);
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas, "undo preserves Auto-size Canvas");
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "undo preserves Shrinkwrap");
+
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(!s.active().unwrap().doc.artboard_auto_size_canvas, "redo preserves Auto-size Canvas");
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save, "redo preserves Shrinkwrap");
+
+    // Turning Auto-size back on while Shrinkwrap stays off is also preserved across undo/redo.
+    s.execute(AUTO_SIZE_CANVAS_COMMAND, json!({"on": true})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert!(s.active().unwrap().doc.artboard_auto_size_canvas);
+    assert!(!s.active().unwrap().doc.artboard_shrinkwrap_on_save);
+}
