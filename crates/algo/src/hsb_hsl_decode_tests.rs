@@ -34,6 +34,8 @@ fn every_pure_hue_gives_the_measured_colour() {
     for (hue, want) in [(0, red), (42, yellow), (43, yellow), (85, green), (86, green), (128, cyan), (170, blue), (171, blue), (213, magenta), (214, magenta)] {
         assert_eq!(rgb[hue], want, "hue {hue}");
     }
+    // The measured ramp climbs by 5 to 11 levels a step, so a wrong number in it stands out.
+    assert!(rgb[..43].windows(2).all(|pair| (5..=11).contains(&(pair[1][1] - pair[0][1]))), "{:?}", &rgb[..43]);
     // Ten steps into each sixth of the turn: 65 on the way up, 65 from the end on the way down.
     for (hue, want) in [(10, [255, 65, 0]), (75, [65, 255, 0]), (96, [0, 255, 65]), (160, [0, 65, 255]), (181, [65, 0, 255]), (246, [255, 0, 65])] {
         assert_eq!(rgb[hue], want, "hue {hue}");
