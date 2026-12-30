@@ -114,6 +114,15 @@ fn an_explicit_center_or_no_request_keeps_the_selection() {
     assert_eq!(selection_bounds(&s), Some(photocraft_geom::Rect::new(300, 200, 380, 280)));
 }
 
+/// A rectangle built from two marquees has no recorded bounds: its pixels are read, and it counts the same.
+#[test]
+fn a_rectangle_made_of_two_marquees_is_centred_on_too() {
+    let mut s = session(Some(json!({"width": 40})));
+    s.execute("select.rect", json!({"x": 340, "y": 200, "width": 40, "height": 80, "mode": "add"})).unwrap();
+    assert_eq!(s.active().unwrap().doc.selection.as_ref().unwrap().readable_solid_selection(), None);
+    assert_eq!(place(&mut s, 100, 60, menu()), [290.0, 210.0, 390.0, 270.0]);
+}
+
 /// A selection that isn't a hard-edged rectangle (not measured) leaves the place as it was:
 /// centred on the canvas, the selection kept.
 #[test]

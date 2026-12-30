@@ -107,10 +107,9 @@ fn cancelling_the_place_keeps_the_selection() {
 /// A desktop drop carries a path. A larger image keeps its size, and one larger than the document is fitted to it.
 #[test]
 fn a_dropped_path_is_centred_on_the_selection_at_its_own_size() {
-    let dir = std::env::temp_dir().join(format!("photocraft-drop-selection-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
     for (w, h, fits) in [(300, 200, true), (3000, 2000, false)] {
-        let path = dir.join(format!("{w}.png"));
+        let path = dir.path().join(format!("{w}.png"));
         std::fs::write(&path, png(w, h)).unwrap();
         let mut app = app();
         select(&mut app);
@@ -125,7 +124,6 @@ fn a_dropped_path_is_centred_on_the_selection_at_its_own_size() {
         assert_eq!((r.width(), r.height()) == (w, h), fits, "{w} x {h}: {r:?}");
         assert!(r.width() > SELECTION.width() && r.width() <= 800, "not scaled to the selection: {r:?}");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Without a selection, and in the cases that weren't measured, a drop is centred as before and the selection stays.
