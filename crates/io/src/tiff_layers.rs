@@ -32,16 +32,9 @@ use crate::{ExportOptions, ExportResult, ImportResult, IoError};
 /// pixels are opaque over the canvas: the Index layer holds clear pixels under that lock, and a flat
 /// TIFF would lose them. Any other document is not scanned.
 pub fn would_write_layers(doc: &Document) -> bool {
-    let background = single_layer(doc).is_some_and(|s| {
-        doc.layers.first().is_some_and(|l| l.locks.transparency)
-            && (!has_transparent_entry(doc) || !s.format().alpha || crate::flat::opaque_surface(s, doc.bounds()))
-    });
+    let background = single_layer(doc)
+        .is_some_and(|s| doc.layers.first().is_some_and(|l| l.locks.transparency) && !crate::palette_map::index_layer_has_transparency(doc, s));
     !background
-}
-
-/// An Indexed Color document whose colour table has a transparent entry: its one layer is the Index layer.
-fn has_transparent_entry(doc: &Document) -> bool {
-    doc.mode == ColorMode::Indexed && doc.color_table.as_ref().is_some_and(|table| table.transparent.is_some())
 }
 
 /// `true` when a TIFF of `doc` keeps all of its layers: it has none, or nothing beyond a
@@ -432,14 +425,11 @@ pub(crate) fn export_layered(doc: &Document, opts: &ExportOptions, ctl: &photocr
     let plain;
     let doc = if matches!(doc.mode, ColorMode::Indexed | ColorMode::Bitmap | ColorMode::Duotone) {
         let mut converted = Document { mode: doc.pixel_format().mode, ..doc.clone() };
-        // The Index layer's locks are automatic and belong to Indexed Color only (leaving the mode frees them): the
-        // RGB layer keeps its clear pixels, not the locks.
-        if has_transparent_entry(doc)
+        // A layered TIFF writes the Index layer as RGB even if its pixels are opaque.
+        if crate::palette_map::has_transparent_entry(doc)
             && let Some(layer) = converted.layers.first_mut()
         {
-            layer.locks.transparency = false;
-            layer.locks.position = false;
-            layer.locks.artboard = false;
+            layer.locks = crate::palette_map::index_layer_locks_for_rgb(layer.locks);
         }
         plain = converted;
         warnings.push(format!("{:?} document written as {:?}", doc.mode, plain.mode));
