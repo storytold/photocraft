@@ -304,6 +304,21 @@ fn leading_rule(app: &PhotocraftApp, id: &str) -> Option<bool> {
     None
 }
 
+/// Whether the active document has a file and no change to it, so that File › Revert has nothing to do (#29981). A
+/// recorded or scripted Revert still runs then.
+pub(crate) fn revert_changes_nothing(app: &PhotocraftApp) -> bool {
+    let Some(st) = app.session.active() else { return false };
+    st.path.is_some() && !st.is_dirty() && crate::transform_tool::unsaved_transform(app) != Some(st.doc.id)
+}
+
+/// The reason for a Revert greyed only for want of a change while the document's file is gone: it names the file, as the
+/// refusal of an enabled Revert does (#30124). It reads the disk, so never call it while something draws.
+pub(crate) fn missing_file_refusal(app: &PhotocraftApp, id: &str) -> Option<String> {
+    let held = || crate::crop_ui::blocks(app, id) || crate::retouch_ui::wait::blocks(app, id);
+    let greyed = id == "file.revert" && !held() && app.session.is_enabled(id) && revert_changes_nothing(app);
+    greyed.then(|| photocraft_engine::file_cmds::revert_refusal(&app.session)).flatten()
+}
+
 /// Undo, Redo and the like while a Free Transform box, a pending crop or a dropped patch's box is open: the open one
 /// answers for `id`, else `None`.
 fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
@@ -314,10 +329,26 @@ fn open_box_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
 }
 
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> bool {
+    is_enabled_outside_the_menu(app, id) && !image_menu_greyed_by_type_edit(app, id)
+}
+
+/// [`is_enabled`] without the Image menu's greying while type is being edited (#30411), for a control outside the menu
+/// that runs an Image command: the Measurement Log's Record Measurements button keeps today's state (not measured).
+pub(crate) fn is_enabled_outside_the_menu(app: &PhotocraftApp, id: &str) -> bool {
     can_run(app, id)
         && !crate::view_cmds::nothing_to_correct(app, id)
         && !crate::enable_rules::layer_mask_menu_blocks(app, id)
         && !(id == "file.save" && nothing_to_save(app, || own_file_moved_on(app)))
+}
+
+/// While a type layer is being edited the Image menu is greyed, all but Canvas Size, as in the reference (#30411). Only
+/// in the document being edited: an edit left open in another document greys nothing here
+/// ([`crate::enable_rules::editing_here`]). Only the menu's rows: a shortcut and a direct call still run as before, as
+/// [`can_run`] says (not measured). On macOS the rows are laid out without their key equivalents then, so the press still reaches the app (`native_menu`).
+pub(crate) fn image_menu_greyed_by_type_edit(app: &PhotocraftApp, id: &str) -> bool {
+    id != "image.canvasSize"
+        && crate::enable_rules::editing_here(app)
+        && crate::menu_catalog::CATALOG.iter().any(|row| row.3 == id && row.0.first() == Some(&"Image"))
 }
 
 /// Whether the active document has nothing File › Save would write: a new document nobody changed (#26071), or one
@@ -410,10 +441,11 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         return true;
     }
     // Pattern Preview is greyed in a document with artboards (#32399). While it is on it can still be turned off there.
-    if id == "view.patternPreview" && !app.ui.view.pattern_preview && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
+    if id == "view.patternPreview" && !crate::view_cmds::pattern_preview_on(app) && app.session.active().is_some_and(|st| st.doc.has_artboards()) {
         return false;
     }
-    // Rulers, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551).
+    // Rulers, Snap, Flip Horizontal, Pattern Preview, Extras and Pixel Aspect Ratio are greyed with no document open (#19551,
+    // #32394).
     if crate::view_cmds::needs_document(id) && id != crate::canvas::compare_split::COMMAND {
         return app.session.active().is_some();
     }
@@ -480,6 +512,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
             app.session.active().is_some() && app.services.export.is_some()
         }
         crate::dialogs::save_all::COMMAND => crate::dialogs::save_all::enabled(app),
+        "file.revert" => app.session.is_enabled(id) && !revert_changes_nothing(app),
         i if i.starts_with("window.toggle.") => true,
         "window.togglePanels" => true,
         // With one document open the key stays quiet, as in Photoshop, rather than reporting why.
@@ -491,7 +524,7 @@ pub(crate) fn is_enabled_after_transform(app: &PhotocraftApp, id: &str) -> bool 
         i if proof_preset(i).is_some() => app.session.active().is_some(),
         // "Custom…" is the full Proof Setup dialog.
         "view.proofSetup.custom" => app.session.active().is_some(),
-        "view.rulers" | "view.snap" | "view.lockGuides" => true,
+        "view.rulers" | "view.lockGuides" => true,
         "view.editSelectedGuides" | "view.clearSelectedGuides" => crate::guide_select::selected(app).is_some(),
         "edit.cut" | "edit.copy" if app.ui.text_edit.is_some() => crate::type_tool::selected_range(app).is_some(),
         "select.all" if app.ui.text_edit.is_some() => true,
@@ -765,6 +798,10 @@ pub(super) fn translated_menu_label(lang: crate::i18n::Lang, id: &str, label: &s
     if id == "edit.fade" {
         return translated_fade_label(lang, label);
     }
+    // The name of the filter it repeats, as the filter's own entry reads (#30205).
+    if id == "filter.lastFilter" && label != LAST_FILTER {
+        return translated_last_filter_name(lang, label);
+    }
     // The command's own translation names Free Transform; Free Transform Points is the label's (#16902).
     if id == "edit.freeTransform" && label == super::items::FREE_TRANSFORM_POINTS {
         return crate::i18n::tr(lang, label).to_string();
@@ -783,6 +820,36 @@ pub(super) fn translated_fade_label(lang: crate::i18n::Lang, label: &str) -> Str
     match label.strip_prefix("Fade ").and_then(|l| l.strip_suffix('…')) {
         Some(step) => crate::i18n::tr_id(lang, "edit.fade", "Fade…").replace('…', &format!(" {step}…")),
         None => crate::i18n::tr_id(lang, "edit.fade", label).to_string(),
+    }
+}
+
+/// Filter › Last Filter's own label, before any filter has run.
+const LAST_FILTER: &str = "Last Filter";
+
+/// The filter Last Filter repeats, as its entry reads in English (#30205): the filter's name without its ellipsis
+/// ("Gaussian Blur", "Filter Gallery"), or "Last Filter" before any filter has run.
+pub(super) fn last_filter_name(app: &crate::PhotocraftApp) -> String {
+    photocraft_engine::filters::last_filter(&app.session)
+        .and_then(|(id, _)| photocraft_engine::commands::find(&id))
+        .map_or_else(|| LAST_FILTER.into(), |spec| spec.label.trim_end_matches('…').to_string())
+}
+
+/// The English filter `name` of the Last Filter entry in `lang`: the label of the filter's command, translated by the
+/// command id (so a name without an ellipsis, like Clouds, and an `@id`-only entry translate too), without its ellipsis.
+fn translated_last_filter_name(lang: crate::i18n::Lang, name: &str) -> String {
+    let spec = photocraft_engine::command_specs().iter().find(|spec| spec.id.starts_with("filter.") && spec.label.trim_end_matches('…') == name);
+    match spec {
+        Some(spec) => crate::i18n::tr_id(lang, spec.id, spec.label).trim_end_matches('…').to_string(),
+        None => crate::i18n::tr(lang, name).to_string(),
+    }
+}
+
+/// Filter › Last Filter's label as the menus show it, translated (#30205). The selection right-click menu shows the same.
+pub fn last_filter_label(app: &crate::PhotocraftApp) -> String {
+    let lang = crate::i18n::current();
+    match last_filter_name(app).as_str() {
+        LAST_FILTER => crate::i18n::tr_id(lang, "filter.lastFilter", LAST_FILTER).to_string(),
+        name => translated_last_filter_name(lang, name),
     }
 }
 

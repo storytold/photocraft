@@ -106,7 +106,7 @@ jobs:
 
       - name: Cache xwin Windows SDK
         id: xwin-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/xwin
           key: xwin-${{ env.XWIN_VERSION }}-sdk-${{ env.XWIN_SDK_VERSION }}-crt-${{ env.XWIN_CRT_VERSION }}-x86_64-msvc
@@ -150,6 +150,12 @@ jobs:
               echo "SCCACHE_GHA_VERSION=v2-xwin" >> "$GITHUB_ENV"
             fi
           fi
+
+      # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
+      # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
+      - name: Add swap
+        if: ${{ !inputs.use_k8s }}
+        uses: storytold/craft-common-actions/actions/add-swap@main
 
       - name: Cross-compile Windows test archive
         env:
@@ -236,7 +242,7 @@ jobs:
 
       - name: Cache xwin Windows SDK
         id: xwin-cache
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /tmp/xwin
           key: xwin-${{ env.XWIN_VERSION }}-sdk-${{ env.XWIN_SDK_VERSION }}-crt-${{ env.XWIN_CRT_VERSION }}-x86_64-msvc
@@ -280,6 +286,12 @@ jobs:
               echo "SCCACHE_GHA_VERSION=v2-xwin" >> "$GITHUB_ENV"
             fi
           fi
+
+      # A build of nearly every crate can use up a hosted runner's memory, and the runner then shuts
+      # down mid-build (exit 143). Not on the cluster runners, whose containers can't add swap.
+      - name: Add swap
+        if: ${{ !inputs.use_k8s }}
+        uses: storytold/craft-common-actions/actions/add-swap@main
 
       - name: Run Windows Clippy on Linux
         env:

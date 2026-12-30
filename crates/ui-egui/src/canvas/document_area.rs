@@ -74,6 +74,8 @@ pub(crate) fn each_pass(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     crate::gradient_ui::live_overlay::prune_shared_selections(app);
     retain_gpu_documents(app);
+    // A Move drag's finished snapshot render, taken once for every view of the document (before any is prepared).
+    crate::move_ui::collect_snapshot(app, ctx);
     publish_shown(app);
     crate::transform_tool::poll_preview(app, ctx);
     crate::cas_transform::tick(app, ctx);
@@ -537,6 +539,10 @@ mod status_bar_split_panes_tests;
 #[cfg(test)]
 #[path = "arrange_new_window_tab_tests.rs"]
 mod arrange_new_window_tab_tests;
+
+#[cfg(test)]
+#[path = "flip_active_view_tests.rs"]
+mod flip_active_view_tests;
 
 #[cfg(test)]
 #[path = "close_command_one_view_tests.rs"]

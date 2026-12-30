@@ -11,7 +11,7 @@
 //! Patterns are referenced by `"pattern": id | name` (document first, then library).
 
 use photocraft_color::{ColorMode, PixelFormat};
-use photocraft_doc::{Color, Document, Fill, Layer, LayerContent, Pattern, Rect};
+use photocraft_doc::{BlendMode, Color, Document, Fill, LabelColor, Layer, LayerContent, Pattern, Rect};
 use photocraft_raster::Surface;
 use serde_json::{Value, json};
 
@@ -597,9 +597,10 @@ fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let i = library_index(s, cmd, p)?;
     let id = s.patterns.items[i].id.clone();
     s.patterns.items[i].name = name.clone();
-    // A copy stored in the document is renamed too (a document edit, so undoable).
-    if s.active().is_some_and(|d| d.doc.patterns.iter().any(|q| q.id == id)) {
-        s.edit("Rename Pattern", |doc, _| {
+    // A copy stored in the document is renamed too, as the reference does it: no History step (#31586), but the
+    // document is modified, so closing it asks to save.
+    if s.active().is_some_and(|st| st.doc.patterns.iter().any(|q| q.id == id)) {
+        s.edit_with("Rename Pattern", false, |doc, _| {
             for q in doc.patterns.iter_mut().filter(|q| q.id == id) {
                 q.name = name.clone();
             }
@@ -659,6 +660,63 @@ pub fn placement(cmd: &str, p: &Value) -> Result<(f32, f32, bool, (f32, f32))> {
     Ok(((scale / 100.0).clamp(0.01, 10.0), angle, p.get("link").and_then(Value::as_bool).unwrap_or(true), phase))
 }
 
+/// Optional New Layer properties. An omitted property keeps the existing behavior, including
+/// the name, opacity, blend mode and label of an empty pixel layer that is reused.
+struct PatternLayerProps<'a> {
+    name: Option<&'a str>,
+    label: Option<LabelColor>,
+    blend: Option<BlendMode>,
+    opacity: Option<f32>,
+    clipped: bool,
+}
+
+impl<'a> PatternLayerProps<'a> {
+    fn parse(doc: &Document, p: &'a Value) -> Result<Self> {
+        use crate::pattern_fill_cmds::CREATE;
+        let get = |key| p.get(key).filter(|v| !v.is_null());
+        let name = get("name").map(|v| v.as_str().ok_or_else(|| bad(CREATE, "`name` must be a string"))).transpose()?.filter(|n| !n.trim().is_empty());
+        let label = get("labelColor")
+            .map(|v| v.as_str().and_then(LabelColor::from_id).ok_or_else(|| bad(CREATE, "`labelColor` must be a layer color id")))
+            .transpose()?;
+        let blend = get("mode")
+            .map(|v| {
+                v.as_str()
+                    .and_then(crate::commands::parse_blend)
+                    .filter(|mode| *mode != BlendMode::PassThrough)
+                    .ok_or_else(|| bad(CREATE, "`mode` must be a layer blend mode"))
+            })
+            .transpose()?;
+        if let Some(blend) = blend {
+            crate::pixel_fill::check_layer_mode_available(CREATE, doc, blend)?;
+        }
+        let opacity = get("opacity")
+            .map(|v| v.as_f64().filter(|o| (0.0..=1.0).contains(o)).map(|o| o as f32).ok_or_else(|| bad(CREATE, "`opacity` must be a number from 0 to 1")))
+            .transpose()?;
+        let clipped = get("clipped").map(|v| v.as_bool().ok_or_else(|| bad(CREATE, "`clipped` must be true or false"))).transpose()?.unwrap_or(false);
+        Ok(Self { name, label, blend, opacity, clipped })
+    }
+
+    fn apply(&self, layer: &mut Layer) {
+        if let Some(label) = self.label {
+            layer.label = label;
+        }
+        if let Some(blend) = self.blend {
+            layer.blend = blend;
+        }
+        if let Some(opacity) = self.opacity {
+            layer.opacity = opacity;
+        }
+    }
+}
+
+/// Check the new properties before dispatch can settle a floating selection.
+pub(crate) fn precheck_fill_props(s: &Session, p: &Value) -> Result<()> {
+    if let Some(st) = s.active() {
+        PatternLayerProps::parse(&st.doc, p)?;
+    }
+    Ok(())
+}
+
 /// The edit of `layer.newFillLayer.pattern`: a Pattern Fill layer of `pat` placed as `p` asks,
 /// above `active`. The Pattern Fill dialog previews it on a copy of the document.
 pub(crate) fn insert_fill_layer(
@@ -668,19 +726,27 @@ pub(crate) fn insert_fill_layer(
     p: &Value,
     default_mask: bool,
 ) -> Result<photocraft_doc::LayerId> {
-    let l = build_fill_layer(doc, pat, p, default_mask)?;
+    let props = PatternLayerProps::parse(doc, p)?;
+    let mut l = build_fill_layer(doc, pat, p, default_mask)?;
+    if let Some(name) = props.name {
+        l.name = name.to_owned();
+    }
+    props.apply(&mut l);
+    l.clipped = props.clipped;
     // Like Photoshop, an empty pixel layer selected becomes the fill layer instead of getting one
-    // above it; it keeps its place, opacity and blending, and a name the user gave it.
-    if let Some(id) = *active
-        && crate::layer_place::is_empty_pixel_layer(doc, id)
-    {
+    // above it; its properties stay as they were unless explicitly supplied.
+    if let Some(id) = reused_layer(doc, *active).map(|l| l.id) {
         let target = doc.layer_mut(id).ok_or(EngineError::NoLayer(id))?;
-        if is_default_layer_name(&target.name) {
+        if props.name.is_some() || is_default_layer_name(&target.name) {
             target.name = l.name;
         }
+        props.apply(target);
         target.content = l.content;
         target.mask = l.mask;
         target.vector_mask = l.vector_mask;
+        if props.clipped {
+            crate::clip_group::settle(doc, &[id], &Default::default(), true);
+        }
         return Ok(id);
     }
     let id = crate::layer_place::insert_new(doc, *active, l, crate::layer_place::Place::Auto);
@@ -755,8 +821,15 @@ fn origin_phase(doc: &Document, l: &mut Layer) {
     }
 }
 
+/// The layer a new Pattern Fill takes over instead of adding one above `active`: an empty pixel layer. Its name (unless
+/// [`is_default_layer_name`]), label, blend mode and opacity stay as they are unless the creation params give them.
+pub fn reused_layer(doc: &Document, active: Option<photocraft_doc::LayerId>) -> Option<&Layer> {
+    let id = active.filter(|id| crate::layer_place::is_empty_pixel_layer(doc, *id))?;
+    doc.layer(id)
+}
+
 /// A name new layers get ("Layer 3"), so not one the user chose.
-fn is_default_layer_name(name: &str) -> bool {
+pub fn is_default_layer_name(name: &str) -> bool {
     name.strip_prefix("Layer ").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
@@ -938,7 +1011,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Pattern…",
             menu: &["Layer", "New Fill Layer"],
             shortcut: None,
-            params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask)}"##,
+            params: r##"{"pattern":id|name?=first library pattern,"patternName":name? (then `pattern` is an id; the name is used when no pattern has that id),"scale":1..1000=100,"angle":deg=0,"link":bool=true,"phase":[x,y]?,"path":"work"|saved path name|{…path}? (the active path: becomes the vector mask; else the selection is the layer mask),"name":str?,"labelColor":layer color id?,"mode":blend mode?,"opacity":0..1?,"clipped":bool?}"##,
             enabled: new_fill_layer_enabled,
             journal: true,
             run: new_fill_layer,
@@ -1131,5 +1204,13 @@ mod pattern_fill_indexed_bitmap_tests;
 mod define_empty_area_tests;
 
 #[cfg(test)]
+#[path = "pattern_rename_history_tests.rs"]
+mod pattern_rename_history_tests;
+
+#[cfg(test)]
 #[path = "pattern_name_length_tests.rs"]
 mod pattern_name_length_tests;
+
+#[cfg(test)]
+#[path = "pattern_fill_layer_props_tests.rs"]
+mod pattern_fill_layer_props_tests;

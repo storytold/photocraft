@@ -2,14 +2,14 @@
 //! and Close Tab Group after these rows (the registry entry's `closing_rows_only`).
 //!
 //! Default, East Asian and Middle Eastern Features are the commands of Type › Language Options, with its check: one
-//! choice for the whole app, not one per layer. The other rows have no command yet: they are greyed, with the fixed
-//! checks of a new text layer in the reference application. A row becomes live by leaving [`GREYED`] and getting its
-//! state and, in the registry entry, its run.
+//! choice for the whole app, not one per layer. Justification... and Hyphenation... open their dialogs. The other rows
+//! have no command yet: they are greyed, with the fixed checks of a new text layer in the reference application. A row
+//! becomes live by leaving [`GREYED`] and getting its state and, in the registry entry, its run.
 
 use craft::ui::menu::PanelRow;
-use craft::ui::runtime::commands::{CommandRef, CommandState};
+use craft::ui::runtime::commands::{CommandRef, CommandSet as _, CommandState};
 
-use super::PhotocraftApp;
+use super::{PhotocraftApp, justification_dialog};
 
 /// The Paragraph panel menu's own commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, craft::ui::contract::CommandSet)]
@@ -43,12 +43,10 @@ use ParagraphMenuCommand as P;
 const FEATURES: [&str; 3] = ["type.languageOptions.defaultFeatures", "type.languageOptions.eastAsianFeatures", "type.languageOptions.middleEasternFeatures"];
 
 /// The rows without a command yet, with their check; the plain actions have none.
-const GREYED: [(P, Option<bool>); 10] = [
+const GREYED: [(P, Option<bool>); 8] = [
     (P::RomanHangingPunctuation, Some(false)),
     (P::TopToTopLeading, Some(false)),
     (P::BottomToBottomLeading, Some(true)),
-    (P::Justification, None),
-    (P::Hyphenation, None),
     (P::LatinAndEastAsianLayout, Some(false)),
     (P::WorldReadyLayout, Some(true)),
     (P::SingleLineComposer, Some(true)),
@@ -94,12 +92,24 @@ pub(crate) fn source_states(app: &PhotocraftApp, name: &'static str) -> std::syn
     let features = FEATURES.map(|id| crate::view_cmds::checked(app, id).unwrap_or(false));
     crate::app::framework::derived_states(app, name, &features, || {
         let live = FEATURES.into_iter().zip(features).map(|(id, on)| (CommandRef::new(id), CommandState::new().checked(on)));
+        let justification = (CommandRef::from(P::Justification), CommandState::new());
         let greyed = GREYED.into_iter().map(|(c, on)| {
             let state = CommandState::new().enabled(false);
             (CommandRef::from(c), if let Some(on) = on { state.checked(on) } else { state })
         });
-        live.chain(greyed).collect()
+        let hyphenation = (CommandRef::from(P::Hyphenation), CommandState::new());
+        live.chain([justification, hyphenation]).chain(greyed).collect()
     })
+}
+
+/// Runs a fired command of the Paragraph menu; false for another set's command.
+pub(crate) fn run_fired(app: &mut PhotocraftApp, ctx: &egui::Context, command: &CommandRef) -> bool {
+    let Some(P::Justification) = P::from_ref(command) else { return super::hyphenation_dialog::run_fired(app, ctx, command) };
+    if let Err(e) = justification_dialog::open(app) {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+    true
 }
 
 #[cfg(test)]
