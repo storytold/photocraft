@@ -349,8 +349,8 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             "Create Clipping Mask",
             ["Layer"],
             Some("Cmd+Alt+G"),
-            r##"{"layer":id?} (no layer: every selected layer but the lowest clips to the layer below it)"##,
-            has_layer,
+            r##"{"layer":id?} (named layer: clips just that layer. Missing or null layer: clips the selection, with the lowest selected layer as the base when several layers are selected)"##,
+            can_create_clipping_mask,
             |s, p| set_clipped(s, p, true)
         ),
         cmd!(
@@ -363,6 +363,68 @@ fn order_and_clipping() -> Vec<CommandSpec> {
             |s, p| set_clipped(s, p, false)
         ),
     ]
+}
+
+/// The menu checks the selection, as it passes no params.
+fn can_create_clipping_mask(s: &Session) -> std::result::Result<(), String> {
+    create_clip_refusal(s, &Value::Null)
+}
+
+/// Create Clipping Mask checks the named layer when supplied, or the selection otherwise (#30561).
+/// A single target cannot be the Background, a group or artboard without a frame, or the bottom
+/// layer inside a group. Multiple selected layers must be adjacent siblings. Adjacent selections
+/// with a group among them were not measured and keep today's behaviour.
+pub(crate) fn create_clip_refusal(s: &Session, p: &Value) -> std::result::Result<(), String> {
+    let st = s.active().ok_or("no document open")?;
+    let named;
+    let targets = if p.get("layer").is_some_and(|layer| !layer.is_null()) {
+        named = layer_param(s, p).map_err(|e| e.to_string())?;
+        std::slice::from_ref(&named)
+    } else {
+        has_layer(s)?;
+        st.selected_layers()
+    };
+    match targets {
+        [] => Err("no active layer".into()),
+        [id] => {
+            let Some(layer) = st.doc.layer(*id) else { return Err(format!("no layer {}", id.0)) };
+            if st.doc.is_background(*id) {
+                return Err("the Background cannot be clipped".into());
+            }
+            if matches!(layer.content, LayerContent::Group(_)) && layer.frame.is_none() {
+                return Err("a group cannot be clipped".into());
+            }
+            let Some(path) = st.doc.path_of(*id) else { return Err("no active layer".into()) };
+            if path.len() > 1 && path.last() == Some(&0) {
+                return Err("nothing lies below this layer in its group".into());
+            }
+            Ok(())
+        }
+        many => {
+            if !are_adjacent_siblings(&st.doc, many) {
+                return Err("selected layers must be adjacent to create a clipping mask".into());
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `selected` (ordered depth-first, bottom-to-top) are consecutive siblings in the same
+/// parent list.
+fn are_adjacent_siblings(doc: &Document, selected: &[LayerId]) -> bool {
+    let mut paths = selected.iter().map(|&id| doc.path_of(id));
+    let Some(Some(first)) = paths.next() else { return false };
+    let Some((&first_idx, parent)) = first.split_last() else { return false };
+    let mut prev_idx = first_idx;
+    for path in paths {
+        let Some(path) = path else { return false };
+        let Some((&idx, p)) = path.split_last() else { return false };
+        if p != parent || idx != prev_idx.saturating_add(1) {
+            return false;
+        }
+        prev_idx = idx;
+    }
+    true
 }
 
 /// Layer mask commands.
