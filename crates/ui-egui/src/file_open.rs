@@ -869,10 +869,6 @@ impl PhotocraftApp {
                 DropPlace::At { source, target } => (*source, Some(target)),
                 next => (next, None),
             };
-            let mut params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
-            if let Some(centre) = drop_centre(self, &next, target) {
-                params["viewportCenter"] = serde_json::json!(centre);
-            }
             // Split PDF drops into pages, keeping every page on the same artboard.
             // A frame takes a single image. Bytes tagged Canvas came from the Place dialog.
             let canvas_drop = match &next {
@@ -884,6 +880,10 @@ impl PhotocraftApp {
                 Some(pages) => DropPlace::Pages { source: Box::new(next), pages },
                 None => next,
             };
+            let mut params = target.map_or_else(|| serde_json::json!({}), CanvasDropTarget::place_params);
+            if let Some(centre) = drop_centre(self, &next, target) {
+                params["viewportCenter"] = serde_json::json!(centre);
+            }
             let (name, placed) = match next {
                 DropPlace::At { .. } => {
                     self.failed(tl!("Invalid nested file drop").into());
@@ -1175,6 +1175,8 @@ fn drop_centre(app: &PhotocraftApp, source: &DropPlace, target: Option<CanvasDro
     }
     match target {
         Some(CanvasDropTarget::Canvas) => shown_part_centre(app),
+        // The pages of a PDF never fill the active layer's frame.
+        None if matches!(source, DropPlace::Pages { .. }) => shown_part_centre(app),
         None => visible_canvas_centre(app),
         Some(CanvasDropTarget::Frame(_) | CanvasDropTarget::Artboard(_)) => None,
     }
