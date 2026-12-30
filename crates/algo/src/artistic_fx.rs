@@ -662,7 +662,8 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::NotePaper => 3,
         F::Photocopy => gs(photocopy_sigma(g("detail"))),
         F::Plaster => gs(0.5 + g("smoothness") * 0.8) + gs(1.5) + 2,
-        F::Stamp => gs(0.3 + g("smoothness") * 0.3),
+        // The blurs can read a hidden pixel whose colour came from another full spread away.
+        F::Stamp => 2 * stamp_spread(stamp_smoothing_sigma(g("smoothness"))),
         F::TornEdges => gs(torn_edges_sigma(g("smoothness"))),
         F::WaterPaper => 2 * (fiber_length(e) / 6.0) as i32 + 2,
         // Twice: hidden pixels within one spread take their colour from up to one spread further.
@@ -672,6 +673,17 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // The nearest cell point is at most 0.9 * sqrt(2) of the spacing away.
         F::StainedGlass => (glass_cell(e) * 1.3).ceil() as i32 + 2,
     }
+}
+
+const STAMP_EDGE_SIGMA: f32 = 3.8;
+
+fn stamp_smoothing_sigma(smoothness: f32) -> f32 {
+    2.15 + (smoothness - 1.0).max(0.0) * 0.075
+}
+
+/// How far Stamp carries tone through both blurs.
+fn stamp_spread(smoothing_sigma: f32) -> i32 {
+    gs(STAMP_EDGE_SIGMA) + gs(smoothing_sigma)
 }
 
 /// How far Glowing Edges carries one pixel into another: the blur and the edge window.
@@ -2177,12 +2189,39 @@ fn apply_sketch(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx: &Ctx) ->
             }
         }
         F::Stamp => {
-            let bal = g("lightDarkBalance") / 50.0;
-            let mut l = win.c.iter().map(channel_mean).collect::<Vec<f32>>();
-            blur1(&mut l, w, h, 0.3 + g("smoothness") * 0.3);
+            let sm = g("smoothness").max(1.0);
+            let t = ((sm - 1.0) / 49.0).clamp(0.0, 1.0);
+            let s_sm = stamp_smoothing_sigma(sm);
+            let k = 2.15 - 1.45 * t.powf(0.7);
+            let fl = -1.20;
+            let thr_mid = (79.5 - 9.5 * t) / 255.0;
+            let b = (g("lightDarkBalance") / 50.0).clamp(0.0, 1.0);
+            // Only Balance 0 sits below the score floor (all Background); any higher setting keeps
+            // the threshold just above 0 so flat black stays Foreground.
+            let thr = if b <= 0.0 {
+                fl - 0.05
+            } else if b <= 0.05 {
+                0.01
+            } else if b <= 0.5 {
+                0.01 + (thr_mid - 0.01) * ((b - 0.05) / 0.45)
+            } else {
+                thr_mid + (0.996 - thr_mid) * ((b - 0.5) / 0.5)
+            };
+            let l: Vec<f32> = if hidden.contains(&true) {
+                let mut src_c = win.c.clone();
+                bleed_into_hidden(&mut src_c, hidden, w, h, stamp_spread(s_sm));
+                src_c.iter().map(channel_mean).collect()
+            } else {
+                win.c.iter().map(channel_mean).collect()
+            };
+            let mut wide = l.clone();
+            blur1(&mut wide, w, h, STAMP_EDGE_SIGMA);
+            // Pull darker sides down along lighter neighbours so edges outline without shifting flat light areas.
+            let mut score: Vec<f32> = l.iter().zip(&wide).map(|(&v, &bw)| (v - k * (bw - v).max(0.0).sqrt()).max(fl)).collect();
+            blur1(&mut score, w, h, s_sm);
             for i in 0..win.c.len() {
                 // Smooth the shapes without introducing colors between the ink and paper.
-                win.c[i] = if l[i] < bal { fg } else { bg };
+                win.c[i] = if score[i] < thr { fg } else { bg };
             }
         }
         F::TornEdges => {

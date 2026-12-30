@@ -86,6 +86,8 @@ mod filter_gallery_sprayed_strokes_tests;
 #[cfg(test)]
 mod filter_gallery_stained_glass_cells_tests;
 #[cfg(test)]
+mod filter_gallery_stamp_tests;
+#[cfg(test)]
 mod filter_gallery_torn_edges_tests;
 mod fxutil;
 mod gallery;
