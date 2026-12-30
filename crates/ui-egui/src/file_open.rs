@@ -296,6 +296,54 @@ fn footage_read_reason(path: &str, error: &EngineError) -> Option<String> {
     Some(reason.replace(&format!("“{path}”"), "the file"))
 }
 
+/// Whether an import failed over the file's format or data: the reader that gave up names itself first. A file that is
+/// only too large or nested too deeply says so, and so does an SVG worker the system could not start.
+fn unreadable_format_reason(reason: &str) -> bool {
+    let readers = [
+        "codec: ",
+        "PSD: ",
+        "pcraft: ",
+        "SVG: ",
+        "XCF: ",
+        "Krita: ",
+        "OpenRaster: ",
+        "PDN: ",
+        "malformed camera raw: ",
+        "unsupported camera raw: ",
+        "not a camera raw file",
+        "unknown file format: ",
+        "unsupported: ",
+    ];
+    let too_much = ["memory", "limit", "exceed", "budget", "nested", "inflates past", "too large"];
+    // Names the file's own text puts in a parser error ('memory' as an entity, say) say nothing about size.
+    let said = outside_quotes(reason);
+    // A worker the system could not start says nothing about the file, so its own reason is kept.
+    let not_started = said.contains("could not start");
+    readers.iter().any(|reader| reason.starts_with(reader)) && !not_started && !too_much.iter().any(|word| said.contains(word))
+}
+
+/// `text` without the parts it quotes. A mark opens a quote only when no letter or digit comes
+/// before it and closes it only when none follows, so the apostrophe of "can't" or "drawing's"
+/// quotes nothing. A quote that is never closed hides nothing.
+fn outside_quotes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut said = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let opens = (c == '\'' || c == '"') && (i == 0 || !chars[i - 1].is_alphanumeric());
+        let close = opens.then(|| (i + 1..chars.len()).find(|&j| chars[j] == c && chars.get(j + 1).is_none_or(|n| !n.is_alphanumeric()))).flatten();
+        match close {
+            Some(j) => i = j + 1,
+            None => {
+                said.push(c);
+                i += 1;
+            }
+        }
+    }
+    said
+}
+
 // Named PSD/PSB/templates deliberately keep the PSD parser's errors for direct callers. Only
 // its missing file-header signature means unrecognized content; damaged internal signatures
 // (8BIM, etc.) and a recognized 8BPS file's other parse errors must retain their reasons.
@@ -619,6 +667,35 @@ impl PhotocraftApp {
         } else {
             let template = "PhotoCraft cannot read \"{name}\" as footage: {error}";
             crate::i18n::fmt(tl!(template), &[("name", &name), ("error", &reason)])
+        };
+        self.show_open_failure_alerts(vec![message.clone()]);
+        message
+    }
+
+    /// Show a file that Relink to File… could not read in an OK alert, and return the alert's text (#31767). An error
+    /// that is not about the file's contents is returned unchanged.
+    pub(crate) fn relink_read_failed(&mut self, path: &str, error: String) -> String {
+        use photocraft_engine::smart_cmds::{is_vector_artwork_reason, unreadable_contents_reason};
+        let name = display_name(path);
+        // Too little memory to draw the contents is told before they are read, as a sentence that names the file itself.
+        if error.starts_with("Not enough memory to") {
+            log::warn!("{name}: {error}");
+            let message = crate::i18n::fmt(tl!("Could not relink the smart object: {error}"), &[("error", &error)]);
+            self.show_open_failure_alerts(vec![message.clone()]);
+            return message;
+        }
+        let Some(reason) = unreadable_contents_reason(path, &error) else { return error };
+        log::warn!("{name}: {reason}");
+        let message = if unreadable_format_reason(reason) {
+            crate::i18n::fmt(tl!("Could not relink the smart object: \"{name}\" is damaged or in a format PhotoCraft cannot open."), &[("name", &name)])
+        } else if is_vector_artwork_reason(reason) {
+            let template =
+                "Could not relink the smart object to \"{name}\": PhotoCraft cannot open AI, PDF or EPS artwork. Choose an SVG, PNG, PSD or .pcraft file.";
+            crate::i18n::fmt(tl!(template), &[("name", &name)])
+        } else {
+            // Too large or too deeply nested, say: the file itself may be fine.
+            let template = "Could not relink the smart object to \"{name}\": {error}";
+            crate::i18n::fmt(tl!(template), &[("name", &name), ("error", reason)])
         };
         self.show_open_failure_alerts(vec![message.clone()]);
         message
