@@ -1,10 +1,11 @@
-use craft::behavior::CanvasView;
 use craft::behavior::kurbo::Size;
+use craft::behavior::{CanvasView, Proposal};
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarKind, StatusItem, StatusMessage, StatusProgress, StatusReadout, StatusValues};
-use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, BodyCx, MemoProps, MemoView, Outbox, PaneEdge, Props as _, ShellPane, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Elide, Shade, Text};
 use craft::ui::layout_components::Row;
+use craft::ui::primitives::PaintSlot;
 use craft::ui::runtime::commands::CommandRef;
 use craft::ui::runtime::env::{BodyMode, Env, Label, ShellEntry};
 use craft::ui::shell::{ShellRegion, ShellWords};
@@ -34,6 +35,11 @@ impl Progress {
             progress = progress.cancel_refused(refused.clone());
         }
         progress
+    }
+
+    /// The task as wide as it gets: its percentage at three digits.
+    fn widest(&self) -> Self {
+        Progress { fraction: Some(1.0), ..self.clone() }
     }
 }
 
@@ -77,42 +83,77 @@ pub(crate) fn shown(app: &PhotocraftApp) -> bool {
     app.ui.panels.status_bar && app.ui.view.shows_status_bar()
 }
 
+/// The row of the single status bar, shared with the scroll bars of the one canvas above it.
+pub(crate) struct SharedRow {
+    /// The room for the scroll bars, the corner included.
+    pub scroll: egui::Rect,
+    /// What the status bar painted this pass.
+    painted: Vec<egui::epaint::ClippedShape>,
+}
+
+impl SharedRow {
+    /// Paints the status bar again, up to the scroll bars, above the canvas shown since: the canvas's view goes on under
+    /// the row (`document_display::show`), and a canvas clips its picture to the view alone.
+    pub(crate) fn paint_status(self, ui: &egui::Ui) {
+        let part = egui::Rect::everything_left_of(self.scroll.left());
+        // The painter of the layer: `ui`'s own would fade shapes it has faded already.
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        for shown in self.painted {
+            painter.with_clip_rect(shown.clip_rect.intersect(part)).add(shown.shape);
+        }
+    }
+}
+
 /// Lay out the single status bar at the bottom of the dock's document area. Arranged panes have bars of their own
-/// ([`pane_status`]).
-pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+/// ([`pane_status`]). Returns the row where the main window shows one canvas that shares it. With a document window
+/// floating it does not: the bar shows the active document, which may be the one in that window.
+pub(crate) fn document_area_status(app: &mut PhotocraftApp, ui: &mut egui::Ui) -> Option<SharedRow> {
     let env = Env::of(ui);
     let normal_body = env.get::<ShellEntry>().0.is_some_and(|shell| shell.body_mode() == BodyMode::Normal);
     if !normal_body || !shown(app) || app.home_screen_up() || crate::canvas::document_area::panes_show(app) {
-        return;
+        return None;
     }
+    let shared = app.ui.document_windows.floating.is_empty()
+        && app.jobs.focus.is_none()
+        && crate::jobs_ui::batch_preview_key(app).is_none()
+        && crate::canvas::document_area::single_canvas_key(app).is_some();
     let label = env.words::<ShellWords>().status.clone();
     let version = super::region_versions::status_bar(app);
+    let mark = PaintSlot::reserve(ui.painter());
     // Reserve the bottom pane every pass, even when its chrome and controls replay.
-    egui::Panel::bottom(ui.scope_id().with(("document_status", ui.is_sizing_pass())))
+    let scroll = egui::Panel::bottom(ui.scope_id().with(("document_status", ui.is_sizing_pass())))
         .frame(egui::Frame::NONE)
         .resizable(false)
         .show_separator_line(false)
         .exact_size(env.tokens.size.bar.status)
         .show(ui, |ui| {
-            let props = StatusRegion { version, rect: ui.max_rect(), label, app };
-            let _ = MemoView::new("document_status", props, status_region).show(ui);
-        });
+            let props = StatusRegion { version, shared, rect: ui.max_rect(), label, app };
+            MemoView::new("document_status", props, status_region).show(ui).flatten()
+        })
+        .inner?;
+    Some(SharedRow { scroll, painted: mark.shapes_after(ui.ctx()) })
 }
 
 /// The document status pane, versioned like an AppShell status slot and replayable independently of the canvas.
 #[derive(MemoProps)]
 struct StatusRegion<'a> {
     version: u64,
+    shared: bool,
     rect: egui::Rect,
     label: Label,
     #[memo_props(covered_by = "version", reason = "the status version holds the app data the bar shows")]
     app: &'a mut PhotocraftApp,
 }
 
-fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) {
+fn status_region(region: &mut StatusRegion<'_>, ui: &mut egui::Ui) -> Option<egui::Rect> {
+    let mut scroll = None;
     let pane = ShellPane::new("document_status").edge(PaneEdge::Bottom).at(region.rect);
-    ShellRegion::chrome(pane).label(region.label.clone()).show(ui, |ui, _| status_bar(region.app, ui));
+    ShellRegion::chrome(pane).label(region.label.clone()).show(ui, |ui, _| {
+        scroll = region.shared.then_some(region.rect);
+        main_status(region.app, ui, scroll.as_mut());
+    });
     ui.expand_to_include_rect(region.rect);
+    scroll
 }
 
 /// The document a status bar reads: its values, size, file size and zoom.
@@ -132,6 +173,10 @@ struct Readout {
 /// It fills the pane's height and centres its content there, where a memoized view around it
 /// would be moved down onto the slot row's line and clipped at the window's bottom edge.
 pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    main_status(app, ui, None);
+}
+
+fn main_status(app: &mut PhotocraftApp, ui: &mut egui::Ui, scroll: Option<&mut egui::Rect>) {
     let values = chrome_ui::status_values(app);
     let active = app.session.active();
     let document = active.map(|st| Size::new(st.doc.size.width as f64, st.doc.size.height as f64));
@@ -143,7 +188,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         .map(|overview| overview.original().zoom)
         .or_else(|| crate::canvas::active_view(app).map(|view| view.zoom));
     let doc = active.map(|st| st.doc.id);
-    if let Some(zoom) = readout_bar(app, ui, &Readout { doc, values, document, file_size, zoom })
+    if let Some(zoom) = readout_bar(app, ui, &Readout { doc, values, document, file_size, zoom }, scroll)
         && let Some(i) = app.session.active_index()
     {
         let ppp = app.canvas_ppp();
@@ -152,7 +197,7 @@ pub fn status_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
 }
 
 /// The bar of [`status_bar`] over `readout`. Returns the zoom its field set.
-fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) -> Option<f64> {
+fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout, scroll: Option<&mut egui::Rect>) -> Option<f64> {
     let job = crate::jobs_ui::status_job(app);
     let active = readout.doc;
     let item = chrome_ui::status_item(&app.ui.chrome, active);
@@ -165,28 +210,51 @@ fn readout_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, readout: &Readout) ->
     // The bar may run each group more than once in a pass (it measures the trailing group first); each run sends into
     // its group's outbox, and the last of each kind of event applies below.
     let (mut body_sent, mut trailing_sent) = (Vec::new(), Vec::new());
-    Bar::new("", BarKind::Status)
-        .trailing(|ui, _| {
-            // With nothing to show the group takes no room, and the framework runs a view its empty clip hides in every
-            // pass: show none then.
-            if render_path.is_none() && redraw.is_none() && progress.is_none() {
-                return;
+    let trailing = |ui: &mut egui::Ui, _: &mut BodyCx<'_>| {
+        // With nothing to show the group takes no room, and the framework runs a view its empty clip hides in every
+        // pass: show none then.
+        if render_path.is_none() && redraw.is_none() && progress.is_none() {
+            return;
+        }
+        let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
+        let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
+    };
+    let mut body = |ui: &mut egui::Ui, _: &mut BodyCx<'_>| {
+        let props = StatusProps {
+            values: readout.values.clone(),
+            item,
+            document: readout.document,
+            file_size: readout.file_size,
+            zoom: readout.zoom,
+            message: message.clone(),
+            out: Outbox::new(&mut body_sent),
+        };
+        let _ = MemoView::new("status-bar", props, body_view).show(ui);
+    };
+    let bar = Bar::new("", BarKind::Status);
+    if let Some(room) = scroll {
+        // The scroll bar starts where the readouts end. Keep that place steady: short notices fit in 22 thicknesses of a
+        // scroll bar, and a task is measured at its widest. Longer content leaves the scroll bar its two arrows, the
+        // corner and five thicknesses of track, except a trailing group that needs more: a task's Cancel stays in view.
+        let step = crate::canvas::scroll_bar_thickness(app, ui);
+        let (redraw, job) = (redraw.as_ref().map(Progress::widest), progress.as_ref().map(Progress::widest));
+        let mut unsent = Vec::new();
+        let mut widest = |ui: &mut egui::Ui, _: &mut BodyCx<'_>| {
+            if render_path.is_some() || redraw.is_some() || job.is_some() {
+                let out = Outbox::new(&mut unsent);
+                trailing_view(&mut TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: job.clone(), out }, ui);
             }
-            let props = TrailingProps { render_path: render_path.clone(), redraw: redraw.clone(), job: progress.clone(), out: Outbox::new(&mut trailing_sent) };
-            let _ = MemoView::new("status-bar-trailing", props, trailing_view).show(ui);
-        })
-        .show(ui, |ui, _| {
-            let props = StatusProps {
-                values: readout.values.clone(),
-                item,
-                document: readout.document,
-                file_size: readout.file_size,
-                zoom: readout.zoom,
-                message: message.clone(),
-                out: Outbox::new(&mut body_sent),
-            };
-            let _ = MemoView::new("status-bar", props, body_view).show(ui);
-        });
+        };
+        let group = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, |_, _| {}).x;
+        let ideal = Bar::new("", BarKind::Status).trailing(&mut widest).measure_in(ui, Proposal::Ideal, &mut body).x;
+        let most = (room.width() - 8.0 * step).max(group).min(room.width() - step).max(0.0);
+        let mut controls = *room;
+        controls.set_width(ideal.max(22.0 * step).min(most));
+        room.min.x = controls.right();
+        bar.trailing(trailing).show_at(ui, controls, body);
+    } else {
+        bar.trailing(trailing).show(ui, body);
+    }
     let (mut picked, mut edited, mut invalid_zoom, mut cancelled) = (None, None, None, false);
     for event in body_sent.into_iter().chain(trailing_sent) {
         match event {
@@ -234,7 +302,7 @@ pub(crate) fn pane_status(
             file_size: document.and_then(|st| app.document_file_size(st)),
             zoom: view.map(|view| crate::canvas::tools::floating_status_zoom(app, host, view.zoom)),
         };
-        if let Some(zoom) = readout_bar(app, ui, &readout)
+        if let Some(zoom) = readout_bar(app, ui, &readout, None)
             && let Some(mut zoomed) = view
         {
             zoomed.zoom = zoom;

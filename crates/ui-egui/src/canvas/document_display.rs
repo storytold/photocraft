@@ -6,7 +6,7 @@ use craft::behavior::canvas::ZoomScheme;
 use craft::behavior::geometry::crop::normalized_angle;
 use craft::behavior::geometry::quad::Homography;
 use craft::behavior::kurbo::{Point, Rect as Rect64, Size};
-use craft::behavior::{CanvasView, GesturePhase, PixelSize};
+use craft::behavior::{CanvasView, CursorPriority, GesturePhase, PixelSize};
 use craft::host::target::{Caps, WindowChrome, WindowState};
 use craft::imaging::ui::SelectionOverlay;
 use craft::ui::canvas::{
@@ -18,7 +18,8 @@ use craft::ui::canvas_controls::{GuidesOutput, path_runs};
 use craft::ui::contract::{Bind, Props, Show, ShowContainer, grip_band};
 use craft::ui::primitives::Checker;
 use craft::ui::runtime::commands::{CommandChain, take_around};
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::cursor;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, Rank};
 use craft::ui::runtime::windows::WindowHost;
@@ -236,7 +237,28 @@ pub fn active_view(app: &PhotocraftApp) -> Option<CanvasView> {
 /// The document point under the screen point `pos` of the active document's main canvas; `None` when `pos` is outside
 /// the canvas.
 pub(crate) fn doc_point_at(app: &PhotocraftApp, pos: Pos2) -> Option<Point> {
-    active_view(app).filter(|view| view.rect.contains(pos)).map(|view| view.to_doc(pos))
+    active_view(app).filter(|_| active_canvas_rect(app).contains(pos)).map(|view| view.to_doc(pos))
+}
+
+/// The screen rect of the active document's main canvas, rulers excluded; nothing before it is shown. A docked canvas
+/// ends with the document area: its view goes on below, under the row it shares with the status bar ([`show`]).
+pub(crate) fn active_canvas_rect(app: &PhotocraftApp) -> Rect {
+    let Some((idx, view)) = app.session.active_index().zip(active_view(app)) else { return Rect::NOTHING };
+    let docked = CanvasHost::primary(app, idx).window.is_none();
+    let bottom = if docked { app.last_canvas_rect.bottom() } else { f32::INFINITY };
+    view.rect.with_max_y(view.rect.bottom().min(bottom))
+}
+
+/// `rect` of the canvas `ui` shows, as [`active_canvas_rect`] of any canvas: without the strip under the status bar,
+/// where `ui` is clipped.
+pub(crate) fn above_status(ui: &egui::Ui, rect: Rect) -> Rect {
+    rect.with_max_y(rect.bottom().min(ui.clip_rect().bottom()))
+}
+
+/// Whether the pointer at `pos` is over the canvas `ui` shows in `space`: not over the status bar, under which the view
+/// goes on, nor over another layer.
+pub(crate) fn over_canvas(ui: &egui::Ui, space: &CanvasSpace, pos: Pos2) -> bool {
+    above_status(ui, space.view.rect).contains(pos) && ui.ctx().layer_id_at(pos).is_none_or(|layer| layer == ui.layer_id())
 }
 
 /// Whether the selection's marching ants show on the canvas `host`, and where: `Some(offset)` is the whole-pixel offset
@@ -594,7 +616,20 @@ fn report_render_path(app: &mut PhotocraftApp, host: CanvasHost, doc: u64, gpu_o
 /// press and moves did. `view` is the view after the canvas's pass.
 pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, pass: &CanvasPass<'_>) -> Shown {
     let (ctx, host, idx, doc, output, rect, ppp) = (pass.ctx, pass.host, pass.host.idx, pass.doc, pass.output, pass.rect, pass.ppp);
-    let rect = if app.ui.extras.rulers { ruler_canvas_rect(ui, rect) } else { rect };
+    let mut rect = if app.ui.extras.rulers { ruler_canvas_rect(ui, rect) } else { rect };
+    // Over a row shared with the status bar the view goes on under the row by the thickness of a bar, the strip that the
+    // horizontal bar covers in every other canvas: Fit on Screen, scrolling and the tools measure the same everywhere.
+    // The presses the canvas takes and its controls end at the top of the row, and at the vertical bar. Its picture does
+    // not: the status bar is painted above it (`SharedRow::paint_status`), like the bars.
+    let scroll = Env::of(ui).get::<super::document_area::ScrollRow>().0;
+    let clip = ui.clip_rect();
+    let mut ruler_rect = rect;
+    if let Some(row) = scroll {
+        let thickness = scroll_bar_thickness(app, ui);
+        ruler_rect.max.x -= thickness;
+        ui.shrink_clip_rect(ruler_rect);
+        rect.max.y = row.top() + thickness;
+    }
     let given = view.canvas_view(rect, ppp, pass.flip, pass.aspect);
     let id = host.canvas_id();
     // A discrete zoom eases from the view it was asked for in. A measuring run starts no ease, so the request waits for
@@ -639,7 +674,7 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     // A press on a ruler strip places a guide, and the rulers report it only inside the canvas's pass, after this snap is
     // built: a double press that places one (while an edit is open) commits it in that first pass. Say so now, as the
     // guide drag later in the pass does.
-    if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, rect) {
+    if !measuring && app.ui.extras.rulers && app.session.active_index() == Some(idx) && super::rulers::strip_pressed(ui, ruler_rect) {
         app.guide_dragging = true;
     }
     let snap = super::snap_ui::snap(app, idx);
@@ -717,13 +752,10 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
     let shown = canvas.show_at(ui, rect, |ui, body| {
         let Some(space) = canvas_space(&body.env) else { return };
         if !measuring && app.session.active_index() == Some(idx) {
-            let hovered = ui
-                .input(|i| i.pointer.hover_pos())
-                .filter(|pos| space.view.rect.contains(*pos) && ui.ctx().layer_id_at(*pos).is_none_or(|layer| layer == ui.layer_id()))
-                .map(|pos| {
-                    let at = space.view.to_doc(pos);
-                    [at.x, at.y]
-                });
+            let hovered = ui.input(|i| i.pointer.hover_pos()).filter(|pos| over_canvas(ui, &space, *pos)).map(|pos| {
+                let at = space.view.to_doc(pos);
+                [at.x, at.y]
+            });
             let next = info_point(app, ui, id, primary, hovered);
             // Only the document's own view settles the pointer's place (`info_point`): another view of it measuring first
             // leaves the Info panel's place to the own view's pass.
@@ -782,7 +814,8 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
         }
         // What the controls report for the host's pass.
         let mut body_shown = tools::BodyShown::default();
-        let live = canvas_controls(app, ui, body.rect, (host, output), &space, &mut turned, &mut body_shown);
+        let rails = scroll.map(|row| Rect::from_min_max(egui::pos2(row.left(), rect.top()), rect.max));
+        let live = canvas_controls(app, ui, body.rect, (host, output, rails), &space, &mut turned, &mut body_shown);
         // The Free Transform preview joins the picture slot after the document, which is prepared after the tools.
         let transform_picture = std::mem::take(&mut body_shown.transform_picture);
         // The body can run more than once in a frame; a report from any of its runs counts.
@@ -806,6 +839,12 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             }
             app.tip_cell = None;
             let response = tools::run(app, ui, host, &input, body_shown, target.covered);
+            // The outline of a tip shows in the whole view. Ask for the same cursor again, short of the status bar: of two
+            // requests with one priority the later one counts.
+            if let Some(wanted) = response.cursor.as_ref().filter(|_| scroll.is_some()) {
+                let region = cursor::CursorRegion::new(ui.layer_id(), above_status(ui, space.view.rect));
+                cursor::request_within(ctx, wanted.clone(), CursorPriority::Tool, region);
+            }
             crate::tools::brush_feedback::show_tip_cell(ui, app, body.rect, response.cursor.as_ref());
             hosted = Some(response);
         }
@@ -945,6 +984,9 @@ pub(crate) fn show(app: &mut PhotocraftApp, ui: &mut egui::Ui, view: &mut View, 
             space.paint_picture(ctx, tile_bounds_shapes(&space.view, ppp, doc.size.width, doc.size.height));
         }
     });
+    if scroll.is_some() {
+        ui.set_clip_rect(clip);
+    }
     // The refresh the CPU display made is the app's to record: the display reports what it read.
     if let Some((read, ms)) = cpu_read.filter(|(read, _)| !read.is_empty()) {
         let px = u64::from(read.width().unsigned_abs()) * u64::from(read.height().unsigned_abs());
@@ -1191,7 +1233,7 @@ fn canvas_controls(
     app: &mut PhotocraftApp,
     ui: &mut egui::Ui,
     rect: Rect,
-    (host, output): (CanvasHost, Option<u32>),
+    (host, output, rails): (CanvasHost, Option<u32>, Option<Rect>),
     space: &CanvasSpace,
     turned: &mut Option<CanvasView>,
     reported: &mut tools::BodyShown,
@@ -1260,22 +1302,34 @@ fn canvas_controls(
     // The task bars float above everything, so they stay inside the canvas short of the scroll bars: a bar that slides
     // over a crop frame larger than the view would otherwise sit on the horizontal bar and take its presses (#16231).
     let mut bar_area = rect;
+    let clip = ui.clip_rect();
     if app.ui.view.shows_scrollbars() {
         let thickness = scroll_bar_thickness(app, ui);
         bar_area.max -= egui::vec2(thickness, thickness);
         let size = app.session.documents()[host.idx].doc.size;
         let bounds = Rect64::from_origin_size(Point::ZERO, Size::new(f64::from(size.width), f64::from(size.height)));
+        // The bars reach past the canvas body, up beside the ruler and down into the shared row.
+        if let Some(rails) = rails {
+            ui.set_clip_rect(rails);
+        }
         CanvasScrollbars::new("Scroll bars", Bind::bound(&mut shown), bounds)
             .scroll_bounds(ScrollBounds::Image)
             .overscroll(app.session.prefs().tools.overscroll)
             .covered(CoveredEdges::new(0.0, 0.0, thickness, thickness))
             .document_chrome()
-            .show_at(ui, rect);
+            .show_at(ui, rails.unwrap_or(rect));
     }
     if RotateView::visible(shown.rotation) {
+        // The compass lies over the vertical bar's edge, as without the shared row.
+        if let Some(rails) = rails {
+            ui.set_clip_rect(clip.union(rails));
+        }
         let mut rotation = shown.rotation;
         RotateView::new("Rotate View", Bind::bound(&mut rotation), shown.flip_x).show_at(ui, RotateView::compass_rect(ui, rect));
         shown.rotation = rotation;
+    }
+    if rails.is_some() {
+        ui.set_clip_rect(clip);
     }
     // One contextual task bar per window: the active document's tile carries it, not the tile drawn last, and of two
     // views of that document only the front one's (#16893).
@@ -1441,15 +1495,9 @@ mod tests {
             let vertical = h.get_by_role_and_label(Role::ScrollBar, "Vertical scroll bar");
             let track = horizontal.rect();
             let thumb_center = vertical.rect().center();
-            // As in 0.23.1, the scroll bars run along the view inside the rulers; the document chrome puts a step arrow,
-            // as long as the bar is thick, before each track.
-            let arrow = vertical.rect().width();
-            let top = vertical.rect().top() - arrow;
-            assert!(
-                (top - view.rect.top()).abs() < 0.5,
-                "the vertical bar's top arrow starts at the view's top, below the ruler: {top} vs {}",
-                view.rect.top()
-            );
+            // The top arrow now stands beside the ruler. It is as long as the bar is thick.
+            let top = vertical.rect().top() - vertical.rect().width();
+            assert!((top - h.state().last_canvas_rect.top()).abs() < 0.5, "the vertical bar starts beside the ruler: {top}");
             // With Overscroll the track reaches into the pasteboard until 100 screen points of the document (all of a
             // shorter one) stay in view at the opposite edge (#16328): the document plus, on each side, the visible
             // length less those points. The scroll room is that less the visible length.

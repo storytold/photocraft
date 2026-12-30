@@ -1962,9 +1962,8 @@ fn select_layer_under_cursor(app: &mut PhotocraftApp, ctx: &egui::Context) -> Re
     if app.brush_resize.active() {
         return Ok(json!({"layer": null}));
     }
-    let Some(view) = crate::canvas::document_display::active_view(app) else { return Ok(json!({"layer": null})) };
-    let Some(pointer) = ctx.pointer_hover_pos().filter(|p| view.rect.contains(*p)) else { return Ok(json!({"layer": null})) };
-    let doc = view.to_doc(pointer);
+    let under = ctx.pointer_hover_pos().and_then(|pointer| crate::canvas::document_display::doc_point_at(app, pointer));
+    let Some(doc) = under else { return Ok(json!({"layer": null})) };
     let (x, y) = (doc.x, doc.y);
     let inside = app
         .session

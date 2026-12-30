@@ -294,7 +294,7 @@ const THUMB_RANGE: TileZoom = TileZoom::bounded(20.0 / 48.0, 2.0, 6.0 / 48.0, 40
 
 /// Where preset drops are accepted: the active canvas's content rect, rulers excluded; nothing with no document.
 pub(crate) fn canvas_drop_rect(app: &PhotocraftApp) -> Rect {
-    crate::canvas::document_display::active_view(app).map_or(Rect::NOTHING, |view| view.rect)
+    crate::canvas::document_display::active_canvas_rect(app)
 }
 
 /// Where preset drops land: the canvas proper, rulers excluded, on the canvas's layer.
@@ -2462,7 +2462,7 @@ fn panel_act(app: &PhotocraftApp, panel: PresetPanel, event: &PresetEvent<Preset
                     && let Some(view) = crate::canvas::document_display::active_view(app)
                 {
                     let point = view.to_doc(pos);
-                    if !view.rect.contains(pos) || !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
+                    if !canvas_drop_rect(app).contains(pos) || !doc.bounds().contains(point.x.floor() as i32, point.y.floor() as i32) {
                         // A pasteboard drop still picks the shape for the tool.
                         return Some(Act::CustomShapeTool);
                     }
