@@ -58,6 +58,7 @@ fn the_warp_keeps_its_letters_and_discard_switches_without_history() {
 #[test]
 fn an_arrow_asks_only_without_a_focused_corner() {
     let mut h = warp();
+    let past = history(h.state());
     tap(&mut h, Key::ArrowRight, Modifiers::NONE);
     h.get_by_role_and_label(Role::Button, "Apply");
     tap(&mut h, Key::Escape, Modifiers::NONE);
@@ -67,4 +68,32 @@ fn an_arrow_asks_only_without_a_focused_corner() {
     tap(&mut h, Key::ArrowRight, Modifiers::NONE);
     assert!(!h.state().dialog_open());
     assert_ne!(h.state().distort.perspective.as_ref().unwrap().describe(), before);
+    assert_eq!(history(h.state()), past);
+}
+
+#[test]
+fn the_arrow_that_asks_does_not_also_nudge_the_layer_or_selection() {
+    for tool in [Tool::Move, Tool::RectMarquee] {
+        for apply in [true, false] {
+            let mut h = warp();
+            if tool == Tool::RectMarquee {
+                h.state_mut().run("select.rect", json!({"x":12,"y":12,"width":72,"height":64})).unwrap();
+                crate::tool_memory::select(h.state_mut(), tool);
+                h.run_steps(3);
+            }
+            let doc = h.state().session.active().unwrap().doc.clone();
+            let before = history(h.state());
+            tap(&mut h, Key::ArrowDown, Modifiers::NONE);
+            assert_eq!(history(h.state()), before, "{tool:?} before answering");
+            assert!(Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc));
+            h.get_by_role_and_label(Role::Button, if apply { "Apply" } else { "Don't Apply" }).click();
+            h.run_steps(4);
+            assert!(h.state().distort.perspective.is_none());
+            assert_eq!(h.state().ui.tool, tool);
+            assert_eq!(history(h.state()), before + usize::from(apply));
+            if !apply {
+                assert!(Arc::ptr_eq(&doc, &h.state().session.active().unwrap().doc));
+            }
+        }
+    }
 }
