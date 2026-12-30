@@ -762,14 +762,17 @@ fn modify(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if area.size().area() > MAX_MODIFY_PIXELS as u64 {
         return Err(EngineError::BadParams { cmd: format!("select.modify.{op}"), msg: "the selection is too large to modify".into() });
     }
-    // A window past the canvas can be many canvases. In the browser a failed mask allocation
-    // aborts the module, so ask the memory gate first, before the mask is read: the mask, its
-    // padded copy and the result, each with the largest margin the padding adds (#10024).
+    // An enlarged Contract window can be many canvases. Before reading it, budget the input,
+    // the padded copy and two more padded-size buffers for morphology or cropping (#10024).
     if area.intersect(&canvas) != area {
         let margin = (reach as u64).saturating_add(2).saturating_mul(2);
         let side = |n: u32| u64::from(n).saturating_add(margin);
-        let masks = side(area.width()).saturating_mul(side(area.height())).saturating_mul(3 * size_of::<f32>() as u64);
-        crate::memory_gate::ensure(&format!("{op} the selection"), masks)?;
+        let padded_pixels = side(area.width()).saturating_mul(side(area.height()));
+        // Packing a multichannel input down to coverage retains the original allocation.
+        let channels = doc.selection.as_ref().map_or(1, Surface::channels) as u64;
+        let input_samples = area.size().area().saturating_mul(channels);
+        let peak_bytes = padded_pixels.saturating_mul(3).saturating_add(input_samples).saturating_mul(size_of::<f32>() as u64);
+        crate::memory_gate::ensure(&format!("{op} the selection"), peak_bytes)?;
     }
     let m = sel::mask_from_surface(doc.selection.as_ref(), area);
     let (w, h) = (area.width() as usize, area.height() as usize);

@@ -2122,6 +2122,8 @@ impl Session {
             || id == "edit.contentAwareScale"
             // Make Selection refuses a mask that does not fit in memory (#29268).
             || crate::cmd::vector_cmds::MAKE_SELECTION_IDS.contains(&id)
+            // Checked Contract can also refuse an enlarged mask after the piece drops.
+            || (id == "select.modify.contract" && params.get("applyAtCanvasBounds").and_then(Value::as_bool) == Some(true))
             || id == crate::adjust_cmds::REPLACE_COLOR_ID
             || id == "image.trim"
             || id == "channel.merge"
