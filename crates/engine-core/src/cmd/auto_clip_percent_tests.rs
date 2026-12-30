@@ -271,3 +271,31 @@ fn an_action_file_refuses_an_auto_step_with_another_clip() {
         }
     }
 }
+
+/// A spot channel stores density too (1 = solid ink, the dark end), also outside a Multichannel document: as its
+/// target, a shadow clip leaves out its highest values. 5 % solid, 90 % half and 5 % no ink: a 9.99 % shadow clip takes
+/// the half to solid ink, a highlight clip to none.
+#[test]
+fn a_spot_channel_clips_its_shadows_at_its_solid_end() {
+    let run = |p: Value| {
+        let mut s = crate::session();
+        s.execute("file.new", json!({"width": 100, "height": 20})).unwrap();
+        s.execute("channel.newSpot", json!({"color": "#ff00ff", "solidity": 100})).unwrap();
+        s.edit("density", |doc, _| {
+            let surface = &mut doc.channels[0].surface;
+            for (rect, density) in [(Rect::new(0, 0, 100, 20), 0.5), (Rect::new(0, 0, 5, 20), 1.0), (Rect::new(95, 0, 100, 20), 0.0)] {
+                surface.fill_rect(rect, &[density]);
+            }
+            Ok(())
+        })
+        .unwrap();
+        let mut p = p;
+        p["target"] = json!({"channel": 0});
+        s.execute(TONE, p).unwrap();
+        s.active().unwrap().doc.channels[0].surface.pixel(50, 10)[0]
+    };
+    let shadows = run(json!({"clipShadows": 9.99, "clipHighlights": 0}));
+    assert!(shadows >= 1.0 - 0.5 / 255.0, "the half goes to solid ink: {shadows}");
+    let highlights = run(json!({"clipShadows": 0, "clipHighlights": 9.99}));
+    assert!(highlights <= 0.5 / 255.0, "the half goes to no ink: {highlights}");
+}
