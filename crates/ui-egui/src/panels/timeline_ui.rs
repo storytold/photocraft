@@ -272,8 +272,9 @@ fn track_row(
     if clip.is_some() {
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_selected(selected));
     }
+    let activated = clip.is_some() && response.clicked();
     if !ui.is_rect_visible(rect) {
-        return false;
+        return activated;
     }
     let painter = ui.painter_at(rect);
     let split = (rect.left() + TRACK_NAME_WIDTH).min(rect.right());
@@ -306,7 +307,7 @@ fn track_row(
     if response.has_focus() {
         painter.rect_stroke(rect, t.radius_sm, egui::Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
     }
-    clip.is_some() && response.clicked()
+    activated
 }
 
 #[cfg(test)]

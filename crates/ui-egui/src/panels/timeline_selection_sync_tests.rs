@@ -52,5 +52,13 @@ fn tracks_select_layers_and_report_the_layers_selection() {
     assert_eq!(selected(&h, "Red:"), Some(true));
     assert_eq!(selected(&h, "Blue:"), Some(false));
     assert_eq!(selected(&h, "Audio Track:"), None);
+    h.set_size(egui::vec2(640.0, 40.0));
+    h.run_steps(3);
+    let blue_label = label("Blue");
+    let blue = h.get_by_label(&blue_label);
+    assert!(blue.rect().top() >= 40.0, "the track is outside the viewport");
+    blue.click_accesskit();
+    h.run_steps(3);
+    assert_eq!(selected(&h, "Blue:"), Some(true), "AccessKit selects a clipped track");
     assert_eq!(h.state().session.active().unwrap().history.past_len(), before);
 }
