@@ -43,6 +43,15 @@ class ActionPins(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(len(problems(f'      - uses: {value}')), 1)
 
+    def test_shared_actions_and_reusable_calls_track_main_even_inside_a_locked_workflow(self):
+        for ref in ('actions/cache-prune', '.github/workflows/gate.yml'):
+            for version in (SHA, 'v1'):
+                with self.subTest(ref=ref, version=version):
+                    line = f'    uses: StoryTold/craft-common-actions/{ref}@{version}\n'
+                    _, errors = pins.check({'ci.yml': line})
+                    self.assertEqual(len(errors), 1)
+                    self.assertIn('@main', errors[0])
+
     def test_a_comment_neither_pins_nor_exempts_a_reference(self):
         for comment in (f'previously {SHA}', f'@{SHA}', 'mirrors storytold/craft-common-actions/actions/x', './local'):
             with self.subTest(comment=comment):

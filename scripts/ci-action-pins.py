@@ -73,15 +73,15 @@ def references(text):
 
 
 def uses_shared_action(values):
-    return any(value.startswith(SHARED) and not value.startswith(SHARED_WORKFLOWS) for value in values)
+    return any(value.lower().startswith(SHARED) and not value.lower().startswith(SHARED_WORKFLOWS) for value in values)
 
 
 def pinned(value):
     """Whether a reference outside the lockfile cannot move: local, shared at `@main`, or a full digest."""
     if value.startswith('./'):
         return True
-    if value.startswith(SHARED):
-        return value.endswith('@main') or bool(COMMIT.fullmatch(value))
+    if value.lower().startswith(SHARED):
+        return value.endswith('@main')
     return bool(COMMIT.fullmatch(value) or IMAGE.fullmatch(value))
 
 
@@ -91,12 +91,16 @@ def check(workflows):
     for name, text in sorted(workflows.items()):
         found, unread = references(text)
         problems += [f'{name}:{number}: write `uses: <reference>` on a line of its own' for number in unread]
+        problems += [
+            f'{name}:{number}: use craft-common-actions at @main'
+            for number, value in found if value.lower().startswith(SHARED) and not pinned(value)
+        ]
         if not uses_shared_action(value for _, value in found):
             locked.append(name)
             continue
         problems += [
             f'{name}:{number}: pin `{value}` to a full commit SHA: this workflow is not covered by actions.lock'
-            for number, value in found if not pinned(value)
+            for number, value in found if not value.lower().startswith(SHARED) and not pinned(value)
         ]
     return locked, problems
 
