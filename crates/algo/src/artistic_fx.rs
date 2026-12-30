@@ -600,7 +600,10 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         F::Sponge => kuwahara_reach(1 + g("brushSize") as usize),
         F::Underpainting => gs(underpainting_spread(e)),
         F::Watercolor => kuwahara_reach(watercolor_radius(e)) + 2,
-        F::AccentedEdges => gs(0.4 + g("smoothness") * 0.3) + gs(g("edgeWidth") * 0.5) + 2,
+        F::AccentedEdges => {
+            let (radius, width) = accented_window(e);
+            (radius + width.div_ceil(2)) as i32
+        }
         F::AngledStrokes => gs(0.8) + (g("strokeLength").max(3.0) / 2.0) as i32 + gs(1.0) + 3,
         // The soft base and the diagonal strokes read the same source. Sharpening reads their result.
         F::Crosshatch => ((g("strokeLength") / 2.0) as i32 + 1).max(gs(HATCH_SIGMA)) + gs(HATCH_SIGMA),
@@ -1273,6 +1276,13 @@ fn apply_artistic(e: &GalleryEffect, win: &mut Win) -> bool {
     true
 }
 
+/// Smoothness rounds the corners with a median, then Edge Width gives the width of
+/// the rim on the smoothed outline. Both windows contribute to the tile reach.
+fn accented_window(e: &GalleryEffect) -> (usize, usize) {
+    let radius = ((e.get("smoothness") - 1.0) * 0.5).round() as usize;
+    (radius, e.get("edgeWidth").round() as usize)
+}
+
 fn rough_pastels(e: &GalleryEffect, win: &mut Win) {
     let g = |k: &str| e.get(k);
     let (w, h) = (win.w, win.h);
@@ -1383,15 +1393,38 @@ fn apply_brush_strokes(e: &GalleryEffect, win: &mut Win, hidden: &[bool]) -> boo
     let (w, h) = (win.w, win.h);
     match e.filter {
         F::AccentedEdges => {
-            let mut l = win.lum();
-            blur1(&mut l, w, h, 0.4 + g("smoothness") * 0.3);
-            let mut edge = grad_mag(&l, w, h);
-            blur1(&mut edge, w, h, g("edgeWidth") * 0.5);
-            let eb = g("edgeBrightness") / 50.0;
-            for i in 0..win.c.len() {
-                let k = clamp01(edge[i] * 6.0);
-                win.c[i] =
-                    if eb >= 0.5 { map(win.c[i], |v| v + (1.0 - v) * k * (eb - 0.5) * 2.0) } else { map(win.c[i], |v| v * (1.0 - k * (0.5 - eb) * 2.0)) };
+            let (radius, width) = accented_window(e);
+            // Equal peaks make no edge, even where the hue changes. A median rounds
+            // corners without spreading out a straight step or flattening a ramp.
+            // The median reads `radius` pixels past every pixel of the window. A tile's
+            // window already holds that margin as pixels no one outputs, but the window
+            // may also end at the canvas edge (after a Cutout), so the edge pixels are
+            // repeated into the margin and every pixel of the window gets its median.
+            if w == 0 || h == 0 {
+                return true;
+            }
+            // The padded image is in local coordinates, so that a window at the last
+            // document coordinates (where `Rect::inflate` saturates) keeps its full margin.
+            let (pw, ph) = (w + 2 * radius, h + 2 * radius);
+            let padded = Rect::new(0, 0, pw as i32, ph as i32);
+            let mut data = Vec::with_capacity(pw * ph);
+            for y in 0..ph {
+                let row = y.saturating_sub(radius).min(h - 1) * w;
+                data.extend((0..pw).map(|x| brightness(&win.c[row + x.saturating_sub(radius).min(w - 1)])));
+            }
+            let peaks = Image { rect: padded, ch: 1, data };
+            let inner = Rect::new(radius as i32, radius as i32, (radius + w) as i32, (radius + h) as i32);
+            let smoothed = crate::noise::median(&peaks, inner, radius as f32, None);
+            let ranges = window_range(smoothed.as_chunks::<1>().0, w, h, width);
+            // A ramp rising one level per pixel gains about 7 levels at the default
+            // width and brightness, 13 at full brightness (#28528).
+            let gain = (g("edgeBrightness") - 25.0) * 0.25;
+            for (p, [range]) in win.c.iter_mut().zip(ranges) {
+                if range > 0.0 && gain != 0.0 {
+                    // Brighter than white, as in a 32-bit picture, a rim never pulls the pixel down to white.
+                    let own = brightness(p);
+                    *p = with_brightness(*p, (own + gain * range).clamp(0.0, own.max(1.0)));
+                }
             }
         }
         F::AngledStrokes => {
@@ -2071,11 +2104,11 @@ fn patch_relief(col: Px, (x, y): (i32, i32), size: f32, rel: f32) -> Px {
 /// Per channel, the largest minus the smallest value of the window around each pixel that reaches
 /// `ceil(width / 2)` pixels left and up and `floor(width / 2)` right and down, cut off at the
 /// border. A straight step comes out as a line exactly `width` pixels wide.
-fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
+fn window_range<const N: usize>(c: &[[f32; N]], w: usize, h: usize, width: usize) -> Vec<[f32; N]> {
     let (before, after) = (width.div_ceil(2), width / 2);
-    let join =
-        |(lo, hi): (Px, Px), (l, m): (Px, Px)| ([lo[0].min(l[0]), lo[1].min(l[1]), lo[2].min(l[2])], [hi[0].max(m[0]), hi[1].max(m[1]), hi[2].max(m[2])]);
-    let none = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    type Bounds<const N: usize> = ([f32; N], [f32; N]);
+    let join = |(lo, hi): Bounds<N>, (l, m): Bounds<N>| (std::array::from_fn(|i| lo[i].min(l[i])), std::array::from_fn(|i| hi[i].max(m[i])));
+    let none = ([f32::INFINITY; N], [f32::NEG_INFINITY; N]);
     let mut rows = vec![none; c.len()];
     par_rows(&mut rows, w, 1, |y, row| {
         for (x, o) in row.iter_mut().enumerate() {
@@ -2083,12 +2116,12 @@ fn window_range(c: &[Px], w: usize, h: usize, width: usize) -> Vec<Px> {
             *o = c[y * w + a..=y * w + z].iter().fold(none, |acc, &p| join(acc, (p, p)));
         }
     });
-    let mut out = vec![[0.0; 3]; c.len()];
+    let mut out = vec![[0.0; N]; c.len()];
     par_rows(&mut out, w, 1, |y, row| {
         let (a, z) = (y.saturating_sub(before), (y + after).min(h - 1));
         for (x, o) in row.iter_mut().enumerate() {
             let (lo, hi) = (a..=z).fold(none, |acc, yy| join(acc, rows[yy * w + x]));
-            *o = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
+            *o = std::array::from_fn(|i| hi[i] - lo[i]);
         }
     });
     out
