@@ -1,0 +1,135 @@
+//! Grain Speckle (`filter.gallery.grain`, `grainType = "speckle"`): contrast boost, flat-area cleanliness, max-channel edge lines, and tile independence (#28846).
+
+use photocraft_color::{ColorMode, PixelFormat, SampleType};
+use photocraft_geom::Rect;
+use photocraft_raster::Surface;
+
+use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+
+const SIDE: i32 = 256;
+const BOUNDS: Rect = Rect::new(0, 0, SIDE, SIDE);
+
+fn speckle_effect(fg: [f32; 4], bg: [f32; 4]) -> GalleryEffect {
+    let mut e = GalleryEffect::new(GalleryFilter::Grain);
+    assert!(e.set_choice("grainType", "speckle"));
+    e.foreground = fg;
+    e.background = bg;
+    e
+}
+
+fn render(s: &Surface, e: GalleryEffect, tile: i32) -> Vec<f32> {
+    apply_tiled(s, &FilterParams::FilterGallery { effects: vec![e] }, BOUNDS, BOUNDS, None, tile, Some(BOUNDS)).read_region(BOUNDS)
+}
+
+fn build_test_surface(mode: ColorMode, alpha: bool) -> Surface {
+    let mut s = Surface::new(PixelFormat::new(mode, SampleType::F32, alpha));
+    let ch = s.channels();
+    let mut buf = vec![0.0f32; (SIDE * SIDE) as usize * ch];
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let [r, g, b] = if y < 64 {
+                let v = x as f32 / 255.0;
+                [v, v, v]
+            } else if y < 128 {
+                if x < 64 {
+                    [200.0 / 255.0, 50.0 / 255.0, 50.0 / 255.0]
+                } else if x < 128 {
+                    [50.0 / 255.0, 200.0 / 255.0, 50.0 / 255.0]
+                } else if x < 192 {
+                    [50.0 / 255.0, 50.0 / 255.0, 200.0 / 255.0]
+                } else {
+                    [1.0, 128.0 / 255.0, 0.0]
+                }
+            } else if y < 192 {
+                if (112..144).contains(&x) && (144..176).contains(&y) {
+                    [128.0 / 255.0; 3]
+                } else if x < 128 {
+                    [0.0; 3]
+                } else {
+                    [1.0; 3]
+                }
+            } else {
+                [0.25; 3]
+            };
+            let o = (y * SIDE + x) as usize * ch;
+            if mode == ColorMode::Grayscale {
+                buf[o] = (r + g + b) / 3.0;
+            } else {
+                buf[o] = r;
+                buf[o + 1] = g;
+                buf[o + 2] = b;
+            }
+            if alpha {
+                buf[o + ch - 1] = if x < 48 && (128..192).contains(&y) { 0.35 } else { 1.0 };
+            }
+        }
+    }
+    s.write_region(BOUNDS, &buf);
+    s
+}
+
+#[test]
+fn grain_speckle_tones_clean_flats_max_channel_edges_and_tile_independence() {
+    let s = build_test_surface(ColorMode::Rgb, true);
+    let out = render(&s, speckle_effect([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]), 256);
+    let px = |buf: &[f32], x: i32, y: i32| {
+        let o = (y * SIDE + x) as usize * 4;
+        [buf[o], buf[o + 1], buf[o + 2]]
+    };
+
+    // Gray ramp at y=32 matches (2 * x - 2).clamp(0, 255) / 255.
+    for x in [0, 16, 32, 64, 96, 128, 129, 200, 255] {
+        let expected = ((2 * x - 2).clamp(0, 255)) as f32 / 255.0;
+        let got = px(&out, x, 32)[0];
+        assert!((got - expected).abs() < 0.02, "ramp x={x} expected {expected}, got {got}");
+    }
+
+    // Flat patches stay completely uniform (no scattered speckles or noise) and boost proportionally.
+    for y in 80..112 {
+        for x in 10..54 {
+            let p = px(&out, x, y);
+            assert!((p[0] - 1.0).abs() < 1e-4 && (p[1] - 63.75 / 255.0).abs() < 0.02 && (p[2] - 63.75 / 255.0).abs() < 0.02, "red patch ({x},{y})={p:?}");
+        }
+        for x in 204..244 {
+            let p = px(&out, x, y);
+            assert!((p[0] - 1.0).abs() < 1e-4 && (p[1] - 128.0 / 255.0).abs() < 0.02 && p[2].abs() < 1e-4, "orange patch ({x},{y})={p:?}");
+        }
+    }
+
+    // Red next to Green (both max 200) shows NO edge line at x=63..64, nor Orange next to White (both max 255) at y=127..128.
+    let rg_63 = px(&out, 63, 96);
+    let rg_64 = px(&out, 64, 96);
+    assert!(rg_63[0] > 0.98 && rg_64[1] > 0.98, "red/green border must stay bright with no dark line: {rg_63:?}, {rg_64:?}");
+    let ow_127 = px(&out, 224, 127);
+    let ow_128 = px(&out, 224, 128);
+    assert!(ow_127[0] > 0.98 && ow_128[0] > 0.98, "orange/white border must stay bright with no dark line: {ow_127:?}, {ow_128:?}");
+
+    // Blue (max 200) above White (max 255) draws a 2px dark line around y=127..128 (~max 70/255), clear by y=125 and y=130.
+    let bw_127 = px(&out, 160, 127);
+    let bw_128 = px(&out, 160, 128);
+    assert!(bw_127[2] < 0.40 && bw_128[0] < 0.40, "blue/white border must darken 2px line: {bw_127:?}, {bw_128:?}");
+    assert!(px(&out, 160, 125)[2] > 0.95 && px(&out, 160, 130)[0] > 0.95, "blue/white line must stay 2px thin");
+
+    // Gray 128 square (112..144, 144..176) next to White (x >= 144) has a black 2px line and bright interior.
+    assert!(px(&out, 143, 160)[0] < 0.05 && px(&out, 144, 160)[0] < 0.05, "gray128/white border must draw 2px black line");
+    assert!(px(&out, 140, 160)[0] > 0.95 && px(&out, 148, 160)[0] > 0.95, "gray128/white interior must stay white");
+
+    // Independent of foreground/background colors, deterministic, and tile-independent across tile borders (x=128, y=128).
+    let out_alt = render(&s, speckle_effect([0.9, 0.2, 0.1, 1.0], [0.1, 0.8, 0.3, 1.0]), 256);
+    assert!(out.iter().zip(&out_alt).all(|(a, b)| (a - b).abs() < 1e-6), "Speckle must ignore FG/BG colors");
+    let out_t16 = render(&s, speckle_effect([0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]), 16);
+    let max_tile_diff = out.iter().zip(&out_t16).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    assert!(max_tile_diff < 1e-5, "Speckle must be tile-independent, max diff={max_tile_diff}");
+
+    // Alpha stays unchanged, Grayscale documents work.
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let expected_a = if x < 48 && (128..192).contains(&y) { 0.35 } else { 1.0 };
+            assert!((out[(y * SIDE + x) as usize * 4 + 3] - expected_a).abs() < 1e-5);
+        }
+    }
+    let gray = build_test_surface(ColorMode::Grayscale, false);
+    let gray_out = render(&gray, speckle_effect([0.0; 4], [1.0; 4]), 64);
+    assert!((gray_out[32 * SIDE as usize + 64] - 126.0 / 255.0).abs() < 0.02);
+    assert!(gray_out[160 * SIDE as usize + 143] < 0.05 && gray_out[160 * SIDE as usize + 144] < 0.05);
+}

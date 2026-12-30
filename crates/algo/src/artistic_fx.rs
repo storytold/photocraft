@@ -452,6 +452,7 @@ pub(crate) fn effect_reach(e: &GalleryEffect) -> i32 {
         // Traced over the whole image before tiling (see [`Prepared`]).
         F::Cutout => 0,
         F::DryBrush | F::Fresco => kuwahara_reach(1 + g("brushSize") as usize) + gs(1.0) + 2,
+        F::Grain if e.choice("grainType") == "speckle" => 2,
         F::FilmGrain | F::ChalkCharcoal | F::Reticulation | F::Grain | F::MosaicTiles | F::Texturizer => 0,
         F::RoughPastels => gs(0.6 + 1.2) + ((2.0 + g("strokeLength")) / 2.0) as i32 + 3,
         F::NeonGlow => gs(g("glowSize").abs() * 0.6 + 0.5),
@@ -1728,6 +1729,7 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
         F::Grain => {
             let (it, co) = (g("intensity") / 100.0, g("contrast") / 100.0);
             let ty = e.choice("grainType");
+            let speckle_src = (ty == "speckle").then(|| win.c.clone());
             for i in 0..win.c.len() {
                 let (x, y) = win.xy(i);
                 let hc = |c: u32| hash01(x, y, c, 211) - 0.5;
@@ -1765,11 +1767,20 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
                     "horizontal" => map(p, |v| v + (vnoise(x as f32 / 25.0, y as f32, 216) - 0.5) * it),
                     "vertical" => map(p, |v| v + (vnoise(x as f32, y as f32 / 25.0, 217) - 0.5) * it),
                     "speckle" => {
-                        if hash01(x, y, 6, 211) < it * 0.1 {
-                            mix(p, fg, 0.85)
-                        } else {
-                            p
-                        }
+                        let src = speckle_src.as_deref().unwrap_or(&[]);
+                        let max_ch = |q: Px| q[0].max(q[1]).max(q[2]);
+                        let m = max_ch(p);
+                        let (xi, yi) = (i % w, i / w);
+                        let nb_diff = [(xi.saturating_sub(1), yi), ((xi + 1).min(w - 1), yi), (xi, yi.saturating_sub(1)), (xi, (yi + 1).min(h - 1))]
+                            .into_iter()
+                            .map(|(nx, ny)| (max_ch(src[ny * w + nx]) - m).abs())
+                            .fold(0.0f32, f32::max);
+                        // Boosts max-channel tones by (2x - 2/255) at default Intensity 40 and
+                        // outlines 2px max-channel edges while preserving channel proportions.
+                        let strength = it / 0.4;
+                        let boosted = clamp01(m * (1.0 + strength) - (2.0 / 255.0) * strength);
+                        let target = clamp01(boosted - 3.3636 * strength * nb_diff);
+                        if m <= 0.0 { grey(target) } else { map(p, |v| v / m * target) }
                     }
                     _ => [p[0] + hc(0) * it, p[1] + hc(1) * it, p[2] + hc(2) * it],
                 };
