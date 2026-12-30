@@ -142,10 +142,19 @@ impl FilterCatalog for PcCatalog {
     }
 }
 
+/// The rectangles a preview renders with.
+#[derive(Clone, Copy)]
+struct Frame {
+    canvas: Rect,
+    /// What OK counts the stack's patterns and frames from ([`reference_bounds`]).
+    bounds: Rect,
+}
+
 /// The layer under the effects for the live preview, and the separate browser sample.
 pub(crate) struct PcGallerySource {
     src: Arc<Surface>,
     canvas: Rect,
+    bounds: Rect,
     target: Value,
     foreground: [f32; 4],
     background: [f32; 4],
@@ -158,11 +167,13 @@ pub(crate) struct PcGallerySource {
 }
 
 impl PcGallerySource {
-    fn new(src: Surface, canvas: Rect, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+    fn new(src: Surface, frame: Frame, target: Value, colours: [[f32; 4]; 2], thumb_revision: Revision) -> Self {
+        let Frame { canvas, bounds } = frame;
         let preview = SharedPicture::new(PixelSize::new(canvas.width().max(1), canvas.height().max(1)));
         PcGallerySource {
             src: Arc::new(src),
             canvas,
+            bounds,
             target,
             foreground: colours[0],
             background: colours[1],
@@ -171,6 +182,10 @@ impl PcGallerySource {
             catalog: PcCatalog,
             preview,
         }
+    }
+
+    fn frame(&self) -> Frame {
+        Frame { canvas: self.canvas, bounds: self.bounds }
     }
 
     /// The command params for `effects`: what OK runs and what the preview renders.
@@ -187,9 +202,9 @@ impl PcGallerySource {
 }
 
 /// Renders `vis` at 1/`k` into `picture` and returns the time it took; the render job's body.
-fn paint_preview(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
+fn paint_preview(src: &Surface, frame: Frame, params: &Value, vis: Rect, k: u32, picture: &SharedPicture, ctl: &Interrupt) -> Result<Duration, String> {
     let t0 = crate::gpu_canvas::now_ms();
-    let out = preview_pixels(src, canvas, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
+    let out = preview_pixels(src, frame, params, vis, k, ctl).ok_or_else(|| "the Filter Gallery preview was cancelled".to_string())?;
     picture.replace(image(&out, reduced(vis.width(), k), reduced(vis.height(), k)), k, [vis.x0, vis.y0]);
     Ok(Duration::from_secs_f64(((crate::gpu_canvas::now_ms() - t0) / 1000.0).max(0.0)))
 }
@@ -216,12 +231,12 @@ impl FilterGallerySource for PcGallerySource {
         }
         let k = preview_factor(zoom);
         let params = self.command_params(effects);
-        let (src, canvas, picture) = (self.src.clone(), self.canvas, self.preview.clone());
+        let (src, frame, picture) = (self.src.clone(), self.frame(), self.preview.clone());
         Job::new(move |progress, cancel| {
             let cancelled = || cancel.is_cancelled();
             let report = |fraction: f32| progress.report(fraction);
             let ctl = Interrupt::new(&cancelled, &report);
-            paint_preview(&src, canvas, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
+            paint_preview(&src, frame, &params, vis, k, &picture, &ctl).map(PreviewDone::new)
         })
     }
 
@@ -370,10 +385,11 @@ fn render(src: &Surface, params: &Value) -> Surface {
 }
 
 /// The preview of `vis` at 1/`k` (#2502): the stack runs at full resolution exactly as OK runs it
-/// (same bounds, same canvas-edge handling, textures and noise seeded by document position), so
-/// the pixels equal the same crop of the applied result; then `k`×`k` blocks are averaged.
-/// `None` when cancelled.
-fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+/// (same bounds, same canvas-edge handling, patterns, frames and noise placed alike), so where OK
+/// changes pixels they equal the same crop of the applied result; then `k`×`k` blocks are
+/// averaged. `None` when cancelled.
+fn preview_pixels(src: &Surface, frame: Frame, params: &Value, vis: Rect, k: u32, ctl: &Interrupt) -> Option<Surface> {
+    let Frame { canvas, bounds } = frame;
     let effects = photocraft_engine::gallery_cmds::effects_from_json(params).unwrap_or_default();
     let fp = FilterParams::FilterGallery { effects };
     let mut content = src.content_bounds();
@@ -381,8 +397,8 @@ fn preview_pixels(src: &Surface, canvas: Rect, params: &Value, vis: Rect, k: u32
     if photocraft_engine::channel_cmds::gray_target(params).is_some() {
         content = content.union(&canvas);
     }
-    let area = photocraft_algo::output_area(&fp, content, canvas, None).intersect(&vis);
-    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, canvas, None, canvas.union(&content), ctl)? };
+    let area = photocraft_algo::output_area(&fp, content, bounds, None).intersect(&vis);
+    let mut full = if area.is_empty() { src.clone() } else { photocraft_algo::apply_in_with(src, &fp, area, bounds, None, canvas.union(&content), ctl)? };
     if let Some(colors) = photocraft_engine::color_channels::explicit(params, src.format().mode.color_channels()).ok()? {
         photocraft_engine::color_channels::restrict_region(src, &mut full, colors, area).ok()?;
     }
@@ -547,6 +563,26 @@ pub fn open_smart_filter(app: &mut PhotocraftApp, layer: LayerId, index: usize) 
     open_on(app, layer, src, json!("pixels"), effects_from(&p, &PcCatalog), [fg, bg], Some(index))
 }
 
+/// The rectangle OK counts the stack's patterns and frames from: the selection's, else the canvas.
+/// A filter on a Smart Object's pixels, added or re-edited, renders from the source over the whole
+/// canvas, and the selection becomes its filter mask.
+fn reference_bounds(app: &PhotocraftApp, layer: LayerId, target: &Value, smart_filter: Option<usize>) -> Result<Rect, String> {
+    use photocraft_engine::channel_cmds;
+
+    let st = app.session.active().ok_or("no document")?;
+    let canvas = st.doc.bounds();
+    // What OK edits: `app.run` aims a call without a target at a targeted mask, the engine at a targeted channel.
+    let params = crate::distort_ui::with_filter_target(json!({}), target);
+    let params = channel_cmds::inject_target(&app.session, KEY, app.with_mask_target(KEY, params));
+    // Without its source a Smart Object's filter runs on the cached pixels, as on a pixel layer.
+    let from_source = smart_filter.is_some()
+        || channel_cmds::gray_target(&params).is_none()
+            && matches!(st.doc.layer(layer).map(|l| &l.content), Some(LayerContent::Smart(sm))
+                if photocraft_engine::smart_cmds::source_bytes(&st.doc.metadata, &sm.source).is_some());
+    let selected = st.doc.selection.as_ref().map(Surface::content_bounds).filter(|b| !b.is_empty());
+    Ok(selected.filter(|_| !from_source).unwrap_or(canvas))
+}
+
 fn open_on(
     app: &mut PhotocraftApp,
     layer: LayerId,
@@ -556,6 +592,7 @@ fn open_on(
     colours: [[f32; 4]; 2],
     smart_filter: Option<usize>,
 ) -> Result<(), String> {
+    let bounds = reference_bounds(app, layer, &target, smart_filter)?;
     let st = app.session.active().ok_or("no document")?;
     let canvas = st.doc.bounds();
     let document = st.doc.id;
@@ -566,7 +603,7 @@ fn open_on(
     }
     let size = PixelSize::new(canvas.width().max(1), canvas.height().max(1));
     let thumb_revision = Revision::new(app.texture_serials.mint());
-    let source = Arc::new(PcGallerySource::new(src, canvas, target, colours, thumb_revision));
+    let source = Arc::new(PcGallerySource::new(src, Frame { canvas, bounds }, target, colours, thumb_revision));
     let workspace = FilterGalleryWorkspace::new(FilterGalleryOpen::new(size, layer_name, session));
 
     let shared: Arc<dyn FilterGallerySource> = source.clone();

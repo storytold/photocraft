@@ -2,7 +2,8 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use crate::{FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
+use crate::image::Image;
+use crate::{Ctx, FilterParams, GalleryEffect, GalleryFilter, apply_tiled};
 
 /// A gray ramp covering `picture`, counted from the corner of `frame`.
 fn ramp(picture: Rect, frame: Rect) -> Surface {
@@ -44,5 +45,18 @@ fn stained_glass_frames_the_selection() {
     let sides = (0..h).flat_map(|y| [(0, y), (w - 1, y)]);
     for (x, y) in top_and_bottom.chain(sides) {
         assert!(out[(y * w + x) * 4] < 1e-3, "no frame at ({x}, {y})");
+    }
+}
+
+#[test]
+fn texturizer_coordinates_do_not_overflow_at_the_ends_of_the_coordinate_range() {
+    // The bounds begin on the other side of each window, more than the `i32` range away from it.
+    for (x0, corner) in [(i32::MIN, 14), (i32::MAX - 12, -14)] {
+        let rect = Rect::new(x0, 0, x0 + 12, 12);
+        let ctx = Ctx { bounds: Rect::new(corner, 0, corner + 12, 12), mode: ColorMode::Rgb, alpha: true };
+        let mut img = Image::new(rect, 4);
+        img.data.iter_mut().for_each(|v| *v = 0.5);
+        let out = crate::artistic_fx::run(&[GalleryEffect::new(GalleryFilter::Texturizer)], &img, rect, &ctx);
+        assert!(out.iter().all(|v| v.is_finite()), "window at {x0}");
     }
 }

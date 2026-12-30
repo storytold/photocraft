@@ -380,7 +380,8 @@ fn texturize_by(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &st
 
 /// Texturizer filter: adds the lit slope of the texture to all three channels alike, so dark and
 /// light colours get the same relief. The added amount averages zero and grows with `relief`.
-fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
+/// The texture is counted from the document position `origin`.
+fn texturize_added(win: &mut Win, origin: (i32, i32), kind: &str, scaling: f32, relief: f32, light: &str, invert: bool) {
     /// Levels (0–1) added per unit of relief and of texture slope.
     const GAIN: f32 = 0.145;
     if relief <= 0.0 {
@@ -391,7 +392,8 @@ fn texturize_added(win: &mut Win, kind: &str, scaling: f32, relief: f32, light: 
     let k = relief * GAIN * if invert { -1.0 } else { 1.0 };
     for i in 0..win.c.len() {
         let (x, y) = win.xy(i);
-        let (fx, fy) = (x as f32, y as f32);
+        // Widened: the distance between two far apart coordinates does not fit an `i32`.
+        let (fx, fy) = ((i64::from(x) - i64::from(origin.0)) as f32, (i64::from(y) - i64::from(origin.1)) as f32);
         let gx = (texture(kind, fx + 1.0, fy, s) - texture(kind, fx - 1.0, fy, s)) * 0.5;
         let gy = (texture(kind, fx, fy + 1.0, s) - texture(kind, fx, fy - 1.0, s)) * 0.5;
         let add = -(gx * lx + gy * ly) * k;
@@ -1809,11 +1811,9 @@ fn apply_stylize_texture(e: &GalleryEffect, win: &mut Win, hidden: &[bool], ctx:
             }
         }
         F::Texturizer => {
-            // The texture starts at the corner of the selection: shade in coordinates counted from there.
-            let (r, b) = (win.r, ctx.bounds);
-            win.r = Rect::new(r.x0 - b.x0, r.y0 - b.y0, r.x1 - b.x0, r.y1 - b.y0);
-            texturize_added(win, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
-            win.r = r;
+            // The texture starts at the corner of the selection (the canvas's without one).
+            let origin = (ctx.bounds.x0, ctx.bounds.y0);
+            texturize_added(win, origin, e.choice("texture"), g("scaling"), g("relief"), e.choice("light"), e.flag("invert"));
         }
         _ => return false,
     }
