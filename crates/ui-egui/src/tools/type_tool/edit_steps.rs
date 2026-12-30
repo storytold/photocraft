@@ -1,7 +1,7 @@
 //! Edit › Undo and Redo while a type edit is open (#16374): they take back the session's last
 //! change and put it back, and the text stays open for editing. With nothing left to take back,
-//! Undo goes to the history as before, which takes the whole session back. Ctrl+Backspace pressed
-//! several times in a row is one change (#28597).
+//! Undo does nothing for a new text whose typing was all undone (#31118): the text stays open and
+//! the layer is kept. Ctrl+Backspace pressed several times in a row is one change (#28597).
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -21,17 +21,31 @@ fn direction(id: &str) -> Option<&'static str> {
     }
 }
 
+/// The open type edit's steps for Undo and Redo.
+struct OpenSteps {
+    /// The edit made its layer (a new text), so the layer belongs to the session.
+    created: bool,
+    /// Changes the open session can step back through, and forward through.
+    back: usize,
+    forward: usize,
+    /// A background job is computing from the current state; Undo waits for it too.
+    busy: bool,
+}
+
+fn open_steps(app: &PhotocraftApp) -> Option<OpenSteps> {
+    let ed = app.ui.text_edit.as_ref()?;
+    let st = app.session.active()?;
+    let busy = app.session.active_job().is_some();
+    let (back, forward) = if busy { (0, 0) } else { st.type_steps.available(&ed.session, st.coalesce.as_deref()) };
+    Some(OpenSteps { created: ed.created, back, forward, busy })
+}
+
 /// Whether the open session has a change for `id` (Undo or Redo) to step through.
 fn has_step(app: &PhotocraftApp, id: &str) -> bool {
-    let (Some(ed), Some(st)) = (app.ui.text_edit.as_ref(), app.session.active()) else { return false };
-    // A background job is computing from the current state; Undo waits for it too.
-    if app.session.active_job().is_some() {
-        return false;
-    }
-    let (back, forward) = st.type_steps.available(&ed.session, st.coalesce.as_deref());
+    let Some(steps) = open_steps(app) else { return false };
     match direction(id) {
-        Some("back") => back > 0,
-        Some(_) => forward > 0,
+        Some("back") => steps.back > 0,
+        Some(_) => steps.forward > 0,
         None => false,
     }
 }
@@ -159,7 +173,15 @@ pub(super) fn end_moved_run(app: &PhotocraftApp, selection: TextSelection) {
 /// Undo or Redo inside the open type edit; `None` leaves `id` to the history.
 pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, String>> {
     let direction = direction(id)?;
+    let steps = open_steps(app)?;
     if !has_step(app, id) {
+        // #31118: a new text whose typing was all undone has nothing left to take back. Undo
+        // does nothing there instead of leaving the edit and removing the text layer; the
+        // document history is not reached until the text is committed. (A new text in which
+        // nothing was typed yet, and a reopened existing text, keep today's fall-through.)
+        if steps.created && !steps.busy && direction == "back" && steps.forward > 0 {
+            return Some(Ok(json!({"stepped": false})));
+        }
         return None;
     }
     let ed = app.ui.text_edit.as_ref()?;
@@ -178,10 +200,21 @@ pub fn intercept(app: &mut PhotocraftApp, id: &str) -> Option<Result<Value, Stri
     Some(r)
 }
 
-/// Undo and Redo are live while the open session has a change to step through; `None` leaves the
-/// answer to the history.
+/// Undo and Redo are live while the open session has a change to step through; at the start of a
+/// new text whose typing was all undone Undo is greyed and Redo stays live (#31118). Redo with no
+/// session step returns `None` so the document history decides.
 pub fn is_enabled(app: &PhotocraftApp, id: &str) -> Option<bool> {
-    has_step(app, id).then_some(true)
+    let direction = direction(id)?;
+    let steps = open_steps(app)?;
+    if steps.busy {
+        return None;
+    }
+    match direction {
+        "back" if steps.back > 0 => Some(true),
+        "forward" if steps.forward > 0 => Some(true),
+        "back" if steps.created && steps.forward > 0 => Some(false),
+        _ => None,
+    }
 }
 
 /// The character index in `after` just past the span that differs from `before`.
@@ -195,6 +228,10 @@ fn changed_end(before: &str, after: &str) -> usize {
 #[cfg(test)]
 #[path = "edit_steps_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "undo_at_edit_start_tests.rs"]
+mod undo_at_edit_start_tests;
 
 #[cfg(all(test, not(target_os = "macos")))]
 #[path = "repeated_delete_undo_tests.rs"]
