@@ -88,3 +88,25 @@ fn a_huge_canvas_of_full_size_shapes_stays_within_the_limit() {
     assert!(kept > 0 && kept <= budget, "{kept} bytes at {:?}", result.document.size);
     assert_eq!(result.document.size, Size::new(4_096, 4_096), "{:?}", result.warnings);
 }
+
+/// A gradient that repeats is exact only as pixels: where the shape is too large for that above 16384 px and not at
+/// 16384 px, the drawing opens as it did before. Where neither has room, or the shape is off the canvas, it keeps its size.
+#[test]
+fn a_repeated_gradient_is_not_approximated_to_open_larger() {
+    for (height, x, size, approximated) in [("1400", 0, (16_384, 1_147), false), ("12000", 0, (20_000, 12_000), true), ("1400", 30_000, (20_000, 1_400), false)]
+    {
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="{height}">
+                <linearGradient id="g" x2="0.25" spreadMethod="reflect"><stop stop-color="#000"/><stop offset="1" stop-color="#fff"/></linearGradient>
+                <rect x="{x}" width="20000" height="{height}" fill="url(#g)"/></svg>"##
+        );
+        let result = import_svg_with_options("size.svg", svg.as_bytes(), &ImportOptions::default()).unwrap();
+        assert_eq!((result.document.size.width, result.document.size.height), size, "{height}, {x}: {:?}", result.warnings);
+        assert_eq!(result.warnings.iter().any(|w| w.contains("approximated")), approximated, "{height}, {x}: {:?}", result.warnings);
+        if size.0 == 16_384 {
+            // The gradient is black again at half the width.
+            let pixel = photocraft_compose::render(&result.document, Rect::new(8_192, 500, 8_193, 501)).get(8_192, 500);
+            assert!(pixel[0] < 0.01 && pixel[3] > 0.99, "{pixel:?}");
+        }
+    }
+}

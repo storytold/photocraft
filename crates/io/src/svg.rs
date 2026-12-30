@@ -65,8 +65,11 @@ const OVER_PIXEL_BUDGET: &str = "pixel-budget";
 const OVER_PIXEL_PEAK: &str = "pixel-peak";
 /// The mark of a rasterised element left out only because the shapes hold the memory it needs.
 const NO_ROOM_BESIDE_SHAPES: &str = "no-room-beside-shapes";
-/// The warning keys of every element left out for its size.
-const TOO_LARGE: [&str; 8] = [
+/// The mark of a shape that keeps an approximated gradient only because it is too large to rasterise above [`MAX_SIDE`].
+const GRADIENT_TOO_LARGE: &str = "gradient-too-large";
+/// The keys of every element left out, or kept with an approximated gradient, for its size.
+const TOO_LARGE: [&str; 9] = [
+    GRADIENT_TOO_LARGE,
     SHAPE_LEFT_OUT,
     OVER_PIXEL_BUDGET,
     OVER_PIXEL_PEAK,
@@ -1887,9 +1890,13 @@ impl Conv {
                     return Some(layer);
                 }
                 // No room to rasterise it, or off the canvas: nothing is lost, since the shape stays.
+                let too_large = self.noted[noted..].iter().any(|key| TOO_LARGE.contains(key));
                 self.warnings.truncate(warnings);
                 self.noted.truncate(noted);
                 self.content_omitted = omitted;
+                if too_large && self.rasterises_at_max_side(node, parent) {
+                    self.noted.push(GRADIENT_TOO_LARGE);
+                }
             }
             self.note("gradient-approximated", "SVG: a linear gradient was approximated to fit the editable shape model".to_string());
             name = Some(label);
@@ -2028,25 +2035,39 @@ impl Conv {
         fill
     }
 
+    /// The pixels of the canvas the node lands on, from its box with strokes in its parent's space (as usvg computes its
+    /// absolute box, but through `parent`, which is right inside text too).
+    fn node_pixels(&self, node: &usvg::Node, parent: tiny_skia::Transform) -> Option<Rect> {
+        let bb = match node {
+            usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
+            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
+        };
+        let k = self.global.sx;
+        Some(Rect {
+            x0: ((bb.x() * k).floor() as i32).max(self.canvas.x0),
+            y0: ((bb.y() * k).floor() as i32).max(self.canvas.y0),
+            x1: ((bb.right() * k).ceil() as i32).min(self.canvas.x1),
+            y1: ((bb.bottom() * k).ceil() as i32).min(self.canvas.y1),
+        })
+    }
+
+    /// Whether the node is small enough to rasterise once the page is [`MAX_SIDE`] a side.
+    fn rasterises_at_max_side(&self, node: &usvg::Node, parent: tiny_skia::Transform) -> bool {
+        let Some(pixels) = self.node_pixels(node, parent) else { return false };
+        let shrink = (f64::from(MAX_SIDE) / f64::from(self.canvas.width().max(self.canvas.height()))).min(1.0);
+        f64::from(pixels.width()) * f64::from(pixels.height()) * shrink * shrink <= MAX_RASTER_PIXELS as f64
+    }
+
     /// The node rendered by resvg into a pixel layer over its box with strokes, clipped to the canvas.
     /// `parent` is the absolute transform of the node's parent group. A node with a
     /// `fallback_cache` (a shape that can stay editable, given the whole-tile pixels its optional
     /// cache would keep) is refused where that cache would be left out: it must not take
     /// allowance, which later artwork may need, that the shape would not have taken.
     fn raster_layer(&mut self, node: &usvg::Node, name: String, parent: tiny_skia::Transform, fallback_cache: Option<u64>) -> Option<Layer> {
-        // Where the node lands, from its box in its parent's space (as usvg computes its absolute
-        // box, but through `parent`, which is right inside text too).
-        let bb = match node {
-            usvg::Node::Group(g) => g.layer_bounding_box().transform(parent.pre_concat(g.transform()))?,
-            _ => node.stroke_bounding_box().to_non_zero_rect()?.transform(parent)?,
-        };
+        let Rect { x0, y0, x1, y1 } = self.node_pixels(node, parent)?;
         // What resvg shifts the node by before drawing it.
         let shift = node.abs_layer_bounding_box()?;
         let k = self.global.sx;
-        let x0 = ((bb.x() * k).floor() as i32).max(self.canvas.x0);
-        let y0 = ((bb.y() * k).floor() as i32).max(self.canvas.y0);
-        let x1 = ((bb.right() * k).ceil() as i32).min(self.canvas.x1);
-        let y1 = ((bb.bottom() * k).ceil() as i32).min(self.canvas.y1);
         if x1 <= x0 || y1 <= y0 {
             return None;
         }
