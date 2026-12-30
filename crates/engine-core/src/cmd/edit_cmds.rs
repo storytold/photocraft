@@ -1687,31 +1687,42 @@ fn auto_adjust_colors(s: &mut Session, label: &str, kind: &str, id: LayerId, col
 const INK_TONE_ENDS: (f32, f32) = (0.01, 0.99);
 const INK_CONTRAST_ENDS: (f32, f32) = (0.008, 1.0);
 
-/// Whether Auto Tone and Auto Contrast stretch the stored inks of layer `id` (#30434): an opaque pixel layer in an 8-bit
-/// CMYK document without a selection. The other cases were not measured and keep the stretch of the RGB values.
-fn stretches_inks(doc: &Document, id: LayerId) -> Result<bool> {
-    let Some(LayerContent::Raster(surf)) = doc.layer(id).map(|l| &l.content) else { return Ok(false) };
+/// The least and the most of each stored ink of layer `id` on the canvas, where Auto Tone and Auto Contrast stretch the inks
+/// themselves (#30434): on a pixel layer in an 8-bit CMYK document without a selection, opaque all over the canvas and with
+/// no half transparent pixel past it. `None` for the other cases: they were not measured and keep the stretch of the RGB values.
+fn measured_inks(doc: &Document, id: LayerId) -> Result<Option<[Span; 4]>> {
+    let Some(LayerContent::Raster(surf)) = doc.layer(id).map(|l| &l.content) else { return Ok(None) };
     let format = surf.format();
     if format.mode != ColorMode::Cmyk || format.sample != photocraft_color::SampleType::U8 || doc.selection.is_some() {
-        return Ok(false);
+        return Ok(None);
     }
-    if !format.alpha {
-        return Ok(true);
-    }
+    let read = |area: Rect| crate::allocation::read_region(surf, area, "measuring the inks");
+    let opacity = |px: &[f32]| if format.alpha { px.last().copied().unwrap_or(1.0) } else { 1.0 };
     let canvas = doc.bounds();
+    let mut spans = [NO_SPAN; 4];
     for y in canvas.y0..canvas.y1 {
-        let row = crate::allocation::read_region(surf, Rect::new(canvas.x0, y, canvas.x1, y + 1), "measuring the inks")?;
-        if row.chunks_exact(format.channels()).any(|px| px.last().is_some_and(|a| *a < 1.0)) {
-            return Ok(false);
+        for px in read(Rect::new(canvas.x0, y, canvas.x1, y + 1))?.chunks_exact(format.channels()) {
+            if opacity(px) < 1.0 {
+                return Ok(None);
+            }
+            for (span, ink) in spans.iter_mut().zip(px) {
+                *span = covering(&[*span, (*ink, *ink)]);
+            }
         }
     }
-    Ok(true)
+    for area in surf.tiles().map(|(tile, _)| tile.rect()).filter(|area| !canvas.contains_rect(area)) {
+        if read(area)?.chunks_exact(format.channels()).any(|px| opacity(px) > 0.0 && opacity(px) < 1.0) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(spans))
 }
 
-/// Auto Tone and Auto Contrast on the stored inks of layer `id` ([`stretches_inks`]): Auto Tone stretches cyan, magenta and
-/// yellow each from its own ends and leaves black alone, Auto Contrast all four from their common ends. A flat ink
-/// has no ends to stretch, and an ink that goes further than where its ends would be put keeps that: paper stays white.
-fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId) -> Result<Value> {
+/// Auto Tone and Auto Contrast on the stored inks of layer `id`, which go from `spans` ([`measured_inks`]): Auto Tone stretches
+/// cyan, magenta and yellow each from its own ends and leaves black alone, Auto Contrast all four from their common ends. As
+/// in Multichannel, Auto Tone leaves a flat ink alone and Auto Contrast moves it with the others. An ink that goes further
+/// than where its ends would be put keeps that: paper stays white.
+fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId, mut spans: [Span; 4]) -> Result<Value> {
     s.edit(label, |doc, _| {
         let bounds = doc.bounds();
         let surf = crate::commands::paint_surface(doc, id, &Value::Null)?;
@@ -1721,17 +1732,16 @@ fn auto_adjust_inks(s: &mut Session, label: &str, kind: &str, id: LayerId) -> Re
             let mut all = [0u64; 256];
             inks.iter().for_each(|ink| all.iter_mut().zip(ink).for_each(|(a, v)| *a += v));
             inks.fill(all);
+            spans = [covering(&spans); 4];
             INK_CONTRAST_ENDS
         } else {
             inks.truncate(3);
             INK_TONE_ENDS
         };
-        for (k, ink) in inks.iter().enumerate().filter(|(_, ink)| several_bins(ink)) {
-            let (dark, light) = clip_points(ink, AUTO_CLIP);
+        for (k, (ink, (least, most))) in inks.iter().zip(spans).enumerate().filter(|(_, (ink, _))| several_bins(ink)) {
             let one = crate::color_channels::ColorChannels::from_indices([k], k + 1)?;
-            let mut tones = (0u8..=255).zip(ink).filter(|(_, count)| **count > 0).map(|(tone, _)| f32::from(tone) / 255.0);
-            let (darkest, lightest) = (tones.next().unwrap_or(1.0), tones.next_back().unwrap_or(0.0));
-            let levels = stretch((dark, light), (goal.0.min(darkest), goal.1.max(lightest)));
+            // The histogram leaves out pixels of a large picture; the least and the most ink are of all of them.
+            let levels = stretch(clip_points(ink, AUTO_CLIP), (goal.0.min(1.0 - most), goal.1.max(1.0 - least)));
             crate::color_channels::adjust(surf, one, &levels, None, extent, None)?;
         }
         Ok(Value::Null)
@@ -1896,8 +1906,10 @@ fn auto_adjust(s: &mut Session, kind: &str, p: &Value) -> Result<Value> {
         return auto_adjust_colors(s, label, kind, id, colors);
     }
     let d = s.active().ok_or(EngineError::NoDocument)?;
-    if matches!(kind, "tone" | "contrast") && stretches_inks(&d.doc, id)? {
-        return auto_adjust_inks(s, label, kind, id);
+    if matches!(kind, "tone" | "contrast")
+        && let Some(spans) = measured_inks(&d.doc, id)?
+    {
+        return auto_adjust_inks(s, label, kind, id, spans);
     }
     let surf = d.doc.layer(id).and_then(Layer::surface).ok_or(EngineError::Other("the active layer has no pixels".into()))?;
     // Find Dark & Light Colors counts its own (#28043).

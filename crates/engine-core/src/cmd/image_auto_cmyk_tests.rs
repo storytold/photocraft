@@ -56,7 +56,7 @@ fn the_measured_bands() {
     }
 }
 
-/// Paper, solid ink and an ink that is the same everywhere have nowhere to go.
+/// Paper and solid ink have nowhere to go, and Auto Tone leaves an ink that is the same everywhere alone.
 #[test]
 fn ink_that_already_reaches_the_ends_stays() {
     let before = [[0.0, 0.0, 30.0, 0.0], [40.0, 50.0, 30.0, 0.0], [100.0, 80.0, 30.0, 60.0]];
@@ -69,14 +69,32 @@ fn ink_that_already_reaches_the_ends_stays() {
     assert!(after[2][1] > stored[2][1] && after[1][1] > stored[1][1], "magenta is stretched: {after:?}");
 }
 
-/// Not measured, so the stretch of the RGB values stays: 16 bits, a selection and a layer with transparency. It makes the
-/// black ink anew.
+/// As in Multichannel, which keeps the inks' relation.
+#[test]
+fn auto_contrast_moves_a_flat_ink_with_the_others() {
+    let mut s = bands(8, &[[20.0, 40.0, 60.0, 70.0], [30.0, 40.0, 50.0, 60.0]], 1.0);
+    s.execute(CONTRAST, json!({})).unwrap();
+    let after = inks(&s);
+    let want = (40.0 - 20.0) / (70.0 - 20.0) * 99.2;
+    assert!(after.iter().all(|band| (band[1] - want).abs() <= 1.0), "{after:?}, not {want}");
+}
+
+/// Not measured, so the stretch of the RGB values stays: 16 bits, a selection and a layer with transparency, also with soft
+/// pixels past the canvas only. It makes the black ink anew.
 #[test]
 fn other_cases_keep_the_stretch_of_the_rgb_values() {
-    for case in ["16-bit", "selection", "transparency"] {
+    for case in ["16-bit", "selection", "transparency", "past the canvas"] {
         let mut s = bands(if case == "16-bit" { 16 } else { 8 }, &BEFORE, if case == "transparency" { 0.5 } else { 1.0 });
         if case == "selection" {
             s.execute("select.all", json!({})).unwrap();
+        }
+        if case == "past the canvas" {
+            s.execute("layer.new.layerFromBackground", json!({})).unwrap();
+            s.edit("soft pixels", |doc, _| {
+                doc.layers[0].surface_mut().unwrap().fill_rect(Rect::new(90, 0, 100, 10), &[0.3, 0.3, 0.3, 0.3, 0.5]);
+                Ok(())
+            })
+            .unwrap();
         }
         let before = inks(&s);
         s.execute(TONE, json!({})).unwrap();
