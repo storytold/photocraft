@@ -290,16 +290,19 @@ fn consolidate(s: &mut Session, group: &ActionHistory) {
             // The list goes back to the boundary's. A History panel deletion it held that the live list no longer holds
             // (a later step of the action forgot it, or another deletion replaced it) stays forgotten: Undo must not take
             // it back after the action.
+            // A deletion the action made keeps the next edit from merging into the state before it, as Delete does.
+            let mut made_deletion = false;
             if !same_deletion(history.deleted(), st.history.deleted()) {
                 let _ = history.take_deleted();
                 // A snapshot deletion the action made stands apart from the list's rows: Undo still takes it back.
                 if let Some(live) = st.history.deleted().filter(|d| matches!(d.rows, photocraft_ops::DeletedRows::Snapshot { .. })) {
                     history.hold_deleted(live.clone());
+                    made_deletion = true;
                 }
             }
             // A channel the action made again is the earlier one now, at the same place.
             st.channel_view.channels.iter_mut().zip(before.doc.channel_ids()).for_each(|(channel, earlier)| *channel = earlier);
-            st.coalesce = before.coalesce.clone();
+            st.coalesce = if made_deletion { None } else { before.coalesce.clone() };
             if before.clean && st.saved_revision == before.saved_revision {
                 st.saved_revision = st.revision;
             }
