@@ -240,6 +240,7 @@ pub(crate) const PRESETS_FAMILY: ParamFamily = ParamFamily::new(|key| key == IO,
 
 fn take_manager(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let Some(manager) = app.framework.dialogs.get_mut::<Manager>() else { return };
+    let id = manager.id();
     let taken = manager.take();
     let shown = manager.kind().clone();
     // The views of the open manager, picked in its gear menu or through its `view` field, for the next opening.
@@ -253,20 +254,33 @@ fn take_manager(app: &mut PhotocraftApp, ctx: &egui::Context) {
     let kind = taken.kind.unwrap_or(shown);
     // Events of a pass that also changed the kind name rows of the old list, which the new kind's rows replace.
     if !kind_changed {
-        for event in taken.events {
-            run_event(app, &kind, event);
-        }
+        run_loaded_events(app, id, &kind, taken.events);
     }
     // Load… is the first and only action, offered for Brushes.
     if taken.actions.contains(&0) {
         let _ = app.open_dialog_file();
     }
     let list = load_list(app, &kind);
-    if let Some(manager) = app.framework.dialogs.get_mut::<Manager>() {
+    let tool_rows = (kind == "tools").then(|| (id, tool_presets::rows_changes(app)));
+    if let Some(manager) = app.framework.dialogs.get_mut::<Manager>().filter(|manager| manager.id() == id) {
         set_list(manager, list);
+        app.prefs_rt.manager_tool_rows = tool_rows;
         if kind_changed {
             manager.actions(actions_for(&kind));
         }
+    }
+}
+
+fn run_loaded_events(app: &mut PhotocraftApp, id: DialogId, kind: &str, events: impl IntoIterator<Item = PresetEvent<usize>>) {
+    for event in events {
+        if kind == "tools" && matches!(&event, PresetEvent::Rename { .. } | PresetEvent::Delete(_)) {
+            let version = tool_presets::rows_changes(app);
+            if app.prefs_rt.manager_tool_rows != Some((id, version)) {
+                preset_browser::report_stale_tool_preset(app);
+                break;
+            }
+        }
+        run_event(app, kind, event);
     }
 }
 

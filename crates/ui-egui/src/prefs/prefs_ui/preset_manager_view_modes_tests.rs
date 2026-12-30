@@ -95,6 +95,26 @@ fn the_rows_carry_a_thumbnail_per_preset_and_a_contour_thumbnail_follows_its_cur
 }
 
 #[test]
+fn a_tools_edit_uses_the_displayed_list_version() {
+    for reordered in [false, true] {
+        let mut app = app();
+        app.session.presets_mut().tool_presets = ["brush", "crop"].map(|tool| ToolPreset { name: "Twin".into(), tool: tool.into(), options: json!({}) }).into();
+        let ctx = app.ctx().clone();
+        let id = open_manager(&mut app);
+        show_tools(&mut app, &ctx);
+        if reordered {
+            app.session.presets_mut().tool_presets.swap(0, 1);
+        }
+        let mut expected = app.session.presets().tool_presets.clone();
+        if !reordered {
+            expected[0].name = "New name".into();
+        }
+        run_loaded_events(&mut app, id, "tools", [PresetEvent::rename(0, "New name")]);
+        assert_eq!(app.session.presets().tool_presets, expected);
+    }
+}
+
+#[test]
 fn the_gear_menu_lists_the_kinds_views_in_order_and_a_pick_changes_only_that_kind() {
     let mut app = app();
     open_manager(&mut app);
