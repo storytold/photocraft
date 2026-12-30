@@ -116,3 +116,10 @@ fn numbers_sit_at_the_right_edge_of_their_column() {
     let (long, short) = (rect("5000.000000"), rect("200.000000"));
     assert!((long.right() - short.right()).abs() < 1.0 && long.left() < short.left() - 1.0, "{long:?} {short:?}");
 }
+
+/// A scale too large to write with all its digits shows as it was recorded.
+#[test]
+fn a_huge_scale_keeps_its_digits() {
+    let h = panel(app("de-DE", json!({"pixelLength": 1, "logicalLength": 1e23, "units": "m"})));
+    assert!(shows(&h, "1 pixel(s) = 99999999999999991611392.0000 m"));
+}

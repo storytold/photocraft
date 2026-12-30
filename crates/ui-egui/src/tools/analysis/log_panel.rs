@@ -90,11 +90,15 @@ fn number_text(i18n: &I18n, v: f64) -> Option<String> {
     (!cut && v.abs() < 1e15).then_some(text)
 }
 
-/// `1 pixel(s) = 1.0000 pixels` with the system's decimal separator in both lengths. The unit is the user's own text.
+/// `1 pixel(s) = 1.0000 pixels` with the system's decimal separator in both lengths. The unit is the user's own text. None
+/// for a length too large to write with all its digits, as in [`number_text`].
 fn scale_text(i18n: &I18n, text: &str) -> Option<String> {
     let (pixels, rest) = text.split_once(" pixel(s) = ")?;
     let (length, unit) = rest.split_once(' ')?;
-    let write = |n: &str| Some(i18n.format().number_ungrouped(n.parse().ok()?, n.split_once('.').map_or(0, |(_, decimals)| decimals.len())));
+    let write = |n: &str| {
+        let length = n.parse::<f64>().ok().filter(|length| length.abs() < 1e15)?;
+        Some(i18n.format().number_ungrouped(length, n.split_once('.').map_or(0, |(_, decimals)| decimals.len())))
+    };
     Some(format!("{} pixel(s) = {} {unit}", write(pixels)?, write(length)?))
 }
 

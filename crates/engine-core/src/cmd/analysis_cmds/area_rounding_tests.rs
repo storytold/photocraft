@@ -64,6 +64,8 @@ fn rounding_keeps_small_and_large_values() {
 /// A length can be too large to round: it stays what it is instead of becoming infinite, which JSON writes as null.
 #[test]
 fn rounding_keeps_a_huge_value() {
-    assert_eq!(round6(1e303), 1e303);
+    for huge in [1e303, 810_790_000_000_000.0] {
+        assert_eq!(round6(huge), huge);
+    }
     assert_eq!(round6(1.23456789), 1.234568);
 }
