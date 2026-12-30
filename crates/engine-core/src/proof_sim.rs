@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use crate::color_cmds::{ColorExt, ProofSetup};
 use craft_cms::{Builtin, ColorSpace, Curve, Intent, Lut3d, Profile, Transform, math};
-use photocraft_color::SampleType;
 use photocraft_color::convert::{linear_to_srgb, srgb_to_linear};
+use photocraft_color::{ColorMode, SampleType};
 use photocraft_doc::Document;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -254,9 +254,10 @@ pub fn display_lut_with(c: &ColorState, doc: &Document, size: usize, include_hdr
     lut.map(Some).map_err(err)
 }
 
-/// Whether `doc` has RGB numbers for Internet Standard RGB and Monitor RGB to show.
+/// Whether `doc` has RGB numbers for Internet Standard RGB and Monitor RGB to show. Multichannel has inks, although its
+/// picture is made in RGB.
 pub(crate) fn has_rgb_numbers(doc: &Document) -> bool {
-    crate::color_cmds::mode_space(doc.mode) == ColorSpace::Rgb
+    crate::color_cmds::mode_space(doc.mode) == ColorSpace::Rgb && doc.mode != ColorMode::Multichannel
 }
 
 /// Whether the proof on now shows the stored numbers of `doc`, also those of a linear profile. A 32-bit document keeps
@@ -290,7 +291,7 @@ pub fn set_kind(s: &mut Session, kind: ProofKind) -> Result<Value> {
     let st = s.active().ok_or(EngineError::NoDocument)?;
     let (id, doc) = (st.doc.id, st.doc.clone());
     let plates = matches!(kind, ProofKind::Plate(_) | ProofKind::CmyPlate);
-    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(photocraft_color::ColorMode::Cmyk))?) } else { None };
+    let working = if plates { Some(s.color().resolve("working-cmyk", Some(&doc), Some(ColorMode::Cmyk))?) } else { None };
     let pv = s.color_mut().proof_mut(id);
     if let Some(w) = working {
         pv.setup.profile = w;

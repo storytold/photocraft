@@ -72,6 +72,18 @@ fn a_document_without_rgb_numbers_looks_almost_as_without_a_proof() {
     }
 }
 
+/// A Multichannel document's picture is made in RGB, but its channels are inks (#32403).
+#[test]
+fn a_multichannel_document_keeps_the_monitor_conversion() {
+    let mut s = session("rgb", 8, "srgb", "display-p3");
+    s.execute("image.mode.multichannel", json!({})).unwrap();
+    let plain = screen(&s, None);
+    assert!(apart(&plain, &screen(&session("rgb", 8, "srgb", "srgb"), None)) > 20, "the display changes the picture");
+    for id in [INTERNET, MONITOR] {
+        assert!(apart(&proofed(&mut s, id), &plain) <= 2, "{id}");
+    }
+}
+
 /// Monitor RGB ends at the profile of the display the window is on, also when that changes.
 #[test]
 fn each_display_gets_its_own_picture() {
@@ -115,7 +127,7 @@ fn a_linear_profile_has_no_say() {
 /// The canvas keeps its picture until the signature changes: a mode change under the proof must change it.
 #[test]
 fn a_mode_change_under_the_proof_is_drawn_anew() {
-    for mode in ["image.mode.cmyk", "image.mode.lab", "image.mode.grayscale"] {
+    for mode in ["image.mode.cmyk", "image.mode.lab", "image.mode.grayscale", "image.mode.multichannel"] {
         let mut s = session("rgb", 8, "srgb", "display-p3");
         proofed(&mut s, MONITOR);
         let now = |s: &Session| {
