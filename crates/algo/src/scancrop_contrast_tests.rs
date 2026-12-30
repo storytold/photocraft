@@ -90,6 +90,57 @@ fn a_faint_band_at_the_edge_stays_out_of_the_crop() {
     assert!(found.iter().all(|p| p.width < 205.0 && p.height < 155.0), "{found:?}");
 }
 
+#[test]
+fn a_soft_margin_does_not_merge_a_print_missed_by_the_scan_wide_cut() {
+    let (w, h) = (800, 600);
+    let mut px = white(w, h);
+    rect(&mut px, w, [100, 100, 200, 150], 0.83);
+    rect(&mut px, w, [310, 100, 200, 150], 0.20);
+    let clean = find_photos(w, h, &px);
+    assert_eq!(clean.len(), 2, "{clean:?}");
+    rect(&mut px, w, [308, 100, 2, 150], 0.92);
+    assert_eq!(find_photos(w, h, &px), clean);
+}
+
+#[test]
+fn a_faint_band_stays_out_of_a_print_missed_by_the_scan_wide_cut() {
+    for (h, x, y, scale) in [(600, 8, 225, 1), (600, 0, 225, 1), (500, 0, 225, 1), (1600, 0, 533, 2)] {
+        let w = 800 * scale;
+        let mut px = white(w, h);
+        rect(&mut px, w, [x, y, 200 * scale, 150 * scale], 0.83);
+        rect(&mut px, w, [450 * scale, y, 200 * scale, 150 * scale], 0.20);
+        let clean = find_photos(w, h, &px);
+        assert_eq!(clean.len(), 2, "{clean:?}");
+        for row in px.chunks_exact_mut(w) {
+            for p in &mut row[..3 * scale] {
+                if p[0] == 1.0 {
+                    *p = [0.83, 0.83, 0.83, 1.0];
+                }
+            }
+        }
+        assert_eq!(find_photos(w, h, &px), clean, "print starts at ({x}, {y}) on {w} × {h}");
+    }
+}
+
+#[test]
+fn a_dark_interior_does_not_replace_the_light_print_around_it() {
+    for (w, h, light, interior, dark) in [
+        (800, 600, ([50, 50, 400, 300], 0.83), ([150, 100, 100, 50], 0.20), ([550, 400, 200, 150], 0.20)),
+        (400, 200, ([20, 30, 120, 140], 0.75), ([65, 60, 30, 80], 0.30), ([240, 30, 120, 140], 0.10)),
+    ] {
+        let mut px = white(w, h);
+        rect(&mut px, w, light.0, light.1);
+        rect(&mut px, w, interior.0, interior.1);
+        let alone = find_photos(w, h, &px);
+        assert_eq!(alone.len(), 1, "{alone:?}");
+        assert_eq!((alone[0].width, alone[0].height), (light.0[2] as f64, light.0[3] as f64));
+        rect(&mut px, w, dark.0, dark.1);
+        let together = find_photos(w, h, &px);
+        assert_eq!(together.len(), 2, "{together:?}");
+        assert_eq!(together[0], alone[0]);
+    }
+}
+
 /// A soft edge whose distance lies in the upper half of the background bin is no part of the print.
 #[test]
 fn a_fringe_in_the_upper_half_of_the_background_bin_is_left_out() {

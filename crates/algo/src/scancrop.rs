@@ -2,13 +2,13 @@
 //! one's rotation, and cut them out upright.
 //!
 //! 1. **Background**: the median colour of the image border (a scanner lid is uniform).
-//! 2. **Foreground**: on a downsampled copy, a threshold chosen by Otsu's method (N. Otsu, *A
-//!    Threshold Selection Method from Gray-Level Histograms*, IEEE SMC 1979) over the whole scan
-//!    finds the photos, after the mask is closed and opened morphologically (fills specks inside
-//!    photos, drops dust) and split into 8-connected components; tiny ones are dropped. A photo it
-//!    misses, because a darker one raised it, is found at the minimum contrast and measured with
-//!    a threshold of its own, as if it were alone on the scan. A threshold sorts a pixel the same
-//!    way on the working copy and at full resolution.
+//! 2. **Foreground**: on a downsampled copy, remove border shadows at the minimum contrast and
+//!    group the remaining foreground, closing small gaps and opening the mask to drop dust. Give
+//!    independently detectable regions separate candidates when closing joins them. Choose a
+//!    threshold for each candidate with Otsu's method (N. Otsu, *A Threshold Selection Method
+//!    from Gray-Level Histograms*, IEEE SMC 1979), treating the rest of the scan as background.
+//!    Keep the scan-wide cut where it already covers most of the candidate. Clean each candidate
+//!    again and use the same threshold on the working copy and at full resolution.
 //! 3. **Rotation**: the minimum-area enclosing rectangle of each component's convex hull
 //!    (H. Freeman, R. Shapira, *Determining the Minimum-Area Encasing Rectangle for an
 //!    Arbitrary Closed Curve*, CACM 1975: one side is collinear with a hull edge).
@@ -292,22 +292,26 @@ fn edge_lines(
         // It is not equally wide everywhere.
         let zone = (width + k).min(depth);
         let mut cut: Vec<usize> = (0..length).map(|along| (0..zone).rev().find(|deep| !photo_at(along, *deep)).unwrap_or(0)).collect();
-        let mean = |cells: &[usize], deep: std::ops::Range<usize>| {
-            let (mut sum, mut count) = ([0.0f32; 3], 0.0f32);
+        let mean = |cells: &[usize], deep: std::ops::Range<usize>, include_background: bool| {
+            // Equal solid colours should tie even when the line and print have different sample counts.
+            let (mut sum, mut count) = ([0.0f64; 3], 0.0f64);
             for (along, deep) in
                 cells.iter().flat_map(|cell| cell * k..(cell * k + k).min(length)).flat_map(|along| deep.clone().map(move |deep| (along, deep)))
             {
                 let (x, y) = place(along, deep, depth);
-                sum.iter_mut().zip(colour(x, y)).for_each(|(sum, v)| *sum += v);
-                count += 1.0;
+                if include_background || is_photo(x, y) {
+                    sum.iter_mut().zip(colour(x, y)).for_each(|(sum, v)| *sum += f64::from(v));
+                    count += 1.0;
+                }
             }
-            sum.map(|sum| sum / count.max(1.0))
+            (count > 0.0).then(|| sum.map(|sum| (sum / count) as f32))
         };
         let apart = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum::<f32>();
-        let line = mean(if free.is_empty() { &all } else { &free }, 0..width.min(k));
+        let Some(line) = mean(if free.is_empty() { &all } else { &free }, 0..width.min(k), true) else { return cut };
         for reached in long.chunk_by(|a, b| b - a == 1) {
             let (Some(first), Some(last)) = (reached.first(), reached.last()) else { continue };
-            let photo = mean(reached, zone..(zone + k).min(depth));
+            // A working pixel at the print's edge can include some of the scanner background.
+            let Some(photo) = mean(reached, zone..(zone + k).min(depth), false) else { continue };
             // Its outermost row can lie in the next pixel of the working copy, which is mostly background.
             for (along, cut) in cut.iter_mut().enumerate().take((last + 2) * k).skip(first.saturating_sub(1) * k) {
                 let is_line = |deep: &usize| {
@@ -323,10 +327,14 @@ fn edge_lines(
 
 /// Close gaps and remove dust on the working copy, then group the remaining pixels.
 fn components(sw: usize, sh: usize, dark: &[bool], r: i64) -> Vec<Vec<usize>> {
-    let grown = morph(sw, sh, dark, r, true, false);
     let opened = |m: &[bool]| morph(sw, sh, &morph(sw, sh, m, 1, false, false), 1, true, false);
-    // A photo may go on beyond the scan's edge: shrinking back must not take it off there.
-    let mut mask = opened(&morph(sw, sh, &grown, r, false, true));
+    let mut mask = if r == 0 {
+        opened(dark)
+    } else {
+        let grown = morph(sw, sh, dark, r, true, false);
+        // A photo may go on beyond the scan's edge: shrinking back must not take it off there.
+        opened(&morph(sw, sh, &grown, r, false, true))
+    };
     // Connected components (8-connected).
     let mut comps: Vec<Vec<usize>> = Vec::new();
     for s in 0..sw * sh {
@@ -354,6 +362,32 @@ fn components(sw: usize, sh: usize, dark: &[bool], r: i64) -> Vec<Vec<usize>> {
             }
         }
         comps.push(px);
+    }
+    comps
+}
+
+/// Run the second cleanup in a padded box, with the original boundary only at the scan edge.
+fn clean_candidate(c: &[usize], dist: &[f32], cut: Cut, [sw, sh]: [usize; 2], r: i64) -> Vec<Vec<usize>> {
+    let (mut x0, mut y0, mut x1, mut y1) = (sw, sh, 0, 0);
+    for &i in c {
+        let (x, y) = (i % sw, i / sw);
+        x0 = x0.min(x);
+        y0 = y0.min(y);
+        x1 = x1.max(x);
+        y1 = y1.max(y);
+    }
+    let pad = r as usize + 1;
+    let (x0, y0) = (x0.saturating_sub(pad), y0.saturating_sub(pad));
+    let (w, h) = ((x1 + 1 + pad).min(sw) - x0, (y1 + 1 + pad).min(sh) - y0);
+    let mut foreground = vec![false; w * h];
+    for &i in c {
+        foreground[(i / sw - y0) * w + i % sw - x0] = cut.keeps(dist[i]);
+    }
+    let mut comps = components(w, h, &foreground, r);
+    for c in &mut comps {
+        for i in c {
+            *i = (y0 + *i / w) * sw + x0 + *i % w;
+        }
     }
     comps
 }
@@ -405,11 +439,10 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
     });
     let distance = |p: &[f32]| (p.iter().zip(&bg).map(|(v, b)| (v - b).powi(2)).sum::<f32>() / 3.0).sqrt();
     let dist: Vec<f32> = small.iter().map(|p| distance(p)).collect();
-    let cut = otsu(&histogram(&dist));
     let r = ((sw.max(sh) / 200) as i64).max(1);
-    // The closing would join the shadow of the lid to a photo near the edge, so it goes first.
-    let dark: Vec<bool> = dist.iter().map(|d| cut.keeps(*d)).collect();
-    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, scanned, |x, y| cut.keeps(distance(&scanned(x, y))));
+    // Find shadows at the same contrast as the candidates, before closing can attach a faint band to a print.
+    let dark: Vec<bool> = dist.iter().map(|d| Cut::FLOOR.keeps(*d)).collect();
+    let [left, right, top, bottom] = edge_lines(&dark, [w, h], k, r as usize, scanned, |x, y| Cut::FLOOR.keeps(distance(&scanned(x, y))));
     let cut_off = |x: usize, y: usize| x < left[y] || w - 1 - x < right[y] || y < top[x] || h - 1 - y < bottom[x];
     let dist: Vec<f32> = shrink(&|x, y| if cut_off(x, y) { bg } else { scanned(x, y) }).iter().map(|p| distance(p)).collect();
     let total = dist.len() as f64;
@@ -422,57 +455,61 @@ pub fn find_photos(w: usize, h: usize, rgba: &[[f32; 4]]) -> Vec<FoundPhoto> {
             .flatten()
             .any(|deepest| *deepest < strip)
     };
-    // The prints one threshold for the whole scan finds. Where it finds a print, its threshold holds: it also keeps a
-    // faint band or a soft edge beside the print out, and no other print can push it above the print itself.
     let scan_cut = otsu(&histogram(&dist));
     let dark: Vec<bool> = dist.iter().map(|d| scan_cut.keeps(*d)).collect();
     let mut found = vec![false; dist.len()];
     for c in components(sw, sh, &dark, r).iter().filter(|c| large(c) && !is_shadow(c)) {
         c.iter().for_each(|&i| found[i] = true);
     }
-    // That threshold can put an entire light print on the background side (#29945), so look for candidates at the
-    // minimum contrast, as for a single print.
-    let dark: Vec<bool> = dist.iter().map(|d| *d > MIN_CONTRAST).collect();
-    let mut candidates = components(sw, sh, &dark, r);
-    candidates.retain(|c| large(c));
-    let mut cuts = vec![Cut::FLOOR; dist.len()];
-    let mut foreground = vec![false; dist.len()];
-    for c in candidates {
-        let cut = if c.iter().any(|&i| found[i]) {
-            scan_cut
-        } else {
-            // Measure the print as if it were alone on the scan: the rest of the scan is background, so dust or another
-            // print elsewhere cannot move its threshold.
-            let mut hist = [0.0; 256];
-            hist[0] = (dist.len() - c.len()) as f64;
-            for &i in &c {
-                hist[bin(dist[i])] += 1.0;
-            }
-            otsu(&hist)
-        };
-        for i in c {
-            cuts[i] = cut;
-            foreground[i] = cut.keeps(dist[i]);
+    // Look for light prints even when the scan-wide cut puts them on the background side (#29945).
+    let dark: Vec<bool> = dist.iter().map(|d| Cut::FLOOR.keeps(*d)).collect();
+    let closed: Vec<_> = components(sw, sh, &dark, r).into_iter().filter(|c| large(c)).collect();
+    let mut owner = vec![None; dist.len()];
+    for (id, c) in closed.iter().enumerate() {
+        c.iter().for_each(|&i| owner[i] = Some(id));
+    }
+    // A soft fringe can make closing bridge a gap between prints. Check which regions could
+    // already stand on their own before closing. A single print may still need closing to join its dots.
+    let mut separate = vec![Vec::new(); closed.len()];
+    for c in components(sw, sh, &dark, 0).into_iter().filter(|c| large(c) && !is_shadow(c)) {
+        if let Some(id) = owner[c[0]] {
+            separate[id].push(c);
         }
     }
-    // A soft edge could have joined a speck of dust to a print. Clean up after thresholding.
-    let comps = components(sw, sh, &foreground, r);
-    let mut out: Vec<FoundPhoto> = comps
-        .iter()
-        .filter(|c| large(c) && !is_shadow(c))
-        .filter_map(|c| {
-            // The stricter mask can split a candidate but cannot join two of them. Take the
-            // threshold from an actual foreground pixel, not one added while closing a gap.
-            let cut = cuts[*c.iter().find(|&&i| foreground[i])?];
-            let is_photo = |x: usize, y: usize| !cut_off(x, y) && cut.keeps(distance(&scanned(x, y)));
-            // Without what was only filled in between the photo and the edge of the scan, or a speck.
-            let shown = c.iter().copied().filter(|&i| cut.keeps(dist[i]));
+    let candidates: Vec<_> = closed.into_iter().zip(separate).flat_map(|(c, separate)| if separate.len() > 1 { separate } else { vec![c] }).collect();
+    owner.fill(None);
+    for (id, c) in candidates.iter().enumerate() {
+        c.iter().for_each(|&i| owner[i] = Some(id));
+    }
+    let mut out = Vec::new();
+    for (id, c) in candidates.iter().enumerate() {
+        let mut hist = [0.0; 256];
+        hist[0] = (dist.len() - c.len()) as f64;
+        for &i in c {
+            hist[bin(dist[i])] += 1.0;
+        }
+        let local_cut = otsu(&hist);
+        // Keep a scan-wide result that accounts for the candidate, including the exclusion of
+        // soft margins and dust. A dark patch inside a much lighter print is only partial evidence.
+        let covered = c.iter().filter(|&&i| found[i]).count();
+        let cut = if covered * 10 >= c.len() * 9 { scan_cut } else { local_cut };
+        // Clean each candidate on its own so closing cannot join the separated prints again.
+        for c in clean_candidate(c, &dist, cut, [sw, sh], r) {
+            if !large(&c) || is_shadow(&c) {
+                continue;
+            }
+            let stays_in_candidate = |i: usize| owner[i].is_none_or(|other| other == id);
+            let is_photo = |x: usize, y: usize| !cut_off(x, y) && stays_in_candidate((y / k) * sw + x / k) && cut.keeps(distance(&scanned(x, y)));
+            let shown = c.iter().copied().filter(|&i| owner[i] == Some(id) && cut.keeps(dist[i]));
             let hull = convex_hull(edge_pixels(shown, sw, k, [w, h], is_photo));
+            if hull.is_empty() {
+                continue;
+            }
             let (center, wd, ht, ang) = min_rect(&hull);
             // From the centres of the outermost pixels to their edges.
-            Some(FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total })
-        })
-        .collect();
+            out.push(FoundPhoto { center, width: wd + 1.0, height: ht + 1.0, angle: ang, area: c.len() as f64 / total });
+        }
+    }
     // Two photos are at the same height when the measurement can't tell them apart: within a pixel of the working copy.
     let top = |p: &FoundPhoto| p.corners().iter().map(|c| c[1]).fold(f64::MAX, f64::min);
     out.sort_by(|a, b| top(a).total_cmp(&top(b)));
