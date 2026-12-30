@@ -642,7 +642,9 @@ impl RulerLengths {
     /// The width and height of `rect` as text, percent of the canvas along each axis.
     fn size(&self, units: &Units, rect: Rect) -> [String; 2] {
         let text = |px: f64, extent: f64| {
-            let value = self.unit.from_px(px, self.dpi, extent, self.points_per_inch);
+            // An exact half rounds away from zero, as `prefs::ruler_length` does; the region's format alone rounds it to even.
+            let scale = 10f64.powi(self.unit.decimals() as i32);
+            let value = (self.unit.from_px(px, self.dpi, extent, self.points_per_inch) * scale).round() / scale;
             units.text(crate::prefs::unit_kind(self.unit), value, 0..=self.unit.decimals())
         };
         [text(rect.width(), self.canvas[0]), text(rect.height(), self.canvas[1])]

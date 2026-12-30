@@ -77,3 +77,17 @@ fn the_marquee_readout_follows_the_document_resolution() {
     app.run("select.deselect", json!({})).unwrap();
     assert_eq!(drag_600_by_300(&mut app), ["1 in", "0.5 in"], "after Image Size");
 }
+
+#[test]
+fn an_exact_half_rounds_away_from_zero() {
+    let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), Services::default());
+    app.run("file.new", json!({"width": 2000, "height": 2000})).unwrap();
+    app.session.edit_prefs(|p| p.units_and_rulers.rulers = Unit::Percent);
+    app.sync_views();
+    app.ui.tool = Tool::RectMarquee;
+    let none = egui::Modifiers::NONE;
+    tool_event(&mut app, ToolEvent::Down { x: 100.5, y: 100.5, pressure: 1.0 }, none);
+    let rows = tool_event_response(&mut app, ToolEvent::Move { x: 104.5, y: 144.5, pressure: 1.0 }, none).readout.expect("a readout").rows;
+    // 5 px and 45 px of 2000 px: 0.25% and 2.25%.
+    assert_eq!(rows.iter().map(|r| r.1.as_str()).collect::<Vec<_>>(), ["0.3%", "2.3%"]);
+}
