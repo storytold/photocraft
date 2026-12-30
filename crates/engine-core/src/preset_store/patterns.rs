@@ -378,9 +378,7 @@ pub(super) fn sync(backend: &dyn PresetBackend, files: &mut PatternFiles, librar
         let failed = files.failed.get(&e.id) == Some(&rev);
         let saved = files.saved_revs.get(&e.id).copied().unwrap_or(0) == rev;
         // Already on disk (a preview in the library included: its pixels never left the disk).
-        if files.skipped.contains(&e.file)
-            || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed && saved) || library.stored.contains_key(&e.id)))
-        {
+        if files.skipped.contains(&e.file) || (!failed && ((have.contains(e.id.as_str()) && !pixels_changed && saved) || library.stored.contains_key(&e.id))) {
             written.push(e);
             continue;
         }
