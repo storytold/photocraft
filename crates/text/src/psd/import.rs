@@ -419,7 +419,7 @@ pub fn text_layer_from_tysh(data: &[u8], dpi: f32) -> Option<TextLayer> {
         }
     }
     layer.dynamic = dynamic_text(&t.text);
-    let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
+    let k = k_of(dpi);
     if let Some(e) = engine_data(&t.text) {
         // Without an `Ornt` key, the engine data's writing direction says it (2 = vertical).
         if enum_value(&t.text, "Ornt").is_none() && e.path(&["EngineDict", "Rendered", "Shapes", "WritingDirection"]).and_then(E::as_f64) == Some(2.0) {
@@ -659,7 +659,7 @@ pub(crate) fn utf16_to_byte_lengths(text: &str, lens: &[f64]) -> Vec<usize> {
     out
 }
 
-fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f32) {
+fn apply_engine_data(layer: &mut TextLayer, e: &E, txt: Option<&str>, k: f64) {
     let ed_text = e.path(&["EngineDict", "Editor", "Text"]).and_then(E::as_str).unwrap_or("").to_string();
     // Photoshop always ends the engine text with a paragraph break; the descriptor text doesn't.
     let text = txt.map(str::to_string).unwrap_or_else(|| ed_text.strip_suffix('\r').unwrap_or(&ed_text).to_string());
@@ -791,11 +791,33 @@ fn lookup<'a>(run: &'a E, base: &[Option<&'a E>], key: &str) -> Option<&'a E> {
     run.get(key).or_else(|| base.iter().flatten().find_map(|b| b.get(key)))
 }
 
-pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f32) -> CharStyle {
+/// Factor `72 / dpi` that maps EngineData text-space lengths to points (1.0 when `dpi` is
+/// non-positive or non-finite).
+pub(crate) fn k_of(dpi: f32) -> f64 {
+    72.0 / if dpi.is_finite() && dpi > 0.0 { f64::from(dpi) } else { 72.0 }
+}
+
+/// Scales an EngineData length back to points. EngineData stores scaled lengths cut to 5 decimals;
+/// when `k != 1.0`, scaling back introduces sub-1/10_000 pt rounding noise (for example
+/// `45.83333 * 72 / 300 = 10.9999992`), so round to 1/10_000 pt within `f32`'s fractional range
+/// before narrowing to `f32`.
+fn scale_pt(v: f64, k: f64) -> Option<f32> {
+    let scaled = v * k;
+    let rounded = if k != 1.0 && scaled.abs() < 1e7 {
+        let r = (scaled * 10_000.0).round() / 10_000.0;
+        if r == 0.0 { 0.0 } else { r }
+    } else {
+        scaled
+    };
+    let out = rounded as f32;
+    out.is_finite().then_some(out)
+}
+
+pub(crate) fn char_style(base: &[Option<&E>], d: &E, fonts: &[String], k: f64) -> CharStyle {
     let g = |key: &str| lookup(d, base, key);
     let num = |key: &str| g(key).and_then(E::as_f64);
     // An f32 that a huge finite f64 overflowed to infinity is dropped too.
-    let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
+    let numk = |key: &str, k: f64| num(key).and_then(|v| scale_pt(v, k));
     let flag = |key: &str| g(key).and_then(E::as_bool);
     let mut s = CharStyle::default();
     if let Some(ps) = g("Font").and_then(E::as_i64).and_then(|i| usize::try_from(i).ok()).and_then(|i| fonts.get(i)).filter(|ps| !ps.is_empty()) {
@@ -870,9 +892,9 @@ fn hyphenation_zone(v: &E) -> Option<f32> {
     v.as_f64().map(|z| z as f32).filter(|z| z.is_finite() && *z >= 0.0)
 }
 
-pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f32) -> ParagraphStyle {
+pub(crate) fn para_style(base: &[Option<&E>], d: &E, k: f64) -> ParagraphStyle {
     let num = |key: &str| lookup(d, base, key).and_then(E::as_f64);
-    let numk = |key: &str, k: f32| num(key).map(|v| v as f32 * k).filter(|v| v.is_finite());
+    let numk = |key: &str, k: f64| num(key).and_then(|v| scale_pt(v, k));
     let count = |key: &str| lookup(d, base, key).and_then(hyphen_count);
     let default = ParagraphStyle::default();
     let mut style = ParagraphStyle {

@@ -3,8 +3,8 @@ use super::edit::{
     with_modes,
 };
 use super::import::{
-    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, kern_units, manual, object_frame,
-    pair_runs, parse_txt2, postscript_for, real,
+    DYNAMIC_LAYOUTS, DYNAMIC_POSITIONS, DYNAMIC_PREFIX, OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, dynamic_text, k_of, kern_units, manual,
+    object_frame, pair_runs, parse_txt2, postscript_for, real,
 };
 use super::{
     AntiAlias, Caps, CharStyle, Color, ColorMode, D, Descriptor, E, FontBaseline, Id, Kerning, Orientation, ParagraphStyle, TextAlign, TextLayer, TextShape,
@@ -33,23 +33,27 @@ fn flag_feature(s: &CharStyle, tag: &str) -> Option<bool> {
     s.features.iter().find(|f| f.tag == tag).map(|f| f.value == 1 || (tag == "calt" && f.value > 0))
 }
 
-pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
+fn real_scaled(v: f32, k: f64) -> E {
+    E::Real(f64::from(v) / k)
+}
+
+pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f64) -> E {
     let (color_type, values) = fill_color(&s.color);
     let mut opentype: Vec<(String, E)> =
         OPENTYPE_KEYS.iter().filter(|(_, tag)| flag_feature(s, tag) == Some(true)).map(|(key, _)| (key.to_string(), E::Bool(true))).collect();
     let mut dict = vec![
         ("Font".into(), E::Int(font as i64)),
-        ("FontSize".into(), real(s.size_pt / k)),
+        ("FontSize".into(), real_scaled(s.size_pt, k)),
         ("FauxBold".into(), E::Bool(s.faux_bold)),
         ("FauxItalic".into(), E::Bool(s.faux_italic)),
         ("AutoLeading".into(), E::Bool(s.leading_pt.is_none())),
-        ("Leading".into(), real(s.leading_pt.unwrap_or(0.0) / k)),
+        ("Leading".into(), real_scaled(s.leading_pt.unwrap_or(0.0), k)),
         ("HorizontalScale".into(), real(s.horizontal_scale)),
         ("VerticalScale".into(), real(s.vertical_scale)),
         ("Tracking".into(), E::Int(s.tracking.round() as i64)),
         ("AutoKerning".into(), E::Bool(s.kerning != Kerning::Off)),
         ("Kerning".into(), E::Int(kern_units(s.kern))),
-        ("BaselineShift".into(), real(s.baseline_shift_pt / k)),
+        ("BaselineShift".into(), real_scaled(s.baseline_shift_pt, k)),
         (
             "FontCaps".into(),
             E::Int(match s.caps {
@@ -79,7 +83,7 @@ pub(crate) fn style_sheet_data(s: &CharStyle, font: usize, k: f32) -> E {
     E::Dict(dict)
 }
 
-pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
+pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f64) -> E {
     let j = match p.align {
         TextAlign::Left => 0,
         TextAlign::Right => 1,
@@ -91,11 +95,11 @@ pub(crate) fn paragraph_properties(p: &ParagraphStyle, k: f32) -> E {
     };
     let mut items = vec![
         ("Justification".into(), E::Int(j)),
-        ("FirstLineIndent".into(), real(p.first_line_indent_pt / k)),
-        ("StartIndent".into(), real(p.start_indent_pt / k)),
-        ("EndIndent".into(), real(p.end_indent_pt / k)),
-        ("SpaceBefore".into(), real(p.space_before_pt / k)),
-        ("SpaceAfter".into(), real(p.space_after_pt / k)),
+        ("FirstLineIndent".into(), real_scaled(p.first_line_indent_pt, k)),
+        ("StartIndent".into(), real_scaled(p.start_indent_pt, k)),
+        ("EndIndent".into(), real_scaled(p.end_indent_pt, k)),
+        ("SpaceBefore".into(), real_scaled(p.space_before_pt, k)),
+        ("SpaceAfter".into(), real_scaled(p.space_after_pt, k)),
         ("AutoHyphenate".into(), E::Bool(p.hyphenate)),
         ("HyphenatedWordSize".into(), E::Int(i64::from(p.hyphenate_word_size))),
         ("PreHyphen".into(), E::Int(i64::from(p.hyphenate_after_first))),
@@ -1397,7 +1401,7 @@ const MAX_PLATFORM_ANTIALIAS: f64 = 255.0;
 
 /// Updates (or creates) an EngineData tree for `layer`.
 pub fn build_engine_data(layer: &TextLayer, template: Option<E>, dpi: f32) -> E {
-    let k = 72.0 / if dpi.is_finite() && dpi > 0.0 { dpi } else { 72.0 };
+    let k = k_of(dpi);
     let fresh = || E::Dict(vec![("EngineDict".into(), E::dict()), ("ResourceDict".into(), E::dict())]);
     // The template comes from the PSD: it may not be a dictionary or may lack `EngineDict`.
     let mut e = match template {

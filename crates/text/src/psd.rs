@@ -42,7 +42,7 @@ pub use import::{
     OPENTYPE_KEYS, TXT2_FEATURES, TXT2_STYLISTIC_SETS, apply_txt2, apply_txt2_frame, apply_txt2_path, parse_txt2, refine_legacy_point_origin,
     restore_dynamic_text, text_layer_from_tysh,
 };
-pub(crate) use import::{arr_f, char_style, para_style, postscript_for, utf16_to_byte_lengths};
+pub(crate) use import::{arr_f, char_style, k_of, para_style, postscript_for, utf16_to_byte_lengths};
 
 /// Parsed `TySh` contents.
 #[derive(Clone, Debug, PartialEq)]
@@ -292,5 +292,47 @@ mod nonfinite_tests {
             TextLayer { text: "x".into(), runs: vec![TextRun { len: 1, style: CharStyle { size_pt: 12.0, ..Default::default() } }], ..Default::default() };
         let out = String::from_utf8_lossy(&crate::engine_data::write(&build_engine_data(&layer, None, f32::INFINITY))).into_owned();
         assert!(out.contains("/FontSize 12.0"), "{out}");
+    }
+
+    /// #34439: scaled lengths round-trip through EngineData's 5-decimal real format without
+    /// drifting at non-72 ppi resolutions, while 72 ppi keeps all 5 decimals and negative zero
+    /// normalizes to positive zero.
+    #[test]
+    fn scaled_lengths_round_trip_without_rounding_drift() {
+        for dpi in [96.0f32, 150.0, 300.0, 600.0] {
+            let k = k_of(dpi);
+            for size in [11.0f32, 20.0, 1000.1] {
+                let s = CharStyle { size_pt: size, leading_pt: Some(14.5), baseline_shift_pt: -1.25, ..Default::default() };
+                let bytes = ed::write(&style_sheet_data(&s, 0, k));
+                let back = char_style(&[], &ed::parse(&bytes).unwrap(), &[], k);
+                assert_eq!(back.size_pt, size, "size {size} at {dpi} ppi");
+                assert_eq!(back.leading_pt, Some(14.5), "leading at {dpi} ppi");
+                assert_eq!(back.baseline_shift_pt, -1.25, "baseline_shift at {dpi} ppi");
+            }
+            let p = ParagraphStyle {
+                first_line_indent_pt: -6.5,
+                start_indent_pt: 7.0,
+                end_indent_pt: 5.5,
+                space_before_pt: 4.25,
+                space_after_pt: 6.5,
+                ..Default::default()
+            };
+            let bytes = ed::write(&paragraph_properties(&p, k));
+            let back = para_style(&[], &ed::parse(&bytes).unwrap(), k);
+            assert_eq!(
+                (back.first_line_indent_pt, back.start_indent_pt, back.end_indent_pt, back.space_before_pt, back.space_after_pt),
+                (-6.5, 7.0, 5.5, 4.25, 6.5),
+                "para lengths at {dpi} ppi"
+            );
+        }
+        // Negative tiny value at 300 ppi normalizes to +0.0 (not -0.0).
+        let tiny_neg = ed::parse(b"<< /BaselineShift -0.00001 >>").unwrap();
+        let shift = char_style(&[], &tiny_neg, &[], k_of(300.0)).baseline_shift_pt;
+        assert_eq!(shift.to_bits(), 0.0f32.to_bits());
+        // 72 ppi (k == 1.0) and unscaled fields keep 5-decimal values verbatim.
+        let five_dec = ed::parse(b"<< /FontSize 12.12345 /HorizontalScale 1.12345 >>").unwrap();
+        let s72 = char_style(&[], &five_dec, &[], k_of(72.0));
+        assert_eq!(s72.size_pt, 12.12345f32);
+        assert_eq!(s72.horizontal_scale, 1.12345f32);
     }
 }
