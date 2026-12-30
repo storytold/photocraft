@@ -239,13 +239,13 @@ pub(super) fn define_custom_shape(s: &mut Session, p: &Value) -> Result<Value> {
             ShapeRefusal::SubtractOnly => bad(CMD, "the path only subtracts: there is no shape to define"),
         });
     }
-    let name = name.unwrap_or_else(|| format!("Shape {}", shapes::user_shapes(s).len() + 1));
+    let name = name.unwrap_or_else(|| format!("Shape {}", shapes::defined_shapes(s).len() + 1));
     let shape = CustomShape { name: name.clone(), path };
     match p.get("after").and_then(|after| shapes::neighbour(s, after)) {
         Some(after) => shapes::insert_after(s, after, shape),
         None => s.edit_state.custom_shapes.push(shape),
     }
-    Ok(json!({"name": name, "count": shapes::user_shapes(s).len()}))
+    Ok(json!({"name": name, "count": shapes::defined_shapes(s).len()}))
 }
 
 /// A custom shape is stored as plain outlines in one shape component, as in Photoshop (#14294): the path's operations

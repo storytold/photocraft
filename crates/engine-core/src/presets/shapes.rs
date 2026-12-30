@@ -50,6 +50,9 @@ pub struct ShapePreset {
     /// An imported library's opaque identity; old and locally drawn presets need none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// Defined with Edit › Define Custom Shape, which puts a shape in a group after a selected one (#31932).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defined: bool,
 }
 
 impl Named for ShapePreset {
@@ -212,7 +215,7 @@ fn shout() -> String {
 /// Built-in groups (our own drawings).
 pub fn builtin() -> Vec<Group<ShapePreset>> {
     let mk = |list: Vec<(&str, String)>| -> Vec<ShapePreset> {
-        list.into_iter().filter_map(|(n, src)| parse(&src).ok().map(|path| ShapePreset { name: n.into(), path, id: None })).collect()
+        list.into_iter().filter_map(|(n, src)| parse(&src).ok().map(|path| ShapePreset { name: n.into(), path, id: None, defined: false })).collect()
     };
     let s = |x: &str| x.to_string();
     vec![
@@ -310,7 +313,7 @@ pub fn builtin() -> Vec<Group<ShapePreset>> {
 
 /// Edit › Define Custom Shape results, in the order defined.
 pub fn custom_shapes(s: &Session) -> Vec<ShapePreset> {
-    s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None }).collect()
+    s.edit_state.custom_shapes.iter().map(|c| ShapePreset { name: c.name.clone(), path: c.path.clone(), id: None, defined: true }).collect()
 }
 
 /// Whether there are defined custom shapes, so [`all_groups`] ends with their [`CUSTOM_GROUP`] group.
@@ -428,17 +431,15 @@ fn locate(s: &Session, p: &Value, cmd: &str) -> Result<Option<(usize, usize)>> {
     Ok(Some((gi, ii)))
 }
 
-/// The user's own shapes as (group index, index in the group) of [`all_groups`]: those drawn or defined into a preset group,
-/// without the built-in and imported ones, then the defined custom shapes outside the groups.
-pub(crate) fn user_shapes(s: &Session) -> Vec<(usize, usize)> {
-    let builtin: Vec<Path> = builtin().into_iter().flat_map(|g| g.items).map(|i| i.path).collect();
-    let stored = &s.presets().shapes;
-    let grouped = stored.iter().enumerate().flat_map(|(gi, g)| g.items.iter().enumerate().map(move |(ii, shape)| (gi, ii, shape)));
-    let own = grouped.filter(|(_, _, shape)| shape.id.is_none() && !builtin.contains(&shape.path)).map(|(gi, ii, _)| (gi, ii));
-    own.chain((0..s.edit_state.custom_shapes.len()).map(|ii| (stored.len(), ii))).collect()
+/// The shapes made with Define Custom Shape as (group index, index in the group) of [`all_groups`]: those in the preset
+/// groups, then those outside the groups.
+pub(crate) fn defined_shapes(s: &Session) -> Vec<(usize, usize)> {
+    let groups = all_groups(s);
+    let places = groups.iter().enumerate().flat_map(|(gi, g)| g.items.iter().enumerate().map(move |(ii, shape)| (gi, ii, shape)));
+    places.filter(|(_, _, shape)| shape.defined).map(|(gi, ii, _)| (gi, ii)).collect()
 }
 
-/// The shapes at `places` ([`user_shapes`]), as Export Presets writes them.
+/// The shapes at `places` ([`defined_shapes`]), as Export Presets writes them.
 pub(crate) fn shapes_at(s: &Session, places: &[(usize, usize)]) -> Vec<CustomShape> {
     let groups = all_groups(s);
     let shape = |&(gi, ii): &(usize, usize)| groups.get(gi)?.items.get(ii).map(|i| CustomShape { name: i.name.clone(), path: i.path.clone() });
@@ -465,7 +466,7 @@ pub(crate) fn neighbour(s: &Session, after: &Value) -> Option<(usize, usize)> {
 pub(crate) fn insert_after(s: &mut Session, (gi, ii): (usize, usize), shape: CustomShape) {
     if let Some(group) = s.presets_mut().shapes.get_mut(gi) {
         let at = (ii + 1).min(group.items.len());
-        group.items.insert(at, ShapePreset { name: shape.name, path: shape.path, id: None });
+        group.items.insert(at, ShapePreset { name: shape.name, path: shape.path, id: None, defined: true });
     } else {
         // The defined custom shapes come after the preset groups.
         let defined = &mut s.edit_state.custom_shapes;
@@ -608,7 +609,7 @@ fn new_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let name = unique_name(&s.presets().shapes, str_param(p, "name").unwrap_or("Shape"));
     let gi = group_index(&mut s.presets_mut().shapes, str_param(p, "group"));
     let group = s.presets().shapes[gi].name.clone();
-    s.presets_mut().shapes[gi].items.push(ShapePreset { name: name.clone(), path, id });
+    s.presets_mut().shapes[gi].items.push(ShapePreset { name: name.clone(), path, id, defined: false });
     presets_changed(s);
     Ok(json!({"name": name, "group": group}))
 }

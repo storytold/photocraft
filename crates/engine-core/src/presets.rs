@@ -702,10 +702,10 @@ pub(crate) fn group_index<T>(groups: &mut Vec<Group<T>>, group: Option<&str>) ->
     }
 }
 
-/// The `preset` param as given when a preset has exactly that name (Define Custom Shape keeps the spaces around one), else
-/// trimmed.
+/// The `preset` param as given when a preset has exactly that name where `p` looks for it (Define Custom Shape keeps the
+/// spaces around one), else trimmed.
 fn preset_param<'a, T: Named>(groups: &[Group<T>], p: &'a Value, cmd: &str) -> Result<&'a str> {
-    let exact = p.get("preset").and_then(Value::as_str).filter(|name| !name.trim().is_empty() && find_loc(groups, name, None).is_some());
+    let exact = p.get("preset").and_then(Value::as_str).filter(|name| !name.trim().is_empty() && find_param_loc(groups, name, p).is_some());
     exact.map_or_else(|| req_str(p, "preset", cmd), Ok)
 }
 

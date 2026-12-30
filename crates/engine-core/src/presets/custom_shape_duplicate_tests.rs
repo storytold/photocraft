@@ -297,7 +297,7 @@ fn a_position_in_a_padded_group_name_counts_in_that_group() {
 fn library_groups_of_the_custom_name_count_in_order_without_defined_shapes() {
     let mut s = crate::session();
     s.execute("file.new", json!({"width": 400, "height": 300})).unwrap();
-    let shape = |name: &str, path: &str| super::ShapePreset { name: name.into(), path: super::parse(path).unwrap(), id: None };
+    let shape = |name: &str, path: &str| super::ShapePreset { name: name.into(), path: super::parse(path).unwrap(), id: None, defined: false };
     s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("A", "M 0 0 L 10 0 L 10 10 Z")]));
     s.presets_mut().shapes.push(super::Group::new(CUSTOM_GROUP, vec![shape("B", "M 0 0 L 10 0 L 10 10 L 0 10 Z")]));
     assert!(custom_shapes(&s).is_empty());

@@ -391,7 +391,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 } else {
                     Vec::new()
                 },
-                custom_shapes: if want("customShapes") { shapes::shapes_at(s, &shapes::user_shapes(s)) } else { Vec::new() },
+                custom_shapes: if want("customShapes") { shapes::shapes_at(s, &shapes::defined_shapes(s)) } else { Vec::new() },
                 tool_presets: if want("tools") {
                     let builtins = crate::presets::tools::builtin();
                     let all = &s.presets().tool_presets;
@@ -490,7 +490,7 @@ fn export_import(s: &mut Session, p: &Value) -> Result<Value> {
                 // the file replaces the nth "TriS" there, and the rest are added.
                 // Each name's slots in that library, in order, indexed once.
                 let mut by_name: std::collections::HashMap<String, std::collections::VecDeque<(usize, usize)>> = std::collections::HashMap::new();
-                let places = shapes::user_shapes(s);
+                let places = shapes::defined_shapes(s);
                 for (x, at) in shapes::shapes_at(s, &places).into_iter().zip(places) {
                     by_name.entry(x.name).or_default().push_back(at);
                 }

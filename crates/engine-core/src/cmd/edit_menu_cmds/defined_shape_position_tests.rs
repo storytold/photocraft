@@ -214,3 +214,40 @@ fn shapes_without_a_name_are_numbered_in_the_groups_too() {
         assert_eq!(reply, json!({"name": format!("Shape {number}"), "count": number}));
     }
 }
+
+/// A name with spaces in one group doesn't hide the trimmed name asked for in another.
+#[test]
+fn a_name_is_looked_up_in_the_group_given() {
+    for edit in [json!({"action": "delete"}), json!({"action": "rename", "name": "Mine"}), json!({"action": "move", "to": "Nature"})] {
+        let mut s = session();
+        define(&mut s, " Heart ", json!({"preset": "Arrow Left"}));
+        let mut params = edit.clone();
+        (params["preset"], params["group"]) = (json!(" Heart "), json!("Symbols"));
+        s.execute("shape.presets.edit", params).unwrap_or_else(|e| panic!("{edit}: {e}"));
+        assert_eq!((knots(&s, 0, "Heart"), knots(&s, 1, " Heart ")), (vec![], vec![3]), "{edit}");
+    }
+}
+
+/// Only Define Custom Shape makes a shape the user's own, whatever its outline looks like.
+#[test]
+fn the_outline_does_not_decide_whose_shape_it_is() {
+    let export = json!({"action": "export", "kinds": ["customShapes"]});
+    let mut s = session();
+    let diamond = s.presets().shapes[0].items[9].clone();
+    s.edit("path", |doc, _| {
+        doc.work_path = Some(diamond.path.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(define(&mut s, "Mine", json!({"preset": "Star"}))["count"], 1);
+    let mine = s.presets().shapes[0].items[2].clone();
+    assert_eq!((mine.name.as_str(), &mine.path), ("Mine", &diamond.path));
+
+    // A library saved with an older drawing of a built-in shape, and a shape moved to another group.
+    s.presets_mut().shapes[0].items[1].path = mine.path;
+    s.execute("shape.presets.edit", json!({"action": "move", "preset": "Mine", "to": "Nature"})).unwrap();
+    let mut restarted = session();
+    restarted.load_saved_presets_json(s.presets().to_saved_json(&s));
+    let file = restarted.execute("edit.presets.exportImportPresets", export).unwrap();
+    assert_eq!((&file["customShapes"], &file["data"]["customShapes"][0]["name"]), (&json!(1), &json!("Mine")));
+}

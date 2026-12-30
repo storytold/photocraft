@@ -64,7 +64,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 // Keep opaque IDs unchanged. An anonymous preset remains usable by name;
                 // repeated IDs are checked against geometry when a filter resolves them.
                 let id = (!shape.id.is_empty()).then_some(shape.id);
-                items.push(ShapePreset { name, path, id });
+                items.push(ShapePreset { name, path, id, defined: false });
             }
             let group = group.unwrap_or_else(|| if stem.is_empty() { "Imported Shapes".into() } else { stem });
             Ok((group, items))
