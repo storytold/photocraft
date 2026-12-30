@@ -696,7 +696,7 @@ const SEED_NOT_REMEMBERED: &[&str] =
 /// the keys a run passed that its dialog shows and remembers change, so a run that omits a value keeps the remembered
 /// one. A failed run journals nothing, and a dialog's Cancel runs nothing, so neither stores anything. The session tells
 /// of a new run of Crystallize or of a filter in [`STICKY_RUNS`] itself, as the journal lacks one inside a Conditional
-/// (#27720, #28012); each is taken once, after the journal's runs.
+/// (#27720, #28012); each is taken once, after the journal's runs. Make Work Path's tolerance is taken the same way (#29307).
 pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let runs: Vec<(String, Value)> =
         app.session.journal.get(from..).unwrap_or_default().iter().filter(|(id, _)| STICKY_RUNS.contains(&id.as_str())).cloned().collect();
@@ -704,6 +704,11 @@ pub(crate) fn remember_runs(app: &mut PhotocraftApp, from: usize) {
     let taken: Vec<(String, Value)> = filters.filter_map(|id| app.session.take_filter_run(id).map(|p| (id.to_owned(), p))).collect();
     for (command, passed) in runs.into_iter().chain(taken) {
         remember_run(app, &command, &passed);
+    }
+    // Make Work Path's tolerance is told by the session too: a step inside an action or a Conditional has no journal
+    // entry when the command ends, and the last run in execution order is the one it keeps (#29307).
+    if let Some(tolerance) = app.session.take_work_path_tolerance() {
+        crate::canvas_tool_menu::pen_dialogs::remember_work_path(app.ctx(), tolerance);
     }
 }
 
