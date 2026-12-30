@@ -630,12 +630,14 @@ pub fn export(
                     // A known adapter refusing these parameters means it cannot express the step
                     // faithfully. Keep that error contract; only PhotoCraft-only command IDs use the
                     // library event as a portable representation.
-                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317).
+                    // A Flame step its recorded text can't hold keeps PhotoCraft's own event (#30317),
+                    // and so does a Lens Blur step its event can't express (#30728).
                     // So do Save Selection steps the Photoshop events can't hold (a custom overlay, another
                     // document, a channel by index) and spot channel steps with parameters the standard ATN
                     // form has no key for (#32131): they saved as that event before they were mapped.
                     if has_photoshop_adapter(id)
                         && !super::steps_flame::refused_stays_native(id)
+                        && !super::steps_lens_blur::refused_stays_native(id)
                         && !super::steps_work_path::refused_stays_native(id, params)
                         && id != "select.saveSelection"
                         && !super::steps_channels::refused_stays_native(id)

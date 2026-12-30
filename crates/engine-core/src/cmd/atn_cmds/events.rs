@@ -526,6 +526,7 @@ pub(super) const EVENTS: &[Event] = &[
     stylize_event!("Msc ", "mosaic", "Mosaic", "filter.pixelate.mosaic"),
     stylize_event!("Pntl", "pointillize", "Pointillize", "filter.pixelate.pointillize"),
     ev!("GsnB", "gaussianBlur", "Gaussian Blur", "filter.blur.gaussianBlur", &[F("Rds ", "radius", Kind::Px)]),
+    Event { code: "Bokh", name: "", label: "Lens Blur", ids: &["filter.blur.lensBlur"], from: super::steps_lens_blur::from, to: super::steps_lens_blur::to },
     ev!(
         "UnsM",
         "unsharpMask",
