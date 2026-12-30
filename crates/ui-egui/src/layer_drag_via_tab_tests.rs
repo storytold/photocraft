@@ -98,11 +98,16 @@ fn copied(doc: &Document) -> Rect {
 /// canvas centre with `release` held: the drop point in "dest-doc" and the copy's bounds. The source
 /// document and its history are unchanged.
 fn drag_via_tab(h: &mut Harness<'static, Box<PhotocraftApp>>, grab: [f64; 2], release: Modifiers) -> ([f64; 2], Rect) {
+    let drop = h.state().last_canvas_rect.center();
+    drag_via_tab_to(h, grab, release, drop)
+}
+
+/// As [`drag_via_tab`], released at screen point `drop` of the canvas.
+fn drag_via_tab_to(h: &mut Harness<'static, Box<PhotocraftApp>>, grab: [f64; 2], release: Modifiers, drop: Pos2) -> ([f64; 2], Rect) {
     let before = h.state().session.documents()[0].doc.clone();
     let steps = h.state().session.documents()[0].history.entries().len();
     let grab = to_screen(&active_view(h.state()), grab[0], grab[1]);
     let over_tab = tab(h, "dest-doc");
-    let drop = h.state().last_canvas_rect.center();
     drag_along(h, &[grab, over_tab, drop], release);
     let st = h.state().session.active().unwrap();
     assert_eq!(st.doc.name, "dest-doc", "the destination is shown");
@@ -151,8 +156,11 @@ fn a_layer_dragged_straight_onto_another_visible_canvas_keeps_the_grabbed_point(
 #[test]
 fn shift_at_the_release_after_a_tab_still_centres_the_copy_in_the_document() {
     let (mut h, _, _) = harness();
-    let (_, r) = drag_via_tab(&mut h, [5.0, 7.0], Modifiers::SHIFT);
-    // "dest-doc" is 60×50: the 10×10 copy is centred in it, as before the fix.
+    // Released an eighth of the canvas off its centre, so that centring in the document and centring on the drop point differ.
+    let canvas = h.state().last_canvas_rect;
+    let (at, r) = drag_via_tab_to(&mut h, [5.0, 7.0], Modifiers::SHIFT, canvas.center() + canvas.size() / 8.0);
+    assert!(at[0] - 30.0 >= 3.0 && at[1] - 25.0 >= 3.0, "the drop point {at:?} is off the document's centre (30, 25)");
+    // "dest-doc" is 60×50: the 10×10 copy is centred in it, as before the fix, not on the drop point.
     assert_eq!(r, Rect::from_min_max(egui::pos2(25.0, 20.0), egui::pos2(35.0, 30.0)));
 }
 
@@ -227,24 +235,41 @@ fn a_layer_that_passes_a_tab_and_is_released_on_another_tiled_document_keeps_the
     assert_grab_kept(copied(&docs[third].doc), [4.0, 6.0], [5.0, 7.0], at);
 }
 
-/// Only the last tab passed counts, the source's own included: a drag back over it and released on
-/// the tiled canvas of the document passed before keeps the grabbed point under the pointer.
+/// Only the last tab passed counts, the source's own included. Side by side panes, "dest-doc" hidden
+/// behind "third-doc" in the right pane: the drag passes the dest tab (which brings it into view and is
+/// remembered), then the source's tab in the left pane, and is released on the dest canvas. The grabbed
+/// point stays under the pointer.
 #[test]
 fn a_layer_that_passes_a_tab_and_then_its_own_tab_keeps_the_grabbed_point() {
     let (mut h, _, _) = harness();
     let ctx = h.ctx.clone();
     crate::menus::invoke(h.state_mut(), &ctx, "window.arrange.twoUpVertical", json!({})).unwrap();
     h.run_steps(3);
-    h.state_mut().session.set_active(0);
+    // A new document joins the pane of the active one (#28419): the right pane, in front of "dest-doc".
+    h.state_mut().session.set_active(1);
+    h.run_steps(2);
+    h.state_mut().run("file.new", json!({"width": 60, "height": 50, "name": "third-doc"})).unwrap();
+    h.run_steps(3);
+    let id = |h: &Harness<'_, Box<PhotocraftApp>>, d: usize| crate::state::ViewKey::first(h.state().session.documents()[d].doc.id);
+    let (source, dest, third) = (id(&h, 0), id(&h, 1), id(&h, 2));
+    crate::canvas::document_windows::activate_view(h.state_mut(), source);
     h.run_steps(4);
+    let docked = &h.state().ui.document_windows.docked;
+    assert!(docked.len() == 2 && docked[0].documents == [source] && docked[1].documents.contains(&dest), "two panes: {docked:?}");
+    assert!(crate::canvas::document_windows::host_of(h.state(), dest).is_none(), "dest-doc is hidden");
+    assert!(crate::canvas::document_windows::host_of(h.state(), source).is_some(), "the source is shown");
     let view = |d| ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), d).canvas_id()).unwrap().view;
-    let (grab, drop) = (to_screen(&view(0), 5.0, 7.0), to_screen(&view(1), 25.0, 35.0));
-    let at = to_doc(&view(1), drop);
+    assert!(crate::canvas::document_windows::host_of(h.state(), third).is_some(), "third-doc is shown in front of dest-doc");
+    // "third-doc" is as large as "dest-doc", so its canvas centre is the dest canvas centre once that is shown.
+    let (grab, drop) = (to_screen(&view(0), 5.0, 7.0), to_screen(&view(2), 30.0, 25.0));
     let (over_dest, over_source) = (tab(&h, "dest-doc"), tab(&h, "source-doc"));
     let before = h.state().session.documents()[0].doc.clone();
     drag_along(&mut h, &[grab, over_dest, over_source, drop], Modifiers::NONE);
+    assert!(crate::canvas::document_windows::host_of(h.state(), dest).is_some(), "the dest tab brought dest-doc into view");
+    let at = to_doc(&ToolHost::shown_space(&h.ctx, CanvasHost::primary(h.state(), 1).canvas_id()).unwrap().view, drop);
     let docs = h.state().session.documents();
-    assert_eq!(docs[1].doc.layers.len(), 2, "the layer is copied");
+    assert_eq!(docs[1].doc.layers.len(), 2, "the layer is copied into dest-doc");
+    assert_eq!(docs[2].doc.layers.len(), 1, "nothing is copied into third-doc");
     assert_eq!(*docs[0].doc, *before, "the source document does not change");
     assert_grab_kept(copied(&docs[1].doc), [4.0, 6.0], [5.0, 7.0], at);
 }
