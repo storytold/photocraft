@@ -5,7 +5,7 @@ use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::Rect;
 use photocraft_raster::Surface;
 
-use super::{Ctx, Image, cells, dot_blend_weight, mix_dot_colors, pointillize_direct};
+use super::{Ctx, Image, cells, dot_blend_weight, lay_dot, mix_dot_colors, pointillize_direct};
 use crate::{FilterParams, apply, apply_tiled};
 
 /// 200 x 120 split into Red / Blue quadrants so neighbouring dots meet along both horizontal and
@@ -162,6 +162,19 @@ fn runner_up_share_fades_out_at_its_coverage_boundary() {
 }
 
 #[test]
+fn transparent_winner_has_no_colour_step_at_the_runner_up_boundary() {
+    // A transparent winner and an opaque red runner-up, half covering a pixel of an opaque black canvas.
+    let pixel = |second: f32| {
+        let mut canvas = [0.0, 0.0, 0.0, 1.0];
+        let mut dot = [0.0; 4];
+        lay_dot(&mut canvas, &mut dot, 0.0, dot_blend_weight(0.0, second).map(|w| (&RED[..], w)), true);
+        canvas
+    };
+    let (reaching, gone) = (pixel(-0.499), pixel(-0.5));
+    assert!(reaching.iter().zip(gone).all(|(a, b)| (a - b).abs() < 0.01), "{reaching:?} vs {gone:?}");
+}
+
+#[test]
 fn dot_shares_of_a_pixel_stay_continuous_where_two_dots_swap() {
     // Dot A's share of the finished pixel: the winner's coverage times A's part of the dot colour.
     let share = |a: f32, b: f32| {
@@ -216,26 +229,29 @@ fn translucent_source(r: Rect, hidden: [f32; 3]) -> Image {
 fn hidden_colour_of_transparent_dots_does_not_tint_visible_borders() {
     let r = Rect::new(0, 0, 200, 120);
     let ctx = Ctx { bounds: r, mode: ColorMode::Rgb, alpha: true };
-    let bg = [0.0, 0.0, 0.0, 0.0];
     let blue = translucent_source(r, [0.0, 0.0, 1.0]);
     let black = translucent_source(r, [0.0, 0.0, 0.0]);
     for cell in [12.0, 50.0] {
         let paths: [(&str, PointillizeFn); 2] =
             [("direct", pointillize_direct), ("grid", |s, r, c, cell, seed, bg| cells::pointillize(s, r, c, cell, seed, bg).unwrap())];
+        // A transparent and an opaque canvas: neither the dot borders nor the canvas edges may show it.
         for (path, run) in paths {
-            let (a, b) = (run(&blue, r, &ctx, cell, 3, bg), run(&black, r, &ctx, cell, 3, bg));
-            let mut visible = 0;
-            for (i, (pa, pb)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
-                // Only transparent dots hold the hidden colour, so visible samples may not depend on it.
-                if ((i % 200) / 40) % 2 == 0 || pa[3] <= 0.05 {
-                    continue;
+            for bg in [[0.0; 4], [0.0, 0.0, 0.0, 1.0]] {
+                let (a, b) = (run(&blue, r, &ctx, cell, 3, bg), run(&black, r, &ctx, cell, 3, bg));
+                let mut visible = 0;
+                for (i, (pa, pb)) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).enumerate() {
+                    // Only transparent dots hold the hidden colour, so visible samples may not depend on it.
+                    if pa[3] <= 0.05 {
+                        continue;
+                    }
+                    // The transparent stripes are where only a dot or the canvas can make a pixel visible.
+                    visible += usize::from(((i % 200) / 40) % 2 == 1);
+                    for c in 0..4 {
+                        assert!((pa[c] - pb[c]).abs() <= 1e-6, "{path} cell {cell} {bg:?}: hidden colour changed pixel {i}: {pa:?} vs {pb:?}");
+                    }
                 }
-                visible += 1;
-                for c in 0..4 {
-                    assert!((pa[c] - pb[c]).abs() <= 1e-6, "{path} cell {cell}: hidden colour changed pixel {i}: {pa:?} vs {pb:?}");
-                }
+                assert!(visible > 20, "{path} cell {cell} {bg:?}: only {visible} visible pixels on the transparent stripes");
             }
-            assert!(visible > 20, "{path} cell {cell}: only {visible} visible pixels on the transparent stripes");
         }
     }
 }

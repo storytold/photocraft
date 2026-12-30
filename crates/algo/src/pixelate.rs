@@ -324,6 +324,17 @@ fn mix_dot_colors(win: &mut [f32], other: &[f32], w: f32, alpha: bool) {
     }
 }
 
+/// Finish a Pointillize pixel in `canvas`: mix the runner-up (its colour and the winner's weight) into the winning
+/// dot's colour `dot`, then lay that over the canvas with the winner's antialiased coverage. Both mixes weigh colours
+/// by alpha, so the pixel has no colour step where the runner-up stops reaching it, even under a transparent winner.
+fn lay_dot(canvas: &mut [f32], dot: &mut [f32], depth: f32, runner: Option<(&[f32], f32)>, alpha: bool) {
+    if let Some((other, w)) = runner {
+        mix_dot_colors(dot, other, w, alpha);
+    }
+    mix_dot_colors(dot, canvas, (depth + 0.5).clamp(0.0, 1.0), alpha);
+    canvas.copy_from_slice(dot);
+}
+
 /// Pointillize: randomly sized dots, coloured from the image at their centre,
 /// on a canvas of the background colour.
 fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u32, background: [f32; 4]) -> Vec<f32> {
@@ -368,16 +379,14 @@ fn pointillize_direct(src: &Image, out: Rect, ctx: &Ctx, cell_size: f32, seed: u
         }
         if let Some((depth, gx, gy, px0, py0)) = best {
             pointillize_dot_color(src, ctx, (gx, gy), (px0, py0), seed, &mut dot);
+            let mut runner = None;
             if let Some((d2, gx2, gy2, px2, py2)) = second
                 && let Some(w) = dot_blend_weight(depth, d2)
             {
                 pointillize_dot_color(src, ctx, (gx2, gy2), (px2, py2), seed, &mut dot2);
-                mix_dot_colors(&mut dot[..n], &dot2[..n], w, ctx.alpha);
+                runner = Some((&dot2[..n], w));
             }
-            let k = (depth + 0.5).clamp(0.0, 1.0);
-            for c in 0..n {
-                canvas[c] += (dot[c] - canvas[c]) * k;
-            }
+            lay_dot(&mut canvas[..n], &mut dot[..n], depth, runner, ctx.alpha);
         }
         px.copy_from_slice(&canvas[..n]);
     }

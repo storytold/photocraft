@@ -1,6 +1,6 @@
 //! Reuse the jittered lattice in cell space. Raster work stays in the original
 //! row/candidate order, including f32 ties.
-use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, dot_blend_weight, hash01, mix_dot_colors, native, ncol, subtractive};
+use super::{Ctx, Image, MAXC, Rect, cell_point, crystallize_spacing, dot_blend_weight, hash01, lay_dot, native, ncol, subtractive};
 
 #[derive(Clone, Copy)]
 struct Site {
@@ -503,16 +503,13 @@ fn composite_row(
         if owner != u32::MAX {
             let dot = grid.sites.get(owner as usize)?;
             let mut color = dot.color;
+            let mut runner = None;
             if second_owner != u32::MAX
                 && let Some(w) = dot_blend_weight(depth, second_depth)
             {
-                let dot2 = grid.sites.get(second_owner as usize)?;
-                mix_dot_colors(color.get_mut(..n)?, dot2.color.get(..n)?, w, ctx.alpha);
+                runner = Some((grid.sites.get(second_owner as usize)?.color.get(..n)?, w));
             }
-            let k = (depth + 0.5).clamp(0.0, 1.0);
-            for (c, value) in canvas.iter_mut().enumerate().take(n) {
-                *value += (*color.get(c)? - *value) * k;
-            }
+            lay_dot(canvas.get_mut(..n)?, color.get_mut(..n)?, depth, runner, ctx.alpha);
         }
         pixel.copy_from_slice(canvas.get(..n)?);
     }
