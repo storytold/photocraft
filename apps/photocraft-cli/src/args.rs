@@ -23,7 +23,7 @@ use serde_json::Value;
 /// photocraft-cli: headless PhotoCraft
 #[derive(Parser)]
 #[command(name = "photocraft-cli", version = photocraft_engine::build_info::long_version_static(), propagate_version = true, arg_required_else_help = true)]
-#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open.")]
+#[command(after_help = "A series of pictures or many steps? Use `serve`, which keeps one session open. Run `photocraft-cli guide` for examples.")]
 pub(crate) struct Cli {
     #[command(subcommand)]
     pub(crate) command: Command,
@@ -37,6 +37,8 @@ pub(crate) enum Command {
     Batch(BatchArgs),
     Droplet(DropletArgs),
     Commands(CommandsArgs),
+    /// Print the offline scripting guide (run, batch, serve, layers, text, export)
+    Guide,
     PerfReport(PerfReportArgs),
     Mcp(McpArgs),
     Serve(ServeArgs),
@@ -52,7 +54,7 @@ impl Command {
             Self::Batch(args) => args.scratch.directory.as_deref(),
             Self::Serve(args) => args.scratch.directory.as_deref(),
             Self::Mcp(args) => args.scratch_dir.as_deref(),
-            Self::Droplet(_) | Self::Commands(_) | Self::PerfReport(_) => None,
+            Self::Droplet(_) | Self::Commands(_) | Self::Guide | Self::PerfReport(_) => None,
         }
     }
 
@@ -187,18 +189,21 @@ pub(crate) struct ConvertArgs {
     pub(crate) fonts: FontArgs,
 }
 
-/// Print the document as JSON (size, mode, depth, layer tree)
+/// Print the document as JSON (size, mode, depth, layer tree), or one line per layer with --brief
 #[derive(Args)]
 pub(crate) struct InfoArgs {
     pub(crate) file: PathBuf,
     /// One line of JSON instead of pretty-printed
-    #[arg(long)]
+    #[arg(long, conflicts_with = "brief")]
     pub(crate) compact: bool,
+    /// Print size, color mode and one line per layer (id, kind, name, bounds, visible)
+    #[arg(long, conflicts_with_all = ["compact", "detail"])]
+    pub(crate) brief: bool,
     /// Explicitly approve high-memory PSD/PSB imports within the hard memory budget
     #[arg(long)]
     pub(crate) approve_high_memory: bool,
     /// Also list every text run and paragraph run, anti-aliasing and full layer-effect settings
-    #[arg(long)]
+    #[arg(long, conflicts_with = "brief")]
     pub(crate) detail: bool,
     #[command(flatten)]
     pub(crate) scratch: ScratchArgs,
@@ -216,7 +221,7 @@ pub(crate) struct InfoArgs {
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").args(["file", "new"])))]
 #[command(group(ArgGroup::new("work").args(["cmd", "out", "control"]).required(true).multiple(true)))]
-#[command(after_help = "A series of pictures or many steps should use `photocraft-cli serve`, which keeps one session open.")]
+#[command(after_help = "Many pictures or many steps? Use `photocraft-cli serve`, which keeps one session open. Run `photocraft-cli guide` for examples.")]
 pub(crate) struct RunArgs {
     /// Run a JSON-lines command file against the app on 127.0.0.1:PORT
     #[arg(long, value_name = "PORT", value_parser = clap::value_parser!(u16).range(1..), requires = "file",

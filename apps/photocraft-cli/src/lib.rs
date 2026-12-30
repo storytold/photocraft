@@ -82,6 +82,7 @@ where
             Command::Batch(a) => batch(a, out, err),
             Command::Droplet(a) => droplet(a, out, err),
             Command::Commands(a) => commands(a, out),
+            Command::Guide => out.write_all(include_str!("scripting_guide.md").as_bytes()).map_err(Into::into),
             Command::PerfReport(a) => perf_report::perf_report(a, out, err),
             Command::Mcp(a) => mcp(a, err),
             Command::Serve(a) => serve(a, err),

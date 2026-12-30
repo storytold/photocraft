@@ -76,6 +76,10 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
     let file = &a.file;
     let mut h = Headless::trusted_local();
     let opened = h.open_with_approval(file, a.approve_high_memory)?;
+    if a.brief {
+        let doc = h.inspect(None)?;
+        return write_brief_info(out, &doc);
+    }
     let mut doc = match (a.detail, h.session.active()) {
         (true, Some(st)) => photocraft_engine::inspect::document_detail(st),
         _ => h.inspect(None)?,
@@ -93,6 +97,52 @@ pub(crate) fn info(a: &InfoArgs, out: &mut dyn Write) -> Result {
         }
     }
     print_json(out, &doc, if a.compact { JsonStyle::Compact } else { JsonStyle::Pretty })
+}
+
+/// Concise summary for `info --brief`: canvas size/mode header plus one line per layer.
+fn write_brief_info(out: &mut dyn Write, doc: &Value) -> Result {
+    let width = doc["width"].as_u64().unwrap_or(0);
+    let height = doc["height"].as_u64().unwrap_or(0);
+    let mode = doc["mode"].as_str().unwrap_or("Unknown");
+    let depth = doc["depth"].as_u64().unwrap_or(0);
+    let dpi = doc["resolution"].as_f64();
+    match dpi {
+        Some(res) if res.is_finite() && res.fract() == 0.0 => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit {res:.0}dpi")?;
+        }
+        Some(res) if res.is_finite() => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit {res}dpi")?;
+        }
+        _ => {
+            writeln!(out, "{width}x{height} {mode} {depth}-bit")?;
+        }
+    }
+    if let Some(layers) = doc["layers"].as_array() {
+        write_brief_layers(out, layers, 0)?;
+    }
+    Ok(())
+}
+
+fn write_brief_layers(out: &mut dyn Write, layers: &[Value], depth: usize) -> Result {
+    let indent = "  ".repeat(depth);
+    for layer in layers {
+        let id = layer["id"].as_u64().unwrap_or(0);
+        let kind = layer["kind"].as_str().unwrap_or("unknown");
+        let name = layer["name"].as_str().unwrap_or("");
+        let quoted_name = serde_json::to_string(name).unwrap_or_else(|_| format!("{name:?}"));
+        let visible = layer["visible"].as_bool().unwrap_or(false);
+        let bounds = match layer["bounds"].as_array() {
+            Some(arr) if arr.len() == 4 => {
+                format!("[{},{},{},{}]", arr[0].as_i64().unwrap_or(0), arr[1].as_i64().unwrap_or(0), arr[2].as_i64().unwrap_or(0), arr[3].as_i64().unwrap_or(0),)
+            }
+            _ => "none".to_owned(),
+        };
+        writeln!(out, "{indent}#{id} {kind} {quoted_name} bounds={bounds} visible={visible}")?;
+        if let Some(children) = layer["children"].as_array() {
+            write_brief_layers(out, children, depth + 1)?;
+        }
+    }
+    Ok(())
 }
 
 /// `(id, params)` pairs from repeated `--cmd`/`--params` flags.
