@@ -1,6 +1,7 @@
 //! #30841: a document without a proof setup of its own is proofed with the working CMYK of Color Settings.
 
 use super::*;
+use crate::prefs::SavedPrefsExt;
 
 const FOGRA39: &str = "coated-fogra39";
 
@@ -73,6 +74,21 @@ fn an_open_document_keeps_its_profile_when_color_settings_change() {
     assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedFogra39), "a reset is a change too");
 }
 
+/// Automation that changes the setting reads no file, and an open document keeps the file's profile it was shown with.
+#[test]
+fn an_open_document_keeps_a_file_profile_when_automation_changes_the_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    let id = new_document(&mut s);
+    let shown = s.color().proof(id).setup.profile;
+    s.authorize = Some(|_, _| Ok(()));
+    set_working_cmyk(&mut s, "coated-cmyk");
+    assert_eq!(s.color().proof(id).setup.profile.description, shown.description);
+}
+
 /// A file that is no CMYK profile is not read again on every frame, and a usable one in its place is noticed.
 #[test]
 fn an_unusable_working_file_is_read_once() {
@@ -102,6 +118,56 @@ fn a_chosen_profile_does_not_read_the_working_file_in_automation() {
     assert!(s.color().working_cmyk.lock().unwrap().is_none());
 }
 
+#[test]
+fn a_chosen_profile_does_not_read_the_working_file_outside_automation() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("working.icc");
+    std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
+    new_document(&mut s);
+    s.execute("view.proofSetup", json!({"profile": "coated-cmyk"})).unwrap();
+    assert!(s.color().working_cmyk.lock().unwrap().is_none());
+}
+
+/// A built-in's alias may hold a path separator: it is still the built-in, and nothing on disk is asked about it.
+#[test]
+fn an_alias_with_a_separator_is_not_a_file() {
+    let alias = "coated/fogra39";
+    assert!(!spec_is_path(alias));
+    let mut s = crate::session();
+    s.color_mut().settings.working_cmyk = alias.into();
+    new_document(&mut s);
+    s.authorize = Some(|_, _| Ok(()));
+    assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedFogra39));
+}
+
+/// A native file keeps its document id: closed and opened again, it starts with the working CMYK of now.
+#[test]
+fn a_reopened_document_starts_with_the_new_working_cmyk() {
+    let mut s = crate::session();
+    let id = new_document(&mut s);
+    let file = photocraft_format::save_to_bytes(&s.active().unwrap().doc, &Default::default()).unwrap();
+    set_working_cmyk(&mut s, FOGRA39);
+    s.close(0);
+    s.add_document(photocraft_format::load_from_bytes(&file).unwrap(), None);
+    assert_eq!(s.active().unwrap().doc.id, id, "the file holds its id");
+    assert_eq!(reported(&mut s, "view.proofColors"), description(Builtin::CoatedFogra39));
+}
+
+/// The settings store merges another window's save into this one: an untouched open document keeps its profile.
+#[test]
+fn an_open_document_keeps_its_profile_when_merged_settings_arrive() {
+    let mut s = crate::session();
+    let id = new_document(&mut s);
+    let mut merged = s.saved_prefs();
+    merged.color_settings.working_cmyk = FOGRA39.into();
+    s.set_saved_prefs(merged);
+    assert_eq!(s.color().proof(id).setup, ProofSetup::default());
+    let later = new_document(&mut s);
+    assert_eq!(s.color().proof(later).setup.profile.description, Builtin::CoatedFogra39.profile().description);
+}
+
 /// A file that can't be read for a moment is tried again, though its stamp stays the same.
 #[test]
 fn a_working_file_that_could_not_be_read_is_tried_again() {
@@ -123,7 +189,7 @@ fn automation_does_not_read_a_working_cmyk_file() {
     let file = dir.path().join("working.icc");
     std::fs::write(&file, Builtin::CoatedFogra39.profile().to_bytes().as_slice()).unwrap();
     for (automated, expected) in [(false, Builtin::CoatedFogra39), (true, Builtin::CoatedCmyk)] {
-        for command in ["view.gamutWarning", "view.proofColors", "view.proofSetup.colorBlindnessProtanopia"] {
+        for command in ["view.gamutWarning", "view.proofColors", "view.proofSetup.colorBlindnessProtanopia", "view.proofSetup.workingCyanPlate"] {
             let mut s = crate::session();
             s.color_mut().settings.working_cmyk = file.to_string_lossy().into_owned();
             new_document(&mut s);

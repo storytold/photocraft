@@ -474,36 +474,48 @@ type FileStamp = (std::time::SystemTime, u64);
 struct WorkingCmyk {
     spec: Option<String>,
     stamp: Option<FileStamp>,
-    /// [`ColorState::working_space_revision`] before the file was read: a server that answers again gets another try.
-    revision: u64,
     converter: CmykConverter,
 }
 
 impl ColorState {
-    /// The working CMYK converter, refreshed when the selected profile or its file changes. The built-in one that stands
-    /// in for a profile that can't be used is kept the same way: callers ask per frame.
+    /// The working CMYK converter, refreshed when the selected profile or its file changes. A profile that can't be used
+    /// (a file holding no CMYK profile) is remembered with the built-in one in its place, as callers ask per frame. A file
+    /// that doesn't answer or can't be read is not: the built-in one stands in and the next call tries again.
     pub fn working_cmyk_converter(&self) -> CmykConverter {
         let spec = self.working_space_spec(ColorMode::Cmyk);
-        let revision = self.working_space_revision();
-        let stamp = spec.and_then(|spec| self.file_stamp(ColorSpace::Cmyk, spec));
+        let file = spec.filter(|spec| spec_is_path(spec));
+        // Asked once: a file on a server that is off is not opened, which would wait as long as the system does.
+        if spec.is_some_and(|spec| !self.working_file_answers(ColorSpace::Cmyk, spec)) {
+            return CmykConverter::coated().clone();
+        }
+        let stamp = file.and_then(stamp_of);
         let mut cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp && entry.revision == revision) {
+        if let Some(entry) = cached.as_ref().filter(|entry| entry.spec.as_deref() == spec && entry.stamp == stamp) {
             return entry.converter.clone();
         }
         *cached = None;
         let mode = ColorMode::Cmyk;
-        let profile = match spec {
-            Some(spec) => self.configured_working_profile(mode, spec),
-            None => Some(working_profile(mode)),
+        let profile = match (file, spec) {
+            (Some(path), _) => {
+                // One guarded read tells a file that can't be read right now, which may be the next time with the same
+                // stamp, from one whose contents are no profile.
+                let Ok(bytes) = crate::file_cmds::read_file(path) else { return CmykConverter::coated().clone() };
+                Profile::parse(&bytes).ok().map(Arc::new)
+            }
+            (None, Some(spec)) => resolve_profile(spec, None, Some(mode)).ok(),
+            (None, None) => Some(working_profile(mode)),
         };
-        let usable = profile.and_then(|profile| CmykConverter::new(profile).ok());
-        // A file that can't be read right now may be the next time, with the same stamp: only what it holds is final.
-        if usable.is_none() && spec.is_some_and(|spec| spec_is_path(spec) && crate::file_cmds::read_file(spec).is_err()) {
-            return CmykConverter::coated().clone();
-        }
+        let usable = profile.filter(|p| p.color_space == ColorSpace::Cmyk).and_then(|p| CmykConverter::new(p).ok());
         let converter = usable.unwrap_or_else(|| CmykConverter::coated().clone());
-        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, revision, converter: converter.clone() });
+        *cached = Some(WorkingCmyk { spec: spec.map(str::to_owned), stamp, converter: converter.clone() });
         converter
+    }
+
+    /// The profile of the working CMYK converter last made for the current setting, from memory: nothing is read.
+    pub(crate) fn read_working_cmyk(&self) -> Option<Arc<Profile>> {
+        let cached = self.working_cmyk.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = cached.as_ref().filter(|entry| entry.spec.as_deref() == self.working_space_spec(ColorMode::Cmyk));
+        entry.map(|entry| Arc::clone(entry.converter.profile()))
     }
 
     /// Changes whenever [`Self::working`] may give another profile for the same setting because the file's server
@@ -552,8 +564,7 @@ impl ColorState {
         if !self.working_file_answers(space, spec) || !spec_is_path(spec) {
             return None;
         }
-        let m = std::fs::metadata(spec).ok()?;
-        Some((m.modified().ok()?, m.len()))
+        stamp_of(spec)
     }
 
     /// Waits for the working space file `spec` names (as [`Self::working_reads_file`] takes it), as long as the system
@@ -592,7 +603,7 @@ impl ColorState {
         let Some(space) = working_space_named(spec, mode) else { return false };
         // As `resolve_profile` reads it: a stale id that is neither built in nor a path reads
         // nothing (`working` falls back to the built-in default).
-        self.settings.working_spec(space).is_some_and(|working| Builtin::from_id(working).is_none() && spec_is_path(working))
+        self.settings.working_spec(space).is_some_and(spec_is_path)
     }
 
     /// The working RGB "Monitor Color" sets, with Monitor Profile at `monitor_profile`: that
@@ -848,7 +859,7 @@ impl ColorState {
         }
     }
 
-    /// Proofing state of a document (defaults: coated CMYK, relative colorimetric + BPC, off).
+    /// Proofing state of a document (defaults: the working CMYK, relative colorimetric + BPC, off).
     pub fn proof(&self, doc: DocId) -> ProofView {
         self.proofs.get(&doc).cloned().unwrap_or_else(|| self.default_proof())
     }
@@ -880,6 +891,19 @@ impl ColorState {
         // Only for a document without a state: it may read the working CMYK.
         let missing = (!self.proofs.contains_key(&doc)).then(|| self.default_proof());
         self.proofs.entry(doc).or_insert_with(|| missing.unwrap_or_default())
+    }
+
+    /// [`Self::proof_mut`] for a caller that replaces the profile: a document without a state starts from the built-in
+    /// setup, so the working CMYK is not read for a profile that is thrown away.
+    pub(crate) fn proof_mut_replacing(&mut self, doc: DocId) -> &mut ProofView {
+        self.proofs.entry(doc).or_insert_with(|| ProofView { gamut_threshold: craft_cms::gamut::DEFAULT_THRESHOLD, ..Default::default() })
+    }
+
+    /// Forgets the proofing state of a document that closes: its file, opened again, has the same id and starts anew.
+    pub(crate) fn forget_proof(&mut self, doc: DocId) {
+        if self.proofs.contains_key(&doc) {
+            self.proofs.remove(&doc);
+        }
     }
 
     /// Transform from the canvas texture values (the composite, `CanvasDisplay::source`) to
@@ -1283,10 +1307,17 @@ fn working_space_named(spec: Option<&str>, mode: ColorMode) -> Option<ColorSpace
     })
 }
 
-/// Whether [`resolve_profile`] reads a spec that is not a built-in profile from the filesystem.
+/// Whether [`resolve_profile`] reads `spec` from the filesystem. A built-in's id, alias or description never is, also
+/// one holding a path separator, so nothing on disk is asked about it.
 fn spec_is_path(spec: &str) -> bool {
     let lower = spec.to_ascii_lowercase();
-    lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\')
+    Builtin::from_id(spec).is_none() && (lower.ends_with(".icc") || lower.ends_with(".icm") || spec.contains('/') || spec.contains('\\'))
+}
+
+/// The [`FileStamp`] of the file at `path`, when it can be seen.
+fn stamp_of(path: &str) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 /// Resolves a profile parameter: a built-in id/alias/description, `"working"` (with `mode`),
@@ -2383,8 +2414,7 @@ fn proof_setup(s: &mut Session, p: &Value) -> Result<Value> {
         simulate_paper: bool_param(p, "simulatePaper", false),
         kind: crate::proof_sim::ProofKind::Profile,
     };
-    settle_proof(s, id);
-    let pv = s.color_mut().proof_mut(id);
+    let pv = s.color_mut().proof_mut_replacing(id);
     pv.setup = setup.clone();
     // Choosing a proof condition shows it, as the fixed presets do.
     pv.enabled = true;
@@ -2409,13 +2439,29 @@ pub(crate) fn settle_proof(s: &mut Session, id: DocId) {
     }
 }
 
+/// The proof a document without one keeps when the working CMYK changes: [`session_proof`], except that automation, which
+/// can't read a profile file, keeps what was already read of it, as the document was shown.
+fn kept_proof(s: &Session, id: DocId) -> ProofView {
+    let mut proof = session_proof(s, id);
+    if s.authorize.is_some()
+        && s.color().working_reads_file(None, ColorMode::Cmyk)
+        && let Some(read) = s.color().read_working_cmyk()
+    {
+        proof.setup.profile = read;
+    }
+    proof
+}
+
 /// Replaces the Color Settings. Documents that are open keep the proof profile they had: only documents opened later
 /// start with a new working CMYK (#30841).
 pub(crate) fn replace_settings(s: &mut Session, next: ColorSettings) {
     if next.working_cmyk != s.color().settings.working_cmyk {
         let open: Vec<DocId> = s.documents().iter().map(|st| st.doc.id).collect();
         for id in open {
-            settle_proof(s, id);
+            if s.color().proof_ref(id).is_none() {
+                let proof = kept_proof(s, id);
+                s.color_mut().proofs.insert(id, proof);
+            }
         }
     }
     s.color_mut().settings = next;
