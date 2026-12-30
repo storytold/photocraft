@@ -39,7 +39,7 @@ fn run(s: &mut Session, params: Value) {
 /// of their own, or one without black, would give other numbers. Counted in RGB, the black ink would be made anew.
 #[test]
 fn the_four_inks_share_one_table_and_white_stays_white() {
-    const INKS: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [0.2, 0.2, 0.4, 0.2], [0.2, 0.4, 0.8, 0.2], [0.4, 0.2, 0.2, 0.8]];
+    const INKS: [[f32; 4]; 4] = [[0.0, 0.0, 0.0, 0.0], [0.2, 0.2, 0.4, 0.2], [0.2, 0.4, 0.8, 0.2], [0.2, 0.4, 0.2, 0.8]];
     // Of 16 values, 0.8 comes twice, 0.4 three times, 0.2 seven times and 0 four times. 8 bits go by the middle of each step
     // from the first to the last, deeper samples by its end.
     let tables = [(8, [0.0, 1.0 - 7.5 / 13.0, 1.0 - 2.5 / 13.0, 1.0]), (16, [0.0, 1.0 - 10.0 / 14.0, 1.0 - 3.0 / 14.0, 1.0])];
