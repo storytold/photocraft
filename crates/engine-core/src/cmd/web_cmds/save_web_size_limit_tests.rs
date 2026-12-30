@@ -13,17 +13,14 @@ fn document(width: u32, height: u32) -> Session {
 
 /// Writes a JPEG with `size` (the size parameters) and reads back the written file's width and height.
 fn written(s: &mut Session, name: &str, size: Value) -> (u32, u32) {
-    let dir = std::env::temp_dir().join(format!("photocraft-web-limit-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{name}.jpg"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(format!("{name}.jpg"));
     let mut p = json!({"preset": "JPEG High", "path": path.to_string_lossy()});
     for (key, value) in size.as_object().unwrap() {
         p[key] = value.clone();
     }
     s.execute(COMMAND, p).unwrap();
     let bytes = std::fs::read(&path).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
     let doc = photocraft_io::import("x.jpg", &bytes).unwrap().document;
     (doc.size.width, doc.size.height)
 }
@@ -66,11 +63,9 @@ fn a_zero_side_gives_one_pixel() {
 }
 
 #[test]
-fn a_percent_over_the_range_stops_where_the_longer_side_reaches_the_limit() {
-    let mut s = document(200, 2);
-    let (w, h) = estimated(&mut s, json!({"preset": "PNG-24", "percent": 5000}));
-    assert_eq!(w, 8192, "5000 % would be 10000 wide");
-    assert!((3..100).contains(&h), "the height stays in proportion: {w} x {h}");
+fn a_percent_over_the_range_stops_at_4096_percent() {
+    let mut s = document(100, 2);
+    assert_eq!(estimated(&mut s, json!({"preset": "PNG-24", "percent": 5000})), (4096, 82));
 }
 
 #[test]
