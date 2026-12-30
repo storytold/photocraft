@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::PhotocraftApp;
 use crate::shape_gradient_ui::{self as shape_gradient, ShapeGradients};
-use crate::shape_paint_ui::{ChipLibrary, PaintChange, decorate_chip, gradient_fill, paint_of, paint_param, rgba, srgba};
+use crate::shape_paint_ui::{ChipLibrary, PaintChange, decorate_chip, fill_param_exact, gradient_fill, paint_of, paint_param, rgba, srgba};
 use crate::shape_stroke_ui::StrokeOptions;
 use crate::state::Tool;
 use crate::vector_ui::enabled_stroke_width;
@@ -154,6 +154,214 @@ fn edit_selected<T>(app: &mut PhotocraftApp, s: &SelectedShape, mut p: Value, fi
             false
         }
     }
+}
+
+/// The selected layer's fill and stroke as a gesture began, kept so a `Cancel` can put back
+/// exactly what the gesture found: a native CMYK ink the preview flattened to RGB, or the
+/// absence of a stroke a preview added. The `before` value a `Cancel` carries restores only
+/// the edited field, so it cannot restore either.
+#[derive(Clone)]
+struct GestureOrigin {
+    /// `None` for a tool-defaults-only origin recorded with no selected shape.
+    doc: Option<photocraft_doc::DocId>,
+    layer: Option<photocraft_doc::LayerId>,
+    fill: Option<Fill>,
+    stroke: Option<photocraft_doc::ShapeStroke>,
+    /// The slot (`true` the stroke) the gesture edits, recorded at `Begin` so a `Cancel`
+    /// whose `before` is `None` or `Mixed::Different` still knows what to restore.
+    slot: Option<bool>,
+    /// The Shape bar's tool defaults a preview may have mutated, when the bar snapshots them.
+    tool_defaults: Option<ToolDefaults>,
+}
+
+/// Only the tool defaults the Shape bar's paint/stroke arms write during a gesture: the
+/// next shape's fill/stroke on/off, colours, CMYK inks, gradients, stroke width and style.
+#[derive(Clone)]
+struct ToolDefaults {
+    shape_fill: bool,
+    shape_fill_color: [f32; 4],
+    shape_fill_cmyk: Option<[f32; 4]>,
+    shape_fill_gradient: Option<Fill>,
+    shape_stroke_color: [f32; 4],
+    shape_stroke_cmyk: Option<[f32; 4]>,
+    shape_stroke_gradient: Option<Fill>,
+    stroke_width: f32,
+    shape_stroke: StrokeOptions,
+}
+
+fn tool_defaults_of(o: &crate::state::ToolOptions) -> ToolDefaults {
+    ToolDefaults {
+        shape_fill: o.shape_fill,
+        shape_fill_color: o.shape_fill_color,
+        shape_fill_cmyk: o.shape_fill_cmyk,
+        shape_fill_gradient: o.shape_fill_gradient.clone(),
+        shape_stroke_color: o.shape_stroke_color,
+        shape_stroke_cmyk: o.shape_stroke_cmyk,
+        shape_stroke_gradient: o.shape_stroke_gradient.clone(),
+        stroke_width: o.stroke_width,
+        shape_stroke: o.shape_stroke.clone(),
+    }
+}
+
+fn restore_tool_defaults(o: &mut crate::state::ToolOptions, d: &ToolDefaults) {
+    o.shape_fill = d.shape_fill;
+    o.shape_fill_color = d.shape_fill_color;
+    o.shape_fill_cmyk = d.shape_fill_cmyk;
+    o.shape_fill_gradient = d.shape_fill_gradient.clone();
+    o.shape_stroke_color = d.shape_stroke_color;
+    o.shape_stroke_cmyk = d.shape_stroke_cmyk;
+    o.shape_stroke_gradient = d.shape_stroke_gradient.clone();
+    o.stroke_width = d.stroke_width;
+    o.shape_stroke = d.shape_stroke.clone();
+}
+
+fn origin_key(prefix: &str, id: &craft::behavior::GestureId) -> egui::Id {
+    egui::Id::unique(prefix).with(id)
+}
+
+/// The slot a `ShapeChange` edits: the fill, or the stroke for a paint, width or style change.
+fn slot_of(change: &ShapeChange) -> Option<bool> {
+    match change {
+        ShapeChange::Fill(_) => Some(false),
+        ShapeChange::Stroke { .. } | ShapeChange::StrokeWidth(_) | ShapeChange::StrokeStyle { .. } => Some(true),
+        _ => None,
+    }
+}
+
+/// The slot a `Begin`'s `before` names, when it names a single value.
+fn begin_slot<T>(event: &EditEvent<T>, slot: impl FnOnce(&T) -> Option<bool>) -> Option<bool> {
+    if let EditEvent::Begin { before: Mixed::Same(before), .. } = event {
+        slot(before)
+    } else {
+        None
+    }
+}
+
+/// Remembers the selected layer's fill and stroke at a gesture's `Begin`, before any of its
+/// previews reach the document. With no selected shape but a tool-defaults snapshot (the
+/// Shape bar), records a defaults-only origin, so a `Cancel` restores the prior defaults
+/// without ever editing the document.
+fn remember_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, target: Option<&SelectedShape>, slot: Option<bool>, tool_defaults: Option<ToolDefaults>) {
+    if let EditEvent::Begin { id, .. } = event {
+        let (doc, layer, fill, stroke) = match target {
+            Some(t) => (Some(t.doc), Some(t.layer), t.fill.clone(), t.stroke.clone()),
+            None => {
+                if tool_defaults.is_none() {
+                    return;
+                }
+                (None, None, None, None)
+            }
+        };
+        app.ctx().data_mut(|data| {
+            data.insert_temp(origin_key(prefix, id), GestureOrigin { doc, layer, fill, stroke, slot, tool_defaults });
+        });
+    }
+}
+
+fn take_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>) -> Option<GestureOrigin> {
+    event.id().and_then(|id| {
+        let key = origin_key(prefix, &id);
+        app.ctx().data_mut(|data| {
+            // Capture before removing: `remove` returns `()` and `get_temp` clones.
+            let value = data.get_temp::<GestureOrigin>(key);
+            if value.is_some() {
+                data.remove::<GestureOrigin>(key);
+            }
+            value
+        })
+    })
+}
+
+/// The shape layer `layer` in the active document when that document is `doc`, whether or not
+/// it is still the active selection: a `Cancel` restores the layer its gesture began on, by id.
+fn shape_by_id(session: &photocraft_engine::Session, doc: photocraft_doc::DocId, layer: photocraft_doc::LayerId) -> Option<SelectedShape> {
+    let st = session.active()?;
+    if st.doc.id != doc {
+        return None;
+    }
+    match &st.doc.layer(layer)?.content {
+        LayerContent::Shape(sh) => Some(SelectedShape { doc, layer, fill: sh.fill.clone(), stroke: sh.stroke.clone(), live: sh.live.clone() }),
+        _ => None,
+    }
+}
+
+/// The slot a `Cancel` restores: the one its own `before` names, else the one recorded at
+/// `Begin` or the first concrete preview. `None` means no paint/stroke slot is known, so the
+/// caller falls through to the legacy `Cancel` handling instead of swallowing it.
+fn cancel_slot(preferred: Option<bool>, recorded: Option<bool>) -> Option<bool> {
+    preferred.or(recorded)
+}
+
+/// Records the slot of a gesture's first concrete preview (`Update`) when its `Begin` did
+/// not name one, so a later `Cancel` with no single `before` still restores the right slot.
+fn record_preview_slot<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, slot: Option<bool>) {
+    let Some(slot) = slot else { return };
+    let Some(id) = event.id() else { return };
+    let key = origin_key(prefix, &id);
+    app.ctx().data_mut(|data| {
+        if let Some(mut origin) = data.get_temp::<GestureOrigin>(key) {
+            if origin.slot.is_none() {
+                origin.slot = Some(slot);
+                data.insert_temp(key, origin);
+            }
+        }
+    });
+}
+
+/// The `shape.edit` parameters restoring one slot of `origin` exactly, stroke absence included.
+fn origin_edit(origin: &GestureOrigin, is_stroke: bool) -> Value {
+    if is_stroke {
+        match &origin.stroke {
+            None => json!({"stroke": Value::Null}),
+            Some(s) => {
+                let mut p = StrokeOptions::from(s).params();
+                p["width"] = json!(s.width);
+                p["color"] = fill_param_exact(&s.paint);
+                json!({"stroke": p})
+            }
+        }
+    } else {
+        match &origin.fill {
+            None => json!({"fill": Value::Null}),
+            Some(f) => json!({"fill": fill_param_exact(f)}),
+        }
+    }
+}
+
+/// Restores the slot of the layer a `Cancel`'s gesture began on, preferring `preferred` (the
+/// slot a `Cancel` carrying `Mixed::Same` names) and falling back to the slot recorded at
+/// `Begin` or the first preview. Returns false when no origin was held or no paint/stroke
+/// slot is known, so legacy `Cancel` handling (geometry, tool options) still runs. When an
+/// origin was held and a slot is known, returns true: the origin layer is addressed by its
+/// recorded ids in the active document (a changed selection does not drop the restore), and
+/// only a document that is no longer active, or a layer that is gone, edits nothing. A slot
+/// already back at its origin runs no empty history step. The edit carries the gesture's
+/// coalesce key, so it lands in the same history step as the previews.
+fn restore_origin<T>(app: &mut PhotocraftApp, prefix: &str, event: &EditEvent<T>, preferred: Option<bool>) -> bool {
+    let Some(origin) = take_origin(app, prefix, event) else { return false };
+    let Some(is_stroke) = cancel_slot(preferred, origin.slot) else { return false };
+    // A defaults-only origin (no selected shape) restores the tool defaults and edits nothing.
+    if let (None, None) = (origin.doc, origin.layer) {
+        if let Some(d) = &origin.tool_defaults {
+            restore_tool_defaults(&mut app.ui.tool_options, d);
+        }
+        return true;
+    }
+    // A document that is no longer active, or a layer that is gone, falls through to legacy
+    // handling rather than swallowing the Cancel: the pass-start target is the only handle left.
+    let (Some(doc), Some(layer)) = (origin.doc, origin.layer) else { return false };
+    let Some(current) = shape_by_id(&app.session, doc, layer) else { return false };
+    // A preview may have written the tool defaults even when the document slot ends up back
+    // at its origin, so restore them whenever this Cancel is handled.
+    if let Some(d) = &origin.tool_defaults {
+        restore_tool_defaults(&mut app.ui.tool_options, d);
+    }
+    let unchanged = if is_stroke { current.stroke == origin.stroke } else { current.fill == origin.fill };
+    if !unchanged {
+        let field = if is_stroke { "stroke" } else { "fill" };
+        edit_selected(app, &current, origin_edit(&origin, is_stroke), field, event);
+    }
+    true
 }
 
 /// The Shape tools' options. `paint` shows Fill and Stroke: off in Path mode, where a drag draws
@@ -806,6 +1014,19 @@ pub(crate) fn options_bar(app: &mut PhotocraftApp, ui: &mut egui::Ui, tool: Tool
     let mut remembered: Vec<Fill> = Vec::new();
     let mut star_points_alert = false;
     for event in &out.events {
+        if matches!(event, EditEvent::Begin { .. }) {
+            remember_origin(app, "photocraft.shape-options-gesture", event, target.as_ref(), begin_slot(event, slot_of), Some(tool_defaults_of(&app.ui.tool_options)));
+            continue;
+        }
+        if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+            let _ = take_origin(app, "photocraft.shape-options-gesture", event);
+        }
+        if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of)) {
+            continue;
+        }
+        if matches!(event, EditEvent::Update { .. }) {
+            record_preview_slot(app, "photocraft.shape-options-gesture", event, proposal(event).and_then(slot_of));
+        }
         let Some(change) = proposal(event) else { continue };
         if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, kind, &appearance, &settings) {
             continue;
@@ -966,6 +1187,19 @@ pub(crate) fn pen_stroke_cells(app: &mut PhotocraftApp, ui: &mut egui::Ui, ppi: 
         app.ui.tool_options.shape_stroke_width_unit = unit;
     }
     for event in &out.events {
+        if matches!(event, EditEvent::Begin { .. }) {
+            remember_origin(app, "photocraft.pen-stroke-cells-gesture", event, target.as_ref(), begin_slot(event, slot_of), None);
+            continue;
+        }
+        if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+            let _ = take_origin(app, "photocraft.pen-stroke-cells-gesture", event);
+        }
+        if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, "photocraft.pen-stroke-cells-gesture", event, Some(true)) {
+            continue;
+        }
+        if matches!(event, EditEvent::Update { .. }) {
+            record_preview_slot(app, "photocraft.pen-stroke-cells-gesture", event, Some(true));
+        }
         let Some(change) = proposal(event) else { continue };
         // A cancelled gesture restoring what the cells already show reached no edit: run nothing.
         if matches!(event, EditEvent::Cancel { .. }) && already_shown(change, ShapeKind::Custom, &look, &ShapeToolSettings::default()) {
@@ -1074,7 +1308,21 @@ pub(crate) fn pen_paint_swatches(app: &mut PhotocraftApp, ui: &mut egui::Ui, edi
         let Some(out) = out else { continue };
         let which = if is_stroke { ShapePaint::Stroke } else { ShapePaint::Fill };
         let shown = if is_stroke { &appearance.stroke } else { &appearance.fill };
+        let prefix = if is_stroke { "photocraft.pen-paint-stroke-gesture" } else { "photocraft.pen-paint-fill-gesture" };
         for event in &out.edit.events {
+            if matches!(event, EditEvent::Begin { .. }) {
+                remember_origin(app, prefix, event, target.as_ref(), Some(is_stroke), None);
+                continue;
+            }
+            if matches!(event, EditEvent::Commit { .. } | EditEvent::Set { .. }) {
+                let _ = take_origin(app, prefix, event);
+            }
+            if matches!(event, EditEvent::Cancel { .. }) && restore_origin(app, prefix, event, Some(is_stroke)) {
+                continue;
+            }
+            if matches!(event, EditEvent::Update { .. }) {
+                record_preview_slot(app, prefix, event, Some(is_stroke));
+            }
             let Some(paint) = paint_proposal(event) else { continue };
             // A cancelled gesture restoring what the chip already shows reached no edit: run nothing.
             if matches!(event, EditEvent::Cancel { .. }) && shown == paint {
@@ -1198,3 +1446,7 @@ mod polygon_corner_radius_field_tests;
 #[cfg(test)]
 #[path = "triangle_radius_own_tests.rs"]
 mod triangle_radius_own_tests;
+
+#[cfg(test)]
+#[path = "shape_cancel_tests.rs"]
+mod shape_cancel_tests;

@@ -65,6 +65,17 @@ pub(crate) fn paint_param(f: &photocraft_doc::Fill) -> Value {
     }
 }
 
+/// The `shape.edit` parameter restoring `f`: a solid keeps its stored colour model (a native
+/// CMYK ink stays CMYK, where [`paint_param`] would flatten it to RGBA) and a gradient keeps
+/// its stops' models through [`paint_param`]. A pattern restores by name and scale only.
+pub(crate) fn fill_param_exact(f: &photocraft_doc::Fill) -> Value {
+    match f {
+        photocraft_doc::Fill::Solid(c) => json!(c),
+        photocraft_doc::Fill::Pattern { name, scale, .. } => json!({"pattern": name, "scale": scale * 100.0}),
+        other => paint_param(other),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum PaintChange {
     Color([f32; 4]),
