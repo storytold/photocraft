@@ -91,6 +91,8 @@ fn layer_bounds_with_light(l: &Layer, light: &photocraft_doc::GlobalLight) -> Re
     if let (Some(photocraft_doc::Effect::DropShadow(shadow)), None) = (enabled.next(), enabled.next())
         && shadow.spread == 0.0
         && shadow.distance.abs() < i32::MAX as f32
+        // If zero coverage itself paints, the whole compositor window can be visible.
+        && photocraft_compose::effects::ranged_lut(&shadow.contour, 1.0).is_none_or(|lut| lut.first()==Some(&0.0))
         && let Some(offset) = photocraft_compose::effects::DropShadowOffset::new(shadow, light)
     {
         use photocraft_compose::effects::{aa_shift, bounded_distant_shadow, spread_split};

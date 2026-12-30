@@ -2,6 +2,30 @@ use super::*;
 use photocraft_doc::Effect;
 
 #[test]
+fn a_contour_that_paints_zero_coverage_keeps_the_whole_map_window() {
+    use photocraft_doc::adjust::CurvePoint;
+    let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true));
+    let pixels = Rect::new(450, 40, 530, 120);
+    layer.surface_mut().unwrap().fill_rect(pixels, &[1.0, 0.0, 0.0, 1.0]);
+    layer.effects.enabled = true;
+    let mut fx = Effect::default_drop_shadow();
+    if let Effect::DropShadow(s) = &mut fx {
+        s.use_global_light = false;
+        s.angle = 90.0;
+        s.distance = 10.0;
+        s.spread = 0.0;
+        s.size = 5.0;
+        s.contour = photocraft_doc::Contour::Custom {
+            name: "Flat".into(),
+            points: vec![CurvePoint { input: 0.0, output: 1.0 }, CurvePoint { input: 1.0, output: 1.0 }],
+            corners: vec![false, false],
+        };
+    }
+    layer.effects.items.push(fx);
+    assert_eq!(layer_bounds(&layer), pixels.inflate(photocraft_compose::effects::margin(&layer)));
+}
+
+#[test]
 fn shifted_gaussian_keeps_the_outer_tap_only_where_it_reaches() {
     let mut layer = Layer::raster("shadow", photocraft_color::PixelFormat::new(photocraft_color::ColorMode::Rgb, photocraft_color::SampleType::U8, true));
     layer.surface_mut().unwrap().fill_rect(Rect::new(450, 40, 530, 120), &[1.0, 0.0, 0.0, 1.0]);
