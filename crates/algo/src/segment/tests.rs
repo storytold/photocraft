@@ -891,7 +891,7 @@ fn focus_area_selects_sharp_half() {
         [v, v * 0.8, 0.3]
     });
     let s = ImageSampler { img: &img, origin: (0, 0) };
-    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 0.5, 0.0).unwrap();
+    let reg = focus::focus_area(&s, Rect::new(0, 0, w as i32, h as i32), 3.5, 0.01).unwrap();
     let (mut l, mut r) = (0usize, 0usize);
     for y in 0..h as i32 {
         for x in 0..w as i32 {
