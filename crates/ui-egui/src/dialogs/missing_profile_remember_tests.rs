@@ -74,14 +74,17 @@ fn files_of_one_open_start_on_the_choice_for_the_file_before() {
 
 #[test]
 fn each_color_mode_remembers_its_own_choice() {
-    let mut app = app();
-    assert_eq!(answer_file(&mut app, "a.png", ASSIGN), LEAVE);
-    assert_eq!(answer_file(&mut app, "cmyk.tif", ASSIGN), LEAVE);
     // The prompt words a Duotone file as RGB, but its choice is not an RGB file's.
-    assert_eq!(answer_file(&mut app, "duotone.tif", LEAVE), LEAVE);
-    assert_eq!(answer_file(&mut app, "gray.tif", ASSIGN), LEAVE);
-    let again = ["a.png", "cmyk.tif", "gray.tif"].map(|name| answer_file(&mut app, name, LEAVE));
-    assert_eq!(again, [ASSIGN, ASSIGN, ASSIGN]);
+    let files = ["a.png", "cmyk.tif", "gray.tif", "duotone.tif"];
+    // One mode at a time picks Assign, so a choice that also lands in another mode's memory shows.
+    for assigned in files {
+        let mut app = app();
+        answer_file(&mut app, assigned, ASSIGN);
+        for name in files {
+            let expected = if name == assigned { ASSIGN } else { LEAVE };
+            assert_eq!(answer_file(&mut app, name, LEAVE), expected, "{name} after Assign for {assigned}");
+        }
+    }
 }
 
 #[test]
